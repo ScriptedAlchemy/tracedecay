@@ -9,7 +9,8 @@ use tracedecay_global_db::tests::harness::RegisteredGlobalDbHarness;
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_session_temporal_store::SessionTemporalStore;
 use tracedecay_sessions::serving::{
-    SessionProjectionServingState, SessionProjectionServingStatusPort, SessionProjectionStaleReason,
+    SessionProjectionServingState, SessionProjectionServingStatusPort,
+    SessionProjectionStaleReason, SessionProjectionWorkerBlocker,
 };
 use tracedecay_store::{
     SessionRefreshBeginOrJoinRequestV1, SessionRefreshDispositionV1, SessionRefreshFrontierV1,
@@ -21,8 +22,8 @@ use super::super::history::{
     SessionHistoricalIngestor, SharedSessionHistoricalIngestor,
 };
 use super::super::wake::{
-    HistoricalAdmissionView, SessionTemporalRefreshBlocker, SessionTemporalRefreshWake,
-    SessionTemporalRefreshWakeState, enabled_idle_notification,
+    HistoricalAdmissionView, SessionTemporalRefreshWake, SessionTemporalRefreshWakeState,
+    enabled_idle_notification,
 };
 use super::SessionTemporalRefreshSchedulerRegistry;
 use crate::StoreOwnerKey;
@@ -379,8 +380,8 @@ fn worker_ended(wake: &SessionTemporalRefreshWake) -> bool {
     matches!(
         wake.status().blocker,
         Some(
-            SessionTemporalRefreshBlocker::WorkerStopped
-                | SessionTemporalRefreshBlocker::WorkerMissing
+            SessionProjectionWorkerBlocker::WorkerStopped
+                | SessionProjectionWorkerBlocker::WorkerMissing
         )
     )
 }

@@ -46,11 +46,11 @@ pub fn graph_budget_for_request(
     budget
 }
 
-pub fn current_utc_micros() -> Result<UtcMicros, super::CallableCodeCursorError> {
+pub fn current_utc_micros() -> Result<UtcMicros, super::PreparedQueryErrorV1> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| super::CallableCodeCursorError::Unavailable)?;
+        .map_err(|_| super::PreparedQueryErrorV1::Unavailable)?;
     i64::try_from(elapsed.as_micros())
         .map(UtcMicros)
-        .map_err(|_| super::CallableCodeCursorError::Unavailable)
+        .map_err(|_| super::PreparedQueryErrorV1::Unavailable)
 }

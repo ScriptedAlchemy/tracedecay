@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use tempfile::tempdir;
 use tracedecay_domain::{
-    MAX_OBSERVATION_RECORD_BYTES, RetrievalAnchorId, RetrievalGrainV1, SessionId, TemporalModeV1,
-    TemporalValidityV1, UtcMicros,
+    MAX_OBSERVATION_RECORD_BYTES, RetrievalAnchorId, RetrievalGrainV1, SessionId,
+    TemporalCandidateChannelV1, TemporalModeV1, TemporalValidityV1, UtcMicros,
 };
 
 use super::candidates::*;
@@ -18,7 +18,6 @@ use tracedecay_runtime_core::db::{
     DatabaseEngineReadSnapshot, TestDatabaseRuntimeScope,
     engine::{Connection, Executor, TestConnection, Value as SqlValue},
 };
-use tracedecay_temporal_query::candidates::CandidateChannel;
 use tracedecay_temporal_query::execution::{
     BindingDigest, ExecutionControl, ExecutionLimits, await_controlled,
 };
@@ -28,7 +27,8 @@ use tracedecay_temporal_query::paging::{
     PageStatus,
 };
 use tracedecay_temporal_query::paging::{
-    TemporalRecord, begin_prepared_candidate_pull, commit_prepared_candidate_pull,
+    TemporalRecord, TemporalRecordReadState, begin_prepared_candidate_pull,
+    commit_prepared_candidate_pull,
 };
 use tracedecay_temporal_query::plan_temporal_candidates;
 use tracedecay_temporal_query::ranking::RankingCandidate;
@@ -72,7 +72,7 @@ use tracedecay_domain::test_fixtures::repeated_sha256_text as digest;
 fn snapshot(generation: u64) -> TemporalExecutionSnapshot {
     TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            SessionId::new("session-snapshot").expect("session"),
+            TemporalRetrievalScope::Session(SessionId::new("session-snapshot").expect("session")),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -95,6 +95,7 @@ fn snapshot(generation: u64) -> TemporalExecutionSnapshot {
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }
@@ -121,7 +122,7 @@ fn scoped_snapshot_for_session(
 ) -> TemporalExecutionSnapshot {
     TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            SessionId::new(session_id).expect("session"),
+            TemporalRetrievalScope::Session(SessionId::new(session_id).expect("session")),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -146,33 +147,18 @@ fn scoped_snapshot_for_session(
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }
 
 fn root_snapshot_with_mode(
     generation: u64,
-    provider: Option<&str>,
     mode: TemporalModeV1,
+    participants: Vec<TemporalParticipantGeneration>,
 ) -> TemporalExecutionSnapshot {
-    let request = TemporalSnapshotRequest::new(
-        SessionId::new("session-snapshot").expect("session"),
-        digest('1'),
-        digest('2'),
-        digest('3'),
-        mode,
-        RetrievalGrainV1::Session,
-    )
-    .expect("request")
-    .with_authorized_root(
-        TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1").expect("profile root"),
-    )
-    .expect("authorized root")
-    .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot)
-    .with_provider_scope(provider.map(str::to_string))
-    .expect("provider scope");
     TemporalExecutionSnapshot::new_authorized(
-        request,
+        root_preparation_request(mode),
         TemporalWatermarks {
             generation,
             source: 0,
@@ -188,6 +174,7 @@ fn root_snapshot_with_mode(
         },
         None,
         ValidatedAuthorization::Authorized,
+        Some(TemporalParticipantManifest::new(participants).expect("participant manifest")),
     )
     .expect("snapshot")
 }
@@ -209,7 +196,7 @@ fn participant(
         },
         generation,
         &BindingDigest::new("configuration", digest('4')).expect("configuration"),
-        &BindingDigest::new("authorization", digest('2')).expect("authorization"),
+        &BindingDigest::new("authorization", digest('3')).expect("authorization"),
         TemporalParticipantAuthorization::Authorized,
         TemporalSourceAccess::Available,
     )
@@ -218,15 +205,14 @@ fn participant(
 
 #[test]
 fn prepared_root_candidates_bind_each_frozen_participant_generation() {
-    let snapshot = root_snapshot_with_mode(99, None, TemporalModeV1::Forensic)
-        .with_participant_manifest(
-            TemporalParticipantManifest::new(vec![
-                participant("session-a", "claude", 2),
-                participant("session-b", "codex", 7),
-            ])
-            .expect("participant manifest"),
-        )
-        .expect("root snapshot");
+    let snapshot = root_snapshot_with_mode(
+        99,
+        TemporalModeV1::Forensic,
+        vec![
+            participant("session-a", "claude", 2),
+            participant("session-b", "codex", 7),
+        ],
+    );
     let mut candidate = candidate_for_anchor("anchor-a");
     candidate.session = Some("session-a".to_string());
     candidate.source = Some("claude".to_string());
@@ -251,7 +237,19 @@ fn prepared_root_candidates_bind_each_frozen_participant_generation() {
 }
 
 fn root_preparation_request(mode: TemporalModeV1) -> TemporalSnapshotRequest {
-    root_snapshot_with_mode(1, None, mode).request().clone()
+    TemporalSnapshotRequest::new(
+        TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+        digest('1'),
+        digest('2'),
+        digest('3'),
+        mode,
+        RetrievalGrainV1::Session,
+    )
+    .expect("request")
+    .with_authorized_root(
+        TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1").expect("profile root"),
+    )
+    .expect("authorized root")
 }
 
 #[tokio::test]
@@ -382,7 +380,13 @@ async fn root_candidate_preparation_preserves_live_cancellation() {
 }
 
 fn record_request() -> PageRequest {
-    PageRequest::for_test(32, 64 * 1024, 8 * 1024, 32, 512)
+    initial_record_request(32, 64 * 1024, 8 * 1024)
+}
+
+fn initial_record_request(items: usize, total_bytes: usize, item_bytes: usize) -> PageRequest {
+    let limits =
+        PageLimits::new(items, total_bytes, item_bytes, items).expect("record page limits");
+    TemporalRecordReadState::new(limits).request(512, None)
 }
 
 fn candidate_for_anchor(anchor_id: &str) -> RankingCandidate {
@@ -390,7 +394,7 @@ fn candidate_for_anchor(anchor_id: &str) -> RankingCandidate {
         stable_id: "exact:occurrence-1".to_string(),
         anchor_id: RetrievalAnchorId::new(anchor_id).expect("anchor"),
         retriever_record_id: "occurrence-1".to_string(),
-        channel: CandidateChannel::ExactMessage,
+        channel: TemporalCandidateChannelV1::ExactMessage,
         raw_score: 1_000,
         knowledge_at_micros: 1,
         logical_message: Some("message-1".to_string()),
@@ -419,7 +423,6 @@ impl RegisteredTemporalRead {
         request: &PageRequest,
     ) -> Vec<String> {
         let query = build_record_query_with_relations(
-            snapshot.retrieval_scope(),
             snapshot,
             &[candidate],
             0,
@@ -465,7 +468,6 @@ impl RegisteredTemporalRead {
         request: &PageRequest,
     ) -> Vec<TemporalRecord> {
         let query = build_record_query_with_relations(
-            snapshot.retrieval_scope(),
             snapshot,
             &candidates,
             0,
@@ -2370,7 +2372,7 @@ async fn exact_candidate_matches_embedded_literal_and_returns_utf8_byte_range() 
         .expect("embedded exact match");
     let candidate = candidate_from_row(
         &row,
-        CandidateChannel::ExactMessage,
+        TemporalCandidateChannelV1::ExactMessage,
         &TemporalRetrievalScope::Session(SessionId::new("session-snapshot").expect("session")),
         1,
     )
@@ -2905,7 +2907,14 @@ async fn root_record_hydration_rejects_cross_session_copy_and_assertion_traps() 
         .expect("registered profile runtime");
     runtime.seed_cross_session_record_fixture_for_test().await;
     let read = runtime.retrieval_read_for_test().await;
-    let snapshot = root_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
+    let snapshot = root_snapshot_with_mode(
+        1,
+        TemporalModeV1::Forensic,
+        vec![
+            participant("session-a", "claude", 1),
+            participant("session-b", "claude", 1),
+        ],
+    );
     let mut candidate_a = candidate_for_anchor("same-anchor");
     candidate_a.session = Some("session-a".to_string());
     let kinds_a = read
@@ -2930,7 +2939,11 @@ async fn current_record_hydration_retains_non_superseding_assertions_for_resolut
         .expect("registered profile runtime");
     runtime.seed_cross_session_record_fixture_for_test().await;
     let read = runtime.retrieval_read_for_test().await;
-    let snapshot = root_snapshot_with_mode(1, None, TemporalModeV1::Current);
+    let snapshot = root_snapshot_with_mode(
+        1,
+        TemporalModeV1::Current,
+        vec![participant("session-b", "claude", 1)],
+    );
     let mut candidate = candidate_for_anchor("same-anchor");
     candidate.session = Some("session-b".to_string());
 
@@ -2955,7 +2968,7 @@ async fn derived_candidate_materializes_boundaries_with_canonical_evidence_linka
     let read = runtime.retrieval_read_for_test().await;
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
     let mut candidate = candidate_for_anchor("derived-span-anchor");
-    candidate.channel = CandidateChannel::Span;
+    candidate.channel = TemporalCandidateChannelV1::Span;
     candidate.retriever_record_id = "span-evidence-id".to_string();
 
     let records = read.records(&snapshot, candidate, &record_request()).await;
@@ -2997,7 +3010,7 @@ async fn derived_candidate_reads_only_its_boundary_occurrences() {
         let read = runtime.retrieval_read_for_test().await;
         let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
         let mut candidate = candidate_for_anchor("derived-span-anchor");
-        candidate.channel = CandidateChannel::Span;
+        candidate.channel = TemporalCandidateChannelV1::Span;
         candidate.retriever_record_id = "span-evidence-id".to_string();
         read.records(&snapshot, candidate, &record_request()).await
     }
@@ -3052,7 +3065,7 @@ async fn interior_span_member_is_read_through_its_own_candidate() {
     let read = runtime.retrieval_read_for_test().await;
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
     let mut candidate = candidate_for_anchor("member-anchor-2");
-    candidate.channel = CandidateChannel::Lexical;
+    candidate.channel = TemporalCandidateChannelV1::Lexical;
 
     let records = read.records(&snapshot, candidate, &record_request()).await;
 
@@ -3078,10 +3091,10 @@ async fn a_boundary_that_also_matches_directly_is_charged_once() {
     let read = runtime.retrieval_read_for_test().await;
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
     let mut group = candidate_for_anchor("derived-span-anchor");
-    group.channel = CandidateChannel::Span;
+    group.channel = TemporalCandidateChannelV1::Span;
     group.retriever_record_id = "span-evidence-id".to_string();
     let mut direct = candidate_for_anchor("member-anchor-0");
-    direct.channel = CandidateChannel::Lexical;
+    direct.channel = TemporalCandidateChannelV1::Lexical;
 
     let records = read
         .records_for_candidates(&snapshot, vec![direct, group], &record_request())
@@ -3115,7 +3128,7 @@ async fn oversized_evidence_json_never_reaches_occurrence_rows() {
     let read = runtime.retrieval_read_for_test().await;
 
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
-    let request = PageRequest::for_test(32, 4096, 128, 32, 512);
+    let request = initial_record_request(32, 4096, 128);
     assert!(
         !read
             .record_kinds(&snapshot, candidate_for_anchor("anchor-evidence"), &request,)
@@ -3157,7 +3170,7 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
             stable_id: format!("exact:{occurrence_id}"),
             anchor_id: RetrievalAnchorId::new(anchor_id).expect("anchor"),
             retriever_record_id: occurrence_id.to_string(),
-            channel: CandidateChannel::ExactMessage,
+            channel: TemporalCandidateChannelV1::ExactMessage,
             raw_score: 1_000,
             knowledge_at_micros: knowledge_at,
             logical_message: Some(message_id.to_string()),
@@ -3170,7 +3183,7 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
         },
     )
     .collect::<Vec<_>>();
-    let request = PageRequest::for_test(37, 64 * 1024, 8 * 1024, 37, 512);
+    let request = initial_record_request(37, 64 * 1024, 8 * 1024);
     let snapshot = scoped_snapshot_for_session(
         "session-plan-inside",
         1,
@@ -3178,7 +3191,6 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
         TemporalModeV1::Forensic,
     );
     let query = build_record_query_with_relations(
-        &TemporalRetrievalScope::Session(SessionId::new("session-plan-inside").expect("session")),
         &snapshot,
         &candidates,
         0,
@@ -3223,7 +3235,6 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
     );
 
     let page_after_first = build_record_query_with_relations(
-        snapshot.retrieval_scope(),
         &snapshot,
         &candidates,
         0,

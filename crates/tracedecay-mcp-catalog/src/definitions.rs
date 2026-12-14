@@ -180,11 +180,6 @@ pub fn project_catalog_discovery_scope() -> BTreeSet<ScopeDimension> {
     .collect()
 }
 
-/// Returns the list of all tool definitions exposed by this MCP server.
-pub fn get_tool_definitions() -> Result<Vec<ToolDefinition>, McpCatalogError> {
-    Ok(get_tool_definitions_ref()?.to_vec())
-}
-
 /// One advertised tool used to parse a CLI invocation.
 ///
 /// `tracedecay tool search` is a one-shot process. Assembling the full MCP
@@ -197,7 +192,7 @@ pub fn cli_tool_definition(name: &str) -> Result<ToolDefinition, McpCatalogError
     {
         return Ok(search_cli_definition()?.clone());
     }
-    get_tool_definitions_ref()?
+    get_tool_definitions()?
         .iter()
         .find(|definition| definition.name == name)
         .cloned()
@@ -230,13 +225,13 @@ fn build_search_cli_definition() -> Result<ToolDefinition, McpCatalogError> {
     Ok(definitions.remove(0))
 }
 
-/// Borrow the registry, assembled once per process.
+/// Return the registry, assembled once per process as a borrowed slice.
 ///
 /// Every input is static for the life of the process: the application catalog
 /// is a `LazyLock` snapshot. Descriptions carry no runtime state, and the
 /// per-session profile/capability filtering in
 /// `get_catalog_filtered_tool_definitions` runs on a clone, after the cache.
-pub fn get_tool_definitions_ref() -> Result<&'static [ToolDefinition], McpCatalogError> {
+pub fn get_tool_definitions() -> Result<&'static [ToolDefinition], McpCatalogError> {
     // The error type is not `Clone`, and a failure here is a deterministic
     // catalog/schema defect rather than a transient condition, so the cache
     // retains the rendered message and replays it.
@@ -332,7 +327,7 @@ fn add_registered_project_selector_properties(
     definitions: &mut [ToolDefinition],
 ) -> Result<(), McpCatalogError> {
     for definition in
-        matching_tool_definitions_mut(definitions, &registered_project_reader_tool_names())
+        matching_tool_definitions_mut(definitions, registered_project_reader_tool_names())
     {
         add_request_property(
             &mut definition.input_schema,

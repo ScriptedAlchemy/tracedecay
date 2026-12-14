@@ -10,7 +10,7 @@ const STATIC_BOILERPLATE: &[&str] = &[
 pub(super) struct HintEval {
     pub(super) name: &'static str,
     pub(super) input: ToolHintInput,
-    pub(super) expected: Option<HintCategory>,
+    pub(super) expected: Option<ContextScoutIntentKindV1>,
     pub(super) must_contain: &'static [&'static str],
     pub(super) must_not_contain: &'static [&'static str],
 }
@@ -18,7 +18,7 @@ pub(super) struct HintEval {
 pub(super) fn prompt_eval(
     name: &'static str,
     prompt: &'static str,
-    expected: Option<HintCategory>,
+    expected: Option<ContextScoutIntentKindV1>,
     must_contain: &'static [&'static str],
 ) -> HintEval {
     eval(
@@ -37,7 +37,7 @@ pub(super) fn shell_eval(
     name: &'static str,
     command: &'static str,
     prompt: &'static str,
-    expected: Option<HintCategory>,
+    expected: Option<ContextScoutIntentKindV1>,
     must_contain: &'static [&'static str],
 ) -> HintEval {
     eval(
@@ -58,7 +58,7 @@ pub(super) fn dedupe_eval(
     name: &'static str,
     command: &'static str,
     prompt: &'static str,
-    expected: Option<HintCategory>,
+    expected: Option<ContextScoutIntentKindV1>,
     must_contain: &'static [&'static str],
 ) -> HintEval {
     shell_eval(name, command, prompt, expected, must_contain)
@@ -68,7 +68,7 @@ pub(super) fn tool_eval(
     name: &'static str,
     tool_name: &'static str,
     file_path: Option<&'static str>,
-    expected: Option<HintCategory>,
+    expected: Option<ContextScoutIntentKindV1>,
     must_contain: &'static [&'static str],
 ) -> HintEval {
     eval(
@@ -87,7 +87,7 @@ pub(super) fn tool_eval(
 pub(super) fn input_eval(
     name: &'static str,
     input: ToolHintInput,
-    expected: Option<HintCategory>,
+    expected: Option<ContextScoutIntentKindV1>,
     must_contain: &'static [&'static str],
 ) -> HintEval {
     eval(
@@ -104,7 +104,7 @@ pub(super) fn input_eval(
 pub(super) fn eval(
     name: &'static str,
     input: ToolHintInput,
-    expected: Option<HintCategory>,
+    expected: Option<ContextScoutIntentKindV1>,
     must_contain: &'static [&'static str],
 ) -> HintEval {
     HintEval {

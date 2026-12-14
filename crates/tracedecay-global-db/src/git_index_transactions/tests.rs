@@ -10,46 +10,16 @@ use tracedecay_domain::{
 };
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_store::{
-    CodeReadOperationV1, CodeReadResultV1, CodeRecoveryCandidatesQueryV1,
-    CodeRecoveryRepositoriesQueryV1, GitIndexPreviewInputReadV1, GitIndexTransactionBeginRequestV1,
+    GitIndexPreviewInputReadV1, GitIndexTransactionBeginRequestV1,
     GitIndexTransactionBeginResultV1, GitIndexTransactionStoreError,
     GitIndexTransactionTerminalWriteV1,
 };
 
-use super::read::GitIndexReadExecutor;
 use super::store::GlobalDbGitIndexTransactionStore;
 use crate::{RegisteredGlobalDb, tests::harness::RegisteredGlobalDbHarness};
 
 fn key(value: &str) -> GitIndexIdempotencyKey {
     GitIndexIdempotencyKey::new(value.to_owned()).expect("idempotency key")
-}
-
-async fn candidates_page(
-    executor: &GitIndexReadExecutor<'_, '_>,
-    query: CodeRecoveryCandidatesQueryV1,
-) -> tracedecay_store::CodeRecoveryCandidatesPageV1 {
-    match executor
-        .execute_read(&CodeReadOperationV1::RecoveryCandidates(query))
-        .await
-        .expect("candidate page")
-    {
-        CodeReadResultV1::RecoveryCandidates(page) => page,
-        other => panic!("unexpected candidate result: {other:?}"),
-    }
-}
-
-async fn repositories_page(
-    executor: &GitIndexReadExecutor<'_, '_>,
-    query: CodeRecoveryRepositoriesQueryV1,
-) -> tracedecay_store::CodeRecoveryRepositoriesPageV1 {
-    match executor
-        .execute_read(&CodeReadOperationV1::RecoveryRepositories(query))
-        .await
-        .expect("repository page")
-    {
-        CodeReadResultV1::RecoveryRepositories(page) => page,
-        other => panic!("unexpected repository result: {other:?}"),
-    }
 }
 
 use tracedecay_domain::test_fixtures::id;
@@ -817,10 +787,10 @@ async fn failed_inspection_terminal_insert_rolls_back_journal_and_quarantine() {
 }
 
 #[tokio::test]
-async fn read_executor_round_trips_preview_and_transaction_record() {
+async fn store_reads_round_trip_preview_and_transaction_record() {
     let database = open_database().await;
     let preview = preview();
-    let request = begin_request(&preview, "idempotency.read-executor.round-trip");
+    let request = begin_request(&preview, "idempotency.read-store.round-trip");
     let store = test_store(database.registered.as_ref());
     store
         .save_preview(preview.clone())
@@ -835,58 +805,52 @@ async fn read_executor_round_trips_preview_and_transaction_record() {
         other => panic!("unexpected begin outcome: {other:?}"),
     };
 
-    let executor = GitIndexReadExecutor::new(&store);
-
     assert_eq!(
-        executor
-            .execute_read(&CodeReadOperationV1::Preview(preview.preview_id.clone()))
+        store
+            .read_preview(&preview.preview_id)
             .await
             .expect("preview read"),
-        CodeReadResultV1::Preview(Box::new(Some(preview.clone())))
+        Some(preview)
     );
     assert_eq!(
-        executor
-            .execute_read(&CodeReadOperationV1::TransactionRecord(
-                request.idempotency_key.clone(),
-            ))
+        store
+            .read_record(&request.idempotency_key)
             .await
             .expect("record read"),
-        CodeReadResultV1::TransactionRecord(Box::new(Some(record)))
+        Some(record)
     );
 
     // Absent keys project to `None` rather than an error.
     assert_eq!(
-        executor
-            .execute_read(&CodeReadOperationV1::Preview(
-                GitIndexPreviewId::new("preview.read-executor.absent").expect("absent preview id"),
-            ))
+        store
+            .read_preview(
+                &GitIndexPreviewId::new("preview.read-store.absent").expect("absent preview id")
+            )
             .await
             .expect("absent preview read"),
-        CodeReadResultV1::Preview(Box::new(None))
+        None
     );
     assert_eq!(
-        executor
-            .execute_read(&CodeReadOperationV1::TransactionRecord(key(
-                "idempotency.read-executor.absent"
-            )))
+        store
+            .read_record(&key("idempotency.read-store.absent"))
             .await
             .expect("absent record read"),
-        CodeReadResultV1::TransactionRecord(Box::new(None))
+        None
     );
 }
 
 #[tokio::test]
-async fn read_executor_keyset_walks_recovery_candidates() {
+async fn recovery_reads_preserve_deterministic_idempotency_order() {
     let database = open_database().await;
     let preview = preview();
     let repository_id = preview.repository_snapshot.repository_id.clone();
     let store = test_store(database.registered.as_ref());
-    // Three non-terminal (Prepared) transactions on one repository are all
-    // recovery candidates; keys are ordered so the keyset walk is deterministic.
+    // Insert in reverse key order. The canonical recovery projection must
+    // still return the durable keys in idempotency-key order.
     let keys = [
+        key("idempotency.candidate.c"),
         key("idempotency.candidate.a"),
         key("idempotency.candidate.b"),
-        key("idempotency.candidate.c"),
     ];
     for candidate in &keys {
         store
@@ -895,87 +859,57 @@ async fn read_executor_keyset_walks_recovery_candidates() {
             .expect("start recovery candidate");
     }
 
-    let executor = GitIndexReadExecutor::new(&store);
-    let candidates_query =
-        |after: Option<GitIndexIdempotencyKey>, limit: u32| CodeRecoveryCandidatesQueryV1 {
-            repository_id: repository_id.clone(),
-            after,
-            limit,
-        };
-
-    let first = candidates_page(&executor, candidates_query(None, 2)).await;
+    let records = store
+        .recovery_candidates(&repository_id)
+        .await
+        .expect("recovery candidates");
     assert_eq!(
-        first
-            .records
+        records
             .iter()
             .map(|record| record.idempotency_key.clone())
             .collect::<Vec<_>>(),
-        vec![keys[0].clone(), keys[1].clone()]
+        vec![keys[1].clone(), keys[2].clone(), keys[0].clone()]
     );
-    assert_eq!(first.next, Some(keys[1].clone()));
 
-    let second = candidates_page(&executor, candidates_query(first.next.clone(), 2)).await;
-    assert_eq!(
-        second
-            .records
-            .iter()
-            .map(|record| record.idempotency_key.clone())
-            .collect::<Vec<_>>(),
-        vec![keys[2].clone()]
-    );
-    assert_eq!(second.next, None);
-
-    // A zero limit yields an empty page regardless of remaining candidates.
-    let empty = candidates_page(&executor, candidates_query(None, 0)).await;
-    assert!(empty.records.is_empty());
-    assert_eq!(empty.next, None);
+    let repositories = store
+        .recovery_repositories()
+        .await
+        .expect("recovery repositories");
+    assert_eq!(repositories, vec![repository_id]);
 }
 
 #[tokio::test]
-async fn read_executor_keyset_walks_recovery_repositories() {
+async fn recovery_repository_reads_preserve_repository_order() {
     let database = open_database().await;
-    let first_preview = preview();
-    let second_preview = preview_for(
+    let first_preview = preview_for(
         "repository.git-transaction.second",
         "preview.git-transaction.second",
         UtcMicros(100),
     );
+    let second_preview = preview();
     let first_repository = first_preview.repository_snapshot.repository_id.clone();
     let second_repository = second_preview.repository_snapshot.repository_id.clone();
     let store = test_store(database.registered.as_ref());
     store
-        .begin_or_replay(begin_request(&first_preview, "idempotency.repo-walk.first"))
-        .await
-        .expect("start first repository candidate");
-    store
         .begin_or_replay(begin_request(
-            &second_preview,
-            "idempotency.repo-walk.second",
+            &first_preview,
+            "idempotency.repo-order.second",
         ))
         .await
         .expect("start second repository candidate");
+    store
+        .begin_or_replay(begin_request(
+            &second_preview,
+            "idempotency.repo-order.first",
+        ))
+        .await
+        .expect("start first repository candidate");
 
-    let executor = GitIndexReadExecutor::new(&store);
-
-    let first = repositories_page(
-        &executor,
-        CodeRecoveryRepositoriesQueryV1 {
-            after: None,
-            limit: 1,
-        },
-    )
-    .await;
-    assert_eq!(first.repositories, vec![first_repository.clone()]);
-    assert_eq!(first.next, Some(first_repository.clone()));
-
-    let second = repositories_page(
-        &executor,
-        CodeRecoveryRepositoriesQueryV1 {
-            after: first.next.clone(),
-            limit: 1,
-        },
-    )
-    .await;
-    assert_eq!(second.repositories, vec![second_repository]);
-    assert_eq!(second.next, None);
+    assert_eq!(
+        store
+            .recovery_repositories()
+            .await
+            .expect("recovery repositories"),
+        vec![second_repository, first_repository]
+    );
 }

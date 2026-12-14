@@ -24,15 +24,14 @@
  * `domain_state` is rendered directly, and nothing here infers freshness from
  * the payload fields.
  */
-import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import {
-  CodeIndexFreshnessPayloadV1Schema,
   type CodeIndexFreshnessPayloadV1,
   type CodeIndexWorktreeFreshnessV1,
 } from '../../contracts/generated.ts';
-import { fetchEnvelope, type EnvelopeResult } from '../../data/query/envelope.ts';
-import { scopeKey, scopedUrl, useScope } from '../../data/scope/store.ts';
+import type { EnvelopeResult } from '../../data/query/envelope.ts';
+import { useCodeIndexFreshness } from '../../data/query/codeIndexFreshness.ts';
+import { scopeKey, useScope } from '../../data/scope/store.ts';
 import { authorizationState } from '../../ui/EnvelopeTruth.tsx';
 import { StateChip } from '../../ui/StateChip.tsx';
 import { elideStart, formatCount, formatMicrosUtc } from '../../ui/format.ts';
@@ -63,11 +62,7 @@ const STALLED_AFTER_SECONDS = 30;
  * reading share a single query cache entry rather than polling twice.
  */
 export function useIndexFreshness() {
-  const scope = useScope((s) => s.scope);
-  return useQuery({
-    queryKey: ['code-index', 'freshness', scopeKey(scope)],
-    queryFn: () =>
-      fetchEnvelope(scopedUrl(scope, '/api/code-index/freshness'), CodeIndexFreshnessPayloadV1Schema),
+  return useCodeIndexFreshness({
     refetchInterval: (query) => freshnessPollIntervalMs(query.state.data),
     refetchIntervalInBackground: false,
   });

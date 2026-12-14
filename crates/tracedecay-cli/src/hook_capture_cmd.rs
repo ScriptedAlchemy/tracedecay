@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracedecay_daemon_service::logging::{StderrTracingDefault, install_stderr_tracing};
@@ -10,60 +10,24 @@ use tracedecay_runtime_core::lifecycle_lease::{
 
 use tracedecay_domain::NativeHostIdentityV1;
 use tracedecay_domain::UtcMicros;
+use tracedecay_framing::{MAX_WIRE_MESSAGE_BYTES, WireReadOutcome, read_bounded_to_end};
 use tracedecay_hooks::delivery_spool::{
     HookDeliveryReceiptOutcomeV1, HookDeliveryReceiptRefusalV1,
 };
 use tracedecay_hooks::{NativeHookCaptureOutcomeV1, NativeHookCaptureSourceV1};
 
-use crate::cli::Commands;
-
-/// Every native hook subcommand, the source it captures from, and the host
-/// event it answers when that subcommand is specific to one event.
+/// Capture-only native hook tokens, their capture source, and the host event
+/// they name when that token is event-specific.
 const NATIVE_CAPTURE_COMMANDS: &[(&str, NativeHookCaptureSourceV1, Option<&str>)] = &[
-    (
-        "hook-stop",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
-        Some("Stop"),
-    ),
-    (
-        "hook-claude-session-start",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
-        Some("SessionStart"),
-    ),
-    (
-        "hook-claude-post-tool-use",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
-        Some("PostToolUse"),
-    ),
     (
         "hook-claude-subagent-start",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
         Some("SubagentStart"),
     ),
     (
-        "hook-kiro-prompt-submit",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Kiro),
-        Some("userPromptSubmit"),
-    ),
-    (
-        "hook-cursor-post-tool-use",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
-        Some("postToolUse"),
-    ),
-    (
-        "hook-cursor-pre-compact",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
-        Some("preCompact"),
-    ),
-    (
         "hook-cursor-after-file-edit",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
         Some("afterFileEdit"),
-    ),
-    (
-        "hook-cursor-session-start",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
-        Some("sessionStart"),
     ),
     (
         "hook-cursor-session-end",
@@ -86,59 +50,14 @@ const NATIVE_CAPTURE_COMMANDS: &[(&str, NativeHookCaptureSourceV1, Option<&str>)
         Some("stop"),
     ),
     (
-        "hook-codex-session-start",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
-        Some("SessionStart"),
-    ),
-    (
-        "hook-codex-user-prompt-submit",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
-        Some("UserPromptSubmit"),
-    ),
-    (
         "hook-codex-subagent-start",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
         Some("SubagentStart"),
     ),
     (
-        "hook-codex-post-tool-use",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
-        Some("PostToolUse"),
-    ),
-    (
         "hook-codex-stop",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
         Some("Stop"),
-    ),
-    (
-        "hook-hermes-terminal-receipt",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Hermes),
-        None,
-    ),
-    (
-        "hook-kimi-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::KimiCode),
-        None,
-    ),
-    (
-        "hook-opencode-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::OpenCode),
-        None,
-    ),
-    (
-        "hook-opencode-tool-after",
-        NativeHookCaptureSourceV1::OpenCodeToolExecuteAfter,
-        Some(tracedecay_agent_hosts::hooks::OPENCODE_TOOL_EXECUTE_AFTER_HOOK_NAME),
-    ),
-    (
-        "hook-pi-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Pi),
-        None,
-    ),
-    (
-        "hook-droid-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::FactoryDroid),
-        None,
     ),
 ];
 
@@ -148,14 +67,9 @@ pub(crate) fn try_run(args: &[OsString]) -> Option<i32> {
     let command = args.get(1)?.to_str()?;
     // Native callbacks must never enter normal CLI startup: that path owns
     // lifecycle maintenance and may open product state before the daemon has
-    // admitted the observation.
-    // Hooks with a provider-supported synchronous response must enter the
-    // async composition root: their existing handlers perform the canonical
-    // V2 admission/replay journey and render only daemon-approved guidance.
-    // The remaining native callbacks stay on the capture-only fast path.
-    if native_response_command_from_name(command) {
-        return None;
-    }
+    // admitted the observation. Capture-only tokens are owned by this table;
+    // response tokens return `None` here and are typed by
+    // `HookResponseCommand` through Clap.
     let (source, hook_name) = capture_command_from_name(command)?;
     // Native capture returns before normal CLI startup installs its logger.
     // Keep host stderr quiet by default while honoring operator trace filters.
@@ -170,71 +84,12 @@ pub(crate) fn try_run(args: &[OsString]) -> Option<i32> {
     })
 }
 
-/// The capture source of a native hook subcommand and the host event it
-/// names, when it names one.
-pub(crate) fn capture_command_for(
-    command: &Commands,
-) -> Option<(NativeHookCaptureSourceV1, Option<&'static str>)> {
-    capture_command_name(command).and_then(capture_command_from_name)
-}
-
 fn capture_command_from_name(
     command: &str,
 ) -> Option<(NativeHookCaptureSourceV1, Option<&'static str>)> {
     NATIVE_CAPTURE_COMMANDS
         .iter()
         .find_map(|(name, source, event)| (*name == command).then_some((*source, *event)))
-}
-
-fn native_response_command_from_name(command: &str) -> bool {
-    matches!(
-        command,
-        "hook-stop"
-            | "hook-claude-session-start"
-            | "hook-claude-post-tool-use"
-            | "hook-cursor-session-start"
-            | "hook-cursor-post-tool-use"
-            | "hook-codex-session-start"
-            | "hook-codex-user-prompt-submit"
-            | "hook-codex-post-tool-use"
-            | "hook-hermes-terminal-receipt"
-            | "hook-kiro-prompt-submit"
-            | "hook-kimi-event"
-            | "hook-opencode-event"
-            | "hook-opencode-tool-after"
-            | "hook-pi-event"
-            | "hook-droid-event"
-    )
-}
-
-fn capture_command_name(command: &Commands) -> Option<&'static str> {
-    match command {
-        Commands::HookStop => Some("hook-stop"),
-        Commands::HookClaudeSessionStart => Some("hook-claude-session-start"),
-        Commands::HookClaudePostToolUse => Some("hook-claude-post-tool-use"),
-        Commands::HookClaudeSubagentStart => Some("hook-claude-subagent-start"),
-        Commands::HookKiroPromptSubmit => Some("hook-kiro-prompt-submit"),
-        Commands::HookCursorPostToolUse => Some("hook-cursor-post-tool-use"),
-        Commands::HookCursorPreCompact => Some("hook-cursor-pre-compact"),
-        Commands::HookCursorAfterFileEdit => Some("hook-cursor-after-file-edit"),
-        Commands::HookCursorSessionStart => Some("hook-cursor-session-start"),
-        Commands::HookCursorSessionEnd => Some("hook-cursor-session-end"),
-        Commands::HookCursorAfterShell => Some("hook-cursor-after-shell"),
-        Commands::HookCursorWorkspaceOpen => Some("hook-cursor-workspace-open"),
-        Commands::HookCursorStop => Some("hook-cursor-stop"),
-        Commands::HookCodexSessionStart => Some("hook-codex-session-start"),
-        Commands::HookCodexUserPromptSubmit => Some("hook-codex-user-prompt-submit"),
-        Commands::HookCodexSubagentStart => Some("hook-codex-subagent-start"),
-        Commands::HookCodexPostToolUse => Some("hook-codex-post-tool-use"),
-        Commands::HookCodexStop => Some("hook-codex-stop"),
-        Commands::HookHermesTerminalReceipt => Some("hook-hermes-terminal-receipt"),
-        Commands::HookKimiEvent => Some("hook-kimi-event"),
-        Commands::HookOpenCodeEvent => Some("hook-opencode-event"),
-        Commands::HookOpenCodeToolAfter => Some("hook-opencode-tool-after"),
-        Commands::HookPiEvent => Some("hook-pi-event"),
-        Commands::HookDroidEvent => Some("hook-droid-event"),
-        _ => None,
-    }
 }
 
 /// Every bounded lock wait on the capture path gets one synchronous budget
@@ -368,7 +223,7 @@ fn prepare_native_capture(
 }
 
 /// `hook_name` is the host event the subcommand names, when it names one.
-pub(crate) fn run_native_capture(
+fn run_native_capture(
     profile: &ProfileRoot,
     source: NativeHookCaptureSourceV1,
     hook_name: Option<&str>,
@@ -530,16 +385,12 @@ impl std::fmt::Display for StdinRefusal {
 }
 
 fn read_bounded_stdin() -> Result<Vec<u8>, StdinRefusal> {
-    let bound = tracedecay_framing::MAX_WIRE_MESSAGE_BYTES;
-    let mut payload = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take((bound + 1) as u64)
-        .read_to_end(&mut payload)
-        .map_err(|_| StdinRefusal::Unreadable)?;
-    (payload.len() <= bound)
-        .then_some(payload)
-        .ok_or(StdinRefusal::Oversized)
+    match read_bounded_to_end(&mut std::io::stdin().lock(), MAX_WIRE_MESSAGE_BYTES)
+        .map_err(|_| StdinRefusal::Unreadable)?
+    {
+        WireReadOutcome::Ready(payload) => Ok(payload),
+        WireReadOutcome::Oversized => Err(StdinRefusal::Oversized),
+    }
 }
 
 fn current_time() -> Option<UtcMicros> {
@@ -550,9 +401,66 @@ fn current_time() -> Option<UtcMicros> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeHookCaptureOutcomeV1, NativeHookCaptureSourceV1, prepare_native_capture};
+    use std::ffi::OsString;
+
+    use super::{
+        NativeHookCaptureOutcomeV1, NativeHookCaptureSourceV1, prepare_native_capture, try_run,
+    };
     use tracedecay_domain::NativeHostIdentityV1;
     use tracedecay_runtime_core::config::ProfileRoot;
+
+    #[test]
+    fn pre_main_boundary_owns_exact_capture_tokens_and_rejects_arguments() {
+        assert_eq!(try_run(&[]), None);
+        assert_eq!(try_run(&[OsString::from("tracedecay")]), None);
+        assert_eq!(
+            try_run(&[OsString::from("tracedecay"), OsString::from("not-a-hook")]),
+            None
+        );
+        for response in [
+            "hook-stop",
+            "hook-claude-session-start",
+            "hook-claude-post-tool-use",
+            "hook-claude-post-compact",
+            "hook-kiro-prompt-submit",
+            "hook-cursor-post-tool-use",
+            "hook-cursor-session-start",
+            "hook-cursor-pre-compact",
+            "hook-codex-session-start",
+            "hook-codex-user-prompt-submit",
+            "hook-codex-post-tool-use",
+            "hook-codex-post-compact",
+            "hook-hermes-terminal-receipt",
+            "hook-kimi-event",
+            "hook-opencode-event",
+            "hook-opencode-tool-after",
+            "hook-pi-event",
+            "hook-droid-event",
+        ] {
+            assert_eq!(
+                try_run(&[OsString::from("tracedecay"), OsString::from(response)]),
+                None,
+                "{response} must bypass pre-main capture and reach Clap"
+            );
+        }
+        for capture in [
+            "hook-claude-subagent-start",
+            "hook-cursor-after-file-edit",
+            "hook-cursor-session-end",
+            "hook-cursor-after-shell",
+            "hook-cursor-workspace-open",
+            "hook-cursor-stop",
+            "hook-codex-subagent-start",
+            "hook-codex-stop",
+        ] {
+            let code = try_run(&[
+                OsString::from("tracedecay"),
+                OsString::from(capture),
+                OsString::from("unexpected"),
+            ]);
+            assert_eq!(code, Some(1), "{capture} must retain no-argument refusal");
+        }
+    }
 
     #[test]
     fn capture_distinguishes_missing_and_invalid_profile_paths() {

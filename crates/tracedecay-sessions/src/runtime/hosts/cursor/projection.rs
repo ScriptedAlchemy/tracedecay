@@ -1,8 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
-use std::future::Future;
 use std::hash::BuildHasher;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::path::Path;
 
 use tracedecay_domain::{ObservationScopeV1, ProjectId};
 
@@ -12,7 +10,10 @@ use crate::runtime::ingest::quarantine::SourceSweep;
 use crate::runtime::snapshot_observation::host_admission_error;
 use crate::runtime::source::{TranscriptIngestError, TranscriptIngestResult};
 
-use super::{CursorSweepCoverage, MAX_CURSOR_PROJECTIONS_PER_PASS};
+use super::{
+    CursorSweepCoverage, MAX_CURSOR_PROJECTIONS_PER_PASS,
+    try_ingest_cursor_project_sweep_capped_with_session_ids,
+};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CursorTranscriptIngestStats {
@@ -48,57 +49,19 @@ pub async fn try_ingest_cursor_project_sweep_capped<S: BuildHasher>(
     max_new_bytes: Option<u64>,
     skip_session_ids: HashSet<String, S>,
 ) -> TranscriptIngestResult<CursorTranscriptIngestStats> {
-    try_ingest_cursor_project_sweep_capped_with_admission(
+    // The test-facing boundary accepts arbitrary hashers; rehash once into
+    // the default hasher used by the production sweep's owned source set.
+    let skip_session_ids: HashSet<String> = skip_session_ids.into_iter().collect();
+    let cancellation = ObservationCancellation::default();
+    let mut sweep = SourceSweep::new("cursor", None);
+    try_ingest_cursor_project_sweep_capped_with_session_ids(
         project_root,
         project_id,
         admission,
         max_new_bytes,
         skip_session_ids,
-        &ObservationCancellation::default(),
-    )
-    .await
-}
-
-pub fn try_ingest_cursor_project_sweep_capped_with_admission<'a, S: BuildHasher>(
-    project_root: &'a Path,
-    project_id: ProjectId,
-    admission: &'a dyn HostAdmission,
-    max_new_bytes: Option<u64>,
-    skip_session_ids: HashSet<String, S>,
-    cancellation: &'a ObservationCancellation,
-) -> Pin<Box<dyn Future<Output = TranscriptIngestResult<CursorTranscriptIngestStats>> + Send + 'a>>
-{
-    // Rehash into the default (Send) hasher so the boxed future stays `Send`.
-    let skip_session_ids: HashSet<String> = skip_session_ids.into_iter().collect();
-    Box::pin(async move {
-        super::try_ingest_cursor_project_sweep_capped_with_session_ids(
-            project_root,
-            project_id,
-            admission,
-            max_new_bytes,
-            skip_session_ids,
-            cancellation,
-            &mut SourceSweep::new("cursor", None),
-        )
-        .await
-        .map(|outcome| outcome.stats)
-    })
-}
-
-pub async fn try_ingest_cursor_user_sweep_capped_with_admission<S: BuildHasher>(
-    registered_roots: &[PathBuf],
-    admission: &dyn HostAdmission,
-    max_new_bytes: Option<u64>,
-    skip_session_ids: HashSet<String, S>,
-    cancellation: &ObservationCancellation,
-) -> TranscriptIngestResult<CursorTranscriptIngestStats> {
-    super::try_ingest_cursor_user_sweep_capped_with_session_ids(
-        registered_roots,
-        admission,
-        max_new_bytes,
-        skip_session_ids,
-        cancellation,
-        &mut SourceSweep::new("cursor", None),
+        &cancellation,
+        &mut sweep,
     )
     .await
     .map(|outcome| outcome.stats)

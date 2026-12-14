@@ -33,9 +33,9 @@ use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 use tracedecay_temporal_query::cursor::InMemoryCursorAuthenticator;
 use tracedecay_temporal_query::cursor::{CursorError, StableSortKey, encode_cursor, verify_cursor};
 use tracedecay_temporal_query::execution::BindingDigest;
-use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
 use tracedecay_temporal_query::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+    KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
 };
 
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
@@ -229,7 +229,6 @@ pub enum OperationEventError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ManagedTestRunProgress {
     pub(crate) completed: u64,
-    pub(crate) total: Option<u64>,
     pub(crate) deadline: Deadline,
 }
 
@@ -654,18 +653,17 @@ impl OperationEventAuthority {
         else {
             return None;
         };
-        let (completed, total) = record
+        let completed = record
             .history
             .iter()
             .rev()
             .find_map(|event| match &event.kind {
-                StreamEventKind::Progress { completed, total } => Some((*completed, *total)),
+                StreamEventKind::Progress { completed, .. } => Some(*completed),
                 _ => None,
             })
-            .unwrap_or((0, None));
+            .unwrap_or(0);
         Some(ManagedTestRunProgress {
             completed,
-            total,
             deadline: deadline.clone(),
         })
     }
@@ -1301,7 +1299,7 @@ fn operation_resume_snapshot(
     ))
     .map_err(|_| OperationEventError::ResumeUnavailable)?;
     let request = TemporalSnapshotRequest::new(
-        session_id,
+        TemporalRetrievalScope::Session(session_id),
         root_digest,
         request_digest.as_str(),
         access_digest,
@@ -1330,6 +1328,7 @@ fn operation_resume_snapshot(
         },
         Some(key),
         ValidatedAuthorization::Authorized,
+        None,
     )
     .map_err(|_| OperationEventError::ResumeUnavailable)
 }
@@ -1403,7 +1402,6 @@ mod tests {
                 .await,
             Some(ManagedTestRunProgress {
                 completed: 0,
-                total: None,
                 deadline: deadline.clone(),
             })
         );
@@ -1412,14 +1410,20 @@ mod tests {
             .test_result("suite::passes".to_owned(), true)
             .await
             .expect("test result");
-        emitter.progress(1, Some(1)).await.expect("test progress");
+        let progress = emitter.progress(1, Some(1)).await.expect("test progress");
+        assert!(matches!(
+            progress.kind,
+            StreamEventKind::Progress {
+                completed: 1,
+                total: Some(1),
+            }
+        ));
         assert_eq!(
             authority
                 .managed_test_run_progress("file:///workspace/", &operation_id)
                 .await,
             Some(ManagedTestRunProgress {
                 completed: 1,
-                total: Some(1),
                 deadline: deadline.clone(),
             })
         );

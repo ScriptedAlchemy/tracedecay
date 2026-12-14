@@ -2425,6 +2425,45 @@ fn serving_graph_owners(
         .collect()
 }
 
+/// How long the initial publisher may take to park and release its graph.
+/// A hang guard for a one-file publish, not a performance budget.
+const PUBLISHER_GRAPH_RELEASE_BUDGET: Duration = Duration::from_secs(30);
+
+/// Where the initial publisher stands on its way to releasing its graph.
+#[derive(Debug, PartialEq, Eq)]
+enum PublisherGraphReleaseV1 {
+    /// The worker is not parked: a pass or its tail is still running.
+    Unparked(CodeIndexWorkerPhaseV1),
+    /// Parked, with another wake already queued.
+    WakePending,
+    /// Parked and idle, with these serving-graph owners still resident.
+    Retained(Vec<ResidentOwnerKindV1>),
+    Released,
+}
+
+impl PublisherGraphReleaseV1 {
+    /// Owners are sampled only once the worker is parked and idle: before
+    /// that, the publisher is expected to hold them.
+    fn observe(
+        phase: CodeIndexWorkerPhaseV1,
+        wake_pending: bool,
+        retained: impl FnOnce() -> Vec<ResidentOwnerKindV1>,
+    ) -> Self {
+        if phase != CodeIndexWorkerPhaseV1::Parked {
+            return Self::Unparked(phase);
+        }
+        if wake_pending {
+            return Self::WakePending;
+        }
+        let retained = retained();
+        if retained.is_empty() {
+            Self::Released
+        } else {
+            Self::Retained(retained)
+        }
+    }
+}
+
 /// The initial publisher releases its graph when it parks. A test that reads
 /// or releases the graph itself waits for that release first, so the two
 /// never take the same owners concurrently.
@@ -2439,44 +2478,91 @@ async fn initial_publisher_parks_and_releases_its_graph(
         .await
         .expect("mounted owner activity");
     let mut headroom = owners.subscribe_headroom();
+    let generation = mount.generation_id.as_str();
+    let retained = || serving_graph_owners(&owners.report(Instant::now()), generation);
     let started = Instant::now();
     let mut first_park_after = None;
-    let mut last_owner_sample = None;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    let mut last_sample = None;
+    let mut activity_wakes = 0_u64;
+    let mut headroom_wakes = 0_u64;
+    let mut last_wake_after = None;
+    let released = tokio::time::timeout(PUBLISHER_GRAPH_RELEASE_BUDGET, async {
         loop {
-            if activity.worker_phase() == CodeIndexWorkerPhaseV1::Parked {
+            let state = PublisherGraphReleaseV1::observe(
+                activity.worker_phase(),
+                activity.wake_pending(),
+                retained,
+            );
+            if !matches!(state, PublisherGraphReleaseV1::Unparked(_)) {
                 first_park_after.get_or_insert_with(|| started.elapsed());
-                if !activity.wake_pending() {
-                    let sampled_at = Instant::now();
-                    let remaining = serving_graph_owners(
-                        &owners.report(sampled_at),
-                        mount.generation_id.as_str(),
-                    );
-                    if remaining.is_empty() {
-                        break;
-                    }
-                    last_owner_sample = Some((sampled_at - started, remaining));
+            }
+            if state == PublisherGraphReleaseV1::Released {
+                return;
+            }
+            last_sample = Some((started.elapsed(), state));
+            tokio::select! {
+                changed = activity.changed() => {
+                    changed.expect("live owner activity");
+                    activity_wakes += 1;
+                }
+                changed = headroom.changed() => {
+                    changed.expect("live resident owners");
+                    headroom_wakes += 1;
                 }
             }
-            tokio::select! {
-                changed = activity.changed() => changed.expect("live owner activity"),
-                changed = headroom.changed() => changed.expect("live resident owners"),
-            }
+            last_wake_after = Some(started.elapsed());
         }
     })
-    .await
-    .unwrap_or_else(|error| {
-        panic!(
-            "initial publisher parks and releases its graph: {error:?}; ready_after={:?}, \
-             waited={:?}, first_park_observed_after={first_park_after:?}, phase={:?}, \
-             passes={:?}, wake_pending={}, last_retained_graph_owners={last_owner_sample:?}",
-            mount.ready_after,
-            started.elapsed(),
+    .await;
+    if released.is_err() {
+        let waited = started.elapsed();
+        let at_timeout = PublisherGraphReleaseV1::observe(
             activity.worker_phase(),
-            activity.passes(),
             activity.wake_pending(),
+            retained,
         );
-    });
+        // The sample and watch channels are distinct observations. A transition
+        // can race the timer, so a pending change alone cannot prove starvation.
+        panic!(
+            "initial publisher park and graph release timed out after {waited:?}, \
+             ready_after={:?}, first_park_after={first_park_after:?}, passes={:?}, \
+             last_sample={last_sample:?}, final_sample={at_timeout:?}, \
+             activity_wakes={activity_wakes}, headroom_wakes={headroom_wakes}, \
+             last_wake_after={last_wake_after:?}, activity_changed={}, headroom_changed={:?}",
+            mount.ready_after,
+            activity.passes(),
+            activity.has_changed(),
+            headroom.has_changed(),
+        );
+    }
+}
+
+#[test]
+fn a_queued_wake_or_a_resident_graph_prevents_publisher_release() {
+    use CodeIndexWorkerPhaseV1::{Parked, PublishingGraph};
+    use PublisherGraphReleaseV1::{Released, Retained, Unparked, WakePending};
+
+    assert_eq!(
+        PublisherGraphReleaseV1::observe(PublishingGraph, false, Vec::new),
+        Unparked(PublishingGraph)
+    );
+    assert_eq!(
+        PublisherGraphReleaseV1::observe(Parked, true, Vec::new),
+        WakePending
+    );
+    for owner in [
+        ResidentOwnerKindV1::GraphCatalog,
+        ResidentOwnerKindV1::GraphEngine,
+    ] {
+        assert_eq!(
+            PublisherGraphReleaseV1::observe(Parked, false, || vec![owner]),
+            Retained(vec![owner])
+        );
+    }
+    assert_eq!(
+        PublisherGraphReleaseV1::observe(Parked, false, Vec::new),
+        Released
+    );
 }
 
 /// Status reads the generation census and freshness on every poll. Neither

@@ -52,7 +52,6 @@ fn cursor_sweep_test_fixture() -> (
 #[tokio::test]
 async fn cancelled_startup_sweep_stops_before_admitting_cursor_jsonl() {
     let (project, _home, source, project_id) = cursor_sweep_test_fixture();
-    assert_eq!(source.transcript_paths(project.path()).len(), 1);
     let admission = MemoryHostAdmission::default();
     let cancellation = ObservationCancellation::default();
     cancellation.cancel();

@@ -92,9 +92,6 @@ fn fake_tools_dir_for(home: &Path) -> PathBuf {
 /// Hermes plugin plus the immutable fake `tracedecay` binaries the subprocess
 /// failure-mode check executes.
 fn render_install(home: &Path) -> std::io::Result<()> {
-    // The rendered plugin's schemas.json and JSON_FORMAT_TOOLS come from the
-    // root MCP catalog ports, which `main` wires at process startup; a test
-    // process must wire them itself or the bundle renders empty tool sets.
     static PORTS: std::sync::Once = std::sync::Once::new();
     PORTS.call_once(|| {
         tracedecay::register_runtime_ports().expect("runtime port registration");
@@ -725,6 +722,16 @@ assert calls[-1][2] == {}
 }
 
 #[test]
+fn generated_plugin_defaults_to_json_for_the_registered_format_tools() {
+    let names = serde_json::to_string(tracedecay_mcp::format_capable_tool_names()).unwrap();
+    run_generated_plugin_script(
+        "check_format_tools.py",
+        &format!("assert plugin.tools.JSON_FORMAT_TOOLS == frozenset({names})"),
+        "Hermes must recognize every format-capable tool in the MCP catalog",
+    );
+}
+
+#[test]
 fn generated_tools_bridge_preserves_message_kwargs_in_json_args() {
     run_generated_plugin_script(
         "check_tools_message_kwargs.py",
@@ -767,6 +774,10 @@ args = json.loads(calls[1][calls[1].index("--args") + 1])
 # `tracedecay_status` is format-capable, so the bridge defaults `format`;
 # nothing else (notably no `messages`) may leak into a call without kwargs.
 assert args == {"format": "json"}
+
+tools.call_tracedecay_tool("tracedecay_status", {"format": "markdown"})
+args = json.loads(calls[2][calls[2].index("--args") + 1])
+assert args == {"format": "markdown"}
 "#,
         "generated subprocess bridge should preserve messages kwargs in JSON args",
     );

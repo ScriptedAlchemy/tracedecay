@@ -74,7 +74,7 @@ function TableGrowthFleetCoverage({ coverage }: { coverage: DashboardCoverageV1 
   const complete = coverage.completeness === 'complete';
   return (
     <section
-      className="mx-4 mt-3 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-1 p-3"
+      className="mx-4 mt-3 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1 p-3"
       aria-label="Table growth coverage across all stores"
       data-table-growth-coverage={coverage.completeness}
     >
@@ -183,7 +183,7 @@ function TableGrowthPanel({
   const presentation = tableGrowthPresentation(growth);
   return (
     <section
-      className="rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 p-2.5"
+      className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 p-2.5"
       data-table-growth-state={growth.state}
       data-table-growth-tone={presentation.tone}
       // Every store card carries one of these regions, so the store name is
@@ -205,7 +205,7 @@ function TableGrowthPanel({
           {growth.significant_samples.map((sample) => (
             <li
               key={`${sample.table}:${sample.previous_observed_at}:${sample.current_observed_at}`}
-              className="rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-1 p-2 text-body"
+              className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1 p-2 text-body"
               data-table-growth-sample={sample.table}
             >
               <p className="flex flex-wrap items-baseline justify-between gap-2">

@@ -1569,6 +1569,10 @@ pub fn build_source_projection(
 
 /// Publishes one deterministic projection transition with exact source and
 /// prior-projection compare-and-set semantics.
+///
+/// An exact duplicate returns only the published projection, so a caller that
+/// keeps the state to publish a later transition against it must use this
+/// borrowed form.
 #[tracing::instrument(
     name = "store.external_source.apply_projection",
     level = "trace",

@@ -23,6 +23,7 @@ use lsp_types::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracedecay_daemon_protocol::{ConnectionLocalRequestSequence, FramePoll};
 use tracedecay_domain::ContentDigest;
@@ -31,10 +32,7 @@ use tracedecay_runtime_core::native_runtime::{NativeTask, NativeTaskOutcome};
 use tracedecay_runtime_core::path_safety::plain_host_path;
 
 use super::broker::{CodeDiagnostic, DiagnosticEvidenceUnavailable, DiagnosticSeverity};
-use super::error::{
-    AnalyzerCancellation as CancellationToken, AnalyzerResult as Result,
-    AnalyzerRuntimeError as TraceDecayError,
-};
+use super::error::{AnalyzerResult as Result, AnalyzerRuntimeError as TraceDecayError};
 use super::launch::{AnalyzerLaunch, resolve_analyzer_launch};
 use super::process::AnalyzerProcess;
 
@@ -347,10 +345,6 @@ impl LspRefreshError {
             Self::Transport { .. } => AnalyzerEvent::TransportFailed,
             Self::InvalidResponse { .. } => AnalyzerEvent::InvalidResponse,
         }
-    }
-
-    pub fn is_policy_retirement(&self) -> bool {
-        matches!(self, Self::NoPublication { .. })
     }
 }
 

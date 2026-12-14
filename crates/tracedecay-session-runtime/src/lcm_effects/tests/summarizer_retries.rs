@@ -9,8 +9,9 @@ use super::{ProjectSummarizerFixture, message, run_with_pinned_summarizer_bindin
 use crate::lcm_summary_convergence::{
     LcmSummaryConvergenceDisposition, run_summary_convergence_page,
 };
+use tracedecay_sessions::serving::SessionProjectionWorkerRetryClass;
+
 use crate::session_temporal_refresh_scheduler::registry::session_refresh_retry_delay;
-use crate::session_temporal_refresh_scheduler::wake::SessionTemporalRefreshRetryClass;
 
 async fn seed_session(database: &RegisteredGlobalDbLeaseV1, session_id: &str) {
     assert!(
@@ -113,9 +114,9 @@ fn a_summarizer_timeout_is_counted_then_converges_under_the_same_binding() {
         assert_eq!(retry.state, "retryable");
         assert_eq!(retry.failure_code.as_deref(), Some("deadline_exceeded"));
         assert_eq!(retry.failure_count, 7);
-        let delay = session_refresh_retry_delay(SessionTemporalRefreshRetryClass::Deadline, 7);
+        let delay = session_refresh_retry_delay(SessionProjectionWorkerRetryClass::Deadline, 7);
         assert_eq!(
-            session_refresh_retry_delay(SessionTemporalRefreshRetryClass::Deadline, u32::MAX),
+            session_refresh_retry_delay(SessionProjectionWorkerRetryClass::Deadline, u32::MAX),
             delay,
             "repeated failures stay within the existing backoff bound",
         );

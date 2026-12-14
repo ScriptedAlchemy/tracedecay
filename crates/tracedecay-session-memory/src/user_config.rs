@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::canonical_text::default_true;
 
-use tracedecay_automation::config::AutomationSettingsV1;
 use tracedecay_runtime_core::storage::{append_lock_path, retry_transient_file_op};
 
 /// User-level tracedecay configuration.
@@ -44,32 +43,13 @@ pub struct UserConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_catalog_profile: BTreeMap<String, String>,
 
-    /// Version that last ran `install` or `reinstall`. Used to trigger a
-    /// silent reinstall when the binary is upgraded.
-    #[serde(default)]
-    pub last_installed_version: String,
-
-    /// Version of the *previously running* tracedecay binary, recorded by
-    /// `tracedecay upgrade` / `channel switch` just before the binary is
-    /// replaced. The *new* binary reads this on startup and decides whether
-    /// reinstall is required for the transition (patch-only bumps are
-    /// no-ops; minor/major bumps re-register agents). Always updated to the
-    /// running version after the decision is made.
-    #[serde(default)]
-    pub previous_version: String,
-
-    /// Global defaults for self-improvement automation. Project/profile
-    /// dashboard sidecars may override these values.
-    #[serde(default, skip_serializing_if = "AutomationSettingsV1::is_default")]
-    pub automation: AutomationSettingsV1,
-
     /// Whether lifecycle hooks inject fact-store memory into agent context
     /// (session digests, prompt-gated recall, the Cursor memory rule).
     /// The `TRACEDECAY_MEMORY_INJECTION` env var overrides this at runtime.
     #[serde(default = "default_true")]
     pub memory_injection_enabled: bool,
 
-    /// Keys other profile readers own, preserved across saves.
+    /// Profile keys outside this config's typed fields, preserved across saves.
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, toml::Value>,
 }
@@ -83,9 +63,6 @@ impl Default for UserConfig {
             installed_agents: Vec::new(),
             agent_dashboard_enabled: BTreeMap::new(),
             agent_catalog_profile: BTreeMap::new(),
-            last_installed_version: String::new(),
-            previous_version: String::new(),
-            automation: AutomationSettingsV1::default(),
             memory_injection_enabled: true,
             extra: BTreeMap::new(),
         }
@@ -324,42 +301,11 @@ impl UserConfig {
             }
         })
     }
-
-    /// Saves only when the user-level config file already exists.
-    ///
-    /// This lets repo-local commands update an existing user profile without
-    /// creating one as an incidental side effect. A missing file is a no-op and
-    /// returns `Ok(())`; a present-but-corrupt file surfaces the same
-    /// [`ConfigSaveError::CorruptExisting`] as [`UserConfig::save`].
-    pub fn save_if_exists(&self, profile_root: &Path) -> std::result::Result<(), ConfigSaveError> {
-        if !Self::exists(profile_root) {
-            return Ok(());
-        }
-        self.save(profile_root)
-    }
-
-    /// Returns true when the user-level config file already exists.
-    pub fn exists(profile_root: &Path) -> bool {
-        config_path(profile_root).exists()
-    }
-
-    /// Marks `running` as fully installed by advancing both version markers,
-    /// returning whether anything changed. This is the single home of the
-    /// marker-advancement protocol: only a completed full agent install pass
-    /// (the startup silent reinstall, or `post-update`'s reinstall step) may
-    /// record its version here, so the next startup's maintenance knows the
-    /// work does not need repeating.
-    pub fn mark_version_installed(&mut self, running: &str) -> bool {
-        if self.previous_version == running && self.last_installed_version == running {
-            return false;
-        }
-        self.previous_version = running.to_string();
-        self.last_installed_version = running.to_string();
-        true
-    }
 }
 
 /// Parse a human-readable duration string like "15s" or "1m" into a Duration.
+///
+/// Reject overflow before converting an operator-supplied debounce to seconds.
 pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
     let s = s.trim();
     if let Some(secs) = s.strip_suffix('s') {
@@ -371,7 +317,8 @@ pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
         mins.trim()
             .parse::<u64>()
             .ok()
-            .map(|m| std::time::Duration::from_secs(m * 60))
+            .and_then(|m| m.checked_mul(60))
+            .map(std::time::Duration::from_secs)
     } else {
         s.parse::<u64>().ok().map(std::time::Duration::from_secs)
     }
@@ -396,6 +343,19 @@ mod tests {
         assert_eq!(parse_duration("abc"), None);
         assert_eq!(parse_duration(""), None);
         assert_eq!(parse_duration("1h"), None);
+    }
+
+    #[test]
+    fn parse_duration_rejects_minutes_that_overflow_their_second_count() {
+        // One minute more than fits in u64 seconds; unchecked `m * 60` wraps
+        // in the shipped build and panics in an assertion-enabled one.
+        assert_eq!(parse_duration("307445734561825861m"), None);
+        assert_eq!(parse_duration("18446744073709551615m"), None);
+        // The largest minute count whose seconds fit still parses exactly.
+        assert_eq!(
+            parse_duration("307445734561825860m"),
+            Some(std::time::Duration::from_secs(u64::MAX - 15))
+        );
     }
 
     #[test]
@@ -588,6 +548,48 @@ mod tests {
         assert!(saved.contains("[future_table]"));
         assert!(saved.contains("flag = true"));
         assert!(saved.contains("last_version_check_at = 3"));
+    }
+
+    #[test]
+    fn profile_save_preserves_retired_version_marker_values() {
+        let temp = TempDir::new().unwrap();
+        let profile = temp.path();
+        std::fs::write(
+            config_path(profile),
+            "previous_version = \"1.0.0\"\nlast_installed_version = \"1.1.0\"\n",
+        )
+        .unwrap();
+
+        let mut config = UserConfig::load(profile).unwrap();
+        config.last_version_check_at = 3;
+        config.save(profile).unwrap();
+
+        let saved = UserConfig::load(profile).unwrap();
+        assert_eq!(saved.extra["previous_version"].as_str(), Some("1.0.0"));
+        assert_eq!(
+            saved.extra["last_installed_version"].as_str(),
+            Some("1.1.0")
+        );
+        assert_eq!(saved.last_version_check_at, 3);
+    }
+
+    #[test]
+    fn save_preserves_an_automation_table_no_reader_owns() {
+        // The pinned snapshot owns automation settings. A profile save
+        // must still preserve the values of unowned tables.
+        let temp = TempDir::new().unwrap();
+        let profile = temp.path();
+        let path = config_path(profile);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[automation]\nenabled = true\n").unwrap();
+
+        let mut config = UserConfig::load(profile).expect("the table must not block a load");
+        config.last_version_check_at = 3;
+        config.save(profile).expect("save should succeed");
+
+        let saved = UserConfig::load(profile).unwrap();
+        assert_eq!(saved.extra["automation"]["enabled"].as_bool(), Some(true));
+        assert_eq!(saved.last_version_check_at, 3);
     }
 
     #[test]

@@ -22,7 +22,6 @@
  */
 import { useEffect, useState, type FormEvent } from 'react';
 import {
-  CodeIndexFreshnessPayloadV1Schema,
   RevisionPairUnionLayoutV1Schema,
   type RevisionPairChangeV1,
   type RevisionPairFileRegionV1,
@@ -31,6 +30,7 @@ import {
   type RevisionPairUnionLayoutV1,
 } from '../../contracts/generated.ts';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
+import { useCodeIndexFreshness } from '../../data/query/codeIndexFreshness.ts';
 import { authorizationState } from '../../ui/EnvelopeTruth.tsx';
 import { CenteredState, ReadSection } from '../../ui/ReadSection.tsx';
 import { StateChip } from '../../ui/StateChip.tsx';
@@ -55,11 +55,7 @@ export function CompareView({
   onSelectionChange: (selection: CompareSelection) => void;
 }) {
   const complete = isCompareSelectionComplete(selection);
-  const freshness = useEnvelope(
-    ['code-index', 'freshness', 'all'],
-    '/api/code-index/freshness',
-    CodeIndexFreshnessPayloadV1Schema,
-  );
+  const freshness = useCodeIndexFreshness({ staleTime: 60_000 });
   const indexed = indexedPrefill(envelopePayload(freshness.data)?.worktrees);
   const indexedBranch = indexed.status === 'unique' ? indexed.branch : undefined;
   const indexedRevision = indexed.status === 'unique' ? indexed.revision : undefined;
@@ -256,7 +252,7 @@ function SelectionForm({
         />
         <button
           type="submit"
-          className="min-h-[var(--touch-target-min)] rounded-[var(--radius-standard)] border border-edge-strong bg-surface-2 px-3 text-2xs text-text-primary hover:bg-surface-3"
+          className="min-h-[var(--touch-target-min)] rounded-[var(--radius-panel)] border border-edge-strong bg-surface-2 px-3 text-2xs text-text-primary hover:bg-surface-3"
         >
           Compare
         </button>
@@ -328,7 +324,7 @@ function Field({
         spellCheck={false}
         autoComplete="off"
         className={cn(
-          'min-h-[var(--touch-target-min)] min-w-0 max-w-full break-all rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-0 px-2 text-2xs text-text-primary placeholder:text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
+          'min-h-[var(--touch-target-min)] min-w-0 max-w-full break-all rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-0 px-2 text-2xs text-text-primary placeholder:text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
           mono && 'td-value',
         )}
       />

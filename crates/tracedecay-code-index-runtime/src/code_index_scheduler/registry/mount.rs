@@ -389,6 +389,7 @@ impl CodeIndexSchedulerRegistryV1 {
             store_root,
             CodeGraphActivationAuthorityV1::Memory {
                 policy: Arc::new(AtomicBool::new(true)),
+                seated: Arc::new(RwLock::new(None)),
             },
             crate::config::registry_default_index_path_policy(),
             None,
@@ -410,6 +411,7 @@ impl CodeIndexSchedulerRegistryV1 {
             store_root,
             CodeGraphActivationAuthorityV1::Memory {
                 policy: Arc::new(AtomicBool::new(policy.is_enabled())),
+                seated: Arc::new(RwLock::new(None)),
             },
             crate::config::registry_default_index_path_policy(),
             None,

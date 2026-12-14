@@ -49,7 +49,8 @@ fn append_reopen_ack_and_reopen_are_exact() {
 
     let (mut spool, report) = HostAdmissionSpool::open(temp.path(), bounds()).unwrap();
     assert_eq!(report.pending_records, 2);
-    assert_eq!(spool.ack(1).unwrap().payload, b"one");
+    assert_eq!(spool.ack_through(1).unwrap(), 1);
+    spool.publish_acknowledgements().unwrap();
     drop(spool);
 
     let (spool, report) = HostAdmissionSpool::open(temp.path(), bounds()).unwrap();
@@ -265,7 +266,7 @@ fn mid_file_corruption_survives_restart_without_byte_loss() {
     assert_eq!(spool.pending_records()[0].payload, b"keep");
     assert_eq!(fs::read(&records).unwrap(), forensic);
     assert!(matches!(
-        spool.ack(first.seq),
+        spool.ack_through(first.seq),
         Err(SpoolError::Corrupted { .. })
     ));
 }
@@ -491,7 +492,8 @@ fn durable_ack_watermark_hides_retained_physical_prefix() {
     spool.append("b", b"two").unwrap();
     let records = temp.path().join(RECORDS_FILE);
     let before_ack = fs::read(&records).unwrap();
-    spool.ack(1).unwrap();
+    spool.ack_through(1).unwrap();
+    spool.publish_acknowledgements().unwrap();
     // Model crash after metadata watermark while retained physical prefix
     // still contains the acknowledged frame (lazy compaction / failed compact).
     fs::write(&records, before_ack).unwrap();
@@ -508,7 +510,8 @@ fn repeated_meta_and_compaction_replacement_is_portable() {
     let (temp, mut spool) = open_temp();
     spool.append("a", b"one").unwrap();
     spool.append("b", b"two").unwrap();
-    spool.ack(1).unwrap();
+    spool.ack_through(1).unwrap();
+    spool.publish_acknowledgements().unwrap();
     spool.append("c", b"three").unwrap();
     drop(spool);
 
@@ -540,14 +543,21 @@ fn overflow_and_ack_dispositions_are_stable() {
         ))
     );
     spool.append("a", b"one").unwrap();
-    spool.append("b", b"two").unwrap();
+    let gap = spool.append("b", b"two").unwrap();
+    spool.append("c", b"three").unwrap();
+    spool
+        .quarantine(gap.seq, TerminalReason::MalformedPayload)
+        .unwrap();
+    // The quarantined sequence is no longer pending, so a watermark naming it
+    // cannot be a prefix of the retained records.
     assert_eq!(
-        spool.ack(2),
+        spool.ack_through(gap.seq),
         Err(SpoolError::AckOutOfOrder {
             expected: 1,
-            got: 2
+            got: gap.seq
         })
     );
+    assert_eq!(pending_seqs(&spool), vec![1, 3]);
     drop(temp);
 }
 
@@ -594,7 +604,6 @@ fn ambiguous_append_failure_blocks_every_mutation_until_reopen() {
         persisted.append_intent.as_ref().map(|intent| intent.seq),
         Some(1)
     );
-    assert_eq!(spool.ack(1), Err(SpoolError::AppendRecoveryRequired));
     assert_eq!(
         spool.ack_through(1),
         Err(SpoolError::AppendRecoveryRequired)

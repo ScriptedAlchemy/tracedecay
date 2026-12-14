@@ -200,17 +200,6 @@ pub enum SourceLinesResult {
     },
 }
 
-/// Reference-only graph impact returned by the Plan-05 query kernel. The
-/// kernel supplies canonical occurrence and anchor identities; adapters never
-/// reconstruct the graph from source text or edge tables.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GraphImpactResult {
-    pub affected_files: Vec<FileOccurrenceId>,
-    pub affected_callers: Vec<SymbolOccurrenceId>,
-    pub evidence_anchors: Vec<RetrievalAnchorId>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AffectedTestsRequest {

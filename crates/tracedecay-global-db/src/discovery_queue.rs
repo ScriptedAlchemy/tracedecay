@@ -46,28 +46,15 @@ fn exclusive_prefix_range(prefix: &str) -> Result<(String, String), String> {
     Ok((prefix.to_owned(), upper))
 }
 
-fn path_bytes(path: &Path) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        path.as_os_str().as_bytes().to_vec()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        path.as_os_str()
-            .encode_wide()
-            .flat_map(u16::to_le_bytes)
-            .collect()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        path.to_string_lossy().as_bytes().to_vec()
-    }
-}
-
 fn queue_key(prefix: &str, path: &Path) -> String {
-    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(path_bytes(path)))
+    #[cfg(any(unix, windows))]
+    let native_path = tracedecay_runtime_core::os_str_bytes::native_os_str_bytes(path.as_os_str());
+    // Unsupported platforms retain the queue's historical lossy key and
+    // strict UTF-8 decoder below.
+    #[cfg(not(any(unix, windows)))]
+    let native_path = path.to_string_lossy().as_bytes().to_vec();
+
+    format!("{prefix}{}", URL_SAFE_NO_PAD.encode(native_path))
 }
 
 fn decode_path(prefix: &str, key: &str) -> Result<PathBuf, String> {
@@ -77,30 +64,28 @@ fn decode_path(prefix: &str, key: &str) -> Result<PathBuf, String> {
     let bytes = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|error| format!("decode host discovery queue path: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt as _;
-        Ok(std::ffi::OsString::from_vec(bytes).into())
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStringExt as _;
-        if bytes.len() % 2 != 0 {
-            return Err("host discovery queue Windows path has an odd byte count".to_owned());
-        }
-        let wide = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|chunk| u16::from_le_bytes(*chunk))
-            .collect::<Vec<_>>();
-        Ok(std::ffi::OsString::from_wide(&wide).into())
-    }
     #[cfg(not(any(unix, windows)))]
     {
-        String::from_utf8(bytes)
+        // This queue predates the canonical native decoder and uses lossy
+        // keys there; retain its strict UTF-8 decoder.
+        return String::from_utf8(bytes)
             .map(PathBuf::from)
-            .map_err(|error| format!("decode host discovery queue UTF-8: {error}"))
+            .map_err(|error| format!("decode host discovery queue UTF-8: {error}"));
+    }
+
+    #[cfg(any(unix, windows))]
+    {
+        tracedecay_runtime_core::os_str_bytes::native_os_str_from_bytes(
+            tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
+            bytes,
+        )
+        .map(PathBuf::from)
+        .map_err(|error| match error {
+            tracedecay_runtime_core::os_str_bytes::NativeOsStrDecodeError::OddByteLength => {
+                "host discovery queue Windows path has an odd byte count".to_owned()
+            }
+            error => format!("decode host discovery queue path: {error}"),
+        })
     }
 }
 

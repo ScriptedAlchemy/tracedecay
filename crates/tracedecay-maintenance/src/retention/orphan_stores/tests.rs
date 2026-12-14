@@ -9,7 +9,7 @@ use super::collection::{
     durable_database_inventory, open_verified_store, unbounded_deadline,
 };
 use super::fence::{capture_store_content_fence, capture_store_directory_fence};
-use super::pages::walk_store_stats;
+use super::pages::{newest_mtime_secs_controlled, walk_store_stats, walk_store_stats_controlled};
 use super::*;
 use tracedecay_global_db::RegisteredGlobalDb;
 use tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime;

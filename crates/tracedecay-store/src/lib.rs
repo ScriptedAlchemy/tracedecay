@@ -32,15 +32,14 @@ pub mod session;
 pub mod transcript;
 
 pub use canonical_body::{
-    BODY_REF_KEY, CANONICAL_BODIES_TABLE_SQL, CanonicalBodyError, ENCODING_DEFLATE,
-    ENCODING_IDENTITY, INLINE_BODY_BYTES, LOAD_CANONICAL_BODY_SQL, StoredCanonicalBody,
-    UPSERT_CANONICAL_BODY_SQL, collect_body_refs, hydrate_json_value, parse_stored_observation,
-    slim_json_value, slim_stored_json, stored_json_needs_hydrate, unpack_body,
+    BODY_REF_KEY, CANONICAL_BODIES_TABLE_SQL, CanonicalBodyError, INLINE_BODY_BYTES,
+    LOAD_CANONICAL_BODY_SQL, StoredCanonicalBody, UPSERT_CANONICAL_BODY_SQL, collect_body_refs,
+    parse_stored_observation, slim_json_value, slim_stored_json, stored_json_needs_hydrate,
+    unpack_body,
 };
 pub use canonical_projection::{
-    EDITED_FILES_KEY, SPAWNED_SESSIONS_KEY, TOOL_USE_ID_KEY, canonical_fact_text,
-    derive_canonical_projection, message_metadata_with_envelope, session_project_fields,
-    workflow_semantic_kind,
+    EDITED_FILES_KEY, SPAWNED_SESSIONS_KEY, TOOL_USE_ID_KEY, derive_canonical_projection,
+    message_metadata_with_envelope, session_project_fields, workflow_semantic_kind,
 };
 pub use codex_goal_context::{
     CodexGoalContext, CodexGoalContextCorrelation, CodexGoalContextSource,
@@ -157,9 +156,9 @@ pub use projection::{
     PROVIDER_USAGE_PROJECTOR_VERSION, ProjectedObservation, ProjectionBatchItem,
     ProjectionCheckpoint, ProjectionDrainBatch, ProjectionPersistOutcome, ProjectionProvenance,
     ProjectionRebuildOutcome, ProjectionSkipReason, ProjectionStoreError, ProjectionStoreResult,
-    SESSION_MESSAGE_PROJECTOR_VERSION, SESSION_MESSAGE_PROJECTOR_VERSION_V7,
-    SessionMessageProjection, WorkflowFactProjection, WorkflowFactRecord, durable_error_detail,
-    error_chain_is_sqlite_disk_image_corrupt, message_output_digest,
+    SESSION_MESSAGE_PROJECTOR_VERSION, SessionMessageProjection, WorkflowFactProjection,
+    WorkflowFactRecord, durable_error_detail, error_chain_is_sqlite_disk_image_corrupt,
+    message_output_digest,
 };
 pub use provider_descriptor::{
     TOOL_CALL_ID_COVERAGE_KEY, TOOL_CALL_IDS_HOST_UNRECORDED, ToolMetadataNormalizer,
@@ -174,9 +173,7 @@ pub use retrieval_anchor::{
 };
 pub use runtime::{
     AdmissionConfigV1, AuthorityEpoch, BACKGROUND_BATCH_MAX_BYTES, BACKGROUND_BATCH_MAX_OPERATIONS,
-    BatchBudgetV1, BrainId, BrainNodeId, CodeReadOperationV1, CodeReadResultV1,
-    CodeRecoveryCandidatesPageV1, CodeRecoveryCandidatesQueryV1, CodeRecoveryRepositoriesPageV1,
-    CodeRecoveryRepositoriesQueryV1, CodeShardScopeV1, CommandDigestV1, CommitSequenceV1,
+    BatchBudgetV1, BrainId, BrainNodeId, CodeShardScopeV1, CommandDigestV1, CommitSequenceV1,
     ConsistencyModeV1, CorruptionClassV1, DiagnosticReadOperationV1, DiagnosticReadResultV1,
     DurabilityClassV1, ExternalSourceReadOperationV1, ExternalSourceReadResultV1,
     FOREGROUND_BATCH_MAX_BYTES, FOREGROUND_BATCH_MAX_OPERATIONS, FactReadOperationV1,

@@ -13,6 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
+use tracedecay_application::git_intelligence::NativeGitIntelligence;
 use tracedecay_domain::{
     DomainError, GitBlobExpectationV1, GitFileModeV1, GitHeadStateV1, GitIndexEntryExpectationV1,
     GitIndexPreviewDispositionV1, GitIndexPreviewV1, GitOidV1, HunkDirectionV1, HunkRefV1,
@@ -39,8 +40,7 @@ mod tests;
 pub(crate) use patch::PatchDigestMaterial;
 pub use patch::ValidatedIndexPatch;
 use process::{
-    current_operation_state, git_command, joined_patch_bytes, parse_git_oid, sync_parent_directory,
-    worktree_mode,
+    git_command, joined_patch_bytes, parse_git_oid, sync_parent_directory, worktree_mode,
 };
 
 #[derive(Debug, Error)]
@@ -634,7 +634,7 @@ impl FixedGitIndexRunner {
             || self.git_version().ok().as_deref() != snapshot.git_version.as_deref()
             || snapshot.adapter_revision.as_deref() != Some(GIT_INDEX_ADAPTER_REVISION)
             || self.head_state().ok().as_ref() != Some(&snapshot.head)
-            || current_operation_state(&self.git_dir) != snapshot.operation_state
+            || NativeGitIntelligence::operation_state(&self.git_dir) != snapshot.operation_state
             || self.configuration_digest().ok().as_ref() != snapshot.configuration_digest.as_ref()
             || self.attributes_digest().ok().as_ref() != snapshot.attributes_digest.as_ref()
             || self.sparse_digest().ok().as_ref() != snapshot.sparse_digest.as_ref()

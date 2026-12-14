@@ -49,7 +49,9 @@ use tracedecay_application::lsp_runtime::DaemonLspSessionFactory;
 use tracedecay_application::operation_stream::OperationKind;
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
 use tracedecay_code_index_runtime::project_reads::code_index_disabled_for_scope;
-use tracedecay_contracts::context_scout::ContextScoutDeliveryOutcomeV1;
+use tracedecay_contracts::context_scout::{
+    ContextScoutDeliveryOutcomeV1, ContextScoutServiceStateV1, ContextScoutSuppressionV1,
+};
 use tracedecay_contracts::feedback::observations::{
     FeedbackDeliveryRouteV1, FeedbackOperationV1, FeedbackOutcomeV1, FeedbackSourceEventV1,
 };
@@ -78,6 +80,7 @@ use tracedecay_hooks::{
     HookConfigurationFileReaderV1, HookConfigurationReadOutcomeV1, HookConfigurationSubscriberV1,
     HookFeedbackRollbackSwitchV1, hook_configuration_path,
 };
+use tracedecay_lsp::analyzer::broker::AdmittedLspProvider;
 use tracedecay_lsp::{
     DiagnosticTrigger, FeedbackCycleRequest, FeedbackCycleRuntimePort, LspRuntimeFailure,
     LspRuntimeFuture,
@@ -97,8 +100,7 @@ use tracedecay_agent_hosts::agents::context_scout::intent_pass::{
 };
 use tracedecay_agent_hosts::agents::context_scout::owner::ProjectContextScoutOwnerV1;
 use tracedecay_agent_hosts::agents::context_scout::{
-    ContextScoutDeliverySelectionInputV1, ContextScoutRuntimeOutcomeV1, ContextScoutServiceStateV1,
-    ContextScoutSuppressionV1, ContextScoutTriggerV1,
+    ContextScoutDeliverySelectionInputV1, ContextScoutRuntimeOutcomeV1, ContextScoutTriggerV1,
 };
 use tracedecay_daemon_service::RegisteredDeliveryReadAuthorityV1;
 use tracedecay_daemon_service::context_scout_lifecycle::{
@@ -237,8 +239,7 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
         expected_generation: Option<&tracedecay_domain::CodeGenerationId>,
         remote_mode: AdvisoryRemoteReadMode,
     ) -> std::result::Result<ProjectOpenAdvisoryCycleExecutionV1, LspRuntimeFailure> {
-        follow_checkout_head(&self.producer).await;
-        let pin = self.producer.feedback_cycle.read().await.clone();
+        let pin = current_feedback_pin(&self.producer).await?;
         let lsp_input = pin.runtime.lsp_input();
         let invocation = lsp_input(request).await?;
         if expected_generation.is_some_and(|expected| {
@@ -535,8 +536,9 @@ impl DaemonAdvisoryCycleInvocationPort for ProjectOpenAdvisoryFeedbackCycleV1 {
             if context.deadline().is_elapsed_at(now_micros()) {
                 return GitHubReviewRefreshOutcomeV1::Unavailable;
             }
-            follow_checkout_head(&self.producer).await;
-            let pin = self.producer.feedback_cycle.read().await.clone();
+            let Ok(pin) = current_feedback_pin(&self.producer).await else {
+                return GitHubReviewRefreshOutcomeV1::Unavailable;
+            };
             if expected_head_commit_id != &pin.feedback_scope.head_commit_id {
                 return GitHubReviewRefreshOutcomeV1::Stale;
             }
@@ -633,8 +635,14 @@ impl DaemonAdvisoryCycleInvocationPort for ProjectOpenAdvisoryFeedbackCycleV1 {
         request: DaemonFeedbackProximityInvocationRequest,
     ) -> DaemonFeedbackProximityInvocationFuture<'_> {
         Box::pin(async move {
-            follow_checkout_head(&self.producer).await;
-            let pin = self.producer.feedback_cycle.read().await.clone();
+            let pin = current_feedback_pin(&self.producer)
+                .await
+                .map_err(|failure| {
+                    ApplicationProblem::unavailable(SafeDiagnostic {
+                        code: "feedback.proximity.scope-unavailable".to_owned(),
+                        message: format!("Feedback scope is unavailable ({})", failure.class()),
+                    })
+                })?;
             invoke_feedback_proximity(
                 &self.producer.graph,
                 &self.producer.scope,
@@ -946,33 +954,50 @@ fn followable_checkout_scope_at(
     resolve_project_feedback_scope_v1(project_root, scope).ok()
 }
 
-/// Moves the feedback pin to the checkout's current head commit before a
-/// cycle reads it. Project open resolves the scope once; without this the
-/// pin, and every hook notice it publishes, stays on that commit until the
-/// daemon restarts. A failed move keeps the previous pin and is retried by
-/// the next cycle.
-async fn follow_checkout_head(producer: &ProjectOpenScoutProducerV1) {
-    let Ok(current) = producer
+/// A failed refresh leaves the old registration alive for its existing users,
+/// but a new request must never use that registration for a different HEAD.
+async fn current_feedback_pin(
+    producer: &ProjectOpenScoutProducerV1,
+) -> std::result::Result<ProjectOpenFeedbackCyclePinV1, LspRuntimeFailure> {
+    let current = producer
         .graph
         .configuration_runtime()
         .client()
         .current()
         .await
-    else {
-        return;
+        .map_err(|_| LspRuntimeFailure::new("feedback-cycle-current-configuration"))?;
+    let scope = followable_checkout_scope(producer)
+        .ok_or_else(|| LspRuntimeFailure::new("feedback-cycle-current-head"))?;
+    let matches = |pin: &ProjectOpenFeedbackCyclePinV1| {
+        &pin.revision_id == current.revision_id() && pin.feedback_scope == scope
     };
-    let current = ConfigurationCurrentStateV1 {
-        revision_id: current.revision_id().clone(),
-        snapshot: current.snapshot().clone(),
-    };
-    if let Err(error) = refresh_feedback_cycle(producer, current).await {
+    {
+        let pin = producer.feedback_cycle.read().await;
+        if matches(&pin) {
+            return Ok(pin.clone());
+        }
+    }
+    refresh_feedback_cycle(
+        producer,
+        ConfigurationCurrentStateV1 {
+            revision_id: current.revision_id().clone(),
+            snapshot: current.snapshot().clone(),
+        },
+    )
+    .await
+    .inspect_err(|error| {
         tracing::warn!(
             target: "tracedecay::feedback_advisory_cycle",
             project = %producer.project_root.display(),
             reason = error.class(),
             "feedback scope could not follow the checkout head"
         );
+    })?;
+    let pin = producer.feedback_cycle.read().await;
+    if !matches(&pin) {
+        return Err(LspRuntimeFailure::new("feedback-cycle-scope-superseded"));
     }
+    Ok(pin.clone())
 }
 
 #[expect(
@@ -1012,8 +1037,11 @@ async fn refresh_feedback_cycle(
         .diagnostic_broker
         .lock()
         .await
-        .mounted_providers_for_files(&indexed_files)
-        .await;
+        .admitted_providers_for_files(&indexed_files)
+        .await
+        .iter()
+        .filter_map(AdmittedLspProvider::mounted)
+        .collect();
     let provider_seed =
         tracedecay_code_index_runtime::code_index_scheduler::feedback_document_identity_from_generation(
             indexed_generation,
@@ -1713,8 +1741,11 @@ async fn run_production_intent_cycle(
         return HookOrchestrationWorkOutcomeV1::RetryableFailure;
     };
     let observed_at = now_micros();
-    follow_checkout_head(&producer).await;
-    let feedback_scope = producer.feedback_cycle.read().await.feedback_scope.clone();
+    let Ok(feedback) = current_feedback_pin(&producer).await else {
+        log_scout_intent_outcome(project_root, &request, "feedback_scope_unavailable");
+        return HookOrchestrationWorkOutcomeV1::RetryableFailure;
+    };
+    let feedback_scope = feedback.feedback_scope;
     let Some(context) = daemon_owned_project_source_access_at(
         &producer.scope,
         project_root,

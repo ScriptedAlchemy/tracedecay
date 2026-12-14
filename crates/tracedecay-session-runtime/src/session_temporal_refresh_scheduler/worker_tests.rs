@@ -24,9 +24,8 @@ use super::projector::{
 };
 use super::registry::{SessionTemporalRefreshPassReport, SessionTemporalRefreshSchedulerRegistry};
 use super::wake::{
-    HistoricalAdmissionView, SESSION_HISTORY_IMPORT_PAUSED_REASON,
-    SessionTemporalRefreshRetryClass, SessionTemporalRefreshWake, SessionTemporalRefreshWakeState,
-    enabled_idle_notification,
+    HistoricalAdmissionView, SESSION_HISTORY_IMPORT_PAUSED_REASON, SessionTemporalRefreshWake,
+    SessionTemporalRefreshWakeState, enabled_idle_notification,
 };
 use super::worker::{
     apply_refresh_effect, history_idle_recheck_at, run_session_temporal_refresh_pass,
@@ -37,6 +36,7 @@ use tracedecay_sessions::ProviderPassUnits;
 use tracedecay_sessions::serving::{
     SessionConvergenceState, SessionHistoryProgressState, SessionProjectionServingState,
     SessionProjectionServingStatusPort, SessionProjectionStaleReason,
+    SessionProjectionWorkerRetryClass,
 };
 
 #[test]
@@ -299,7 +299,7 @@ async fn retryable_recovery_stops_the_pass_and_preserves_unattempted_work() {
     assert_eq!(report.deadline_errors, 1);
     assert_eq!(
         report.retry_class,
-        Some(SessionTemporalRefreshRetryClass::Deadline)
+        Some(SessionProjectionWorkerRetryClass::Deadline)
     );
     assert_eq!(report.backlog, Some(2));
     assert_eq!(state.pending_recovery_operations().len(), 1);

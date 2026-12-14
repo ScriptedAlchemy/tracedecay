@@ -21,6 +21,7 @@ use tracedecay_temporal_query::ranking::DiversityLimits;
 use tracedecay_temporal_query::resolution::SummaryLineageRejection;
 use tracedecay_temporal_query::snapshot::{
     TemporalAuthorizedRoot, TemporalCandidateFilterV1, TemporalRetrievalScope,
+    TemporalSnapshotRequest,
 };
 use tracedecay_temporal_query::{TemporalKernelError, TemporalKernelResult};
 
@@ -178,7 +179,6 @@ impl SessionCursorRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionTemporalQuery {
     cursor_request: SessionCursorRequest,
-    session_id: SessionId,
     retrieval_scope: SessionRetrievalScope,
     provider: Option<String>,
     query: String,
@@ -198,7 +198,7 @@ pub struct SessionTemporalQuery {
 impl SessionTemporalQuery {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        session_id: SessionId,
+        retrieval_scope: SessionRetrievalScope,
         provider: Option<String>,
         query: impl Into<String>,
         cursor: Option<String>,
@@ -228,10 +228,8 @@ impl SessionTemporalQuery {
         {
             return Err(SessionTemporalQueryError::InvalidEstimatorVersion);
         }
-        let retrieval_scope = SessionRetrievalScope::Session(session_id.clone());
         Ok(Self {
             cursor_request: SessionCursorRequest::new(INTERNAL_SESSION_RETRIEVAL_OPERATION),
-            session_id,
             retrieval_scope,
             provider,
             query: query.into(),
@@ -270,15 +268,6 @@ impl SessionTemporalQuery {
     }
 
     #[must_use]
-    pub fn with_retrieval_scope(mut self, retrieval_scope: SessionRetrievalScope) -> Self {
-        if let SessionRetrievalScope::Session(session_id) = &retrieval_scope {
-            self.session_id = session_id.clone();
-        }
-        self.retrieval_scope = retrieval_scope;
-        self
-    }
-
-    #[must_use]
     pub fn with_compatibility_filter_digest(mut self, digest: String) -> Self {
         self.compatibility_filter_digest = Some(digest);
         self
@@ -294,10 +283,6 @@ impl SessionTemporalQuery {
     pub fn with_direct_anchor(mut self, anchor_id: RetrievalAnchorId) -> Self {
         self.direct_anchor = Some(anchor_id);
         self
-    }
-
-    pub fn session_id(&self) -> &SessionId {
-        &self.session_id
     }
 
     pub fn retrieval_scope(&self) -> &SessionRetrievalScope {
@@ -432,13 +417,12 @@ where
         let authorization = SessionScopeAuthorizationRequest::new(
             context.actor().clone(),
             binding.identity().clone(),
-            query.session_id.clone(),
+            query.retrieval_scope.clone(),
             query.provider.clone(),
             query.temporal_mode,
             query.grain,
             SessionAccess::Hydrate,
         )
-        .map(|request| request.with_retrieval_scope(query.retrieval_scope.clone()))
         .map_err(|_| SessionExecutionAdmissionFailure::Unavailable)?;
         let grant = self
             .authorizer
@@ -485,8 +469,8 @@ where
         if binding.cancellation().is_cancelled() || context.cancellation().is_cancelled() {
             control.cancel();
         }
-        let snapshot_request = tracedecay_temporal_query::snapshot::TemporalSnapshotRequest::new(
-            query.session_id.clone(),
+        let snapshot_request = TemporalSnapshotRequest::new(
+            temporal_retrieval_scope(grant.scope().retrieval_scope()),
             root_digest,
             request_digest,
             access_digest,
@@ -498,9 +482,6 @@ where
         .and_then(|request| {
             temporal_authorized_root(grant.scope().authorized_root().identity())
                 .and_then(|root| request.with_authorized_root(root))
-        })
-        .map(|request| {
-            request.with_retrieval_scope(temporal_retrieval_scope(&query.retrieval_scope))
         })
         .and_then(|request| request.with_provider_scope(query.provider.clone()))
         .map_err(|_| SessionExecutionAdmissionFailure::Unavailable)?
@@ -1246,7 +1227,7 @@ mod tests {
     use tracedecay_temporal_query::ranking::RankedCandidate;
     use tracedecay_temporal_query::resolution::{SummaryOmission, ValidatedAuthorization};
     use tracedecay_temporal_query::snapshot::{
-        KernelVersions, TemporalExecutionSnapshot, TemporalSnapshotRequest, TemporalWatermarks,
+        KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
     };
 
     use super::*;
@@ -1273,7 +1254,7 @@ mod tests {
     ) -> SessionRetrievalOutcome<TemporalKernelResult> {
         let snapshot = TemporalExecutionSnapshot::new_authorized(
             TemporalSnapshotRequest::new(
-                SessionId::new("session.mapping").unwrap(),
+                TemporalRetrievalScope::Session(SessionId::new("session.mapping").unwrap()),
                 digest('0'),
                 digest('1'),
                 digest('2'),
@@ -1296,6 +1277,7 @@ mod tests {
             },
             None,
             ValidatedAuthorization::Authorized,
+            None,
         )
         .unwrap();
         let omissions = page

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tracedecay_domain::{CopyProofV1, ObservationId, UserProfileId};
+use tracedecay_graph_db::NeverCancelled;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
@@ -109,18 +110,19 @@ fn store_with(
 ) -> SessionRelationGraphStore {
     let store = crate::relations::memory_relation_store();
     for (session_id, generation, summaries, logical_copies) in projections {
+        let projection = SessionRelationProjection {
+            scope: scope(),
+            session_id: SessionId::new(session_id).expect("session"),
+            generation,
+            summaries,
+            logical_copies,
+            thread_hierarchy: Vec::new(),
+            agent_hierarchy: Vec::new(),
+            parent_session_id: None,
+            workflow_agents: Vec::new(),
+        };
         store
-            .replace(&SessionRelationProjection {
-                scope: scope(),
-                session_id: SessionId::new(session_id).expect("session"),
-                generation,
-                summaries,
-                logical_copies,
-                thread_hierarchy: Vec::new(),
-                agent_hierarchy: Vec::new(),
-                parent_session_id: None,
-                workflow_agents: Vec::new(),
-            })
+            .replace_with_cancellation(&projection, Arc::new(NeverCancelled))
             .expect("relation projection");
     }
     store
@@ -137,25 +139,24 @@ fn occurrence(session_id: &str, source: &str, generation: u64, seed: &str) -> Ra
 
 /// Two sessions frozen at different generations under one authorized root.
 fn two_session_snapshot() -> TemporalExecutionSnapshot {
-    root_snapshot_with_mode(99, None, TemporalModeV1::Forensic)
-        .with_participant_manifest(
-            TemporalParticipantManifest::new(vec![
-                participant("session-a", "claude", 1),
-                participant("session-b", "codex", 2),
-            ])
-            .expect("participant manifest"),
-        )
-        .expect("root snapshot")
+    root_snapshot_with_mode(
+        99,
+        TemporalModeV1::Forensic,
+        vec![
+            participant("session-a", "claude", 1),
+            participant("session-b", "codex", 2),
+        ],
+    )
 }
 
 /// A production-sized record page: 64 items plus the lookahead candidate.
 fn full_page_request() -> PageRequest {
-    PageRequest::for_test(64, 64 * 1024, 8 * 1024, 64, 512)
+    initial_record_request(64, 64 * 1024, 8 * 1024)
 }
 
 /// Relation budget of three: `page_item_limit` two plus the lookahead.
 fn three_relation_request() -> PageRequest {
-    PageRequest::for_test(2, 64 * 1024, 8 * 1024, 2, 512)
+    initial_record_request(2, 64 * 1024, 8 * 1024)
 }
 
 fn exhausted(limit: u64) -> TemporalPortError {
@@ -215,10 +216,10 @@ fn a_mixed_window_matches_per_candidate_hydration_with_one_read_per_group() {
     ]);
     let snapshot = two_session_snapshot();
     let mut summary_candidate = occurrence("session-a", "claude", 1, "summary");
-    summary_candidate.channel = CandidateChannel::Summary;
+    summary_candidate.channel = TemporalCandidateChannelV1::Summary;
     summary_candidate.retriever_record_id = "summary-a".to_string();
     let mut span_candidate = occurrence("session-b", "codex", 2, "span");
-    span_candidate.channel = CandidateChannel::Span;
+    span_candidate.channel = TemporalCandidateChannelV1::Span;
     let candidates = vec![
         occurrence("session-a", "claude", 1, "a-copied"),
         occurrence("session-b", "codex", 2, "b-plain"),

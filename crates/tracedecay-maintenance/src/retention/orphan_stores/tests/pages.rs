@@ -739,11 +739,40 @@ fn cancelled_mtime_and_size_walks_stop_before_descending() {
         newest_mtime_secs_controlled(&data_root, control),
         Err(CollectionFailureKind::Cancelled)
     );
-    assert_eq!(
-        dir_size_bytes_controlled(&data_root, control),
+    assert!(matches!(
+        walk_store_stats_controlled(&data_root, control),
         Err(CollectionFailureKind::Cancelled)
-    );
+    ));
     assert!(data_root.join("a/b/c/payload.bin").is_file());
+}
+
+/// An admitted walk reports the same age and size as the census walk, from
+/// one traversal, with nested payloads billed and symlinks never followed.
+#[test]
+fn admitted_walk_reports_age_and_size_like_the_census_walk() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let data_root = tmp.path().join("deep");
+    std::fs::create_dir_all(data_root.join("a/b")).unwrap();
+    std::fs::write(data_root.join("top.bin"), vec![1_u8; 100]).unwrap();
+    std::fs::write(data_root.join("a/b/payload.bin"), vec![3_u8; 4096]).unwrap();
+    let outside = tmp.path().join("outside.bin");
+    std::fs::write(&outside, vec![9_u8; 1 << 20]).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, data_root.join("a/outside-link")).unwrap();
+    let cancellation = CancellationToken::new();
+    let control = CollectionControl::new(&cancellation, functional_sweep_deadline());
+
+    let admitted = walk_store_stats_controlled(&data_root, control).unwrap();
+    let census = walk_store_stats(&data_root);
+
+    assert_eq!(admitted.size_bytes, 4196);
+    assert_eq!(admitted.size_bytes, census.size_bytes);
+    assert!(admitted.newest_mtime_secs > 0);
+    assert_eq!(admitted.newest_mtime_secs, census.newest_mtime_secs);
+    assert_eq!(
+        newest_mtime_secs_controlled(&data_root, control),
+        Ok(census.newest_mtime_secs)
+    );
 }
 
 #[tokio::test]

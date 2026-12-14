@@ -1302,10 +1302,9 @@ async fn lcm_status_cli_bridge_accepts_json_args() {
     let project_arg = cg.project_root().display().to_string();
     close_test_graph(cg).await;
     let _daemon = common::spawn_tracedecay_daemon(&home);
-    // `tracedecay tool` still returns the typed warming state
-    // from `call_default_tool_within` without an internal project-open retry
-    // (unlike the typed application-surface CLI path). Waiting that documented
-    // retryable state out is the client protocol for this bridge.
+    // A cold daemon answers `application.runtime.mounting` while the project
+    // opens. The retained CLI path re-sends that refusal until its own
+    // deadline, so a nonzero exit here means the open outlasted that deadline.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let output = loop {
         let mut command = std::process::Command::new(crate::common::tracedecay_bin());

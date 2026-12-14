@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tracedecay_contracts::clock::now_micros;
 use tracing::Instrument;
 
+use crate::observation_projection;
+
 use tracedecay_domain::{
     CanonicalObservationIdV1, DurableObservationV1, EvidenceAvailabilityV1,
     GenerationBoundRepositoryProvenanceV1, ManifestDigest, ObservationCollisionOutcomeV1,
@@ -2358,7 +2360,7 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         require_no_retired_orchestration(&self.database, "project observation")
             .await
             .map_err(projection_runtime_error)?;
-        crate::project_observation(&self.database, observation_id).await
+        observation_projection::project_observation(&self.database, observation_id).await
     }
 
     async fn project_queued_observations(
@@ -2368,7 +2370,7 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         require_no_retired_orchestration(&self.database, "project queued observations")
             .await
             .map_err(projection_runtime_error)?;
-        crate::project_queued_observations(&self.database, max)
+        observation_projection::project_queued_observations(&self.database, max)
             .await
             .map(Some)
     }
@@ -2398,7 +2400,7 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         require_no_retired_orchestration(&self.database, "rebuild observation projection")
             .await
             .map_err(projection_runtime_error)?;
-        crate::rebuild_projection(&self.database, frontier_sequence).await
+        observation_projection::rebuild_projection(&self.database, frontier_sequence).await
     }
 }
 

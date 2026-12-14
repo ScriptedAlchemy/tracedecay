@@ -231,6 +231,18 @@ pub async fn hydrate_selected(
     snapshot: &TemporalExecutionSnapshot,
     anchors: &[RetrievalAnchorId],
 ) -> Result<HydrationBatch, HydrationError> {
+    hydrate_selected_with_previews(port, snapshot, anchors, &BTreeSet::new()).await
+}
+
+/// Optional previews share the same snapshot and byte budget as required reads.
+/// Only a failed payload proof may omit a preview. Authorization, cancellation,
+/// reset and budget errors still terminate the batch.
+pub async fn hydrate_selected_with_previews(
+    port: &impl TemporalHydrationPort,
+    snapshot: &TemporalExecutionSnapshot,
+    anchors: &[RetrievalAnchorId],
+    previews: &BTreeSet<RetrievalAnchorId>,
+) -> Result<HydrationBatch, HydrationError> {
     let limits = snapshot.request().limits();
     snapshot.request().execution_control().checkpoint()?;
     let reserve = anchors.len().min(limits.hydration_limit);
@@ -302,6 +314,17 @@ pub async fn hydrate_selected(
                     batch.page_end = Some(index);
                     break;
                 }
+                if matches!(read, Err(HydrationError::Unavailable))
+                    && previews.contains(anchor_id)
+                    && sink.bytes.is_empty()
+                {
+                    control.checkpoint()?;
+                    batch.unavailable.push(UnavailableHydration {
+                        anchor_id: anchor_id.clone(),
+                        state: HydrationStateV1::Unverifiable,
+                    });
+                    continue;
+                }
                 read?;
                 total_bytes = total_bytes.checked_add(sink.bytes.len()).ok_or(
                     HydrationError::BudgetExceeded {
@@ -329,8 +352,8 @@ mod tests {
     use crate::execution::TemporalPortError;
     use crate::execution::{BindingDigest, ExecutionControl, ExecutionLimits};
     use crate::resolution::types::ValidatedAuthorization;
-    use crate::snapshot::TemporalSnapshotRequest;
     use crate::snapshot::{KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks};
+    use crate::snapshot::{TemporalRetrievalScope, TemporalSnapshotRequest};
     use crate::test_support::block_on;
 
     fn anchor(value: &str) -> RetrievalAnchorId {
@@ -348,7 +371,7 @@ mod tests {
             serde_json::from_str("\"session-1\"").expect("valid session id");
         TemporalExecutionSnapshot::new_authorized(
             TemporalSnapshotRequest::new(
-                session_id,
+                TemporalRetrievalScope::Session(session_id),
                 digest('0'),
                 digest('1'),
                 digest('2'),
@@ -372,6 +395,7 @@ mod tests {
             },
             None,
             ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("valid snapshot")
     }
@@ -641,7 +665,7 @@ mod tests {
                 serde_json::from_str("\"session-1\"").expect("valid session id");
             let snap = TemporalExecutionSnapshot::new_authorized(
                 TemporalSnapshotRequest::new(
-                    session_id,
+                    TemporalRetrievalScope::Session(session_id),
                     digest('0'),
                     digest('1'),
                     digest('2'),
@@ -666,6 +690,7 @@ mod tests {
                 },
                 None,
                 ValidatedAuthorization::Authorized,
+                None,
             )
             .expect("valid snapshot");
             let hydrator = CancelAfterFirstRead {

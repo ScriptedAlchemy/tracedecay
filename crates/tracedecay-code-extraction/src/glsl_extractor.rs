@@ -2,8 +2,6 @@
 ///
 /// Parses GLSL source files and emits nodes and edges for the code graph.
 /// Handles `.glsl`, `.vert`, `.frag`, `.geom`, `.comp`, `.tesc`, `.tese` files.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{
@@ -14,7 +12,6 @@ use crate::complexity::{C_COMPLEXITY, count_complexity};
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind, has_direct_child_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-    generate_node_id,
 };
 
 /// Extracts code graph nodes and edges from GLSL source files using tree-sitter.
@@ -27,50 +24,7 @@ impl GlslExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-
-        let file_node = Node {
-            id: generate_node_id(file_path, &NodeKind::File, file_path, 0),
-            kind: NodeKind::File,
-            name: file_path.to_string(),
-            qualified_name: file_path.to_string(),
-            file_path: file_path.to_string(),
-            start_line: 0,
-            attrs_start_line: 0,
-            end_line: crate::common::file_end_line(source, tree),
-            start_column: 0,
-            end_column: 0,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
-        let file_node_id = file_node.id.clone();
-        state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
-
-        let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
-        });
-
-        state.node_stack.pop();
-
-        crate::parsed_extraction::ParsedExtraction::complete(
-            state.into_result(start),
-            scope,
-            metrics,
-        )
+        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
     }
 
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {

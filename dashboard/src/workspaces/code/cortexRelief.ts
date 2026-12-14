@@ -26,8 +26,6 @@
  *              carries file mass, so rings are coupling, not edges per file.
  *              That rate stays in the table. A zero boundary with internal
  *              edges is sealed, one heavy ring, not a fabricated ratio.
- *              Compared in `cortexContours.ts`; edges-per-file and
- *              boundary-per-file were the rejected sketches.
  *   x          `clusters[].order`, whose rule is the measurement's own
  *              `cluster_ordering` string. Ordinal, and captioned as ordinal.
  *
@@ -43,7 +41,6 @@
  */
 import type { StrataClusterV1, StrataMeasurementV1 } from '../../contracts/generated.ts';
 import {
-  COMMITTED_CONTOUR_ENCODING,
   CONTOUR_INTERVAL,
   contourCaption,
   sketchContour,
@@ -82,12 +79,10 @@ export function reliefLabelHalfWidth(label: string): number {
 }
 
 export function reliefContourCaption(
-  fileCount: number,
   internalEdges: number,
   boundaryEdges: number,
 ): string {
-  return contourCaption(COMMITTED_CONTOUR_ENCODING, {
-    files: fileCount,
+  return contourCaption({
     internalEdges,
     boundaryEdges,
   });
@@ -99,7 +94,7 @@ export function reliefCaptionHalfWidth(
   boundaryEdges: number,
 ): number {
   const files = `${fileCount} files`;
-  const relief = reliefContourCaption(fileCount, internalEdges, boundaryEdges);
+  const relief = reliefContourCaption(internalEdges, boundaryEdges);
   return (Math.max(files.length, relief.length) * LABEL_EM_11) / 2;
 }
 
@@ -385,8 +380,7 @@ export function buildCortexModel(measurement: StrataMeasurementV1): CortexModel 
     const { cluster } = draft;
     const density = cluster.file_count > 0 ? cluster.internal_edges / cluster.file_count : 0;
     const boundaryEdges = boundaryEdgesOf(cluster);
-    const sketch = sketchContour(COMMITTED_CONTOUR_ENCODING, {
-      files: cluster.file_count,
+    const sketch = sketchContour({
       internalEdges: cluster.internal_edges,
       boundaryEdges,
     });

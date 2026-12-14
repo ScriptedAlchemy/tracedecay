@@ -21,7 +21,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("inspect the hook engine".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::ExploreSubagent),
+            Some(ContextScoutIntentKindV1::ExploreSubagent),
             &[
                 "tracedecay_context",
                 "tracedecay_search",
@@ -35,7 +35,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("how does hook steering work?".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::SemanticSearch),
+            Some(ContextScoutIntentKindV1::SemanticSearch),
             &["tracedecay_context", "tracedecay_search", "tracedecay_grep"],
         ),
         input_eval(
@@ -45,7 +45,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("where is the hook classifier?".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::SemanticSearch),
+            Some(ContextScoutIntentKindV1::SemanticSearch),
             &["tracedecay_context"],
         ),
         input_eval(
@@ -55,7 +55,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("find src hook files".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::FileLookup),
+            Some(ContextScoutIntentKindV1::FileLookup),
             &["tracedecay_files"],
         ),
         input_eval(
@@ -64,7 +64,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 tool_name: Some("Glob".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::FileLookup),
+            Some(ContextScoutIntentKindV1::FileLookup),
             &["tracedecay_files"],
         ),
         input_eval(
@@ -75,7 +75,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("find the bootstrap function in this repo".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::Search),
+            Some(ContextScoutIntentKindV1::Search),
             &["tracedecay_grep", "tracedecay_search", "tracedecay_context"],
         ),
         input_eval(
@@ -85,7 +85,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("impact".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::Search),
+            Some(ContextScoutIntentKindV1::Search),
             &["tracedecay_grep"],
         ),
         input_eval(
@@ -95,7 +95,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("depends on".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::Search),
+            Some(ContextScoutIntentKindV1::Search),
             &["tracedecay_grep"],
         ),
         input_eval(
@@ -105,7 +105,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("redundant".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::Search),
+            Some(ContextScoutIntentKindV1::Search),
             &["tracedecay_grep"],
         ),
         input_eval(
@@ -115,7 +115,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 command: Some("rg -n impact src/hooks".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::Search),
+            Some(ContextScoutIntentKindV1::Search),
             &["tracedecay_grep"],
         ),
         input_eval(
@@ -126,7 +126,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("read the hint engine implementation".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::FileRead),
+            Some(ContextScoutIntentKindV1::FileRead),
             &["tracedecay_source_outline", "tracedecay_source_body"],
         ),
         input_eval(
@@ -137,7 +137,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 prompt: Some("inspect package config".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::FileRead),
+            Some(ContextScoutIntentKindV1::FileRead),
             &["tracedecay_source_outline"],
         ),
         input_eval(
@@ -147,7 +147,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 file_path: Some("src/hooks/steering.rs".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::FileRead),
+            Some(ContextScoutIntentKindV1::FileRead),
             &["tracedecay_source_outline", "tracedecay_source_body"],
         ),
         input_eval(
@@ -157,7 +157,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 file_path: Some("C:\\tmp\\plugin\\tools\\tracedecay_impact.json".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::ToolDescriptorRead),
+            Some(ContextScoutIntentKindV1::ToolDescriptorRead),
             &["tracedecay_find_exact_symbol", "tracedecay_callers"],
         ),
         input_eval(
@@ -167,7 +167,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 file_path: Some("/home/zack/.codex/memories/MEMORY.md".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::MemoryStore),
+            Some(ContextScoutIntentKindV1::MemoryStore),
             &["tracedecay_fact_store_add"],
         ),
         input_eval(
@@ -177,7 +177,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 file_path: Some("/tmp/project/.claude/foo/memory/notes.md".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::MemoryStore),
+            Some(ContextScoutIntentKindV1::MemoryStore),
             &["tracedecay_fact_store_add"],
         ),
         input_eval(
@@ -187,7 +187,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 file_path: Some("CLAUDE.md".to_string()),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::MemoryStore),
+            Some(ContextScoutIntentKindV1::MemoryStore),
             &["tracedecay_fact_store_add"],
         ),
         input_eval(
@@ -252,7 +252,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 ),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::EditRedundancy),
+            Some(ContextScoutIntentKindV1::EditRedundancy),
             &["tracedecay_search", "tracedecay_similar"],
         ),
         input_eval(
@@ -289,7 +289,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 ),
                 ..ToolHintInput::default()
             },
-            Some(HintCategory::EditRedundancy),
+            Some(ContextScoutIntentKindV1::EditRedundancy),
             &["tracedecay_search", "tracedecay_similar"],
         ),
     ]

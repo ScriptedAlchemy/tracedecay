@@ -22,9 +22,9 @@ use tracedecay_code_index_retention::code_index_generations::{
     CodeGenerationRetentionModeV1, DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
     DurableGenerationCardinalityV1, DurableGenerationIndexEntryV1, DurablePublicationPointerV1,
     DurableSealedCodeGenerationIdentityV1, MAX_CODE_GENERATION_RETENTION_BATCH_V1,
-    acquire_code_generation_store_lock, code_generation_segments_root,
+    StoreLockAdmissionV1, acquire_code_generation_store_lock, code_generation_segments_root,
     code_text_artifact_staging_root, code_text_artifacts_root, durable_generation_index_digest,
-    execute_code_generation_retention_cancellable, execute_scope_root_retention,
+    execute_code_generation_retention_with_admission, execute_scope_root_retention,
     plan_scope_root_retention_with_liveness_proof,
     prepare_next_code_generation_retention_cancellable, run_code_generation_retention,
     scope_root_liveness_proof, try_acquire_code_generation_store_read_lock,
@@ -900,12 +900,13 @@ fn partitioned_reclamation_is_bounded_and_preserves_retained_segments() {
         None,
     )
     .expect("plan interrupted segment sweep");
-    let error = execute_code_generation_retention_cancellable(
+    let error = execute_code_generation_retention_with_admission(
         store.path(),
         interrupted_plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(8_000_000),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| orphan_paths.iter().any(|path| !path.exists()),
     )
     .expect_err("interrupt segment sweep after its first unlink");
@@ -2009,12 +2010,13 @@ fn ordinary_retention_waits_for_active_pack_reads_and_leaves_no_idle_payload_han
     );
     assert!(
         matches!(
-            execute_code_generation_retention_cancellable(
+            execute_code_generation_retention_with_admission(
                 store.path(),
                 plan.clone(),
                 CodeGenerationRetentionModeV1::Apply,
                 UtcMicros(100_000_000),
                 None,
+                StoreLockAdmissionV1::TryOnce,
                 &|| false,
             ),
             Err(CodeGenerationRetentionErrorV1::GenerationStoreBusy)
@@ -2028,12 +2030,13 @@ fn ordinary_retention_waits_for_active_pack_reads_and_leaves_no_idle_payload_han
         0,
         "ending the operation closes every payload handle"
     );
-    let report = execute_code_generation_retention_cancellable(
+    let report = execute_code_generation_retention_with_admission(
         store.path(),
         plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(100_000_000),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| false,
     )
     .expect("apply the real normal retention transaction");
@@ -3488,7 +3491,9 @@ fn stranded_code_index_scope_is_collected_while_its_live_sibling_is_untouched() 
 #[test]
 fn code_index_scope_matching_a_live_worktree_is_never_collected() {
     use tracedecay_code_index_retention::code_index_generations::{
-        DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS, plan_scope_root_retention,
+        DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS, ScopeRootAuthorityReceiptV1,
+        ScopeRootLivenessProofV1, code_index_scope_hash,
+        plan_scope_root_retention_with_liveness_proof,
     };
 
     let fixture = GitFixture::new(&[("src/lib.rs", "pub fn retained_revision() -> usize { 0 }\n")]);
@@ -3500,9 +3505,21 @@ fn code_index_scope_matching_a_live_worktree_is_never_collected() {
     seeded_scope(&fixture, code_index.path(), &linked_worktree, 1);
     let live_roots = BTreeSet::from([primary, linked_worktree]);
 
-    let plan = plan_scope_root_retention(
+    let proof = ScopeRootLivenessProofV1::new(
+        live_roots
+            .iter()
+            .map(|root| code_index_scope_hash(root))
+            .collect(),
+        ScopeRootAuthorityReceiptV1 {
+            revision: "git-fixture".to_owned(),
+            terminal_count: 2,
+            digest: format!("sha256:{}", "3".repeat(64)),
+        },
+    )
+    .expect("valid liveness proof");
+    let plan = plan_scope_root_retention_with_liveness_proof(
         code_index.path(),
-        &live_roots,
+        proof,
         DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
         unix_now_secs() + EIGHT_DAYS_SECS,
     )
@@ -3613,7 +3630,7 @@ fn freshly_stranded_code_index_scope_is_retained_until_the_age_gate_passes() {
 fn scope_reconciliation_refuses_to_collect_without_a_proven_live_root_set() {
     use tracedecay_code_index_retention::code_index_generations::{
         CodeGenerationRetentionModeV1, DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
-        plan_scope_root_retention,
+        ScopeRootAuthorityReceiptV1, ScopeRootLivenessProofV1,
     };
 
     let fixture = GitFixture::new(&[("src/lib.rs", "pub fn retained_revision() -> usize { 0 }\n")]);
@@ -3624,11 +3641,13 @@ fn scope_reconciliation_refuses_to_collect_without_a_proven_live_root_set() {
     // "The registry could not be read" and "this profile has no live roots" are
     // indistinguishable at this layer, and one of those readings deletes the
     // whole store. The planner refuses rather than choosing.
-    let planned = plan_scope_root_retention(
-        code_index.path(),
-        &unproven,
-        DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
-        unix_now_secs() + EIGHT_DAYS_SECS,
+    let proof = ScopeRootLivenessProofV1::new(
+        BTreeSet::new(),
+        ScopeRootAuthorityReceiptV1 {
+            revision: "git-fixture".to_owned(),
+            terminal_count: 0,
+            digest: format!("sha256:{}", "4".repeat(64)),
+        },
     );
     let applied = execute_proof_bound_scope_retention(
         code_index.path(),
@@ -3639,7 +3658,7 @@ fn scope_reconciliation_refuses_to_collect_without_a_proven_live_root_set() {
         UtcMicros(93),
     );
 
-    assert!(planned.is_err());
+    assert!(proof.is_err());
     assert!(applied.is_err());
     assert!(
         scope.join("active-code-generation-v1.json").is_file(),

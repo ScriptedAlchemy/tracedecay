@@ -911,22 +911,6 @@ pub(in super::super) fn page_transient_peak_bytes(
     Ok(peak)
 }
 
-/// Conservative output-plus-scratch upper bound before one page is prepared.
-/// Every derived retained value coexists with that page's widest transient
-/// record allocation.
-pub(super) fn page_preparation_upper_bound_bytes(
-    metadata: &CodeLexicalProjectionMetadataV1,
-    page: &VerifiedSealedLexicalPageV1,
-) -> Result<usize, CodeLexicalArtifactErrorV1> {
-    page_prepared_retained_upper_bound_bytes(metadata, page)?
-        .checked_add(page_transient_peak_bytes(metadata, page, usize::MAX)?)
-        .ok_or_else(|| {
-            CodeLexicalArtifactErrorV1::Contract(
-                "lexical artifact page preparation charge overflowed".to_owned(),
-            )
-        })
-}
-
 /// Conservative retained output for one fully prepared page. Every record's
 /// owned projection remains live until the ordered batch commits, while only
 /// the widest per-worker scratch allocation is charged separately.

@@ -5,12 +5,12 @@ use std::sync::{
 use std::time::Instant;
 
 use tracedecay_domain::{
-    RetrievalAnchorId, RetrievalGrainV1, SessionId, SessionSourceCoverageStateV1,
-    SignedCursorKeyRefV1, TemporalModeV1,
+    ByteRangeV1, RetrievalAnchorId, RetrievalGrainV1, SessionId, SessionSourceCoverageStateV1,
+    SignedCursorKeyRefV1, TemporalCandidateChannelV1, TemporalModeV1,
 };
 
 use super::*;
-use crate::candidates::{CandidateChannel, CandidatePlan};
+use crate::candidates::CandidatePlan;
 use crate::cursor::{CursorKeyError, InMemoryCursorAuthenticator, MAX_CURSOR_SECRET_BYTES};
 use crate::execution::{
     BindingDigest, ExecutionControl, ExecutionLimitTighteningError, ExecutionLimits,
@@ -21,9 +21,10 @@ use crate::resolution::summary::SummarySourceState;
 use crate::resolution::types::ValidatedAuthorization;
 use crate::snapshot::{
     KernelVersions, MAX_TEMPORAL_PARTICIPANT_MANIFEST_BYTES, MAX_TEMPORAL_PARTICIPANTS,
-    TemporalCandidateFilterV1, TemporalExecutionSnapshot, TemporalParticipantAuthorization,
-    TemporalParticipantGeneration, TemporalParticipantManifest, TemporalPreparedCandidateCohort,
-    TemporalRetrievalScope, TemporalSnapshotRequest, TemporalSourceAccess, TemporalWatermarks,
+    TemporalAuthorizedRoot, TemporalCandidateFilterV1, TemporalExecutionSnapshot,
+    TemporalParticipantAuthorization, TemporalParticipantGeneration, TemporalParticipantManifest,
+    TemporalPreparedCandidateCohort, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalSourceAccess, TemporalWatermarks,
 };
 use crate::test_support::block_on;
 
@@ -66,7 +67,7 @@ fn expired_deadline_fails_at_checkpoint() {
 #[test]
 fn snapshot_request_requires_canonical_bindings() {
     let error = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         "",
         digest('a'),
         digest('b'),
@@ -127,6 +128,15 @@ fn participant_manifest_is_sorted_unique_bounded_and_epoch_bound() {
     ])
     .expect("changed manifest");
     assert_ne!(manifest.epoch_digest(), changed.epoch_digest());
+    let mut stale = serde_json::to_value(&changed).expect("serialize manifest");
+    stale["e"] = serde_json::json!(manifest.epoch_digest());
+    let stale: TemporalParticipantManifest = serde_json::from_value(stale).expect("manifest wire");
+    assert_eq!(
+        stale.validate(),
+        Err(TemporalPortError::InvalidBinding {
+            field: "participant_manifest_epoch",
+        })
+    );
 
     assert_eq!(
         TemporalParticipantManifest::new(vec![
@@ -243,7 +253,7 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
             observed: Mutex::new(Vec::new()),
         };
         let request = TemporalSnapshotRequest::new(
-            session_id(),
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
             digest('0'),
             digest('1'),
             digest('2'),
@@ -251,8 +261,12 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
             RetrievalGrainV1::LogicalMessage,
         )
         .expect("valid request")
-        .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
-        let snapshot = TemporalExecutionSnapshot::new(
+        .with_authorized_root(
+            TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1")
+                .expect("profile root"),
+        )
+        .expect("authorized root");
+        let snapshot = TemporalExecutionSnapshot::new_authorized(
             request,
             TemporalWatermarks {
                 generation: 1,
@@ -268,6 +282,11 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
                     .expect("valid digest"),
             },
             None,
+            ValidatedAuthorization::Authorized,
+            Some(
+                TemporalParticipantManifest::new(vec![participant("session-1", "source-1", 1)])
+                    .expect("manifest"),
+            ),
         )
         .expect("valid snapshot");
         let mut candidate_state =
@@ -300,7 +319,7 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
 #[test]
 fn snapshot_request_rejects_noncanonical_provider_scope() {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -320,7 +339,7 @@ fn snapshot_request_rejects_noncanonical_provider_scope() {
 #[test]
 fn execution_snapshot_requires_explicit_validated_authorization() {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -347,6 +366,7 @@ fn execution_snapshot_requires_explicit_validated_authorization() {
             },
             None,
             ValidatedAuthorization::Unauthorized,
+            None,
         ),
         Err(TemporalPortError::UnauthorizedSnapshot)
     );
@@ -382,7 +402,7 @@ fn candidate(stable_id: impl Into<String>) -> RankingCandidate {
         stable_id: stable_id.into(),
         anchor_id: anchor("anchor-1"),
         retriever_record_id: "record-1".to_string(),
-        channel: CandidateChannel::Phrase,
+        channel: TemporalCandidateChannelV1::Phrase,
         raw_score: 10,
         knowledge_at_micros: 7,
         logical_message: Some("logical-1".to_string()),
@@ -415,9 +435,88 @@ fn prepared_candidate_cohort_digest_binds_order_and_generation() {
     assert_ne!(original.ordered_digest(), changed.ordered_digest());
 }
 
+#[test]
+fn candidate_encoding_binds_page_budget_and_cohort_digest() {
+    let anchor_id = RetrievalAnchorId::new(
+        "retrieval.v2.sha256:ecb7ffbc9bcb6fb83fd1369256279abc26b336edb9febf75f14cdfb752696e25",
+    )
+    .expect("canonical retrieval anchor");
+    let candidate = RankingCandidate {
+        stable_id: "occ-billing-pipeline-0001".to_string(),
+        anchor_id,
+        retriever_record_id: "rec-billing-pipeline-0001".to_string(),
+        channel: TemporalCandidateChannelV1::ExactMessage,
+        raw_score: 1_000,
+        knowledge_at_micros: 1_765_432_109_876_543,
+        logical_message: Some("The billing pipeline regression is fixed.".to_string()),
+        turn: None,
+        session: Some("session-billing-20261212".to_string()),
+        source: Some("claude-code".to_string()),
+        evidence_role: None,
+        exact_ranges: vec![
+            ByteRangeV1::new(4, 18).expect("valid range"),
+            ByteRangeV1::new(31, 47).expect("valid range"),
+        ],
+        participant_generation: 42,
+    };
+
+    let expected_candidate_json = concat!(
+        r#"{"stable_id":"occ-billing-pipeline-0001","anchor_id":"retrieval.v2.sha256:"#,
+        r#"ecb7ffbc9bcb6fb83fd1369256279abc26b336edb9febf75f14cdfb752696e25","#,
+        r#""retriever_record_id":"rec-billing-pipeline-0001","channel":"exact_message","#,
+        r#""raw_score":1000,"knowledge_at_micros":1765432109876543,"#,
+        r#""logical_message":"The billing pipeline regression is fixed.","turn":null,"#,
+        r#""session":"session-billing-20261212","source":"claude-code","evidence_role":null,"#,
+        r#""exact_ranges":[{"start":4,"end":18},{"start":31,"end":47}],"participant_generation":42}"#,
+    );
+    let expected_cohort_sha256 =
+        "sha256:1cada54031e7cf5692f21cffd8152d567a9b3aa0f93dc74c2f2ab06390c65360";
+
+    for (channel, expected) in [
+        (TemporalCandidateChannelV1::Scope, "scope"),
+        (TemporalCandidateChannelV1::Anchor, "anchor"),
+        (TemporalCandidateChannelV1::ExactMessage, "exact_message"),
+        (TemporalCandidateChannelV1::Phrase, "phrase"),
+        (TemporalCandidateChannelV1::Entity, "entity"),
+        (TemporalCandidateChannelV1::Time, "time"),
+        (TemporalCandidateChannelV1::Lexical, "lexical"),
+        (
+            TemporalCandidateChannelV1::LexicalRelaxed,
+            "lexical_relaxed",
+        ),
+        (TemporalCandidateChannelV1::Summary, "summary"),
+        (TemporalCandidateChannelV1::Span, "span"),
+        (TemporalCandidateChannelV1::Burst, "burst"),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&channel).expect("channel serializes"),
+            format!("\"{expected}\"")
+        );
+    }
+
+    let encoded = serde_json::to_vec(&candidate).expect("candidate serializes");
+    assert_eq!(encoded, expected_candidate_json.as_bytes());
+    assert_eq!(encoded.len(), 515);
+    assert_eq!(
+        candidate.measured_encoded_bytes().expect("measurement"),
+        encoded.len()
+    );
+
+    let cohort =
+        TemporalPreparedCandidateCohort::new(vec![candidate]).expect("generation is admitted");
+    assert_eq!(cohort.ordered_digest().as_str(), expected_cohort_sha256);
+
+    let mut zero_generation = cohort.candidates()[0].clone();
+    zero_generation.participant_generation = 0;
+    assert_eq!(
+        TemporalPreparedCandidateCohort::new(vec![zero_generation]),
+        Err(TemporalPortError::ZeroGeneration)
+    );
+}
+
 fn snapshot_with_control(control: ExecutionControl) -> TemporalExecutionSnapshot {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -443,6 +542,7 @@ fn snapshot_with_control(control: ExecutionControl) -> TemporalExecutionSnapshot
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("valid snapshot")
 }
@@ -1142,7 +1242,7 @@ fn execution_snapshot_rejects_oversize_execution_limits() {
         ..ExecutionLimits::default()
     };
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -1169,6 +1269,7 @@ fn execution_snapshot_rejects_oversize_execution_limits() {
             },
             None,
             ValidatedAuthorization::Authorized,
+            None,
         ),
         Err(TemporalPortError::BudgetExceeded {
             resource: "candidate item count",
@@ -1265,7 +1366,7 @@ fn execution_limit_fields() -> [(&'static str, LimitGetter, LimitSetter); 15] {
 
 fn snapshot_with_limits(limits: ExecutionLimits) -> TemporalExecutionSnapshot {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -1291,6 +1392,7 @@ fn snapshot_with_limits(limits: ExecutionLimits) -> TemporalExecutionSnapshot {
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("valid authorized snapshot")
 }
@@ -1535,8 +1637,7 @@ fn bounded_page_sink_caps_initial_capacity_for_attacker_limits() {
     let mut state = CandidateReadState::new(limits);
     let control = ExecutionControl::default();
     let sink = state.begin_page(&control, 256, None, CANDIDATE_READ_BUDGET);
-    assert!(sink.preallocated_capacity() <= MAX_BOUNDED_PAGE_PREALLOC);
-    assert!(sink.preallocated_capacity() <= MAX_PAGE_ITEMS_CAP);
+    assert!(sink.items.capacity() <= MAX_BOUNDED_PAGE_PREALLOC.min(MAX_PAGE_ITEMS_CAP));
 }
 
 #[test]

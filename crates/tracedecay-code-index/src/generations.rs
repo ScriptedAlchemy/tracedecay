@@ -695,7 +695,8 @@ mod tests {
     }
 
     fn registry() -> StaticLanguageRegistry {
-        StaticLanguageRegistry::from_descriptors(vec![rust_descriptor()])
+        StaticLanguageRegistry::try_from_descriptors(vec![rust_descriptor()])
+            .expect("canonical fixture registry")
     }
 
     fn present_file(occurrence: &str, path: &str, content: char) -> SanitizedCodeFileV1 {
@@ -942,7 +943,8 @@ mod tests {
         let regrammared = GenerationPlanner::new(
             project(),
             repository(),
-            StaticLanguageRegistry::from_descriptors(vec![bumped]),
+            StaticLanguageRegistry::try_from_descriptors(vec![bumped])
+                .expect("canonical fixture registry"),
             id("chunker.v1"),
             id("privacy.fixture"),
             7,

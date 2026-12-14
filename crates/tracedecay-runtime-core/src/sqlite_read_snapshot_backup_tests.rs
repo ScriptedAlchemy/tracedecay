@@ -16,9 +16,10 @@ use tempfile::TempDir;
 
 use super::{
     SnapshotReadControl, backup_live_sqlite_database_with, durable_family_witness, family_state,
-    first_backup_step, open, open_foreign_in, with_suffix,
+    first_backup_step, open, open_foreign_in,
 };
 use crate::db::sqlite_generation_identity;
+use crate::store_telemetry::store_path_with_suffix;
 
 fn wal_writer(path: &std::path::Path) -> Connection {
     let writer = Connection::open(path).unwrap();
@@ -31,7 +32,13 @@ fn wal_writer(path: &std::path::Path) -> Connection {
              INSERT INTO durable(id, value) VALUES (1, 'wal-resident');",
         )
         .unwrap();
-    assert!(with_suffix(path, "-wal").metadata().unwrap().len() > 0);
+    assert!(
+        store_path_with_suffix(path, "-wal")
+            .metadata()
+            .unwrap()
+            .len()
+            > 0
+    );
     writer
 }
 
@@ -112,12 +119,16 @@ async fn live_backup_includes_wal_resident_rows_and_does_not_checkpoint_the_sour
     assert!(
         ["-wal", "-shm"]
             .into_iter()
-            .all(|suffix| !with_suffix(&destination, suffix).exists()),
+            .all(|suffix| !store_path_with_suffix(&destination, suffix).exists()),
         "backup must publish one standalone file"
     );
     assert_eq!(durable_family_witness(&source).unwrap(), before);
     assert!(
-        with_suffix(&source, "-wal").metadata().unwrap().len() > 0,
+        store_path_with_suffix(&source, "-wal")
+            .metadata()
+            .unwrap()
+            .len()
+            > 0,
         "read-only backup must not fold the live source WAL"
     );
     drop(writer);
@@ -180,7 +191,7 @@ async fn live_backup_of_a_concurrent_wal_writer_is_a_contiguous_committed_prefix
     assert!(
         ["-wal", "-shm"]
             .into_iter()
-            .all(|suffix| !with_suffix(&destination, suffix).exists())
+            .all(|suffix| !store_path_with_suffix(&destination, suffix).exists())
     );
 }
 
@@ -353,7 +364,11 @@ fn retiring_owned_staging_removes_the_complete_sqlite_family() {
     let destination = temp.path().join("snapshot.db");
     let staging = super::reserve_attempt_staging(&destination).unwrap();
     for suffix in ["-wal", "-shm", "-journal"] {
-        fs::write(with_suffix(&staging, suffix), b"attempt-owned sidecar").unwrap();
+        fs::write(
+            store_path_with_suffix(&staging, suffix),
+            b"attempt-owned sidecar",
+        )
+        .unwrap();
     }
 
     super::retire_attempt_scratch(&staging).unwrap();
@@ -363,7 +378,7 @@ fn retiring_owned_staging_removes_the_complete_sqlite_family() {
             .chain(
                 ["-wal", "-shm", "-journal"]
                     .into_iter()
-                    .map(|suffix| with_suffix(&staging, suffix)),
+                    .map(|suffix| store_path_with_suffix(&staging, suffix)),
             )
             .all(|member| !member.exists())
     );
@@ -383,8 +398,8 @@ async fn live_backup_refuses_to_replace_destination_with_wal_sidecars() {
         )
         .unwrap();
     let dest_writer = wal_writer(&destination);
-    let dest_wal = with_suffix(&destination, "-wal");
-    let dest_shm = with_suffix(&destination, "-shm");
+    let dest_wal = store_path_with_suffix(&destination, "-wal");
+    let dest_shm = store_path_with_suffix(&destination, "-shm");
     let identity = sqlite_generation_identity(&destination).unwrap();
     let bytes = fs::read(&destination).unwrap();
     let wal_bytes = fs::read(&dest_wal).unwrap();
@@ -415,7 +430,7 @@ async fn live_backup_refuses_to_replace_destination_with_rollback_journal() {
         )
         .unwrap();
     let (identity, bytes) = seed_existing_destination(&destination, "keep-me");
-    let journal = with_suffix(&destination, "-journal");
+    let journal = store_path_with_suffix(&destination, "-journal");
     fs::write(&journal, b"stale-hot-journal").unwrap();
 
     let error = backup_live_sqlite_database_with(&source, &destination, || Ok(()))
@@ -436,9 +451,15 @@ async fn live_backup_of_wal_without_shm_does_not_write_the_source_directory() {
         .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
         .unwrap();
     drop(writer);
-    let shm = with_suffix(&source, "-shm");
+    let shm = store_path_with_suffix(&source, "-shm");
     fs::remove_file(&shm).expect("offline WAL family must start with a removable SHM file");
-    assert!(with_suffix(&source, "-wal").metadata().unwrap().len() > 0);
+    assert!(
+        store_path_with_suffix(&source, "-wal")
+            .metadata()
+            .unwrap()
+            .len()
+            > 0
+    );
     assert!(!shm.exists());
     let before = family_state(&source).unwrap();
 
@@ -463,7 +484,7 @@ fn stray_destination_sidecar_without_a_main_is_refused_and_kept() {
         .unwrap();
     for suffix in ["-wal", "-shm", "-journal"] {
         let destination = temp.path().join(format!("snapshot{suffix}.db"));
-        let stray = with_suffix(&destination, suffix);
+        let stray = store_path_with_suffix(&destination, suffix);
         fs::write(&stray, b"foreign-family-member").unwrap();
 
         let error = backup_live_sqlite_database_with(&source, &destination, || Ok(()))
@@ -496,8 +517,8 @@ fn destination_family_created_after_the_check_is_refused_and_kept_intact() {
              INSERT INTO durable(id, value) VALUES (1, 'fresh');",
         )
         .unwrap();
-    let dest_wal = with_suffix(&destination, "-wal");
-    let dest_shm = with_suffix(&destination, "-shm");
+    let dest_wal = store_path_with_suffix(&destination, "-wal");
+    let dest_shm = store_path_with_suffix(&destination, "-shm");
     struct ConcurrentFamily {
         writer: Connection,
         identity: u64,
@@ -516,7 +537,7 @@ fn destination_family_created_after_the_check_is_refused_and_kept_intact() {
         *hook_slot.borrow_mut() = Some(ConcurrentFamily {
             identity: sqlite_generation_identity(&hook_destination).unwrap(),
             main_bytes: fs::read(&hook_destination).unwrap(),
-            wal_bytes: fs::read(with_suffix(&hook_destination, "-wal")).unwrap(),
+            wal_bytes: fs::read(store_path_with_suffix(&hook_destination, "-wal")).unwrap(),
             writer,
         });
         Ok(())
@@ -568,8 +589,8 @@ fn sidecars_a_legitimate_opener_creates_after_publication_are_never_removed() {
              INSERT INTO durable(id, value) VALUES (1, 'fresh');",
         )
         .unwrap();
-    let dest_wal = with_suffix(&destination, "-wal");
-    let dest_shm = with_suffix(&destination, "-shm");
+    let dest_wal = store_path_with_suffix(&destination, "-wal");
+    let dest_shm = store_path_with_suffix(&destination, "-shm");
     let opener: Rc<RefCell<Option<Connection>>> = Rc::new(RefCell::new(None));
     let hook_destination = destination.clone();
     let hook_slot = Rc::clone(&opener);
@@ -582,7 +603,7 @@ fn sidecars_a_legitimate_opener_creates_after_publication_are_never_removed() {
             )
             .unwrap();
         assert!(
-            with_suffix(&hook_destination, "-wal")
+            store_path_with_suffix(&hook_destination, "-wal")
                 .metadata()
                 .unwrap()
                 .len()
@@ -684,8 +705,8 @@ async fn live_backup_of_a_checkpointed_family_does_not_require_sidecars() {
              INSERT INTO durable(value) VALUES ('checkpointed');",
         )
         .unwrap();
-    assert!(!with_suffix(&source, "-wal").exists());
-    assert!(!with_suffix(&source, "-shm").exists());
+    assert!(!store_path_with_suffix(&source, "-wal").exists());
+    assert!(!store_path_with_suffix(&source, "-shm").exists());
     let before = family_state(&source).unwrap();
 
     backup_live_sqlite_database_with(&source, &destination, || Ok(())).unwrap();
@@ -721,8 +742,8 @@ async fn copied_snapshot_survives_absent_and_cleaned_writer_sidecars() {
              BEGIN IMMEDIATE;",
         )
         .unwrap();
-    let wal = with_suffix(&source, "-wal");
-    let shm = with_suffix(&source, "-shm");
+    let wal = store_path_with_suffix(&source, "-wal");
+    let shm = store_path_with_suffix(&source, "-shm");
     assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
     assert!(shm.is_file());
 

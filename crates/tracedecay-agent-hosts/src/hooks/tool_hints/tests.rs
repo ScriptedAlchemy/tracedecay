@@ -10,7 +10,7 @@ fn benign_git_narration_does_not_fire_the_unexpected_change_hint() {
     };
     assert_ne!(
         classify_hint(&benign),
-        Some(HintCategory::UnexpectedChanges),
+        Some(ContextScoutIntentKindV1::UnexpectedChanges),
         "ordinary commit narration must not trigger the unexpected-change hint"
     );
     let foreign = ToolHintInput {
@@ -20,7 +20,7 @@ fn benign_git_narration_does_not_fire_the_unexpected_change_hint() {
     };
     assert_eq!(
         classify_hint(&foreign),
-        Some(HintCategory::UnexpectedChanges)
+        Some(ContextScoutIntentKindV1::UnexpectedChanges)
     );
 }
 
@@ -31,7 +31,10 @@ fn classifier_priority_handles_overlapping_signals() {
         session_id: Some("session-1".to_string()),
         ..ToolHintInput::default()
     };
-    assert_eq!(classify_hint(&recall), Some(HintCategory::SessionRecall));
+    assert_eq!(
+        classify_hint(&recall),
+        Some(ContextScoutIntentKindV1::SessionRecall)
+    );
 
     let file_list = ToolHintInput {
         tool_name: Some("Bash".to_string()),
@@ -40,7 +43,10 @@ fn classifier_priority_handles_overlapping_signals() {
         session_id: Some("session-1".to_string()),
         ..ToolHintInput::default()
     };
-    assert_eq!(classify_hint(&file_list), Some(HintCategory::FileLookup));
+    assert_eq!(
+        classify_hint(&file_list),
+        Some(ContextScoutIntentKindV1::FileLookup)
+    );
 
     let call_vs_impact = ToolHintInput {
         prompt: Some("who calls setup_project and which tests depend on it?".to_string()),
@@ -49,33 +55,33 @@ fn classifier_priority_handles_overlapping_signals() {
     };
     assert_eq!(
         classify_hint(&call_vs_impact),
-        Some(HintCategory::CallGraph)
+        Some(ContextScoutIntentKindV1::CallGraph)
     );
 }
 
 #[test]
 fn every_category_has_compact_skill_backed_rendering() {
     let categories = [
-        HintCategory::Search,
-        HintCategory::SemanticSearch,
-        HintCategory::FileRead,
-        HintCategory::ToolDescriptorRead,
-        HintCategory::BroadRead,
-        HintCategory::CallGraph,
-        HintCategory::Impact,
-        HintCategory::SymbolLookup,
-        HintCategory::FileLookup,
-        HintCategory::ProjectContext,
-        HintCategory::SessionRecall,
-        HintCategory::AtomicEdit,
-        HintCategory::TypeOrientation,
-        HintCategory::ExploreSubagent,
-        HintCategory::SubagentStartContext,
-        HintCategory::BuildDiagnostics,
-        HintCategory::ReviewChanges,
-        HintCategory::MemoryStore,
-        HintCategory::EditRedundancy,
-        HintCategory::UnexpectedChanges,
+        ContextScoutIntentKindV1::Search,
+        ContextScoutIntentKindV1::SemanticSearch,
+        ContextScoutIntentKindV1::FileRead,
+        ContextScoutIntentKindV1::ToolDescriptorRead,
+        ContextScoutIntentKindV1::BroadRead,
+        ContextScoutIntentKindV1::CallGraph,
+        ContextScoutIntentKindV1::Impact,
+        ContextScoutIntentKindV1::SymbolLookup,
+        ContextScoutIntentKindV1::FileLookup,
+        ContextScoutIntentKindV1::ProjectContext,
+        ContextScoutIntentKindV1::SessionRecall,
+        ContextScoutIntentKindV1::AtomicEdit,
+        ContextScoutIntentKindV1::TypeOrientation,
+        ContextScoutIntentKindV1::ExploreSubagent,
+        ContextScoutIntentKindV1::SubagentStartContext,
+        ContextScoutIntentKindV1::BuildDiagnostics,
+        ContextScoutIntentKindV1::ReviewChanges,
+        ContextScoutIntentKindV1::MemoryStore,
+        ContextScoutIntentKindV1::EditRedundancy,
+        ContextScoutIntentKindV1::UnexpectedChanges,
     ];
 
     let shipped = claude_files();
@@ -111,24 +117,24 @@ fn every_category_has_compact_skill_backed_rendering() {
 fn dedupe_emits_each_category_once_per_session() {
     let mut dedupe = ToolHintDedupe::default();
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::SuppressDuplicate
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::FileRead),
+        dedupe.decide("s1", ContextScoutIntentKindV1::FileRead),
         HintDeliveryDecisionV1::Deliver
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::ToolDescriptorRead),
+        dedupe.decide("s1", ContextScoutIntentKindV1::ToolDescriptorRead),
         HintDeliveryDecisionV1::Deliver
     );
     // Fresh session gets its own budget.
     assert_eq!(
-        dedupe.decide("s2", HintCategory::Search),
+        dedupe.decide("s2", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
 }
@@ -137,38 +143,38 @@ fn dedupe_emits_each_category_once_per_session() {
 fn escalation_fires_exactly_once_after_repeated_triggers() {
     let mut dedupe = ToolHintDedupe::default();
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
     // Repeat fires below the threshold stay silent.
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::SuppressDuplicate
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::SuppressDuplicate
     );
     // Third post-hint fire unlocks the single escalation.
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::DeliverEscalation
     );
     // Everything after escalation is permanently silent.
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::SuppressDuplicate
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::SuppressDuplicate
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::FileRead),
+        dedupe.decide("s1", ContextScoutIntentKindV1::FileRead),
         HintDeliveryDecisionV1::Deliver
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Impact),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Impact),
         HintDeliveryDecisionV1::SuppressBudget
     );
 }
@@ -178,26 +184,26 @@ fn escalation_respects_the_total_session_budget() {
     let mut dedupe = ToolHintDedupe::default();
     // Exhaust the budget with three categories, then escalate the first.
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::FileRead),
+        dedupe.decide("s1", ContextScoutIntentKindV1::FileRead),
         HintDeliveryDecisionV1::Deliver
     );
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Impact),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Impact),
         HintDeliveryDecisionV1::Deliver
     );
     for _ in 0..(ESCALATION_TRIGGER_THRESHOLD - 1) {
         assert_eq!(
-            dedupe.decide("s1", HintCategory::Search),
+            dedupe.decide("s1", ContextScoutIntentKindV1::Search),
             HintDeliveryDecisionV1::SuppressDuplicate
         );
     }
     // Escalation is another emitted hint, so the spent budget suppresses it.
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::SuppressBudget
     );
 }
@@ -209,19 +215,19 @@ fn dedupe_round_trips_through_disk() {
 
     let mut dedupe = ToolHintDedupe::load_or_default(&path);
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
     dedupe.save(&path).unwrap();
 
     let mut reloaded = ToolHintDedupe::load_or_default(&path);
     assert_eq!(
-        reloaded.decide("s1", HintCategory::Search),
+        reloaded.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::SuppressDuplicate,
         "persisted (session, category) pairs must suppress re-emission"
     );
     assert_eq!(
-        reloaded.decide("s1", HintCategory::FileRead),
+        reloaded.decide("s1", ContextScoutIntentKindV1::FileRead),
         HintDeliveryDecisionV1::Deliver
     );
 }
@@ -232,7 +238,7 @@ fn save_writes_versioned_schema() {
     let path = dir.path().join("tool_hints_seen.json");
     let mut dedupe = ToolHintDedupe::default();
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
     dedupe.save(&path).unwrap();
@@ -257,7 +263,7 @@ fn oversized_store_resets() {
     let mut dedupe = ToolHintDedupe::load_or_default(&path);
     // Reset means s0's category is treated as never hinted.
     assert_eq!(
-        dedupe.decide("s0", HintCategory::Search),
+        dedupe.decide("s0", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
 }
@@ -268,7 +274,7 @@ fn dedupe_load_tolerates_missing_and_corrupt_files() {
     let missing = dir.path().join("missing.json");
     let mut dedupe = ToolHintDedupe::load_or_default(&missing);
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
 
@@ -276,7 +282,7 @@ fn dedupe_load_tolerates_missing_and_corrupt_files() {
     std::fs::write(&corrupt, "not json").unwrap();
     let mut dedupe = ToolHintDedupe::load_or_default(&corrupt);
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
 
@@ -285,7 +291,7 @@ fn dedupe_load_tolerates_missing_and_corrupt_files() {
     std::fs::write(&old_shape, r#"[{"session_id":"s1","category":"search"}]"#).unwrap();
     let mut dedupe = ToolHintDedupe::load_or_default(&old_shape);
     assert_eq!(
-        dedupe.decide("s1", HintCategory::Search),
+        dedupe.decide("s1", ContextScoutIntentKindV1::Search),
         HintDeliveryDecisionV1::Deliver
     );
 }
@@ -312,7 +318,7 @@ fn tracedecay_tool_invocations_do_not_recommend_the_same_tool_family() {
         );
     }
     let search = decide_hint(&shell_input("rg -n needle src")).expect("a raw search is hinted");
-    assert_eq!(search.category, HintCategory::Search);
+    assert_eq!(search.category, ContextScoutIntentKindV1::Search);
 }
 
 fn edit_input(tool_name: &str, file_path: &str) -> ToolHintInput {
@@ -355,8 +361,8 @@ fn non_memory_edits_get_no_memory_store_hint() {
 fn every_tool_a_hint_names_is_cataloged() {
     let catalog = tracedecay_mcp_catalog::get_tool_definitions()
         .unwrap()
-        .into_iter()
-        .map(|definition| definition.name)
+        .iter()
+        .map(|definition| definition.name.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     for spec in CATEGORY_SPECS {
         for text in [spec.message, spec.context] {
@@ -367,7 +373,7 @@ fn every_tool_a_hint_names_is_cataloged() {
                 assert!(
                     catalog.contains(token),
                     "the {} hint names {token}, which no host can call",
-                    spec.key
+                    spec.intent.as_key()
                 );
             }
         }

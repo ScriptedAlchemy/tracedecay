@@ -60,7 +60,7 @@ pub use cursor::{
     CURSOR_CATCH_UP_INGEST_MAX_BYTES, cursor_project_root_from_event, cursor_session_start_json,
     hook_cursor_post_tool_use, hook_cursor_session_start,
 };
-pub use cursor_compact::{CursorPreCompactOutcome, cursor_pre_compact_via_daemon};
+pub use cursor_compact::{CursorPreCompactOutcome, hook_cursor_pre_compact};
 pub use kiro::hook_kiro_prompt_submit;
 pub use steering::HookWorkspaceStatus;
 pub(crate) use steering::SKILL_MANDATE;

@@ -413,7 +413,8 @@ fn codex_prompt_hint(profile: &ProfileRoot, parsed: &Value) -> Option<ToolHint> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::super::tool_hints::HintCategory;
+    use tracedecay_domain::configuration::ContextScoutIntentKindV1;
+
     use super::*;
 
     #[tokio::test(start_paused = true)]
@@ -471,7 +472,7 @@ mod tests {
         });
 
         let first = codex_prompt_hint(&profile, &event).unwrap();
-        assert_eq!(first.category, HintCategory::Impact);
+        assert_eq!(first.category, ContextScoutIntentKindV1::Impact);
 
         assert!(
             codex_prompt_hint(&profile, &event).is_none(),

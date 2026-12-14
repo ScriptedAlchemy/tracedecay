@@ -208,7 +208,7 @@ function SettingsSurface({
   return (
     <>
       <WorkspaceHeader
-        // `channels.ts` keys its channel list on unprefixed paths, so a
+        // `workspaceCatalog.ts` keys its workspace list on unprefixed paths, so a
         // leading slash here silently falls through to the `--` fallback.
         path="settings"
         title="Settings"

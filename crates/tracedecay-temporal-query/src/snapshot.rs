@@ -9,7 +9,6 @@ use tracedecay_domain::{
     SessionTemporalCoverageRequestV1, SignedCursorKeyRefV1, TemporalModeV1,
 };
 
-use crate::candidates::CandidateChannel;
 use crate::execution::{
     BindingDigest, ExecutionLimitTighteningError, ExecutionLimits, TemporalPortError,
 };
@@ -28,23 +27,6 @@ pub use request::{
 pub const MAX_TEMPORAL_PARTICIPANTS: usize = SESSION_TEMPORAL_CURSOR_MAX_PARTICIPANTS;
 pub const MAX_TEMPORAL_PARTICIPANT_MANIFEST_BYTES: usize =
     SESSION_TEMPORAL_CURSOR_MAX_CANONICAL_BYTES;
-
-#[derive(Serialize)]
-struct CandidateCohortWire<'a> {
-    stable_id: &'a str,
-    anchor_id: &'a tracedecay_domain::RetrievalAnchorId,
-    retriever_record_id: &'a str,
-    channel: &'static str,
-    raw_score: i64,
-    knowledge_at_micros: i64,
-    logical_message: &'a Option<String>,
-    turn: &'a Option<String>,
-    session: &'a Option<String>,
-    source: &'a Option<String>,
-    evidence_role: &'a Option<String>,
-    exact_ranges: &'a [tracedecay_domain::ByteRangeV1],
-    participant_generation: u64,
-}
 
 /// Exact bounded candidate cohort admitted before a root-wide participant freeze.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,25 +91,7 @@ fn candidate_cohort_digest(
     {
         return Err(TemporalPortError::ZeroGeneration);
     }
-    let wire = candidates
-        .iter()
-        .map(|candidate| CandidateCohortWire {
-            stable_id: &candidate.stable_id,
-            anchor_id: &candidate.anchor_id,
-            retriever_record_id: &candidate.retriever_record_id,
-            channel: candidate_channel_name(candidate.channel),
-            raw_score: candidate.raw_score,
-            knowledge_at_micros: candidate.knowledge_at_micros,
-            logical_message: &candidate.logical_message,
-            turn: &candidate.turn,
-            session: &candidate.session,
-            source: &candidate.source,
-            evidence_role: &candidate.evidence_role,
-            exact_ranges: &candidate.exact_ranges,
-            participant_generation: candidate.participant_generation,
-        })
-        .collect::<Vec<_>>();
-    let canonical = serde_json::to_vec(&wire).map_err(|error| TemporalPortError::Read {
+    let canonical = serde_json::to_vec(candidates).map_err(|error| TemporalPortError::Read {
         operation: "encode temporal candidate cohort",
         message: error.to_string(),
     })?;
@@ -135,22 +99,6 @@ fn candidate_cohort_digest(
         "candidate_cohort_digest",
         encode_tagged_lowercase_hex("sha256:", &Sha256::digest(canonical)),
     )
-}
-
-const fn candidate_channel_name(channel: CandidateChannel) -> &'static str {
-    match channel {
-        CandidateChannel::Scope => "scope",
-        CandidateChannel::Anchor => "anchor",
-        CandidateChannel::ExactMessage => "exact_message",
-        CandidateChannel::Phrase => "phrase",
-        CandidateChannel::Entity => "entity",
-        CandidateChannel::Time => "time",
-        CandidateChannel::Lexical => "lexical",
-        CandidateChannel::LexicalRelaxed => "lexical_relaxed",
-        CandidateChannel::Summary => "summary",
-        CandidateChannel::Span => "span",
-        CandidateChannel::Burst => "burst",
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,17 +270,11 @@ impl TemporalParticipantManifest {
                 .cmp(&right.session_id)
                 .then_with(|| left.source_id.cmp(&right.source_id))
         });
-        let canonical = serde_json::to_vec(&entries).map_err(|error| TemporalPortError::Read {
-            operation: "encode participant manifest",
-            message: error.to_string(),
-        })?;
-        let epoch_digest = encode_tagged_lowercase_hex("sha256:", &Sha256::digest(&canonical));
-        let manifest = Self {
+        let epoch_digest = Self::validated_epoch(&entries)?;
+        Ok(Self {
             entries,
             epoch_digest,
-        };
-        manifest.validate()?;
-        Ok(manifest)
+        })
     }
 
     /// Revalidates the bounded canonical manifest at an execution boundary.
@@ -341,38 +283,45 @@ impl TemporalParticipantManifest {
     /// [`Self::new`]. Execution therefore treats the constructor as a
     /// convenience, not as the authority for these bounds.
     pub fn validate(&self) -> Result<(), TemporalPortError> {
-        if self.entries.is_empty() {
+        if self.epoch_digest != Self::validated_epoch(&self.entries)? {
+            return Err(TemporalPortError::InvalidBinding {
+                field: "participant_manifest_epoch",
+            });
+        }
+        Ok(())
+    }
+
+    fn validated_epoch(
+        entries: &[TemporalParticipantGeneration],
+    ) -> Result<String, TemporalPortError> {
+        if entries.is_empty() {
             return Err(TemporalPortError::EmptyParticipantManifest);
         }
-        if self.entries.len() > MAX_TEMPORAL_PARTICIPANTS {
+        if entries.len() > MAX_TEMPORAL_PARTICIPANTS {
             return Err(TemporalPortError::ParticipantLimitExceeded {
-                observed: self.entries.len(),
+                observed: entries.len(),
                 maximum: MAX_TEMPORAL_PARTICIPANTS,
             });
         }
-        if self.entries.windows(2).any(|pair| {
+        if entries.windows(2).any(|pair| {
             pair[0].session_id == pair[1].session_id && pair[0].source_id == pair[1].source_id
         }) {
             return Err(TemporalPortError::DuplicateParticipant);
         }
-        let canonical =
-            serde_json::to_vec(&self.entries).map_err(|error| TemporalPortError::Read {
-                operation: "encode participant manifest",
-                message: error.to_string(),
-            })?;
+        let canonical = serde_json::to_vec(entries).map_err(|error| TemporalPortError::Read {
+            operation: "encode participant manifest",
+            message: error.to_string(),
+        })?;
         if canonical.len() > MAX_TEMPORAL_PARTICIPANT_MANIFEST_BYTES {
             return Err(TemporalPortError::ParticipantManifestBytesExceeded {
                 observed: canonical.len(),
                 maximum: MAX_TEMPORAL_PARTICIPANT_MANIFEST_BYTES,
             });
         }
-        let expected_epoch = encode_tagged_lowercase_hex("sha256:", &Sha256::digest(&canonical));
-        if self.epoch_digest != expected_epoch {
-            return Err(TemporalPortError::InvalidBinding {
-                field: "participant_manifest_epoch",
-            });
-        }
-        Ok(())
+        Ok(encode_tagged_lowercase_hex(
+            "sha256:",
+            &Sha256::digest(&canonical),
+        ))
     }
 
     pub fn entries(&self) -> &[TemporalParticipantGeneration] {
@@ -474,12 +423,16 @@ pub struct TemporalExecutionSnapshot {
 }
 
 impl TemporalExecutionSnapshot {
+    /// Root-wide execution requires the manifest frozen by the authorized store.
+    /// Exact-session snapshots without a store freeze bind the named session
+    /// and watermarks for cursor verification.
     pub fn new_authorized(
         request: TemporalSnapshotRequest,
         watermarks: TemporalWatermarks,
         versions: KernelVersions,
         cursor_key: Option<SignedCursorKeyRefV1>,
         authorization: ValidatedAuthorization,
+        frozen_participants: Option<TemporalParticipantManifest>,
     ) -> Result<Self, TemporalPortError> {
         if !authorization.is_authorized() {
             return Err(TemporalPortError::UnauthorizedSnapshot);
@@ -494,17 +447,34 @@ impl TemporalExecutionSnapshot {
         if versions.ranking == 0 {
             return Err(TemporalPortError::ZeroVersion { field: "ranking" });
         }
-        let participants =
-            TemporalParticipantManifest::new(vec![TemporalParticipantGeneration::new(
-                request.session_id().clone(),
-                request.provider_scope().unwrap_or("all"),
-                watermarks,
-                watermarks.projection,
-                &versions.configuration_digest,
-                request.access_digest(),
-                TemporalParticipantAuthorization::Authorized,
-                TemporalSourceAccess::Available,
-            )?])?;
+        let participant_manifest_authoritative = frozen_participants.is_some();
+        let session_id = request.retrieval_scope().session_id();
+        let participants = match (session_id, frozen_participants) {
+            (Some(session_id), Some(participants)) => {
+                if participants
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.session_id() != session_id)
+                {
+                    return Err(TemporalPortError::UnauthorizedSnapshot);
+                }
+                participants
+            }
+            (None, Some(participants)) if request.authorized_root().is_some() => participants,
+            (None, _) => return Err(TemporalPortError::UnauthorizedSnapshot),
+            (Some(session_id), None) => {
+                TemporalParticipantManifest::new(vec![TemporalParticipantGeneration::new(
+                    session_id.clone(),
+                    request.provider_scope().unwrap_or("all"),
+                    watermarks,
+                    watermarks.projection,
+                    &versions.configuration_digest,
+                    request.access_digest(),
+                    TemporalParticipantAuthorization::Authorized,
+                    TemporalSourceAccess::Available,
+                )?])?
+            }
+        };
         let candidate_cohort_digest = candidate_cohort_digest(&[])?;
         Ok(Self {
             request,
@@ -513,26 +483,10 @@ impl TemporalExecutionSnapshot {
             cursor_key,
             authorization,
             participants,
-            participant_manifest_authoritative: false,
+            participant_manifest_authoritative,
             candidate_cohort_digest,
             prepared_candidate_cohort: None,
         })
-    }
-
-    #[cfg(test)]
-    pub fn new(
-        request: TemporalSnapshotRequest,
-        watermarks: TemporalWatermarks,
-        versions: KernelVersions,
-        cursor_key: Option<SignedCursorKeyRefV1>,
-    ) -> Result<Self, TemporalPortError> {
-        Self::new_authorized(
-            request,
-            watermarks,
-            versions,
-            cursor_key,
-            ValidatedAuthorization::Authorized,
-        )
     }
 
     pub fn request(&self) -> &TemporalSnapshotRequest {
@@ -650,22 +604,6 @@ impl TemporalExecutionSnapshot {
 
     pub const fn authorization(&self) -> ValidatedAuthorization {
         self.authorization
-    }
-
-    pub fn with_participant_manifest(
-        mut self,
-        participants: TemporalParticipantManifest,
-    ) -> Result<Self, TemporalPortError> {
-        if matches!(
-            self.request.retrieval_scope(),
-            TemporalRetrievalScope::Session(session_id)
-                if participants.entries().iter().any(|entry| entry.session_id() != session_id)
-        ) {
-            return Err(TemporalPortError::UnauthorizedSnapshot);
-        }
-        self.participants = participants;
-        self.participant_manifest_authoritative = true;
-        Ok(self)
     }
 
     pub fn participant_manifest(&self) -> &TemporalParticipantManifest {

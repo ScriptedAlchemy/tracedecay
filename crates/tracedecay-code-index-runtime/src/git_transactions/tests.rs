@@ -280,16 +280,6 @@ impl GitIndexTransactionStore for StartupUnavailableStore {
         self.0.read_preview_input(preview_id, observed_at).await
     }
 
-    async fn purge_expired_preview_inputs(
-        &self,
-        observed_at: UtcMicros,
-        limit: usize,
-    ) -> GitIndexTransactionStoreResult<usize> {
-        self.0
-            .purge_expired_preview_inputs(observed_at, limit)
-            .await
-    }
-
     async fn save_preview(&self, preview: GitIndexPreviewV1) -> GitIndexTransactionStoreResult<()> {
         self.0.save_preview(preview).await
     }

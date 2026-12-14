@@ -1,14 +1,19 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-use tracedecay_domain::{
-    CanonicalObservationEnvelopeV1, CanonicalObservationFactV1, ObservationOrderingDomainV1,
-};
-
 use crate::runtime::source::{RawJsonlFrame, RawJsonlFrameReader};
+use serde_json::Value;
+use tracedecay_domain::ObservationOrderingDomainV1;
 use tracedecay_privacy::{MAX_OBSERVATION_RECORD_BYTES, parse_observation_record_v1};
 
 use super::CWD_PROBE_LINES;
+
+pub(super) fn native_cwd(record: &Value) -> Option<PathBuf> {
+    record
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
 
 pub fn transcript_cwd(path: &Path) -> Option<PathBuf> {
     let file = std::fs::File::open(path).ok()?;
@@ -32,35 +37,11 @@ pub fn transcript_cwd(path: &Path) -> Option<PathBuf> {
         let range = tracedecay_domain::ObservationSourceRangeV1::new(offset, end_offset).ok()?;
         if let Ok(parsed) =
             parse_observation_record_v1(record, range, ObservationOrderingDomainV1::FileBytes)
-            && let Some(cwd) = parsed.value().get("cwd").and_then(Value::as_str)
-            && !cwd.is_empty()
+            && let Some(cwd) = native_cwd(parsed.value())
         {
-            return Some(PathBuf::from(cwd));
+            return Some(cwd);
         }
         offset = end_offset;
     }
     None
-}
-
-/// Read a record's `cwd`, falling back to the canonical envelope's session
-/// location fact.
-pub(super) fn record_cwd(record: &Value) -> Option<PathBuf> {
-    if let Some(cwd) = record
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|cwd| !cwd.is_empty())
-    {
-        return Some(PathBuf::from(cwd));
-    }
-    let Ok(envelope) = serde_json::from_value::<CanonicalObservationEnvelopeV1>(record.clone())
-    else {
-        return None;
-    };
-    envelope.facts().iter().find_map(|fact| match fact {
-        CanonicalObservationFactV1::Session {
-            location_path: Some(path),
-            ..
-        } if !path.is_empty() => Some(PathBuf::from(path)),
-        _ => None,
-    })
 }

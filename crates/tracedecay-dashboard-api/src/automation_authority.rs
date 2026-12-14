@@ -110,8 +110,6 @@ pub struct DashboardAutomationRunInvocationV1 {
     pub control: DashboardHttpRequestControlV1,
 }
 
-pub type DashboardAutomationRunOutcomeV1 = AutomationRunResultV1;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DashboardManagedSkillCommandV1 {
     Create {
@@ -148,12 +146,8 @@ pub struct DashboardManagedSkillCommandInvocationV1 {
 
 pub type DashboardAutomationRunFutureV1 = Pin<
     Box<
-        dyn Future<
-                Output = Result<
-                    DashboardAutomationRunOutcomeV1,
-                    DashboardAutomationAuthorityErrorV1,
-                >,
-            > + Send
+        dyn Future<Output = Result<AutomationRunResultV1, DashboardAutomationAuthorityErrorV1>>
+            + Send
             + 'static,
     >,
 >;
@@ -216,7 +210,7 @@ impl DashboardAutomationAuthorityV1 {
         project_root: &std::path::Path,
         request: DashboardAutomationRunRequestV1,
         control: DashboardHttpRequestControlV1,
-    ) -> Result<DashboardAutomationRunOutcomeV1, DashboardAutomationAuthorityErrorV1> {
+    ) -> Result<AutomationRunResultV1, DashboardAutomationAuthorityErrorV1> {
         if !project_root.is_absolute() {
             return Err(DashboardAutomationAuthorityErrorV1::unavailable(
                 "dashboard automation project authority must be an absolute path",

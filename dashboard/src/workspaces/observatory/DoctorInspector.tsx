@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
 import type { LucideIcon } from 'lucide-react';
 import {
   Activity,
@@ -19,7 +18,7 @@ import {
   type DoctorReportEntryV1,
   type SchemaConvergenceFindingV1,
 } from '../../contracts/generated.ts';
-import { doctorFindingsQueryKey, fetchDoctorFindings } from '../../data/query/doctor.ts';
+import { useDoctorFindings } from '../../data/query/doctor.ts';
 import type { EnvelopeResult } from '../../data/query/envelope.ts';
 import { scopeWritable, scopeWriteSentence, useScope } from '../../data/scope/store.ts';
 import { EnvelopeTruth } from '../../ui/EnvelopeTruth.tsx';
@@ -33,12 +32,7 @@ import { doctorEvidencePresentation, doctorFamilyLabel } from './doctorModel.ts'
 
 /** Canonical, read-only Doctor diagnostics for the selected project scope. */
 export function DoctorInspector() {
-  const scope = useScope((state) => state.scope);
-  const findings = useQuery({
-    queryKey: doctorFindingsQueryKey(scope),
-    queryFn: () => fetchDoctorFindings(scope),
-    refetchInterval: 30_000,
-  });
+  const findings = useDoctorFindings();
 
   return (
     <section className="border-b border-edge-subtle" aria-label="Doctor diagnosis">
@@ -170,7 +164,6 @@ function convergenceStateLabel(state: SchemaConvergenceFindingV1['state']): stri
     {
       pending: 'Schema convergence pending',
       running: 'Schema convergence running',
-      retrying: 'Schema convergence retrying',
       degraded: 'Schema convergence degraded',
       completed: 'Schema convergence completed',
     } satisfies Record<SchemaConvergenceFindingV1['state'], string>
@@ -188,7 +181,7 @@ function DoctorReportCoverageGaps({
   if (unavailable.length === 0) return null;
   return (
     <div
-      className="mx-4 mt-2 flex flex-wrap gap-2 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 p-2"
+      className="mx-4 mt-2 flex flex-wrap gap-2 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 p-2"
       aria-label="Doctor source coverage gaps"
     >
       {unavailable.map(({ family, consultation }) => {

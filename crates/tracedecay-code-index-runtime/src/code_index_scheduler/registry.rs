@@ -78,7 +78,7 @@ mod worker_plan_isolation_tests;
 use mount::StoreReleaseWaitStopV1;
 pub use scope_identity::latest_matches_scope_identity;
 
-const GENERATION_PUBLICATION_CHANNEL_CAPACITY: usize = 128;
+pub(super) const GENERATION_PUBLICATION_CHANNEL_CAPACITY: usize = 128;
 /// Page/finalization operations one background worker pass hints to the text
 /// projection.
 ///
@@ -3506,7 +3506,7 @@ impl CodeIndexSchedulerRegistryV1 {
 
     /// Push one synthetic publication for scheduler integration tests.
     #[cfg(test)]
-    pub fn push_generation_publication_for_test(
+    pub(super) fn push_generation_publication_for_test(
         &self,
         publication: CodeIndexGenerationPublishedV1,
     ) {
@@ -3709,6 +3709,24 @@ impl CodeIndexSchedulerRegistryV1 {
     /// treats each one that still exists on disk as live.
     pub async fn mounted_roots(&self) -> BTreeSet<PathBuf> {
         self.mounted.lock().await.keys().cloned().collect()
+    }
+
+    /// Model the generation seated by a mounted in-memory scheduler.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub async fn set_seated_graph_generation_for_test(
+        &self,
+        project_root: &Path,
+        generation: CodeGenerationId,
+    ) -> Result<(), &'static str> {
+        let mounted = self.mounted.lock().await;
+        let owner = mounted
+            .get(project_root)
+            .ok_or("missing mounted scheduler fixture")?;
+        let CodeGraphActivationAuthorityV1::Memory { seated, .. } = &owner.graph_activation else {
+            return Err("expected an in-memory scheduler fixture");
+        };
+        *seated.write().map_err(|_| "poisoned graph seat")? = Some(generation);
+        Ok(())
     }
 
     fn publication_authority_reset(

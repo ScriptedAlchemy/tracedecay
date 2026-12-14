@@ -2728,6 +2728,7 @@ async fn graph_activation_does_not_wait_for_bounded_text_projection() {
         .expect("sealed graph replay binding");
     let activation = super::super::graph_activation::CodeGraphActivationAuthorityV1::Memory {
         policy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        seated: Arc::new(std::sync::RwLock::new(None)),
     };
 
     activation

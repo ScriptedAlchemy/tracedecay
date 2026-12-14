@@ -2008,6 +2008,40 @@ mod tests {
         assert_eq!(runner.write_tree().expect("unstaged tree"), original_tree);
     }
 
+    #[test]
+    fn operation_marker_change_makes_preview_state_stale_without_mutation() {
+        let (directory, assembler, runner) = repository_fixture();
+        fs::write(directory.path().join("packet.txt"), "after\n").expect("change worktree");
+        let (preview, patches) = hunk_preview(
+            &assembler,
+            &runner,
+            GitIndexTransactionOperationV1::StageHunks,
+            GitDiffScopeV1::WorkingTree,
+            "git-index-preview.operation-stale",
+        );
+        assert_eq!(
+            preview.repository_snapshot.operation_state,
+            GitOperationStateV1::None
+        );
+
+        fs::create_dir_all(directory.path().join(".git/rebase-merge"))
+            .expect("rebase operation marker");
+        let mut lock = runner.acquire_index_lock().expect("stale-state lock");
+        let before = runner.index_bytes().expect("index before rejected apply");
+        let result = runner.stage_hunks(&mut lock, &preview, &patches);
+        drop(lock);
+
+        assert!(matches!(
+            result,
+            Err(NativeGitIndexError::StaleRepositoryState)
+        ));
+        assert_eq!(
+            runner.index_bytes().expect("index after rejected apply"),
+            before,
+            "stale operation state must reject before publishing an index"
+        );
+    }
+
     /// A rematerialized hunk input after a daemon restart must still reach the
     /// real index: the restarted executor applies the durable preview input
     /// rather than any caller-resident copy.

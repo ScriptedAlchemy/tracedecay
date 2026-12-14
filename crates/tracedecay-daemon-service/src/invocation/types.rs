@@ -1062,7 +1062,7 @@ pub struct RegisteredConfigurationRuntime {
 pub struct RuntimeLspSession {
     pub(super) expires_at_ms: u64,
     pub(super) project_identity: InvocationProjectRuntimeIdentityV1,
-    pub actor: RuntimeLspActor,
+    pub actor: DaemonLspRuntimeSession,
     /// The session's row in the resident-memory inventory, dropped with it.
     pub(super) residency: Option<LspSessionResidencyV1>,
     pub(super) delivery_settlements:
@@ -1346,8 +1346,6 @@ impl LspLeaseTaskRegistry {
         }
     }
 }
-
-pub type RuntimeLspActor = DaemonLspRuntimeSession;
 
 #[derive(Clone)]
 pub struct DaemonLspInvocationOwner {

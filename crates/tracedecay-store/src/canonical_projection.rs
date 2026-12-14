@@ -69,10 +69,9 @@ pub fn derive_canonical_projection(
         canonical_compatibility_message_fields(&envelope, session_fields.as_ref(), &mut projected)?;
     let workflow_facts = canonical_workflow_facts(&envelope)?;
     if projected.is_none() && workflow_facts.is_empty() {
-        return ObservationProjection::for_skip(
-            observation,
+        return Ok(ObservationProjection::for_skip(
             ProjectionSkipReason::NonConversationalRecord,
-        );
+        ));
     }
     let provider = envelope.provider().as_str().to_owned();
     let session_id = envelope.relations().session_id().as_str().to_owned();

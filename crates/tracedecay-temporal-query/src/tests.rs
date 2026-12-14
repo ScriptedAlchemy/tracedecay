@@ -14,7 +14,7 @@ use tracedecay_domain::{
     TemporalCandidateChannelV1, TemporalModeV1, TemporalValidityV1, UtcMicros, VectorWatermark,
 };
 
-use super::candidates::{CandidateChannel, CandidatePlan};
+use super::candidates::CandidatePlan;
 use super::context::{ContextBudget, TokenPolicy, VersionedTokenEstimator};
 use super::cursor::{CursorError, verify_cursor};
 use super::execution::{BindingDigest, ExecutionLimits};
@@ -29,8 +29,9 @@ use super::resolution::types::{
     ResolutionAssertion, ResolutionEvidence, ResolutionOccurrence, ValidatedAuthorization,
 };
 use super::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalParticipantAuthorization,
-    TemporalParticipantGeneration, TemporalParticipantManifest, TemporalPreparedCandidateCohort,
+    KernelVersions, TemporalAuthorizedRoot, TemporalExecutionSnapshot,
+    TemporalParticipantAuthorization, TemporalParticipantGeneration, TemporalParticipantManifest,
+    TemporalPreparedCandidateCohort, TemporalRetrievalScope, TemporalSnapshotRequest,
     TemporalSourceAccess, TemporalWatermarks,
 };
 use super::{
@@ -40,7 +41,6 @@ use super::{
 use crate::cursor::InMemoryCursorAuthenticator;
 use crate::execution::TemporalPortError;
 use crate::paging::{PortFuture, SummarySourceRecord, TemporalReadPort, TemporalRecord};
-use crate::snapshot::TemporalSnapshotRequest;
 use crate::test_support::block_on;
 
 struct FakeReadPort {
@@ -247,7 +247,7 @@ fn candidate(stable_id: &str, anchor_id: &str, raw_score: i64) -> RankingCandida
         stable_id: stable_id.to_string(),
         anchor_id: anchor(anchor_id),
         retriever_record_id: stable_id.to_string(),
-        channel: CandidateChannel::Phrase,
+        channel: TemporalCandidateChannelV1::Phrase,
         raw_score,
         knowledge_at_micros: raw_score,
         logical_message: Some(format!("logical-{anchor_id}")),
@@ -350,20 +350,30 @@ fn request(mode: TemporalModeV1, limit: usize) -> TemporalKernelRequest {
     request_with_key(mode, limit, cursor_key("key-1", 1))
 }
 
-fn request_with_key(
+fn snapshot_request(
+    scope: TemporalRetrievalScope,
     mode: TemporalModeV1,
-    limit: usize,
-    key: SignedCursorKeyRefV1,
-) -> TemporalKernelRequest {
-    let snapshot_request = TemporalSnapshotRequest::new(
-        SessionId::new("session-1").expect("valid session"),
+) -> TemporalSnapshotRequest {
+    TemporalSnapshotRequest::new(
+        scope,
         digest('0'),
         digest('1'),
         digest('2'),
         mode,
         RetrievalGrainV1::LogicalMessage,
     )
-    .expect("valid request");
+    .expect("valid request")
+}
+
+fn request_with_key(
+    mode: TemporalModeV1,
+    limit: usize,
+    key: SignedCursorKeyRefV1,
+) -> TemporalKernelRequest {
+    let snapshot_request = snapshot_request(
+        TemporalRetrievalScope::Session(SessionId::new("session-1").expect("valid session")),
+        mode,
+    );
     TemporalKernelRequest {
         cursor_binding: tracedecay_domain::CursorBindingV1::new("temporal_kernel_test", Vec::new())
             .expect("cursor binding"),
@@ -384,6 +394,7 @@ fn request_with_key(
             },
             Some(key),
             ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("application-frozen snapshot"),
         query: "\"exact phrase\"".to_string(),
@@ -397,6 +408,22 @@ fn request_with_key(
             estimator_version: "words-v1".to_string(),
         },
     }
+}
+
+fn snapshot_with_manifest(
+    snapshot: &TemporalExecutionSnapshot,
+    request: TemporalSnapshotRequest,
+    participants: TemporalParticipantManifest,
+) -> TemporalExecutionSnapshot {
+    TemporalExecutionSnapshot::new_authorized(
+        request,
+        snapshot.watermarks(),
+        snapshot.versions().clone(),
+        snapshot.cursor_key().cloned(),
+        snapshot.authorization(),
+        Some(participants),
+    )
+    .expect("snapshot with frozen participants")
 }
 
 fn basic_port() -> FakeReadPort {
@@ -434,10 +461,11 @@ fn candidate_export_rejects_oversized_deserialized_manifest_before_candidate_rea
             "e": format!("sha256:{}", "0".repeat(64)),
         }))
         .expect("wire manifest bypasses constructor validation");
-        temporal_request.snapshot = temporal_request
-            .snapshot
-            .with_participant_manifest(manifest)
-            .expect("session-bound manifest");
+        temporal_request.snapshot = snapshot_with_manifest(
+            &temporal_request.snapshot,
+            temporal_request.snapshot.request().clone(),
+            manifest,
+        );
 
         let result = execute_temporal_candidate_export(
             &temporal_request,
@@ -490,7 +518,7 @@ fn candidate_export_projects_lossless_temporal_evidence_without_hydration() {
     block_on(async {
         let phrase = candidate("a", "a", 20);
         let mut lexical = phrase.clone();
-        lexical.channel = CandidateChannel::Lexical;
+        lexical.channel = TemporalCandidateChannelV1::Lexical;
         let port = FakeReadPort::new(
             vec![phrase, lexical, candidate("b", "b", 10)],
             vec![
@@ -511,12 +539,11 @@ fn candidate_export_projects_lossless_temporal_evidence_without_hydration() {
             TemporalSourceAccess::Available,
         )
         .expect("participant");
-        temporal_request.snapshot = temporal_request
-            .snapshot
-            .with_participant_manifest(
-                TemporalParticipantManifest::new(vec![participant]).expect("manifest"),
-            )
-            .expect("authoritative manifest");
+        temporal_request.snapshot = snapshot_with_manifest(
+            &temporal_request.snapshot,
+            temporal_request.snapshot.request().clone(),
+            TemporalParticipantManifest::new(vec![participant]).expect("manifest"),
+        );
         let export = execute_temporal_candidate_export(
             &temporal_request,
             &port,
@@ -625,20 +652,20 @@ fn root_wide_export_reuses_the_exact_prepared_candidate_cohort() {
             TemporalSourceAccess::Available,
         )
         .expect("participant");
-        request.snapshot = TemporalExecutionSnapshot::new_authorized(
-            request.snapshot.request().clone().with_retrieval_scope(
-                super::snapshot::TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
-            ),
-            request.snapshot.watermarks(),
-            request.snapshot.versions().clone(),
-            request.snapshot.cursor_key().cloned(),
-            ValidatedAuthorization::Authorized,
+        let root_request = snapshot_request(
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            TemporalModeV1::Current,
         )
-        .expect("root snapshot")
-        .with_participant_manifest(
+        .with_authorized_root(
+            TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1")
+                .expect("profile root"),
+        )
+        .expect("authorized root");
+        request.snapshot = snapshot_with_manifest(
+            &request.snapshot,
+            root_request,
             TemporalParticipantManifest::new(vec![participant]).expect("manifest"),
         )
-        .expect("authoritative manifest")
         .with_prepared_candidate_cohort(
             TemporalPreparedCandidateCohort::new(vec![prepared]).expect("prepared cohort"),
         )
@@ -1263,7 +1290,7 @@ fn derived_group_candidate_never_ranks_as_a_standalone_row() {
     block_on(async {
         let derived_anchor = anchor("derived-span");
         let mut derived = candidate("derived-span", "derived-span", 20);
-        derived.channel = CandidateChannel::Span;
+        derived.channel = TemporalCandidateChannelV1::Span;
         derived.retriever_record_id = "span-evidence-id".to_string();
         let mut member = occurrence('a', "source-occurrence", 20);
         member.evidence = member
@@ -1313,7 +1340,7 @@ fn derived_group_candidate_never_ranks_as_a_standalone_row() {
 fn a_group_member_that_matched_on_its_own_is_covered_once() {
     block_on(async {
         let mut group = candidate("derived-span", "derived-span", 20);
-        group.channel = CandidateChannel::Span;
+        group.channel = TemporalCandidateChannelV1::Span;
         group.retriever_record_id = "span-evidence-id".to_string();
         let direct = candidate("source-occurrence", "source-occurrence", 30);
         let mut member = occurrence('a', "source-occurrence", 20);
@@ -1880,11 +1907,14 @@ fn every_context_byte_budget_omits_records_instead_of_refusing_the_page() {
 fn empty_and_goal_queries_plan_a_scope_sweep_while_text_queries_do_not() {
     for query in ["", " \t\n"] {
         let plan = super::plan_temporal_candidates(query, None, false);
-        assert!(plan.contains(CandidateChannel::Scope, ""), "{query:?}");
+        assert!(
+            plan.contains(TemporalCandidateChannelV1::Scope, ""),
+            "{query:?}"
+        );
     }
     assert!(
         super::plan_temporal_candidates("cargo test", None, true)
-            .contains(CandidateChannel::Scope, "")
+            .contains(TemporalCandidateChannelV1::Scope, "")
     );
 
     let text = super::plan_temporal_candidates("cargo test 2026-07-18", None, false);
@@ -1893,6 +1923,6 @@ fn empty_and_goal_queries_plan_a_scope_sweep_while_text_queries_do_not() {
         !text
             .clauses()
             .iter()
-            .any(|clause| clause.channel == CandidateChannel::Scope)
+            .any(|clause| clause.channel == TemporalCandidateChannelV1::Scope)
     );
 }

@@ -5611,7 +5611,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracedecay"
-version = "1.0.0-beta.138"
+version = "1.0.0-beta.139"
 dependencies = [
  "axum",
  "constant_time_eq",
@@ -5885,7 +5885,7 @@ dependencies = [
 
 [[package]]
 name = "tracedecay-cli"
-version = "1.0.0-beta.138"
+version = "1.0.0-beta.139"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -5912,7 +5912,6 @@ dependencies = [
  "tempfile",
  "tikv-jemallocator",
  "tokio",
- "tokio-util",
  "toml",
  "tower",
  "tracedecay",
@@ -6536,7 +6535,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracedecay-agent-hosts",
- "tracedecay-api",
  "tracedecay-application",
  "tracedecay-automation",
  "tracedecay-automation-runtime",
@@ -6658,7 +6656,7 @@ dependencies = [
 
 [[package]]
 name = "tracedecay-project"
-version = "1.0.0-beta.138"
+version = "1.0.0-beta.139"
 dependencies = [
  "hex",
  "rusqlite",
@@ -6726,7 +6724,6 @@ dependencies = [
  "tracedecay-graph-db",
  "tracedecay-private-fs",
  "tracedecay-runtime-core",
- "tracedecay-temporal-query",
  "tracing",
  "zeroize",
 ]
@@ -6859,7 +6856,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
- "tracedecay-automation",
  "tracedecay-contracts",
  "tracedecay-domain",
  "tracedecay-global-db",

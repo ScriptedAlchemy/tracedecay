@@ -62,6 +62,25 @@ impl PinnedRuntimeConfigurationCachePort for TestPinnedRuntimeConfigurationCache
                 message: format!("no test pin published for project {}", project_id.as_str()),
             })
     }
+
+    fn cached_for_root(
+        &self,
+        profile_root: &Path,
+        project_root: &Path,
+    ) -> Result<PinnedRuntimeConfiguration> {
+        self.pins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|pin| {
+                pin.target().profile_root == profile_root
+                    && pin.target().project_root == project_root
+            })
+            .cloned()
+            .ok_or_else(|| TraceDecayError::Config {
+                message: format!("no test pin published for root {}", project_root.display()),
+            })
+    }
 }
 
 /// Publishes a pin for the project store `database` is whose only non-default

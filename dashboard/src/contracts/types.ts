@@ -4416,7 +4416,7 @@ export type SchemaConvergenceFindingV1 = {
 
 export type SchemaConvergenceStageV1 = "registered_schema";
 
-export type SchemaConvergenceStateV1 = "completed" | "pending" | "running" | "retrying" | "degraded";
+export type SchemaConvergenceStateV1 = "completed" | "pending" | "running" | "degraded";
 
 export type SchemaId = string;
 

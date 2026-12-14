@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tracedecay_domain::{
     CanonicalMessageRoleV1, CanonicalObservationEnvelopeV1, CanonicalObservationEvidenceV1,
     CanonicalObservationFactV1, CanonicalObservationRelationsV1, DurableObservationV1,
@@ -5,10 +7,10 @@ use tracedecay_domain::{
     ObservationSourceGenerationV1, ObservationSourceIdentityV1, ObservationSourceRangeV1,
     PayloadReferenceV1, ProjectId, ProviderId, RetentionClass, RetrievalAnchorId, RetrievalGrainV1,
     SanitizationReceiptId, SanitizationReceiptRefV1, SanitizationReceiptV1, SanitizerDispositionV1,
-    SensitivityV1, SessionId, TemporalModeV1,
+    SensitivityV1, SessionId, TemporalCandidateChannelV1, TemporalModeV1,
 };
+use tracedecay_graph_db::NeverCancelled;
 use tracedecay_runtime_core::db::engine::{Executor, TestConnection};
-use tracedecay_temporal_query::candidates::CandidateChannel;
 use tracedecay_temporal_query::execution::TemporalPortError;
 use tracedecay_temporal_query::execution::{BindingDigest, ExecutionControl};
 use tracedecay_temporal_query::ranking::RankingCandidate;
@@ -17,7 +19,8 @@ use tracedecay_temporal_query::snapshot::{
     KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
 };
 use tracedecay_temporal_query::snapshot::{
-    TemporalCandidateFilterV1, TemporalSessionScopeFilterV1, TemporalSnapshotRequest,
+    TemporalCandidateFilterV1, TemporalRetrievalScope, TemporalSessionScopeFilterV1,
+    TemporalSnapshotRequest,
 };
 
 use super::SessionTemporalReadPort;
@@ -39,7 +42,7 @@ fn session() -> SessionId {
 fn snapshot(control: ExecutionControl) -> TemporalExecutionSnapshot {
     TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            session(),
+            TemporalRetrievalScope::Session(session()),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -63,6 +66,7 @@ fn snapshot(control: ExecutionControl) -> TemporalExecutionSnapshot {
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }
@@ -72,7 +76,7 @@ fn candidate() -> RankingCandidate {
         stable_id: "summary:summary-root".to_string(),
         anchor_id: RetrievalAnchorId::new("summary-anchor").expect("summary anchor"),
         retriever_record_id: "summary-root".to_string(),
-        channel: CandidateChannel::Summary,
+        channel: TemporalCandidateChannelV1::Summary,
         raw_score: 1_000,
         knowledge_at_micros: 1,
         logical_message: None,
@@ -228,7 +232,7 @@ async fn session_context_filters_read_parent_and_workflow_only_from_grafeo() {
         agent_label: "worker".to_string(),
     }];
     relations
-        .replace(&graph_projection)
+        .replace_with_cancellation(&graph_projection, Arc::new(NeverCancelled))
         .expect("relation projection");
     let scope = SessionRelationScope::project_sessions(project());
     let adapter = SessionTemporalReadPort::new_with_relations(&connection, &scope, relations);
@@ -280,7 +284,7 @@ async fn cancelled_summary_relation_read_preserves_temporal_cancellation() {
     let connection = canonical_source_connection(&directory.path().join("cancelled.db")).await;
     let relations = crate::relations::memory_relation_store();
     relations
-        .replace(&projection())
+        .replace_with_cancellation(&projection(), Arc::new(NeverCancelled))
         .expect("relation projection");
     let scope = SessionRelationScope::project_sessions(project());
     let adapter = SessionTemporalReadPort::new_with_relations(&connection, &scope, relations);

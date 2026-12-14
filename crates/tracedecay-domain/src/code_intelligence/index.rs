@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::research::DomainError;
 use crate::research::id::{
-    CommitId, ManifestDigest, PrivacyDomainId, ProjectId, RefId, RepositoryId, RetrievalAnchorId,
+    CommitId, ManifestDigest, PrivacyDomainId, ProjectId, RefId, RepositoryId,
     SanitizationReceiptId, WorktreeId,
 };
 use crate::research::time::UtcMicros;
@@ -315,20 +315,6 @@ impl RelationEdgeKindV1 {
             Self::Receives => "receives",
         }
     }
-}
-
-/// A typed reference to the generation-bound diagnostic contract. The
-/// diagnostic record itself is owned by `crate::diagnostics`; the index
-/// stores only anchor-bound references.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GenerationDiagnosticAttachmentV1 {
-    pub generation_id: CodeGenerationId,
-    pub file_occurrence_id: FileOccurrenceId,
-    pub symbol_occurrence_id: Option<SymbolOccurrenceId>,
-    /// Retrieval anchor addressing the diagnostic record.
-    pub diagnostic_anchor: RetrievalAnchorId,
-    pub content_digest: ContentDigest,
 }
 
 /// Test-attribution evidence for one generation. Map test definitions and

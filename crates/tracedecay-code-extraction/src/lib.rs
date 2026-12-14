@@ -329,11 +329,18 @@ pub trait LanguageExtractor: Send + Sync {
         crate::observe::measure_extract_file(|| {
             let started = Instant::now();
             let parsed_source = self.prepare_parse_source(source);
-            match ts_provider::parse_extractor_source(
-                &self.retained_grammar_key(file_path),
-                self.language_name(),
-                &parsed_source,
-            ) {
+            let parsed = match self.language_name() {
+                "TypeScript" | "Astro" | "Svelte" => TypeScriptExtractor::parse_source(
+                    &parsed_source,
+                    file_path.rsplit('.').next().unwrap_or("ts"),
+                ),
+                language => ts_provider::parse_extractor_source(
+                    &self.retained_grammar_key(file_path),
+                    language,
+                    &parsed_source,
+                ),
+            };
+            match parsed {
                 Ok(tree) => {
                     self.extract_parsed_artifact(
                         file_path,

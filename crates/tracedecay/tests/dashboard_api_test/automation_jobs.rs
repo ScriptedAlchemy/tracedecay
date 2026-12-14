@@ -13,13 +13,15 @@ fn dashboard_three_request_chain_cannot_enable_and_run_a_shell_command() {
         let marker = tmp_root.join("dashboard-command-ran");
         let profile = ProfileRoot::new(&profile_root).with_global_db_override(&global_db_path);
 
-        let mut global_config = tracedecay_session_memory::user_config::UserConfig::default();
-        global_config.automation.enabled = true;
-        global_config.automation.backend =
-            tracedecay_automation_runtime::automation::config::AutomationBackendV1::CodexAppServer;
-        global_config
-            .save(&profile_root)
-            .expect("global user config should save");
+        // An enabled entry in the profile file cannot override the pinned settings.
+        let mut config = tracedecay_session_memory::user_config::UserConfig::default();
+        let automation = tracedecay_automation_runtime::automation::config::AutomationSettingsV1 {
+            enabled: true,
+            backend: tracedecay_automation_runtime::automation::config::AutomationBackendV1::CodexAppServer,
+            ..Default::default()
+        };
+        config.extra.insert("automation".to_owned(), toml::Value::try_from(automation).unwrap());
+        config.save(&profile_root).expect("save profile metadata");
 
         let (cg, host_runtime) = setup_project(&profile, &project_root).await;
         let agent = http_agent();
@@ -274,7 +276,7 @@ for line in sys.stdin:
             endpoint,
         );
         wait_for_dashboard(&agent, &base_url).await;
-        configure_codex_summarizer(&agent, &base_url, &project_id, &fake_codex_bin);
+        configure_codex_summarizer(&server, &agent, &base_url, &project_id, &fake_codex_bin);
 
         let config_url = format!("{base_url}/api/plugins/holographic/curation/config");
         let (status, current_config) = get_json(&agent, &config_url);
@@ -469,7 +471,7 @@ for line in sys.stdin:
             endpoint,
         );
         wait_for_dashboard(&agent, &base_url).await;
-        configure_codex_summarizer(&agent, &base_url, &project_id, &fake_codex_bin);
+        configure_codex_summarizer(&server, &agent, &base_url, &project_id, &fake_codex_bin);
 
         let config_url = format!("{base_url}/api/plugins/holographic/curation/config");
         let (status, current_config) = get_json(&agent, &config_url);

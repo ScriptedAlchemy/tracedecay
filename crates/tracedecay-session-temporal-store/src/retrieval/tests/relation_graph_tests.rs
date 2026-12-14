@@ -1,27 +1,32 @@
+use std::sync::Arc;
+
 use tracedecay_domain::{
     CopyProofV1, MessageOccurrenceIdV1, ObservationId, ProjectId, UserProfileId,
 };
+use tracedecay_graph_db::NeverCancelled;
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_temporal_query::candidates::CandidateClause;
 
 use super::*;
 use crate::relations::{
-    LogicalCopyRelation, SessionRelationProjection, SessionRelationScope, SummaryRelationNode,
-    SummarySourceRef,
+    LogicalCopyRelation, SessionRelationGraphStore, SessionRelationProjection,
+    SessionRelationScope, SummaryRelationNode, SummarySourceRef,
 };
 use crate::sql::TemporalSqlRead;
+use crate::{apply_relation_projection, record_relation_receipt};
 
 fn profile_scope() -> SessionRelationScope {
     SessionRelationScope::profile_sessions(UserProfileId::new("profile.fixture").expect("profile"))
 }
 
 fn relation_projection(
+    scope: SessionRelationScope,
     session_id: &str,
     summaries: Vec<SummaryRelationNode>,
     logical_copies: Vec<LogicalCopyRelation>,
 ) -> SessionRelationProjection {
     SessionRelationProjection {
-        scope: profile_scope(),
+        scope,
         session_id: SessionId::new(session_id).expect("session"),
         generation: 1,
         summaries,
@@ -33,20 +38,45 @@ fn relation_projection(
     }
 }
 
-async fn records_from_projection(
+async fn publish_record_relations(
+    runtime: &HostAdmissionTestRuntimeV1,
+    session_id: &str,
+    summaries: Vec<SummaryRelationNode>,
+    logical_copies: Vec<LogicalCopyRelation>,
+) -> (SessionRelationScope, SessionRelationGraphStore) {
+    let database = runtime
+        .registered_database(HostAdmissionScope::Profile)
+        .expect("registered profile database");
+    let (scope, store) = crate::SessionTemporalRegisteredDb::session_relation_store(database)
+        .expect("registered relation authority");
+    let projection = relation_projection(scope.clone(), session_id, summaries, logical_copies);
+    let transaction = database
+        .begin_write_transaction()
+        .await
+        .expect("receipt writer");
+    let expected = record_relation_receipt(&transaction, &projection, 1)
+        .await
+        .expect("record relation receipt");
+    transaction.commit().await.expect("commit relation receipt");
+    let applied = apply_relation_projection(database, &projection, Arc::new(NeverCancelled))
+        .await
+        .expect("apply and acknowledge relation projection");
+    assert_eq!(applied, expected);
+    (scope, store)
+}
+
+async fn records_with_relations(
     read: &RegisteredTemporalRead,
     snapshot: &TemporalExecutionSnapshot,
     candidate: RankingCandidate,
     request: &PageRequest,
-    projection: SessionRelationProjection,
+    scope: &SessionRelationScope,
+    store: &SessionRelationGraphStore,
 ) -> Result<Vec<TemporalRecord>, TemporalPortError> {
-    let scope = projection.scope.clone();
-    let store = crate::relations::memory_relation_store();
-    store.replace(&projection).expect("relation projection");
     let candidates = [candidate];
     let relations = load_record_relations(
-        &store,
-        &scope,
+        store,
+        scope,
         snapshot.retrieval_scope(),
         snapshot,
         &candidates,
@@ -54,7 +84,6 @@ async fn records_from_projection(
         request,
     )?;
     let query = build_record_query_with_relations(
-        snapshot.retrieval_scope(),
         snapshot,
         &candidates,
         0,
@@ -92,7 +121,7 @@ async fn summary_search_ids(
     provider: &str,
     generation: u64,
     mode: TemporalModeV1,
-    channel: CandidateChannel,
+    channel: TemporalCandidateChannelV1,
     value: &str,
 ) -> Vec<String> {
     let snapshot = scoped_snapshot_for_session(session_id, generation, Some(provider), mode);
@@ -105,7 +134,7 @@ async fn summary_search_ids(
         &CandidateClause {
             channel,
             value: value.to_string(),
-            exact: channel == CandidateChannel::Anchor,
+            exact: channel == TemporalCandidateChannelV1::Anchor,
         },
         &CandidateCursor {
             clause: 0,
@@ -174,20 +203,22 @@ async fn current_summary_records(
     generation: u64,
     summary_id: &str,
     anchor_id: &str,
-    projection: SessionRelationProjection,
+    scope: &SessionRelationScope,
+    store: &SessionRelationGraphStore,
 ) -> Vec<TemporalRecord> {
     let mut candidate = candidate_for_anchor(anchor_id);
-    candidate.channel = CandidateChannel::Summary;
+    candidate.channel = TemporalCandidateChannelV1::Summary;
     candidate.retriever_record_id = summary_id.to_string();
     candidate.session = Some(session_id.to_string());
     candidate.source = None;
     candidate.participant_generation = generation;
-    records_from_projection(
+    records_with_relations(
         read,
         &scoped_snapshot_for_session(session_id, generation, None, TemporalModeV1::Current),
         candidate,
         &record_request(),
-        projection,
+        scope,
+        store,
     )
     .await
     .expect("current summary records")
@@ -338,31 +369,39 @@ async fn copy_lineage_comes_from_grafeo_without_a_sql_relation_table() {
     )
     .await
     .expect("occurrence fixture");
-    let read = runtime.retrieval_read_for_test().await;
     let target = MessageOccurrenceIdV1::new(target_value).expect("target");
     let graph_source = MessageOccurrenceIdV1::new(graph_source_value).expect("graph source");
     let mut candidate = candidate_for_anchor("graph-target-anchor");
     candidate.retriever_record_id = target.to_string();
     candidate.session = Some("session-b".to_string());
-    let records = records_from_projection(
+    let (scope, relations) = publish_record_relations(
+        &runtime,
+        "session-b",
+        Vec::new(),
+        vec![LogicalCopyRelation {
+            occurrence_id: target.clone(),
+            copied_from_occurrence_id: graph_source.clone(),
+            proof: CopyProofV1::ProviderLinkage {
+                source_occurrence_id: graph_source.clone(),
+                provider_record_id: ObservationId::new("graph-proof").expect("proof"),
+            },
+            knowledge_at: UtcMicros(5),
+            valid_time: TemporalValidityV1::Unknown,
+        }],
+    )
+    .await;
+    let read = runtime.retrieval_read_for_test().await;
+    let records = records_with_relations(
         &read,
-        &root_snapshot_with_mode(1, None, TemporalModeV1::Forensic),
+        &root_snapshot_with_mode(
+            1,
+            TemporalModeV1::Forensic,
+            vec![participant("session-b", "claude", 1)],
+        ),
         candidate,
         &record_request(),
-        relation_projection(
-            "session-b",
-            Vec::new(),
-            vec![LogicalCopyRelation {
-                occurrence_id: target.clone(),
-                copied_from_occurrence_id: graph_source.clone(),
-                proof: CopyProofV1::ProviderLinkage {
-                    source_occurrence_id: graph_source.clone(),
-                    provider_record_id: ObservationId::new("graph-proof").expect("proof"),
-                },
-                knowledge_at: UtcMicros(5),
-                valid_time: TemporalValidityV1::Unknown,
-            }],
-        ),
+        &scope,
+        &relations,
     )
     .await
     .expect("record relations");
@@ -387,11 +426,32 @@ async fn summary_sources_and_predecessor_come_from_grafeo() {
     runtime
         .seed_historical_summary_successor_fixture_for_test()
         .await;
+    let (scope, relations) = publish_record_relations(
+        &runtime,
+        "session-snapshot",
+        vec![
+            SummaryRelationNode {
+                summary_id: "graph-predecessor".to_string(),
+                sources: Vec::new(),
+                predecessor_summary_id: None,
+            },
+            SummaryRelationNode {
+                summary_id: "historical-summary".to_string(),
+                sources: vec![SummarySourceRef::Anchor {
+                    anchor_id: RetrievalAnchorId::new("shared-summary-source")
+                        .expect("source anchor"),
+                }],
+                predecessor_summary_id: Some("graph-predecessor".to_string()),
+            },
+        ],
+        Vec::new(),
+    )
+    .await;
     let read = runtime.retrieval_read_for_test().await;
     let mut candidate = candidate_for_anchor("historical-summary-anchor");
-    candidate.channel = CandidateChannel::Summary;
+    candidate.channel = TemporalCandidateChannelV1::Summary;
     candidate.retriever_record_id = "historical-summary".to_string();
-    let records = records_from_projection(
+    let records = records_with_relations(
         &read,
         &scoped_snapshot_with_mode(
             1,
@@ -402,25 +462,8 @@ async fn summary_sources_and_predecessor_come_from_grafeo() {
         ),
         candidate,
         &record_request(),
-        relation_projection(
-            "session-snapshot",
-            vec![
-                SummaryRelationNode {
-                    summary_id: "graph-predecessor".to_string(),
-                    sources: Vec::new(),
-                    predecessor_summary_id: None,
-                },
-                SummaryRelationNode {
-                    summary_id: "historical-summary".to_string(),
-                    sources: vec![SummarySourceRef::Anchor {
-                        anchor_id: RetrievalAnchorId::new("shared-summary-source")
-                            .expect("source anchor"),
-                    }],
-                    predecessor_summary_id: Some("graph-predecessor".to_string()),
-                },
-            ],
-            Vec::new(),
-        ),
+        &scope,
+        &relations,
     )
     .await
     .expect("summary relations");
@@ -463,33 +506,34 @@ async fn provider_filter_uses_grafeo_retained_summary_anchors() {
         .await
         .expect("registered profile runtime");
     runtime.seed_provider_summary_fixture_for_test().await;
-    let read = runtime.retrieval_read_for_test().await;
-    let projection = || {
-        relation_projection(
-            "session-snapshot",
-            vec![SummaryRelationNode {
-                summary_id: "summary-provider".to_string(),
-                sources: vec![SummarySourceRef::Anchor {
-                    anchor_id: RetrievalAnchorId::new("source-claude").expect("source anchor"),
-                }],
-                predecessor_summary_id: None,
+    let (scope, relations) = publish_record_relations(
+        &runtime,
+        "session-snapshot",
+        vec![SummaryRelationNode {
+            summary_id: "summary-provider".to_string(),
+            sources: vec![SummarySourceRef::Anchor {
+                anchor_id: RetrievalAnchorId::new("source-claude").expect("source anchor"),
             }],
-            Vec::new(),
-        )
-    };
+            predecessor_summary_id: None,
+        }],
+        Vec::new(),
+    )
+    .await;
+    let read = runtime.retrieval_read_for_test().await;
     let candidate = || {
         let mut candidate = candidate_for_anchor("anchor-summary-provider");
-        candidate.channel = CandidateChannel::Summary;
+        candidate.channel = TemporalCandidateChannelV1::Summary;
         candidate.retriever_record_id = "summary-provider".to_string();
         candidate
     };
 
-    let claude = records_from_projection(
+    let claude = records_with_relations(
         &read,
         &scoped_snapshot(1, Some("claude")),
         candidate(),
         &record_request(),
-        projection(),
+        &scope,
+        &relations,
     )
     .await
     .expect("claude records");
@@ -498,12 +542,13 @@ async fn provider_filter_uses_grafeo_retained_summary_anchors() {
             .iter()
             .any(|record| matches!(record, TemporalRecord::Summary(_)))
     );
-    let codex = records_from_projection(
+    let codex = records_with_relations(
         &read,
         &scoped_snapshot(1, Some("codex")),
         candidate(),
         &record_request(),
-        projection(),
+        &scope,
+        &relations,
     )
     .await
     .expect("codex records");
@@ -628,16 +673,6 @@ async fn current_temporal_reads_serve_summaries_while_raw_revision_work_is_only_
     let (scope, relation_store) =
         crate::SessionTemporalRegisteredDb::session_relation_store(database)
             .expect("registered relation authority");
-    let projection = relation_store
-        .load_projection(
-            &scope,
-            &SessionId::new(SESSION_ID).expect("session"),
-            generation,
-            256,
-            256,
-            std::sync::Arc::new(tracedecay_graph_db::NeverCancelled),
-        )
-        .expect("published relation projection");
     assert_eq!(
         summary_search_ids(
             &read,
@@ -645,7 +680,7 @@ async fn current_temporal_reads_serve_summaries_while_raw_revision_work_is_only_
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await,
@@ -659,7 +694,7 @@ async fn current_temporal_reads_serve_summaries_while_raw_revision_work_is_only_
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Anchor,
+            TemporalCandidateChannelV1::Anchor,
             &anchor_id,
         )
         .await,
@@ -672,7 +707,8 @@ async fn current_temporal_reads_serve_summaries_while_raw_revision_work_is_only_
         generation,
         &summary.node_id,
         &anchor_id,
-        projection,
+        &scope,
+        &relation_store,
     )
     .await;
     assert!(
@@ -720,16 +756,6 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
     let (scope, relation_store) =
         crate::SessionTemporalRegisteredDb::session_relation_store(database)
             .expect("registered relation authority");
-    let projection = relation_store
-        .load_projection(
-            &scope,
-            &SessionId::new(SESSION_ID).expect("session"),
-            generation,
-            256,
-            256,
-            std::sync::Arc::new(tracedecay_graph_db::NeverCancelled),
-        )
-        .expect("published relation projection");
     assert_eq!(
         summary_search_ids(
             &read,
@@ -739,7 +765,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             TemporalModeV1::AsOf {
                 cutoff: UtcMicros(i64::MAX),
             },
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await,
@@ -753,7 +779,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await
@@ -767,7 +793,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Anchor,
+            TemporalCandidateChannelV1::Anchor,
             &anchor_id,
         )
         .await
@@ -781,7 +807,8 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             generation,
             &summary.node_id,
             &anchor_id,
-            projection,
+            &scope,
+            &relation_store,
         )
         .await
         .is_empty(),
@@ -820,7 +847,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await
@@ -833,16 +860,6 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
     let (restarted_scope, restarted_relations) =
         crate::SessionTemporalRegisteredDb::session_relation_store(restarted_database)
             .expect("restarted relation authority");
-    let restarted_projection = restarted_relations
-        .load_projection(
-            &restarted_scope,
-            &SessionId::new(SESSION_ID).expect("session"),
-            generation,
-            256,
-            256,
-            std::sync::Arc::new(tracedecay_graph_db::NeverCancelled),
-        )
-        .expect("restarted relation projection");
     assert!(
         current_summary_records(
             &restarted_read,
@@ -850,7 +867,8 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             generation,
             &summary.node_id,
             &anchor_id,
-            restarted_projection,
+            &restarted_scope,
+            &restarted_relations,
         )
         .await
         .is_empty(),
@@ -871,30 +889,34 @@ async fn anchor_lookups_that_resolve_a_summary_read_its_summary_relations() {
         .await
         .expect("registered profile runtime");
     runtime.seed_provider_summary_fixture_for_test().await;
+    let (scope, relations) = publish_record_relations(
+        &runtime,
+        "session-snapshot",
+        vec![SummaryRelationNode {
+            summary_id: "summary-provider".to_string(),
+            sources: vec![SummarySourceRef::Anchor {
+                anchor_id: RetrievalAnchorId::new("source-claude").expect("source anchor"),
+            }],
+            predecessor_summary_id: None,
+        }],
+        Vec::new(),
+    )
+    .await;
     let read = runtime.retrieval_read_for_test().await;
     // A summary describe hydrates over the summary's own anchor, so its
     // candidate arrives on the anchor channel carrying the summary's evidence
     // role and summary identity, never an occurrence identity.
     let mut candidate = candidate_for_anchor("anchor-summary-provider");
-    candidate.channel = CandidateChannel::Anchor;
+    candidate.channel = TemporalCandidateChannelV1::Anchor;
     candidate.evidence_role = Some("summary".to_string());
     candidate.retriever_record_id = "summary-provider".to_string();
-    let records = records_from_projection(
+    let records = records_with_relations(
         &read,
         &scoped_snapshot(1, Some("claude")),
         candidate,
         &record_request(),
-        relation_projection(
-            "session-snapshot",
-            vec![SummaryRelationNode {
-                summary_id: "summary-provider".to_string(),
-                sources: vec![SummarySourceRef::Anchor {
-                    anchor_id: RetrievalAnchorId::new("source-claude").expect("source anchor"),
-                }],
-                predecessor_summary_id: None,
-            }],
-            Vec::new(),
-        ),
+        &scope,
+        &relations,
     )
     .await
     .expect("anchor-channel summary relations");
@@ -911,6 +933,7 @@ async fn anchor_lookups_that_resolve_a_summary_read_its_summary_relations() {
 fn current_relation_reads_reject_a_stale_graph_generation() {
     let store = crate::relations::memory_relation_store();
     let mut projection = relation_projection(
+        profile_scope(),
         "session-snapshot",
         vec![SummaryRelationNode {
             summary_id: "summary-current".to_string(),
@@ -920,7 +943,9 @@ fn current_relation_reads_reject_a_stale_graph_generation() {
         Vec::new(),
     );
     projection.generation = 2;
-    store.replace(&projection).expect("relation projection");
+    store
+        .replace_with_cancellation(&projection, Arc::new(NeverCancelled))
+        .expect("relation projection");
     let watermarks = TemporalWatermarks {
         generation: 2,
         source: 2,
@@ -928,8 +953,14 @@ fn current_relation_reads_reject_a_stale_graph_generation() {
         index: 2,
         summary: 2,
     };
-    let snapshot = scoped_snapshot(2, Some("claude"))
-        .with_participant_manifest(
+    let session_snapshot = scoped_snapshot(2, Some("claude"));
+    let snapshot = TemporalExecutionSnapshot::new_authorized(
+        session_snapshot.request().clone(),
+        session_snapshot.watermarks(),
+        session_snapshot.versions().clone(),
+        None,
+        ValidatedAuthorization::Authorized,
+        Some(
             TemporalParticipantManifest::new(vec![
                 TemporalParticipantGeneration::new(
                     SessionId::new("session-snapshot").expect("participant session"),
@@ -944,10 +975,11 @@ fn current_relation_reads_reject_a_stale_graph_generation() {
                 .expect("stale graph participant"),
             ])
             .expect("participant manifest"),
-        )
-        .expect("root snapshot");
+        ),
+    )
+    .expect("session snapshot");
     let mut candidate = candidate_for_anchor("anchor-summary-current");
-    candidate.channel = CandidateChannel::Summary;
+    candidate.channel = TemporalCandidateChannelV1::Summary;
     candidate.retriever_record_id = "summary-current".to_string();
     candidate.source = Some("claude".to_string());
 
@@ -968,12 +1000,10 @@ fn current_relation_reads_reject_a_stale_graph_generation() {
 #[test]
 fn relation_reads_do_not_alias_profile_scope_to_project_scope() {
     let store = crate::relations::memory_relation_store();
+    let projection =
+        relation_projection(profile_scope(), "session-snapshot", Vec::new(), Vec::new());
     store
-        .replace(&relation_projection(
-            "session-snapshot",
-            Vec::new(),
-            Vec::new(),
-        ))
+        .replace_with_cancellation(&projection, Arc::new(NeverCancelled))
         .expect("profile projection");
     let snapshot = scoped_snapshot(1, None);
     let mut candidate = candidate_for_anchor("anchor");
@@ -997,8 +1027,11 @@ fn relation_reads_do_not_alias_profile_scope_to_project_scope() {
 #[test]
 fn cancelled_record_relation_read_preserves_temporal_cancellation() {
     let store = crate::relations::memory_relation_store();
-    let projection = relation_projection("session-snapshot", Vec::new(), Vec::new());
-    store.replace(&projection).expect("relation projection");
+    let projection =
+        relation_projection(profile_scope(), "session-snapshot", Vec::new(), Vec::new());
+    store
+        .replace_with_cancellation(&projection, Arc::new(NeverCancelled))
+        .expect("relation projection");
     let snapshot = scoped_snapshot(1, None);
     snapshot.request().execution_control().cancel();
     let mut candidate = candidate_for_anchor("anchor");

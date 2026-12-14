@@ -360,6 +360,13 @@ fn a_receipt_spool_root_that_is_not_a_directory_is_reported_on_status() {
     let project = init_git_project(&home);
     let _daemon = spawn_tracedecay_daemon(&home);
     tracedecay(&home, &project, &["init"]);
+    // The initial sweep opens spool lock files. Replace the directory only
+    // after replay has completed that sweep on the mounted project.
+    let drained = json!({ "status": "drained" });
+    assert_eq!(
+        await_hook_replay_status(&home, &project, &drained, PROMPT_DRAIN),
+        drained
+    );
     let layout = default_profile_sharded_layout(&project, &home.join(".tracedecay")).unwrap();
     let receipts =
         hook_delivery_receipt_spool_root(&layout.data_root, NativeHostIdentityV1::CursorDesktop);

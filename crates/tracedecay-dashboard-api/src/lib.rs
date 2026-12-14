@@ -35,7 +35,7 @@ mod automation_authority;
 pub use automation_authority::{
     DashboardAutomationAuthorityErrorV1, DashboardAutomationAuthorityV1,
     DashboardAutomationRunFutureV1, DashboardAutomationRunInvocationV1,
-    DashboardAutomationRunOutcomeV1, DashboardAutomationRunPortV1, DashboardAutomationRunRequestV1,
+    DashboardAutomationRunPortV1, DashboardAutomationRunRequestV1,
     DashboardManagedSkillCommandFutureV1, DashboardManagedSkillCommandInvocationV1,
     DashboardManagedSkillCommandOutcomeV1, DashboardManagedSkillCommandPortV1,
     DashboardManagedSkillCommandV1,
@@ -148,8 +148,8 @@ pub use state::{
     AdmittedDoctorReportV1, AutomationSchedulerReconcileFuture, AutomationSchedulerReconciler,
     DashboardAutomationObservationFuture, DashboardAutomationObservationRecorderV1, DashboardState,
     DashboardStateCompositionV1, DoctorReportReadFuture, DoctorReportReader,
-    RemoteOperationalStatusReader, build_selected_project_state,
-    build_state_with_automation_reconciler, config_error, project_memory_owner, storage_mode_label,
+    build_selected_project_state, build_state_with_automation_reconciler, config_error,
+    project_memory_owner, storage_mode_label,
 };
 #[cfg(feature = "test-transport")]
 pub use test_transport::{

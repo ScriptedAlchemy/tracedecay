@@ -175,8 +175,12 @@ fn summary_source_walk_is_generation_scoped_ordered_and_bounded() {
     let store = memory_relation_store();
     let first = projection(1);
     let second = projection(2);
-    store.replace(&first).expect("first publication");
-    store.replace(&second).expect("second publication");
+    store
+        .replace_with_cancellation(&first, Arc::new(NeverCancelled))
+        .expect("first publication");
+    store
+        .replace_with_cancellation(&second, Arc::new(NeverCancelled))
+        .expect("second publication");
 
     let visits = store
         .summary_sources(
@@ -220,10 +224,12 @@ fn summary_source_walk_observes_cancellation_and_rejects_mutation() {
     let store = memory_relation_store();
     let relation_projection = projection(1);
     let watermark = store
-        .replace(&relation_projection)
+        .replace_with_cancellation(&relation_projection, Arc::new(NeverCancelled))
         .expect("first publication");
     assert_eq!(
-        store.replace(&relation_projection).expect("exact replay"),
+        store
+            .replace_with_cancellation(&relation_projection, Arc::new(NeverCancelled))
+            .expect("exact replay"),
         watermark
     );
 
@@ -243,7 +249,7 @@ fn summary_source_walk_observes_cancellation_and_rejects_mutation() {
     let mut conflicting = relation_projection;
     conflicting.summaries[0].sources.pop();
     assert_eq!(
-        store.replace(&conflicting),
+        store.replace_with_cancellation(&conflicting, Arc::new(NeverCancelled)),
         Err(SessionRelationError::Conflict)
     );
 }
@@ -252,12 +258,17 @@ fn summary_source_walk_observes_cancellation_and_rejects_mutation() {
 fn projection_rejects_cycles_without_overwriting_the_last_good_graph() {
     let store = memory_relation_store();
     let good = projection(1);
-    store.replace(&good).expect("good projection");
+    store
+        .replace_with_cancellation(&good, Arc::new(NeverCancelled))
+        .expect("good projection");
     let mut cyclic = good.clone();
     cyclic.summaries[1].sources.push(SummarySourceRef::Summary {
         summary_id: "summary.root".to_owned(),
     });
-    assert_eq!(store.replace(&cyclic), Err(SessionRelationError::Cycle));
+    assert_eq!(
+        store.replace_with_cancellation(&cyclic, Arc::new(NeverCancelled)),
+        Err(SessionRelationError::Cycle)
+    );
 
     assert_eq!(
         store
@@ -291,7 +302,10 @@ fn projection_rejects_thread_hierarchy_cycles() {
             ordinal: 0,
         },
     ];
-    assert_eq!(store.replace(&cyclic), Err(SessionRelationError::Cycle));
+    assert_eq!(
+        store.replace_with_cancellation(&cyclic, Arc::new(NeverCancelled)),
+        Err(SessionRelationError::Cycle)
+    );
 }
 
 #[test]
@@ -300,7 +314,7 @@ fn projection_rejects_missing_predecessors_and_mismatched_copy_proofs() {
     let mut missing_predecessor = projection(1);
     missing_predecessor.summaries[0].predecessor_summary_id = Some("summary.absent".to_owned());
     assert_eq!(
-        store.replace(&missing_predecessor),
+        store.replace_with_cancellation(&missing_predecessor, Arc::new(NeverCancelled)),
         Err(SessionRelationError::Invalid)
     );
 
@@ -316,7 +330,7 @@ fn projection_rejects_missing_predecessors_and_mismatched_copy_proofs() {
         valid_time: TemporalValidityV1::Unknown,
     }];
     assert_eq!(
-        store.replace(&mismatched_proof),
+        store.replace_with_cancellation(&mismatched_proof, Arc::new(NeverCancelled)),
         Err(SessionRelationError::Invalid)
     );
 }
@@ -336,7 +350,9 @@ fn session_context_reads_parent_and_workflow_membership_from_graph() {
             agent_label: "implement".to_owned(),
         },
     ];
-    store.replace(&relation_projection).expect("publication");
+    store
+        .replace_with_cancellation(&relation_projection, Arc::new(NeverCancelled))
+        .expect("publication");
 
     let context = store
         .session_context(
@@ -375,8 +391,12 @@ fn project_and_profile_scopes_do_not_alias_identical_session_generations() {
         }],
         predecessor_summary_id: None,
     }];
-    store.replace(&project).expect("project publication");
-    store.replace(&profile).expect("profile publication");
+    store
+        .replace_with_cancellation(&project, Arc::new(NeverCancelled))
+        .expect("project publication");
+    store
+        .replace_with_cancellation(&profile, Arc::new(NeverCancelled))
+        .expect("profile publication");
 
     let profile_visits = store
         .summary_sources(
@@ -445,7 +465,7 @@ fn profile_relation_projection_reopens_after_final_clone_allows_retirement() {
             .expect("issue persistent graph lease");
         let store = SessionRelationGraphStore::new(database);
         store
-            .replace(&relation_projection)
+            .replace_with_cancellation(&relation_projection, Arc::new(NeverCancelled))
             .expect("publish profile projection");
         let retained_clone = store.clone();
         drop(store);

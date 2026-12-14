@@ -225,6 +225,18 @@ fn extraction_provenance_may_predate_publish_generation_and_duplicates_are_rejec
 }
 
 #[test]
+fn manifest_rejects_a_chunk_from_a_different_extraction_generation() {
+    let publish_generation = generation(2);
+    let mut file = baseline_file(&generation(3), "file.carried", "src/lib.rs");
+    Arc::make_mut(&mut file.chunks[0]).anchor.generation_id = generation(4);
+
+    assert_eq!(
+        GenerationChunkManifestV1::new(publish_generation, vec![file]),
+        Err(ChunkIncrementErrorV1::MixedGeneration)
+    );
+}
+
+#[test]
 fn duplicate_file_occurrences_are_rejected_before_manifest_flattening() {
     let expected_generation = generation(2);
     let first = baseline_file(&expected_generation, "file.duplicate", "src/first.rs");

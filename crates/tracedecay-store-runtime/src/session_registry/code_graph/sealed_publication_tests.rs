@@ -639,29 +639,22 @@ async fn a_pending_predecessor_pooled_by_retention_yields_to_the_next_generation
     let canonical_project = project_root.canonicalize().expect("canonical project root");
     let scoped_store =
         scoped_code_index_store_root(&root.join("code-index-store"), &canonical_project);
-    let generations_root = scoped_store.join("code-generations-v1");
     let mut scheduler = CodeIndexWorktreeSchedulerV1::open(
         project_id.clone(),
         &canonical_project,
-        scoped_store.clone(),
+        scoped_store,
         Arc::new(SharedCodeIndexBytePoolV1::default()),
     )
     .expect("open worktree scheduler");
     let sealed = |scheduler: &mut CodeIndexWorktreeSchedulerV1| {
         scheduler.reconcile_now().expect("seal generation");
         let latest = scheduler.latest_complete().expect("complete generation");
-        let pointer: DurablePublicationPointerV1 = serde_json::from_slice(
-            &std::fs::read(scoped_store.join("active-code-generation-v1.json"))
-                .expect("active generation pointer"),
-        )
-        .expect("decode active generation pointer");
-        (latest, pointer.state_digest)
+        let binding = scheduler
+            .code_graph_replay_binding(&latest.generation().manifest().generation_id)
+            .expect("sealed generation replay binding");
+        (latest, binding)
     };
-    let (predecessor, predecessor_digest) = sealed(&mut scheduler);
-    let resident_memory = scheduler
-        .code_graph_replay_binding(&predecessor.generation().manifest().generation_id)
-        .expect("predecessor replay binding")
-        .resident_memory;
+    let (predecessor, predecessor_binding) = sealed(&mut scheduler);
 
     let identity = profile_identity::load_or_create(&profile_root).expect("profile identity");
     let _database_scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
@@ -686,12 +679,7 @@ async fn a_pending_predecessor_pooled_by_retention_yields_to_the_next_generation
             predecessor.generation().snapshot().reference.clone(),
             predecessor.generation().manifest().generation_id.clone(),
             Arc::clone(&project_database),
-            CodeGraphReplayBindingV1 {
-                resident_memory: Arc::clone(&resident_memory),
-                generations_root: generations_root.clone(),
-                sealed_state_digest: SealedGraphStateDigest::try_from(predecessor_digest.clone())
-                    .expect("predecessor sealed state digest"),
-            },
+            predecessor_binding,
         )
         .await
         .expect("retain predecessor code graph runtime");
@@ -701,13 +689,12 @@ async fn a_pending_predecessor_pooled_by_retention_yields_to_the_next_generation
 
     std::fs::write(
         project_root.join("src/lib.rs"),
-        "pub fn pooled_predecessor_value() -> usize { 2 }\n\
-         pub fn successor_value() -> usize { pooled_predecessor_value() }\n",
+        "pub fn pooled_predecessor_value() -> usize { 2 }\n",
     )
     .expect("successor project source");
     git(&project_root, &["add", "."]);
     git(&project_root, &["commit", "-qm", "successor generation"]);
-    let (successor, successor_digest) = sealed(&mut scheduler);
+    let (successor, successor_binding) = sealed(&mut scheduler);
     let successor_runtime = registry
         .retain_code_graph_runtime(
             project_id,
@@ -716,16 +703,13 @@ async fn a_pending_predecessor_pooled_by_retention_yields_to_the_next_generation
             successor.generation().snapshot().reference.clone(),
             successor.generation().manifest().generation_id.clone(),
             Arc::clone(&project_database),
-            CodeGraphReplayBindingV1 {
-                resident_memory: Arc::clone(&resident_memory),
-                generations_root: generations_root.clone(),
-                sealed_state_digest: SealedGraphStateDigest::try_from(successor_digest)
-                    .expect("successor sealed state digest"),
-            },
+            successor_binding,
         )
         .await
         .expect("retain successor code graph runtime");
     let (_, successor_key) = publication_key(&successor_runtime);
+    assert_eq!(predecessor_key.projection, successor_key.projection);
+    assert_ne!(predecessor_key.generation, successor_key.generation);
 
     drop(
         super::seals::lock_project_graph_replay_pool(&successor_runtime.replay_root, &|| Ok(()))
@@ -733,10 +717,11 @@ async fn a_pending_predecessor_pooled_by_retention_yields_to_the_next_generation
     );
     let seal_file = format!(
         "generation-{}.json",
-        sha256_hex_suffix(&predecessor_digest).expect("sha256 predecessor digest")
+        sha256_hex_suffix(predecessor_runtime.sealed_state_digest.as_str())
+            .expect("sha256 predecessor digest")
     );
     std::fs::rename(
-        generations_root.join(&seal_file),
+        predecessor_runtime.generations_root.join(&seal_file),
         successor_runtime.replay_root.join(&seal_file),
     )
     .expect("retention pools the superseded predecessor seal");

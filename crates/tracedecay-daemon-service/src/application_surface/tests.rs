@@ -6,6 +6,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use tracedecay_api::is_http_application_operation_exposed;
+use tracedecay_contracts::feedback::FeedbackHandleRequestV1;
 use tracedecay_contracts::{
     ApplicationContractError, ApplicationEnvelope, ApplicationOutcome, ApplicationProblem,
     ApplicationProblemEnvelope, ApplicationResponse, CancellationContext, CancellationSignal,
@@ -53,8 +54,8 @@ use tracedecay_contracts::feedback::observations::{
 use tracedecay_contracts::retrieval::PrimitiveRequest;
 use tracedecay_daemon_protocol::RequestedOutputFormat;
 use tracedecay_daemon_protocol::{
-    ApplicationSurfaceAdapterError, ApplicationSurfaceRequest, FeedbackSurfaceRequest,
-    adapt_application_tool_request, parse_application_surface_request,
+    ApplicationSurfaceAdapterError, ApplicationSurfaceRequest, adapt_application_tool_request,
+    parse_application_surface_request,
 };
 
 fn operation_context(project_id: &ProjectId) -> RequestContext {
@@ -207,7 +208,7 @@ fn dispatch_controls_retain_the_callers_deadline_and_live_cancellation_identity(
         ApplicationSurfaceOperation::FeedbackList,
         RequestId::new("request.application-surface").expect("request"),
         ApplicationSurfaceRequest::Feedback(
-            FeedbackSurfaceRequest::new("feedback-handle.fixture".to_owned()).expect("handle"),
+            FeedbackHandleRequestV1::new("feedback-handle.fixture".to_owned()).expect("handle"),
         ),
         PageRequest::first(7).expect("page"),
         Some(deadline.clone()),
@@ -263,8 +264,8 @@ async fn http_context_caps_caller_deadline_at_the_transport_budget() {
 
 #[test]
 fn every_configuration_operation_enters_the_canonical_dispatch_catalog() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
-    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(&catalog);
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
+    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(catalog);
     let profile_id = tracedecay_tool_catalog::ProfileId::new(
         tracedecay_contracts::APPLICATION_DEFAULT_PROFILE_ID,
     )
@@ -348,8 +349,8 @@ fn dashboard_configuration_dispatch_preserves_http_application_semantics() {
 
 #[test]
 fn cli_mcp_and_http_resolve_every_operation_through_the_current_catalog_gate() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
-    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(&catalog);
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
+    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(catalog);
     let profile_id = tracedecay_tool_catalog::ProfileId::new(
         tracedecay_contracts::APPLICATION_DEFAULT_PROFILE_ID,
     )
@@ -404,8 +405,8 @@ fn cli_mcp_and_http_resolve_every_operation_through_the_current_catalog_gate() {
 
 #[test]
 fn health_delta_has_cli_mcp_http_parity_and_one_typed_request() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
-    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(&catalog);
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
+    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(catalog);
     let profile_id = tracedecay_tool_catalog::ProfileId::new(
         tracedecay_contracts::APPLICATION_DEFAULT_PROFILE_ID,
     )
@@ -682,7 +683,7 @@ async fn http_git_read_routes_preserve_the_canonical_typed_request() {
 
 #[test]
 fn every_callable_cli_and_mcp_binding_names_an_application_operation() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
     let mut unmapped = std::collections::BTreeSet::new();
 
     for capability in catalog.capabilities() {
@@ -842,7 +843,7 @@ async fn execution_rejects_a_direct_operation_binding_bypass() {
         ApplicationSurfaceOperation::FeedbackList,
         RequestId::new("request.binding-bypass").expect("request"),
         ApplicationSurfaceRequest::Feedback(
-            FeedbackSurfaceRequest::new("feedback-handle.fixture".to_owned()).expect("handle"),
+            FeedbackHandleRequestV1::new("feedback-handle.fixture".to_owned()).expect("handle"),
         ),
         RequestedOutputFormat::Json,
     )
@@ -1442,7 +1443,7 @@ async fn authenticated_context_reuses_exact_scope_and_transport_controls() {
         authority,
         active_project_id: project_id,
         cancellations: Arc::default(),
-        executor: None,
+        feedback_executor: None,
     };
     let observed_at = current_micros().expect("current time");
     let request_id = RequestId::new("request.http.subscription").expect("HTTP request");
@@ -1678,7 +1679,7 @@ async fn resolver_conceals_cross_project_scope_with_one_typed_denial() {
         authority,
         active_project_id: ProjectId::new("project.other").expect("other project"),
         cancellations: Arc::default(),
-        executor: None,
+        feedback_executor: None,
     };
 
     let denied = resolve_authenticated_http_request_context(

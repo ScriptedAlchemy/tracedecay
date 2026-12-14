@@ -17,8 +17,8 @@ use tracedecay_domain::{
 };
 
 use super::fusion::{
-    CompositionKernel, CompositionLaneInput, CompositionOutputV1, CompositionPageV1,
-    FusionStageError, FusionStageInput, QueryDigestAuthenticationError, RetrievalCursorKeyringV1,
+    CompositionKernel, CompositionLaneInput, CompositionOutputV1, FusionStageError,
+    FusionStageInput, QueryDigestAuthenticationError, RetrievalCursorKeyringV1,
 };
 
 /// Immutable comparator/ranking revision shared by the query evaluator,
@@ -44,21 +44,6 @@ pub struct AuthorizedQueryFallbackV1 {
     pub request_cursor: Option<RetrievalCursor>,
 }
 
-/// Complete authenticated composition for every canonical retrieval lane.
-///
-/// Unlike [`AuthorizedQueryFallbackV1`], this result has no fallback
-/// projection. The immutable composition and page retain typed lane outcomes,
-/// checkpoints, score contributions, and comparator provenance for later
-/// authoritative hydration and explanation rendering.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuthorizedFederatedRetrievalV1 {
-    pub query_digest: QueryDigest,
-    pub composition: CompositionOutputV1,
-    pub page: CompositionPageV1,
-    pub page_size: usize,
-    pub request_cursor: Option<RetrievalCursor>,
-}
-
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum QueryAuthorityErrorV1 {
     #[error("query authority is unavailable for the admitted scope")]
@@ -67,8 +52,6 @@ pub enum QueryAuthorityErrorV1 {
     InvalidAuthority(String),
     #[error("query does not match the accepted profile or budget")]
     RequestProfileMismatch,
-    #[error("query authority method does not match the mounted authority mode")]
-    AuthorityModeMismatch,
     #[error("query composition does not contain its required lanes exactly once")]
     LaneSetMismatch,
     #[error(transparent)]
@@ -87,17 +70,10 @@ pub enum QueryAuthorityErrorV1 {
 /// policy or an accepted evaluation. The durable provider owns key lifecycle;
 /// only an authenticated [`QueryDigest`] and signed cursor leave this owner.
 pub struct QueryAuthorityV1 {
-    mode: QueryAuthorityModeV1,
     profile: FusionProfile,
     diversity: DiversityPolicy,
     kernel: CompositionKernel,
     keyring: RetrievalCursorKeyringV1,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum QueryAuthorityModeV1 {
-    Fallback,
-    Federated,
 }
 
 impl QueryAuthorityV1 {
@@ -107,47 +83,8 @@ impl QueryAuthorityV1 {
         ranking_revision: ComponentRevision,
         keyring: RetrievalCursorKeyringV1,
     ) -> Result<Self, QueryAuthorityErrorV1> {
-        Self::new_with_mode(
-            profile,
-            diversity,
-            ranking_revision,
-            keyring,
-            QueryAuthorityModeV1::Fallback,
-        )
-    }
-
-    /// Mount the same canonical composition authority for all retrieval lanes.
-    ///
-    /// The caller must provide an already evaluated profile covering every
-    /// canonical lane. This constructor never manufactures calibrations or
-    /// weights.
-    pub fn new_federated(
-        profile: FusionProfile,
-        diversity: DiversityPolicy,
-        ranking_revision: ComponentRevision,
-        keyring: RetrievalCursorKeyringV1,
-    ) -> Result<Self, QueryAuthorityErrorV1> {
-        Self::new_with_mode(
-            profile,
-            diversity,
-            ranking_revision,
-            keyring,
-            QueryAuthorityModeV1::Federated,
-        )
-    }
-
-    fn new_with_mode(
-        profile: FusionProfile,
-        diversity: DiversityPolicy,
-        ranking_revision: ComponentRevision,
-        keyring: RetrievalCursorKeyringV1,
-        mode: QueryAuthorityModeV1,
-    ) -> Result<Self, QueryAuthorityErrorV1> {
         profile.retrieval_budget.validate()?;
-        let expected_lanes = match mode {
-            QueryAuthorityModeV1::Fallback => BTreeSet::from(RetrieverKind::QUERY_FALLBACK_LANES),
-            QueryAuthorityModeV1::Federated => BTreeSet::from(RetrieverKind::ALL_LANES),
-        };
+        let expected_lanes = BTreeSet::from(RetrieverKind::QUERY_FALLBACK_LANES);
         let calibration_lanes = profile
             .calibrations
             .keys()
@@ -179,7 +116,6 @@ impl QueryAuthorityV1 {
             ));
         }
         Ok(Self {
-            mode,
             profile,
             diversity,
             kernel: CompositionKernel::new(ranking_revision),
@@ -215,19 +151,6 @@ impl QueryAuthorityV1 {
         self.keyring.active_query_key_id()
     }
 
-    pub fn verify_authenticated_query(
-        &self,
-        key_id: &RetrievalCursorKeyId,
-        request: &RetrievalRequest,
-        query_view: &EphemeralSanitizedQueryViewV1,
-        digest: &QueryDigest,
-    ) -> Result<(), QueryAuthorityErrorV1> {
-        self.validate_request(request)?;
-        self.keyring
-            .verify_query_digest_for(key_id, request, query_view, digest)?;
-        Ok(())
-    }
-
     pub fn verify_prepared_cursor_payload(
         &self,
         key_id: &RetrievalCursorKeyId,
@@ -256,9 +179,6 @@ impl QueryAuthorityV1 {
         page_size: usize,
         cursor: Option<&RetrievalCursor>,
     ) -> Result<AuthorizedQueryFallbackV1, QueryAuthorityErrorV1> {
-        if self.mode != QueryAuthorityModeV1::Fallback {
-            return Err(QueryAuthorityErrorV1::AuthorityModeMismatch);
-        }
         self.validate_request(request)?;
         validate_lane_set(&lanes, &RetrieverKind::QUERY_FALLBACK_LANES)?;
         let query_digest = self.keyring.digest_active_query(request, query_view)?;
@@ -299,48 +219,6 @@ impl QueryAuthorityV1 {
             fallback: Arc::new(fallback),
             composition,
             fallback_lanes,
-            page_size,
-            request_cursor: cursor.cloned(),
-        })
-    }
-
-    /// Compose and page every canonical retrieval lane under the accepted
-    /// immutable profile. Candidate payloads remain unhydrated; the returned
-    /// page is an authenticated slice of the frozen compact candidate set.
-    #[tracing::instrument(name = "query.authority.compose_federated", level = "trace", skip_all)]
-    pub fn compose_federated(
-        &self,
-        request: &RetrievalRequest,
-        query_view: &EphemeralSanitizedQueryViewV1,
-        lanes: Vec<CompositionLaneInput>,
-        page_size: usize,
-        cursor: Option<&RetrievalCursor>,
-    ) -> Result<AuthorizedFederatedRetrievalV1, QueryAuthorityErrorV1> {
-        if self.mode != QueryAuthorityModeV1::Federated {
-            return Err(QueryAuthorityErrorV1::AuthorityModeMismatch);
-        }
-        self.validate_request(request)?;
-        validate_lane_set(&lanes, &RetrieverKind::ALL_LANES)?;
-        let query_digest = self.keyring.digest_active_query(request, query_view)?;
-        let composition = self.kernel.compose(
-            &FusionStageInput {
-                profile: self.profile.clone(),
-                lanes,
-            },
-            &self.diversity,
-        )?;
-        let page = self.kernel.paginate(
-            request,
-            query_view,
-            &self.keyring,
-            &composition,
-            page_size,
-            cursor,
-        )?;
-        Ok(AuthorizedFederatedRetrievalV1 {
-            query_digest,
-            composition,
-            page,
             page_size,
             request_cursor: cursor.cloned(),
         })

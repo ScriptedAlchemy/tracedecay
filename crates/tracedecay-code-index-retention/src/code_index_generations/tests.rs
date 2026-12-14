@@ -1058,12 +1058,13 @@ fn cancellable_artifact_apply_stops_rehash_before_quarantine_and_retries() {
     assert_eq!(plan.collectable_text_artifacts.len(), 1);
 
     let checks = std::sync::atomic::AtomicUsize::new(0);
-    let error = execute_code_generation_retention_cancellable(
+    let error = execute_code_generation_retention_with_admission(
         store.path(),
         plan.clone(),
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(15),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 6,
     )
     .expect_err("cancellation must interrupt the under-lock artifact rehash");
@@ -1520,11 +1521,11 @@ fn superseded_backlog_drains_in_batch_count_passes() {
     );
 }
 
-/// A kill after part of a batch was quarantined leaves no half-collected
-/// batch: recovery restores every member and the durable index, and the next
-/// pass collects the whole batch again.
-#[test]
-fn a_batch_interrupted_mid_quarantine_recovers_whole_and_the_next_pass_converges() {
+fn interrupted_retention_batch() -> (
+    tempfile::TempDir,
+    DurablePublicationPointerV1,
+    Vec<CodeGenerationRetentionGenerationV1>,
+) {
     let (store, generations) = fixture_store(5);
     let original = index_every_fixture_generation(&store, &generations);
     let plan = prepare_next_code_generation_retention_cancellable(
@@ -1552,9 +1553,15 @@ fn a_batch_interrupted_mid_quarantine_recovers_whole_and_the_next_pass_converges
     write_active_pointer(store.path(), RETENTION_POINTER_WRITE_CONTEXT, &rewritten)
         .expect("publish the rewritten index");
     // The kill lands after the second of four quarantine renames.
-    let mut partial = transaction.clone();
+    let mut partial = transaction;
     partial.receipt.deleted_generations.truncate(2);
     stage_collectable_generations(store.path(), &partial).expect("quarantine half the batch");
+    (store, original, collected)
+}
+
+#[test]
+fn a_batch_interrupted_mid_quarantine_recovers_whole_and_the_next_pass_converges() {
+    let (store, original, collected) = interrupted_retention_batch();
     let generations_root = store.path().join(GENERATIONS_DIRECTORY);
     let present = |batch: &[CodeGenerationRetentionGenerationV1]| {
         batch
@@ -1622,6 +1629,60 @@ fn receipt_count(store: &Path, directory: &str) -> usize {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => panic!("list receipts: {error}"),
     }
+}
+
+fn store_file_snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn collect(directory: &Path, root: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(directory).expect("read store directory") {
+            let entry = entry.expect("read store entry");
+            let path = entry.path();
+            let file_type = entry.file_type().expect("read entry type");
+            if file_type.is_dir() {
+                collect(&path, root, files);
+            } else if file_type.is_file() {
+                let relative = path.strip_prefix(root).expect("store-relative path");
+                files.insert(
+                    relative.to_path_buf(),
+                    std::fs::read(&path).expect("read store file"),
+                );
+            }
+        }
+    }
+
+    let mut files = BTreeMap::new();
+    collect(root, root, &mut files);
+    files
+}
+
+#[test]
+fn dry_run_refuses_pending_generation_journal_without_mutating_store() {
+    let (store, _, _) = interrupted_retention_batch();
+    let before = store_file_snapshot(store.path());
+
+    let error = run_code_generation_retention(
+        store.path(),
+        &BTreeSet::new(),
+        CodeGenerationRetentionModeV1::DryRun,
+        UtcMicros(41),
+        None,
+    )
+    .expect_err("dry run must refuse a pending recovery journal");
+    assert!(matches!(
+        error,
+        CodeGenerationRetentionErrorV1::UnsafeState(message)
+            if message.contains("recovery is pending")
+    ));
+
+    assert_eq!(
+        store_file_snapshot(store.path()),
+        before,
+        "DryRun refusal must preserve the journal, pointer, staged rows, and every file"
+    );
+    assert_eq!(
+        receipt_count(store.path(), RECEIPTS_DIRECTORY),
+        0,
+        "dry run must not publish a receipt"
+    );
 }
 
 /// A generation receipt is read by pending-journal recovery and by the queued
@@ -2878,16 +2939,40 @@ fn live_root_set() -> BTreeSet<PathBuf> {
     [PathBuf::from(LIVE_ROOT)].into_iter().collect()
 }
 
-fn fixture_scope_liveness_proof(live_scope_hash: String) -> ScopeRootLivenessProofV1 {
+fn fixture_liveness_proof(
+    live_scope_hashes: BTreeSet<String>,
+) -> Result<ScopeRootLivenessProofV1, CodeGenerationRetentionErrorV1> {
     ScopeRootLivenessProofV1::new(
-        [live_scope_hash].into_iter().collect(),
+        live_scope_hashes,
         ScopeRootAuthorityReceiptV1 {
             revision: "git-r1".to_owned(),
             terminal_count: 1,
             digest: format!("sha256:{}", "2".repeat(64)),
         },
     )
-    .expect("valid fixture liveness proof")
+}
+
+fn fixture_scope_liveness_proof(live_scope_hash: String) -> ScopeRootLivenessProofV1 {
+    fixture_liveness_proof(BTreeSet::from([live_scope_hash])).expect("valid fixture liveness proof")
+}
+
+fn plan_with_live_roots(
+    store: &Path,
+    live_roots: &BTreeSet<PathBuf>,
+    age_secs: i64,
+    now: i64,
+) -> Result<ScopeRootRetentionPlanV1, CodeGenerationRetentionErrorV1> {
+    plan_scope_root_retention_with_liveness_proof(
+        store,
+        fixture_liveness_proof(
+            live_roots
+                .iter()
+                .map(|root| code_index_scope_hash(root))
+                .collect(),
+        )?,
+        age_secs,
+        now,
+    )
 }
 
 #[test]
@@ -2967,7 +3052,7 @@ fn scope_apply_collects_the_stranded_scope_and_keeps_the_live_one() {
 fn scope_plan_refuses_an_unproven_live_root_set() {
     let (store, _live, stranded) = fixture_scope_store();
 
-    let error = plan_scope_root_retention(
+    let error = plan_with_live_roots(
         store.path(),
         &BTreeSet::new(),
         DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
@@ -2999,22 +3084,22 @@ fn scope_plan_skips_the_stranding_age_when_the_recorded_root_is_gone() {
     let scope = store.path().join(&stranded);
 
     // No record: too young to collect.
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(plan.collectable_scopes.len(), 0);
     assert_eq!(plan.retained_immature_scopes.len(), 1);
 
     // A record naming a different root than the directory hash: still young.
     record_scope_root(&scope, Path::new("/repos/somewhere-else")).expect("record");
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(plan.collectable_scopes.len(), 0);
     assert_eq!(plan.retained_immature_scopes.len(), 1);
 
     // The genuine record for a root that never existed on this machine.
     record_scope_root(&scope, Path::new(STRANDED_ROOT)).expect("record");
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(plan.retained_immature_scopes.len(), 0);
     assert_eq!(plan.collectable_scopes.len(), 1);
     assert!(plan.collectable_scopes[0].root_missing);
@@ -3037,8 +3122,8 @@ fn scope_plan_skips_the_stranding_age_when_the_recorded_root_is_gone() {
     )
     .expect("payload");
     record_scope_root(&present_scope, &present_root).expect("record");
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(
         plan.collectable_scopes.len(),
         1,
@@ -3336,7 +3421,7 @@ fn scope_reconciliation_never_treats_its_own_artifacts_as_scopes() {
     std::fs::create_dir_all(store.path().join(SCOPE_RETENTION_QUARANTINE_DIRECTORY))
         .expect("create quarantine directory");
 
-    let plan = plan_scope_root_retention(
+    let plan = plan_with_live_roots(
         store.path(),
         &live_root_set(),
         DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
@@ -4226,12 +4311,13 @@ fn abandoned_preparations_are_collected_only_after_shared_project_publication_le
         plan_code_generation_retention(&scope, &BTreeSet::new()).expect("orphan-only census");
     assert!(plan.has_collectable_work());
     assert!(plan.collectable_generations.is_empty());
-    let result = execute_code_generation_retention_cancellable(
+    let result = execute_code_generation_retention_with_admission(
         &scope,
         plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(1),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| false,
     );
     assert!(matches!(
@@ -4243,12 +4329,13 @@ fn abandoned_preparations_are_collected_only_after_shared_project_publication_le
     let plan =
         plan_code_generation_retention(&scope, &BTreeSet::new()).expect("protected orphan census");
     let prior_parks = locking::store_lock_park_count();
-    let result = execute_code_generation_retention_cancellable(
+    let result = execute_code_generation_retention_with_admission(
         &scope,
         plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(1),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| locking::store_lock_park_count() > prior_parks,
     );
     assert!(matches!(

@@ -61,7 +61,7 @@ pub fn canonicalize_lsp_roots(
 fn lsp_session_residency(
     owner: &DaemonLspInvocationOwner,
     session: &LspSessionId,
-    actor: &RuntimeLspActor,
+    actor: &DaemonLspRuntimeSession,
 ) -> Option<LspSessionResidencyV1> {
     let Some(grant) = owner.scope_grant.as_ref() else {
         tracing::warn!(
@@ -101,7 +101,7 @@ impl RuntimeLspSession {
 pub(super) async fn runtime_lsp_actor(
     workspace: AuthorizedLspWorkspace,
     factories: Vec<(AdmittedRoot, Arc<DaemonLspSessionFactory>)>,
-) -> std::result::Result<Option<RuntimeLspActor>, LspRuntimeFailure> {
+) -> std::result::Result<Option<DaemonLspRuntimeSession>, LspRuntimeFailure> {
     DaemonLspSessionFactory::open_federated_workspace_session(workspace, factories).await
 }
 

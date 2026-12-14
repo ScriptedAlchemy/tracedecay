@@ -187,8 +187,8 @@ impl<'a> GraphQueryManager<'a> {
                 kind.as_str()
             )));
         }
-        // Data extractors project keys as constants and tables and headings as
-        // modules. File nodes do not enter the symbol projection.
+        // Value kinds are excluded separately. Only module queries and the
+        // all-kinds census can still include data tables or headings.
         let data_files = if kinds.is_empty() || kinds.contains(&NodeKind::Module) {
             let _span = tracing::trace_span!("usecases.graph.dead_code.files").entered();
             self.reader
@@ -724,10 +724,6 @@ fn fold_health_aggregates(
     aggregates
 }
 
-pub fn is_test_marker(record: &tracedecay_code_index::lineage::LineageSymbolRecordV1) -> bool {
-    tracedecay_code_index::is_test_marker(record)
-}
-
 /// Whether dead code accepts the wire spelling of a known [`NodeKind`].
 pub fn dead_code_supports_kind(kind: &str) -> bool {
     !matches!(kind, "const" | "static")
@@ -735,7 +731,7 @@ pub fn dead_code_supports_kind(kind: &str) -> bool {
 
 /// Languages whose symbols are data keys or prose headings, not code.
 fn is_data_language(language: &str) -> bool {
-    matches!(language, "json" | "toml" | "markdown")
+    matches!(language, "json" | "toml" | "yaml" | "markdown")
 }
 
 fn unavailable(detail: &str) -> GraphQueryError {
@@ -1008,11 +1004,12 @@ mod dead_code_scope_tests {
         fixture_id(format!("sha256:{ordinal:064x}"))
     }
 
-    /// The language the indexer assigns `path`, by its extension.
+    /// Language metadata for the synthetic graph, independent of installed extractors.
     fn fixture_language(path: &str) -> &'static str {
         match path.rsplit('.').next() {
             Some("json") => "json",
             Some("toml") => "toml",
+            Some("yaml" | "yml") => "yaml",
             Some("md") => "markdown",
             _ => "rust",
         }
@@ -1256,6 +1253,16 @@ mod dead_code_scope_tests {
                     path: "config/settings.toml",
                     name: "server",
                     kind: NodeKind::Module,
+                },
+                FixtureSymbol {
+                    path: "config/ci.yaml",
+                    name: "jobs",
+                    kind: NodeKind::Module,
+                },
+                FixtureSymbol {
+                    path: "config/workflow.yml",
+                    name: "on",
+                    kind: NodeKind::Const,
                 },
                 FixtureSymbol {
                     path: "src/lib.rs",

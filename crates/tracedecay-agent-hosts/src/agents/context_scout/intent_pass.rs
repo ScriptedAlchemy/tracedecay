@@ -18,8 +18,8 @@ use tracedecay_contracts::context_scout::{
     ContextScoutAddressV1, ContextScoutCandidateV1, ContextScoutCategoryV1,
     ContextScoutDeliveryReceiptV1, ContextScoutDeliveryWindowV1, ContextScoutDurableQueueEntryV1,
     ContextScoutEvidenceAvailabilityV1, ContextScoutIntentReceiptV1,
-    ContextScoutRedactionReceiptV1, ContextScoutSessionEvidenceV1, ContextScoutSessionWindowV1,
-    IntentDecisionSourceV1,
+    ContextScoutRedactionReceiptV1, ContextScoutServiceStateV1, ContextScoutSessionEvidenceV1,
+    ContextScoutSessionWindowV1, ContextScoutSuppressionV1, IntentDecisionSourceV1,
 };
 use tracedecay_contracts::{AuthorityReceipt, PolicyDecisionRef, RequestContext};
 use tracedecay_domain::configuration::{ContextScoutIntentKindV1, ContextScoutIntentSettingsV1};
@@ -49,8 +49,8 @@ use super::session_window::{
 use super::{
     ContextScoutDeliverySelectionInputV1, ContextScoutDurableStoreOutcomeV1,
     ContextScoutRecentStateV1, ContextScoutRuntimeOutcomeV1, ContextScoutSelectionInputV1,
-    ContextScoutServiceStateV1, ContextScoutSessionClaimInputV1, ContextScoutSessionEvidenceExt,
-    ContextScoutSuppressionV1, ContextScoutTriggerV1, select_context_scout_delivery_window,
+    ContextScoutSessionClaimInputV1, ContextScoutSessionEvidenceExt, ContextScoutTriggerV1,
+    select_context_scout_delivery_window,
 };
 
 const INTENT_CANDIDATE_DEDUPE_DOMAIN: &str = "tracedecay.context-scout.intent-candidate.v1";

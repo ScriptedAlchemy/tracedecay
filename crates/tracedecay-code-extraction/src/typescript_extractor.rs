@@ -11,10 +11,10 @@ use crate::complexity::{TYPESCRIPT_COMPLEXITY, count_complexity};
 use crate::extraction_artifact::{
     ExtractedImportEvidenceV1, ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1,
 };
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{ShadowedCallNames, find_direct_child_by_kind, record_binding_pattern};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility, generate_node_id,
+    Visibility,
 };
 
 mod imports;
@@ -32,11 +32,6 @@ pub use test_calls::is_test_framework_call_signature;
 /// Extracts code graph nodes and edges from TypeScript/JavaScript source files
 /// using tree-sitter.
 pub struct TypeScriptExtractor;
-
-#[derive(Default)]
-struct ShadowedCallNames {
-    names: Vec<String>,
-}
 
 /// Internal state used during AST traversal.
 ///
@@ -106,35 +101,6 @@ impl<'s> ExtractionState<'s> {
 }
 
 impl TypeScriptExtractor {
-    pub(crate) fn extract_typescript_artifact(
-        file_path: &str,
-        source: &str,
-    ) -> ExtractionArtifactV1 {
-        let ext = file_path.rsplit('.').next().unwrap_or("ts");
-        let tree = match Self::parse_source(source, ext) {
-            Ok(tree) => tree,
-            Err(msg) => {
-                let start = Instant::now();
-                let mut state = ExtractionState::new(file_path, source);
-                state.errors.push(msg);
-                return Self::build_artifact(state, start);
-            }
-        };
-        Self::extract_tree_artifact(
-            file_path,
-            source,
-            &tree,
-            crate::parsed_extraction::ParsedExtractionScope::FullDocument,
-        )
-        .with_conservative_clone_bodies(
-            &tree,
-            source,
-            Self::grammar_for_extension(ext).0,
-            file_path,
-        )
-        .artifact
-    }
-
     /// Read module references from the exact tree and source already owned by
     /// the caller. This does not construct graph, complexity, or clone facts.
     /// Conditional `require` and dynamic `import` references express possible
@@ -178,32 +144,7 @@ impl TypeScriptExtractor {
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
 
-        let file_node = Node {
-            id: generate_node_id(file_path, &NodeKind::File, file_path, 0),
-            kind: NodeKind::File,
-            name: file_path.to_string(),
-            qualified_name: file_path.to_string(),
-            file_path: file_path.to_string(),
-            start_line: 0,
-            attrs_start_line: 0,
-            end_line: crate::common::file_end_line(source, tree),
-            start_column: 0,
-            end_column: 0,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
+        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
         let file_node_id = file_node.id.clone();
         state.nodes.push(file_node);
         state
@@ -1849,11 +1790,7 @@ impl TypeScriptExtractor {
     ) {
         let mut shadows = ShadowedCallNames::default();
         Self::collect_shadowed_names(state, function, function, &mut shadows);
-        state.unresolved_refs.retain(|reference| {
-            reference.from_node_id != fn_node_id
-                || reference.reference_kind != EdgeKind::Calls
-                || !shadows.names.contains(&reference.reference_name)
-        });
+        shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
     }
 
     fn collect_shadowed_names(
@@ -1863,7 +1800,7 @@ impl TypeScriptExtractor {
         shadows: &mut ShadowedCallNames,
     ) {
         if let Some(binding) = Self::declared_binding(node, function) {
-            Self::record_binding_pattern(state, binding, shadows);
+            record_binding_pattern(binding, state.source, shadows);
         }
         if node.kind() == "formal_parameters" {
             Self::record_bare_parameters(state, node, shadows);
@@ -1895,7 +1832,7 @@ impl TypeScriptExtractor {
                 _ => None,
             };
             if let Some(binding) = binding {
-                Self::record_binding_pattern(state, binding, shadows);
+                record_binding_pattern(binding, state.source, shadows);
             }
         }
     }
@@ -1917,29 +1854,6 @@ impl TypeScriptExtractor {
                 node.child_by_field_name("name")
             }
             _ => None,
-        }
-    }
-
-    fn record_binding_pattern(
-        state: &ExtractionState<'_>,
-        pattern: TsNode<'_>,
-        shadows: &mut ShadowedCallNames,
-    ) {
-        if pattern.kind() == "identifier" {
-            shadows.names.push(state.node_text(pattern).to_owned());
-            return;
-        }
-        // Only walk the parser's binding field. Destructuring property and
-        // default-value subtrees may add names, deliberately withholding an
-        // ambiguous edge rather than inventing one.
-        let mut cursor = pattern.walk();
-        if cursor.goto_first_child() {
-            loop {
-                Self::record_binding_pattern(state, cursor.node(), shadows);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
         }
     }
 
@@ -2168,12 +2082,6 @@ impl crate::LanguageExtractor for TypeScriptExtractor {
 
     fn language_name(&self) -> &'static str {
         "TypeScript"
-    }
-
-    fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        crate::observe::measure_extract_file(|| {
-            TypeScriptExtractor::extract_typescript_artifact(file_path, source)
-        })
     }
 
     fn extract_parsed_artifact_prepared(

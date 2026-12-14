@@ -16,7 +16,6 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
-use tracedecay_runtime_core::config::ProfileRoot;
 
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -29,7 +28,6 @@ use tracedecay_application::http_agent::http_agent;
 use tracedecay_dashboard_api::cloud::ReleaseLookupError;
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_runtime_core::git::{GitCommandBounds, GitCommandError, bounded_command_output};
-use tracedecay_session_memory::user_config::UserConfig;
 
 mod attestation;
 #[cfg(test)]
@@ -912,11 +910,7 @@ fn install_upgrade_version(latest: &str, is_beta: bool) -> Result<(Option<PathBu
     perform_upgrade(&download)
 }
 
-fn run_versioned_upgrade(
-    profile: &ProfileRoot,
-    current: &str,
-    is_beta: bool,
-) -> Result<UpgradeOutcome> {
+fn run_versioned_upgrade(current: &str, is_beta: bool) -> Result<UpgradeOutcome> {
     eprintln!("Checking GitHub releases...");
     let latest = cloud::fetch_latest_channel_version(
         cloud::GITHUB_API_URL,
@@ -934,7 +928,6 @@ fn run_versioned_upgrade(
 
     eprintln!("Upgrading v{current} → v{latest}...");
     let (binary, codesign_failed) = install_upgrade_version(latest, is_beta)?;
-    record_previous_version(profile);
     Ok(finish_versioned_upgrade(latest, binary, codesign_failed))
 }
 
@@ -1078,28 +1071,6 @@ fn preflight_asset_check(version: &str, is_beta: bool) -> Result<ReleaseDownload
         &asset,
         is_beta,
     )
-}
-
-/// Record the *currently running* binary's version in user config just before
-/// the binary is replaced. The new binary reads this on startup as
-/// `previous_version` and decides whether reinstall is required for the
-/// transition (e.g. minor/major bumps re-register agents to pick up new MCP
-/// tools or hook changes; patch bumps just update the field).
-fn record_previous_version(profile: &ProfileRoot) {
-    let current = env!("CARGO_PKG_VERSION");
-    let recorded = UserConfig::load(profile.data_dir()).and_then(|mut cfg| {
-        if cfg.previous_version == current {
-            return Ok(());
-        }
-        cfg.previous_version = current.to_string();
-        cfg.save(profile.data_dir())
-    });
-    if let Err(err) = recorded {
-        eprintln!(
-            "  \x1b[33mwarning:\x1b[0m could not record previous version ({err}); \
-             run `tracedecay reinstall` manually if new tools aren't registered"
-        );
-    }
 }
 
 /// Downloads, verifies, stages and publishes the complete release bundle of a
@@ -1310,27 +1281,19 @@ fn run_delegated_upgrade(
     })
 }
 
-fn run_package_manager_upgrade(
-    profile: &ProfileRoot,
-    manager: PackageManager,
-    is_beta: bool,
-) -> Result<UpgradeOutcome> {
-    let outcome = run_delegated_upgrade(
+fn run_package_manager_upgrade(manager: PackageManager, is_beta: bool) -> Result<UpgradeOutcome> {
+    run_delegated_upgrade(
         manager,
         &manager.refresh_command(),
         &manager.upgrade_command(is_beta),
         || manager.installed_binary(is_beta),
-    )?;
-    if matches!(outcome, UpgradeOutcome::Installed { .. }) {
-        record_previous_version(profile);
-    }
-    Ok(outcome)
+    )
 }
 
 /// Check for a newer version and perform the upgrade if one is available.
 ///
 /// Returns whether a new binary was actually installed.
-pub fn run_upgrade(profile: &ProfileRoot) -> Result<UpgradeOutcome> {
+pub fn run_upgrade() -> Result<UpgradeOutcome> {
     let current = env!("CARGO_PKG_VERSION");
     let is_beta = cloud::is_beta();
     let channel = if is_beta { "beta" } else { "stable" };
@@ -1345,10 +1308,8 @@ pub fn run_upgrade(profile: &ProfileRoot) -> Result<UpgradeOutcome> {
     eprintln!("Current version: v{current} ({channel} channel{method_suffix})");
 
     match upgrade_source_for(&method) {
-        UpgradeSource::PackageManager(manager) => {
-            run_package_manager_upgrade(profile, manager, is_beta)
-        }
-        UpgradeSource::GitHubRelease => run_versioned_upgrade(profile, current, is_beta),
+        UpgradeSource::PackageManager(manager) => run_package_manager_upgrade(manager, is_beta),
+        UpgradeSource::GitHubRelease => run_versioned_upgrade(current, is_beta),
     }
 }
 
@@ -1411,15 +1372,11 @@ pub fn show_channel() {
 /// Package-manager installs are refused before anything is fetched: the
 /// manager owns those files, and no manager command switches channels.
 #[tracing::instrument(name = "cli.channel.switch", level = "trace", skip_all)]
-pub fn switch_channel(profile: &ProfileRoot, target_channel: &str) -> Result<String> {
-    switch_channel_for(profile, &cloud::detect_install_method(), target_channel)
+pub fn switch_channel(target_channel: &str) -> Result<String> {
+    switch_channel_for(&cloud::detect_install_method(), target_channel)
 }
 
-fn switch_channel_for(
-    profile: &ProfileRoot,
-    method: &InstallMethod,
-    target_channel: &str,
-) -> Result<String> {
+fn switch_channel_for(method: &InstallMethod, target_channel: &str) -> Result<String> {
     let current = env!("CARGO_PKG_VERSION");
     let current_is_beta = cloud::is_beta();
     let current_channel = if current_is_beta { "beta" } else { "stable" };
@@ -1460,7 +1417,6 @@ fn switch_channel_for(
     // Channel switches do not yet run the post-update refresh chain, so the
     // installed path is unused here.
     let (_installed_at, codesign_failed) = perform_upgrade(&download)?;
-    record_previous_version(profile);
     eprintln!("\x1b[32m✔\x1b[0m Switched to {target_channel} channel: v{latest}");
     if codesign_failed {
         return Err(TraceDecayError::Config {
@@ -1899,18 +1855,14 @@ mod tests {
 
     #[test]
     fn package_manager_installs_refuse_channel_switches_before_fetching_anything() {
-        let profile_home = tempfile::tempdir().unwrap();
-        let profile =
-            &tracedecay_runtime_core::config::ProfileRoot::under_home(profile_home.path());
         let other_channel = if cloud::is_beta() { "stable" } else { "beta" };
 
-        let homebrew =
-            switch_channel_for(profile, &InstallMethod::Brew, other_channel).unwrap_err();
+        let homebrew = switch_channel_for(&InstallMethod::Brew, other_channel).unwrap_err();
         let message = homebrew.to_string();
         assert!(message.contains("installed by Homebrew"), "{message}");
         assert!(message.contains("`brew upgrade tracedecay`"), "{message}");
 
-        let scoop = switch_channel_for(profile, &InstallMethod::Scoop, other_channel).unwrap_err();
+        let scoop = switch_channel_for(&InstallMethod::Scoop, other_channel).unwrap_err();
         let message = scoop.to_string();
         assert!(message.contains("installed by Scoop"), "{message}");
         let (current, target) = if cloud::is_beta() {
@@ -2080,13 +2032,10 @@ mod tests {
 
     #[test]
     fn switch_channel_same_channel_is_a_successful_noop() {
-        let profile_home = tempfile::tempdir().unwrap();
-        let profile =
-            &tracedecay_runtime_core::config::ProfileRoot::under_home(profile_home.path());
         let current = env!("CARGO_PKG_VERSION").to_string();
         let current_channel = if cloud::is_beta() { "beta" } else { "stable" };
 
-        let result = switch_channel(profile, current_channel);
+        let result = switch_channel(current_channel);
 
         assert_eq!(result.unwrap(), current);
     }

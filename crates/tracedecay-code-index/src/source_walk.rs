@@ -123,6 +123,13 @@ fn nested_repository_marker(directory: &Path) -> std::io::Result<bool> {
     }
 }
 
+fn normal_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
 /// Default-deny all gitlinks in the parent's Git index even when a child
 /// checkout's .git marker has been removed. A gitlink is a repository boundary,
 /// not an ordinary directory the live source walker can authenticate.
@@ -137,12 +144,7 @@ pub(super) fn parent_gitlink_paths_scoped(
     project_root: &Path,
     scope: Option<&Path>,
 ) -> Result<BTreeSet<String>, SourceWalkError> {
-    let scope = scope.filter(|scope| {
-        !scope.as_os_str().is_empty()
-            && scope
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
-    });
+    let scope = scope.filter(|scope| normal_relative(scope));
     let repository = match tracedecay_runtime_core::git_open::open(project_root) {
         Ok(repository) => repository,
         Err(error) => {
@@ -370,11 +372,7 @@ pub fn has_nested_repository_ancestor(
 /// Distinguish leaf links before selecting their source authority.
 /// Missing paths remain possible tombstones and are not symlink exclusions.
 pub fn is_source_symlink(project_root: &Path, relative_path: &Path) -> std::io::Result<bool> {
-    if relative_path.as_os_str().is_empty()
-        || relative_path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
+    if !normal_relative(relative_path) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "source path must be repository-relative",

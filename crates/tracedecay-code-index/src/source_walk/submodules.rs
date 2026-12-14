@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::{Mutex, PoisonError};
@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 use gix::bstr::ByteSlice;
 use ignore::{DirEntry, Error as WalkError, Walk};
 
-use super::{SourceWalkError, has_nested_repository_ancestor};
+use super::{SourceWalkError, has_nested_repository_ancestor, normal_relative};
 
 fn failure(error: impl std::fmt::Display) -> SourceWalkError {
     SourceWalkError {
@@ -436,13 +436,6 @@ impl CheckoutBoundaries {
     }
 }
 
-fn normal_relative(path: &Path) -> bool {
-    !path.as_os_str().is_empty()
-        && path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-}
-
 /// Administrative data is outside every parent source surface, even with an explicit glob.
 pub fn is_source_location(relative: &Path) -> bool {
     normal_relative(relative)
@@ -463,10 +456,7 @@ fn registrations(bytes: &[u8]) -> Result<BTreeMap<String, PathBuf>, SourceWalkEr
             continue;
         }
         let name = PathBuf::from(name.to_str().map_err(failure)?);
-        if !normal_relative(&name)
-            || !normal_relative(Path::new(path))
-            || registrations.insert(path.to_owned(), name).is_some()
-        {
+        if !normal_relative(&name) || registrations.insert(path.to_owned(), name).is_some() {
             return Err(failure("ambiguous or invalid .gitmodules path"));
         }
     }

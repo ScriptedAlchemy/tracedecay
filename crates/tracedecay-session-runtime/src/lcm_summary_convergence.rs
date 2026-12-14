@@ -10,8 +10,9 @@ use tracedecay_lcm::summary_convergence::{
 };
 use tracedecay_lcm::{LcmCompressionOutcome, LcmCompressionRequest, LcmError, LcmSummarizerMode};
 
+use tracedecay_sessions::serving::SessionProjectionWorkerRetryClass;
+
 use crate::session_temporal_refresh_scheduler::registry::session_refresh_retry_delay;
-use crate::session_temporal_refresh_scheduler::wake::SessionTemporalRefreshRetryClass;
 
 pub(crate) const LCM_SUMMARY_CONVERGENCE_PAGE_LIMIT: usize = 1;
 
@@ -442,8 +443,8 @@ async fn record_candidate_error(
     let (state, disposition, failure_count, next_attempt_at_ms) = if is_retryable(&error) {
         let failure_count = candidate.failure_count.saturating_add(1);
         let class = match error {
-            LcmError::DeadlineExceeded => SessionTemporalRefreshRetryClass::Deadline,
-            _ => SessionTemporalRefreshRetryClass::Storage,
+            LcmError::DeadlineExceeded => SessionProjectionWorkerRetryClass::Deadline,
+            _ => SessionProjectionWorkerRetryClass::Storage,
         };
         let delay = session_refresh_retry_delay(class, failure_count);
         // The failed provider run may have outlasted the backoff. Start the

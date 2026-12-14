@@ -67,7 +67,7 @@ export function CallChain({ model, focusId }: { model: TraceModel; focusId: stri
             value={target}
             onChange={(event) => setTarget(event.target.value)}
             aria-label="Path target symbol"
-            className="h-6 min-w-0 flex-1 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-1 px-1.5 text-2xs text-text-primary focus:border-accent/60 focus:outline-none"
+            className="h-6 min-w-0 flex-1 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1 px-1.5 text-2xs text-text-primary focus:border-accent/60 focus:outline-none"
           >
             <option value="">select a symbol on the field</option>
             {candidates.map((node) => (

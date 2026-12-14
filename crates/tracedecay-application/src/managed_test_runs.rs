@@ -6,29 +6,20 @@
 //! event stream contributes only what exists while a run executes: its
 //! progress and deadline.
 
-use std::collections::BTreeMap;
-
 use tokio::sync::TryLockError;
 use tracedecay_contracts::feedback::TestResultProjectionV1;
 use tracedecay_contracts::{Deadline, OperationTermination};
 use tracedecay_domain::{CodeGenerationId, CommitId, ContentDigest};
 use tracedecay_global_db::{
-    ManagedTestRunOutcomeV1, ManagedTestRunRecordV1, ManagedTestRunStartV1,
-    RegisteredGlobalDbLeaseV1,
+    ManagedTestRunRecordV1, ManagedTestRunStartV1, RegisteredGlobalDbLeaseV1,
 };
 
-use crate::operation_stream::{
-    ManagedTestRunActivity, ManagedTestRunProgress, OperationEventAuthority,
-};
+use crate::operation_stream::{ManagedTestRunActivity, OperationEventAuthority};
 
+/// Result and progress evidence for a run that matched the requested scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ManagedTestRunSnapshot {
     pub(crate) operation_id: String,
-    pub(crate) head_commit_id: Option<CommitId>,
-    pub(crate) code_generation_id: Option<CodeGenerationId>,
-    /// Saved content digest of each document the run covers, keyed by its
-    /// canonical `file:` URI.
-    pub(crate) document_content_digests: BTreeMap<String, ContentDigest>,
     pub(crate) deadline: Deadline,
     /// Every pass/fail result the run recorded, in the order libtest reported
     /// them. A run still executing has recorded none yet.
@@ -40,34 +31,6 @@ pub(crate) struct ManagedTestRunSnapshot {
 }
 
 impl ManagedTestRunSnapshot {
-    fn settled(start: ManagedTestRunStartV1, outcome: ManagedTestRunOutcomeV1) -> Self {
-        Self {
-            operation_id: start.operation_id,
-            head_commit_id: start.head_commit_id,
-            code_generation_id: start.code_generation_id,
-            document_content_digests: start.document_content_digests,
-            deadline: outcome.receipt.effective_deadline,
-            completed: (outcome.results.len() as u64).saturating_add(outcome.ignored),
-            results: outcome.results,
-            total: Some(start.requested_tests),
-            termination: Some(outcome.receipt.termination),
-        }
-    }
-
-    fn executing(start: ManagedTestRunStartV1, progress: ManagedTestRunProgress) -> Self {
-        Self {
-            operation_id: start.operation_id,
-            head_commit_id: start.head_commit_id,
-            code_generation_id: start.code_generation_id,
-            document_content_digests: start.document_content_digests,
-            deadline: progress.deadline,
-            results: Vec::new(),
-            completed: progress.completed,
-            total: Some(start.requested_tests),
-            termination: None,
-        }
-    }
-
     /// Differs between any two snapshots that carry different evidence about
     /// the run. A settled run's recorded outcome never changes.
     pub(crate) fn revision(&self) -> String {
@@ -143,8 +106,8 @@ impl CanonicalManagedTestRunReader {
         &self,
         current: &ManagedTestRunCurrentScope,
     ) -> ManagedTestRunReadOutcome {
-        match self.latest(&current.root_uri).await {
-            Ok(snapshot) => current_managed_test_run(snapshot, current),
+        match self.latest(current).await {
+            Ok(outcome) => outcome,
             Err(reason) => ManagedTestRunReadOutcome::Unavailable(reason),
         }
     }
@@ -161,40 +124,58 @@ impl CanonicalManagedTestRunReader {
 
     async fn latest(
         &self,
-        root_uri: &str,
-    ) -> Result<ManagedTestRunSnapshot, ManagedTestRunUnavailableReason> {
-        let record = self.recorded(root_uri).await?;
+        current: &ManagedTestRunCurrentScope,
+    ) -> Result<ManagedTestRunReadOutcome, ManagedTestRunUnavailableReason> {
+        let record = self.recorded(&current.root_uri).await?;
         let operation_id = record.start.operation_id.clone();
-        if let Some(snapshot) = self.executing_or_settled(root_uri, record).await {
-            return Ok(snapshot);
+        if let Some(outcome) = self.executing_or_settled(current, record).await {
+            return Ok(outcome);
         }
         // A producer records its outcome before it publishes the terminal
         // receipt, so a run the live stream no longer executes has either
         // settled since the first read or was abandoned.
-        let reread = self.recorded(root_uri).await?;
+        let reread = self.recorded(&current.root_uri).await?;
         if reread.start.operation_id == operation_id && reread.outcome.is_none() {
             return Err(ManagedTestRunUnavailableReason::Abandoned);
         }
-        self.executing_or_settled(root_uri, reread)
+        self.executing_or_settled(current, reread)
             .await
             .ok_or(ManagedTestRunUnavailableReason::Abandoned)
     }
 
-    /// The run as settled or still executing; `None` when it is unsettled and
-    /// the live stream no longer executes it.
+    /// Checks scope once the run is known to have settled or to still be executing.
+    /// Returns `None` when neither authority can account for the run.
     async fn executing_or_settled(
         &self,
-        root_uri: &str,
+        current: &ManagedTestRunCurrentScope,
         record: ManagedTestRunRecordV1,
-    ) -> Option<ManagedTestRunSnapshot> {
+    ) -> Option<ManagedTestRunReadOutcome> {
         let ManagedTestRunRecordV1 { start, outcome } = record;
-        if let Some(outcome) = outcome {
-            return Some(ManagedTestRunSnapshot::settled(start, outcome));
+        let (deadline, completed, results, termination) = if let Some(outcome) = outcome {
+            (
+                outcome.receipt.effective_deadline,
+                (outcome.results.len() as u64).saturating_add(outcome.ignored),
+                outcome.results,
+                Some(outcome.receipt.termination),
+            )
+        } else {
+            let progress = self
+                .events
+                .managed_test_run_progress(&current.root_uri, &start.operation_id)
+                .await?;
+            (progress.deadline, progress.completed, Vec::new(), None)
+        };
+        if let Some(refusal) = managed_test_run_scope_refusal(&start, current) {
+            return Some(refusal);
         }
-        self.events
-            .managed_test_run_progress(root_uri, &start.operation_id)
-            .await
-            .map(|progress| ManagedTestRunSnapshot::executing(start, progress))
+        Some(ManagedTestRunReadOutcome::Current(ManagedTestRunSnapshot {
+            operation_id: start.operation_id,
+            deadline,
+            completed,
+            results,
+            total: Some(start.requested_tests),
+            termination,
+        }))
     }
 
     async fn recorded(
@@ -237,16 +218,16 @@ pub(crate) fn managed_test_run_source_refusal(
     )
 }
 
-fn current_managed_test_run(
-    snapshot: ManagedTestRunSnapshot,
+fn managed_test_run_scope_refusal(
+    start: &ManagedTestRunStartV1,
     current: &ManagedTestRunCurrentScope,
-) -> ManagedTestRunReadOutcome {
+) -> Option<ManagedTestRunReadOutcome> {
     if let Some(outcome) = managed_test_run_source_refusal(
-        snapshot.head_commit_id.as_ref(),
-        snapshot.code_generation_id.as_ref(),
+        start.head_commit_id.as_ref(),
+        start.code_generation_id.as_ref(),
         current,
     ) {
-        return outcome;
+        return Some(outcome);
     }
     match (
         current.document_uri.as_ref(),
@@ -254,26 +235,25 @@ fn current_managed_test_run(
     ) {
         (None, None) => {}
         (Some(document_uri), Some(current_digest)) => {
-            let Some(retained_digest) =
-                snapshot.document_content_digests.get(document_uri.as_str())
+            let Some(retained_digest) = start.document_content_digests.get(document_uri.as_str())
             else {
-                return ManagedTestRunReadOutcome::Unavailable(
+                return Some(ManagedTestRunReadOutcome::Unavailable(
                     ManagedTestRunUnavailableReason::RetainedDocumentUnbound,
-                );
+                ));
             };
             if retained_digest != current_digest {
-                return ManagedTestRunReadOutcome::Stale(
+                return Some(ManagedTestRunReadOutcome::Stale(
                     ManagedTestRunStaleReason::DocumentContent,
-                );
+                ));
             }
         }
         _ => {
-            return ManagedTestRunReadOutcome::Unavailable(
+            return Some(ManagedTestRunReadOutcome::Unavailable(
                 ManagedTestRunUnavailableReason::CurrentDocumentUnbound,
-            );
+            ));
         }
     }
-    ManagedTestRunReadOutcome::Current(snapshot)
+    None
 }
 
 #[cfg(test)]

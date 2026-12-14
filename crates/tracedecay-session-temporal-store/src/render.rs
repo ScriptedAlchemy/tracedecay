@@ -7,7 +7,7 @@ use tracedecay_domain::HydrationStateV1;
 
 use tracedecay_lcm::contracts::{
     LcmContentRange, LcmContentSlice, LcmError, LcmExpandResponse, LcmRawMessageOverview,
-    LcmSourceRef, LcmStorageKind,
+    LcmSourceRef, LcmStorageKind, LcmSummaryNodeOverview,
 };
 
 #[derive(Debug)]
@@ -107,6 +107,39 @@ pub fn apply_canonical_description_content(
     Ok(omitted)
 }
 
+pub fn apply_canonical_description_summaries(
+    summaries: &mut Vec<LcmSummaryNodeOverview>,
+    hydration: &[CanonicalLcmSourceHydration],
+) -> Result<u64, CanonicalLcmSourceHydrationError> {
+    if summaries.len() != hydration.len() {
+        return Err(CanonicalLcmSourceHydrationError::Cardinality);
+    }
+    let mut visible = Vec::with_capacity(summaries.len());
+    let mut omitted = 0;
+    for (mut summary, canonical) in summaries.drain(..).zip(hydration) {
+        if canonical.source_ref
+            != (LcmSourceRef::SummaryNode {
+                node_id: summary.node_id.clone(),
+            })
+        {
+            return Err(CanonicalLcmSourceHydrationError::Identity);
+        }
+        match (canonical.state, canonical.content.as_deref()) {
+            (HydrationStateV1::Available, Some(content)) => {
+                summary.summary_preview =
+                    tracedecay_lcm::retrieval_content::derived_text_for_snippet(content);
+                visible.push(summary);
+            }
+            (HydrationStateV1::Available, None) | (_, Some(_)) => {
+                return Err(CanonicalLcmSourceHydrationError::InvalidContentState);
+            }
+            (_, None) => omitted += 1,
+        }
+    }
+    *summaries = visible;
+    Ok(omitted)
+}
+
 pub fn apply_canonical_summary_source_content(
     expansion: &mut LcmExpandResponse,
     slice: LcmContentSlice,
@@ -192,6 +225,17 @@ mod tests {
                 total_chars: 20,
                 truncated: false,
             },
+        }
+    }
+
+    fn summary_overview(node_id: &str) -> LcmSummaryNodeOverview {
+        LcmSummaryNodeOverview {
+            node_id: node_id.to_owned(),
+            conversation_id: "conversation".to_owned(),
+            depth: 0,
+            summary_preview: "stale SQL preview canary".to_owned(),
+            source_count: 1,
+            created_at: 1,
         }
     }
 
@@ -295,6 +339,59 @@ mod tests {
                 Err(CanonicalLcmSourceHydrationError::InvalidContentState)
             ));
         }
+    }
+
+    #[test]
+    fn canonical_description_summaries_use_bounded_previews_and_omit_bad_states() {
+        let text = "界".repeat(tracedecay_lcm::MAX_DERIVED_SNIPPET_CHARS + 17);
+        let mut summaries = vec![summary_overview("valid"), summary_overview("denied")];
+        let hydration = [
+            CanonicalLcmSourceHydration {
+                source_ref: LcmSourceRef::SummaryNode {
+                    node_id: "valid".to_owned(),
+                },
+                state: HydrationStateV1::Available,
+                content: Some(text.clone()),
+            },
+            CanonicalLcmSourceHydration {
+                source_ref: LcmSourceRef::SummaryNode {
+                    node_id: "denied".to_owned(),
+                },
+                state: HydrationStateV1::Unauthorized,
+                content: None,
+            },
+        ];
+
+        assert_eq!(
+            apply_canonical_description_summaries(&mut summaries, &hydration).unwrap(),
+            1
+        );
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].node_id, "valid");
+        assert_eq!(
+            summaries[0].summary_preview,
+            tracedecay_lcm::retrieval_content::derived_text_for_snippet(&text)
+        );
+        assert!(
+            summaries[0].summary_preview.chars().count()
+                <= tracedecay_lcm::MAX_DERIVED_SNIPPET_CHARS
+        );
+    }
+
+    #[test]
+    fn canonical_description_summaries_reject_identity_mismatch() {
+        let mut summaries = vec![summary_overview("one")];
+        let hydration = [CanonicalLcmSourceHydration {
+            source_ref: LcmSourceRef::SummaryNode {
+                node_id: "two".to_owned(),
+            },
+            state: HydrationStateV1::Available,
+            content: Some("content".to_owned()),
+        }];
+        assert!(matches!(
+            apply_canonical_description_summaries(&mut summaries, &hydration),
+            Err(CanonicalLcmSourceHydrationError::Identity)
+        ));
     }
 
     fn source(store_id: i64) -> LcmExpandedSummarySource {

@@ -1,8 +1,7 @@
 use tracedecay_contracts::{
     CancellationObservation, EffectReceipt, EffectResult, EffectTermination, OperationBudgetUsage,
-    OperationReceipt, OperationTermination, ReconciliationState,
-    SourceEditReconciliationDispositionV1, SourceEditReconciliationRequestV1,
-    SourceEditVerificationStateV1, now_micros,
+    OperationReceipt, ReconciliationState, SourceEditReconciliationDispositionV1,
+    SourceEditReconciliationRequestV1, SourceEditVerificationStateV1, now_micros,
 };
 use tracedecay_domain::{ManifestDigest, UtcMicros};
 
@@ -12,7 +11,8 @@ use super::JOURNAL_VERSION;
 use super::control::SourceEditControlStopV1;
 use super::digest::reconciliation_attempt_effect_id;
 use super::journal::{
-    SourceEditDurability, SourceEditDurableResultV1, SourceEditJournalStateV1, SourceEditJournalV1,
+    ReceiptFamily, SourceEditDurability, SourceEditDurableResultV1, SourceEditJournalStateV1,
+    SourceEditJournalV1,
 };
 use super::outcome::{SourceEditApplicationResult, SourceEditDurableOutcomeV1, SourceEditOutcome};
 use super::reconcile::SourceEditReconciliationAttemptV1;
@@ -150,7 +150,7 @@ pub(super) fn persist_interrupted_reconciliation_attempt(
         stop.termination,
         Some(stop.observation),
     )?;
-    durability.persist_reconciliation_receipt(&record)?;
+    durability.persist_receipt(&ReceiptFamily::RECONCILIATION, &record)?;
     Ok(record.into_live_application_result(outcome, None))
 }
 
@@ -181,21 +181,13 @@ pub(super) fn reconciliation_attempt_record(
     } else {
         committed_state
     };
-    let operation_termination = match termination {
-        EffectTermination::Completed => OperationTermination::Completed,
-        EffectTermination::Cancelled => OperationTermination::Cancelled,
-        EffectTermination::TimedOut => OperationTermination::TimedOut,
-        EffectTermination::Failed => OperationTermination::Failed,
-        EffectTermination::Partial => OperationTermination::Partial,
-        EffectTermination::EffectUnknown => OperationTermination::EffectUnknown,
-    };
     let execution = OperationReceipt {
         started_at: request.observed_at,
         ended_at: ended_at.max(request.observed_at),
         effective_deadline: request.context.deadline().clone(),
         cancellation: control_observation,
         budget: OperationBudgetUsage::default(),
-        termination: operation_termination,
+        termination: termination.into(),
     };
     let receipt = EffectReceipt {
         operation: attempt.operation.use_case_id().clone(),
@@ -251,21 +243,13 @@ pub(super) fn durable_record(
     control_observation: Option<CancellationObservation>,
 ) -> Result<SourceEditDurableResultV1> {
     let request = &journal.request;
-    let operation_termination = match termination {
-        EffectTermination::Completed => OperationTermination::Completed,
-        EffectTermination::Cancelled => OperationTermination::Cancelled,
-        EffectTermination::TimedOut => OperationTermination::TimedOut,
-        EffectTermination::Failed => OperationTermination::Failed,
-        EffectTermination::Partial => OperationTermination::Partial,
-        EffectTermination::EffectUnknown => OperationTermination::EffectUnknown,
-    };
     let execution = OperationReceipt {
         started_at: request.started_at,
         ended_at: ended_at.max(request.started_at),
         effective_deadline: request.deadline.clone(),
         cancellation: control_observation,
         budget: OperationBudgetUsage::default(),
-        termination: operation_termination,
+        termination: termination.into(),
     };
     let receipt = EffectReceipt {
         operation: request.operation.clone(),
@@ -425,18 +409,107 @@ mod tests {
             applied_record(&journal, &outcome, digest(SHA256_B), UtcMicros(4), None).unwrap();
         record.version = JOURNAL_VERSION + 1;
         persist_record(
-            &durability.receipt_path(&request.idempotency_key).unwrap(),
+            &durability
+                .receipt_path(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+                .unwrap(),
             "source-edit-receipt",
             &record,
         )
         .unwrap();
 
         let error = durability
-            .load_receipt(&request.idempotency_key)
+            .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
             .unwrap_err();
         assert_eq!(
             error.to_string(),
             "config error: unsupported source edit durable receipt version"
+        );
+    }
+
+    #[test]
+    fn receipt_families_keep_separate_locations_and_version_refusals() {
+        let directory = tempdir().unwrap();
+        let durability = SourceEditDurability {
+            root: directory.path().to_path_buf(),
+        };
+        let request = fixture_request();
+        let outcome = SourceEditOutcome::Edit(EditResult {
+            success: true,
+            file_path: "src/lib.rs".to_owned(),
+            message: "applied".to_owned(),
+            ..EditResult::default()
+        });
+        let journal = fixture_journal(&request, SourceEditJournalStateV1::Prepared);
+        let record =
+            applied_record(&journal, &outcome, digest(SHA256_B), UtcMicros(4), None).unwrap();
+
+        durability
+            .persist_receipt(&ReceiptFamily::ORIGINAL, &record)
+            .unwrap();
+        durability
+            .persist_receipt(&ReceiptFamily::RECONCILIATION, &record)
+            .unwrap();
+
+        let original_path = durability
+            .receipt_path(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+            .unwrap();
+        assert_eq!(
+            original_path.parent().unwrap(),
+            directory.path().join("receipts")
+        );
+        assert_eq!(
+            fs::read_dir(directory.path()).unwrap().count(),
+            2,
+            "each family owns exactly one directory"
+        );
+        let mut attempts = fs::read_dir(directory.path().join("reconciliation-receipts")).unwrap();
+        let reconciliation_path = attempts.next().unwrap().unwrap().path();
+        assert!(attempts.next().is_none());
+        assert_ne!(original_path.file_name(), reconciliation_path.file_name());
+        assert_eq!(
+            fs::read(&original_path).unwrap(),
+            fs::read(&reconciliation_path).unwrap(),
+            "the same record is byte-identical in both families"
+        );
+        assert_eq!(
+            durability
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+                .unwrap()
+                .unwrap()
+                .effect,
+            record.effect
+        );
+        assert_eq!(
+            durability
+                .load_receipt(&ReceiptFamily::RECONCILIATION, &request.idempotency_key)
+                .unwrap()
+                .unwrap()
+                .effect,
+            record.effect
+        );
+
+        let mut foreign_version = record.clone();
+        foreign_version.version = JOURNAL_VERSION + 1;
+        persist_record(
+            &reconciliation_path,
+            "source-edit-reconciliation-receipt",
+            &foreign_version,
+        )
+        .unwrap();
+        assert_eq!(
+            durability
+                .load_receipt(&ReceiptFamily::RECONCILIATION, &request.idempotency_key)
+                .unwrap_err()
+                .to_string(),
+            "config error: unsupported source edit reconciliation receipt version"
+        );
+        assert_eq!(
+            durability
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+                .unwrap()
+                .unwrap()
+                .effect,
+            record.effect
         );
     }
 
@@ -551,10 +624,15 @@ mod tests {
                 .into_live_application_result(outcome, Some(verification.clone()));
             assert!(live.value().to_string().contains(SENTINEL));
 
-            durability.persist_receipt(&record).unwrap();
-            let receipt_json =
-                fs::read_to_string(durability.receipt_path(&request.idempotency_key).unwrap())
-                    .unwrap();
+            durability
+                .persist_receipt(&ReceiptFamily::ORIGINAL, &record)
+                .unwrap();
+            let receipt_json = fs::read_to_string(
+                durability
+                    .receipt_path(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+                    .unwrap(),
+            )
+            .unwrap();
             assert!(!receipt_json.contains(SENTINEL));
             for forbidden_key in [
                 "matched_str",
@@ -576,7 +654,7 @@ mod tests {
             }
 
             let replay = durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .unwrap()
                 .into_application_result(true);

@@ -45,10 +45,11 @@ fn context_help_describes_the_tool_with_the_advertised_description() {
     let description = stdout.lines().nth(2).expect("description line");
     let advertised = get_tool_definitions()
         .expect("definitions")
-        .into_iter()
+        .iter()
         .find(|definition| definition.name == "tracedecay_context")
         .expect("context definition")
-        .description;
+        .description
+        .as_str();
     assert_eq!(advertised, description, "{stdout}");
     assert!(!description.contains("nodes"), "{stdout}");
 }

@@ -114,11 +114,15 @@ pub(crate) fn semantic_response_value(response: SemanticResponse) -> Value {
         SemanticResponse::Hover(value) => hover_value(value),
         SemanticResponse::DocumentSymbols(value) => document_symbols_value(value),
         SemanticResponse::WorkspaceSymbols(value) => workspace_symbols_value(value),
-        SemanticResponse::CallHierarchyItems(value) => call_items_value(value),
+        SemanticResponse::CallHierarchyItems(value) => {
+            Value::Array(value.iter().map(call_item_value).collect())
+        }
         SemanticResponse::IncomingCalls(value) => incoming_calls_value(value),
         SemanticResponse::OutgoingCalls(value) => outgoing_calls_value(value),
         SemanticResponse::SignatureHelp(value) => signature_help_value(value),
-        SemanticResponse::TypeHierarchyItems(value) => type_items_value(value),
+        SemanticResponse::TypeHierarchyItems(value) => {
+            Value::Array(value.iter().map(type_item_value).collect())
+        }
         SemanticResponse::RenameCandidate(value) => rename_candidate_value(value),
     }
 }
@@ -368,18 +372,28 @@ pub(crate) fn workspace_symbols_value(symbols: Vec<WorkspaceSymbol>) -> Value {
     )
 }
 
-pub(crate) fn call_items_value(items: Vec<CallHierarchyItem>) -> Value {
-    Value::Array(items.into_iter().map(call_item_value).collect())
+/// The `CallHierarchyItem` wire shape, shared by the response assembler and
+/// the broker request encoder so both directions cannot drift.
+pub(crate) fn call_item_value(item: &CallHierarchyItem) -> Value {
+    with_opaque_data(
+        json!({
+            "name": item.name,
+            "kind": item.kind,
+            "uri": item.uri,
+            "range": range_value(item.range),
+            "selectionRange": range_value(item.selection_range),
+        }),
+        item.data.as_ref(),
+    )
 }
 
-pub(crate) fn call_item_value(item: CallHierarchyItem) -> Value {
-    json!({
-        "name": item.name,
-        "kind": item.kind,
-        "uri": item.uri,
-        "range": range_value(item.range),
-        "selectionRange": range_value(item.selection_range),
-    })
+/// Adds the provider's opaque hierarchy-item `data` to the wire shape. Absent
+/// stays absent: the field is never fabricated as `null`.
+fn with_opaque_data(mut item: Value, data: Option<&Value>) -> Value {
+    if let Some(data) = data {
+        item["data"] = data.clone();
+    }
+    item
 }
 
 pub(crate) fn incoming_calls_value(calls: Vec<IncomingCall>) -> Value {
@@ -388,7 +402,7 @@ pub(crate) fn incoming_calls_value(calls: Vec<IncomingCall>) -> Value {
             .into_iter()
             .map(|call| {
                 json!({
-                    "from": call_item_value(call.from),
+                    "from": call_item_value(&call.from),
                     "fromRanges": call.from_ranges.into_iter().map(range_value).collect::<Vec<_>>(),
                 })
             })
@@ -402,7 +416,7 @@ pub(crate) fn outgoing_calls_value(calls: Vec<OutgoingCall>) -> Value {
             .into_iter()
             .map(|call| {
                 json!({
-                    "to": call_item_value(call.to),
+                    "to": call_item_value(&call.to),
                     "fromRanges": call.from_ranges.into_iter().map(range_value).collect::<Vec<_>>(),
                 })
             })
@@ -424,27 +438,28 @@ pub(crate) fn signature_help_value(help: Option<SignatureHelp>) -> Value {
     })
 }
 
-pub(crate) fn type_items_value(items: Vec<TypeHierarchyItem>) -> Value {
-    Value::Array(
-        items
-            .into_iter()
-            .map(|item| {
-                json!({
-                    "name": item.name,
-                    "kind": item.kind,
-                    "uri": item.uri,
-                    "range": range_value(item.range),
-                    "selectionRange": range_value(item.selection_range),
-                })
-            })
-            .collect(),
+/// The `TypeHierarchyItem` wire shape, shared by the response assembler and
+/// the broker request encoder so both directions cannot drift.
+pub(crate) fn type_item_value(item: &TypeHierarchyItem) -> Value {
+    with_opaque_data(
+        json!({
+            "name": item.name,
+            "kind": item.kind,
+            "uri": item.uri,
+            "range": range_value(item.range),
+            "selectionRange": range_value(item.selection_range),
+        }),
+        item.data.as_ref(),
     )
 }
 
+/// The LSP `Range` wire shape. Every position-bearing response renders ranges
+/// through this one function.
 pub(crate) fn range_value(range: LspRange) -> Value {
     json!({ "start": position_value(range.start), "end": position_value(range.end) })
 }
 
+/// The LSP `Position` wire shape: `line` then `character`.
 pub(crate) fn position_value(position: LspPosition) -> Value {
     json!({ "line": position.line, "character": position.character })
 }
@@ -680,6 +695,7 @@ pub(crate) fn parse_call_item(value: &Value) -> Result<CallHierarchyItem, RpcFai
                 .get("selectionRange")
                 .ok_or_else(|| RpcFailure::invalid_params("selectionRange is required"))?,
         )?,
+        data: object.get("data").cloned(),
     })
 }
 
@@ -701,6 +717,7 @@ pub(crate) fn parse_type_item(value: &Value) -> Result<TypeHierarchyItem, RpcFai
                 .get("selectionRange")
                 .ok_or_else(|| RpcFailure::invalid_params("selectionRange is required"))?,
         )?,
+        data: object.get("data").cloned(),
     })
 }
 
@@ -999,5 +1016,79 @@ mod tests {
         );
         assert!(disabled.get("codeDescription").is_none());
         assert!(disabled.get("relatedInformation").is_none());
+    }
+
+    #[test]
+    fn hierarchy_items_round_trip_through_broker_requests_and_client_responses() {
+        let call_wire = json!({
+            "name": "caller",
+            "kind": 12,
+            "uri": "file:///root/lib.rs",
+            "range": {
+                "start": { "line": 4, "character": 0 },
+                "end": { "line": 4, "character": 9 },
+            },
+            "selectionRange": {
+                "start": { "line": 4, "character": 3 },
+                "end": { "line": 4, "character": 9 },
+            },
+            "data": { "resolve": [7, { "cursor": null }], "token": "opaque" },
+        });
+        let type_wire = json!({
+            "name": "Caller",
+            "kind": 23,
+            "uri": "file:///root/lib.rs",
+            "range": {
+                "start": { "line": 4, "character": 0 },
+                "end": { "line": 4, "character": 14 },
+            },
+            "selectionRange": {
+                "start": { "line": 4, "character": 5 },
+                "end": { "line": 4, "character": 11 },
+            },
+            "data": ["opaque", { "cursor": null }],
+        });
+
+        let call = parse_call_item(&call_wire).unwrap();
+        let ty = parse_type_item(&type_wire).unwrap();
+        let call_request = crate::lsp_semantic_request(&crate::SemanticRequest::IncomingCalls {
+            item: call.clone(),
+        })
+        .unwrap();
+        let type_request =
+            crate::lsp_semantic_request(&crate::SemanticRequest::TypeHierarchySupertypes {
+                item: ty.clone(),
+            })
+            .unwrap();
+        assert_eq!(call_request.params()["item"], call_wire);
+        assert_eq!(type_request.params()["item"], type_wire);
+        assert_eq!(
+            semantic_response_value(SemanticResponse::CallHierarchyItems(vec![call.clone()])),
+            json!([call_wire])
+        );
+        assert_eq!(
+            semantic_response_value(SemanticResponse::TypeHierarchyItems(vec![ty])),
+            json!([type_wire])
+        );
+        assert_eq!(
+            semantic_response_value(SemanticResponse::IncomingCalls(vec![IncomingCall {
+                from: call.clone(),
+                from_ranges: vec![call.range],
+            }])),
+            json!([{ "from": call_wire, "fromRanges": [call_wire["range"]] }])
+        );
+        assert_eq!(
+            semantic_response_value(SemanticResponse::OutgoingCalls(vec![OutgoingCall {
+                from_ranges: vec![call.range],
+                to: call,
+            }])),
+            json!([{ "to": call_wire, "fromRanges": [call_wire["range"]] }])
+        );
+
+        let mut bare_wire = call_wire.clone();
+        bare_wire.as_object_mut().unwrap().remove("data");
+        let bare = parse_call_item(&bare_wire).unwrap();
+        assert_eq!(bare.data, None);
+        assert_eq!(call_item_value(&bare), bare_wire, "absent data is not null");
     }
 }

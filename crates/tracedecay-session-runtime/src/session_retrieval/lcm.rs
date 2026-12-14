@@ -3,6 +3,7 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracedecay_contracts::RequestContext;
+use tracedecay_contracts::retained_surfaces::TemporalWatermarksV1;
 use tracedecay_domain::canonical_text::encode_tagged_lowercase_hex;
 use tracedecay_domain::{
     HydrationStateV1, RetrievalAnchorId, RetrievalGrainV1, SessionId, TemporalModeV1,
@@ -24,7 +25,7 @@ use super::contract::{
     LcmDescribeServiceCommand, LcmDescribeServiceOutcome, LcmExpandServiceCommand,
     LcmExpandServiceOutcome, SessionRetrievalExplanationView, SessionRetrievalOmissionView,
     SessionRetrievalStoreScope, SessionRetrievalUnavailable, SessionRetrievalUnavailableReason,
-    SessionTemporalMetadataView, SessionTemporalWatermarksView,
+    SessionTemporalMetadataView,
 };
 use super::{
     APPLICATION_RETRIEVAL_MAX_BYTES, DaemonSessionRetrievalService, MESSAGE_SEARCH_MAX_BYTES,
@@ -86,7 +87,7 @@ impl DaemonSessionRetrievalService {
                 .iter()
                 .map(|ranked| ranked.anchor_id.clone())
                 .collect(),
-            watermarks: SessionTemporalWatermarksView {
+            watermarks: TemporalWatermarksV1 {
                 generation: watermarks.generation,
                 source: watermarks.source,
                 projection: watermarks.projection,
@@ -127,7 +128,6 @@ impl DaemonSessionRetrievalService {
 
     fn lcm_direct_query(
         &self,
-        session_id: SessionId,
         provider: &str,
         grain: RetrievalGrainV1,
         temporal_mode: TemporalModeV1,
@@ -135,7 +135,7 @@ impl DaemonSessionRetrievalService {
         target: LcmDirectTarget,
     ) -> Option<SessionTemporalQuery> {
         let query = SessionTemporalQuery::new(
-            session_id,
+            retrieval_scope,
             Some(provider.to_string()),
             "",
             None,
@@ -150,7 +150,6 @@ impl DaemonSessionRetrievalService {
             },
         )
         .ok()?
-        .with_retrieval_scope(retrieval_scope)
         // The direct query resolves one anchor but must hydrate and
         // hash-verify its whole payload before the caller slices content, so
         // it keeps the default execution limits; the LCM binding's budgets
@@ -273,7 +272,6 @@ impl DaemonSessionRetrievalService {
             TemporalModeV1::Forensic
         };
         let Some(query) = self.lcm_direct_query(
-            command.session_id().clone(),
             command.provider(),
             command.grain(),
             temporal_mode,
@@ -397,7 +395,9 @@ impl DaemonSessionRetrievalService {
                 );
             }
         };
-        let description_omitted = if description.raw_messages.is_empty() {
+        let has_description_overviews =
+            !description.raw_messages.is_empty() || !description.summary_nodes.is_empty();
+        let description_omitted = if !has_description_overviews {
             0
         } else if let Some(result) = result.as_ref() {
             match executor
@@ -545,7 +545,6 @@ impl DaemonSessionRetrievalService {
             SessionRetrievalScope::Session(command.session_id().clone())
         };
         let Some(query) = self.lcm_direct_query(
-            command.session_id().clone(),
             command.provider(),
             command.grain(),
             TemporalModeV1::Current,

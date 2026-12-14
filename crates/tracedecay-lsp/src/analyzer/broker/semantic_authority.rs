@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use tracedecay_runtime_core::logging::log_daemon_event;
 use tracedecay_runtime_core::native_runtime;
@@ -10,9 +11,7 @@ use super::super::client::{
     LspRefreshTimeouts, LspSemanticRequest as AnalyzerSemanticRequest, LspSemanticRequestError,
     StdioLspClientStartup, decode_semantic_request,
 };
-use super::super::error::{
-    AnalyzerCancellation as CancellationToken, AnalyzerRuntimeError as TraceDecayError,
-};
+use super::super::error::AnalyzerRuntimeError as TraceDecayError;
 use super::super::launch::AnalyzerLaunch;
 use super::shared_client::{AnalyzerClientUse, SharedAnalyzerClient};
 use crate::{
@@ -204,11 +203,9 @@ impl LspSemanticRequestAuthority for StdioLspSemanticAuthority {
             .unwrap_or_else(|| self.inner.timeouts.operation_deadline());
         let timeouts = self.inner.timeouts.with_deadline(deadline);
         // Read the addressed document before the typed decode consumes the
-        // request: every `textDocument/*` method names it the same way, and a
-        // method that names none (workspace symbols) simply has nothing to
-        // open.
-        let document_uri = semantic_request_document_uri(&request);
-        let document = semantic_request_document(&request);
+        // request. A method that names none (workspace symbols) simply has
+        // nothing to open.
+        let document = SemanticDocument::addressed_by(&request);
         let document_snapshot = request.document_snapshot().cloned();
         let request = match decode_semantic_request(request) {
             Ok(request) => request,
@@ -219,11 +216,12 @@ impl LspSemanticRequestAuthority for StdioLspSemanticAuthority {
         if root.uri() != self.inner.root_uri {
             return Box::pin(async { LspSemanticOperationOutcome::Unavailable });
         }
-        if document_uri
-            .as_deref()
-            .is_some_and(|uri| !root.contains_document(uri))
+        if document
+            .as_ref()
+            .is_some_and(|document| !root.contains_document(&document.uri))
             || document_snapshot.as_ref().is_some_and(|snapshot| {
-                document_uri.as_deref() != Some(snapshot.uri.as_str())
+                document.as_ref().map(|document| document.uri.as_str())
+                    != Some(snapshot.uri.as_str())
                     || !root.contains_document(&snapshot.uri)
             })
         {
@@ -406,28 +404,25 @@ impl LspSemanticRequestAuthority for StdioLspSemanticAuthority {
                         // the diagnostics sweep may never have opened.
                         let document_sync = tokio::select! {
                             result = async {
-                                match (
-                                    document.as_deref(),
-                                    document_uri.as_deref(),
-                                    document_snapshot.as_ref(),
-                                ) {
-                                    (Some(path), Some(_), Some(snapshot)) => {
+                                match (document.as_ref(), document_snapshot.as_ref()) {
+                                    (Some(SemanticDocument { path: Some(path), .. }), Some(snapshot)) => {
                                         client
                                             .ensure_document_snapshot(path, snapshot, timeouts)
                                             .await
                                     }
-                                    (Some(path), Some(uri), None) => {
+                                    (Some(SemanticDocument { uri, path: Some(path) }), None) => {
                                         client
                                             .ensure_document_open(path, uri, &inner.language, timeouts)
                                             .await
                                     }
-                                    (_, _, Some(_)) | (Some(_), None, None) | (None, Some(_), None) => {
+                                    (Some(SemanticDocument { path: None, .. }), _)
+                                    | (None, Some(_)) => {
                                         Err(LspSemanticRequestError::InvalidResponse {
-                                            class: "semantic document snapshot has no request document"
+                                            class: "semantic document is not a local file"
                                                 .to_owned(),
                                         })
                                     }
-                                    (None, None, None) => Ok(()),
+                                    (None, None) => Ok(()),
                                 }
                             } => Some(result),
                             () = cancellation.cancelled() => None,
@@ -525,22 +520,28 @@ impl LspSemanticRequestAuthority for StdioLspSemanticAuthority {
     }
 }
 
-/// The local file a semantic request addresses, if it names one.
-///
-/// Every `textDocument/*` method in the closed request protocol carries
-/// `params.textDocument.uri`; `workspace/symbol` carries none and needs none.
-fn semantic_request_document(request: &crate::LspSemanticRequest) -> Option<PathBuf> {
-    let uri = request.params().get("textDocument")?.get("uri")?.as_str()?;
-    url::Url::parse(uri).ok()?.to_file_path().ok()
+/// The document a semantic request addresses, resolved once so the root
+/// check, the overlay identity check, and the upstream open or sync all act on
+/// the same identity. Position requests address it through `textDocument` and
+/// hierarchy follow-ups through the prepared `item`; `workspace/symbol`
+/// addresses none and needs none.
+struct SemanticDocument {
+    uri: String,
+    /// The local file behind `uri`; `None` when the URI names no local file,
+    /// which the analyzer cannot be asked to open.
+    path: Option<PathBuf>,
 }
 
-fn semantic_request_document_uri(request: &crate::LspSemanticRequest) -> Option<String> {
-    request
-        .params()
-        .get("textDocument")?
-        .get("uri")?
-        .as_str()
-        .map(str::to_owned)
+impl SemanticDocument {
+    fn addressed_by(request: &crate::LspSemanticRequest) -> Option<Self> {
+        let uri = request.document_uri()?;
+        Some(Self {
+            path: url::Url::parse(uri)
+                .ok()
+                .and_then(|url| url.to_file_path().ok()),
+            uri: uri.to_owned(),
+        })
+    }
 }
 
 fn analyzer_event_outcome(event: AnalyzerEvent) -> LspSemanticOperationOutcome {
@@ -845,6 +846,123 @@ mod tests {
             "file:///project",
             LspRefreshTimeouts::from_diagnostics_quiet_window(Duration::from_secs(1)),
         )
+    }
+
+    fn hierarchy_follow_up(method: &'static str, uri: &str) -> crate::LspSemanticRequest {
+        let range = serde_json::json!({
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 0, "character": 1 },
+        });
+        crate::LspSemanticRequest::from_standard(
+            method,
+            serde_json::json!({
+                "item": {
+                    "name": "item",
+                    "kind": 12,
+                    "uri": uri,
+                    "range": range,
+                    "selectionRange": range,
+                    "data": { "opaque": [1, null] },
+                },
+            }),
+        )
+    }
+
+    #[test]
+    fn hierarchy_follow_ups_address_their_item_document() {
+        for method in [
+            "callHierarchy/incomingCalls",
+            "callHierarchy/outgoingCalls",
+            "typeHierarchy/supertypes",
+            "typeHierarchy/subtypes",
+        ] {
+            assert_eq!(
+                hierarchy_follow_up(method, "file:///project/src/lib.rs").document_uri(),
+                Some("file:///project/src/lib.rs"),
+                "{method}"
+            );
+        }
+        assert_eq!(
+            document_symbol_request().document_uri(),
+            Some("file:///project/src/lib.rs")
+        );
+        assert_eq!(
+            crate::LspSemanticRequest::from_standard(
+                "workspace/symbol",
+                serde_json::json!({ "query": "item" })
+            )
+            .document_uri(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_hierarchy_follow_up_outside_the_admitted_root_settles_before_claiming_the_analyzer() {
+        let authority = unspawnable_authority();
+        let before = authority.analyzer_readiness();
+        let operation = authority.start(
+            AdmittedRoot::new("file:///project"),
+            LspRequestId::Number(1),
+            hierarchy_follow_up("callHierarchy/incomingCalls", "file:///elsewhere/lib.rs"),
+        );
+
+        assert_eq!(
+            futures_util::FutureExt::now_or_never(operation),
+            Some(LspSemanticOperationOutcome::Unavailable),
+            "the item's document is held to the admitted root like any request document",
+        );
+        assert!(authority.inner.operations().is_empty());
+        let after = authority.analyzer_readiness();
+        assert_eq!(after.state(), before.state());
+        assert_eq!(after.attempt(), before.attempt());
+    }
+
+    #[tokio::test]
+    async fn a_hierarchy_follow_up_admits_the_overlay_of_its_item_document() {
+        let authority = unspawnable_authority();
+        let root = AdmittedRoot::new("file:///project");
+        let mut overlays = crate::OverlayStore::default();
+        let mut overlay = |uri: &str| {
+            crate::LspSemanticDocumentSnapshot::from_overlay(
+                &overlays
+                    .open(&root, uri, "rust", 1, "unsaved")
+                    .expect("overlay"),
+            )
+        };
+        let other_overlay = overlay("file:///project/src/other.rs");
+        let lib_overlay = overlay("file:///project/src/lib.rs");
+
+        let other = authority
+            .start(
+                root.clone(),
+                LspRequestId::Number(1),
+                hierarchy_follow_up("typeHierarchy/supertypes", "file:///project/src/lib.rs")
+                    .with_document_snapshot(other_overlay),
+            )
+            .await;
+        assert_eq!(
+            other,
+            LspSemanticOperationOutcome::Unavailable,
+            "an overlay of another document cannot stand for the item's"
+        );
+
+        let matching = authority
+            .start(
+                root.clone(),
+                LspRequestId::Number(2),
+                hierarchy_follow_up("typeHierarchy/supertypes", "file:///project/src/lib.rs")
+                    .with_document_snapshot(lib_overlay),
+            )
+            .await;
+        assert_eq!(
+            matching,
+            LspSemanticOperationOutcome::Partial {
+                value: serde_json::Value::Null,
+                coverage: "analyzer-start-failed".to_owned(),
+                detail: Some("Analyzer failed to start."),
+            },
+            "the item's own overlay is admitted and reaches the analyzer start"
+        );
     }
 
     #[test]

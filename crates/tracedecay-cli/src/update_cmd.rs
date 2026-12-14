@@ -7,7 +7,7 @@
 //! host artifacts, so a separate `tracedecay reinstall` is not needed after an
 //! upgrade. Pass `--no-reinstall` to skip that agent-integration refresh.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracedecay_runtime_core::config::ProfileRoot;
 
 use crate::agent_cmd::{
@@ -17,15 +17,13 @@ use crate::commands::{RestoreWording, join_outcome_and_restore};
 use crate::upgrade::UpgradeOutcome;
 use tracedecay_daemon_control as daemon_control;
 use tracedecay_domain::errors::StoreResetRequiredV1;
-use tracedecay_session_memory::user_config::UserConfig;
 
 /// Rewrites the installed daemon service while preserving its captured
-/// lifecycle state, returning the service path and socket or `None` when no
-/// service is installed.
+/// lifecycle state. `None` means no service is installed.
 fn refresh_daemon_service(
     profile: &ProfileRoot,
     previous_state: daemon_control::DaemonServiceState,
-) -> tracedecay_domain::errors::Result<Option<(PathBuf, PathBuf)>> {
+) -> tracedecay_domain::errors::Result<Option<daemon_control::DaemonServiceRefreshResult>> {
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Ok(None);
     }
@@ -36,23 +34,10 @@ fn refresh_daemon_service(
             }
         })?;
     let spec = daemon_control::service_spec(profile, tracedecay_bin, None)?;
-    refresh_daemon_service_with_spec(profile, previous_state, &spec)
-}
-
-fn refresh_daemon_service_with_spec(
-    profile: &ProfileRoot,
-    previous_state: daemon_control::DaemonServiceState,
-    spec: &daemon_control::DaemonServiceSpec,
-) -> tracedecay_domain::errors::Result<Option<(PathBuf, PathBuf)>> {
-    let socket_path = daemon_control::installed_service_socket_path(profile)?
-        .unwrap_or_else(|| spec.socket_path.clone());
-    Ok(
-        daemon_control::refresh_installed_service_under_lease_with_state(
-            spec,
-            previous_state,
-            crate::product_runtime::PRODUCT_BUILD_VERSION,
-        )?
-        .map(|service_path| (service_path, socket_path)),
+    daemon_control::refresh_installed_service_under_lease_with_state(
+        &spec,
+        previous_state,
+        crate::product_runtime::PRODUCT_BUILD_VERSION,
     )
 }
 
@@ -72,12 +57,12 @@ fn refresh_daemon_service_after_update(
     previous_state: daemon_control::DaemonServiceState,
 ) -> tracedecay_domain::errors::Result<()> {
     match refresh_daemon_service(profile, previous_state)? {
-        Some((service_path, socket_path)) => {
+        Some(refreshed) => {
             eprintln!(
                 "\x1b[32m✔\x1b[0m Daemon service refreshed at {}",
-                service_path.display()
+                refreshed.service_path.display()
             );
-            print_daemon_transport_location(&socket_path);
+            print_daemon_transport_location(&refreshed.endpoint_path);
         }
         None if daemon_control::daemon_reachable(
             profile,
@@ -96,41 +81,40 @@ fn refresh_daemon_service_after_update(
     Ok(())
 }
 
-#[cfg(test)]
-fn restart_daemon_service_with<Lease, Quiesce, Acquire, Refresh, Restore>(
-    quiesce: Quiesce,
-    acquire: Acquire,
-    refresh: Refresh,
-    restore: Restore,
-) -> tracedecay_domain::errors::Result<Option<(PathBuf, PathBuf)>>
-where
-    Quiesce: FnOnce() -> tracedecay_domain::errors::Result<daemon_control::DaemonServiceState>,
-    Acquire: FnOnce() -> tracedecay_domain::errors::Result<Lease>,
-    Refresh: FnOnce(
-        daemon_control::DaemonServiceState,
-    ) -> tracedecay_domain::errors::Result<Option<(PathBuf, PathBuf)>>,
-    Restore: FnOnce(daemon_control::DaemonServiceState) -> tracedecay_domain::errors::Result<()>,
-{
-    let previous_state = quiesce()?;
-    let _lifecycle_lease = match acquire() {
-        Ok(lease) => lease,
-        Err(acquire_error) => {
-            if matches!(
-                previous_state,
-                daemon_control::DaemonServiceState::RunningEnabled
-                    | daemon_control::DaemonServiceState::RunningDisabled
-            ) && let Err(restore_error) = restore(previous_state)
-            {
-                return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                    message: format!(
-                        "{acquire_error}; additionally failed to restore the managed daemon service: {restore_error}"
-                    ),
-                });
-            }
-            return Err(acquire_error);
+/// The `(stopped, desired)` service states a restart rewrites and then
+/// restores for a daemon quiesced in `previous_state`: enablement is kept,
+/// and the daemon is left running afterward whether or not it was before.
+fn restart_service_states(
+    previous_state: daemon_control::DaemonServiceState,
+) -> tracedecay_domain::errors::Result<(
+    daemon_control::DaemonServiceState,
+    daemon_control::DaemonServiceState,
+)> {
+    match previous_state {
+        daemon_control::DaemonServiceState::RunningEnabled
+        | daemon_control::DaemonServiceState::StoppedEnabled
+        | daemon_control::DaemonServiceState::StoppingEnabled => Ok((
+            daemon_control::DaemonServiceState::StoppedEnabled,
+            daemon_control::DaemonServiceState::RunningEnabled,
+        )),
+        daemon_control::DaemonServiceState::RunningDisabled
+        | daemon_control::DaemonServiceState::StoppedDisabled
+        | daemon_control::DaemonServiceState::StoppingDisabled => Ok((
+            daemon_control::DaemonServiceState::StoppedDisabled,
+            daemon_control::DaemonServiceState::RunningDisabled,
+        )),
+        daemon_control::DaemonServiceState::Missing => {
+            Err(tracedecay_domain::errors::TraceDecayError::Config {
+                message: "no TraceDecay daemon service is installed, restart your `tracedecay daemon run` process manually, or run `tracedecay daemon install-service` to manage it as a service".to_string(),
+            })
         }
-    };
-    refresh(daemon_control::DaemonServiceState::RunningEnabled)
+        daemon_control::DaemonServiceState::Masked => {
+            Err(tracedecay_domain::errors::TraceDecayError::Config {
+                message: "TraceDecay daemon service is masked; unmask it before restarting"
+                    .to_string(),
+            })
+        }
+    }
 }
 
 pub(crate) fn restart_daemon_service(
@@ -141,49 +125,27 @@ pub(crate) fn restart_daemon_service(
         "daemon restart",
         crate::product_runtime::PRODUCT_BUILD_VERSION,
     )?;
-    let (stopped_state, desired_state) = match guard.previous_state() {
-        daemon_control::DaemonServiceState::RunningEnabled
-        | daemon_control::DaemonServiceState::StoppedEnabled
-        | daemon_control::DaemonServiceState::StoppingEnabled => (
-            daemon_control::DaemonServiceState::StoppedEnabled,
-            daemon_control::DaemonServiceState::RunningEnabled,
-        ),
-        daemon_control::DaemonServiceState::RunningDisabled
-        | daemon_control::DaemonServiceState::StoppedDisabled
-        | daemon_control::DaemonServiceState::StoppingDisabled => (
-            daemon_control::DaemonServiceState::StoppedDisabled,
-            daemon_control::DaemonServiceState::RunningDisabled,
-        ),
-        daemon_control::DaemonServiceState::Missing => {
-            return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                message: "no TraceDecay daemon service is installed, restart your `tracedecay daemon run` process manually, or run `tracedecay daemon install-service` to manage it as a service".to_string(),
-            });
-        }
-        daemon_control::DaemonServiceState::Masked => {
-            return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                message: "TraceDecay daemon service is masked; unmask it before restarting"
-                    .to_string(),
-            });
-        }
-    };
-    let operation_result = refresh_daemon_service(profile, stopped_state);
+    let (stopped_state, desired_state) = restart_service_states(guard.previous_state())?;
+    let operation_result = refresh_daemon_service(profile, stopped_state).and_then(|refreshed| {
+        refreshed.ok_or_else(|| tracedecay_domain::errors::TraceDecayError::Config {
+            message: "the TraceDecay daemon service was uninstalled during the restart; \
+                      run `tracedecay daemon install-service` to manage it as a service"
+                .to_string(),
+        })
+    });
     let restore_result = guard.finish_with_state(desired_state);
-    match join_outcome_and_restore(
+    let refreshed = join_outcome_and_restore(
         RestoreWording::DaemonState,
         "daemon restart",
         operation_result,
         restore_result,
-    )? {
-        Some((service_path, socket_path)) => {
-            eprintln!(
-                "\x1b[32m✔\x1b[0m Daemon service restarted at {}",
-                service_path.display()
-            );
-            print_daemon_transport_location(&socket_path);
-            Ok(())
-        }
-        None => unreachable!("installed service disappeared during daemon restart"),
-    }
+    )?;
+    eprintln!(
+        "\x1b[32m✔\x1b[0m Daemon service restarted at {}",
+        refreshed.service_path.display()
+    );
+    print_daemon_transport_location(&refreshed.endpoint_path);
+    Ok(())
 }
 
 pub(crate) fn tracedecay_bin_on_path() -> tracedecay_domain::errors::Result<String> {
@@ -500,7 +462,7 @@ async fn run_update_flow(
             |lease_token| {
                 let outcome = run_install_then_refresh(
                     refresh_policy,
-                    || crate::upgrade::run_upgrade(profile),
+                    crate::upgrade::run_upgrade,
                     |binary| run_post_update_subcommand(no_reinstall, binary, lease_token),
                 )?;
                 // Report the installed version so the window's daemon restore
@@ -602,31 +564,13 @@ pub(crate) async fn run_post_update_command(
         Ok(lifecycle_lease) => run_post_update_tasks(profile, no_reinstall, lifecycle_lease).await,
         Err(error) => Err(error),
     };
-    let restore_result = guard.finish_after_update();
+    let restore_result = guard.finish();
     join_outcome_and_restore(
         RestoreWording::DaemonState,
         "post-update",
         operation_result,
         restore_result,
     )
-}
-
-// Windows must drop the lease before replacing a running executable, while
-// other platforms retain it through the child handoff. Production drives this
-// contract through `daemon::with_exclusive_maintenance_window`; this mirror
-// keeps the platform contract under test.
-#[cfg(test)]
-#[allow(clippy::unnecessary_wraps)]
-fn prepare_post_update_lease(
-    lease: tracedecay_runtime_core::lifecycle_lease::LifecycleLease,
-) -> Option<tracedecay_runtime_core::lifecycle_lease::LifecycleLease> {
-    #[cfg(windows)]
-    {
-        drop(lease);
-        None
-    }
-    #[cfg(not(windows))]
-    Some(lease)
 }
 
 /// The binary to re-exec for `post-update`: freshly installed when reported,
@@ -664,46 +608,6 @@ fn run_post_update_subcommand(
                 message: format!("failed to run post-update with '{tracedecay_bin}': {e}"),
             })?;
     Ok(PluginRefreshOutcome::from_exit_code(status.code()))
-}
-
-/// Records a completed tracked-agent reinstall pass by advancing BOTH version
-/// markers, persisting the config only when something actually changed.
-///
-/// This is the one place any completed pass may record its version, and it is
-/// deliberately not open-coded. Both markers describe the last explicit
-/// lifecycle pass; ordinary CLI entrypoints never act on them. Callers that
-/// treat a failed save as advisory report the error, while `tracedecay
-/// reinstall` surfaces it because its explicit lifecycle result was not
-/// durably recorded.
-pub(crate) fn record_completed_reinstall_pass(
-    profile: &ProfileRoot,
-    config: &mut UserConfig,
-) -> tracedecay_domain::errors::Result<()> {
-    if config.mark_version_installed(env!("CARGO_PKG_VERSION")) {
-        config.save(profile.data_dir()).map_err(|err| {
-            tracedecay_domain::errors::TraceDecayError::Config {
-                message: format!("could not save tracedecay config: {err}"),
-            }
-        })?;
-    }
-    Ok(())
-}
-
-/// Whether an explicit `tracedecay install` pass amounted to a full
-/// tracked-agent refresh and may therefore call
-/// [`record_completed_reinstall_pass`].
-///
-/// The install flow only (re)installs its selection delta, agents that were
-/// already tracked are left untouched. After an upgrade those untouched
-/// agents still carry the previous binary's integration, so the pass may
-/// only record a completed full refresh when every agent that remains tracked
-/// was actually installed by this very pass. An empty tracked set is trivially
-/// covered: there is nothing left to refresh.
-pub(crate) fn install_pass_covers_tracked_agents(
-    tracked: &[String],
-    refreshed: &std::collections::BTreeSet<String>,
-) -> bool {
-    tracked.iter().all(|id| refreshed.contains(id))
 }
 
 /// Re-runs the canonical component lifecycle for every swept agent so
@@ -759,20 +663,10 @@ async fn run_post_update_mutations(
 ) -> tracedecay_domain::errors::Result<HostLifecycleCompletion> {
     if no_reinstall {
         eprintln!("Skipping agent integration refresh (--no-reinstall).");
-        // `--no-reinstall` is a durable opt-out for THIS version, not a
-        // one-command deferral: advance the version markers so the explicit
-        // lifecycle decision remains durable for this version.
-        let mut config = load_host_lifecycle_user_config(profile)?;
-        if let Err(err) = record_completed_reinstall_pass(profile, &mut config) {
-            eprintln!("warning: {err}");
-        }
+        load_host_lifecycle_user_config(profile)?;
         return Ok(HostLifecycleCompletion::Complete);
     }
 
-    // A version bump can change any host's artifacts, permissions, hooks, or
-    // MCP config. Run the full tracked-agent pass, then advance the version
-    // markers. On failure the markers stay put so the incomplete explicit
-    // lifecycle remains observable.
     let mut config = load_host_lifecycle_user_config(profile)?;
     // Prune tracked ids that no longer resolve to an integration (a release
     // renamed/removed one, or a typo landed in `installed_agents`).
@@ -834,14 +728,7 @@ async fn run_post_update_mutations(
         eprintln!("warning: could not save tracedecay config: {err}");
     }
     deploy_managed_skills_after_lifecycle(profile);
-    // Version markers record only a pass that left every host current.
-    let completion = summary.finish()?;
-    if completion == HostLifecycleCompletion::Complete
-        && let Err(err) = record_completed_reinstall_pass(profile, &mut config)
-    {
-        eprintln!("warning: {err}");
-    }
-    Ok(completion)
+    summary.finish()
 }
 
 /// Redeploys managed skills after a lifecycle pass (`update`, `reinstall`,
@@ -885,10 +772,9 @@ mod tests {
 
     use super::{
         InstallThenRefresh, PluginRefreshOutcome, RefreshPolicy, codesign_failure_exit,
-        current_tracedecay_exe_from, install_pass_covers_tracked_agents, pending_reset_line,
-        post_update_binary, post_update_binary_from, prepare_post_update_lease,
-        preview_host_refresh_agents, restart_daemon_service_with, run_install_then_refresh,
-        update_completion,
+        current_tracedecay_exe_from, pending_reset_line, post_update_binary,
+        post_update_binary_from, preview_host_refresh_agents, restart_service_states,
+        run_install_then_refresh, update_completion,
     };
     use crate::agent_cmd::HostLifecycleCompletion;
     use crate::upgrade::UpgradeOutcome;
@@ -939,129 +825,35 @@ mod tests {
     }
 
     #[test]
-    fn daemon_restart_quiesces_service_before_acquiring_exclusive_lease() {
-        let order = RefCell::new(Vec::new());
-        let result = restart_daemon_service_with(
-            || {
-                order.borrow_mut().push("quiesce");
-                Ok(daemon_control::DaemonServiceState::RunningEnabled)
-            },
-            || {
-                assert_eq!(order.borrow().as_slice(), ["quiesce"]);
-                order.borrow_mut().push("acquire");
-                Ok(())
-            },
-            |state| {
-                assert_eq!(state, daemon_control::DaemonServiceState::RunningEnabled);
-                order.borrow_mut().push("refresh");
-                Ok(Some((PathBuf::from("service"), PathBuf::from("socket"))))
-            },
-            |_| panic!("successful lease acquisition must not restore the old service"),
-        )
-        .expect("restart orchestration");
+    fn daemon_restart_rewrites_stopped_and_leaves_the_daemon_running_keeping_enablement() {
+        use daemon_control::DaemonServiceState::{
+            Missing, RunningDisabled, RunningEnabled, StoppedDisabled, StoppedEnabled,
+            StoppingDisabled, StoppingEnabled,
+        };
 
-        assert_eq!(
-            result,
-            Some((PathBuf::from("service"), PathBuf::from("socket")))
-        );
-        assert_eq!(order.into_inner(), ["quiesce", "acquire", "refresh"]);
-    }
-
-    #[test]
-    fn daemon_restart_forces_stopped_service_running() {
-        let order = RefCell::new(Vec::new());
-        let result = restart_daemon_service_with(
-            || {
-                order.borrow_mut().push("quiesce");
-                Ok(daemon_control::DaemonServiceState::StoppedEnabled)
-            },
-            || {
-                order.borrow_mut().push("acquire");
-                Ok(())
-            },
-            |state| {
-                order.borrow_mut().push("refresh");
-                assert_eq!(state, daemon_control::DaemonServiceState::RunningEnabled);
-                Ok(Some((PathBuf::from("service"), PathBuf::from("socket"))))
-            },
-            |_| panic!("successful lease acquisition must not restore the old service"),
-        )
-        .expect("restart orchestration");
-
-        assert_eq!(
-            result,
-            Some((PathBuf::from("service"), PathBuf::from("socket")))
-        );
-        assert_eq!(order.into_inner(), ["quiesce", "acquire", "refresh"]);
-    }
-
-    #[test]
-    fn daemon_restart_restores_running_service_when_exclusive_lease_acquisition_fails() {
-        let order = RefCell::new(Vec::new());
-        let result = restart_daemon_service_with(
-            || {
-                order.borrow_mut().push("quiesce");
-                Ok(daemon_control::DaemonServiceState::RunningEnabled)
-            },
-            || -> tracedecay_domain::errors::Result<()> {
-                order.borrow_mut().push("acquire");
-                Err(config_err("lifecycle lease busy"))
-            },
-            |_| {
-                order.borrow_mut().push("refresh");
-                Ok(None)
-            },
-            |state| {
-                assert_eq!(state, daemon_control::DaemonServiceState::RunningEnabled);
-                order.borrow_mut().push("restore");
-                Ok(())
-            },
-        );
-
-        assert!(
-            result
-                .expect_err("lease acquisition should fail")
-                .to_string()
-                .contains("lifecycle lease busy")
-        );
-        assert_eq!(order.into_inner(), ["quiesce", "acquire", "restore"]);
-    }
-
-    #[test]
-    fn post_update_lease_handoff_matches_platform_contract() {
-        let profile = TempDir::new().unwrap();
-        let lease = tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile(
-            profile.path(),
-            "update",
-        )
-        .unwrap();
-
-        let held = prepare_post_update_lease(lease);
-        let reacquired = tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile(
-            profile.path(),
-            "post-update",
-        );
-
-        #[cfg(windows)]
-        assert!(reacquired.is_ok());
-        #[cfg(not(windows))]
-        {
-            let Err(error) = reacquired else {
-                panic!("the post-update lease stays held across the handoff");
-            };
+        for previous in [RunningEnabled, StoppedEnabled, StoppingEnabled] {
             assert_eq!(
-                error.to_string(),
-                "config error: cannot start post-update: update is already active; retry after it \
-                 finishes"
+                restart_service_states(previous).unwrap(),
+                (StoppedEnabled, RunningEnabled),
+                "{previous:?}"
             );
         }
-        drop(held);
-        #[cfg(not(windows))]
-        tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile(
-            profile.path(),
-            "post-update",
-        )
-        .expect("dropping the handed-off lease releases the profile");
+        for previous in [RunningDisabled, StoppedDisabled, StoppingDisabled] {
+            assert_eq!(
+                restart_service_states(previous).unwrap(),
+                (StoppedDisabled, RunningDisabled),
+                "{previous:?}"
+            );
+        }
+        let missing = restart_service_states(Missing).unwrap_err().to_string();
+        assert!(
+            missing.contains("no TraceDecay daemon service is installed"),
+            "{missing}"
+        );
+        let masked = restart_service_states(daemon_control::DaemonServiceState::Masked)
+            .unwrap_err()
+            .to_string();
+        assert!(masked.contains("service is masked"), "{masked}");
     }
 
     use tracedecay_session_memory::user_config::UserConfig;
@@ -1095,12 +887,7 @@ mod tests {
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
     }
 
-    /// An unresolvable tracked id (renamed/removed by a later release, or a
-    /// typo in `installed_agents`) must be SKIPPED, not treated as a failure.
-    /// otherwise it gates marker advancement forever and wedges explicit
-    /// post-update maintenance into an infinite reinstall loop. The reinstall
-    /// pass drops it from the results entirely, so an otherwise-empty pass is
-    /// complete and the markers advance.
+    /// A removed or unrecognized host id is skipped so the reinstall can finish.
     #[tokio::test]
     async fn reinstall_agent_integrations_skips_unknown_ids()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -1130,45 +917,9 @@ mod tests {
         assert_eq!(
             summary.finish()?,
             HostLifecycleCompletion::Complete,
-            "an unknown id must not prevent a complete pass / marker advancement"
+            "an unknown id must not prevent a complete pass"
         );
         Ok(())
-    }
-
-    /// An install that only touched its selection delta must not record a full
-    /// refresh, because untouched tracked agents still carry the prior
-    /// lifecycle state.
-    #[test]
-    fn an_install_pass_records_completion_only_on_full_coverage() {
-        let running = "9.9.9";
-        let armed = |agents: &[&str]| UserConfig {
-            installed_agents: agents.iter().map(ToString::to_string).collect(),
-            previous_version: "9.0.0".to_string(),
-            ..UserConfig::default()
-        };
-        let refreshed = |ids: &[&str]| -> std::collections::BTreeSet<String> {
-            ids.iter().map(ToString::to_string).collect()
-        };
-
-        let mut config = armed(&["claude"]);
-        assert!(install_pass_covers_tracked_agents(
-            &config.installed_agents,
-            &refreshed(&["claude"]),
-        ));
-        assert!(config.mark_version_installed(running));
-        assert_eq!(config.previous_version, running);
-        assert_eq!(config.last_installed_version, running);
-
-        let mut config = armed(&["claude", "cursor"]);
-        assert!(!install_pass_covers_tracked_agents(
-            &config.installed_agents,
-            &refreshed(&["claude"]),
-        ));
-        config.last_installed_version = running.to_string();
-        assert_eq!(config.previous_version, "9.0.0");
-        assert_eq!(config.last_installed_version, running);
-
-        assert!(install_pass_covers_tracked_agents(&[], &refreshed(&[])));
     }
 
     fn record_upgrade<'a>(

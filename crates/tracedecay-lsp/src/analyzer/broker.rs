@@ -490,18 +490,6 @@ impl DiagnosticBroker {
         providers
     }
 
-    /// Returns only analyzer-backed providers that are executable now.
-    pub async fn mounted_providers_for_files(
-        &mut self,
-        files: &[String],
-    ) -> Vec<MountedLspProvider> {
-        self.admitted_providers_for_files(files)
-            .await
-            .iter()
-            .filter_map(AdmittedLspProvider::mounted)
-            .collect()
-    }
-
     pub fn set_language_enabled(&mut self, language: &str, enabled: bool) {
         self.settings.set_language_enabled(language, enabled);
         if enabled {
@@ -785,11 +773,9 @@ impl DiagnosticBroker {
             return Ok(());
         };
         let result = prepared.collect_diagnostics_with_timeouts(timeouts).await;
-        self.finish_refresh(result)
-    }
-
-    pub fn finish_refresh(&mut self, completed: CompletedRefresh) -> Result<()> {
-        self.finish_refresh_snapshot(completed).map(|_| ())
+        match self.finish_refresh_snapshot(result)? {
+            RefreshCommitOutcome::Applied(_) | RefreshCommitOutcome::Superseded => Ok(()),
+        }
     }
 
     #[tracing::instrument(name = "lsp_analyzer_finish_refresh", level = "trace", skip_all)]

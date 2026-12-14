@@ -65,32 +65,12 @@ impl SqlExtractor {
             state.schema_issues.push(SchemaEvidenceIssueV1::ParseError);
         }
 
-        let file_node = Node {
-            id: state.file_node_id.clone(),
-            kind: NodeKind::File,
-            name: file_path.to_string(),
-            qualified_name: file_path.to_string(),
-            file_path: file_path.to_string(),
-            start_line: 0,
-            attrs_start_line: 0,
-            end_line: crate::common::file_end_line(source, tree),
-            start_column: 0,
-            end_column: 0,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
+        let file_node = crate::common::file_node_with_id_and_end_line(
+            file_path,
+            state.file_node_id.clone(),
+            crate::common::file_end_line(source, tree),
+            state.timestamp,
+        );
         state.nodes.push(file_node);
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {

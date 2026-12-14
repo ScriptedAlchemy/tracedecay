@@ -169,6 +169,7 @@ fn dashboard_code_index_worker_configuration(
 
 struct DashboardInvocationExecutorAdapter {
     executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>,
+    operation_events: tracedecay_application::operation_stream::OperationEventAuthority,
     configuration_batch_contract: tracedecay_contracts::ResultContractRef,
     user_profile_id: Option<UserProfileId>,
     daemon_profile: Option<tracedecay_runtime_core::config::ProfileRoot>,
@@ -177,6 +178,7 @@ struct DashboardInvocationExecutorAdapter {
 impl DashboardInvocationExecutorAdapter {
     fn new(
         executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>,
+        operation_events: tracedecay_application::operation_stream::OperationEventAuthority,
         user_profile_id: Option<UserProfileId>,
         daemon_profile: Option<tracedecay_runtime_core::config::ProfileRoot>,
     ) -> Result<Self> {
@@ -194,6 +196,7 @@ impl DashboardInvocationExecutorAdapter {
                 })?;
         Ok(Self {
             executor,
+            operation_events,
             configuration_batch_contract: operation.result_contract().clone(),
             user_profile_id,
             daemon_profile,
@@ -228,6 +231,7 @@ impl DashboardApplicationRuntime for DashboardInvocationExecutorAdapter {
         );
         Self::new(
             executor,
+            self.operation_events.clone(),
             self.user_profile_id.clone(),
             self.daemon_profile.clone(),
         )
@@ -242,7 +246,7 @@ impl DashboardApplicationRuntime for DashboardInvocationExecutorAdapter {
         let http =
             tracedecay_daemon_service::application_surface::assemble_http_application_router(
                 Arc::clone(&self.executor),
-                tracedecay_application::operation_stream::OperationEventAuthority::default(),
+                self.operation_events.clone(),
                 active_project_id,
             )
             .map_err(|error| error.to_string())?;
@@ -1026,9 +1030,11 @@ pub(super) async fn compute_dashboard(
             // store instead withheld every profile mutation on the core server
             // that answers tool calls before the session authorities mount.
             let application_invocation_executor = application_invocation_executor
-                .map(|executor| {
+                .zip(daemon_invocation_service.as_ref())
+                .map(|(executor, service)| {
                     DashboardInvocationExecutorAdapter::new(
                         executor,
+                        service.operation_events(),
                         daemon_user_profile_id,
                         daemon_profile.clone(),
                     )

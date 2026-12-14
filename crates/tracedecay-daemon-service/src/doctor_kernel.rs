@@ -15,7 +15,6 @@ use tracedecay_application::advisory::github_runtime::{
     GitHubSourceReadingV1, github_source_reading_v1,
 };
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
-use tracedecay_code_index_runtime::code_index_scheduler::identity::repository_id_for;
 use tracedecay_configuration::config::PinnedRuntimeConfiguration;
 use tracedecay_contracts::code_index_freshness::CodeIndexStalenessStateV1;
 use tracedecay_contracts::doctor::{
@@ -40,8 +39,7 @@ use tracedecay_contracts::{
     ApplicationContractError, CancellationContext, CapabilityGrantId, CapabilityGrantSnapshot,
     Deadline, DisclosureClass, RequestContext, now_micros,
 };
-use tracedecay_domain::CodeGenerationId;
-use tracedecay_global_db::{GlobalDbNativeIntegrationStore, RegisteredGlobalDb};
+use tracedecay_global_db::RegisteredGlobalDb;
 use tracedecay_graph_db::{
     GraphGenerationId, GraphNamespace, GraphProjectionId, GraphProjectionIdentity,
 };
@@ -224,9 +222,8 @@ fn code_index_mount_state(staleness: Option<CodeIndexStalenessStateV1>) -> CodeI
 /// lease, so it blocks neither admission nor retrieval. What it must not do is
 /// stay invisible. A shard still pending or running reads as `Stale`. One whose
 /// last attempt failed reads as `Degraded` and carries the failure the
-/// convergence task recorded, named `retrying` while the task will try again by
-/// itself and `stopped` once nothing will. An empty set is absent rather than a healthy claim, since a
-/// daemon with no mounted shard has converged nothing.
+/// convergence task recorded. An empty set is absent rather than a healthy
+/// claim, since a daemon with no mounted shard has converged nothing.
 #[must_use]
 pub fn schema_convergence_incomplete_read(
     unconverged: &[(
@@ -250,12 +247,6 @@ pub fn schema_convergence_incomplete_read(
                 DoctorEvidenceStateV1::Stale,
                 "running".to_owned(),
                 "schema convergence is running; the store stays served meanwhile",
-            ),
-            RegisteredSchemaConvergenceStatus::Retrying { message } => (
-                DoctorEvidenceStateV1::Degraded,
-                format!("retrying.{message}"),
-                "schema convergence failed an attempt and retries by itself; workflow storage \
-                 answers typed recovering meanwhile",
             ),
             RegisteredSchemaConvergenceStatus::Degraded { message } => (
                 DoctorEvidenceStateV1::Degraded,
@@ -781,41 +772,6 @@ mod profile_footprint_tests {
     }
 }
 
-/// The generations the retention pass protects: the one the mounted scheduler
-/// serves, through either the sealed seat or the text projection, and every
-/// live native-preview candidate binding of the repository. This is the set
-/// `run_code_generation_retention` sweeps against, so the census names what
-/// retention would reclaim. `None` when the repository identity or the binding
-/// inventory cannot be read; an unproven set never reads as "nothing is pinned".
-async fn retention_protected_generations(
-    schedulers: &CodeIndexSchedulerRegistryV1,
-    profile_database: &RegisteredGlobalDb,
-    project_root: &Path,
-) -> Option<BTreeSet<CodeGenerationId>> {
-    let mut protected = BTreeSet::new();
-    let repository_id = match schedulers.serving_code_scope(project_root).await {
-        Some(scope) => {
-            if let Some(serving) = scope.serving_generation {
-                protected.insert(serving.manifest().generation_id.clone());
-            }
-            scope.repository_id
-        }
-        None => repository_id_for(project_root).ok()?,
-    };
-    // A restart that recovered its retained head serves through the text
-    // projection without seating a second copy, so the sealed seat alone
-    // under-reports what is live.
-    if let Some(text) = schedulers.latest_text_serving_for_root(project_root).await {
-        protected.insert(text.metadata().manifest().generation_id.clone());
-    }
-    let native_pins = GlobalDbNativeIntegrationStore::new(profile_database)
-        .live_candidate_generation_bindings(&repository_id, now_micros())
-        .await
-        .ok()?;
-    protected.extend(native_pins);
-    Some(protected)
-}
-
 /// Read the exact code-generation liveness plan and surface superseded,
 /// collectable, and stranded-scope bytes through Doctor. These are ordinary
 /// files, not `SQLite` tables, so dbstat/table attribution cannot observe them.
@@ -839,7 +795,7 @@ pub async fn collect_code_generation_retention_findings(
     use tracedecay_code_index_retention::code_index_generations::{
         DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS, GenerationDigestVerificationV1,
         ScopeRootRetentionPlanV1, plan_code_generation_retention_with_verification,
-        plan_scope_root_retention,
+        plan_scope_root_retention_with_liveness_proof, scope_root_liveness_proof,
     };
     use tracedecay_contracts::storage::{
         CodeGenerationRetentionRecordV1, StorageByteSizeV1, StoreKeyV1,
@@ -852,11 +808,16 @@ pub async fn collect_code_generation_retention_findings(
     {
         return DoctorStorageFamilyReadV1::Absent;
     }
-    let Some(protected_generations) =
-        retention_protected_generations(schedulers, profile_database, project_root).await
+    let Ok(protection) = tracedecay_maintenance::store_maintenance::code_generation_protection(
+        schedulers,
+        profile_database,
+        project_root,
+    )
+    .await
     else {
         return DoctorStorageFamilyReadV1::Unknown;
     };
+    let protected_generations = protection.sources;
     if !permits_synchronous_generation_census(&code_index_store_root.join("code-generations-v1")) {
         return DoctorStorageFamilyReadV1::Unknown;
     }
@@ -867,6 +828,8 @@ pub async fn collect_code_generation_retention_findings(
     let scope_store_root = code_index_store_root.parent().map(Path::to_path_buf);
     let project_root = project_root.to_path_buf();
     let now = now_secs();
+    let owner_roots =
+        tracedecay_maintenance::store_maintenance::scheduler_owner_roots(schedulers).await;
     // The graph store's sealed artifacts are the third dead-bytes class: a
     // superseded generation whose retirement has not run, or staging an
     // interrupted seal left behind. Liveness comes from the journal, so an
@@ -890,14 +853,10 @@ pub async fn collect_code_generation_retention_findings(
         // Zeros are only ever published together with `Partial`: a live-root set
         // that could not be proven must never read as "nothing is stranded".
         let scopes = scope_store_root.and_then(|scope_store_root| {
-            let live_roots =
-                tracedecay_code_index_retention::code_index_generations::resolve_live_code_index_roots(
-                    &project_root,
-                )
-                .ok()?;
-            plan_scope_root_retention(
+            let proof = scope_root_liveness_proof(&project_root, &owner_roots).ok()?;
+            plan_scope_root_retention_with_liveness_proof(
                 &scope_store_root,
-                &live_roots,
+                proof,
                 DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
                 now,
             )

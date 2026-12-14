@@ -22539,11 +22539,6 @@
           "type": "string"
         },
         {
-          "const": "retrying",
-          "description": "The last attempt failed and the store's convergence task tries again by\nitself. `degraded_row` carries that attempt's failure.",
-          "type": "string"
-        },
-        {
           "const": "degraded",
           "description": "Convergence stopped on a failure and nothing retries it on this mount.",
           "type": "string"

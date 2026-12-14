@@ -181,7 +181,6 @@ impl SessionRequestBinding {
 pub struct SessionScopeAuthorizationRequest {
     actor_id: ActorId,
     identity: ResolvedSessionIdentity,
-    session_id: SessionId,
     authorized_root: AuthorizedSessionRoot,
     retrieval_scope: SessionRetrievalScope,
     provider_scope: Option<String>,
@@ -194,7 +193,7 @@ impl SessionScopeAuthorizationRequest {
     pub fn new(
         actor_id: ActorId,
         identity: ResolvedSessionIdentity,
-        session_id: SessionId,
+        retrieval_scope: SessionRetrievalScope,
         provider_scope: Option<String>,
         temporal_mode: TemporalModeV1,
         grain: RetrievalGrainV1,
@@ -208,12 +207,10 @@ impl SessionScopeAuthorizationRequest {
         }) {
             return Err(SessionAuthorizationError::InvalidProviderScope);
         }
-        let retrieval_scope = SessionRetrievalScope::Session(session_id.clone());
         let authorized_root = AuthorizedSessionRoot::from_identity(&identity);
         Ok(Self {
             actor_id,
             identity,
-            session_id,
             authorized_root,
             retrieval_scope,
             provider_scope,
@@ -223,25 +220,12 @@ impl SessionScopeAuthorizationRequest {
         })
     }
 
-    #[must_use]
-    pub fn with_retrieval_scope(mut self, retrieval_scope: SessionRetrievalScope) -> Self {
-        if let SessionRetrievalScope::Session(session_id) = &retrieval_scope {
-            self.session_id = session_id.clone();
-        }
-        self.retrieval_scope = retrieval_scope;
-        self
-    }
-
     pub fn actor_id(&self) -> &ActorId {
         &self.actor_id
     }
 
     pub fn identity(&self) -> &ResolvedSessionIdentity {
         &self.identity
-    }
-
-    pub fn session_id(&self) -> &SessionId {
-        &self.session_id
     }
 
     pub fn authorized_root(&self) -> &AuthorizedSessionRoot {
@@ -821,7 +805,7 @@ mod tests {
         SessionScopeAuthorizationRequest::new(
             ActorId::new("actor.cursor").unwrap(),
             identity,
-            SessionId::new("session.application-slice-1").unwrap(),
+            SessionRetrievalScope::Session(SessionId::new("session.application-slice-1").unwrap()),
             Some("cursor".to_owned()),
             TemporalModeV1::AsOf {
                 cutoff: UtcMicros(1_234_567),
@@ -850,8 +834,18 @@ mod tests {
     #[test]
     fn root_wide_grant_binds_the_authorized_root_without_binding_anchor_session() {
         let context = context();
-        let request = exact_authorization_request(context.identity().clone())
-            .with_retrieval_scope(SessionRetrievalScope::AllSessionsInAuthorizedRoot);
+        let request = SessionScopeAuthorizationRequest::new(
+            context.actor_id().clone(),
+            context.identity().clone(),
+            SessionRetrievalScope::AllSessionsInAuthorizedRoot,
+            Some("cursor".to_owned()),
+            TemporalModeV1::AsOf {
+                cutoff: UtcMicros(1_234_567),
+            },
+            RetrievalGrainV1::LogicalMessage,
+            SessionAccess::Hydrate,
+        )
+        .unwrap();
         let grant = AllowAuthorizer
             .authorize(&context, context.binding(), &request)
             .unwrap();
@@ -870,30 +864,46 @@ mod tests {
             Ok(())
         );
 
-        let other_anchor = SessionScopeAuthorizationRequest::new(
-            context.actor_id().clone(),
-            context.identity().clone(),
-            SessionId::new("session.other-anchor").unwrap(),
-            request.provider_scope().map(str::to_owned),
-            request.temporal_mode(),
-            request.grain(),
-            request.access(),
-        )
-        .unwrap()
-        .with_retrieval_scope(SessionRetrievalScope::AllSessionsInAuthorizedRoot);
-        assert_eq!(
-            grant.validate(&context, context.binding(), &other_anchor),
-            Ok(())
-        );
         assert_eq!(
             grant.scope().authorized_root(),
-            &AuthorizedSessionRoot::from_identity(other_anchor.identity())
+            &AuthorizedSessionRoot::from_identity(context.identity())
         );
 
         let exact = exact_authorization_request(context.identity().clone());
         assert_eq!(
             grant.validate(&context, context.binding(), &exact),
             Err(SessionAuthorizationError::WrongTarget)
+        );
+    }
+
+    /// An exact-session grant must not widen into the root it belongs to: the
+    /// scope is the authority, so naming the whole authorized root is a
+    /// different target even though the root, actor, and context all match.
+    #[test]
+    fn exact_session_grant_rejects_a_root_wide_request_in_the_same_root() {
+        let context = context();
+        let exact = exact_authorization_request(context.identity().clone());
+        let grant = AllowAuthorizer
+            .authorize(&context, context.binding(), &exact)
+            .unwrap();
+        let root_wide = SessionScopeAuthorizationRequest::new(
+            context.actor_id().clone(),
+            context.identity().clone(),
+            SessionRetrievalScope::AllSessionsInAuthorizedRoot,
+            exact.provider_scope().map(str::to_owned),
+            exact.temporal_mode(),
+            exact.grain(),
+            exact.access(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            grant.validate(&context, context.binding(), &root_wide),
+            Err(SessionAuthorizationError::WrongTarget)
+        );
+        assert_eq!(
+            grant.scope().session_id(),
+            exact.retrieval_scope().session_id()
         );
     }
 
@@ -908,7 +918,7 @@ mod tests {
             SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 context.identity().clone(),
-                SessionId::new("session.other").unwrap(),
+                SessionRetrievalScope::Session(SessionId::new("session.other").unwrap()),
                 Some("cursor".to_owned()),
                 request.temporal_mode(),
                 request.grain(),
@@ -918,7 +928,7 @@ mod tests {
             SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 context.identity().clone(),
-                request.session_id().clone(),
+                request.retrieval_scope().clone(),
                 None,
                 request.temporal_mode(),
                 request.grain(),
@@ -928,7 +938,7 @@ mod tests {
             SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 context.identity().clone(),
-                request.session_id().clone(),
+                request.retrieval_scope().clone(),
                 Some("claude".to_owned()),
                 request.temporal_mode(),
                 request.grain(),
@@ -938,7 +948,7 @@ mod tests {
             SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 context.identity().clone(),
-                request.session_id().clone(),
+                request.retrieval_scope().clone(),
                 Some("cursor".to_owned()),
                 TemporalModeV1::Current,
                 request.grain(),
@@ -948,7 +958,7 @@ mod tests {
             SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 context.identity().clone(),
-                request.session_id().clone(),
+                request.retrieval_scope().clone(),
                 Some("cursor".to_owned()),
                 TemporalModeV1::AsOf {
                     cutoff: UtcMicros(1_234_568),
@@ -960,7 +970,7 @@ mod tests {
             SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 context.identity().clone(),
-                request.session_id().clone(),
+                request.retrieval_scope().clone(),
                 Some("cursor".to_owned()),
                 request.temporal_mode(),
                 RetrievalGrainV1::Turn,
@@ -979,7 +989,7 @@ mod tests {
             let mutation = SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 context.identity().clone(),
-                request.session_id().clone(),
+                request.retrieval_scope().clone(),
                 Some("cursor".to_owned()),
                 request.temporal_mode(),
                 request.grain(),
@@ -1030,7 +1040,7 @@ mod tests {
             let mutation = SessionScopeAuthorizationRequest::new(
                 context.actor_id().clone(),
                 identity,
-                request.session_id().clone(),
+                request.retrieval_scope().clone(),
                 Some("cursor".to_owned()),
                 request.temporal_mode(),
                 request.grain(),
@@ -1075,7 +1085,7 @@ mod tests {
         let other_actor_request = SessionScopeAuthorizationRequest::new(
             other_actor.actor_id().clone(),
             context.identity().clone(),
-            request.session_id().clone(),
+            request.retrieval_scope().clone(),
             request.provider_scope().map(str::to_owned),
             request.temporal_mode(),
             request.grain(),
@@ -1106,7 +1116,9 @@ mod tests {
                 SessionScopeAuthorizationRequest::new(
                     context.actor_id().clone(),
                     context.identity().clone(),
-                    SessionId::new("session.application-slice-1").unwrap(),
+                    SessionRetrievalScope::Session(
+                        SessionId::new("session.application-slice-1").unwrap()
+                    ),
                     Some(provider.to_owned()),
                     TemporalModeV1::Current,
                     RetrievalGrainV1::LogicalMessage,
@@ -1127,7 +1139,7 @@ mod tests {
                 SessionStoreId::new("store.profile.primary").unwrap(),
                 SessionRootId::new("root.profile.primary").unwrap(),
             ),
-            SessionId::new("session.application-slice-1").unwrap(),
+            SessionRetrievalScope::Session(SessionId::new("session.application-slice-1").unwrap()),
             Some("cursor".to_owned()),
             TemporalModeV1::AsOf {
                 cutoff: UtcMicros(1_234_567),
@@ -1318,8 +1330,16 @@ mod tests {
             ));
         }
 
-        let root_authorization = exact_authorization
-            .with_retrieval_scope(SessionRetrievalScope::AllSessionsInAuthorizedRoot);
+        let root_authorization = SessionScopeAuthorizationRequest::new(
+            context.actor_id().clone(),
+            context.identity().clone(),
+            SessionRetrievalScope::AllSessionsInAuthorizedRoot,
+            exact_authorization.provider_scope().map(str::to_owned),
+            exact_authorization.temporal_mode(),
+            exact_authorization.grain(),
+            exact_authorization.access(),
+        )
+        .unwrap();
         let root_grant = AllowAuthorizer
             .authorize(&context, context.binding(), &root_authorization)
             .unwrap();

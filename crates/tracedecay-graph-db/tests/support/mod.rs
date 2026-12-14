@@ -10,9 +10,11 @@ use tracedecay_graph_db::GraphDbLeaseV1;
 use tracedecay_graph_db::{
     GraphCancellation, GraphDbError, GraphDbOwnerAttachmentV1, GraphDbOwnerRegistrationV1,
     GraphDbRegistration, GraphDbRegistry, GraphDbRegistryConfig, GraphGenerationManifestProvider,
+    GraphGenerationRows, GraphPublicationPreparationV1, VerifiedGraphCommit,
 };
 use tracedecay_store::{
-    BrainId, ProjectId, RetainedGraphStoreLeaseV1, RetainedGraphStoreOwnerAttachmentV1,
+    BrainId, GraphPublicationKeyV1, GraphPublicationOperationContextV1, GraphPublicationStoreV1,
+    ProjectId, RetainedGraphStoreLeaseV1, RetainedGraphStoreOwnerAttachmentV1,
     RetainedGraphStoreOwnerOperationLeaseErrorV1, StoreAuthorityEpochV1, StoreIncarnationV1,
     StoreRuntimeBindingV1, StoreShardIdV1, UserProfileId, VerifiedStoreLocatorV1,
     canonical_store_locator_digest,
@@ -201,6 +203,30 @@ pub fn registration(binding: StoreRuntimeBindingV1, root: &Path) -> GraphDbRegis
         cancellation: Arc::new(TestCancellation),
         lifecycle_cancellation: Arc::new(TestCancellation),
         deadline: Instant::now() + Duration::from_secs(30),
+    }
+}
+
+/// Drives one verified publication through the production prepare and
+/// complete phases with no serving gate between them.
+pub fn publish_through_phases(
+    registry: &GraphDbRegistry,
+    registration: GraphDbRegistration,
+    authority: &mut dyn GraphPublicationStoreV1,
+    context: &GraphPublicationOperationContextV1<'_>,
+    publication_key: &GraphPublicationKeyV1,
+    supplied_rows: Option<GraphGenerationRows>,
+) -> Result<VerifiedGraphCommit, GraphDbError> {
+    match registry.prepare_verified_publication(
+        registration.clone(),
+        authority,
+        context,
+        publication_key,
+        supplied_rows,
+    )? {
+        GraphPublicationPreparationV1::Settled(commit) => Ok(*commit),
+        GraphPublicationPreparationV1::Proven(proven) => {
+            registry.complete_verified_publication(registration, authority, context, *proven)
+        }
     }
 }
 

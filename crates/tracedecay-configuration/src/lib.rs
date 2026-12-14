@@ -16,8 +16,8 @@ pub use config::model::{
 pub use config::{
     OpenedRuntimeConfiguration, PinnedRuntimeConfiguration, PinnedRuntimeConfigurationCachePort,
     RuntimeConfigurationTarget, install_pinned_runtime_configuration_cache,
-    lcm_summarizer_executables_for_database, publish_pinned_runtime_configuration,
-    registered_configuration_owner,
+    lcm_summarizer_executables_for_database, map_configuration_error,
+    publish_pinned_runtime_configuration, registered_configuration_owner,
 };
 pub use configuration::{
     ConfigurationControlPlane, ConfigurationControlPlaneOperations,
@@ -26,6 +26,6 @@ pub use configuration::{
     ProductionConfigurationDaemonClient, ProductionUserSettingsDaemonClient,
     ProjectConfigurationRuntime, UserSettingsAuthorityError, UserSettingsDaemonClient,
     UserSettingsMutationPlanV1, UserSettingsMutationV1, UserSettingsSnapshotV1,
-    commit_profile_code_index_worker_selection, map_profile_worker_configuration_error,
-    parse_duration_millis, plan_user_settings_mutation, profile_code_index_worker_mutation,
+    commit_profile_code_index_worker_selection, parse_duration_millis, plan_user_settings_mutation,
+    profile_code_index_worker_mutation,
 };

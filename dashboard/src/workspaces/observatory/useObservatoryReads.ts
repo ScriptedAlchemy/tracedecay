@@ -3,7 +3,6 @@ import { useMemo } from 'react';
 import {
   AnalyticsDiagnosticsPayloadV1Schema,
   AnalyticsHintsPayloadV1Schema,
-  CodeIndexFreshnessPayloadV1Schema,
   StorageTelemetryPayloadV1Schema,
   type AnalyticsDiagnosticsPayloadV1,
   type AnalyticsHintsPayloadV1,
@@ -12,13 +11,14 @@ import {
   type ObservatoryReadModelV1,
   type StorageTelemetryPayloadV1,
 } from '../../contracts/generated.ts';
-import { doctorFindingsQueryKey, fetchDoctorFindings } from '../../data/query/doctor.ts';
+import { useDoctorFindings } from '../../data/query/doctor.ts';
+import { useCodeIndexFreshness } from '../../data/query/codeIndexFreshness.ts';
+import { hasActiveCodeIndexBuild } from './CodeIndexPipeline.tsx';
 import { fetchEnvelope, type EnvelopeResult } from '../../data/query/envelope.ts';
 import { useStorageFindings } from '../../data/query/storageFindings.ts';
 import { useEnvelope } from '../../data/query/useEnvelope.ts';
 import { scopeKey, scopedUrl, useScope } from '../../data/scope/store.ts';
 import type { ObservatoryAccountingReads } from './accountingReads.ts';
-import { hasActiveCodeIndexBuild } from './CodeIndexPipeline.tsx';
 import {
   adoptionSummary,
   analyticsSummary,
@@ -97,24 +97,19 @@ export function useObservatoryReads(): ObservatoryReads {
 
   const telemetry = useQuery({
     queryKey: ['storage', 'telemetry', key],
-    queryFn: () =>
-      fetchEnvelope(scopedUrl(scope, '/api/storage/telemetry'), StorageTelemetryPayloadV1Schema),
+    queryFn: ({ signal }) =>
+      fetchEnvelope(scopedUrl(scope, '/api/storage/telemetry'), StorageTelemetryPayloadV1Schema, {
+        signal,
+      }),
     refetchInterval: 30_000,
   });
-  const freshness = useQuery({
-    queryKey: ['code-index', 'freshness', key],
-    queryFn: () =>
-      fetchEnvelope(scopedUrl(scope, '/api/code-index/freshness'), CodeIndexFreshnessPayloadV1Schema),
+  const freshness = useCodeIndexFreshness({
     refetchInterval: (query) => (hasActiveCodeIndexBuild(query.state.data) ? 1_000 : 30_000),
   });
   // Shared with the nav rail's Doctor dot, through the module that owns the
   // key, the route, and the poll: one entry, one period, one contract.
   const findings = useStorageFindings();
-  const doctor = useQuery({
-    queryKey: doctorFindingsQueryKey(scope),
-    queryFn: () => fetchDoctorFindings(scope),
-    refetchInterval: 30_000,
-  });
+  const doctor = useDoctorFindings();
   const observatory = useObservatoryReadModel();
   const diagnostics = useEnvelope(
     ['observatory', 'accounting-diagnostics'],

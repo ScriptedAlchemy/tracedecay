@@ -19,7 +19,7 @@ use super::{
 };
 use crate::workspace_diagnostics::{
     MAX_WORKSPACE_DIAGNOSTIC_RESULT_ID_BYTES, MAX_WORKSPACE_DIAGNOSTIC_RESULTS,
-    WorkspaceDiagnosticRootFailure, WorkspaceDocumentDiagnostics, WorkspaceGenerationDiagnostics,
+    WorkspaceDiagnosticRootFailure, WorkspaceDocumentDiagnostics,
 };
 
 const MAX_NATIVE_DIAGNOSTIC_URI_BYTES: usize = 4 * 1024;
@@ -55,8 +55,6 @@ where
     pub(super) active_refreshes: BTreeMap<String, PendingDiagnosticRefresh>,
     pub(super) workspace_refreshes: BTreeMap<String, PendingWorkspaceDiagnosticRefresh>,
     pub(super) workspace_results: BTreeMap<String, WorkspaceDiagnosticResultIdentity>,
-    pub(super) workspace_snapshots: BTreeMap<String, WorkspaceGenerationDiagnostics>,
-    pub(super) workspace_failures: BTreeMap<String, WorkspaceDiagnosticRootFailure>,
 }
 
 impl<D> DiagnosticsController<D>
@@ -77,8 +75,24 @@ where
             active_refreshes: BTreeMap::new(),
             workspace_refreshes: BTreeMap::new(),
             workspace_results: BTreeMap::new(),
-            workspace_snapshots: BTreeMap::new(),
-            workspace_failures: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn retire_workspace_refresh(&mut self, root_uri: &str) {
+        if let Some(pending) = self.workspace_refreshes.remove(root_uri) {
+            let _ = self
+                .provider
+                .retire_workspace_refresh(&pending.root, &pending.identity.operation_id);
+        }
+    }
+
+    pub(super) fn retire_workspace_refreshes(&mut self) {
+        // Retiring a result does not settle accepted analyzer work. The
+        // existing runtime owner still owns that work.
+        for pending in std::mem::take(&mut self.workspace_refreshes).into_values() {
+            let _ = self
+                .provider
+                .retire_workspace_refresh(&pending.root, &pending.identity.operation_id);
         }
     }
 }
@@ -94,11 +108,7 @@ impl<D: DiagnosticSnapshotPort> Drop for DiagnosticsController<D> {
                 &pending.identity.operation_id,
             );
         }
-        for pending in self.workspace_refreshes.values() {
-            let _ = self
-                .provider
-                .retire_workspace_refresh(&pending.root, &pending.identity.operation_id);
-        }
+        self.retire_workspace_refreshes();
     }
 }
 
@@ -382,21 +392,19 @@ where
                 .capabilities()
                 .document_diagnostics_data,
         );
-        let value = document_diagnostic_report_value(
-            DocumentDiagnosticReport::full(
-                result_id.clone(),
-                self.scope_diagnostic_related_information(merged.items),
-            ),
-            DiagnosticSerializationCapabilities::pull(self.lifecycle.gateway.capabilities()),
-        );
         let previous = params.get("previousResultId").and_then(Value::as_str);
-        if previous == Some(result_id.as_str()) {
-            return Ok(document_diagnostic_report_value(
-                DocumentDiagnosticReport::Unchanged { result_id },
-                DiagnosticSerializationCapabilities::pull(self.lifecycle.gateway.capabilities()),
-            ));
-        }
-        Ok(value)
+        let report = if previous == Some(result_id.as_str()) {
+            DocumentDiagnosticReport::Unchanged { result_id }
+        } else {
+            DocumentDiagnosticReport::full(
+                result_id,
+                self.scope_diagnostic_related_information(merged.items),
+            )
+        };
+        Ok(document_diagnostic_report_value(
+            report,
+            DiagnosticSerializationCapabilities::pull(self.lifecycle.gateway.capabilities()),
+        ))
     }
 
     #[tracing::instrument(name = "lsp.diagnostics.flush_cycle", level = "trace", skip_all)]
@@ -862,24 +870,15 @@ pub(super) fn validate_workspace_progress_tokens(params: &Value) -> Result<(), R
 }
 
 pub(super) fn workspace_result_identity(
-    root: &crate::gateway::AdmittedRoot,
+    root_scope_digest: &ManifestDigest,
     code_generation_id: &str,
     snapshot_digest: &ManifestDigest,
     document: &WorkspaceDocumentDiagnostics,
     diagnostic_digest: &ManifestDigest,
 ) -> Result<WorkspaceDiagnosticResultIdentity, RpcFailure> {
-    let root_scope_digest = root.scope_digest().cloned().ok_or_else(|| {
-        workspace_diagnostic_failure("workspace-root-scope-unavailable", Vec::new())
-    })?;
-    if code_generation_id.is_empty() || code_generation_id.len() > 256 {
-        return Err(workspace_diagnostic_failure(
-            "workspace-code-generation-invalid",
-            Vec::new(),
-        ));
-    }
     let digest = tracedecay_domain::canonical_sha256(&(
         "tracedecay.lsp.workspace-diagnostic-result.v1",
-        &root_scope_digest,
+        root_scope_digest,
         code_generation_id,
         snapshot_digest,
         &document.uri,
@@ -903,7 +902,7 @@ pub(super) fn workspace_result_identity(
     }
     Ok(WorkspaceDiagnosticResultIdentity {
         result_id,
-        root_scope_digest,
+        root_scope_digest: root_scope_digest.clone(),
         code_generation_id: code_generation_id.to_owned(),
         snapshot_digest: snapshot_digest.clone(),
         content_digest: document.content_digest.clone(),

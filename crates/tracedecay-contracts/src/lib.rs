@@ -200,8 +200,7 @@ pub use hook_orchestration::HookOrchestrationAdmissionV1;
 pub use invocation::{
     ApplicationInvocation, ApplicationInvocationBinding, ApplicationInvocationContext,
     ApplicationInvocationExecutor, ApplicationInvocationFuture, ApplicationRequest,
-    ApplicationResponse, ApplicationStream, ApplicationStreamResponse, InvocationCancellation,
-    InvocationError, InvocationTarget,
+    ApplicationResponse, InvocationError, InvocationTarget,
 };
 pub use lsp_context_catalog::{lsp_context_catalog_contribution, lsp_context_handler_descriptors};
 pub use mcp_catalog::mcp_executable_binding_registry;
@@ -295,16 +294,16 @@ pub use retrieval::{
     CodeLexicalField, CodeLexicalFieldFilter, CodeNavigationRequest, CodeOccurrenceRecord,
     CodeQueryPage, CodeQueryScope, CodeRelationRequest, CodeSignatureRequest,
     CodeSymbolSearchRequest, CodeTimelineRecord, CodeTimelineRequest, ExactOccurrenceRecord,
-    ExactOccurrenceRequest, GraphImpactResult, HealthDeltaCoverageV1, HealthDeltaCurrentnessV1,
-    HealthDeltaPointV1, HealthDeltaRequest, HealthDeltaResult, HealthDeltaScopeV1,
-    HealthDimensionDeltaV1, HealthDimensionPointV1, HealthReadRequest, LexicalOccurrenceRecord,
-    MAX_APPLICATION_PAGE_SIZE, ModuleApiRequest, OperationalRetrievalPort, PageRequest,
-    PhraseSearchRequest, QualifiedNameRequest, ResultProjection, RetrievalOrder,
-    RetrievalPortContext, RetrievalPortOutcome, RetrievalRequestMeta, SessionLookupRequest,
-    SourceLinesRequest, SourceLinesResult, SourceMetadataRecord, SourceMetadataRequest,
-    SourceRetrievalPort, TemporalRetrievalPort, UNPINNED_LATEST_GENERATION_SENTINEL,
-    callable_code_catalog_contribution, callable_code_handler_descriptors, callable_code_operation,
-    callable_code_operations, callable_code_request_schema, callable_code_result_schema,
+    ExactOccurrenceRequest, HealthDeltaCoverageV1, HealthDeltaCurrentnessV1, HealthDeltaPointV1,
+    HealthDeltaRequest, HealthDeltaResult, HealthDeltaScopeV1, HealthDimensionDeltaV1,
+    HealthDimensionPointV1, HealthReadRequest, LexicalOccurrenceRecord, MAX_APPLICATION_PAGE_SIZE,
+    ModuleApiRequest, OperationalRetrievalPort, PageRequest, PhraseSearchRequest,
+    QualifiedNameRequest, ResultProjection, RetrievalOrder, RetrievalPortContext,
+    RetrievalPortOutcome, RetrievalRequestMeta, SessionLookupRequest, SourceLinesRequest,
+    SourceLinesResult, SourceMetadataRecord, SourceMetadataRequest, SourceRetrievalPort,
+    TemporalRetrievalPort, UNPINNED_LATEST_GENERATION_SENTINEL, callable_code_catalog_contribution,
+    callable_code_handler_descriptors, callable_code_operation, callable_code_operations,
+    callable_code_request_schema, callable_code_result_schema,
 };
 pub use sdk_catalog::{
     application_http_executable_binding_registry, application_http_route_path,
@@ -319,10 +318,9 @@ pub use settings_preview::{
 };
 pub use source_edit::{
     RenameDispositionCountsV1, RenameFileEditV1, RenameHazardKindV1, RenameHazardV1,
-    RenameImpactV1, RenamePreviewAcceptanceV1, RenamePreviewNodeV1, RenamePreviewResultV1,
-    RenamePreviewSurfaceRequestV1, RenameProtectedValueCategoryV1, RenameProtectedValueV1,
-    RenameResult, RenameSiteDispositionV1, RenameSiteKindV1, RenameSiteV1, RenameSymbolBindingV1,
-    RenameSymbolSurfaceRequestV1, SourceEditAuthorizationAdmissionV1,
+    RenameImpactV1, RenamePreviewAcceptanceV1, RenameProtectedValueCategoryV1,
+    RenameProtectedValueV1, RenameResult, RenameSiteDispositionV1, RenameSiteKindV1, RenameSiteV1,
+    RenameSymbolBindingV1, RenameSymbolSurfaceRequestV1, SourceEditAuthorizationAdmissionV1,
     SourceEditAuthorizationFuture, SourceEditAuthorizationPort, SourceEditDiagnosticV1,
     SourceEditEffectProofV1, SourceEditEffectRequestV1, SourceEditInvocationV1, SourceEditKind,
     SourceEditReconciliationDispositionV1, SourceEditReconciliationInvocationV1,

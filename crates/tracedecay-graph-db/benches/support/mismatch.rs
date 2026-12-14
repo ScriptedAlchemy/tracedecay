@@ -15,7 +15,7 @@ use tracedecay_store::{
     GraphVerifiedHeadCompareAndSwapV1, GraphVerifiedHeadV1,
 };
 
-use crate::support::{PersistentBenchmarkGraph, operation_control};
+use crate::support::{PersistentBenchmarkGraph, operation_control, publish_through_phases};
 
 /// A persistent graph whose next-generation replay survived a rejected
 /// recovered-digest CAS. The verified baseline and native replacement are
@@ -74,16 +74,15 @@ impl ExactMismatchReplay {
                 .expect("benchmark publication context is valid");
         let registration = graph.registration();
         let mut mismatch = ExactRecoveredDigestMismatch::new(&mut graph.authority);
-        let error = graph
-            .registry
-            .publish_verified(
-                registration,
-                &mut mismatch,
-                &publish_context,
-                &key,
-                Some(manifest.clone().into()),
-            )
-            .expect_err("the exact recovered-digest mismatch must reject publication");
+        let error = publish_through_phases(
+            &graph.registry,
+            registration,
+            &mut mismatch,
+            &publish_context,
+            &key,
+            Some(manifest.clone().into()),
+        )
+        .expect_err("the exact recovered-digest mismatch must reject publication");
         assert!(
             matches!(error, GraphDbError::GenerationMismatch { .. }),
             "the benchmark setup must fail through the typed mismatch path: {error}"
@@ -131,17 +130,15 @@ impl ExactMismatchReplay {
         let context = GraphPublicationOperationContextV1::new(&control, &probe)
             .expect("benchmark mismatch replay context is valid");
         let registration = self.graph.registration();
-        let commit = self
-            .graph
-            .registry
-            .publish_verified(
-                registration,
-                &mut self.graph.authority,
-                &context,
-                &self.key,
-                Some(self.manifest.into()),
-            )
-            .expect("exact mismatch replay reopens and verifies");
+        let commit = publish_through_phases(
+            &self.graph.registry,
+            registration,
+            &mut self.graph.authority,
+            &context,
+            &self.key,
+            Some(self.manifest.into()),
+        )
+        .expect("exact mismatch replay reopens and verifies");
         assert_eq!(commit.head.key, self.key);
         commit.snapshot
     }

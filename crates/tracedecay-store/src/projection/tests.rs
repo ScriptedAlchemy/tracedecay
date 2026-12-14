@@ -148,16 +148,16 @@ fn memoized_digest_matches_eager_derivation() {
 #[test]
 fn equality_ignores_whether_the_digest_memo_is_materialized() {
     let observation = observation("delta");
-    let left = ObservationProjection::for_message(
+    let left = ObservationProjection::for_outputs(
         &observation,
-        session_record("delta"),
-        message_record("delta"),
+        Some((session_record("delta"), message_record("delta"))),
+        Vec::new(),
     )
     .unwrap();
-    let right = ObservationProjection::for_message(
+    let right = ObservationProjection::for_outputs(
         &observation,
-        session_record("delta"),
-        message_record("delta"),
+        Some((session_record("delta"), message_record("delta"))),
+        Vec::new(),
     )
     .unwrap();
 

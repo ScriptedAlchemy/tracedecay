@@ -59,7 +59,7 @@ impl DashboardApplicationRuntime for DashboardConfigurationRuntimeForTestV1 {
         let http =
             tracedecay_daemon_service::application_surface::assemble_http_application_router(
                 Arc::new(self.clone()),
-                tracedecay_application::operation_stream::OperationEventAuthority::default(),
+                self.service.operation_events(),
                 active_project_id,
             )
             .map_err(|error| error.to_string())?;
@@ -309,11 +309,12 @@ pub(crate) async fn dashboard_configuration_authorities_for_test(
     );
     let user_profile_id = cg.store_runtime_registry().profile_id().clone();
     let configured =
-        tracedecay_project::config::read_or_initialize_profile_code_index_worker_selection(
+        tracedecay_project::config::read_or_initialize_profile_code_index_worker_configuration(
             profile_database.clone(),
             &user_profile_id,
         )
-        .await?;
+        .await?
+        .selection;
     let resident_snapshot = resident_memory.snapshot();
     tracedecay_code_index::parallelism::install_worker_plan(
         configured,

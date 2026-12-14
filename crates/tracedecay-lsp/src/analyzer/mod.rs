@@ -10,7 +10,7 @@ mod process;
 pub mod semantic;
 pub mod settings;
 
-pub use error::{AnalyzerCancellation, AnalyzerResult, AnalyzerRuntimeError};
+pub use error::{AnalyzerResult, AnalyzerRuntimeError};
 pub use semantic::{
     CompositeAnalyzerCancellation, LanguageSemanticRoute, PolyglotSemanticProvider,
 };

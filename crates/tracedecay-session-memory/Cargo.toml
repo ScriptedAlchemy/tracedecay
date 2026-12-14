@@ -28,7 +28,6 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-mu
 toml.workspace = true
 tracing.workspace = true
 tracedecay-contracts = { path = "../tracedecay-contracts" }
-tracedecay-automation = { path = "../tracedecay-automation" }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-global-db = { path = "../tracedecay-global-db" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }

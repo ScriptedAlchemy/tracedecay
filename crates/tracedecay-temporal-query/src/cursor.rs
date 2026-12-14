@@ -7,7 +7,7 @@ use tracedecay_domain::{
     SessionCursorVersionV1, SessionId, SignedCursorKeyRefV1, TemporalModeV1,
 };
 
-use super::snapshot::{TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest};
+use super::snapshot::TemporalExecutionSnapshot;
 
 mod authentication;
 
@@ -42,7 +42,7 @@ pub struct StableSortKey {
 /// half; walking inside one window keeps the same keyset.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct CursorPosition {
+pub(crate) struct CursorPosition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_keyset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,7 +120,7 @@ struct CursorPayload {
     request_digest: String,
     filter_digest: String,
     root_digest: String,
-    scope_kind: CursorScopeKind,
+    scope_kind: String,
     session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_scope: Option<String>,
@@ -141,9 +141,6 @@ struct CursorPayload {
     position: CursorPosition,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct CursorScopeKind(String);
-
 impl CursorPayload {
     fn from_snapshot(
         snapshot: &TemporalExecutionSnapshot,
@@ -151,8 +148,6 @@ impl CursorPayload {
         position: CursorPosition,
         issued_at_micros: i64,
     ) -> Result<Self, CursorError> {
-        validate_position(&position)?;
-        snapshot.cursor_key().ok_or(CursorError::KeyUnavailable)?;
         let expires_at_micros = issued_at_micros
             .checked_add(CURSOR_LIFETIME_MICROS)
             .ok_or(CursorError::Malformed)?;
@@ -163,9 +158,8 @@ impl CursorPayload {
             request_digest: snapshot.request_digest().as_str().to_string(),
             filter_digest: snapshot.filter_digest().as_str().to_string(),
             root_digest: snapshot.root_digest().as_str().to_string(),
-            scope_kind: cursor_scope_kind(snapshot.request().retrieval_scope()),
+            scope_kind: snapshot.retrieval_scope().kind().to_string(),
             session_id: snapshot
-                .request()
                 .retrieval_scope()
                 .session_id()
                 .map(ToString::to_string),
@@ -213,7 +207,7 @@ pub fn encode_cursor(
 }
 
 /// Mint a continuation for `position` in the result set `binding` names.
-pub fn encode_cursor_position(
+pub(crate) fn encode_cursor_position(
     snapshot: &TemporalExecutionSnapshot,
     binding: &CursorBindingV1,
     position: &CursorPosition,
@@ -229,11 +223,12 @@ fn encode_cursor_at(
     authenticator: &(impl SessionCursorAuthenticator + ?Sized),
     issued_at_micros: i64,
 ) -> Result<String, CursorError> {
+    validate_position(position)?;
+    let key_ref = snapshot.cursor_key().ok_or(CursorError::KeyUnavailable)?;
     let payload =
         CursorPayload::from_snapshot(snapshot, binding, position.clone(), issued_at_micros)?;
     let payload_bytes = serde_json::to_vec(&payload).map_err(|_| CursorError::Malformed)?;
     let payload_hex = hex::encode(payload_bytes);
-    let key_ref = snapshot.cursor_key().ok_or(CursorError::KeyUnavailable)?;
     let key_id_hex = hex::encode(key_ref.key_id.as_str().as_bytes());
     if key_id_hex.is_empty()
         || key_id_hex.len() > MAX_CURSOR_KEY_ID_HEX_BYTES
@@ -267,7 +262,7 @@ pub fn verify_cursor(
 
 /// Verify a continuation against the snapshot and the request `binding`
 /// the presenting request builds.
-pub fn verify_cursor_position(
+pub(crate) fn verify_cursor_position(
     encoded: &str,
     expected: &TemporalExecutionSnapshot,
     binding: &CursorBindingV1,
@@ -283,34 +278,6 @@ fn verify_cursor_at(
     authenticator: &(impl SessionCursorAuthenticator + ?Sized),
     now_micros: i64,
 ) -> Result<CursorPosition, CursorError> {
-    let (payload, routed_key) = authenticate_cursor(encoded, binding, authenticator, now_micros)?;
-    verify_key(&routed_key, expected.cursor_key())?;
-    verify_bindings(&payload, expected)?;
-    validate_position(&payload.position)?;
-    Ok(payload.position)
-}
-
-/// Verify the request a cursor belongs to when no candidate snapshot is available.
-pub fn verify_cursor_request(
-    encoded: &str,
-    request: &TemporalSnapshotRequest,
-    key: &SignedCursorKeyRefV1,
-    binding: &CursorBindingV1,
-    authenticator: &(impl SessionCursorAuthenticator + ?Sized),
-) -> Result<(), CursorError> {
-    let (payload, routed_key) =
-        authenticate_cursor(encoded, binding, authenticator, now_micros()?)?;
-    verify_key(&routed_key, Some(key))?;
-    verify_request_bindings(&payload, request)?;
-    validate_position(&payload.position)
-}
-
-fn authenticate_cursor(
-    encoded: &str,
-    binding: &CursorBindingV1,
-    authenticator: &(impl SessionCursorAuthenticator + ?Sized),
-    now_micros: i64,
-) -> Result<(CursorPayload, SignedCursorKeyRefV1), CursorError> {
     let mut parts = encoded.split('.');
     let version = parts.next().ok_or(CursorError::Malformed)?;
     let key_id_hex = parts.next().ok_or(CursorError::Malformed)?;
@@ -365,32 +332,27 @@ fn authenticate_cursor(
         .check(&payload.binding)
         .map_err(CursorError::Binding)?;
     verify_validity_window(&payload, now_micros)?;
-    Ok((payload, routed_key))
-}
-
-fn verify_key(
-    routed_key: &SignedCursorKeyRefV1,
-    expected_key: Option<&SignedCursorKeyRefV1>,
-) -> Result<(), CursorError> {
-    let expected_key = expected_key.ok_or(CursorError::KeyUnavailable)?;
+    let expected_key = expected.cursor_key().ok_or(CursorError::KeyUnavailable)?;
     if routed_key.key_id != expected_key.key_id {
         return Err(CursorError::KeyIdMismatch);
     }
     if routed_key.version != expected_key.version {
         return Err(CursorError::KeyVersionMismatch);
     }
-    Ok(())
+    verify_bindings(&payload, expected)?;
+    validate_position(&payload.position)?;
+    Ok(payload.position)
 }
 
-fn verify_request_bindings(
+fn verify_bindings(
     payload: &CursorPayload,
-    expected: &TemporalSnapshotRequest,
+    expected: &TemporalExecutionSnapshot,
 ) -> Result<(), CursorError> {
     if payload.root_digest != expected.root_digest().as_str() {
         return Err(CursorError::RootMismatch);
     }
     let expected_scope = expected.retrieval_scope();
-    if payload.scope_kind != cursor_scope_kind(expected_scope) {
+    if payload.scope_kind != expected_scope.kind() {
         return Err(CursorError::SessionMismatch);
     }
     if payload.session_id.as_deref() != expected_scope.session_id().map(SessionId::as_str) {
@@ -416,14 +378,6 @@ fn verify_request_bindings(
     if payload.grain != expected.grain().as_str() {
         return Err(CursorError::GrainMismatch);
     }
-    Ok(())
-}
-
-fn verify_bindings(
-    payload: &CursorPayload,
-    expected: &TemporalExecutionSnapshot,
-) -> Result<(), CursorError> {
-    verify_request_bindings(payload, expected.request())?;
     let expected_watermarks = expected.watermarks();
     if payload.generation != expected_watermarks.generation {
         return Err(CursorError::GenerationMismatch);
@@ -456,15 +410,6 @@ fn verify_bindings(
         return Err(CursorError::CandidateCohortMismatch);
     }
     Ok(())
-}
-
-fn cursor_scope_kind(scope: &TemporalRetrievalScope) -> CursorScopeKind {
-    match scope {
-        TemporalRetrievalScope::Session(_) => CursorScopeKind("session".to_string()),
-        TemporalRetrievalScope::AllSessionsInAuthorizedRoot => {
-            CursorScopeKind("all_sessions_in_authorized_root".to_string())
-        }
-    }
 }
 
 fn validate_position(position: &CursorPosition) -> Result<(), CursorError> {
@@ -533,20 +478,19 @@ mod tests {
     use sha2::Sha256;
     use tracedecay_domain::{
         RetrievalGrainV1, SessionCursorKeyIdV1, SessionCursorVersionV1, SessionId,
-        SignedCursorKeyRefV1, TemporalModeV1,
+        SignedCursorKeyRefV1, TemporalCandidateChannelV1, TemporalModeV1,
     };
 
     use super::*;
-    use crate::candidates::CandidateChannel;
     use crate::cursor::{CursorKeyError, CursorSignature, SessionCursorAuthenticator};
-    use crate::execution::BindingDigest;
+    use crate::execution::{BindingDigest, TemporalPortError};
     use crate::ranking::RankingCandidate;
-    use crate::snapshot::TemporalSnapshotRequest;
+    use crate::resolution::types::ValidatedAuthorization;
     use crate::snapshot::{
-        KernelVersions, MAX_TEMPORAL_PARTICIPANTS, TemporalExecutionSnapshot,
-        TemporalParticipantAuthorization, TemporalParticipantGeneration,
-        TemporalParticipantManifest, TemporalPreparedCandidateCohort, TemporalSourceAccess,
-        TemporalWatermarks,
+        KernelVersions, MAX_TEMPORAL_PARTICIPANTS, TemporalAuthorizedRoot,
+        TemporalExecutionSnapshot, TemporalParticipantAuthorization, TemporalParticipantGeneration,
+        TemporalParticipantManifest, TemporalPreparedCandidateCohort, TemporalRetrievalScope,
+        TemporalSnapshotRequest, TemporalSourceAccess, TemporalWatermarks,
     };
 
     const TEST_NOW_MICROS: i64 = 1_800_000_000_000_000;
@@ -611,7 +555,7 @@ mod tests {
         let session_id: SessionId =
             serde_json::from_str(&format!("\"{session}\"")).expect("valid session id");
         let request = TemporalSnapshotRequest::new(
-            session_id,
+            TemporalRetrievalScope::Session(session_id),
             digest('0'),
             digest('1'),
             digest(access),
@@ -621,7 +565,7 @@ mod tests {
             RetrievalGrainV1::Turn,
         )
         .expect("valid request");
-        TemporalExecutionSnapshot::new(
+        TemporalExecutionSnapshot::new_authorized(
             request,
             TemporalWatermarks {
                 generation: 7,
@@ -640,6 +584,8 @@ mod tests {
                 key_id: SessionCursorKeyIdV1::new(key_id).expect("valid key id"),
                 version: SessionCursorVersionV1::new(key_version).expect("valid key version"),
             }),
+            ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("valid snapshot")
     }
@@ -650,19 +596,34 @@ mod tests {
 
     /// A root-wide snapshot, the only scope that carries a prepared cohort.
     fn root_snapshot() -> TemporalExecutionSnapshot {
+        root_snapshot_with_manifest(Some(participant_manifest(7))).expect("root snapshot")
+    }
+
+    fn root_snapshot_with_manifest(
+        participants: Option<TemporalParticipantManifest>,
+    ) -> Result<TemporalExecutionSnapshot, TemporalPortError> {
         let session = snapshot('2', 13);
-        TemporalExecutionSnapshot::new(
-            session
-                .request()
-                .clone()
-                .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot),
+        let request = TemporalSnapshotRequest::new(
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            session.root_digest().as_str(),
+            session.request_digest().as_str(),
+            session.access_digest().as_str(),
+            session.temporal_mode(),
+            session.grain(),
+        )?
+        .with_authorized_root(TemporalAuthorizedRoot::profile(
+            "profile-1",
+            "store-1",
+            "root-1",
+        )?)?;
+        TemporalExecutionSnapshot::new_authorized(
+            request,
             session.watermarks(),
             session.versions().clone(),
             session.cursor_key().cloned(),
+            ValidatedAuthorization::Authorized,
+            participants,
         )
-        .expect("root snapshot")
-        .with_participant_manifest(participant_manifest(7))
-        .expect("participant manifest")
     }
 
     fn auth(secret: u8) -> KeyAuth {
@@ -756,7 +717,7 @@ mod tests {
             stable_id: stable_id.to_string(),
             anchor_id: tracedecay_domain::RetrievalAnchorId::new(stable_id).expect("anchor"),
             retriever_record_id: stable_id.to_string(),
-            channel: CandidateChannel::ExactMessage,
+            channel: TemporalCandidateChannelV1::ExactMessage,
             raw_score: 1_000,
             knowledge_at_micros: 7,
             logical_message: Some(stable_id.to_string()),
@@ -903,40 +864,34 @@ mod tests {
     }
 
     #[test]
+    fn root_wide_snapshot_requires_frozen_participants() {
+        assert_eq!(
+            root_snapshot_with_manifest(None),
+            Err(TemporalPortError::UnauthorizedSnapshot)
+        );
+    }
+
+    #[test]
+    fn exact_session_snapshot_rejects_foreign_participants() {
+        let session = snapshot_for("session-2", '2', 13);
+        assert_eq!(
+            TemporalExecutionSnapshot::new_authorized(
+                session.request().clone(),
+                session.watermarks(),
+                session.versions().clone(),
+                session.cursor_key().cloned(),
+                ValidatedAuthorization::Authorized,
+                Some(participant_manifest(7)),
+            ),
+            Err(TemporalPortError::UnauthorizedSnapshot)
+        );
+    }
+
+    #[test]
     fn root_wide_cursor_is_restart_stable_and_scope_is_unambiguous() {
         let provider = auth(7);
         let session_snapshot = snapshot('2', 13);
-        let session_id = SessionId::new("compatibility-session").expect("valid session");
-        let request = TemporalSnapshotRequest::new(
-            session_id,
-            digest('0'),
-            digest('1'),
-            digest('2'),
-            TemporalModeV1::AsOf {
-                cutoff: tracedecay_domain::UtcMicros(42),
-            },
-            RetrievalGrainV1::Turn,
-        )
-        .expect("valid request")
-        .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
-        let root_snapshot = TemporalExecutionSnapshot::new(
-            request,
-            TemporalWatermarks {
-                generation: 7,
-                source: 11,
-                projection: 13,
-                index: 17,
-                summary: 19,
-            },
-            KernelVersions {
-                schema: 3,
-                ranking: 5,
-                configuration_digest: BindingDigest::new("configuration_digest", digest('3'))
-                    .expect("valid digest"),
-            },
-            session_snapshot.cursor_key().cloned(),
-        )
-        .expect("valid root snapshot");
+        let root_snapshot = root_snapshot();
         let encoded =
             encode_cursor(&root_snapshot, &binding(), &sort_key(), &provider).expect("encode");
 
@@ -944,10 +899,7 @@ mod tests {
         let payload: CursorPayload =
             serde_json::from_slice(&hex::decode(payload_hex).expect("payload hex"))
                 .expect("payload json");
-        assert_eq!(
-            payload.scope_kind,
-            cursor_scope_kind(&TemporalRetrievalScope::AllSessionsInAuthorizedRoot)
-        );
+        assert_eq!(payload.scope_kind, "all_sessions_in_authorized_root");
         assert_eq!(payload.session_id, None);
         assert_eq!(
             root_snapshot.retrieval_scope(),
@@ -955,8 +907,10 @@ mod tests {
         );
 
         let restarted_auth = auth(7);
+        let reopened_root = root_snapshot_with_manifest(Some(participant_manifest(7)))
+            .expect("reopened root snapshot");
         assert_eq!(
-            verify_cursor(&encoded, &root_snapshot, &binding(), &restarted_auth),
+            verify_cursor(&encoded, &reopened_root, &binding(), &restarted_auth),
             Ok(sort_key())
         );
         assert_eq!(
@@ -969,19 +923,8 @@ mod tests {
     fn root_wide_cursor_size_is_constant_across_participant_counts() {
         let provider = auth(7);
         let root_snapshot = |participant_count| {
-            let request = snapshot('2', 13)
-                .request()
-                .clone()
-                .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
-            TemporalExecutionSnapshot::new(
-                request,
-                snapshot('2', 13).watermarks(),
-                snapshot('2', 13).versions().clone(),
-                snapshot('2', 13).cursor_key().cloned(),
-            )
-            .expect("root snapshot")
-            .with_participant_manifest(participant_manifest_with_count(participant_count))
-            .expect("participant manifest")
+            root_snapshot_with_manifest(Some(participant_manifest_with_count(participant_count)))
+                .expect("root snapshot")
         };
 
         let one = encode_cursor(&root_snapshot(1), &binding(), &sort_key(), &provider)
@@ -1186,8 +1129,7 @@ mod tests {
         );
         mismatch!(
             |payload: &mut CursorPayload| {
-                payload.scope_kind =
-                    cursor_scope_kind(&TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
+                payload.scope_kind = "all_sessions_in_authorized_root".to_string();
                 payload.session_id = None;
             },
             CursorError::SessionMismatch
@@ -1448,7 +1390,7 @@ mod tests {
         let session_id: SessionId =
             serde_json::from_str("\"session-1\"").expect("valid session id");
         let request = TemporalSnapshotRequest::new(
-            session_id,
+            TemporalRetrievalScope::Session(session_id),
             digest('0'),
             digest('1'),
             digest('2'),
@@ -1460,7 +1402,7 @@ mod tests {
         .expect("valid request")
         .with_provider_scope(Some("claude".to_string()))
         .expect("provider");
-        let scoped = TemporalExecutionSnapshot::new(
+        let scoped = TemporalExecutionSnapshot::new_authorized(
             request,
             TemporalWatermarks {
                 generation: 7,
@@ -1479,6 +1421,8 @@ mod tests {
                 key_id: SessionCursorKeyIdV1::new("key-1").expect("valid key id"),
                 version: SessionCursorVersionV1::new(1).expect("valid key version"),
             }),
+            ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("scoped snapshot");
         let encoded = encode_cursor(&scoped, &binding(), &sort_key(), &provider).expect("encode");

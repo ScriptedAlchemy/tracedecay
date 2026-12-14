@@ -6,13 +6,12 @@
 //! Filesystem watching, repository reads, snapshot coalescing, and redaction
 //! belong to capture, not this boundary (Plan 25, "Does not own").
 
-use std::{collections::BTreeMap, ops::Deref};
+use std::ops::Deref;
 
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
-    ContentDigest, DomainError, FileOccurrenceId, ManifestDigest, ProjectId, RepositoryId,
-    SanitizedCodeSnapshotV1, SanitizerRevision, SnapshotFileDispositionV1, UtcMicros,
-    ValidatedCodeFileV1, canonical_sha256,
+    ContentDigest, DomainError, ManifestDigest, ProjectId, RepositoryId, SanitizedCodeSnapshotV1,
+    SanitizerRevision, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1, canonical_sha256,
 };
 
 use super::languages::LanguageRegistry;
@@ -79,24 +78,9 @@ pub fn content_digest(bytes: &[u8]) -> ContentDigest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SanitizedSnapshotCapabilityV1 {
     snapshot: ValidatedCodeSnapshotV1,
-    files_by_occurrence: BTreeMap<FileOccurrenceId, usize>,
 }
 
 impl SanitizedSnapshotCapabilityV1 {
-    fn new(snapshot: ValidatedCodeSnapshotV1) -> Self {
-        let files_by_occurrence = snapshot
-            .snapshot
-            .files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| (file.file_occurrence_id.clone(), index))
-            .collect();
-        Self {
-            snapshot,
-            files_by_occurrence,
-        }
-    }
-
     /// The immutable validated snapshot bound to this capability.
     pub fn snapshot(&self) -> &ValidatedCodeSnapshotV1 {
         &self.snapshot
@@ -289,7 +273,7 @@ impl<R: LanguageRegistry> CodeIndexIntake for SanitizedCodeIntake<R> {
         {
             let _span = tracing::trace_span!("code_index.intake.admission").entered();
             self.validate_snapshot(snapshot)
-                .map(SanitizedSnapshotCapabilityV1::new)
+                .map(|snapshot| SanitizedSnapshotCapabilityV1 { snapshot })
         }
     }
 
@@ -310,14 +294,17 @@ impl<R: LanguageRegistry> CodeIndexIntake for SanitizedCodeIntake<R> {
             {
                 return Err(IntakeRejectionV1::UnsanitizedInput);
             }
-            let admitted_file = capability
-                .files_by_occurrence
-                .get(&file.file.file_occurrence_id)
-                .and_then(|index| capability.snapshot.snapshot.files.get(*index));
+            let snapshot = &capability.snapshot.snapshot;
+            // Admission validates unique paths in canonical order. Full row
+            // equality also binds the occurrence and language at that path.
+            let admitted_file = snapshot
+                .files
+                .binary_search_by(|admitted| admitted.logical_path.cmp(&file.file.logical_path))
+                .ok()
+                .map(|index| &snapshot.files[index]);
             if admitted_file != Some(&file.file) {
                 return Err(IntakeRejectionV1::UnsanitizedInput);
             }
-            let snapshot = &capability.snapshot.snapshot;
             let authority = ReceiptBoundCodeFileAuthorityV1 {
                 project_id: project_id.clone(),
                 repository_id: snapshot.repository.clone(),

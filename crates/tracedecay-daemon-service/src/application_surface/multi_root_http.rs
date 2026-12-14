@@ -13,7 +13,6 @@ use std::sync::Arc;
 use super::registered_http::{RegisteredHttpOperation, invoke_registered_http};
 use super::require_public_catalog_route;
 use axum::response::Response;
-use tracedecay_api::MultiRootHttpOperation;
 use tracedecay_contracts::multi_root::{
     MultiRootApplicationOperation, multi_root_executable_binding_registry,
 };
@@ -49,9 +48,9 @@ pub(super) fn validate_catalog_bindings() -> Result<(), ApplicationSurfaceAdapte
     Ok(())
 }
 
-impl RegisteredHttpOperation for MultiRootHttpOperation {
+impl RegisteredHttpOperation for MultiRootApplicationOperation {
     fn operation_id(self) -> String {
-        MultiRootHttpOperation::operation_id(self).to_owned()
+        self.operation_id().to_owned()
     }
 
     fn problem_family(self) -> &'static str {
@@ -105,7 +104,7 @@ async fn invoke_operation(
     } = request;
     let observed_at = tracedecay_contracts::now_micros();
     match operation {
-        MultiRootHttpOperation::ScopeSetRead => {
+        MultiRootApplicationOperation::ScopeSetRead => {
             let Ok(decoded) = serde_json::from_value::<MultiRootScopeSetReadRequestV1>(body) else {
                 return invalid_request_response(request_id);
             };
@@ -131,7 +130,7 @@ async fn invoke_operation(
             )
             .await
         }
-        MultiRootHttpOperation::ScopeSetCompareAndSwap => {
+        MultiRootApplicationOperation::ScopeSetCompareAndSwap => {
             let Ok(decoded) = serde_json::from_value::<MultiRootScopeSetCasRequestV1>(body) else {
                 return invalid_request_response(request_id);
             };
@@ -157,7 +156,7 @@ async fn invoke_operation(
             )
             .await
         }
-        MultiRootHttpOperation::Execute => {
+        MultiRootApplicationOperation::Execute => {
             let Ok(decoded) = serde_json::from_value::<MultiRootExecuteRequestV1>(body) else {
                 return invalid_request_response(request_id);
             };
@@ -207,7 +206,7 @@ mod tests {
     use tower::ServiceExt;
     use tracedecay_domain::ProjectId;
 
-    use crate::application_surface::http_application_router_with_executor;
+    use crate::application_surface::assemble_http_application_router;
     use tracedecay_application::operation_stream::OperationEventAuthority;
 
     /// Records the daemon operation every mounted multi-root route reaches,
@@ -273,32 +272,30 @@ mod tests {
         super::validate_catalog_bindings().expect("multi-root catalog bindings");
     }
 
-    #[tokio::test]
-    async fn production_http_router_mounts_all_multi_root_operations() {
-        let executor = Arc::new(RecordingMultiRootExecutor::default());
-        let application_executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor> =
-            executor.clone();
-        let router = http_application_router_with_executor(
-            application_executor,
-            OperationEventAuthority::default(),
-            ProjectId::new("project.http-multi-root").expect("project"),
-        )
-        .expect("HTTP application router");
-        let requests = [
+    fn mounted_multi_root_cases() -> Vec<(
+        String,
+        serde_json::Value,
+        tracedecay_daemon_protocol::DaemonInvocationOperation,
+    )> {
+        use tracedecay_contracts::multi_root::MultiRootApplicationOperation;
+
+        [
             (
-                "/multi-root/scope-set/read",
+                MultiRootApplicationOperation::ScopeSetRead.route_path(),
                 json!({"scope_set_id": "scope-set.http"}),
+                tracedecay_daemon_protocol::DaemonInvocationOperation::MultiRootScopeSetRead,
             ),
             (
-                "/multi-root/scope-set/compare-and-swap",
+                MultiRootApplicationOperation::ScopeSetCompareAndSwap.route_path(),
                 json!({
                     "scope_set_id": "scope-set.http",
                     "expected_revision": null,
                     "roots": [{"project_id": "project.http-root", "root": "/project/http-root"}]
                 }),
+                tracedecay_daemon_protocol::DaemonInvocationOperation::MultiRootScopeSetCompareAndSwap,
             ),
             (
-                "/multi-root/execute",
+                MultiRootApplicationOperation::Execute.route_path(),
                 json!({
                     "scope_set_id": "scope-set.http",
                     "scope_set_revision": 1,
@@ -307,14 +304,32 @@ mod tests {
                     "page": 0,
                     "continuation": null
                 }),
+                tracedecay_daemon_protocol::DaemonInvocationOperation::MultiRootExecute,
             ),
-        ];
+        ]
+        .into_iter()
+        .map(|(path, body, operation)| (path.to_owned(), body, operation))
+        .collect()
+    }
 
-        for (path, body) in requests {
+    #[tokio::test]
+    async fn production_http_router_mounts_all_multi_root_operations() {
+        let executor = Arc::new(RecordingMultiRootExecutor::default());
+        let application_executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor> =
+            executor.clone();
+        let router = assemble_http_application_router(
+            application_executor,
+            OperationEventAuthority::default(),
+            ProjectId::new("project.http-multi-root").expect("project"),
+        )
+        .expect("HTTP application router");
+        let cases = mounted_multi_root_cases();
+
+        for (path, body, expected_operation) in cases {
             let response = router
                 .clone()
                 .oneshot(
-                    Request::post(path)
+                    Request::post(path.as_str())
                         .header("content-type", "application/json")
                         .body(Body::from(body.to_string()))
                         .expect("HTTP request"),
@@ -325,6 +340,15 @@ mod tests {
                 response.status(),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "{path} must reach the controlled daemon invocation owner"
+            );
+            assert_eq!(
+                executor
+                    .operations
+                    .lock()
+                    .expect("recorded daemon operations")
+                    .last(),
+                Some(&expected_operation),
+                "{path} must dispatch the catalog operation"
             );
         }
 
@@ -338,6 +362,100 @@ mod tests {
                 tracedecay_daemon_protocol::DaemonInvocationOperation::MultiRootScopeSetCompareAndSwap,
                 tracedecay_daemon_protocol::DaemonInvocationOperation::MultiRootExecute,
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn production_http_router_rejects_invalid_multi_root_bodies_before_daemon() {
+        let executor = Arc::new(RecordingMultiRootExecutor::default());
+        let application_executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor> =
+            executor.clone();
+        let router = assemble_http_application_router(
+            application_executor,
+            OperationEventAuthority::default(),
+            ProjectId::new("project.http-multi-root").expect("project"),
+        )
+        .expect("HTTP application router");
+
+        for (path, _valid_body, _expected_operation) in mounted_multi_root_cases() {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post(path.as_str())
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"unexpected": true}).to_string()))
+                        .expect("HTTP request"),
+                )
+                .await
+                .expect("HTTP response");
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{path} must validate its canonical request body"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("response body");
+            let problem: serde_json::Value =
+                serde_json::from_slice(&body).expect("problem envelope");
+            assert_eq!(
+                problem["value"]["problem"]["code"], "multi_root.invalid_request",
+                "{path} must preserve the multi-root validation code"
+            );
+        }
+
+        assert!(
+            executor
+                .operations
+                .lock()
+                .expect("recorded daemon operations")
+                .is_empty(),
+            "invalid bodies must not reach the daemon"
+        );
+    }
+
+    #[tokio::test]
+    async fn production_http_router_rejects_malformed_multi_root_json_as_invalid_body() {
+        let executor = Arc::new(RecordingMultiRootExecutor::default());
+        let application_executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor> =
+            executor.clone();
+        let router = assemble_http_application_router(
+            application_executor,
+            OperationEventAuthority::default(),
+            ProjectId::new("project.http-multi-root").expect("project"),
+        )
+        .expect("HTTP application router");
+
+        for (path, _valid_body, _expected_operation) in mounted_multi_root_cases() {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post(path.as_str())
+                        .header("content-type", "application/json")
+                        .body(Body::from("{not-json"))
+                        .expect("HTTP request"),
+                )
+                .await
+                .expect("HTTP response");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("response body");
+            let problem: serde_json::Value =
+                serde_json::from_slice(&body).expect("problem envelope");
+            assert_eq!(
+                problem["value"]["problem"]["code"], "multi_root.invalid_body",
+                "{path} must preserve the body-admission code"
+            );
+        }
+
+        assert!(
+            executor
+                .operations
+                .lock()
+                .expect("recorded daemon operations")
+                .is_empty(),
+            "malformed bodies must not reach the daemon"
         );
     }
 }

@@ -21,7 +21,7 @@ use super::test_support::{
 };
 use crate::execute::resolve_source_edit_preview;
 use crate::file_authority::with_before_publish_hook;
-use crate::journal::{SourceEditDurability, SourceEditJournalStateV1};
+use crate::journal::{ReceiptFamily, SourceEditDurability, SourceEditJournalStateV1};
 use crate::{
     SourceEditApplicationResult, SourceEditEffectControlV1, SourceEditOutcome, execute_source_edit,
     execute_source_edit_with_control, preview_source_edit_expected_state,
@@ -315,7 +315,7 @@ async fn move_symbol_publishes_and_replays_without_retaining_source_bodies() {
     assert!(!durability.journal_path().exists());
     let receipt = fs::read_to_string(
         durability
-            .receipt_path(&moved_effect.idempotency_key)
+            .receipt_path(&ReceiptFamily::ORIGINAL, &moved_effect.idempotency_key)
             .unwrap(),
     )
     .unwrap();
@@ -744,7 +744,7 @@ async fn move_symbol_preserves_a_destination_created_at_publication() {
     assert_eq!(journal.expected_state, request.expected_state);
     assert_eq!(journal.effect_id, result.effect.as_ref().unwrap().effect_id);
     let retained = durability
-        .load_receipt(&request.idempotency_key)
+        .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
         .unwrap()
         .unwrap();
     assert_eq!(&retained.effect, replay.effect.as_ref().unwrap());

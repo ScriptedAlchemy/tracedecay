@@ -52,13 +52,7 @@ pub async fn run_project_generation_maintenance(
             .await
         }
     };
-    let mut outcome = match code_generation {
-        CodeGenerationRetentionOutcomeV1::Complete => MaintenanceTickOutcome::Complete,
-        CodeGenerationRetentionOutcomeV1::MoreWork => {
-            MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention)
-        }
-        CodeGenerationRetentionOutcomeV1::Failed => MaintenanceTickOutcome::Retry,
-    };
+    let mut outcome = code_generation_tick_outcome(code_generation);
     if continuation == Some(MaintenanceContinuation::StoreRetention) {
         return finalize_generation_outcome(outcome, cancellation);
     }
@@ -116,23 +110,31 @@ pub async fn run_registered_project_generation_maintenance(
     maintenance_observations: &StoreTelemetrySamplingRegistry,
     cancellation: &tracedecay_runtime_core::cancellation::CancellationToken,
 ) -> MaintenanceTickOutcome {
-    let outcome = match run_registered_code_generation_retention(
-        store,
-        mounted_store_roots,
-        code_index_schedulers,
-        profile_database,
-        maintenance_observations,
-        cancellation,
-    )
-    .await
-    {
+    let outcome = code_generation_tick_outcome(
+        run_registered_code_generation_retention(
+            store,
+            mounted_store_roots,
+            code_index_schedulers,
+            profile_database,
+            maintenance_observations,
+            cancellation,
+        )
+        .await,
+    );
+    finalize_generation_outcome(outcome, cancellation)
+}
+
+/// A superseded backlog continues on the short store-retention cadence.
+fn code_generation_tick_outcome(
+    outcome: CodeGenerationRetentionOutcomeV1,
+) -> MaintenanceTickOutcome {
+    match outcome {
         CodeGenerationRetentionOutcomeV1::Complete => MaintenanceTickOutcome::Complete,
         CodeGenerationRetentionOutcomeV1::MoreWork => {
             MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention)
         }
         CodeGenerationRetentionOutcomeV1::Failed => MaintenanceTickOutcome::Retry,
-    };
-    finalize_generation_outcome(outcome, cancellation)
+    }
 }
 
 /// Cancelled and degraded ticks are recorded too: a maintenance lane that

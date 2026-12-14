@@ -413,7 +413,7 @@ function MemberRow({
         type="button"
         onClick={onTrace}
         aria-label={`Trace ${member.path}`}
-        className="flex min-h-[var(--touch-target-min)] items-center gap-1 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-1 px-2 text-3xs text-text-secondary hover:bg-surface-2 hover:text-text-primary"
+        className="flex min-h-[var(--touch-target-min)] items-center gap-1 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1 px-2 text-3xs text-text-secondary hover:bg-surface-2 hover:text-text-primary"
       >
         <Waypoints aria-hidden size={11} />
         Trace

@@ -9,10 +9,7 @@ use super::projector::{
     CanonicalSessionTemporalProjector, SessionTemporalRefreshPolicy,
     SessionTemporalRefreshProjector,
 };
-use super::wake::{
-    SessionTemporalRefreshBlocker, SessionTemporalRefreshRetryClass, SessionTemporalRefreshWake,
-    SessionTemporalRefreshWakeState,
-};
+use super::wake::{SessionTemporalRefreshWake, SessionTemporalRefreshWakeState};
 #[cfg(any(test, feature = "test-helpers"))]
 use super::wake::{SessionTemporalRefreshWorkerStatus, enabled_idle_notification};
 use super::worker::run_session_temporal_refresh_scheduler;
@@ -22,6 +19,9 @@ use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::native_runtime::{self, NativeTask, NativeTaskOutcome};
 use tracedecay_sessions::admission::session_ingest_disabled;
+use tracedecay_sessions::serving::{
+    SessionProjectionWorkerBlocker, SessionProjectionWorkerRetryClass,
+};
 
 #[cfg(test)]
 #[path = "registry_tests.rs"]
@@ -45,7 +45,7 @@ macro_rules! define_pass_report {
             $visibility saturated: bool,
             $visibility discovery_advanced: bool,
             $visibility backlog: Option<usize>,
-            $visibility retry_class: Option<SessionTemporalRefreshRetryClass>,
+            $visibility retry_class: Option<SessionProjectionWorkerRetryClass>,
             $visibility last_error: Option<String>,
         }
     };
@@ -57,11 +57,11 @@ define_pass_report!(pub);
 define_pass_report!(pub(crate));
 
 impl SessionTemporalRefreshPassReport {
-    pub(crate) fn observe_retry(&mut self, class: SessionTemporalRefreshRetryClass) {
+    pub(crate) fn observe_retry(&mut self, class: SessionProjectionWorkerRetryClass) {
         let rank = |candidate| match candidate {
-            SessionTemporalRefreshRetryClass::Storage => 1,
-            SessionTemporalRefreshRetryClass::Projector => 2,
-            SessionTemporalRefreshRetryClass::Deadline => 3,
+            SessionProjectionWorkerRetryClass::Storage => 1,
+            SessionProjectionWorkerRetryClass::Projector => 2,
+            SessionProjectionWorkerRetryClass::Deadline => 3,
         };
         if self
             .retry_class
@@ -467,15 +467,15 @@ impl SessionTemporalRefreshSchedulerRegistry {
                             panic_attempt = panic_attempt.saturating_add(1);
                             worker_state.mark_worker_idle();
                             worker_state.mark_recovering(
-                                SessionTemporalRefreshBlocker::WorkerPanicked,
-                                SessionTemporalRefreshRetryClass::Projector,
+                                SessionProjectionWorkerBlocker::WorkerPanicked,
+                                SessionProjectionWorkerRetryClass::Projector,
                             );
                             worker_state.requeue_projection();
                             worker_state.recover_history_after_worker_panic();
                             tokio::select! {
                                 () = tracing::Instrument::instrument(worker_state.wait_for_cancellation(), tracing::trace_span!("daemon.scheduler.session_temporal.supervisor_retry_cancel")) => return,
                                 fired = tracing::Instrument::instrument(native_runtime::sleep_until(Instant::now() + session_refresh_retry_delay(
-                                        SessionTemporalRefreshRetryClass::Projector,
+                                        SessionProjectionWorkerRetryClass::Projector,
                                         panic_attempt,
                                     )), tracing::trace_span!("daemon.scheduler.session_temporal.supervisor_retry_wait")) => {
                                     // Without a timer a panicking worker would restart in a tight loop.
@@ -1049,13 +1049,13 @@ fn inert_session_temporal_refresh_wake() -> SessionTemporalRefreshWake {
 }
 
 pub(crate) fn session_refresh_retry_delay(
-    class: SessionTemporalRefreshRetryClass,
+    class: SessionProjectionWorkerRetryClass,
     attempt: u32,
 ) -> Duration {
     let shift_cap = match class {
-        SessionTemporalRefreshRetryClass::Storage => 5,
-        SessionTemporalRefreshRetryClass::Projector => 16,
-        SessionTemporalRefreshRetryClass::Deadline => 6,
+        SessionProjectionWorkerRetryClass::Storage => 5,
+        SessionProjectionWorkerRetryClass::Projector => 16,
+        SessionProjectionWorkerRetryClass::Deadline => 6,
     };
     tracedecay_host_admission::replay_backoff(attempt, shift_cap)
 }

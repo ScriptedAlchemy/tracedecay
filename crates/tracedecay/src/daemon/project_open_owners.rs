@@ -619,12 +619,15 @@ pub(super) async fn register_project_open_production_owners(
             .map(|file| file.logical_path.clone())
             .collect::<Vec<_>>();
         indexed_files.sort();
-        let admitted_providers = {
-            let mut broker = diagnostic_broker.lock().await;
-            let admitted = broker.admitted_providers_for_files(&indexed_files).await;
-            mounted_providers = broker.mounted_providers_for_files(&indexed_files).await;
-            admitted
-        };
+        let admitted_providers = diagnostic_broker
+            .lock()
+            .await
+            .admitted_providers_for_files(&indexed_files)
+            .await;
+        mounted_providers = admitted_providers
+            .iter()
+            .filter_map(AdmittedLspProvider::mounted)
+            .collect();
         owner_phase("lsp_languages_discovered");
 
         // Feedback runtime registration installed a typed unavailable cycle.
@@ -876,7 +879,7 @@ pub(super) fn project_open_retained_grant(
     access: &ProjectSourceAccessSnapshot,
     observed_at: UtcMicros,
 ) -> std::result::Result<tracedecay_contracts::CapabilityGrantSnapshot, ApplicationContractError> {
-    let operations = tracedecay_contracts::RetainedSurfaceOperation::CALLABLE
+    let operations = tracedecay_contracts::RetainedSurfaceOperation::ALL
         .into_iter()
         .map(tracedecay_contracts::retained_surface_application_operation)
         .collect::<std::result::Result<Vec<_>, _>>()?;

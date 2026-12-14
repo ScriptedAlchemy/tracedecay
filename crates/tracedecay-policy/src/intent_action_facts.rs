@@ -1,10 +1,8 @@
 //! Deterministic action facts: what one hook event's tool call, command, and
 //! prompt text show the agent doing.
 //!
-//! These predicates were the hook-local hint classifier. They are pure string
-//! inspection over values already in hand (no file reads, no clock), and are
-//! shared by the hook hint and the Context Scout intent pass so both
-//! read one event identically.
+//! Hook hints and the Context Scout intent pass share the predicates over
+//! native host tool names and arguments.
 
 use tracedecay_domain::configuration::ContextScoutIntentKindV1;
 
@@ -30,28 +28,14 @@ pub struct ActionFactInputV1<'a> {
     pub edit_text: Option<&'a str>,
 }
 
-/// Every intent whose action fact holds for `input`, in classification
-/// priority order and without repeats. The first element is the intent the
-/// hook hint shows.
-pub fn action_facts(input: &ActionFactInputV1<'_>) -> Vec<ContextScoutIntentKindV1> {
-    classify(input, |_| true)
-}
-
 /// Tool activity and authenticated output, excluding semantic interpretations
 /// of prompt or command text. The deterministic intent pass uses only this
 /// evidence; hook-local fallback classification remains separate.
 pub fn observed_action_facts(input: &ActionFactInputV1<'_>) -> Vec<ContextScoutIntentKindV1> {
-    classify(input, |rule| rule.observed)
-}
-
-fn classify(
-    input: &ActionFactInputV1<'_>,
-    include: impl Fn(&ClassificationRule) -> bool,
-) -> Vec<ContextScoutIntentKindV1> {
     let facts = ActionFactContext::new(input);
     let mut intents = Vec::new();
     for rule in CLASSIFICATION_RULES {
-        if include(rule) && !intents.contains(&rule.intent) && (rule.matches)(&facts) {
+        if rule.observed && !intents.contains(&rule.intent) && (rule.matches)(&facts) {
             intents.push(rule.intent);
         }
     }
@@ -161,15 +145,11 @@ const CLASSIFICATION_RULES: &[ClassificationRule] = &[
     ClassificationRule {
         intent: ContextScoutIntentKindV1::Search,
         observed: true,
-        matches: |facts| facts.command.is_some_and(is_shell_search_command),
-    },
-    ClassificationRule {
-        intent: ContextScoutIntentKindV1::Search,
-        observed: true,
         matches: |facts| {
-            facts
-                .tool_name
-                .is_some_and(|name| matches_normalized(name, &["grep", "search"]))
+            facts.command.is_some_and(is_shell_search_command)
+                || facts
+                    .tool_name
+                    .is_some_and(|name| matches_normalized(name, &["grep", "search"]))
         },
     },
     ClassificationRule {
@@ -271,21 +251,19 @@ const CLASSIFICATION_RULES: &[ClassificationRule] = &[
     },
 ];
 
-pub fn is_single_file_read(input: &ActionFactInputV1<'_>) -> bool {
-    let is_read_tool = input
-        .tool_name
-        .is_some_and(|name| matches_normalized(name, &["readfile", "read_file", "read"]));
-    is_read_tool
+fn is_read_tool(name: &str) -> bool {
+    matches_normalized(name, &["readfile", "read_file", "read"])
+}
+
+fn is_single_file_read(input: &ActionFactInputV1<'_>) -> bool {
+    input.tool_name.is_some_and(is_read_tool)
         && input.file_path.is_some_and(|path| !path.is_empty())
         && input.command.unwrap_or_default().is_empty()
         && input.subagent_type.unwrap_or_default().is_empty()
 }
 
-pub fn is_tracedecay_tool_descriptor_read(input: &ActionFactInputV1<'_>) -> bool {
-    let is_read_tool = input
-        .tool_name
-        .is_some_and(|name| matches_normalized(name, &["readfile", "read_file", "read"]));
-    is_read_tool
+fn is_tracedecay_tool_descriptor_read(input: &ActionFactInputV1<'_>) -> bool {
+    input.tool_name.is_some_and(is_read_tool)
         && input.file_path.is_some_and(|path| {
             (path.contains("/tools/tracedecay_") || path.contains("\\tools\\tracedecay_"))
                 && std::path::Path::new(path)
@@ -298,7 +276,7 @@ pub fn is_tracedecay_tool_descriptor_read(input: &ActionFactInputV1<'_>) -> bool
 /// not enumerate a matcher value for semantic search, so the post-tool-use hook
 /// runs unmatched and this predicate recognizes the tool names Cursor has
 /// reported for it (`SemanticSearch`, `codebase_search`, `Codebase Search`).
-pub fn is_semantic_search_tool(input: &ActionFactInputV1<'_>) -> bool {
+fn is_semantic_search_tool(input: &ActionFactInputV1<'_>) -> bool {
     input.tool_name.is_some_and(|name| {
         matches_normalized(
             name,
@@ -312,10 +290,17 @@ pub fn is_semantic_search_tool(input: &ActionFactInputV1<'_>) -> bool {
     })
 }
 
-pub fn is_explore_subagent(input: &ActionFactInputV1<'_>) -> bool {
-    let is_subagent_tool = input.tool_name.is_some_and(|name| {
-        matches_normalized(name, &["subagent", "agent", "task", "subagentstart"])
-    });
+fn is_subagent_tool(normalized_name: &str) -> bool {
+    matches!(
+        normalized_name,
+        "subagent" | "agent" | "task" | "subagentstart"
+    )
+}
+
+fn is_explore_subagent(input: &ActionFactInputV1<'_>) -> bool {
+    let is_subagent_tool = input
+        .tool_name
+        .is_some_and(|name| is_subagent_tool(&normalize_name(name)));
     let is_explore_type = input
         .subagent_type
         .is_some_and(|kind| matches_normalized(kind, &["explore", "research", "code_research"]));
@@ -323,18 +308,11 @@ pub fn is_explore_subagent(input: &ActionFactInputV1<'_>) -> bool {
     is_subagent_tool && is_explore_type
 }
 
-pub fn is_subagent_context_handoff(input: &ActionFactInputV1<'_>) -> bool {
+fn is_subagent_context_handoff(input: &ActionFactInputV1<'_>) -> bool {
     let is_subagent_start = input.tool_name.is_some_and(|name| {
-        matches_normalized(
-            name,
-            &[
-                "subagent",
-                "agent",
-                "task",
-                "subagentstart",
-                "subagent_start",
-            ],
-        )
+        let name = normalize_name(name);
+        // The underscored spelling supplies handoff evidence only.
+        is_subagent_tool(&name) || name == "subagent_start"
     });
     is_subagent_start
         && input.prompt.is_some_and(|prompt| {
@@ -483,14 +461,15 @@ pub fn looks_like_pasted_diagnostic(text: &str) -> bool {
     )
 }
 
+fn is_edit_tool(name: &str) -> bool {
+    matches_normalized(name, &["write", "edit", "multiedit", "notebookedit"])
+}
+
 /// True when a Write/Edit event targets a harness-memory location where a
 /// durable fact belongs in `TraceDecay` memory instead: `*/.claude/**/memory/*.md`,
 /// any `MEMORY.md`, or any `CLAUDE.md`.
-pub fn is_memory_store_edit(input: &ActionFactInputV1<'_>) -> bool {
-    let is_edit_tool = input.tool_name.is_some_and(|name| {
-        matches_normalized(name, &["write", "edit", "multiedit", "notebookedit"])
-    });
-    is_edit_tool && input.file_path.is_some_and(is_harness_memory_path)
+fn is_memory_store_edit(input: &ActionFactInputV1<'_>) -> bool {
+    input.tool_name.is_some_and(is_edit_tool) && input.file_path.is_some_and(is_harness_memory_path)
 }
 
 /// Matches the harness-memory file locations that should route durable facts to
@@ -533,10 +512,7 @@ const REDUNDANCY_EDIT_MIN_LINES: usize = 8;
 /// spamming), and `O(len(edit_text))`: pure string scanning over the added text
 /// already in hand, with no AST parsing and no file I/O.
 pub fn is_redundancy_candidate_edit(input: &ActionFactInputV1<'_>) -> bool {
-    let is_edit_tool = input.tool_name.is_some_and(|name| {
-        matches_normalized(name, &["write", "edit", "multiedit", "notebookedit"])
-    });
-    if !is_edit_tool {
+    if !input.tool_name.is_some_and(is_edit_tool) {
         return false;
     }
     let (Some(path), Some(text)) = (input.file_path, input.edit_text) else {
@@ -1149,13 +1125,16 @@ pub fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| text.contains(needle))
 }
 
-pub fn matches_normalized(value: &str, expected: &[&str]) -> bool {
-    let normalized = value
+fn matches_normalized(value: &str, expected: &[&str]) -> bool {
+    expected.contains(&normalize_name(value).as_str())
+}
+
+fn normalize_name(value: &str) -> String {
+    value
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect::<String>()
-        .to_ascii_lowercase();
-    expected.iter().any(|candidate| normalized == *candidate)
+        .to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -1200,19 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn facts_follow_classification_priority_without_repeats() {
-        let facts = action_facts(&input(
-            None,
-            None,
-            Some("who calls setup_project and which tests depend on it?"),
-        ));
-        assert_eq!(
-            facts,
-            vec![
-                ContextScoutIntentKindV1::CallGraph,
-                ContextScoutIntentKindV1::Impact
-            ]
-        );
+    fn classification_prioritizes_call_graph_and_emits_one_search_fact() {
         assert_eq!(
             first_action_fact(&input(
                 None,
@@ -1221,13 +1188,13 @@ mod tests {
             )),
             Some(ContextScoutIntentKindV1::CallGraph)
         );
-        let search = action_facts(&input(Some("Grep"), Some("rg -n foo src"), None));
+        let search = observed_action_facts(&input(Some("Grep"), Some("rg -n foo src"), None));
         assert_eq!(search, vec![ContextScoutIntentKindV1::Search]);
     }
 
     #[test]
     fn empty_input_has_no_fact() {
-        assert!(action_facts(&ActionFactInputV1::default()).is_empty());
+        assert!(observed_action_facts(&ActionFactInputV1::default()).is_empty());
         assert_eq!(first_action_fact(&ActionFactInputV1::default()), None);
     }
 
@@ -1246,24 +1213,69 @@ mod tests {
 
     #[test]
     fn edit_facts_need_the_edit_tool() {
-        let memory = ActionFactInputV1 {
-            tool_name: Some("Write"),
-            file_path: Some("/repo/CLAUDE.md"),
-            ..ActionFactInputV1::default()
+        let facts = |tool_name| {
+            observed_action_facts(&ActionFactInputV1 {
+                tool_name: Some(tool_name),
+                file_path: Some("/repo/CLAUDE.md"),
+                ..ActionFactInputV1::default()
+            })
         };
-        assert_eq!(
-            first_action_fact(&memory),
-            Some(ContextScoutIntentKindV1::MemoryStore)
-        );
-        let read = ActionFactInputV1 {
-            tool_name: Some("Read"),
-            file_path: Some("/repo/CLAUDE.md"),
-            ..ActionFactInputV1::default()
+        for name in ["Write", "Edit", "MultiEdit", "Notebook Edit"] {
+            assert_eq!(facts(name), vec![ContextScoutIntentKindV1::MemoryStore]);
+        }
+        assert_eq!(facts("read_file"), vec![ContextScoutIntentKindV1::FileRead]);
+        assert!(facts("tracedecay_fact_store_add").is_empty());
+    }
+
+    #[test]
+    fn observed_search_accepts_native_semantic_tool_spellings() {
+        for name in [
+            "SemanticSearch",
+            "semantic_search",
+            "Codebase Search",
+            "codebase_search",
+        ] {
+            assert_eq!(
+                observed_action_facts(&input(Some(name), None, None)),
+                vec![ContextScoutIntentKindV1::SemanticSearch]
+            );
+        }
+        assert!(observed_action_facts(&input(Some("tracedecay_context"), None, None)).is_empty());
+    }
+
+    #[test]
+    fn subagent_facts_preserve_tool_spelling_role_and_handoff_evidence() {
+        let facts = |name, role, prompt| {
+            let mut event = input(Some(name), None, prompt);
+            event.subagent_type = role;
+            observed_action_facts(&event)
         };
+        let handoff = Some("Give the subagent context");
+        for (name, role) in [
+            ("Task", "Code_Research"),
+            ("Agent", "Explore"),
+            ("SubagentStart", "research"),
+            ("Subagent", "explore"),
+        ] {
+            assert_eq!(
+                facts(name, Some(role), handoff),
+                vec![
+                    ContextScoutIntentKindV1::ExploreSubagent,
+                    ContextScoutIntentKindV1::SubagentStartContext
+                ]
+            );
+        }
+        for (name, role) in [("subagent_start", "explore"), ("Agent", "review")] {
+            assert_eq!(
+                facts(name, Some(role), handoff),
+                vec![ContextScoutIntentKindV1::SubagentStartContext]
+            );
+        }
         assert_eq!(
-            first_action_fact(&read),
-            Some(ContextScoutIntentKindV1::FileRead)
+            facts("Task", Some("Explore"), None),
+            vec![ContextScoutIntentKindV1::ExploreSubagent]
         );
+        assert!(facts("Bash", Some("Explore"), handoff).is_empty());
     }
 
     #[test]
@@ -1273,7 +1285,7 @@ mod tests {
             None,
             Some("do not investigate impact or find callers"),
         );
-        assert!(!action_facts(&prompt).is_empty());
+        assert!(first_action_fact(&prompt).is_some());
         assert!(observed_action_facts(&prompt).is_empty());
         assert!(
             observed_action_facts(&input(

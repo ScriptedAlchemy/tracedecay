@@ -84,9 +84,6 @@ fn settled_snapshot(operation_id: &str, started_at: i64) -> ManagedTestRunSnapsh
     let outcome = outcome(started_at);
     ManagedTestRunSnapshot {
         operation_id: operation_id.to_owned(),
-        head_commit_id: Some(head()),
-        code_generation_id: Some(generation()),
-        document_content_digests: BTreeMap::from([(DOCUMENT.to_owned(), digest("a"))]),
         deadline: deadline(),
         results: outcome.results,
         completed: 3,
@@ -138,7 +135,7 @@ async fn an_executing_run_reports_live_progress_until_its_outcome_is_recorded() 
         .record_managed_test_run_start(&start(&operation_id, 1_000))
         .await
         .expect("record start");
-    emitter.progress(2, Some(3)).await.expect("progress");
+    emitter.progress(2, None).await.expect("progress");
     let reader = CanonicalManagedTestRunReader::new(store.clone(), events);
 
     assert_eq!(
@@ -201,6 +198,32 @@ async fn a_root_without_a_recorded_run_is_unrecorded() {
     assert_eq!(
         reader.latest_current(&current()).await,
         ManagedTestRunReadOutcome::Unavailable(ManagedTestRunUnavailableReason::Unrecorded)
+    );
+}
+
+#[tokio::test]
+async fn a_recorded_run_without_source_identity_is_unavailable() {
+    let harness = RegisteredGlobalDbHarness::open("managed-test-run-reader-unbound").await;
+    let store = harness.registered.clone();
+    store
+        .record_managed_test_run_start(&ManagedTestRunStartV1 {
+            head_commit_id: None,
+            code_generation_id: None,
+            ..start("run-unbound", 1_000)
+        })
+        .await
+        .expect("record start");
+    store
+        .record_managed_test_run_outcome("run-unbound", &outcome(1_000))
+        .await
+        .expect("record outcome");
+    let reader = CanonicalManagedTestRunReader::new(store, OperationEventAuthority::default());
+
+    assert_eq!(
+        reader.latest_current(&current()).await,
+        ManagedTestRunReadOutcome::Unavailable(
+            ManagedTestRunUnavailableReason::RetainedHeadUnbound
+        )
     );
 }
 

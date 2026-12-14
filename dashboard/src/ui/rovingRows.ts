@@ -7,11 +7,16 @@ import type { KeyboardEvent } from 'react';
  * movement keys, arrows, Home, End and Page keys, so a keyboard reader can
  * move through a result list without tabbing every row. The container's
  * `onKeyDown` hands its element and the event here; the handler moves focus
- * and consumes the key only when it recognised one.
+ * and consumes the key only when it recognised one. A container whose rows sit
+ * beside other buttons names the rows with `selector`.
  */
-export function rovingRowsKeyDown(container: HTMLElement | null, event: KeyboardEvent): void {
+export function rovingRowsKeyDown(
+  container: HTMLElement | null,
+  event: KeyboardEvent,
+  selector = 'button',
+): void {
   if (!container) return;
-  const rows = [...container.querySelectorAll<HTMLButtonElement>('button')];
+  const rows = [...container.querySelectorAll<HTMLButtonElement>(selector)];
   if (rows.length === 0) return;
   const active = document.activeElement;
   const current = active instanceof HTMLButtonElement ? rows.indexOf(active) : -1;

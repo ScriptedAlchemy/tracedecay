@@ -5,8 +5,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use futures_util::TryFutureExt;
 
@@ -121,6 +121,90 @@ fn log_startup_phase(started: Instant, phase: &str) {
     );
 }
 
+/// How often a startup phase that has not finished reports itself again.
+const STARTUP_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Progress must continue when a synchronous bootstrap step blocks a runtime
+/// worker. The reporter exits when the bootstrap drops its only sender.
+struct StartupProgress {
+    started: Instant,
+    phases: Option<mpsc::Sender<(&'static str, Instant)>>,
+    reporter: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StartupProgress {
+    fn start() -> Self {
+        Self::with_reporter(STARTUP_PROGRESS_INTERVAL, |fields| {
+            log_daemon_event("daemon_startup_progress", fields);
+        })
+    }
+
+    fn with_reporter(
+        interval: Duration,
+        report: impl Fn(&[(&str, String)]) + Send + 'static,
+    ) -> Self {
+        let started = Instant::now();
+        let (phases, updates) = mpsc::channel::<(&'static str, Instant)>();
+        let reporter = std::thread::Builder::new()
+            .name("tracedecay-startup-progress".to_owned())
+            .spawn(move || {
+                let Ok(mut current) = updates.recv() else {
+                    return;
+                };
+                loop {
+                    match updates.recv_timeout(interval) {
+                        Ok(next) => {
+                            current = next;
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    let (phase, phase_started) = current;
+                    report(&[
+                        ("pid", std::process::id().to_string()),
+                        ("phase", phase.to_owned()),
+                        (
+                            "phase_elapsed_ms",
+                            phase_started.elapsed().as_millis().to_string(),
+                        ),
+                        ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                    ]);
+                }
+            })
+            .inspect_err(|error| {
+                log_daemon_event(
+                    "daemon_startup_progress_unavailable",
+                    &[("error", error.to_string())],
+                );
+            })
+            .ok();
+        Self {
+            started,
+            phases: reporter.as_ref().map(|_| phases),
+            reporter,
+        }
+    }
+
+    fn enter(&self, phase: &'static str) {
+        if let Some(phases) = &self.phases {
+            let _ = phases.send((phase, Instant::now()));
+        }
+        log_startup_phase(self.started, phase);
+    }
+}
+
+impl Drop for StartupProgress {
+    fn drop(&mut self) {
+        drop(self.phases.take());
+        if let Some(reporter) = self.reporter.take()
+            && reporter.join().is_err()
+        {
+            log_daemon_event("daemon_startup_progress_failed", &[]);
+        }
+    }
+}
+
 #[cfg(unix)]
 pub fn run_foreground(
     profile: tracedecay_runtime_core::config::ProfileRoot,
@@ -152,8 +236,9 @@ async fn run_foreground_loopback(
     _socket_path: PathBuf,
     remote_tls: Option<RemoteBrainTlsConfig>,
 ) -> Result<()> {
-    let bootstrap_started = Instant::now();
-    log_startup_phase(bootstrap_started, "acquire_lifecycle_lease");
+    let startup = StartupProgress::start();
+    let bootstrap_started = startup.started;
+    startup.enter("acquire_lifecycle_lease");
     let profile_root = profile.data_dir().to_path_buf();
     let catalog_prewarm = native_runtime::spawn_blocking(move || {
         prewarm_static_daemon_bootstrap_catalog(bootstrap_started);
@@ -168,10 +253,10 @@ async fn run_foreground_loopback(
             )
         }
     }?;
-    log_startup_phase(bootstrap_started, "acquire_daemon_authority");
+    startup.enter("acquire_daemon_authority");
     let mut authority =
         authority::DaemonAuthority::acquire(&profile_root, &requested, binary_version()?)?;
-    log_startup_phase(bootstrap_started, "prepare_profile_owners");
+    startup.enter("prepare_profile_owners");
     let _database_scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
         &profile_root,
         authority.record().epoch,
@@ -192,15 +277,16 @@ async fn run_foreground_loopback(
         invocation: invocation.clone(),
         project_open_gates: Arc::clone(&project_open_gates),
     };
-    if !prepare_profile(&deletion_owners, catalog_prewarm, bootstrap_started).await? {
+    if !Box::pin(prepare_profile(&deletion_owners, catalog_prewarm, &startup)).await? {
         return Ok(());
     }
-    log_startup_phase(bootstrap_started, "bind_daemon_endpoint");
+    startup.enter("bind_daemon_endpoint");
     let listener = bind_loopback_listener(&mut authority, bootstrap_started).await?;
-    log_startup_phase(bootstrap_started, "bind_http_application");
+    startup.enter("bind_http_application");
     let (http_application_registry, http_application_service) =
         bind_loopback_http_application(&mut authority, &deletion_owners, remote_tls.as_ref())
             .await?;
+    startup.enter("start_runtime_owners");
     let lifecycle = DaemonLifecycle::default();
     let maintenance = spawn_loopback_maintenance(&profile_root, &deletion_owners).await;
     let lateness_canary = spawn_lateness_canary();
@@ -215,6 +301,7 @@ async fn run_foreground_loopback(
         profile.clone(),
     );
     let shutdown_signals = ShutdownSignals::listen()?;
+    drop(startup);
     log_daemon_event(
         "daemon_ready",
         &[(
@@ -277,12 +364,13 @@ async fn spawn_loopback_maintenance(
 async fn prepare_profile(
     owners: &remote_deletion::RemoteDeletionRuntimeOwners,
     catalog_prewarm: futures_util::future::BoxFuture<'static, std::result::Result<(), String>>,
-    bootstrap_started: Instant,
+    startup: &StartupProgress,
 ) -> Result<bool> {
-    log_startup_phase(bootstrap_started, "check_remote_account_deletion");
+    startup.enter("check_remote_account_deletion");
     if let remote_deletion::RemoteDeletionBootMode::DeletionOnly(receipt) =
         remote_deletion::resume_remote_account_deletion_for_boot(owners).await?
     {
+        startup.enter("wait_for_catalog_prewarm");
         log_catalog_prewarm_task(catalog_prewarm.await);
         log_daemon_event(
             "remote_account_deletion_resume",
@@ -290,12 +378,13 @@ async fn prepare_profile(
         );
         return Ok(false);
     }
-    log_startup_phase(bootstrap_started, "load_profile_session_worker_plan");
+    startup.enter("load_profile_session_worker_plan");
     let (worker_plan, catalog_prewarm) = tokio::join!(
         async {
             let result =
                 install_profile_worker_plan(&owners.administration, &owners.invocation).await;
-            log_startup_phase(bootstrap_started, "profile_session_worker_plan_finished");
+            log_startup_phase(startup.started, "profile_session_worker_plan_finished");
+            startup.enter("wait_for_catalog_prewarm");
             result
         },
         catalog_prewarm
@@ -825,8 +914,9 @@ async fn run_foreground_unix(
     socket_path: PathBuf,
     remote_tls: Option<RemoteBrainTlsConfig>,
 ) -> Result<DaemonRunEnd> {
-    let bootstrap_started = Instant::now();
-    log_startup_phase(bootstrap_started, "acquire_lifecycle_lease");
+    let startup = StartupProgress::start();
+    let bootstrap_started = startup.started;
+    startup.enter("acquire_lifecycle_lease");
     let profile_root = profile.data_dir().to_path_buf();
     let catalog_prewarm = native_runtime::spawn_blocking(move || {
         prewarm_static_daemon_bootstrap_catalog(bootstrap_started);
@@ -841,10 +931,10 @@ async fn run_foreground_unix(
             )
         }
     }?;
-    log_startup_phase(bootstrap_started, "acquire_daemon_authority");
+    startup.enter("acquire_daemon_authority");
     let mut authority =
         authority::DaemonAuthority::acquire(&profile_root, &endpoint, binary_version()?)?;
-    log_startup_phase(bootstrap_started, "prepare_profile_owners");
+    startup.enter("prepare_profile_owners");
     let _database_scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
         &profile_root,
         authority.record().epoch,
@@ -864,10 +954,10 @@ async fn run_foreground_unix(
         invocation: engine.invocation.clone(),
         project_open_gates: Arc::clone(&engine.project_open_gates),
     };
-    if !prepare_profile(&deletion_owners, catalog_prewarm, bootstrap_started).await? {
+    if !Box::pin(prepare_profile(&deletion_owners, catalog_prewarm, &startup)).await? {
         return Ok(DaemonRunEnd::Stopped);
     }
-    log_startup_phase(bootstrap_started, "prepare_socket");
+    startup.enter("prepare_socket");
     let socket_path = match authority.endpoint() {
         tracedecay_daemon_protocol::DaemonEndpoint::Unix(path) => path.clone(),
         tracedecay_daemon_protocol::DaemonEndpoint::Loopback(_) => {
@@ -901,7 +991,7 @@ async fn run_foreground_unix(
     }
     prepare_socket_path(&authority).await?;
 
-    log_startup_phase(bootstrap_started, "bind_daemon_endpoint");
+    startup.enter("bind_daemon_endpoint");
     let (listener, bound_endpoint) = tracing::Instrument::instrument(
         tracedecay_daemon_protocol::BrokerListener::bind(authority.endpoint()),
         tracing::trace_span!("daemon.bootstrap.listener_bind"),
@@ -919,7 +1009,7 @@ async fn run_foreground_unix(
             ),
         ],
     );
-    log_startup_phase(bootstrap_started, "bind_http_application");
+    startup.enter("bind_http_application");
     install_http_application_cold_resolver(
         &http_application_registry,
         engine.store_administration.clone(),
@@ -955,6 +1045,7 @@ async fn run_foreground_unix(
             &[("endpoint", format!("https://{endpoint}/remote/"))],
         );
     }
+    startup.enter("start_runtime_owners");
     let sync_config = tracedecay_configuration::SyncConfig::default();
     let maintenance = maintenance::MaintenanceCoordinator::spawn(
         profile_root.clone(),
@@ -1043,6 +1134,7 @@ async fn run_foreground_unix(
             None => std::future::pending::<()>().await,
         }
     });
+    drop(startup);
     log_daemon_event(
         "daemon_ready",
         &[(
@@ -1406,6 +1498,41 @@ async fn prepare_socket_path(authority: &authority::DaemonAuthority) -> Result<(
 mod tests {
     #[cfg(unix)]
     use super::*;
+
+    #[test]
+    fn a_long_startup_phase_keeps_reporting_until_startup_ends() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (send, reports) = mpsc::channel();
+        let startup =
+            super::StartupProgress::with_reporter(Duration::from_millis(10), move |fields| {
+                let report = fields
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                    .collect::<std::collections::HashMap<_, _>>();
+                send.send(report).unwrap();
+            });
+        startup.enter("load_profile_session_worker_plan");
+        let mut previous = 0;
+        for _ in 0..2 {
+            let report = reports
+                .recv_timeout(Duration::from_secs(10))
+                .expect("progress");
+            assert_eq!(report["phase"], "load_profile_session_worker_plan");
+            assert_eq!(report["pid"], std::process::id().to_string());
+            let phase_elapsed = report["phase_elapsed_ms"].parse::<u128>().unwrap();
+            let elapsed = report["elapsed_ms"].parse::<u128>().unwrap();
+            assert!(
+                previous < phase_elapsed && phase_elapsed <= elapsed,
+                "{report:?}"
+            );
+            previous = phase_elapsed;
+        }
+        drop(startup);
+        while reports.try_recv().is_ok() {}
+        assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
 
     #[cfg(unix)]
     #[test]

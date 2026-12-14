@@ -20,7 +20,8 @@ use tracedecay_domain::{
     ObservationSourceIdentityV1, ObservationSourceRangeV1, PayloadReferenceV1,
     ProjectionGenerationId, ProviderId, RetentionClass, RetrievalAnchorId, SanitizationReceiptId,
     SanitizationReceiptRefV1, SanitizationReceiptV1, SanitizerDispositionV1, SensitivityV1,
-    SessionId, TemporalModeV1, UtcMicros, derive_exact_observation_anchor_id,
+    SessionId, TemporalCandidateChannelV1, TemporalModeV1, UtcMicros,
+    derive_exact_observation_anchor_id,
 };
 use tracedecay_lcm::contracts::{LcmDataFreshness, LcmRetrievalOutcome};
 use tracedecay_session_temporal_store::SessionTemporalAccess;
@@ -34,8 +35,10 @@ use tracedecay_temporal_query::context::{CompactContext, ContextBudget};
 use tracedecay_temporal_query::execution::BindingDigest;
 use tracedecay_temporal_query::ranking::{DiversityLimits, RankedCandidate, RetrieverContribution};
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-use tracedecay_temporal_query::snapshot::{KernelVersions, TemporalWatermarks};
-use tracedecay_temporal_query::snapshot::{TemporalAuthorizedRoot, TemporalSnapshotRequest};
+use tracedecay_temporal_query::snapshot::{
+    KernelVersions, TemporalAuthorizedRoot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
+};
 use tracedecay_temporal_query::{TemporalHydratedResult, TemporalKernelResult};
 use tracedecay_tool_catalog::{CapabilityId, SchemaId, UseCaseId};
 
@@ -67,7 +70,7 @@ fn real_page_snapshot(
 ) -> TemporalExecutionSnapshot {
     TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            SessionId::new(session_id).expect("session"),
+            TemporalRetrievalScope::Session(SessionId::new(session_id).expect("session")),
             test_binding_digest("root.page"),
             test_binding_digest(&format!("request.page.{session_id}")),
             test_binding_digest(&format!("access.page.{session_id}")),
@@ -96,6 +99,7 @@ fn real_page_snapshot(
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }
@@ -438,7 +442,7 @@ async fn fifty_real_page_results_use_one_registered_frozen_snapshot() {
     summary.stable_id = "summary.page.25".to_owned();
     summary.evidence_role = Some("summary".to_owned());
     summary.contributions = vec![RetrieverContribution {
-        channel: tracedecay_temporal_query::candidates::CandidateChannel::Summary,
+        channel: TemporalCandidateChannelV1::Summary,
         source: Some(summary_fixture.provider.clone()),
         retriever_record_id: "summary.page.25".to_owned(),
         retriever_ordinal: 0,
@@ -1273,7 +1277,7 @@ async fn session_lookup_cursor_pages_only_the_request_that_minted_it() {
         invalid
     );
     let internal = SessionTemporalQuery::new(
-        SessionId::new(session_id).expect("session"),
+        SessionRetrievalScope::Session(SessionId::new(session_id).expect("session")),
         None,
         "",
         None,
@@ -1394,7 +1398,7 @@ async fn require_fresh_without_a_refresh_worker_is_refused_as_worker_missing() {
             .expect("registered retrieval service");
     let context = admitted_lookup_context(scope);
     let query = SessionTemporalQuery::new(
-        SessionId::new(&session_id).expect("session identity"),
+        SessionRetrievalScope::Session(SessionId::new(&session_id).expect("session identity")),
         None,
         "",
         None,
@@ -1505,7 +1509,7 @@ async fn require_fresh_with_a_current_refresh_worker_is_not_refused_as_worker_mi
     .expect("registered retrieval service");
     let context = admitted_lookup_context(scope);
     let query = SessionTemporalQuery::new(
-        SessionId::new(&session_id).expect("session identity"),
+        SessionRetrievalScope::Session(SessionId::new(&session_id).expect("session identity")),
         None,
         "",
         None,
@@ -1577,7 +1581,9 @@ async fn empty_answer_is_stale_until_historical_catch_up_is_current() {
         )
         .expect("registered retrieval service");
         let query = SessionTemporalQuery::new(
-            SessionId::new("session.empty.catch-up").expect("session identity"),
+            SessionRetrievalScope::Session(
+                SessionId::new("session.empty.catch-up").expect("session identity"),
+            ),
             None,
             "",
             None,
@@ -1614,7 +1620,7 @@ async fn empty_answer_is_stale_until_historical_catch_up_is_current() {
 
 fn admitted_session_query(session_id: &str, provider: Option<&str>) -> SessionTemporalQuery {
     SessionTemporalQuery::new(
-        SessionId::new(session_id).expect("session identity"),
+        SessionRetrievalScope::Session(SessionId::new(session_id).expect("session identity")),
         provider.map(str::to_owned),
         "",
         None,
@@ -1801,7 +1807,7 @@ async fn small_lookup_reads_a_session_larger_than_the_response_budget() {
     let session = SessionId::new(session_id).expect("large session identity");
     let page_query = |limit: usize, cursor: Option<String>| {
         SessionTemporalQuery::new(
-            session.clone(),
+            SessionRetrievalScope::Session(session.clone()),
             None,
             "",
             cursor,
@@ -1964,7 +1970,7 @@ async fn session_lookup_cursor_walk_is_exact_at_the_page_boundaries() {
         let mut pages = 0usize;
         loop {
             let query = SessionTemporalQuery::new(
-                session.clone(),
+                SessionRetrievalScope::Session(session.clone()),
                 None,
                 "",
                 cursor.take(),

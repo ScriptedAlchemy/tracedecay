@@ -2,13 +2,11 @@
 //!
 //! Dashboard and daemon-service both commit the same store-open → mutation →
 //! grant → persist path. The grant is issued by the caller; this module owns
-//! the store-backed mutation, commit, and typed error mapping so those steps
-//! cannot diverge.
+//! the store-backed mutation and commit so those steps cannot diverge.
 
 use tracedecay_domain::configuration::{
     CodeIndexWorkerSelectionV1, ConfigurationRevisionId, UserProfileId,
 };
-use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_global_db::RegisteredGlobalDb;
 use tracedecay_global_db::configuration::contracts::types::{
     ConfigurationError, ConfigurationMutationAuthority, DirectConfigurationMutation,
@@ -44,19 +42,4 @@ pub async fn commit_profile_code_index_worker_selection(
     store
         .commit_selection(authority, selection, expected_revision)
         .await
-}
-
-/// Map store/control-plane errors onto the typed daemon configuration failure.
-///
-/// `ResetRequired` stays a reset; every other store failure is a configuration
-/// authority miss. Callers must not add a catch-all that collapses those.
-pub fn map_profile_worker_configuration_error(error: ConfigurationError) -> TraceDecayError {
-    match error {
-        ConfigurationError::ResetRequired { reason } => {
-            TraceDecayError::reset_required("configuration", reason)
-        }
-        error => TraceDecayError::Config {
-            message: format!("configuration authority unavailable: {error}"),
-        },
-    }
 }

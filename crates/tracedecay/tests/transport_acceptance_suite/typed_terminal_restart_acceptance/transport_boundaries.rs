@@ -737,12 +737,11 @@ fn partial_effect_survives_http_mcp_and_both_sdks_across_restart() {
     // Every committed part of every partial effect is still durably present:
     // the committed half of each committed_receipt outlived the process that
     // reported it.
-    let (search_status, search_body) = post_application(
+    let (search_status, search_body) = post_application_once_admitted(
         &mount,
         &identity,
         "/application/retained/fact_store_search",
         &json!({ "query": MARKER_QUERY }),
-        None,
     );
     assert_eq!(
         search_status, 200,

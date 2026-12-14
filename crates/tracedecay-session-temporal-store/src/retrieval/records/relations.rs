@@ -1,9 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use tracedecay_domain::{MessageOccurrenceIdV1, SessionId};
+use tracedecay_domain::{MessageOccurrenceIdV1, SessionId, TemporalCandidateChannelV1};
 use tracedecay_graph_db::GraphCancellation;
-use tracedecay_temporal_query::candidates::CandidateChannel;
 use tracedecay_temporal_query::execution::ExecutionControl;
 use tracedecay_temporal_query::execution::{ReadBudgetAccounting, TemporalPortError};
 use tracedecay_temporal_query::paging::PageRequest;
@@ -359,7 +358,7 @@ fn plan_candidate(
     let occurrence_id = if names_summary_record(candidate)
         || matches!(
             candidate.channel,
-            CandidateChannel::Span | CandidateChannel::Burst
+            TemporalCandidateChannelV1::Span | TemporalCandidateChannelV1::Burst
         ) {
         None
     } else {
@@ -388,19 +387,19 @@ const SUMMARY_EVIDENCE_ROLE: &str = "summary";
 /// occurrence identity whose logical copies could be loaded.
 fn names_summary_record(candidate: &RankingCandidate) -> bool {
     match candidate.channel {
-        CandidateChannel::Summary => true,
-        CandidateChannel::Anchor => {
+        TemporalCandidateChannelV1::Summary => true,
+        TemporalCandidateChannelV1::Anchor => {
             candidate.evidence_role.as_deref() == Some(SUMMARY_EVIDENCE_ROLE)
         }
-        CandidateChannel::Scope
-        | CandidateChannel::ExactMessage
-        | CandidateChannel::Phrase
-        | CandidateChannel::Entity
-        | CandidateChannel::Time
-        | CandidateChannel::Lexical
-        | CandidateChannel::LexicalRelaxed
-        | CandidateChannel::Span
-        | CandidateChannel::Burst => false,
+        TemporalCandidateChannelV1::Scope
+        | TemporalCandidateChannelV1::ExactMessage
+        | TemporalCandidateChannelV1::Phrase
+        | TemporalCandidateChannelV1::Entity
+        | TemporalCandidateChannelV1::Time
+        | TemporalCandidateChannelV1::Lexical
+        | TemporalCandidateChannelV1::LexicalRelaxed
+        | TemporalCandidateChannelV1::Span
+        | TemporalCandidateChannelV1::Burst => false,
     }
 }
 

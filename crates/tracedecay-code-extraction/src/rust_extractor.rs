@@ -14,19 +14,14 @@ use crate::extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedImportEvidenceV1, ExtractionArtifactV1,
     ImportNamespaceV1, ImportReexportScopeV1, import_module_kind,
 };
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{ShadowedCallNames, find_direct_child_by_kind, record_binding_pattern};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, SourceSpan,
-    UnmodeledImportShapeV1, UnresolvedRef, Visibility, generate_node_id,
+    UnmodeledImportShapeV1, UnresolvedRef, Visibility,
 };
 
 /// Extracts code graph nodes and edges from Rust source files using tree-sitter.
 pub struct RustExtractor;
-
-#[derive(Default)]
-struct ShadowedCallNames {
-    names: Vec<String>,
-}
 
 /// The names one block's or inline module's `use` declarations bind.
 struct UseScope {
@@ -252,32 +247,7 @@ impl RustExtractor {
         let mut state = ExtractionState::new(file_path, source);
         state.root_modules = Self::root_module_names(&mut state, tree.root_node());
 
-        let file_node = Node {
-            id: generate_node_id(file_path, &NodeKind::File, file_path, 0),
-            kind: NodeKind::File,
-            name: file_path.to_string(),
-            qualified_name: file_path.to_string(),
-            file_path: file_path.to_string(),
-            start_line: 0,
-            attrs_start_line: 0,
-            end_line: crate::common::file_end_line(source, tree),
-            start_column: 0,
-            end_column: 0,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
+        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
         let file_node_id = file_node.id.clone();
         state.nodes.push(file_node);
         state.node_stack.push((file_path.to_string(), file_node_id));
@@ -2422,11 +2392,7 @@ impl RustExtractor {
     ) {
         let mut shadows = ShadowedCallNames::default();
         Self::collect_shadowed_names(state, function, function, &mut shadows);
-        state.unresolved_refs.retain(|reference| {
-            reference.from_node_id != fn_node_id
-                || reference.reference_kind != EdgeKind::Calls
-                || !shadows.names.contains(&reference.reference_name)
-        });
+        shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
     }
 
     /// A `use` inside a block binds its names for that whole block, nested
@@ -2723,12 +2689,12 @@ impl RustExtractor {
             "parameter" | "let_declaration" | "for_expression"
         ) && let Some(pattern) = node.child_by_field_name("pattern")
         {
-            Self::record_binding_pattern(state, pattern, shadows);
+            record_binding_pattern(pattern, state.source, shadows);
         }
         if node.kind() == "closure_expression"
             && let Some(parameters) = node.child_by_field_name("parameters")
         {
-            Self::record_binding_pattern(state, parameters, shadows);
+            record_binding_pattern(parameters, state.source, shadows);
         }
         if node != function && node.kind() == "function_item" {
             return;
@@ -2737,29 +2703,6 @@ impl RustExtractor {
         if cursor.goto_first_child() {
             loop {
                 Self::collect_shadowed_names(state, cursor.node(), function, shadows);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
-    }
-
-    fn record_binding_pattern(
-        state: &ExtractionState<'_>,
-        pattern: TsNode<'_>,
-        shadows: &mut ShadowedCallNames,
-    ) {
-        if pattern.kind() == "identifier" {
-            shadows.names.push(state.node_text(pattern).to_owned());
-            return;
-        }
-        // Only walk the parser's binding field. Destructuring property and
-        // default-value subtrees may add names, deliberately withholding an
-        // ambiguous edge rather than inventing one.
-        let mut cursor = pattern.walk();
-        if cursor.goto_first_child() {
-            loop {
-                Self::record_binding_pattern(state, cursor.node(), shadows);
                 if !cursor.goto_next_sibling() {
                     break;
                 }

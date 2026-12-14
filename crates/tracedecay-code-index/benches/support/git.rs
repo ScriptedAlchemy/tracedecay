@@ -8,8 +8,8 @@ use tempfile::TempDir;
 use tracedecay_domain::UtcMicros;
 use tracedecay_graph_db::{
     GraphDbOwnerAttachmentV1, GraphDbOwnerRegistrationV1, GraphDbRegistration, GraphDbRegistry,
-    GraphDbRegistryConfig, GraphGenerationManifest, GraphIdempotencyKey, NeverCancelled,
-    VerifiedGraphSnapshot,
+    GraphDbRegistryConfig, GraphGenerationManifest, GraphIdempotencyKey,
+    GraphPublicationPreparationV1, NeverCancelled, VerifiedGraphSnapshot,
 };
 use tracedecay_rusqlite_runtime::{
     ExactSqlOnlyStorageOperationV1, ExistingWriterLocator, PersistentWriter,
@@ -246,16 +246,29 @@ impl PersistentGitGraph {
         let publish_context =
             GraphPublicationOperationContextV1::new(&publish_control, &publish_probe)
                 .expect("benchmark publication context is valid");
-        let commit = self
+        let registration = self.registration();
+        let preparation = self
             .registry
-            .publish_verified(
-                self.registration(),
+            .prepare_verified_publication(
+                registration.clone(),
                 &mut self.authority,
                 &publish_context,
                 &key,
                 Some(manifest.into()),
             )
-            .expect("benchmark generation publishes and verifies");
+            .expect("benchmark generation prepares for publication");
+        let commit = match preparation {
+            GraphPublicationPreparationV1::Settled(commit) => *commit,
+            GraphPublicationPreparationV1::Proven(proven) => self
+                .registry
+                .complete_verified_publication(
+                    registration,
+                    &mut self.authority,
+                    &publish_context,
+                    *proven,
+                )
+                .expect("benchmark generation publishes and verifies"),
+        };
         self.latest_head = Some(commit.head);
         self.latest_projection = Some(key.projection);
         commit.snapshot

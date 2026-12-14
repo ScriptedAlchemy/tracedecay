@@ -239,12 +239,6 @@ pub trait GitIndexTransactionStore: Sync {
         observed_at: UtcMicros,
     ) -> impl Future<Output = GitIndexTransactionStoreResult<GitIndexPreviewInputReadV1>> + Send;
 
-    fn purge_expired_preview_inputs(
-        &self,
-        observed_at: UtcMicros,
-        limit: usize,
-    ) -> impl Future<Output = GitIndexTransactionStoreResult<usize>> + Send;
-
     fn save_preview(
         &self,
         preview: GitIndexPreviewV1,

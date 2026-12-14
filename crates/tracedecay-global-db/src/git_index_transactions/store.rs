@@ -12,14 +12,13 @@ use tracedecay_store::{
     MAX_GIT_INDEX_PREVIEW_INPUT_BYTES, MAX_GIT_INDEX_PREVIEW_INPUT_GC_BATCH,
 };
 
-use crate::RegisteredGlobalDb;
 use crate::sqlite_persist::{
     ReplayPresence, commit_outcome, replay_if_equal, require_absent_or_equal,
     require_inserted_or_active, require_single_cas_row,
 };
+use crate::{RegisteredGlobalDb, RegisteredGlobalDbWriteTransaction};
+use tracedecay_runtime_core::db::DatabaseEngineReadSnapshot;
 use tracedecay_runtime_core::db::engine::{Executor, QueryExecutor, Row, params};
-
-use super::database::{GitMutationDatabase, GitMutationReadSnapshot, GitMutationWriteTransaction};
 
 /// Async canonical-store adapter for Git index transaction state.
 ///
@@ -27,7 +26,7 @@ use super::database::{GitMutationDatabase, GitMutationReadSnapshot, GitMutationW
 /// opens a database or derives a path. Every mutation owns one `IMMEDIATE`
 /// transaction from that runtime through commit or rollback.
 pub struct GlobalDbGitIndexTransactionStore<'db> {
-    db: GitMutationDatabase<'db>,
+    db: &'db RegisteredGlobalDb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,9 +37,7 @@ pub struct GitIndexPreviewInputGcResult {
 
 impl<'db> GlobalDbGitIndexTransactionStore<'db> {
     pub const fn new(db: &'db RegisteredGlobalDb) -> Self {
-        Self {
-            db: GitMutationDatabase::Registered(db),
-        }
+        Self { db }
     }
 
     #[tracing::instrument(
@@ -75,16 +72,6 @@ impl<'db> GlobalDbGitIndexTransactionStore<'db> {
         preview_id.validate().map_err(invalid_domain)?;
         let snapshot = self.read_snapshot().await?;
         read_preview_input_from_transaction(&snapshot, preview_id, observed_at).await
-    }
-
-    pub async fn purge_expired_preview_inputs(
-        &self,
-        observed_at: UtcMicros,
-        limit: usize,
-    ) -> GitIndexTransactionStoreResult<usize> {
-        self.purge_expired_preview_inputs_and_next(observed_at, limit)
-            .await
-            .map(|result| result.purged)
     }
 
     pub async fn next_live_preview_input_expiry(
@@ -424,14 +411,17 @@ impl<'db> GlobalDbGitIndexTransactionStore<'db> {
         let snapshot = self.read_snapshot().await?;
         let inspection_recovery =
             needs_inspection_recovery_transactions(&snapshot, repository_id).await?;
-        let records = records_for_repository(&snapshot, repository_id).await?;
-        Ok(records
-            .into_iter()
-            .filter(|record| {
-                record.journal.requires_recovery()
-                    || inspection_recovery.contains(&record.journal.transaction_id)
-            })
-            .collect())
+        let mut records = records_for_repository(&snapshot, repository_id).await?;
+        records.retain(|record| {
+            record.journal.requires_recovery()
+                || inspection_recovery.contains(&record.journal.transaction_id)
+        });
+        records.sort_by(|left, right| {
+            left.idempotency_key
+                .as_str()
+                .cmp(right.idempotency_key.as_str())
+        });
+        Ok(records)
     }
 
     pub async fn recovery_repositories(&self) -> GitIndexTransactionStoreResult<Vec<RepositoryId>> {
@@ -466,6 +456,7 @@ impl<'db> GlobalDbGitIndexTransactionStore<'db> {
                 .map_err(invalid_domain)?;
             repositories.push(repository_id);
         }
+        repositories.sort();
         Ok(repositories)
     }
 
@@ -565,11 +556,14 @@ impl<'db> GlobalDbGitIndexTransactionStore<'db> {
         .await
     }
 
-    async fn begin_write(&self) -> GitIndexTransactionStoreResult<GitMutationWriteTransaction<'_>> {
-        self.db.begin_write().await.map_err(unavailable)
+    #[tracing::instrument(name = "global_db.git_index.txn.begin", level = "trace", skip_all)]
+    async fn begin_write(
+        &self,
+    ) -> GitIndexTransactionStoreResult<RegisteredGlobalDbWriteTransaction<'_>> {
+        self.db.begin_write_transaction().await.map_err(unavailable)
     }
 
-    async fn read_snapshot(&self) -> GitIndexTransactionStoreResult<GitMutationReadSnapshot> {
+    async fn read_snapshot(&self) -> GitIndexTransactionStoreResult<DatabaseEngineReadSnapshot> {
         self.db.read_snapshot().await.map_err(unavailable)
     }
 }

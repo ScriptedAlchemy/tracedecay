@@ -25,19 +25,17 @@ use super::project_open_handshake::check_named_adoption_identity;
 use super::project_open_orchestration::ensure_registered_project_route;
 #[cfg(unix)]
 use super::project_open_orchestration::{
-    await_claimed_project_open, spawn_lifecycle_automation_scheduler_activation,
+    await_project_open_for_request, spawn_lifecycle_automation_scheduler_activation,
     start_lifecycle_project_open,
 };
 use super::project_open_owners;
-use super::project_open_publication_deadline;
 #[cfg(unix)]
 use super::project_routing::{
     CatalogRefreshClientKey, cached_or_bind_ready_project_server, maintenance_transition_gate,
     resolved_project_server_key,
 };
 use super::project_routing::{
-    project_open_cancellation_checkpoint, project_open_task_capacity_error, project_open_tasks,
-    project_route_for_handshake,
+    project_open_cancellation_checkpoint, project_open_tasks, project_route_for_handshake,
 };
 #[cfg(unix)]
 use std::collections::HashSet;
@@ -46,7 +44,6 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 #[cfg(unix)]
 use tracedecay_code_index_runtime::{GitWatchSyncConfigV1, git_watch};
 #[cfg(unix)]
@@ -636,11 +633,10 @@ impl DaemonEngine {
             if self.cached_project_server(&handshake).await?.is_some() {
                 return Ok(());
             }
-            match Box::pin(self.begin_project_open(handshake, initialize_request)).await? {
-                ProjectOpenTaskClaim::InFlight(_) => Ok(()),
-                ProjectOpenTaskClaim::Failed(failure) => Err(failure.to_error()),
-                ProjectOpenTaskClaim::Saturated => Err(project_open_task_capacity_error()),
-            }
+            Box::pin(self.begin_project_open(handshake, initialize_request))
+                .await?
+                .in_flight()?;
+            Ok(())
         })
     }
 
@@ -675,39 +671,21 @@ impl DaemonEngine {
                 return Ok(server);
             }
             let (project_path, route) = self.project_route(handshake)?;
-            // Foreground requests must never pin a connection while a cold project
-            // warm-up runs. The open task remains tracked and continues in the
-            // background after this bounded wait expires.
-            let mut retry_init = handshake.allow_init;
-            loop {
-                let claim = Box::pin(self.begin_project_open(handshake.clone(), None)).await?;
-                let publication_deadline = project_open_publication_deadline(Instant::now());
-                let result = await_claimed_project_open(
-                    claim,
-                    &project_path,
-                    publication_deadline,
-                    // The claim proves an open for this exact route is in
-                    // flight, so each iteration only needs to see its
-                    // publication land on the already-bound route alias,
-                    // never a fresh identity resolution.
-                    || self.route_bound_project_server(handshake, requirement),
-                    || self.cached_project_server_for_requirement(handshake, requirement),
-                )
-                .await;
-                if project_open_tasks(&self.project_open_gates)
-                    .await
-                    .admit_explicit_init_retry(
-                        &route,
-                        &mut retry_init,
-                        result.as_ref().err(),
-                        publication_deadline,
-                    )
-                    .await?
-                {
-                    continue;
-                }
-                return result;
-            }
+            let tasks = project_open_tasks(&self.project_open_gates).await;
+            await_project_open_for_request(
+                &tasks,
+                &route,
+                &project_path,
+                handshake.allow_init,
+                || Box::pin(self.begin_project_open(handshake.clone(), None)),
+                // The claim proves an open for this exact route is in flight,
+                // so each iteration only needs to see its publication land on
+                // the already-bound route alias, never a fresh identity
+                // resolution.
+                || self.route_bound_project_server(handshake, requirement),
+                || self.cached_project_server_for_requirement(handshake, requirement),
+            )
+            .await
         })
     }
 

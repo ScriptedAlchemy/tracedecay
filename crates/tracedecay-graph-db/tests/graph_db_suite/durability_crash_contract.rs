@@ -47,7 +47,7 @@ use crate::support;
 
 use support::{
     RegisteredGraph, TestCancellation, capture_unclean_crash_image, crash_child_root, graph_path,
-    mark_durable_phase, registration, sidecar_wal_path,
+    mark_durable_phase, publish_through_phases, registration, sidecar_wal_path,
 };
 
 /// Mirrors the runtime request probe the other graph-db contract suites use;
@@ -411,16 +411,15 @@ fn write_published_g1_leaving_wal(
         'a',
     );
     drop(
-        registered
-            .registry
-            .publish_verified(
-                registration(registered.binding.clone(), root),
-                &mut authority,
-                &context,
-                &g1_record.publication.key,
-                None,
-            )
-            .unwrap(),
+        publish_through_phases(
+            &registered.registry,
+            registration(registered.binding.clone(), root),
+            &mut authority,
+            &context,
+            &g1_record.publication.key,
+            None,
+        )
+        .unwrap(),
     );
     registered
 }
@@ -473,16 +472,15 @@ fn linearize_g1_journal(
         None,
         'a',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), root),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), root),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let verified_head = first.head.clone();
     drop(first);
     assert!(registered.close().unwrap());
@@ -576,16 +574,15 @@ fn torn_durable_store_is_deleted_and_rebuilt_from_the_replay_journal() {
         None,
         'a',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let verified_head = first.head.clone();
     drop(first);
     let projection_key = g1_record.publication.key.projection.clone();
@@ -666,16 +663,15 @@ fn torn_durable_store_is_deleted_and_rebuilt_from_the_replay_journal() {
 
     // The durable replay record rebuilds the identical generation: this is
     // the manual mv-and-restart recovery, automated.
-    let rebuilt = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let rebuilt = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(
         rebuilt.snapshot.generation(),
         &GraphGenerationId::new("g1").unwrap()
@@ -789,16 +785,15 @@ fn crc_faulted_store_is_deleted_with_its_wal_sidecar_and_rebuilt() {
     );
 
     // The journal rebuild serves the exact verified generation again.
-    let rebuilt = crashed
-        .registry
-        .publish_verified(
-            registration(crashed.binding.clone(), crash.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let rebuilt = publish_through_phases(
+        &crashed.registry,
+        registration(crashed.binding.clone(), crash.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(
         rebuilt.snapshot.generation(),
         &GraphGenerationId::new("g1").unwrap()
@@ -833,16 +828,15 @@ fn held_corruption_decision_defers_the_mount_and_the_next_attempt_recovers() {
         'a',
     );
     drop(
-        registered
-            .registry
-            .publish_verified(
-                registration(registered.binding.clone(), temp.path()),
-                &mut authority,
-                &context,
-                &g1_record.publication.key,
-                None,
-            )
-            .unwrap(),
+        publish_through_phases(
+            &registered.registry,
+            registration(registered.binding.clone(), temp.path()),
+            &mut authority,
+            &context,
+            &g1_record.publication.key,
+            None,
+        )
+        .unwrap(),
     );
     assert!(registered.close().unwrap());
 
@@ -907,16 +901,15 @@ fn interrupted_convergence_serves_the_prior_snapshot_and_replays_identically() {
         None,
         'a',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let prior_head = first.head.clone();
     drop(first);
     let projection_key = g1_record.publication.key.projection.clone();
@@ -933,16 +926,15 @@ fn interrupted_convergence_serves_the_prior_snapshot_and_replays_identically() {
         'b',
     );
     authority.fail_next_cas = true;
-    let interrupted = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap_err();
+    let interrupted = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap_err();
     assert!(
         matches!(interrupted, GraphDbError::Unavailable { .. }),
         "a relational authority failure at CAS is an availability fault, got {interrupted:?}"
@@ -986,16 +978,15 @@ fn interrupted_convergence_serves_the_prior_snapshot_and_replays_identically() {
     // The durable replay record still describes exactly one outcome, so the
     // interrupted work replays to the identical generation once the authority
     // is available again.
-    let replayed = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let replayed = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(
         replayed.snapshot.generation(),
         &GraphGenerationId::new("g2").unwrap()
@@ -1008,16 +999,15 @@ fn interrupted_convergence_serves_the_prior_snapshot_and_replays_identically() {
 
     // Re-driving the same key is an exact replay: identical head, no new CAS.
     let attempts_after_replay = authority.cas_attempts;
-    let exact = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let exact = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(exact.head, replayed_head);
     assert_eq!(
         exact.snapshot.generation(),
@@ -1056,16 +1046,15 @@ fn reset_required_shape_is_recreated_fresh_and_republished_from_the_manifest() {
     let _ = std::fs::remove_dir_all(sidecar_wal_path(&path));
     let fresh = RegisteredGraph::new_mounted(temp.path()).unwrap();
 
-    let commit = fresh
-        .registry
-        .publish_verified(
-            registration(fresh.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    let commit = publish_through_phases(
+        &fresh.registry,
+        registration(fresh.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     let head = commit.head.clone();
     assert_eq!(
         commit.snapshot.generation(),
@@ -1231,16 +1220,15 @@ fn retry_after_interrupted_publication_reseats_without_restaging() {
     // First attempt: staging and the durable digest proof complete, then the
     // relational authority dies exactly at the verified-head CAS.
     authority.fail_next_cas = true;
-    let interrupted = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap_err();
+    let interrupted = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap_err();
     assert!(
         matches!(interrupted, GraphDbError::Unavailable { .. }),
         "a relational authority failure at CAS is an availability fault, got {interrupted:?}"
@@ -1250,16 +1238,15 @@ fn retry_after_interrupted_publication_reseats_without_restaging() {
     let staged_segment = newest_wal_segment(&sidecar);
 
     // The retry reseats the durable staged generation and completes.
-    let retried = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .expect("the retry must resume from the durable staged generation");
+    let retried = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .expect("the retry must resume from the durable staged generation");
     assert_eq!(retried.head.key.generation.as_str(), "g1");
     assert_eq!(
         newest_wal_segment(&sidecar),

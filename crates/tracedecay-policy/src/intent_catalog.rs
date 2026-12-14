@@ -12,8 +12,6 @@ use tracedecay_domain::configuration::ContextScoutIntentKindV1;
 #[derive(Debug, PartialEq, Eq)]
 pub struct IntentCatalogEntryV1 {
     pub intent: ContextScoutIntentKindV1,
-    /// Persisted analytics key; identical to the intent's serde key.
-    pub key: &'static str,
     /// Human-readable name used in the escalation message prefix
     /// ("Repeated native <label> usage this session, ...").
     pub label: &'static str,
@@ -101,7 +99,6 @@ mod expected_tool_token_tests {
 pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::Search,
-        key: "search",
         label: "search",
         skill: "exploring-code",
         message: "For codebase search, route by what you're matching: literal/regex text -> tracedecay_grep; a code structure like a call shape or argument order -> tracedecay_ast_grep_search; symbol name -> tracedecay_search; concept -> tracedecay_context.",
@@ -116,7 +113,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::SemanticSearch,
-        key: "semantic_search",
         label: "semantic search",
         skill: "exploring-code",
         message: "For conceptual codebase questions, consider tracedecay_context.",
@@ -126,7 +122,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::FileRead,
-        key: "file_read",
         label: "file read",
         skill: "exploring-code",
         message: "Before reading whole files, consider tracedecay_source_outline or tracedecay_source_body.",
@@ -141,7 +136,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::ToolDescriptorRead,
-        key: "tool_descriptor_read",
         label: "tool descriptor read",
         skill: "tracing-functions",
         message: "This looks like a TraceDecay MCP tool descriptor; use the tool surface instead of reading schema JSON.",
@@ -155,7 +149,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::BroadRead,
-        key: "broad_read",
         label: "broad read",
         skill: "exploring-code",
         message: "For broad codebase reading, consider starting with focused tracedecay context.",
@@ -165,7 +158,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::CallGraph,
-        key: "call_graph",
         label: "call-graph",
         skill: "tracing-functions",
         message: "For function tracing, use the indexed call graph before grep/file reads.",
@@ -181,7 +173,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::Impact,
-        key: "impact",
         label: "impact",
         skill: "assessing-impact",
         message: "For impact, affected-test, or blast-radius questions, use TraceDecay's dependency tools.",
@@ -196,7 +187,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::SymbolLookup,
-        key: "symbol_lookup",
         label: "symbol lookup",
         skill: "exploring-code",
         message: "For symbol lookup, consider using tracedecay indexed symbol tools.",
@@ -206,7 +196,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::FileLookup,
-        key: "file_lookup",
         label: "file lookup",
         skill: "exploring-code",
         message: "For finding files by role or path, consider using tracedecay_files.",
@@ -216,7 +205,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::ProjectContext,
-        key: "project_context",
         label: "project context",
         skill: "code-health",
         message: "For other repos or registered projects, consider TraceDecay project registry tools.",
@@ -231,7 +219,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::SessionRecall,
-        key: "session_recall",
         label: "session recall",
         skill: "managing-session-context",
         message: "For prior conversation context, consider TraceDecay session search.",
@@ -241,7 +228,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::AtomicEdit,
-        key: "atomic_edit",
         label: "atomic edit",
         skill: "editing-safely",
         message: "For safe mechanical edits, use TraceDecay's anchored edit tools.",
@@ -259,7 +245,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::TypeOrientation,
-        key: "type_orientation",
         label: "type orientation",
         skill: "exploring-code",
         message: "For type, constructor, field, trait, or duplicate-logic questions, use TraceDecay's AST orientation tools.",
@@ -274,7 +259,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::ExploreSubagent,
-        key: "explore_subagent",
         label: "explore subagent",
         skill: "discovering-tracedecay",
         message: "For code research subagents, consider adding tracedecay MCP context before broad exploration.",
@@ -289,7 +273,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::SubagentStartContext,
-        key: "subagent_start_context",
         label: "subagent start context",
         skill: "discovering-tracedecay",
         message: "For subagent handoff, include focused TraceDecay context instead of broad repo instructions.",
@@ -303,7 +286,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::BuildDiagnostics,
-        key: "build_diagnostics",
         label: "build diagnostics",
         skill: "fixing-build-and-type-errors",
         message: "For build/type-check errors, use TraceDecay's diagnostics tools instead of parsing raw compiler output.",
@@ -313,7 +295,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::ReviewChanges,
-        key: "review_changes",
         label: "review changes",
         skill: "reviewing-changes",
         message: "For reviewing diffs or PR changes, use TraceDecay's change-context tools before raw diff reading.",
@@ -323,7 +304,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::MemoryStore,
-        key: "memory_store",
         label: "memory store",
         skill: "project-memory",
         message: "For durable facts, prefer tracedecay_fact_store_add over hand-editing harness memory files.",
@@ -333,7 +313,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::EditRedundancy,
-        key: "edit_redundancy",
         label: "new-function edit",
         skill: "editing-safely",
         message: "You just added a new function-sized block. Search for an existing helper and continue; do not stop to ask whether the new block is acceptable.",
@@ -343,7 +322,6 @@ pub const INTENT_CATALOG: &[IntentCatalogEntryV1] = &[
     }.checked(),
     IntentCatalogEntryV1 {
         intent: ContextScoutIntentKindV1::UnexpectedChanges,
-        key: "unexpected_changes",
         label: "unexpected changes",
         skill: "investigating-unexpected-changes",
         message: "Unexpected commits or edits on your branch? Attribute them with the session-git index before reacting.",
@@ -372,7 +350,7 @@ pub fn entry(intent: ContextScoutIntentKindV1) -> &'static IntentCatalogEntryV1 
 pub fn expected_tools_for_key(key: &str) -> Option<&'static [&'static str]> {
     INTENT_CATALOG
         .iter()
-        .find(|entry| entry.key == key)
+        .find(|entry| entry.intent.as_key() == key)
         .map(|entry| entry.expected_tools)
 }
 
@@ -418,9 +396,8 @@ mod tests {
         assert_eq!(intents.len(), INTENT_CATALOG.len());
         for intent in ContextScoutIntentKindV1::ALL {
             let entry = entry(intent);
-            assert_eq!(entry.key, intent.as_key());
             assert_eq!(
-                expected_tools_for_key(entry.key),
+                expected_tools_for_key(intent.as_key()),
                 Some(entry.expected_tools)
             );
             assert!(!entry.expected_tools.is_empty());

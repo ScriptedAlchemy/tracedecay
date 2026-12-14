@@ -19,6 +19,14 @@ fn native_hook_commands() -> Vec<(&'static str, Vec<u8>)> {
         "../../../../crates/tracedecay-hooks/fixtures/host_events/cursor/after-file-edit.json"
     )
     .to_vec();
+    let cursor_pre_compact = serde_json::json!({
+        "hook_event_name": "preCompact",
+        "session_id": "cursor-pre-compact-session",
+        "conversation_id": "cursor-pre-compact-conversation",
+        "workspace_roots": []
+    })
+    .to_string()
+    .into_bytes();
     let codex_stop =
         include_bytes!("../../../../crates/tracedecay-hooks/fixtures/host_events/codex/stop.json")
             .to_vec();
@@ -54,7 +62,7 @@ fn native_hook_commands() -> Vec<(&'static str, Vec<u8>)> {
         ("hook-claude-subagent-start", claude_stop),
         ("hook-kiro-prompt-submit", kiro_prompt.clone()),
         ("hook-cursor-post-tool-use", cursor_edit.clone()),
-        ("hook-cursor-pre-compact", cursor_edit.clone()),
+        ("hook-cursor-pre-compact", cursor_pre_compact),
         ("hook-cursor-after-file-edit", cursor_edit.clone()),
         ("hook-cursor-session-start", cursor_edit.clone()),
         ("hook-cursor-session-end", cursor_edit.clone()),

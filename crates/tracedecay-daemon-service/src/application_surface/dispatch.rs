@@ -4,14 +4,13 @@ use serde_json::Value;
 use tracedecay_api::{CanonicalInvocationResult, HttpApplicationRequest};
 use tracedecay_contracts::{
     APPLICATION_DEFAULT_PROFILE_ID, ApplicationContractError, ApplicationProblem,
-    ApplicationProblemEnvelope, CancellationSignal, Deadline, PageRequest, RequestId,
-    ResultContractRef, SafeDiagnostic,
+    ApplicationProblemEnvelope, CancellationSignal, Deadline, InvocationTarget, PageRequest,
+    RequestId, ResultContractRef, SafeDiagnostic,
 };
 use tracedecay_daemon_protocol::{
     ApplicationSurfaceAdapterError, ApplicationSurfaceInvocationResult, ApplicationSurfaceRequest,
     BindingResolution, CatalogBindingResolver, DispatchInput, DispatchedInvocation,
-    InvocationControls, RequestedOutputFormat, ScopeSelector, parse_application_surface_request,
-    resolve_dispatch,
+    InvocationControls, RequestedOutputFormat, parse_application_surface_request, resolve_dispatch,
 };
 use tracedecay_domain::UtcMicros;
 use tracedecay_tool_catalog::{
@@ -54,7 +53,7 @@ pub fn application_surface_dispatch_input_with_controls(
         },
         request,
         controls: InvocationControls {
-            scope: ScopeSelector::CurrentProject,
+            scope: InvocationTarget::CurrentProject,
             page,
             deadline,
             cancellation,

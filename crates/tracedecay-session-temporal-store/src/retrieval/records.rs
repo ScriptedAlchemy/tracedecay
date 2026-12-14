@@ -1,4 +1,4 @@
-use tracedecay_domain::TemporalModeV1;
+use tracedecay_domain::{TemporalCandidateChannelV1, TemporalModeV1};
 use tracedecay_runtime_core::db::engine::Value as SqlValue;
 
 use tracedecay_temporal_query::execution::TemporalPortError;
@@ -26,9 +26,7 @@ pub(super) struct RecordQuery {
 
 const MAX_RECORD_QUERY_PARAMETERS: usize = 24_000;
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_record_query_with_relations(
-    scope: &TemporalRetrievalScope,
     snapshot: &TemporalExecutionSnapshot,
     candidates: &[RankingCandidate],
     candidate_offset: usize,
@@ -37,6 +35,7 @@ pub(super) fn build_record_query_with_relations(
     request: &PageRequest,
     relations: &RecordRelationBatch,
 ) -> Result<RecordQuery, TemporalPortError> {
+    let scope = snapshot.retrieval_scope();
     if candidates.len() > request.page_item_limit().saturating_add(1) {
         return Err(TemporalPortError::BudgetExceeded {
             resource: "record candidate window",
@@ -79,12 +78,8 @@ pub(super) fn build_record_query_with_relations(
         params.push(SqlValue::Text(session_id.to_string()));
         params.push(SqlValue::Text(candidate.anchor_id.to_string()));
         params.push(match candidate.channel {
-            tracedecay_temporal_query::candidates::CandidateChannel::Span => {
-                SqlValue::Text("span".to_string())
-            }
-            tracedecay_temporal_query::candidates::CandidateChannel::Burst => {
-                SqlValue::Text("burst".to_string())
-            }
+            TemporalCandidateChannelV1::Span => SqlValue::Text("span".to_string()),
+            TemporalCandidateChannelV1::Burst => SqlValue::Text("burst".to_string()),
             _ => SqlValue::Null,
         });
         params.push(SqlValue::Text(candidate.retriever_record_id.clone()));
@@ -99,9 +94,9 @@ pub(super) fn build_record_query_with_relations(
     let retained_summary_anchor_input =
         retained_summary_anchor_values(&relations.retained_summary_anchors, &mut params)?;
     let scope_param = params.len() + 1;
-    params.push(SqlValue::Text(
-        snapshot.request().session_id().as_str().to_string(),
-    ));
+    params.push(scope.session_id().map_or(SqlValue::Null, |session_id| {
+        SqlValue::Text(session_id.to_string())
+    }));
     let generation_param = params.len() + 1;
     params.push(SqlValue::Integer(
         i64::try_from(snapshot.watermarks().generation)
@@ -266,7 +261,6 @@ pub(super) fn build_record_query_with_relations(
                ON o.session_id = oc.session_id
               AND +o.generation <= oc.generation
               AND o.occurrence_id = oc.occurrence_id
-             {occurrence_generation_join}
              {occurrence_join}
              WHERE {occurrence_predicate}
                AND (?{provider_param} IS NULL OR o.source_provider = ?{provider_param})
@@ -289,7 +283,6 @@ pub(super) fn build_record_query_with_relations(
              JOIN session_assertions AS a
                ON (a.subject_anchor_id = c.anchor_id OR a.object_anchor_id = c.anchor_id)
               {assertion_condition}
-             {assertion_generation_join}
              {assertion_join}
              WHERE {assertion_predicate}
                AND (?{provider_param} IS NULL OR EXISTS (
@@ -324,7 +317,6 @@ pub(super) fn build_record_query_with_relations(
              JOIN session_occurrences AS target
                ON target.retrieval_anchor_id = c.anchor_id
               {target_condition}
-             {target_generation_join}
              JOIN copy_relation AS e
                ON e.ordinal = c.ordinal
               AND e.session_id = target.session_id
@@ -371,7 +363,6 @@ pub(super) fn build_record_query_with_relations(
              JOIN session_summary_nodes AS n
                ON n.summary_anchor_id = c.anchor_id
               {summary_condition}
-             {summary_generation_join}
              JOIN summary_relation AS relation
                ON relation.ordinal = c.ordinal
               AND relation.session_id = n.session_id
@@ -472,7 +463,6 @@ pub(super) fn build_record_query_with_relations(
              JOIN session_summary_nodes AS n
                ON n.summary_anchor_id = c.anchor_id
               {summary_condition}
-             {summary_generation_join}
              JOIN summary_relation AS relation
                ON relation.ordinal = c.ordinal
               AND relation.session_id = n.session_id
@@ -552,13 +542,9 @@ pub(super) fn build_record_query_with_relations(
          ORDER BY ordinal, kind_rank, scope_session, stable_id
          LIMIT ?{limit_param}",
         occurrence_condition = record_scope.occurrence_condition,
-        occurrence_generation_join = record_scope.occurrence_generation_join,
         assertion_condition = record_scope.assertion_condition,
-        assertion_generation_join = record_scope.assertion_generation_join,
         target_condition = record_scope.target_condition,
-        target_generation_join = record_scope.target_generation_join,
         summary_condition = record_scope.summary_condition,
-        summary_generation_join = record_scope.summary_generation_join,
         availability_condition = record_scope.availability_condition,
         summary_generation = record_scope.summary_generation,
         occurrence_join = mode.occurrence_join,
@@ -729,19 +715,15 @@ impl RecordScopeSql {
                     "AND o.session_id = ?{scope_param}
                      AND +o.generation <= ?{generation_param}"
                 ),
-                occurrence_generation_join: String::new(),
                 assertion_condition: format!(
                     "AND a.session_id = ?{scope_param}
                      AND +a.generation <= ?{generation_param}"
                 ),
-                assertion_generation_join: String::new(),
                 target_condition: format!(
                     "AND target.session_id = ?{scope_param}
                      AND +target.generation <= ?{generation_param}"
                 ),
-                target_generation_join: String::new(),
                 summary_condition: format!("AND n.session_id = ?{scope_param}"),
-                summary_generation_join: String::new(),
                 availability_condition: format!(
                     "availability.session_id = ?{scope_param}
                      AND availability.generation = ?{generation_param}"
@@ -751,16 +733,12 @@ impl RecordScopeSql {
             TemporalRetrievalScope::AllSessionsInAuthorizedRoot => Self {
                 occurrence_condition:
                     "AND o.session_id = c.session_id AND +o.generation <= c.generation".to_string(),
-                occurrence_generation_join: String::new(),
                 assertion_condition:
                     "AND a.session_id = c.session_id AND +a.generation <= c.generation".to_string(),
-                assertion_generation_join: String::new(),
                 target_condition:
                     "AND target.session_id = c.session_id AND +target.generation <= c.generation"
                         .to_string(),
-                target_generation_join: String::new(),
                 summary_condition: "AND n.session_id = c.session_id".to_string(),
-                summary_generation_join: String::new(),
                 availability_condition: "availability.session_id = n.session_id
                      AND availability.generation = c.generation"
                     .to_string(),
@@ -852,13 +830,9 @@ impl RecordModeSql {
 
 pub(super) struct RecordScopeSql {
     pub(super) occurrence_condition: String,
-    pub(super) occurrence_generation_join: String,
     pub(super) assertion_condition: String,
-    pub(super) assertion_generation_join: String,
     pub(super) target_condition: String,
-    pub(super) target_generation_join: String,
     pub(super) summary_condition: String,
-    pub(super) summary_generation_join: String,
     pub(super) availability_condition: String,
     pub(super) summary_generation: String,
 }

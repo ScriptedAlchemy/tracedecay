@@ -525,7 +525,8 @@ mod tests {
         ObservationSourceGenerationV1, ObservationSourceIdentityV1, ObservationSourceRangeV1,
         PayloadReferenceV1, ProjectionGenerationId, ProviderId, RetentionClass, RetrievalGrainV1,
         SanitizationReceiptId, SanitizationReceiptRefV1, SanitizationReceiptV1,
-        SanitizerDispositionV1, SensitivityV1, TemporalModeV1, UtcMicros,
+        SanitizerDispositionV1, SensitivityV1, TemporalCandidateChannelV1, TemporalModeV1,
+        UtcMicros,
     };
     use tracedecay_global_db::tests::harness::{
         bind_test_session_relation_graph, open_registered_test_database_fixture,
@@ -536,7 +537,6 @@ mod tests {
     };
     use tracedecay_runtime_core::db::TestDatabaseRuntimeScope;
     use tracedecay_runtime_core::db::engine::{Executor, TestConnection};
-    use tracedecay_temporal_query::candidates::CandidateChannel;
     use tracedecay_temporal_query::context::{ContextBudget, TokenPolicy, VersionedTokenEstimator};
     use tracedecay_temporal_query::execution::{ExecutionControl, ExecutionLimits};
     use tracedecay_temporal_query::ranking::DiversityLimits;
@@ -557,7 +557,9 @@ mod tests {
 
     fn execution_request() -> AuthorizedTemporalExecutionRequest {
         let snapshot = TemporalSnapshotRequest::new(
-            SessionId::new("session.graph-stale").expect("session"),
+            TemporalRetrievalScope::Session(
+                SessionId::new("session.graph-stale").expect("session"),
+            ),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -623,7 +625,7 @@ mod tests {
         limits: ExecutionLimits,
     ) -> AuthorizedTemporalExecutionRequest {
         let snapshot = TemporalSnapshotRequest::new(
-            SessionId::new("root-anchor").expect("session"),
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
             digest('1'),
             digest('2'),
             digest('3'),
@@ -635,7 +637,6 @@ mod tests {
         .expect("authorized root")
         .with_provider_scope(Some("codex".to_string()))
         .expect("provider scope")
-        .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot)
         .with_limits(limits);
         AuthorizedTemporalExecutionRequest::new(
             snapshot,
@@ -1196,7 +1197,9 @@ mod tests {
         anchors
     }
 
-    fn answering_channels(report: &SessionTemporalExecutionReport) -> Vec<CandidateChannel> {
+    fn answering_channels(
+        report: &SessionTemporalExecutionReport,
+    ) -> Vec<TemporalCandidateChannelV1> {
         let mut channels = report
             .result()
             .ranked
@@ -1240,7 +1243,7 @@ mod tests {
         // 298 sessions match three of the four terms. Reaching the relaxation
         // tier here would answer a question nobody asked, with hundreds of rows.
         assert!(
-            !answering_channels(&report).contains(&CandidateChannel::LexicalRelaxed),
+            !answering_channels(&report).contains(&TemporalCandidateChannelV1::LexicalRelaxed),
             "a strict tier that answered must not relax: {:?}",
             answering_channels(&report)
         );
@@ -1283,7 +1286,7 @@ mod tests {
         assert_eq!(ranked_anchors(&report), vec!["anchor.000".to_owned()]);
         assert_eq!(
             answering_channels(&report),
-            vec![CandidateChannel::LexicalRelaxed],
+            vec![TemporalCandidateChannelV1::LexicalRelaxed],
             "the relaxation tier answered, and the receipt names it"
         );
     }
@@ -1340,7 +1343,7 @@ mod tests {
             .expect("prepared cohort")
             .candidates()
             .iter()
-            .filter(|candidate| candidate.channel == CandidateChannel::Span)
+            .filter(|candidate| candidate.channel == TemporalCandidateChannelV1::Span)
             .collect();
         // The clause reports the span once however many of its five members
         // match; one row per matching member would overrun the candidate read.
@@ -1512,7 +1515,12 @@ mod tests {
             .await
             .expect("rare root hit");
 
-        assert_eq!(snapshot.participant_manifest().entries().len(), 1);
+        assert!(snapshot.retrieval_scope().session_id().is_none());
+        let [participant] = snapshot.participant_manifest().entries() else {
+            panic!("the rare hit must freeze exactly one participant");
+        };
+        assert_eq!(participant.session_id().as_str(), "session.000");
+        assert_eq!(participant.generation(), 1);
         let candidates = snapshot
             .prepared_candidate_cohort()
             .expect("prepared cohort")

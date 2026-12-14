@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Lock } from 'lucide-react';
 import type { DeliveryProviderStateV1 } from '../../contracts/generated.ts';
+import { formatMicrosUtc } from '../../ui/format.ts';
 import { StateChip } from '../../ui/StateChip.tsx';
 import { cn } from '../../ui/cn.ts';
 import {
@@ -167,4 +168,10 @@ export function IdentityRow({
 export function shortSha(sha: string | null | undefined, length = 12): string {
   if (sha === null || sha === undefined || sha === '') return '—';
   return sha.slice(0, length);
+}
+
+/** `MM-DD HH:MM` in UTC of a microsecond stamp, for a dense lane or transit
+ * cell that has no room for the year. */
+export function utcMoment(micros: number): string {
+  return formatMicrosUtc(micros).slice(5, 16).replace('T', ' ');
 }

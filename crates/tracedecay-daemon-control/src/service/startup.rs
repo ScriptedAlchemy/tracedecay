@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -32,21 +34,22 @@ pub(super) struct StartupProcess {
 
 /// The supervisor must corroborate this candidate with its owned running job.
 #[cfg(unix)]
-pub(super) fn pre_bind_authority(
+pub(super) fn startup_authority(
     profile: &ProfileRoot,
     socket_path: &Path,
     expected_version: &str,
 ) -> Option<StartupProcess> {
-    if !matches!(socket_path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return None;
-    }
+    let bound = match socket_path.symlink_metadata() {
+        Ok(metadata) if metadata.file_type().is_socket() => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        _ => return None,
+    };
     let record = current_record(profile.data_dir()).ok()??;
     let DaemonEndpoint::Unix(endpoint) = record.endpoint else {
         return None;
     };
     if record.version != expected_version
-        || record.http_application_endpoint.is_some()
+        || (!bound && record.http_application_endpoint.is_some())
         || canonical_identity_path(profile.data_dir()).ok()? != record.profile_root
         || canonical_identity_path(socket_path).ok()? != endpoint
     {
@@ -60,7 +63,7 @@ pub(super) fn pre_bind_authority(
 }
 
 #[cfg(not(unix))]
-pub(super) fn pre_bind_authority(
+pub(super) fn startup_authority(
     _profile: &ProfileRoot,
     _socket_path: &Path,
     _expected_version: &str,
@@ -97,8 +100,15 @@ pub(super) fn wait_for_readiness(
         if polled <= deadline && restored_service_matches(expected, service, socket, &protocol) {
             return Ok(());
         }
+        // Only a missing socket can establish the startup allowance. If the
+        // same process binds after the ordinary wait expired, let initialize
+        // finish inside the original startup budget. Never restart that clock.
+        let late_bind = deadline > ordinary_deadline
+            && polled >= ordinary_deadline
+            && socket == DaemonSocketState::Connectable
+            && matches!(protocol, DaemonProtocolState::Unresponsive(_));
         let pid = startup
-            .filter(|_| service == expected)
+            .filter(|_| service == expected && (socket == DaemonSocketState::Missing || late_bind))
             .and_then(|candidate| {
                 let pid = candidate.pid;
                 if process.is_none() && polled < ordinary_deadline {
@@ -114,6 +124,9 @@ pub(super) fn wait_for_readiness(
         };
         let elapsed = polled.duration_since(started).as_secs();
         let detail = || match pid {
+            Some(pid) if late_bind => format!(
+                "service {service:?} bound its socket (pid {pid}), socket {socket}, protocol {protocol}"
+            ),
             Some(pid) => format!("service {service:?} is starting before socket bind (pid {pid})"),
             None => format!("service {service:?}, socket {socket}, protocol {protocol}"),
         };

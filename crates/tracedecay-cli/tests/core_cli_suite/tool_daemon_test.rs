@@ -2189,6 +2189,16 @@ fn configuration_tool_cli_persists_effects_and_fails_on_stale_cas() {
     let initial_value = initial["outcome"]["value"]["payload"]["effective_value"]["value"]
         .as_bool()
         .expect("initial telemetry timings value");
+    let automation = configuration_tool_success(
+        &home_path,
+        &project_path,
+        "configuration_get",
+        json!({"key":"automation.settings.v1"}),
+    );
+    let snapshot = &automation["outcome"]["value"]["payload"];
+    assert_eq!(snapshot["revision_id"], initial_revision);
+    let mut patch = snapshot["effective_value"].clone();
+    patch["value"]["timeout_secs"] = json!(120);
     let next_value = !initial_value;
     let mutation = json!({
         "layer": {
@@ -2240,20 +2250,11 @@ fn configuration_tool_cli_persists_effects_and_fails_on_stale_cas() {
     );
 
     let stale_mutation = json!({
-        "layer": {
-            "kind": "project",
-            "project_id": project_id,
-        },
-        "key": "telemetry.timings.v1",
-        "value": {
-            "kind": "boolean",
-            "value": initial_value,
-        },
-        "expected_revision": initial_revision,
-        // A distinct key from the accepted write above: sharing one key would
-        // make this a replay of that effect, so the revision-CAS conflict this
-        // case asserts could never be observed.
-        "idempotency_key": "configuration.idempotency.cli-stale-revision-cas",
+        "layer": {"kind":"project","project_id":project_id},
+        "key":"automation.settings.v1",
+        "value":patch,
+        "expected_revision":snapshot["revision_id"],
+        "idempotency_key":"configuration.idempotency.cli-stale-revision-cas",
     });
     let project_arg = project_path.to_string_lossy().to_string();
     let stale_arguments = serde_json::to_string(&stale_mutation).unwrap();
@@ -2284,6 +2285,28 @@ fn configuration_tool_cli_persists_effects_and_fails_on_stale_cas() {
         stale_payload["structuredContent"]["problem"]["code"],
         "configuration.conflict"
     );
+    for (key, expected) in [
+        ("automation.settings.v1", &snapshot["effective_value"]),
+        (
+            "telemetry.timings.v1",
+            &reloaded["outcome"]["value"]["payload"]["effective_value"],
+        ),
+    ] {
+        let after = configuration_tool_success(
+            &home_path,
+            &project_path,
+            "configuration_get",
+            json!({"key":key}),
+        );
+        assert_eq!(
+            &after["outcome"]["value"]["payload"]["effective_value"],
+            expected
+        );
+        assert_eq!(
+            after["outcome"]["value"]["payload"]["revision_id"],
+            advanced_revision
+        );
+    }
 }
 
 #[test]

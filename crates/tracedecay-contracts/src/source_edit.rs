@@ -340,15 +340,14 @@ pub use output::{
 };
 pub use rename::{
     RenameDispositionCountsV1, RenameFileEditV1, RenameHazardKindV1, RenameHazardV1,
-    RenameImpactV1, RenamePreviewAcceptanceV1, RenamePreviewNodeV1, RenamePreviewResultV1,
-    RenameProtectedValueCategoryV1, RenameProtectedValueV1, RenameResult, RenameSiteDispositionV1,
-    RenameSiteKindV1, RenameSiteV1,
+    RenameImpactV1, RenamePreviewAcceptanceV1, RenameProtectedValueCategoryV1,
+    RenameProtectedValueV1, RenameResult, RenameSiteDispositionV1, RenameSiteKindV1, RenameSiteV1,
 };
 pub use surface_request::{
     AstGrepRewriteSurfaceRequestV1, InsertAtSurfaceRequestV1, InsertAtSymbolSurfaceRequestV1,
-    MoveSymbolSurfaceRequestV1, MultiStrReplaceSurfaceRequestV1, RenamePreviewSurfaceRequestV1,
-    RenameSymbolSurfaceRequestV1, ReplaceSymbolSurfaceRequestV1, SourceEditApplyControlV1,
-    SourceEditReconcileSurfaceRequestV1, StrReplaceSurfaceRequestV1,
+    MoveSymbolSurfaceRequestV1, MultiStrReplaceSurfaceRequestV1, RenameSymbolSurfaceRequestV1,
+    ReplaceSymbolSurfaceRequestV1, SourceEditApplyControlV1, SourceEditReconcileSurfaceRequestV1,
+    StrReplaceSurfaceRequestV1,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

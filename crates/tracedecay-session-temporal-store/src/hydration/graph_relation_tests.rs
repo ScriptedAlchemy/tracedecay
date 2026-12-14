@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use tracedecay_domain::{ProjectId, RetrievalAnchorId, SessionId};
+use tracedecay_graph_db::NeverCancelled;
 use tracedecay_runtime_core::db::engine::{Executor, TestConnection};
 use tracedecay_temporal_query::execution::ExecutionControl;
 use tracedecay_temporal_query::execution::TemporalPortError;
@@ -85,7 +88,7 @@ async fn cancelled_provider_evidence_traversal_preserves_control_error() {
     let connection = canonical_source_connection(&directory.path().join("cancelled.db")).await;
     let relations = crate::relations::memory_relation_store();
     relations
-        .replace(&projection("anchor-source"))
+        .replace_with_cancellation(&projection("anchor-source"), Arc::new(NeverCancelled))
         .expect("relation projection");
     let control = ExecutionControl::default();
     control.cancel();

@@ -5,22 +5,17 @@
 //! reports its typed unattached state. Assertions are the JSON a caller reads,
 //! not which helpers ran.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tracedecay_runtime_core::store_telemetry::store_path_with_suffix;
 
 use super::dispatch_test_support::{
     dispatch_on_graph_authority, registered_lib_fixture, tool_json,
 };
 use super::*;
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
 
 fn observed_file_len(path: &Path) -> u64 {
     match std::fs::metadata(path) {
@@ -74,7 +69,7 @@ async fn runtime_reports_this_process_and_the_admitted_store_files() {
     let dir = TempDir::new().expect("fixture root");
     let cg = runtime_fixture(&dir, "mcp-runtime-store-files").await;
     let graph_db = cg.store_layout().graph_db_path.clone();
-    let dirty = with_suffix(&graph_db, ".dirty");
+    let dirty = store_path_with_suffix(&graph_db, ".dirty");
     assert!(
         !dirty.exists(),
         "this fixture starts without a dirty marker"
@@ -110,11 +105,11 @@ async fn runtime_reports_this_process_and_the_admitted_store_files() {
     );
     assert_eq!(
         database["wal_size_bytes"],
-        observed_file_len(&with_suffix(&graph_db, "-wal"))
+        observed_file_len(&store_path_with_suffix(&graph_db, "-wal"))
     );
     assert_eq!(
         database["shm_size_bytes"],
-        observed_file_len(&with_suffix(&graph_db, "-shm"))
+        observed_file_len(&store_path_with_suffix(&graph_db, "-shm"))
     );
     assert_eq!(database["journal_mode"], "wal");
     // The telemetry query reads the admitted connection, whose SQLite default

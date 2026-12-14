@@ -4,13 +4,12 @@ use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_contracts::now_micros;
 use tracedecay_contracts::request_identity::{GlobalRequestSurface, mint_global_request_id};
 use tracedecay_contracts::{
-    ApplicationEnvelope, ApplicationOutcome, CancellationSignal, ComponentConfigurationState,
-    Deadline, EffectReceipt, ResolvedSetting,
+    ApplicationEnvelope, ApplicationOutcome, CancellationSignal, Deadline, EffectReceipt,
+    ResolvedSetting,
 };
 use tracedecay_contracts::{
     ConfigurationBatchRequestV1, ConfigurationDirectMutationRequestV1, ConfigurationGetRequestV1,
-    ConfigurationObservedStateRequestV1, ConfigurationSetRequestV1, ConfigurationUnsetRequestV1,
-    ConfigurationWireRequestV1,
+    ConfigurationSetRequestV1, ConfigurationUnsetRequestV1, ConfigurationWireRequestV1,
 };
 use tracedecay_daemon_protocol::ApplicationSurfaceRequest;
 use tracedecay_daemon_protocol::RequestedOutputFormat;
@@ -46,21 +45,13 @@ fn configuration_deadline(
     operation: ApplicationSurfaceOperation,
     observed_at: UtcMicros,
 ) -> tracedecay_domain::errors::Result<Deadline> {
-    let application_operation =
-        tracedecay_contracts::configuration::configuration_surface_operation(operation.as_str())
-            .map_err(|error| config_error(error.to_string()))?
-            .ok_or_else(|| config_error("configuration operation is not cataloged"))?;
-    let catalog = tracedecay_daemon_service::application_surface::application_surface_catalog()
+    let ceiling =
+        tracedecay_daemon_service::application_surface::application_operation_deadline_ceiling(
+            operation,
+        )
         .map_err(|error| config_error(error.to_string()))?;
-    let maximum_millis = catalog
-        .capability(application_operation.capability_id())
-        .ok_or_else(|| config_error("configuration capability is not cataloged"))?
-        .deadline()
-        .maximum_millis();
-    let maximum_micros = i64::try_from(maximum_millis)
-        .ok()
-        .and_then(|millis| millis.checked_mul(1_000))
-        .ok_or_else(|| config_error("configuration deadline exceeds the domain clock"))?;
+    let maximum_micros = i64::try_from(ceiling.as_micros())
+        .map_err(|_| config_error("configuration deadline exceeds the domain clock"))?;
     Deadline::new(UtcMicros(observed_at.0.saturating_add(maximum_micros)))
         .map_err(|error| config_error(error.to_string()))
 }
@@ -117,51 +108,12 @@ async fn invoke_configuration_surface(
     }
 }
 
-pub(crate) async fn current_configuration_revision(
-    profile: &ProfileRoot,
-    project_path: &Path,
-) -> tracedecay_domain::errors::Result<ConfigurationRevisionId> {
-    let envelope = invoke_configuration_surface(
-        profile,
-        Some(project_path),
-        ApplicationSurfaceOperation::ConfigurationObservedState,
-        ConfigurationWireRequestV1::ObservedState(ConfigurationObservedStateRequestV1 {}),
-    )
-    .await?;
-    let ApplicationOutcome::Evidence(evidence) = envelope.outcome else {
-        return Err(config_error(
-            "configuration state returned a non-evidence outcome",
-        ));
-    };
-    let states: Vec<ComponentConfigurationState> = serde_json::from_value(
-        evidence
-            .payload
-            .ok_or_else(|| config_error("configuration state omitted its payload"))?,
-    )
-    .map_err(|error| config_error(format!("invalid configuration state: {error}")))?;
-    let revision = states
-        .first()
-        .map(|state| state.desired_revision_id.clone())
-        .ok_or_else(|| config_error("configuration state has no runtime component"))?;
-    if states
-        .iter()
-        .any(|state| state.desired_revision_id != revision)
-    {
-        return Err(config_error(
-            "configuration components disagree on the desired revision",
-        ));
-    }
-    Ok(revision)
-}
-
-pub(crate) async fn current_project_setting(
+pub(crate) async fn current_project_resolved_setting(
     profile: &ProfileRoot,
     project_path: &Path,
     key: &str,
-) -> tracedecay_domain::errors::Result<ConfigurationValueV1> {
-    resolved_setting(profile, Some(project_path), key)
-        .await
-        .map(|setting| setting.effective_value)
+) -> tracedecay_domain::errors::Result<ResolvedSetting> {
+    resolved_setting(profile, Some(project_path), key).await
 }
 
 async fn resolved_setting(

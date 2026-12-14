@@ -29,13 +29,8 @@ use tracedecay_tool_catalog::{
 use tracedecay_contracts::feedback::observations::FeedbackSourceEventV1;
 use tracedecay_contracts::request_identity::{GlobalRequestSurface, mint_global_request_id};
 
-pub type ScopeSelector = InvocationTarget;
-
 use crate::lsp_wire::ConnectionLocalRequestSequence;
 use crate::output_format::RequestedOutputFormat;
-
-/// The shared cancellation reference carried into an application invocation.
-pub type CancellationRef = CancellationSignal;
 
 /// The transport-neutral invocation constructed by CLI and MCP adapters.
 ///
@@ -44,19 +39,19 @@ pub type CancellationRef = CancellationSignal;
 /// application invocation has no presentation-format field.
 pub struct CanonicalInvocation<T> {
     pub request: T,
-    pub scope: ScopeSelector,
+    pub scope: InvocationTarget,
     pub page: PageRequest,
     pub deadline: Option<Deadline>,
-    pub cancellation: CancellationRef,
+    pub cancellation: CancellationSignal,
     pub requested_format: RequestedOutputFormat,
 }
 
 /// Common invocation controls after transport syntax validation.
 pub struct InvocationControls {
-    pub scope: ScopeSelector,
+    pub scope: InvocationTarget,
     pub page: PageRequest,
     pub deadline: Option<Deadline>,
-    pub cancellation: CancellationRef,
+    pub cancellation: CancellationSignal,
     pub requested_format: RequestedOutputFormat,
 }
 
@@ -77,10 +72,10 @@ pub enum DispatchError {
 impl<T> CanonicalInvocation<T> {
     pub fn new(
         request: T,
-        scope: ScopeSelector,
+        scope: InvocationTarget,
         page: PageRequest,
         deadline: Option<Deadline>,
-        cancellation: CancellationRef,
+        cancellation: CancellationSignal,
         requested_format: RequestedOutputFormat,
     ) -> Self {
         Self {
@@ -150,10 +145,10 @@ impl<T> BoundInvocation<T> {
 pub struct AdapterInvocation<T> {
     pub binding_id: BindingId,
     pub request: T,
-    pub scope: ScopeSelector,
+    pub scope: InvocationTarget,
     pub page: PageRequest,
     pub deadline: Option<Deadline>,
-    pub cancellation: CancellationRef,
+    pub cancellation: CancellationSignal,
 }
 
 /// Catalog inputs needed to resolve a surface operation to one binding ID.
@@ -869,8 +864,6 @@ impl ApplicationInvocationExecutor for DaemonInvocationClient {
                         .map_err(|_| InvocationError::Unavailable)?;
                     Ok(ApplicationResponse::ObservationAccepted)
                 }
-                ApplicationRequest::OperationEvents { .. }
-                | ApplicationRequest::OperationCancel { .. } => Err(InvocationError::Unavailable),
             }
         })
     }

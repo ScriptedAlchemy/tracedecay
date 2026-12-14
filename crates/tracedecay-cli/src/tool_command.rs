@@ -76,7 +76,7 @@ use tracedecay_mcp::tools::binding::tool_dispatches_registered_project_reader;
 use tracedecay_mcp::tools::response_trailers::{account_tool_result, is_beside_result_block};
 use tracedecay_mcp::{
     ALWAYS_LOAD_META, RESERVED_FLAGS_FOOTER, ToolCategory, ToolDefinition, ToolResult,
-    cli_tool_definition, get_tool_definitions_ref, render_tool_cli_help, short_tool_name,
+    cli_tool_definition, get_tool_definitions, render_tool_cli_help, short_tool_name,
 };
 use tracedecay_session_memory::response_handles::{
     ResponseHandleError, ResponseHandleFuture, ResponseHandlePublishPort, ResponseHandlePublisher,
@@ -319,7 +319,7 @@ fn run_inner(
             )
             .await;
         }
-        let defs = get_tool_definitions_ref().map_err(catalog_discovery_unavailable)?;
+        let defs = get_tool_definitions().map_err(catalog_discovery_unavailable)?;
 
         let Some(raw_name) = name else {
             print_tool_list(defs);

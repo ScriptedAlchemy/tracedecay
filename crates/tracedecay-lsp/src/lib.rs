@@ -87,11 +87,12 @@ pub use diagnostics::{
     GatewayDiagnosticRelatedInformation, LspPosition, LspRange, MAX_DIAGNOSTIC_MESSAGE_BYTES,
     MAX_DIAGNOSTIC_RELATED_INFORMATION, MAX_DIAGNOSTIC_RELATED_MESSAGE_BYTES,
     MAX_DIAGNOSTIC_URI_BYTES, MAX_DOCUMENT_DIAGNOSTICS, PositionError,
-    TRACEDECAY_DIAGNOSTIC_DATA_REVISION, byte_offset_to_utf16_position, merge_diagnostics,
+    TRACEDECAY_DIAGNOSTIC_DATA_REVISION, byte_offset_to_utf16_position,
     project_upstream_diagnostics, utf16_position_to_byte_offset,
 };
 pub use framing::{
-    AsyncContentLengthError, ContentLengthCodec, ContentLengthCodecError, MAX_LSP_HEADER_BYTES,
+    AsyncContentLengthError, ContentLengthCodec, ContentLengthCodecError, ContentLengthFrameReader,
+    MAX_LSP_HEADER_BYTES,
 };
 pub use gateway::{
     AdmittedRoot, AnalyzerCancellationAdapter, CallHierarchyItem, DaemonLspGateway,

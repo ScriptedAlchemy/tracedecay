@@ -1267,7 +1267,8 @@ mod transaction_tests {
         let thread_profile = profile.clone();
         let exporter = std::thread::spawn(move || {
             thread_barrier.wait();
-            crate::automation::skill_targets::load_active_managed_skills(&thread_profile).unwrap()
+            crate::automation::managed_skills::load_active_managed_skills_snapshot(&thread_profile)
+                .unwrap()
         });
         barrier.wait();
         drop(lock);

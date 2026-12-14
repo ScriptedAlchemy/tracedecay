@@ -149,7 +149,6 @@ shell-words.workspace = true
 tar = "0.4"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
-tokio-util = { version = "0.7.19", features = ["codec"] }
 tracedecay = { path = "../tracedecay", default-features = false }
 tracedecay-agent-hosts = { path = "../tracedecay-agent-hosts" }
 tracedecay-application = { path = "../tracedecay-application" }

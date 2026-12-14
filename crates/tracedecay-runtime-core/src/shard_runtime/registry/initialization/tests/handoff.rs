@@ -10,7 +10,7 @@ use rusqlite::{Connection, Error, ErrorCode, OpenFlags};
 use tempfile::TempDir;
 use tracing::{Event, Metadata, Subscriber, span};
 
-use super::{InitializationDirectory, SIDECARS, owned_files, seed, with_suffix};
+use super::{InitializationDirectory, SIDECARS, owned_files, seed, store_path_with_suffix};
 use crate::logging::set_tracing_capture;
 
 const HANDOFF: &str = "sqlite.initialization.handoff";
@@ -183,8 +183,11 @@ fn check_handoff(publication: Publication, writer: bool) {
             Publication::RecoverPublished => {
                 let pins = stage.prepare(identity, files).unwrap();
                 for suffix in SIDECARS {
-                    fs::rename(stage.reservation(suffix), with_suffix(&destination, suffix))
-                        .unwrap();
+                    fs::rename(
+                        stage.reservation(suffix),
+                        store_path_with_suffix(&destination, suffix),
+                    )
+                    .unwrap();
                 }
                 fs::rename(stage.database(), &destination).unwrap();
                 let durable = stage.prepared.as_ref().unwrap().has_durable_generations();

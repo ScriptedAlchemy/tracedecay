@@ -9,6 +9,7 @@ use tracedecay_daemon_protocol::{
     parse_application_surface_request,
 };
 use tracedecay_domain::errors::Result;
+use tracedecay_mcp::server::{McpDispatchRequest, negotiate_protocol_version};
 use tracedecay_mcp::tools::catalog_discovery::{
     catalog_discovery_tools_list_payload, default_catalog_discovery_authority,
 };
@@ -146,11 +147,14 @@ async fn projectless_response(
     let id = request.id.clone()?;
     match request.method.as_str() {
         "initialize" => {
+            let protocol_version = negotiate_protocol_version(
+                McpDispatchRequest::raw(request).requested_protocol_version(),
+            );
             let mut response = match tracedecay_project::version::build_version() {
                 Ok(version) => JsonRpcResponse::success(
                     id,
                     json!({
-                        "protocolVersion": "2024-11-05",
+                        "protocolVersion": protocol_version,
                         "capabilities": {
                             "tools": {
                                 "listChanged": true

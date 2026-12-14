@@ -9,9 +9,11 @@ use std::sync::Arc;
 use crate::{GraphQueryError, GraphQueryResult as Result};
 use tracedecay_code_index::chunks::CodeIndexImportEvidenceV1;
 use tracedecay_code_index::graph_projection::{
-    CodeGraphCensusV1, CodeGraphImpactBatchV1, CodeGraphInteractiveReader, CodeGraphPathSearchV1,
-    CodeGraphRankedNeighborsV1, CodeGraphReadCostMeter, CodeGraphReadinessRequirement,
-    CodeGraphSemanticEdgeV1, CodeGraphSymbolPageV1, CodeGraphSymbolPredicate,
+    CodeGraphCensusV1, CodeGraphDegreeRankingV1, CodeGraphEdgeKindCountsV1,
+    CodeGraphFileDependenciesV1, CodeGraphImpactBatchV1, CodeGraphInteractiveReader,
+    CodeGraphPathSearchV1, CodeGraphRankedNeighborsV1, CodeGraphReadCostMeter,
+    CodeGraphReadinessRequirement, CodeGraphSemanticEdgeV1, CodeGraphSymbolDegreesV1,
+    CodeGraphSymbolPageV1, CodeGraphSymbolPredicate, CodeGraphSymbolSearchPageV1,
     CodeGraphSymbolSummaryV1, CodeGraphUnresolvedCallSitesV1,
 };
 use tracedecay_contracts::{
@@ -412,6 +414,51 @@ impl VerifiedGraphQuery {
         self.reader
             .census(largest_files, Arc::clone(&self.cancellation))
             .map_err(GraphQueryError::from)
+    }
+
+    pub fn degree_ranking(&self, top: usize) -> Result<CodeGraphDegreeRankingV1> {
+        self.refuse_if_bound_closed()?;
+        self.reader
+            .degree_ranking(top, Arc::clone(&self.cancellation))
+            .map_err(GraphQueryError::from)
+    }
+
+    pub fn search_symbols(
+        &self,
+        query: &str,
+        admit: Option<&CodeGraphSymbolPredicate<'_>>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<CodeGraphSymbolSearchPageV1> {
+        self.refuse_if_bound_closed()?;
+        self.reader
+            .search_symbols(query, admit, offset, limit, Arc::clone(&self.cancellation))
+            .map_err(GraphQueryError::from)
+    }
+
+    pub fn edge_kind_counts(
+        &self,
+        occurrence: &SymbolOccurrenceId,
+    ) -> Result<CodeGraphEdgeKindCountsV1> {
+        self.refuse_if_bound_closed()?;
+        self.reader
+            .edge_kind_counts(occurrence, Arc::clone(&self.cancellation))
+            .map_err(GraphQueryError::from)
+    }
+
+    pub fn degrees(
+        &self,
+        occurrences: &[SymbolOccurrenceId],
+    ) -> Result<Vec<CodeGraphSymbolDegreesV1>> {
+        self.refuse_if_bound_closed()?;
+        self.reader
+            .degrees(occurrences, Arc::clone(&self.cancellation))
+            .map_err(GraphQueryError::from)
+    }
+
+    pub fn file_dependencies(&self) -> Result<CodeGraphFileDependenciesV1> {
+        self.refuse_if_bound_closed()?;
+        self.manager().file_dependencies()
     }
 
     pub fn find_symbols(

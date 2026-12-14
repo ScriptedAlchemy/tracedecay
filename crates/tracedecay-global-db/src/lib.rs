@@ -54,9 +54,6 @@ pub use managed_test_runs::{
 };
 pub use observability_rollup::{ObservabilityRollupRetentionReceiptV1, merge_coverage};
 pub use observation_adapter::GlobalDbObservationStore;
-pub use observation_projection::{
-    project_observation, project_queued_observations, rebuild_projection,
-};
 pub use tracedecay_domain::CoverageStateV1;
 pub use workflow_adapter::GlobalDbWorkflowStore;
 mod observation_store;
@@ -119,7 +116,7 @@ pub use automation_run_state::{
     AutomationRunTaskSummaryV1,
 };
 pub use git_index_transactions::{
-    GitIndexPreviewInputGcResult, GitIndexReadExecutor, GlobalDbGitIndexTransactionStore,
+    GitIndexPreviewInputGcResult, GlobalDbGitIndexTransactionStore,
     ensure_git_index_transaction_schema,
 };
 pub use native_integration::{GlobalDbNativeIntegrationStore, ensure_native_integration_schema};

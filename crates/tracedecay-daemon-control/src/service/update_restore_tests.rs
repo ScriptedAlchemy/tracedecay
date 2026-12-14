@@ -254,7 +254,7 @@ fn maintenance_window_waits_out_the_lease_of_the_daemon_it_just_stopped() {
 
     let _authority = fixture.serve_restarted_daemon();
     guard
-        .finish_after_update()
+        .finish()
         .expect("restore the previously running daemon");
 
     fixture.assert_daemon_running_after("a completed maintenance window");

@@ -45,6 +45,7 @@ use tracedecay_code_index_runtime::code_index_executor::{
     code_index_redundancy_executor, code_index_search_executor, code_index_similar_executor,
 };
 use tracedecay_code_index_runtime::code_index_scheduler;
+use tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1;
 use tracedecay_daemon_identity::profile_identity;
 use tracedecay_daemon_protocol::DaemonHandshake;
 use tracedecay_daemon_service::daemon_owned_project_source_access_at;
@@ -889,7 +890,12 @@ impl ProjectOpenInputs<'_> {
         )
         .await?;
         ensure_context_scout_owner_before_advertising(&cg)?;
-        cg.register_project_store_in_global_registry().await?;
+        tracedecay_global_db::register_project_store(
+            cg.profile_database(),
+            cg.project_root(),
+            cg.store_layout(),
+        )
+        .await?;
         let code_index_store_root = cg.store_layout().data_root.join("code-index-v1");
         let runtime_configuration = cg
             .configuration_runtime()

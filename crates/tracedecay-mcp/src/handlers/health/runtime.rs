@@ -164,7 +164,9 @@ pub async fn collect_database_snapshot(
         tracedecay_runtime_core::runtime_telemetry::DatabaseSnapshot::from_collected(
             collected,
             tracedecay_runtime_core::runtime_telemetry::read_dirty_marker(
-                &tracedecay_runtime_core::runtime_telemetry::with_suffix(db_path, ".dirty"),
+                &tracedecay_runtime_core::store_telemetry::store_path_with_suffix(
+                    db_path, ".dirty",
+                ),
             ),
             generation_census,
             tracedecay_runtime_core::runtime_telemetry::RuntimeRegistrySnapshot::from_projection(

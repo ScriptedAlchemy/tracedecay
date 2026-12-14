@@ -20,6 +20,7 @@ mod automation_config;
 mod automation_jobs;
 mod automation_skills;
 mod code_diagnostics;
+mod configuration_stall;
 mod delivery;
 mod doctor;
 mod explorer;

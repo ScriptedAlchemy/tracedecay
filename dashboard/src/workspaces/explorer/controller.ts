@@ -149,16 +149,19 @@ export async function readExplorerStream(
 function readSessionSize(
   scope: DashboardScope,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<EnvelopeResult<ExplorerSessionSizeV1>> {
   return fetchEnvelope(
     scopedUrl(scope, `/api/explorer/sessions/${encodeURIComponent(sessionId)}/size`),
     ExplorerSessionSizeV1Schema,
+    { signal },
   );
 }
 
 function readSessionContext(
   scope: DashboardScope,
   sessionId: string,
+  signal?: AbortSignal,
 ): Promise<EnvelopeResult<ExplorerReadContextV1>> {
   return fetchEnvelope(
     scopedUrl(
@@ -166,6 +169,7 @@ function readSessionContext(
       `/api/explorer/sessions/${encodeURIComponent(sessionId)}/read-context?limit=25&offset=0&order=asc`,
     ),
     ExplorerReadContextV1Schema,
+    { signal },
   );
 }
 
@@ -494,12 +498,12 @@ export function useExplorerSessionContext(
   const active = enabled && sessionIdForQuery !== '';
   const size = useQuery({
     queryKey: ['explorer', 'session-size', scopeKey(scope), sessionIdForQuery],
-    queryFn: () => readSessionSize(scope, sessionIdForQuery),
+    queryFn: ({ signal }) => readSessionSize(scope, sessionIdForQuery, signal),
     enabled: active,
   });
   const readContext = useQuery({
     queryKey: ['explorer', 'read-context', scopeKey(scope), sessionIdForQuery],
-    queryFn: () => readSessionContext(scope, sessionIdForQuery),
+    queryFn: ({ signal }) => readSessionContext(scope, sessionIdForQuery, signal),
     enabled: active,
   });
   return {

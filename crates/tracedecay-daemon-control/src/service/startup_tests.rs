@@ -95,7 +95,16 @@ fn slow_launchd_startup_waits_for_authenticated_readiness() {
                     authority.auth_token().to_owned(),
                 ));
             }
-            installed_service_status_snapshot(&profile, &runner, TEST_BUILD_VERSION, deadline)
+            let snapshot =
+                installed_service_status_snapshot(&profile, &runner, TEST_BUILD_VERSION, deadline)?;
+            let process = snapshot
+                .startup
+                .as_ref()
+                .expect("startup identity across bind");
+            assert_eq!(process.pid, authority.record().pid);
+            assert_eq!(process.epoch, authority.record().epoch);
+            assert_eq!(process.run_id, authority.record().process_run_id);
+            Ok(snapshot)
         },
         || clock.get(),
         |_| {
@@ -173,7 +182,7 @@ fn a_started_but_unresponsive_listener_keeps_the_ordinary_deadline() {
                 DaemonSocketState::Connectable
             },
             protocol: DaemonProtocolState::Unresponsive("initialize did not answer".into()),
-            startup: before_bind.then(|| startup_process(1)),
+            startup: Some(startup_process(1)),
         }
     });
     assert!(error.contains("after 180s"), "{error}");
@@ -198,4 +207,85 @@ fn a_pre_bind_process_that_never_finishes_hits_the_startup_deadline() {
         "{error}"
     );
     assert!(error.contains(LOG_HINT), "{error}");
+}
+
+/// The witnessed pre-bind process binds after the ordinary deadline; probes
+/// that land before it starts accepting must not end the wait.
+fn late_bind_observation(elapsed: Duration, ready_after: Option<Duration>) -> ReadinessObservation {
+    let bind = Duration::from_mins(7);
+    let ready = ready_after.is_some_and(|ready| elapsed >= bind + ready);
+    ReadinessObservation {
+        service: EXPECTED,
+        socket_path: PathBuf::from("/tmp/fixture.sock"),
+        socket: if elapsed < bind {
+            DaemonSocketState::Missing
+        } else {
+            DaemonSocketState::Connectable
+        },
+        protocol: if ready {
+            DaemonProtocolState::Ready {
+                reset_required_stores: Vec::new(),
+            }
+        } else {
+            DaemonProtocolState::Unresponsive("initialize did not answer".into())
+        },
+        startup: Some(startup_process(1)),
+    }
+}
+
+#[test]
+fn a_late_bind_gets_a_bounded_window_to_answer_initialize() {
+    let started = Instant::now();
+    let clock = Cell::new(started);
+    wait_for_readiness(
+        EXPECTED,
+        ORDINARY_TIMEOUT,
+        LOG_HINT,
+        |_| {
+            Ok(late_bind_observation(
+                clock.get().duration_since(started),
+                Some(Duration::from_secs(20)),
+            ))
+        },
+        || clock.get(),
+        |delay| clock.set(clock.get() + delay),
+    )
+    .expect("a daemon that answers shortly after its late bind restores the service");
+    assert_eq!(
+        clock.get().duration_since(started),
+        Duration::from_mins(7) + Duration::from_secs(20)
+    );
+}
+
+#[test]
+fn a_late_bind_that_never_answers_keeps_the_original_startup_deadline() {
+    let error = wait_on_observations(|elapsed| late_bind_observation(elapsed, None));
+    assert!(error.contains("after 600s"), "{error}");
+    assert!(
+        error.contains("bound its socket (pid 1234), socket connectable, protocol unresponsive"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_late_bind_by_an_unwitnessed_process_keeps_the_ordinary_deadline() {
+    let error = wait_on_observations(|elapsed| ReadinessObservation {
+        startup: None,
+        ..late_bind_observation(elapsed, Some(Duration::from_secs(20)))
+    });
+    assert!(error.contains("after 180s"), "{error}");
+}
+
+#[test]
+fn a_late_bind_cannot_transfer_the_startup_wait_to_a_replacement() {
+    for replacement in [None, Some(2)] {
+        let error = wait_on_observations(|elapsed| {
+            let mut observation = late_bind_observation(elapsed, None);
+            if elapsed >= Duration::from_mins(7) {
+                observation.startup = replacement.map(startup_process);
+            }
+            observation
+        });
+        assert!(error.contains("after 420s"), "{error}");
+    }
 }

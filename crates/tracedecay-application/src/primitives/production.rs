@@ -38,9 +38,10 @@ use crate::source_authorization::ProjectSourceAccessSnapshot;
 use tracedecay_code_index::graph_projection::{
     CodeGraphInteractiveReader, CodeGraphSymbolSummaryV1,
 };
+use tracedecay_code_index::is_test_marker;
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_graph_query::SourceReadContext;
-use tracedecay_graph_query::queries::{GraphQueryManager, is_test_marker};
+use tracedecay_graph_query::queries::GraphQueryManager;
 use tracedecay_graph_query::{
     CodeGraphProjectionReadPort, CodeGraphReadError, CodeGraphReadRequest, GraphQueryError,
     GraphQueryResult,
@@ -52,9 +53,9 @@ use tracedecay_temporal_query::cursor::{
 };
 use tracedecay_temporal_query::execution::BindingDigest;
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
 use tracedecay_temporal_query::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+    KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
 };
 
 mod affected_tests;
@@ -594,7 +595,9 @@ impl AuthenticatedDiagnosticCursorAuthorityV1 {
         ))
         .map_err(|_| ())?;
         let request = TemporalSnapshotRequest::new(
-            SessionId::new("session.daemon.diagnostics").map_err(|_| ())?,
+            TemporalRetrievalScope::Session(
+                SessionId::new("session.daemon.diagnostics").map_err(|_| ())?,
+            ),
             context.scope().scope_digest.as_str(),
             request_digest.as_str(),
             context.grant().digest.as_str(),
@@ -622,6 +625,7 @@ impl AuthenticatedDiagnosticCursorAuthorityV1 {
             },
             Some(self.key.clone()),
             ValidatedAuthorization::Authorized,
+            None,
         )
         .map_err(|_| ())
     }

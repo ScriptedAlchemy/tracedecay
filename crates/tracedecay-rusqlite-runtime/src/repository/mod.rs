@@ -32,7 +32,6 @@ mod external_source;
 mod fact;
 mod graph_publication;
 mod observation;
-mod project;
 mod remote;
 mod retained_exact_sql;
 mod retrieval_anchor;
@@ -40,7 +39,7 @@ mod scope_set;
 mod support;
 
 use rusqlite::{Savepoint, Transaction};
-use tracedecay_store::RepositoryWritePayloadV1;
+use tracedecay_store::{AnchoredObservationWrite, RepositoryWritePayloadV1};
 
 use crate::StorageOperationExecutor;
 use crate::operation::{StorageOperationError, StorageOperationOutput};
@@ -73,7 +72,6 @@ pub use observation::cursor_authority as observation_cursor_authority;
 pub use observation::{
     ObservationExecutor, REPOSITORY_PROVENANCE_CAPTURE_JOIN, REPOSITORY_PROVENANCE_HYDRATED_COLUMNS,
 };
-pub use project::ProjectExecutor;
 pub use retained_exact_sql::RetainedExactSqlCapability;
 pub use retrieval_anchor::RetrievalAnchorExecutor;
 pub use scope_set::{
@@ -82,17 +80,42 @@ pub use scope_set::{
 };
 
 pub use tracedecay_store::{
-    CodeReadOperationV1, CodeReadResultV1, DiagnosticReadOperationV1, DiagnosticReadResultV1,
-    ExternalSourceReadOperationV1, ExternalSourceReadResultV1, FactReadOperationV1,
-    FactReadResultV1, ObservationReadOperationV1, ObservationReadResultV1, ProfileReadOperationV1,
-    ProfileReadResultV1, ProjectReadOperationV1, ProjectReadResultV1, RepositoryReadOperationV1,
-    RepositoryReadResultV1, StoredObservationRowV1,
+    DiagnosticReadOperationV1, DiagnosticReadResultV1, ExternalSourceReadOperationV1,
+    ExternalSourceReadResultV1, FactReadOperationV1, FactReadResultV1, ObservationReadOperationV1,
+    ObservationReadResultV1, ProfileReadOperationV1, ProfileReadResultV1, ProjectReadOperationV1,
+    ProjectReadResultV1, RepositoryReadOperationV1, RepositoryReadResultV1, StoredObservationRowV1,
 };
 
 #[derive(Default)]
 pub struct ConcreteRepositoryWriteExecutor {
     configuration: ConfigurationExecutor,
-    project: ProjectExecutor,
+    fact: FactExecutor,
+    observation: ObservationExecutor,
+    diagnostics: DiagnosticExecutor,
+    external_source: ExternalSourceExecutor,
+    retrieval_anchor: RetrievalAnchorExecutor,
+}
+
+impl ConcreteRepositoryWriteExecutor {
+    fn execute_observation_write(
+        &mut self,
+        savepoint: &Savepoint<'_>,
+        write: &AnchoredObservationWrite,
+    ) -> Result<(), StorageOperationError> {
+        self.observation.execute_write(savepoint, write)?;
+        // Rows are staged and the enclosing transaction is still open: this is
+        // the only place the daemon-crash harness can prove that killing a
+        // writer here leaves no partially visible authority behind.
+        #[cfg(tracedecay_observation_fault_harness)]
+        tracedecay_store::fault_harness::wait_at_observation_persist_barrier(
+            tracedecay_store::fault_harness::ObservationPersistBarrierStageV1::PostWritePreCommit,
+            write.observation().source().session_id().as_str(),
+        )
+        .map_err(|(operation, detail)| {
+            rusqlite::Error::InvalidParameterName(format!("{operation}: {detail}"))
+        })?;
+        Ok(())
+    }
 }
 
 impl StorageOperationExecutor for ConcreteRepositoryWriteExecutor {
@@ -119,54 +142,56 @@ impl StorageOperationExecutor for ConcreteRepositoryWriteExecutor {
                 self.configuration.execute_write(savepoint, commit)?;
             }
             RepositoryWritePayloadV1::Fact(batch) => {
-                self.project.execute_fact_write(savepoint, batch)?;
+                self.fact.execute_write(savepoint, batch)?;
             }
             RepositoryWritePayloadV1::Observation(write) => {
-                self.project.execute_observation_write(savepoint, write)?;
+                self.execute_observation_write(savepoint, write)?;
             }
             RepositoryWritePayloadV1::ObservationBatch(writes) => {
-                self.project.execute_observation_batch(savepoint, writes)?;
+                for write in writes {
+                    self.execute_observation_write(savepoint, write)?;
+                }
             }
             RepositoryWritePayloadV1::ObservationCursorAdvance(advance) => {
-                self.project
-                    .execute_observation_cursor_advance(savepoint, advance)?;
+                self.observation
+                    .execute_cursor_advance(savepoint, advance)?;
             }
             RepositoryWritePayloadV1::RemoteObservationReplay(write) => {
-                self.project
-                    .execute_remote_observation_replay(savepoint, write)?;
+                remote::verify_and_seed_writer_fence(savepoint, write)?;
+                self.execute_observation_write(savepoint, &write.observation)?;
+                remote::persist_remote_observation_event(savepoint, write)?;
             }
             RepositoryWritePayloadV1::RemoteWriterFenceInstall(install) => {
-                self.project
-                    .execute_remote_writer_fence_install(savepoint, install)?;
+                remote::install_writer_fence(savepoint, install)?;
             }
             RepositoryWritePayloadV1::Diagnostics(snapshot) => {
-                self.project.execute_diagnostic_write(savepoint, snapshot)?;
+                self.diagnostics.execute_write(savepoint, snapshot)?;
             }
             RepositoryWritePayloadV1::ExternalSource(commit) => {
-                self.project
-                    .execute_external_source_write(savepoint, commit)?;
+                self.external_source.execute_write(savepoint, commit)?;
             }
             RepositoryWritePayloadV1::ExternalSourceBatch(commits) => {
-                self.project
-                    .execute_external_source_batch(savepoint, commits)?;
+                for commit in commits {
+                    self.external_source.execute_write(savepoint, commit)?;
+                }
             }
             RepositoryWritePayloadV1::ExternalSourceProjectionBatch(batch) => {
                 let projected = self
-                    .project
-                    .execute_external_source_projection_batch(savepoint, batch)?;
+                    .external_source
+                    .execute_projection_batch(savepoint, batch)?;
                 return Ok(StorageOperationOutput::ExternalSourceProjection { projected });
             }
             RepositoryWritePayloadV1::ExternalSourceAcquisition(command) => {
-                self.project
-                    .execute_external_source_acquisition_write(savepoint, command)?;
+                self.external_source
+                    .execute_acquisition_state_cas(savepoint, command)?;
             }
             RepositoryWritePayloadV1::RetrievalAnchorDisposition(record) => {
-                self.project
-                    .execute_retrieval_anchor_disposition_write(savepoint, record)?;
+                self.retrieval_anchor
+                    .execute_disposition_write(savepoint, record)?;
             }
             RepositoryWritePayloadV1::RetrievalAnchorDerivative(derivative) => {
-                self.project
-                    .execute_retrieval_anchor_derivative_write(savepoint, derivative)?;
+                self.retrieval_anchor
+                    .execute_derivative_write(savepoint, derivative)?;
             }
             RepositoryWritePayloadV1::GitIndexTransaction(_) => {
                 return Err(rusqlite::Error::InvalidParameterName(format!(
@@ -183,7 +208,11 @@ impl StorageOperationExecutor for ConcreteRepositoryWriteExecutor {
 #[derive(Clone, Default)]
 pub struct ConcreteRepositoryReadExecutor {
     configuration: ConfigurationExecutor,
-    project: ProjectExecutor,
+    fact: FactExecutor,
+    observation: ObservationExecutor,
+    diagnostics: DiagnosticExecutor,
+    external_source: ExternalSourceExecutor,
+    retrieval_anchor: RetrievalAnchorExecutor,
 }
 
 impl ConcreteRepositoryReadExecutor {
@@ -199,16 +228,37 @@ impl ConcreteRepositoryReadExecutor {
                 .execute_read(snapshot, operation)
                 .map(RepositoryReadResultV1::Profile),
             RepositoryReadOperationV1::Project(operation) => self
-                .project
-                .execute_read(snapshot, operation)
+                .execute_project_read(snapshot, operation)
                 .map(|result| RepositoryReadResultV1::Project(Box::new(result))),
             RepositoryReadOperationV1::ExternalSource(operation) => self
-                .project
-                .execute_external_source_read(snapshot, operation)
+                .external_source
+                .execute_read(snapshot, operation)
                 .map(RepositoryReadResultV1::ExternalSource),
-            RepositoryReadOperationV1::Code(_) => Err(rusqlite::Error::InvalidParameterName(
-                "repository attachment does not own code reads".to_owned(),
-            )),
+        }
+    }
+
+    fn execute_project_read(
+        &mut self,
+        snapshot: &Transaction<'_>,
+        operation: &ProjectReadOperationV1,
+    ) -> rusqlite::Result<ProjectReadResultV1> {
+        match operation {
+            ProjectReadOperationV1::Fact(operation) => self
+                .fact
+                .execute_read(snapshot, operation)
+                .map(ProjectReadResultV1::Fact),
+            ProjectReadOperationV1::Observation(operation) => self
+                .observation
+                .execute_read(snapshot, operation)
+                .map(ProjectReadResultV1::Observation),
+            ProjectReadOperationV1::Diagnostics(operation) => self
+                .diagnostics
+                .execute_read(snapshot, operation)
+                .map(ProjectReadResultV1::Diagnostics),
+            ProjectReadOperationV1::RetrievalAnchor(operation) => self
+                .retrieval_anchor
+                .execute_read(snapshot, operation)
+                .map(ProjectReadResultV1::RetrievalAnchor),
         }
     }
 }

@@ -57,7 +57,6 @@
   --font-sans: 'Inter Variable', 'Inter', system-ui, sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Mono', 'JetBrains Mono', monospace;
   --grid-cell: 32px;
-  --radius-standard: 2px;
 }
 
 [data-theme='light'] {

@@ -465,7 +465,7 @@ impl HookAdmissionLedgerV1 {
     }
 
     /// Stage one admission attempt. `work` is the provider envelope to redrive
-    /// until [`Self::stage_work_completion`]; it is recorded with a first
+    /// until [`Self::stage_work_settlement`] records [`Completed`](HookAdmissionWorkSettlementV1::Completed); it is recorded with a first
     /// admission, or with an exact duplicate whose work is neither pending nor
     /// complete. The decision is final now, but nothing may be acknowledged
     /// before the returned commit is awaited, and a duplicate of an admission
@@ -569,16 +569,6 @@ impl HookAdmissionLedgerV1 {
         }
         self.compact_if_sparse()?;
         Ok(self.staged(identity, HookAdmissionDecisionV1::Admitted, order))
-    }
-
-    /// Stage completion of an admission's producer work. `None` means it was
-    /// already complete. Exact-duplicate redrives stay pending on disk until
-    /// the returned commit is awaited.
-    pub fn stage_work_completion(
-        &mut self,
-        envelope: &HookEventEnvelopeV2,
-    ) -> Result<Option<HookAdmissionCommitV1>, HookAdmissionLedgerError> {
-        self.stage_work_settlement(envelope, HookAdmissionWorkSettlementV1::Completed)
     }
 
     /// Settle owed work with its actual terminal reason. The first durable
@@ -1394,7 +1384,7 @@ mod tests {
             &mut self,
             envelope: &HookEventEnvelopeV2,
         ) -> Result<bool, HookAdmissionLedgerError> {
-            match self.stage_work_completion(envelope)? {
+            match self.stage_work_settlement(envelope, HookAdmissionWorkSettlementV1::Completed)? {
                 Some(commit) => commit.wait().map(|()| true),
                 None => Ok(false),
             }
@@ -1661,7 +1651,7 @@ mod tests {
             [event.clone()]
         );
         ledger
-            .stage_work_completion(&event)
+            .stage_work_settlement(&event, HookAdmissionWorkSettlementV1::Completed)
             .unwrap()
             .unwrap()
             .wait()

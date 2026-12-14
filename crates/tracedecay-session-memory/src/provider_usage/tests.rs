@@ -10,7 +10,7 @@ use tracedecay_domain::{
 use super::{
     AggregatedProviderUsageCountersV1, ProviderUsageCoverageV1, ProviderUsageIssueKindV1,
     ProviderUsageScanV1, ScanStep, price_provider_usage, provider_usage_by_session,
-    reduce_provider_usage,
+    reduce_provider_usage, sum_optional_counters,
 };
 use crate::provider_pricing::{ModelPrice, PriceTable};
 
@@ -741,5 +741,21 @@ fn provider_usage_range_rejects_unknown_aliases() {
     assert_eq!(
         super::provider_usage_range_start("yesterday"),
         Err("unsupported provider usage range: yesterday".to_owned())
+    );
+}
+
+#[test]
+fn summing_reduced_counters_stays_unknown_for_absent_or_overflowed_fields() {
+    assert_eq!(sum_optional_counters(std::iter::empty()), None);
+    assert_eq!(sum_optional_counters([Some(30), Some(12)]), Some(42));
+    assert_eq!(
+        sum_optional_counters([Some(30), None, Some(12)]),
+        None,
+        "a row that never reported the counter leaves the sum unknown"
+    );
+    assert_eq!(
+        sum_optional_counters([Some(u64::MAX), Some(1)]),
+        None,
+        "an overflow is unknown, never a wrapped partial figure"
     );
 }

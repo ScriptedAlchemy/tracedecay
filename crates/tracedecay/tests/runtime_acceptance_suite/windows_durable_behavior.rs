@@ -59,16 +59,17 @@ async fn sqlite_writer_uses_production_wal_normal_policy() {
 }
 
 mod temporal_kernel_behavior {
-    use tracedecay_temporal_query::candidates::{CandidateChannel, plan_candidates};
+    use tracedecay_domain::TemporalCandidateChannelV1;
+    use tracedecay_temporal_query::candidates::plan_candidates;
 
     #[test]
     fn public_candidate_plan_preserves_exact_phrase_and_time_authority() {
         let query = "\"durable checkpoint\" 2026-07-31";
         let plan = plan_candidates(query);
 
-        assert!(plan.contains(CandidateChannel::ExactMessage, query));
-        assert!(plan.contains(CandidateChannel::Phrase, "durable checkpoint"));
-        assert!(plan.contains(CandidateChannel::Time, "2026-07-31"));
+        assert!(plan.contains(TemporalCandidateChannelV1::ExactMessage, query));
+        assert!(plan.contains(TemporalCandidateChannelV1::Phrase, "durable checkpoint"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Time, "2026-07-31"));
         assert!(!plan.has_semantic_channel());
     }
 }

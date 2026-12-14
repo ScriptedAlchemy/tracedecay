@@ -9,6 +9,7 @@ use tracedecay_domain::ContentDigest;
 use super::admission::{AdmittedRoot, DocumentConfinement};
 use crate::capabilities::SemanticCapability;
 use crate::diagnostics::{LspPosition, LspRange};
+use crate::rpc::{call_item_value, position_value, type_item_value};
 use crate::session::LspRequestFailure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,6 +178,9 @@ pub struct CallHierarchyItem {
     pub uri: String,
     pub range: LspRange,
     pub selection_range: LspRange,
+    /// The provider's opaque `data`, which the LSP contract requires to
+    /// reach the follow-up `incomingCalls`/`outgoingCalls` request unchanged.
+    pub data: Option<Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -206,6 +210,9 @@ pub struct TypeHierarchyItem {
     pub uri: String,
     pub range: LspRange,
     pub selection_range: LspRange,
+    /// The provider's opaque `data`, which the LSP contract requires to
+    /// reach the follow-up `supertypes`/`subtypes` request unchanged.
+    pub data: Option<Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -471,6 +478,21 @@ impl LspSemanticRequest {
 
     pub fn params(&self) -> &Value {
         &self.params
+    }
+
+    /// The URI of the document this standard request addresses. Position
+    /// requests carry it in `params.textDocument.uri`; hierarchy follow-ups
+    /// carry the prepared item and so address `params.item.uri`.
+    /// `workspace/symbol` addresses none.
+    pub(crate) fn document_uri(&self) -> Option<&str> {
+        let holder = match self.method {
+            "callHierarchy/incomingCalls"
+            | "callHierarchy/outgoingCalls"
+            | "typeHierarchy/supertypes"
+            | "typeHierarchy/subtypes" => "item",
+            _ => "textDocument",
+        };
+        self.params.get(holder)?.get("uri")?.as_str()
     }
 
     pub fn document_snapshot(&self) -> Option<&LspSemanticDocumentSnapshot> {
@@ -983,6 +1005,7 @@ fn parse_call_item(value: &Value) -> Result<CallHierarchyItem, String> {
         uri: required_string(value, "uri")?,
         range: parse_required_range(value, "range")?,
         selection_range: parse_required_range(value, "selectionRange")?,
+        data: value.get("data").cloned(),
     })
 }
 
@@ -1038,6 +1061,7 @@ fn parse_type_items(value: Value) -> Result<Vec<TypeHierarchyItem>, String> {
             uri: required_string(value, "uri")?,
             range: parse_required_range(value, "range")?,
             selection_range: parse_required_range(value, "selectionRange")?,
+            data: value.get("data").cloned(),
         })
     })
 }
@@ -1124,35 +1148,4 @@ fn optional_u32(value: &Value, field: &str) -> Result<Option<u32>, String> {
                 .ok_or_else(|| format!("semantic-{field}-invalid"))
         })
         .transpose()
-}
-
-fn position_value(position: LspPosition) -> Value {
-    json!({ "line": position.line, "character": position.character })
-}
-
-fn range_value(range: LspRange) -> Value {
-    json!({
-        "start": position_value(range.start),
-        "end": position_value(range.end),
-    })
-}
-
-fn call_item_value(item: &CallHierarchyItem) -> Value {
-    json!({
-        "name": item.name,
-        "kind": item.kind,
-        "uri": item.uri,
-        "range": range_value(item.range),
-        "selectionRange": range_value(item.selection_range),
-    })
-}
-
-fn type_item_value(item: &TypeHierarchyItem) -> Value {
-    json!({
-        "name": item.name,
-        "kind": item.kind,
-        "uri": item.uri,
-        "range": range_value(item.range),
-        "selectionRange": range_value(item.selection_range),
-    })
 }

@@ -127,6 +127,15 @@ pub struct DaemonServiceSpec {
     pub memory: DaemonServiceMemoryLimitsV1,
 }
 
+/// The unit and endpoint the refreshed service actually uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonServiceRefreshResult {
+    /// Exact unit file rewritten by the refresh.
+    pub service_path: PathBuf,
+    /// Endpoint parsed from the installed unit or retained from the spec.
+    pub endpoint_path: PathBuf,
+}
+
 /// Memory bounds of the managed service, sized from physical RAM.
 ///
 /// `max_bytes` is half of RAM up to [`DAEMON_MEMORY_MAX_CEILING_BYTES`]:
@@ -261,38 +270,24 @@ impl QuiescedDaemonLifecycle {
     ) -> Result<Self> {
         let previous_state =
             quiesce_installed_service_before_lease_with_runner(profile, &runner, expected_version)?;
-        match acquire() {
-            Ok(lifecycle_lease) => {
-                let mut guard = Self {
-                    profile: profile.clone(),
-                    previous_state,
-                    lifecycle_lease: Some(lifecycle_lease),
-                    expected_version: expected_version.to_owned(),
-                    runner,
-                    settlement: RestoreSettlement::Owed,
-                };
-                match verify_installed_service_quiesced_under_lease_with_runner(
-                    &guard.profile,
-                    &guard.runner,
-                ) {
-                    Ok(_) => Ok(guard),
-                    Err(operation_error) => {
-                        let restore_result = guard.restore();
-                        combine_operation_and_restore(
-                            operation,
-                            Err(operation_error),
-                            restore_result,
-                        )
-                    }
-                }
-            }
+        // The daemon is stopped from here on, so the guard owns its restore,
+        // including when acquisition fails before any lease is held.
+        let mut guard = Self {
+            profile: profile.clone(),
+            previous_state,
+            lifecycle_lease: None,
+            expected_version: expected_version.to_owned(),
+            runner,
+            settlement: RestoreSettlement::Owed,
+        };
+        let quiesced = acquire().and_then(|lifecycle_lease| {
+            guard.lifecycle_lease = Some(lifecycle_lease);
+            verify_installed_service_quiesced_under_lease_with_runner(&guard.profile, &guard.runner)
+        });
+        match quiesced {
+            Ok(_) => Ok(guard),
             Err(operation_error) => {
-                let restore_result = restore_installed_service_after_failed_acquire_with_runner(
-                    profile,
-                    &runner,
-                    previous_state,
-                    expected_version,
-                );
+                let restore_result = guard.restore();
                 combine_operation_and_restore(operation, Err(operation_error), restore_result)
             }
         }
@@ -312,22 +307,19 @@ impl QuiescedDaemonLifecycle {
         self.previous_state
     }
 
+    /// Restores the exact captured state.
+    ///
+    /// The snapshot cannot distinguish an intentional operator hold from an
+    /// unexpected exit, so maintenance, updates included, preserves both
+    /// running state and enablement instead of treating an
+    /// installed-but-stopped unit as an outage to heal. Explicit lifecycle
+    /// commands own activation through [`Self::finish_with_state`].
     pub fn finish(mut self) -> Result<()> {
         self.restore()
     }
 
     pub fn finish_with_state(mut self, state: DaemonServiceState) -> Result<()> {
         self.restore_state(state)
-    }
-
-    /// Restores the exact captured state after an update.
-    ///
-    /// A stopped service may be an intentional operator hold. Maintenance
-    /// therefore preserves both running state and enablement instead of
-    /// treating an installed-but-stopped unit as an outage to heal.
-    pub fn finish_after_update(self) -> Result<()> {
-        let target = self.previous_state.expected_after_update();
-        self.finish_with_state(target)
     }
 
     /// Adopts a maintenance action's [`MaintenanceWindowOutcome`], returning
@@ -343,7 +335,7 @@ impl QuiescedDaemonLifecycle {
         outcome.value
     }
 
-    pub fn finish_without_restore(mut self) {
+    fn finish_without_restore(mut self) {
         drop(self.lifecycle_lease.take());
         self.settlement = RestoreSettlement::Complete;
     }
@@ -405,25 +397,12 @@ impl QuiescedDaemonLifecycle {
         acquire_shared: impl FnOnce()
             -> Result<tracedecay_runtime_core::lifecycle_lease::LifecycleLease>,
     ) -> Result<()> {
-        if self
-            .lifecycle_lease
-            .as_ref()
-            .is_some_and(|lease| !lease.is_exclusive())
-        {
-            return Ok(());
-        }
-        if self.lifecycle_lease.is_none() {
+        if let Some(lease) = self.lifecycle_lease.as_mut() {
+            lease.downgrade_to_shared()
+        } else {
             self.lifecycle_lease = Some(acquire_shared()?);
-            return Ok(());
+            Ok(())
         }
-        self.lifecycle_lease.as_mut().map_or_else(
-            || {
-                Err(TraceDecayError::Config {
-                    message: "could not reacquire daemon lifecycle lease".to_string(),
-                })
-            },
-            tracedecay_runtime_core::lifecycle_lease::LifecycleLease::downgrade_to_shared,
-        )
     }
 }
 
@@ -490,7 +469,7 @@ pub fn with_exclusive_maintenance_window<T>(
         .to_string();
     guard.release_lease_for_executable_replacement();
     let operation_result = action(&token).map(|outcome| guard.adopt_maintenance_outcome(outcome));
-    let restore_result = guard.finish_after_update();
+    let restore_result = guard.finish();
     combine_operation_and_restore(operation, operation_result, restore_result)
 }
 
@@ -526,16 +505,6 @@ impl DaemonServiceState {
                     .to_string()
             }
         }
-    }
-
-    /// State to restore after `tracedecay update` / `upgrade`.
-    ///
-    /// The supervisor snapshot cannot distinguish an operator hold from an
-    /// unexpected exit. Updates are lifecycle-neutral, so the captured state
-    /// remains authoritative. Explicit `daemon start` and `daemon restart`
-    /// commands own intentional activation.
-    pub(crate) const fn expected_after_update(self) -> Self {
-        self
     }
 }
 
@@ -1085,7 +1054,7 @@ pub fn install_service(
         "daemon service install",
         expected_version,
     )?;
-    let operation_result = install_service_under_lease(spec, false, expected_version);
+    let operation_result = install_service_under_lease(spec, expected_version);
     let restore_result = if start {
         guard.finish_with_state(DaemonServiceState::RunningEnabled)
     } else {
@@ -1094,14 +1063,11 @@ pub fn install_service(
     combine_operation_and_restore("daemon service install", operation_result, restore_result)
 }
 
-/// Install the managed service unit while the caller already holds the
-/// quiesced daemon lifecycle lease. The public [`install_service`] wrapper
-/// acquires that lease itself and would deadlock if called from a
-/// lease-holding context.
+/// Installs the managed service unit stopped while [`install_service`] holds
+/// the quiesced daemon lifecycle lease; the guard's restore owns activation.
 #[tracing::instrument(name = "daemon.service.install", level = "trace", skip_all)]
-pub fn install_service_under_lease(
+fn install_service_under_lease(
     spec: &DaemonServiceSpec,
-    start: bool,
     expected_version: &str,
 ) -> Result<PathBuf> {
     let runner = ServiceRunner::current(&spec.profile)?;
@@ -1120,12 +1086,7 @@ pub fn install_service_under_lease(
         #[cfg(not(windows))]
         let materialized_spec = spec.clone();
         let service_path = write_service_unit(&materialized_spec)?;
-        runner.install(
-            &service_path,
-            start,
-            &materialized_spec.socket_path,
-            expected_version,
-        )?;
+        runner.install(expected_version)?;
         Ok(service_path)
     })();
     if operation_result.is_err() && new_windows_task {
@@ -1182,15 +1143,7 @@ pub fn refresh_installed_service_under_lease_with_state(
     spec: &DaemonServiceSpec,
     previous_state: DaemonServiceState,
     expected_version: &str,
-) -> Result<Option<PathBuf>> {
-    refresh_installed_service_with_state(spec, Some(previous_state), expected_version)
-}
-
-fn refresh_installed_service_with_state(
-    spec: &DaemonServiceSpec,
-    previous_state: Option<DaemonServiceState>,
-    expected_version: &str,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<DaemonServiceRefreshResult>> {
     refresh_installed_service_with_state_and_runner(
         &ServiceRunner::current_for_installed_unit(&spec.profile)?,
         spec,
@@ -1202,9 +1155,9 @@ fn refresh_installed_service_with_state(
 fn refresh_installed_service_with_state_and_runner(
     runner: &ServiceRunner,
     spec: &DaemonServiceSpec,
-    previous_state: Option<DaemonServiceState>,
+    previous_state: DaemonServiceState,
     expected_version: &str,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<DaemonServiceRefreshResult>> {
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Ok(None);
     }
@@ -1227,29 +1180,18 @@ fn refresh_installed_service_with_state_and_runner(
     if let Some(socket_path) = socket_path_from_unit_text(&unit) {
         refreshed_spec.socket_path = socket_path;
     }
-    let previous_state = match previous_state {
-        Some(state) => state,
-        None => runner.service_state()?,
-    };
-    refresh_service_with_runner(runner, &refreshed_spec, previous_state, expected_version).map(Some)
+    let service_path =
+        refresh_service_with_runner(runner, &refreshed_spec, previous_state, expected_version)?;
+    Ok(Some(DaemonServiceRefreshResult {
+        service_path,
+        endpoint_path: refreshed_spec.socket_path,
+    }))
 }
 
 /// Stops the managed daemon before an exclusive lifecycle lease is acquired.
 /// The daemon owns a shared lifecycle lease for its lifetime, so the order is
 /// intentionally stop-then-lock.
-#[doc(hidden)]
 #[tracing::instrument(name = "daemon.service.quiesce", level = "trace", skip_all)]
-pub fn quiesce_installed_service_before_lease(
-    profile: &ProfileRoot,
-    expected_version: &str,
-) -> Result<DaemonServiceState> {
-    quiesce_installed_service_before_lease_with_runner(
-        profile,
-        &ServiceRunner::current_for_installed_unit(profile)?,
-        expected_version,
-    )
-}
-
 fn quiesce_installed_service_before_lease_with_runner(
     profile: &ProfileRoot,
     runner: &ServiceRunner,
@@ -1350,28 +1292,13 @@ fn verify_installed_service_quiesced_under_lease_with_runner(
 /// explicit lifecycle commands.
 ///
 /// Callers hold a shared lifecycle lease, never the exclusive mutation lease.
-#[doc(hidden)]
 #[tracing::instrument(name = "daemon.service.restore", level = "trace", skip_all)]
-pub fn restore_installed_service_after_update(
-    profile: &ProfileRoot,
-    previous_state: DaemonServiceState,
-    expected_version: &str,
-) -> Result<()> {
-    restore_installed_service_after_update_with_runner(
-        profile,
-        &ServiceRunner::current_for_installed_unit(profile)?,
-        previous_state,
-        expected_version,
-    )
-}
-
 fn restore_installed_service_after_update_with_runner(
     profile: &ProfileRoot,
     runner: &ServiceRunner,
     previous_state: DaemonServiceState,
     expected_version: &str,
 ) -> Result<()> {
-    let previous_state = previous_state.expected_after_update();
     if !previous_state.is_running() || !cfg!(any(target_os = "linux", target_os = "macos", windows))
     {
         return Ok(());
@@ -1392,27 +1319,6 @@ fn restore_installed_service_after_update_with_runner(
         profile,
         &service_path,
         &socket_path,
-        previous_state,
-        expected_version,
-    )
-}
-
-fn restore_installed_service_after_failed_acquire_with_runner(
-    profile: &ProfileRoot,
-    runner: &ServiceRunner,
-    previous_state: DaemonServiceState,
-    expected_version: &str,
-) -> Result<()> {
-    if !previous_state.is_running() {
-        return Ok(());
-    }
-    let _lifecycle_lease = tracedecay_runtime_core::lifecycle_lease::acquire_shared_blocking(
-        profile.data_dir(),
-        "daemon state restore",
-    )?;
-    restore_installed_service_after_update_with_runner(
-        profile,
-        runner,
         previous_state,
         expected_version,
     )
@@ -1594,7 +1500,7 @@ fn installed_service_status_snapshot(
     let unit = read_service_unit(profile, &service_path)?;
     let socket_path =
         socket_path_from_unit_text(&unit).unwrap_or(default_socket_path(profile.data_dir())?);
-    let startup = startup::pre_bind_authority(profile, &socket_path, expected_version);
+    let startup = startup::startup_authority(profile, &socket_path, expected_version);
     let (service, pid) = runner.observe_service(startup.is_some())?;
     let (socket, protocol) = if service.is_running() {
         let timeout = READINESS_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
@@ -1610,8 +1516,7 @@ fn installed_service_status_snapshot(
         socket_path,
         socket,
         protocol,
-        startup: startup
-            .filter(|process| Some(process.pid) == pid && socket == DaemonSocketState::Missing),
+        startup: startup.filter(|process| Some(process.pid) == pid),
     })
 }
 

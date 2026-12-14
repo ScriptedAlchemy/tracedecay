@@ -272,9 +272,6 @@ jsonschema = { version = "0.58.6", default-features = false }
 tracedecay-sdk = { path = "../tracedecay-sdk" }
 tracedecay-tokenizer = { path = "../tracedecay-tokenizer" }
 tracedecay-capture = { path = "../tracedecay-capture" }
-# Test builds opt into the query kernel's `*_for_test` constructors; the
-# feature stays off for production builds.
-tracedecay-query = { path = "../tracedecay-query", features = ["test-helpers"] }
 # Production forwards `lite`/`medium` through the `production` feature.
 # Keep this helper edge grammar-free so it does not select the index crate's
 # broader default grammar set.

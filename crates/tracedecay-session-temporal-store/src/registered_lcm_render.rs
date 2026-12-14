@@ -311,32 +311,23 @@ async fn raw_message_overviews(
     provider: &str,
     session_id: &str,
 ) -> Result<Vec<LcmRawMessageOverview>, LcmError> {
-    // The snippet is the bounded preview. `total_chars` is the message's own
-    // length: an external payload's recorded char count, otherwise the stored
-    // content. Using the snippet length here described a stub, which is how a
-    // session that expand can read came back empty.
-    let preview_cap = i64::try_from(tracedecay_lcm::MAX_DERIVED_SNIPPET_CHARS)
-        .map_err(|_| LcmError::Db("snippet preview cap does not fit i64".to_string()))?;
     let mut rows = query(
         snapshot,
         "SELECT raw.message_id, raw.store_id, raw.role, raw.storage_kind, raw.payload_ref,
-                CASE
-                    WHEN raw.snippet_text <> '' THEN raw.snippet_text
-                    ELSE substr(COALESCE(raw.content, ''), 1, ?3)
-                END,
+                COALESCE(raw.placeholder_text, ''),
                 COALESCE(
                     (SELECT payload.char_count
                        FROM lcm_external_payloads AS payload
                       WHERE payload.payload_ref = raw.payload_ref),
                     length(raw.content),
-                    length(raw.snippet_text),
+                    length(raw.placeholder_text),
                     0
                 )
          FROM lcm_raw_messages AS raw
          WHERE raw.provider = ?1 AND raw.session_id = ?2
          ORDER BY raw.store_id
          LIMIT 20",
-        params![provider, session_id, preview_cap],
+        params![provider, session_id],
     )
     .await?;
     let mut out = Vec::new();
@@ -378,7 +369,7 @@ async fn summary_overviews(
     let mut rows = query(
         snapshot,
         &format!(
-            "SELECT n.summary_id, n.conversation_id, n.depth, n.summary_text, n.created_at
+            "SELECT n.summary_id, n.conversation_id, n.depth, n.created_at
              FROM session_summary_nodes n
              WHERE n.provider = ?1 AND n.session_id = ?2 AND {SUMMARY_VISIBLE_SQL}
              ORDER BY n.depth, n.created_at, n.summary_id
@@ -390,17 +381,14 @@ async fn summary_overviews(
     let mut out = Vec::new();
     while let Some(row) = next_row(&mut rows).await? {
         let node_id: String = field!(&row, 0)?;
-        let summary_text: String = field!(&row, 3)?;
         let source_count = relation(relations, &node_id)?.sources.len();
         out.push(LcmSummaryNodeOverview {
             node_id,
             conversation_id: field!(&row, 1)?,
             depth: field!(&row, 2)?,
-            summary_preview: tracedecay_lcm::retrieval_content::derived_text_for_snippet(
-                &summary_text,
-            ),
+            summary_preview: String::new(),
             source_count,
-            created_at: field!(&row, 4)?,
+            created_at: field!(&row, 3)?,
         });
     }
     Ok(out)

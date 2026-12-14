@@ -40,12 +40,12 @@ pub use http::{
     HttpApplicationOwners, HttpApplicationRequest, HttpRouteDocumentV1, adapter_problem,
     adapter_problem_response, application_problem_response, application_problem_status,
     application_router, configuration_application_router, feedback_application_router,
-    http_application_full_route_path, http_application_owner_kind, http_application_route_path,
-    http_route_documents, is_http_application_operation_exposed,
+    http_application_full_route_path, http_application_owner_kind, http_route_documents,
+    is_http_application_operation_exposed,
 };
 pub use multi_root::{
-    MultiRootApplicationOwner, MultiRootHttpOperation, MultiRootHttpRequest,
-    MultiRootInvocationFuture, multi_root_application_router,
+    MultiRootApplicationOwner, MultiRootHttpRequest, MultiRootInvocationFuture,
+    multi_root_application_router,
 };
 pub use retained::{retained_invalid_request_response, retained_route_path};
 pub use sse::sse_response;
@@ -266,7 +266,6 @@ mod tests {
     use super::{
         CanonicalInvocationResult, HttpApplicationControls, HttpApplicationOwnerKind, HttpSseEvent,
         application_router, http_application_full_route_path, http_application_owner_kind,
-        http_application_route_path,
     };
     use tracedecay_contracts::{
         ApplicationContractError, ApplicationProblem, ApplicationProblemEnvelope,
@@ -344,9 +343,11 @@ mod tests {
         });
 
         for path in [
-            "/multi-root/scope-set/read",
-            "/multi-root/scope-set/compare-and-swap",
-            "/multi-root/execute",
+            tracedecay_contracts::multi_root::MultiRootApplicationOperation::ScopeSetRead
+                .route_path(),
+            tracedecay_contracts::multi_root::MultiRootApplicationOperation::ScopeSetCompareAndSwap
+                .route_path(),
+            tracedecay_contracts::multi_root::MultiRootApplicationOperation::Execute.route_path(),
         ] {
             let response = app
                 .clone()
@@ -528,10 +529,11 @@ mod tests {
         {
             let idempotency_key = format!("configuration.idempotency.http.{index}");
             let body = serde_json::json!({"idempotency_key": idempotency_key});
-            let mut request = Request::post(http_application_route_path(operation))
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .expect("HTTP request");
+            let mut request =
+                Request::post(tracedecay_contracts::application_http_route_path(operation))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .expect("HTTP request");
             request.extensions_mut().insert(
                 RequestId::new(format!("request.http.configuration.{index}")).expect("request id"),
             );
@@ -559,7 +561,10 @@ mod tests {
             );
             assert_eq!(
                 http_application_full_route_path(*operation),
-                format!("/application{}", http_application_route_path(*operation))
+                format!(
+                    "/application{}",
+                    tracedecay_contracts::application_http_route_path(*operation)
+                )
             );
         }
     }

@@ -15,10 +15,10 @@ import { PROJECT_NOT_FOUND, useProjectEntry } from '../../data/query/projectRegi
 import { type EnvelopeResult } from '../../data/query/envelope.ts';
 import { useScope } from '../../data/scope/store.ts';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
+import { useDoctorFindings } from '../../data/query/doctor.ts';
 import { relativeAge } from '../../ui/time.ts';
 import {
   AnalyticsOverviewPayloadV1Schema,
-  DoctorFindingsPayloadV1Schema,
   GraphOverviewPayloadV1Schema,
   GraphSubgraphPayloadV1Schema,
   MemoryStatusPayloadV1Schema,
@@ -86,11 +86,7 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
     '/api/plugins/analytics/overview',
     AnalyticsOverviewPayloadV1Schema,
   );
-  const doctor = useEnvelope(
-    ['brain', 'doctor-convergence'],
-    '/api/doctor/findings',
-    DoctorFindingsPayloadV1Schema,
-  );
+  const doctor = useDoctorFindings({ refetchInterval: false, staleTime: 60_000 });
 
   const graph = envelopePayload(subgraph.data);
   const nodes = useMemo(
@@ -410,7 +406,7 @@ function ProjectHoldings({ data }: { data: ProjectContextPayloadV1 }) {
   return (
     <>
       {project ? (
-        <section className="rounded-[var(--radius-card)] border border-edge-subtle bg-surface-1">
+        <section className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1">
           <header className="flex items-center gap-2 border-b border-edge-subtle px-3 py-2">
             <FolderGit2 aria-hidden size={14} className="text-text-muted" />
             <h2 className="min-w-0 truncate text-xs font-semibold">{project.label}</h2>
@@ -443,7 +439,7 @@ function ProjectHoldings({ data }: { data: ProjectContextPayloadV1 }) {
         </section>
       ) : null}
       {aliases.length > 0 ? (
-        <section className="rounded-[var(--radius-card)] border border-edge-subtle bg-surface-1">
+        <section className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1">
           <header className="flex items-center gap-2 border-b border-edge-subtle px-3 py-2">
             <h2 className="text-xs font-semibold">registered paths</h2>
             <span aria-hidden className="td-rule" />
@@ -500,7 +496,7 @@ function SymbolsByKind({
   return (
     <section
       aria-label="Symbols by kind"
-      className="rounded-[var(--radius-card)] border border-edge-subtle bg-surface-1"
+      className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1"
     >
       <header className="flex items-center gap-2 border-b border-edge-subtle px-3 py-2">
         <h2 className="text-xs font-semibold">symbols by kind</h2>
@@ -548,7 +544,7 @@ function ActivityByCategory({
   const ranked = [...categories].sort((a, b) => b.events - a.events).slice(0, 8);
   const ceiling = ranked.reduce((max, row) => Math.max(max, row.events), 0);
   return (
-    <section className="rounded-[var(--radius-card)] border border-edge-subtle bg-surface-1">
+    <section className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1">
       <header className="flex items-center gap-2 border-b border-edge-subtle px-3 py-2">
         <h2 className="text-xs font-semibold">recorded activity</h2>
         <span aria-hidden className="td-rule" />

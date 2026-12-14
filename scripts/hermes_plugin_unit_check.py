@@ -94,10 +94,14 @@ class StubCtx:
     def __init__(self):
         self.tools = {}
         self.hooks = {}
+        self.middleware = {}
         self.provider = None
         self.engine = None
         self.config = None
         self.skills = {}
+
+    def register_middleware(self, kind, callback):
+        self.middleware[kind] = callback
 
     def register_hook(self, name, fn):
         self.hooks[name] = fn
@@ -1074,6 +1078,27 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
             {"query": "q", "session_scope": "everything"},
         ):
             refused("lcm_grep", args, session_id="hermes-session")
+        def dispatch():
+            return invoke("lcm_grep", {"query": "q"})
+
+        dispatch_error = RuntimeError("dispatch failed")
+        execute = ctx.middleware["tool_execution"]
+
+        def outer():
+            assert execute(
+                tool_name="lcm_grep", session_id="nested", next_call=dispatch
+            ) == {}
+            assert calls[-1][1]["session_id"] == "nested"
+            assert dispatch() == {}
+            assert calls[-1][1]["session_id"] == "outer"
+            raise dispatch_error
+
+        try:
+            execute(tool_name="lcm_grep", session_id="outer", next_call=outer)
+        except RuntimeError as error:
+            assert error is dispatch_error
+        else:
+            raise AssertionError("expected dispatch failure")
         refused("lcm_grep", {"query": "q"})
         refused("lcm_grep", {"query": "q", "session_scope": "current"})
         refused("lcm_grep", {"query": "q", "session_scope": "session"})
@@ -1431,6 +1456,45 @@ def _check_prefetch_cache(plugin, ctx):
         plugin.call_tracedecay_json = real_json
 
 
+def _check_discovery_descriptions(plugin, plugin_dir: Path, ctx):
+    class OtherProviderCtx(StubCtx):
+        def __init__(self):
+            super().__init__()
+            self.config = {"memory": {"provider": "honcho"}}
+
+    direct = OtherProviderCtx()
+    plugin.register(direct)
+    generated = json.loads((plugin_dir / "schemas.json").read_text(encoding="utf-8"))
+    catalog = {schema["name"]: schema for schema in generated}
+    for registered in (ctx, direct):
+        for name, entry in registered.tools.items():
+            if name not in catalog:
+                continue
+            parameters = entry["schema"]["parameters"]
+            properties = parameters.get("properties", {})
+            expected = catalog[name]["parameters"]
+            assert set(properties) == set(expected.get("properties", {})) - {"storage_scope", "hermes_home"}, name
+            for key, field in properties.items():
+                assert field == expected["properties"][key], (name, key)
+            assert parameters.get("required", []) == expected.get("required", []), name
+
+        # Stock tool_search previews only the first 400 characters.
+        for name, phrase in (
+            ("tracedecay_callers", "who calls"),
+            ("tracedecay_impact", "what breaks"),
+            ("tracedecay_context", "how a feature"),
+        ):
+            assert phrase in registered.tools[name]["schema"]["description"][:400].lower(), name
+    assert "tracedecay_fact_store_search" in direct.tools
+    assert "tracedecay_fact_store_search" not in ctx.tools
+    assert "fact_store" in {schema["name"] for schema in ctx.provider.get_tool_schemas()}
+    ok("search previews explain common queries and preserve registered arguments")
+
+    skill = (plugin_dir / "skills" / "tracedecay" / "SKILL.md").read_text(encoding="utf-8")
+    assert 'fact_store(action="search")' in skill and "`tracedecay_fact_store_search`" in skill
+    ok("skill names the fact tool for active and direct registration")
+
+
 def _check_system_prompt_block(ctx):
     provider = ctx.provider
     block = provider.system_prompt_block()
@@ -1647,6 +1711,7 @@ def run_checks(work: Path):
     _check_terminal_receipts(plugin, ctx, host_home, hermes_descendant, runtime_project)
     _check_nudge_kill_switch(plugin, ctx)
     _check_canonical_metadata(plugin, plugin_dir, ctx)
+    _check_discovery_descriptions(plugin, plugin_dir, ctx)
     _check_fact_store(plugin, ctx, host_home, runtime_project)
     _check_fact_store_schema_lookup(plugin, ctx, host_home, runtime_project)
     _check_response_envelope_table(plugin)

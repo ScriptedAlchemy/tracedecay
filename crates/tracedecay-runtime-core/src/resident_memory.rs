@@ -53,13 +53,6 @@ pub const PROCESS_RESIDENT_MEMORY_LIMIT_ENV_V1: &str = "TRACEDECAY_RESIDENT_MEMO
 const PROC_SELF_CGROUP_V1: &str = "/proc/self/cgroup";
 const CGROUP_V2_ROOT_V1: &str = "/sys/fs/cgroup";
 
-/// Derive the concurrent resident-allocation authority for a known host size.
-#[must_use]
-pub fn process_resident_memory_limit_for_system_v1(total_memory_bytes: u64) -> NonZeroU64 {
-    NonZeroU64::new(total_memory_bytes.saturating_sub(total_memory_bytes / 4))
-        .unwrap_or(DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1)
-}
-
 /// Read the operator override for the resident-allocation authority.
 ///
 /// Unset, unparseable, and zero values yield `None` so the caller keeps the
@@ -176,10 +169,6 @@ struct ResidentMemoryAuthorityV1 {
     reclaim_watermark_bytes: Option<u64>,
 }
 
-fn finite_nonzero_bytes(value: u64) -> NonZeroU64 {
-    NonZeroU64::new(value).unwrap_or(DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1)
-}
-
 /// Admission ceiling for one host and one cgroup reading.
 ///
 /// Host reserve (one quarter of physical RAM) and the cgroup service ceiling
@@ -200,21 +189,14 @@ fn resident_memory_authority_v1(
         high_bytes: None,
     });
     let service_ceiling = cgroup_service_ceiling_bytes(cgroup);
-    let host_allowance = (total_memory_bytes != 0)
-        .then(|| process_resident_memory_limit_for_system_v1(total_memory_bytes));
-    let automatic_limit = match (host_allowance, service_ceiling) {
-        (Some(host), Some(ceiling)) => finite_nonzero_bytes(host.get().min(ceiling)),
-        (Some(host), None) => host,
-        (None, Some(ceiling)) => finite_nonzero_bytes(ceiling),
-        (None, None) => DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
-    };
-    let limit_bytes = match override_limit {
-        Some(override_limit) => match service_ceiling {
-            Some(ceiling) => finite_nonzero_bytes(override_limit.get().min(ceiling)),
-            None => override_limit,
-        },
-        None => automatic_limit,
-    };
+    let preferred_limit = override_limit
+        .map(NonZeroU64::get)
+        .or_else(|| (total_memory_bytes != 0).then(|| total_memory_bytes - total_memory_bytes / 4));
+    let limit_bytes = service_ceiling
+        .map(|ceiling| tighten(preferred_limit, ceiling))
+        .or(preferred_limit)
+        .and_then(NonZeroU64::new)
+        .unwrap_or(DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1);
     let reclaim_watermark_bytes = cgroup.high_bytes.filter(|high| *high < limit_bytes.get());
     ResidentMemoryAuthorityV1 {
         limit_bytes,
@@ -825,10 +807,10 @@ impl ResidentMemoryPressureV1 {
     }
 
     /// Refresh pressure after reclaim without running reclaimers recursively.
-    fn resample_after_reclaim(&self) -> Option<ResidentMemoryPressureStateV1> {
-        let sample = (self.sampler)()?;
-        self.publish_observation(sample);
-        Some(self.state())
+    fn resample_after_reclaim(&self) {
+        if let Some(sample) = (self.sampler)() {
+            self.publish_observation(sample);
+        }
     }
 
     fn checkpoint_micros(&self) -> u64 {
@@ -881,8 +863,7 @@ impl ResidentMemoryPressureV1 {
     }
 
     fn publish_sample(&self, sample: ProcessResidentSampleV1) -> ResidentMemoryPressureStateV1 {
-        let observed_bytes = sample.admission_bytes(self.limit_bytes());
-        self.publish_observation(sample);
+        let observed_bytes = self.publish_observation(sample);
         if observed_bytes >= self.high_watermark_bytes {
             self.run_pressure_reclaimers(observed_bytes);
         }
@@ -896,7 +877,7 @@ impl ResidentMemoryPressureV1 {
             .map(|sample| sample.admission_bytes(limit_bytes))
     }
 
-    fn publish_observation(&self, sample: ProcessResidentSampleV1) {
+    fn publish_observation(&self, sample: ProcessResidentSampleV1) -> u64 {
         let observed_bytes = sample.admission_bytes(self.limit_bytes());
         *self
             .observation
@@ -910,6 +891,7 @@ impl ResidentMemoryPressureV1 {
             self.note_headroom();
         }
         self.settle_waiting();
+        observed_bytes
     }
 
     /// Changes each time work refused for memory could be admitted again.
@@ -1084,7 +1066,7 @@ pub fn process_resident_memory_pressure_v1() -> &'static Arc<ResidentMemoryPress
 
 /// The allocator trim runs after every state reclaimer, so the pages those
 /// reclaimers just freed are returned in the same pass.
-pub const PROCESS_ALLOCATOR_TRIM_PRESSURE_PRIORITY_V1: u32 = u32::MAX;
+const PROCESS_ALLOCATOR_TRIM_PRESSURE_PRIORITY_V1: u32 = u32::MAX;
 
 static PROCESS_ALLOCATOR_TRIM_REGISTRATION_V1: OnceLock<
     Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1>,
@@ -1159,7 +1141,7 @@ fn glibc_trim() -> bool {
 }
 
 /// Register the allocator trim as the last pressure reclaimer of `pressure`.
-pub fn register_process_allocator_pressure_reclaimer_v1(
+fn register_process_allocator_pressure_reclaimer_v1(
     pressure: &Arc<ResidentMemoryPressureV1>,
 ) -> Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1> {
     let pressure_weak = Arc::downgrade(pressure);
@@ -1185,11 +1167,11 @@ pub fn register_process_allocator_pressure_reclaimer_v1(
 
 /// Retained owners are the largest reclaimable state, so the inventory sheds
 /// first and later reclaimers (the allocator trim last) return what it freed.
-pub const RESIDENT_OWNERS_PRESSURE_PRIORITY_V1: u32 = 0;
+const RESIDENT_OWNERS_PRESSURE_PRIORITY_V1: u32 = 0;
 
 /// Shed retained owners in [`RESIDENT_OWNER_SHED_ORDER_V1`] whenever `pressure`
 /// reaches its high watermark, until the measured excess is freed.
-pub fn register_resident_owners_pressure_reclaimer_v1(
+fn register_resident_owners_pressure_reclaimer_v1(
     pressure: &Arc<ResidentMemoryPressureV1>,
     owners: &Arc<ResidentOwnersV1>,
 ) -> Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1> {
@@ -1236,16 +1218,13 @@ static PROCESS_RESIDENT_OWNERS_PRESSURE_REGISTRATION_V1: OnceLock<
 /// Bind the process inventory to the process pressure cell, once.
 pub fn install_process_resident_owners_pressure_reclaimer_v1()
 -> Result<(), ResidentMemoryPressureRegistrationFailureV1> {
-    PROCESS_RESIDENT_OWNERS_PRESSURE_REGISTRATION_V1
-        .get_or_init(|| {
-            register_resident_owners_pressure_reclaimer_v1(
-                process_resident_memory_pressure_v1(),
-                process_resident_owners_v1(),
-            )
-        })
-        .as_ref()
-        .map(|_| ())
-        .map_err(|failure| *failure)
+    install_pressure_reclaimer_once(&PROCESS_RESIDENT_OWNERS_PRESSURE_REGISTRATION_V1, || {
+        register_resident_owners_pressure_reclaimer_v1(
+            process_resident_memory_pressure_v1(),
+            process_resident_owners_v1(),
+        )
+    })
+    .map(|_| ())
 }
 
 /// Install the allocator trim reclaimer on the process pressure cell, once.
@@ -1255,22 +1234,25 @@ pub fn install_process_resident_owners_pressure_reclaimer_v1()
 /// lives for the process.
 pub fn install_process_allocator_pressure_reclaimer_v1()
 -> Result<bool, ResidentMemoryPressureRegistrationFailureV1> {
-    install_process_allocator_pressure_reclaimer_on_v1(
-        &PROCESS_ALLOCATOR_TRIM_REGISTRATION_V1,
-        process_resident_memory_pressure_v1(),
-    )
+    let pressure = process_resident_memory_pressure_v1();
+    install_pressure_reclaimer_once(&PROCESS_ALLOCATOR_TRIM_REGISTRATION_V1, || {
+        register_process_allocator_pressure_reclaimer_v1(pressure)
+    })
 }
 
-fn install_process_allocator_pressure_reclaimer_on_v1(
+fn install_pressure_reclaimer_once(
     registration: &OnceLock<
         Result<ResidentMemoryPressureRegistrationV1, ResidentMemoryPressureRegistrationFailureV1>,
     >,
-    pressure: &Arc<ResidentMemoryPressureV1>,
+    register: impl FnOnce() -> Result<
+        ResidentMemoryPressureRegistrationV1,
+        ResidentMemoryPressureRegistrationFailureV1,
+    >,
 ) -> Result<bool, ResidentMemoryPressureRegistrationFailureV1> {
     let mut installed = false;
     let result = registration.get_or_init(|| {
         installed = true;
-        register_process_allocator_pressure_reclaimer_v1(pressure)
+        register()
     });
     result
         .as_ref()

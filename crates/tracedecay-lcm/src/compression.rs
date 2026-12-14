@@ -1914,76 +1914,48 @@ async fn load_condensation_candidates(
     fan_in: usize,
     incremental_max_depth: i64,
 ) -> Result<Vec<LcmSummaryNode>, LcmError> {
+    let sql = format!(
+        "WITH source_order AS (
+           SELECT session_summary_sources.summary_id,
+                  MIN(CAST(source_id AS INTEGER)) AS first_source_id
+           FROM session_summary_sources
+           WHERE source_kind = 'raw_message'
+           GROUP BY session_summary_sources.summary_id
+         ),
+         unparented AS (
+           SELECT n.summary_id, n.provider, n.conversation_id, n.session_id, n.depth,
+                  n.summary_text, n.summary_hash, n.summary_token_count,
+                  n.source_token_count, n.source_time_start, n.source_time_end,
+                  n.expand_hint, n.metadata_json, n.created_at,
+                  source_order.first_source_id
+           {root_from}
+           LEFT JOIN source_order ON source_order.summary_id = n.summary_id
+           {root_eligible}
+         ),
+         eligible_depth AS (
+           SELECT depth
+           FROM unparented
+           WHERE depth < ?4
+           GROUP BY depth
+           HAVING COUNT(*) >= ?3
+           ORDER BY depth
+           LIMIT 1
+         )
+         SELECT summary_id, provider, conversation_id, session_id, depth, summary_text,
+                summary_hash, summary_token_count, source_token_count, source_time_start,
+                source_time_end, expand_hint, metadata_json, created_at
+         FROM unparented
+         WHERE depth = (SELECT depth FROM eligible_depth)
+         ORDER BY source_time_start IS NULL, source_time_start,
+                  first_source_id IS NULL, first_source_id,
+                  created_at, summary_id
+         LIMIT ?3",
+        root_from = dag::SUMMARY_ROOT_FROM_SQL,
+        root_eligible = dag::SUMMARY_ROOT_ELIGIBLE_SQL,
+    );
     let mut rows = conn
         .query(
-            "WITH source_order AS (
-               SELECT session_summary_sources.summary_id,
-                      MIN(CAST(source_id AS INTEGER)) AS first_source_id
-               FROM session_summary_sources
-               WHERE source_kind = 'raw_message'
-               GROUP BY session_summary_sources.summary_id
-             ),
-             unparented AS (
-               SELECT n.summary_id, n.provider, n.conversation_id, n.session_id, n.depth,
-                      n.summary_text, n.summary_hash, n.summary_token_count,
-                      n.source_token_count, n.source_time_start, n.source_time_end,
-                      n.expand_hint, n.metadata_json, n.created_at,
-                      source_order.first_source_id
-               FROM session_summary_nodes n
-               JOIN session_temporal_generations generation
-                 ON generation.session_id = n.session_id
-                AND generation.state = 'active'
-               JOIN session_summary_availability availability
-                 ON availability.session_id = generation.session_id
-                AND availability.generation = generation.generation
-                AND availability.summary_id = n.summary_id
-                AND availability.availability = 'available'
-               LEFT JOIN source_order ON source_order.summary_id = n.summary_id
-               WHERE n.provider = ?1 AND n.session_id = ?2
-                 -- Fail closed only while a raw revision's invalidation
-                 -- closure is partially applied: the walk enqueues
-                 -- `summary_node` work exactly when it has already staled at
-                 -- least one summary and has more to visit. Queued-but-
-                 -- unstarted work (only `raw_message` rows, which every
-                 -- protection revision seeds) leaves a consistent view.
-                 AND NOT EXISTS (
-                   SELECT 1
-                   FROM lcm_summary_convergence_invalidation_work partial
-                   WHERE partial.provider = n.provider
-                     AND partial.session_id = n.session_id
-                     AND partial.source_kind = 'summary_node'
-                     AND partial.state = 'pending'
-                 )
-                 AND NOT EXISTS (
-                   SELECT 1
-                   FROM session_summary_sources s
-                   JOIN session_summary_availability parent_availability
-                     ON parent_availability.session_id = generation.session_id
-                    AND parent_availability.generation = generation.generation
-                    AND parent_availability.summary_id = s.summary_id
-                    AND parent_availability.availability = 'available'
-                   WHERE s.source_kind = 'summary_node'
-                     AND s.source_id = n.summary_id
-                 )
-             ),
-             eligible_depth AS (
-               SELECT depth
-               FROM unparented
-               WHERE depth < ?4
-               GROUP BY depth
-               HAVING COUNT(*) >= ?3
-               ORDER BY depth
-               LIMIT 1
-             )
-             SELECT summary_id, provider, conversation_id, session_id, depth, summary_text,
-                    summary_hash, summary_token_count, source_token_count, source_time_start,
-                    source_time_end, expand_hint, metadata_json, created_at
-             FROM unparented
-             WHERE depth = (SELECT depth FROM eligible_depth)
-             ORDER BY source_time_start IS NULL, source_time_start,
-                      first_source_id IS NULL, first_source_id,
-                      created_at, summary_id
-             LIMIT ?3",
+            sql.as_str(),
             params![provider, session_id, fan_in as i64, incremental_max_depth],
         )
         .await?;
@@ -2843,15 +2815,33 @@ mod authority_tests {
                 ('current', 'cursor', 'active-condensation', 'active-condensation', 0,
                  'current summary', 'current-hash', 2, 4, 1),
                 ('stale-parent', 'cursor', 'active-condensation', 'active-condensation', 1,
-                 'stale summary', 'stale-hash', 2, 4, 2);
+                 'stale summary', 'stale-hash', 2, 4, 2),
+                ('available-parent', 'cursor', 'active-condensation', 'active-condensation', 1,
+                 'parent', 'parent-hash', 2, 4, 3),
+                ('available-child', 'cursor', 'active-condensation', 'active-condensation', 0,
+                 'child', 'child-hash', 2, 4, 4),
+                ('stale-parented-child', 'cursor', 'active-condensation', 'active-condensation', 0,
+                 'stale child', 'stale-child-hash', 2, 4, 5),
+                ('independent-root', 'cursor', 'active-condensation', 'active-condensation', 0,
+                 'independent', 'independent-hash', 2, 4, 6);
              INSERT INTO session_summary_sources(summary_id, source_kind, source_id, ordinal) VALUES
                 ('current', 'raw_message', '1', 0),
-                ('stale-parent', 'summary_node', 'current', 0);
+                ('stale-parent', 'summary_node', 'current', 0),
+                ('available-parent', 'summary_node', 'available-child', 0),
+                ('available-parent', 'raw_message', '10', 1),
+                ('available-child', 'raw_message', '2', 0),
+                ('stale-parent', 'summary_node', 'stale-parented-child', 1),
+                ('stale-parented-child', 'raw_message', '4', 0),
+                ('independent-root', 'raw_message', '3', 0);
              INSERT INTO session_summary_availability(
                 session_id, generation, summary_id, availability
              ) VALUES
                 ('active-condensation', 2, 'current', 'available'),
-                ('active-condensation', 2, 'stale-parent', 'stale');",
+                ('active-condensation', 2, 'stale-parent', 'stale'),
+                ('active-condensation', 2, 'available-parent', 'available'),
+                ('active-condensation', 2, 'available-child', 'available'),
+                ('active-condensation', 2, 'stale-parented-child', 'available'),
+                ('active-condensation', 2, 'independent-root', 'available');",
         )
         .await
         .unwrap();
@@ -2863,5 +2853,55 @@ mod authority_tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].node_id, "current");
         assert_eq!(candidates[0].summary_text, "current summary");
+
+        let candidates = load_condensation_candidates(&conn, "cursor", "active-condensation", 3, 8)
+            .await
+            .unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|node| node.node_id.as_str())
+                .collect::<Vec<_>>(),
+            ["current", "independent-root", "stale-parented-child"],
+            "an available parent hides available-child; a stale parent does not hide its child"
+        );
+
+        conn.execute(
+            "INSERT INTO lcm_summary_convergence_dirty_raw(
+                provider, session_id, store_id, rewind_frontier_store_id
+             ) VALUES ('cursor', 'active-condensation', 9001, 0)",
+            (),
+        )
+        .await
+        .unwrap();
+        let candidates = load_condensation_candidates(&conn, "cursor", "active-condensation", 3, 8)
+            .await
+            .unwrap();
+        assert_eq!(candidates.len(), 3, "raw-only pending work is consistent");
+
+        conn.execute(
+            "INSERT INTO lcm_summary_convergence_invalidation_work(
+                provider, session_id, raw_store_id, source_kind, source_id, depth, state
+             ) VALUES ('cursor', 'active-condensation', 9001, 'summary_node',
+                       'independent-root', 1, 'pending')",
+            (),
+        )
+        .await
+        .unwrap();
+        let candidates = load_condensation_candidates(&conn, "cursor", "active-condensation", 3, 8)
+            .await
+            .unwrap();
+        assert!(candidates.is_empty(), "partial invalidation fails closed");
+
+        conn.execute(
+            "UPDATE lcm_summary_convergence_invalidation_work SET state = 'drained'",
+            (),
+        )
+        .await
+        .unwrap();
+        let candidates = load_condensation_candidates(&conn, "cursor", "active-condensation", 3, 8)
+            .await
+            .unwrap();
+        assert_eq!(candidates.len(), 3);
     }
 }

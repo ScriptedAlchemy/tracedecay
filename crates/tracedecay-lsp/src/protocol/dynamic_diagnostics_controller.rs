@@ -26,7 +26,6 @@ enum DynamicDiagnosticState {
 
 pub(super) struct DynamicDiagnosticsController {
     negotiated: bool,
-    workspace_diagnostics: bool,
     refresh: bool,
     last_desired: bool,
     state: DynamicDiagnosticState,
@@ -37,7 +36,6 @@ impl Default for DynamicDiagnosticsController {
     fn default() -> Self {
         Self {
             negotiated: false,
-            workspace_diagnostics: false,
             refresh: false,
             last_desired: false,
             state: DynamicDiagnosticState::Unregistered,
@@ -67,7 +65,6 @@ where
             && gateway.supports_workspace_diagnostics;
         self.dynamic_diagnostics = DynamicDiagnosticsController {
             negotiated,
-            workspace_diagnostics: negotiated,
             refresh: negotiated && client.workspace_diagnostic_refresh_support,
             ..DynamicDiagnosticsController::default()
         };
@@ -86,7 +83,7 @@ where
             self.lifecycle
                 .gateway
                 .bind_dynamic_diagnostics(false, false, false);
-            self.clear_workspace_diagnostics();
+            self.diagnostics.retire_workspace_refreshes();
             match self.dynamic_diagnostics.state.clone() {
                 DynamicDiagnosticState::Registering { request_id } => {
                     self.require_dynamic_diagnostic_unregistration(Some(request_id));
@@ -94,9 +91,7 @@ where
                 DynamicDiagnosticState::Registered => {
                     self.require_dynamic_diagnostic_unregistration(None);
                 }
-                DynamicDiagnosticState::UnregistrationRequired { cancel_request } => {
-                    self.dynamic_diagnostics.state =
-                        DynamicDiagnosticState::UnregistrationRequired { cancel_request };
+                DynamicDiagnosticState::UnregistrationRequired { .. } => {
                     self.drive_dynamic_diagnostic_unregistration();
                 }
                 DynamicDiagnosticState::RegistrationFailed if readiness_changed => {
@@ -110,38 +105,27 @@ where
             return;
         }
 
-        if readiness_changed {
-            match self.dynamic_diagnostics.state.clone() {
-                DynamicDiagnosticState::RegistrationFailed => {
-                    self.dynamic_diagnostics.state = DynamicDiagnosticState::Unregistered;
-                }
-                DynamicDiagnosticState::UnregistrationFailed => {
-                    // The client may still retain the old registration. Clear
-                    // that uncertainty before attempting the same stable id.
-                    self.require_dynamic_diagnostic_unregistration(None);
-                    return;
-                }
-                DynamicDiagnosticState::UnregistrationRequired { cancel_request } => {
-                    self.dynamic_diagnostics.state =
-                        DynamicDiagnosticState::UnregistrationRequired { cancel_request };
-                    self.drive_dynamic_diagnostic_unregistration();
-                    return;
-                }
-                DynamicDiagnosticState::Unregistering { .. } => return,
-                _ => {}
-            }
+        if readiness_changed
+            && self.dynamic_diagnostics.state == DynamicDiagnosticState::RegistrationFailed
+        {
+            self.dynamic_diagnostics.state = DynamicDiagnosticState::Unregistered;
         }
 
-        match self.dynamic_diagnostics.state.clone() {
+        match self.dynamic_diagnostics.state {
             DynamicDiagnosticState::Unregistered => {
                 self.queue_dynamic_diagnostic_registration();
             }
             DynamicDiagnosticState::Registered => {
                 self.lifecycle.gateway.bind_dynamic_diagnostics(
                     true,
-                    self.dynamic_diagnostics.workspace_diagnostics,
+                    true,
                     self.dynamic_diagnostics.refresh,
                 );
+            }
+            DynamicDiagnosticState::UnregistrationFailed if readiness_changed => {
+                // The client may still retain the old registration. Clear
+                // that uncertainty before attempting the same stable id.
+                self.require_dynamic_diagnostic_unregistration(None);
             }
             DynamicDiagnosticState::Registering { .. }
             | DynamicDiagnosticState::Unregistering { .. }
@@ -257,16 +241,15 @@ where
     }
 
     fn drive_dynamic_diagnostic_unregistration(&mut self) {
-        let DynamicDiagnosticState::UnregistrationRequired { mut cancel_request } =
+        let DynamicDiagnosticState::UnregistrationRequired { cancel_request } =
             self.dynamic_diagnostics.state.clone()
         else {
             return;
         };
-        if let Some(request_id) = cancel_request.clone() {
+        if let Some(request_id) = cancel_request {
             if !self.queue_server_request_cancellation(request_id) {
                 return;
             }
-            cancel_request = None;
             self.dynamic_diagnostics.state = DynamicDiagnosticState::UnregistrationRequired {
                 cancel_request: None,
             };
@@ -293,9 +276,6 @@ where
         }));
         if queued {
             self.dynamic_diagnostics.state = DynamicDiagnosticState::Unregistering { request_id };
-        } else {
-            self.dynamic_diagnostics.state =
-                DynamicDiagnosticState::UnregistrationRequired { cancel_request };
         }
     }
 

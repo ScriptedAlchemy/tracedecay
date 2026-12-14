@@ -69,7 +69,7 @@ use self::execution::{
 };
 use self::render::{
     CanonicalLcmSourceHydration, apply_canonical_description_content,
-    apply_canonical_summary_source_content,
+    apply_canonical_description_summaries, apply_canonical_summary_source_content,
 };
 use tracedecay_lcm::contracts::{
     LcmContentSlice, LcmDescribeRequest, LcmDescribeResponse, LcmDescribeTarget, LcmError,
@@ -85,7 +85,7 @@ use tracedecay_temporal_query::cursor::{
     CursorError, StableSortKey, encode_cursor, verify_cursor, verify_cursor_request,
 };
 use tracedecay_temporal_query::execution::{BindingDigest, ExecutionControl};
-use tracedecay_temporal_query::hydration::hydrate_selected;
+use tracedecay_temporal_query::hydration::hydrate_selected_with_previews;
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
 use tracedecay_temporal_query::snapshot::TemporalRetrievalScope;
 use tracedecay_temporal_query::snapshot::{KernelVersions, TemporalExecutionSnapshot};
@@ -717,7 +717,7 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
             .map(|source| source.source_ref.clone())
             .collect::<Vec<_>>();
         let hydration = self
-            .hydrate_lcm_sources(snapshot, provider, session_id, &sources)
+            .hydrate_lcm_sources(snapshot, provider, session_id, &sources, sources.len())
             .await?;
         apply_canonical_summary_source_content(expansion, slice, &hydration).map_err(|error| {
             SessionTemporalExecutionError::storage(
@@ -740,18 +740,41 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
             .map(|message| LcmSourceRef::RawMessage {
                 store_id: message.store_id,
             })
+            .chain(
+                description
+                    .summary_nodes
+                    .iter()
+                    .map(|summary| LcmSourceRef::SummaryNode {
+                        node_id: summary.node_id.clone(),
+                    }),
+            )
             .collect::<Vec<_>>();
         let hydration = self
-            .hydrate_lcm_sources(snapshot, provider, session_id, &sources)
+            .hydrate_lcm_sources(
+                snapshot,
+                provider,
+                session_id,
+                &sources,
+                description.raw_messages.len(),
+            )
             .await?;
-        apply_canonical_description_content(&mut description.raw_messages, &hydration).map_err(
-            |error| {
-                SessionTemporalExecutionError::storage(
-                    "apply description content",
-                    format!("{error:?}"),
-                )
-            },
-        )
+        let (raw, summaries) = hydration.split_at(description.raw_messages.len());
+        let raw_omitted = apply_canonical_description_content(&mut description.raw_messages, raw)
+            .map_err(|error| {
+            SessionTemporalExecutionError::storage(
+                "apply description content",
+                format!("{error:?}"),
+            )
+        })?;
+        let summary_omitted =
+            apply_canonical_description_summaries(&mut description.summary_nodes, summaries)
+                .map_err(|error| {
+                    SessionTemporalExecutionError::storage(
+                        "apply description summary content",
+                        format!("{error:?}"),
+                    )
+                })?;
+        Ok(raw_omitted.saturating_add(summary_omitted))
     }
 
     async fn hydrate_lcm_sources(
@@ -760,6 +783,7 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
         provider: &str,
         session_id: &SessionId,
         sources: &[LcmSourceRef],
+        required_count: usize,
     ) -> Result<Vec<CanonicalLcmSourceHydration>, SessionTemporalExecutionError> {
         if sources.is_empty() {
             return Ok(Vec::new());
@@ -768,7 +792,8 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
         let read = TemporalSqlRead::registered(&read_snapshot);
         let mut resolutions = Vec::with_capacity(sources.len());
         let mut anchors = Vec::with_capacity(sources.len());
-        for source in sources {
+        let mut previews = BTreeSet::new();
+        for (index, source) in sources.iter().enumerate() {
             let target = match source {
                 LcmSourceRef::RawMessage { store_id } => LcmExpandTarget::RawMessage {
                     store_id: *store_id,
@@ -781,6 +806,9 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
                 direct::resolve_expand_target(&read, provider, session_id, &target).await;
             match resolution {
                 Ok(resolved) if &resolved.owner_session_id == session_id => {
+                    if index >= required_count {
+                        previews.insert(resolved.anchor_id.clone());
+                    }
                     anchors.push(resolved.anchor_id.clone());
                     resolutions.push(Ok(resolved.anchor_id));
                 }
@@ -819,7 +847,7 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
             &relation_scope,
             relation_store,
         );
-        let batch = hydrate_selected(&authority, snapshot, &anchors)
+        let batch = hydrate_selected_with_previews(&authority, snapshot, &anchors, &previews)
             .await
             .map_err(|error| {
                 map_kernel_execution_error(
@@ -1048,8 +1076,8 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
             },
             cursor_key,
             ValidatedAuthorization::Authorized,
+            Some(participants),
         )
-        .and_then(|snapshot| snapshot.with_participant_manifest(participants))
         .map_err(map_control_error)?;
         if let Some(prepared) = prepared {
             snapshot = snapshot

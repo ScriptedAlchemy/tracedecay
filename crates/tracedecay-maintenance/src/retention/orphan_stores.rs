@@ -366,6 +366,7 @@ pub use collection::execute_registered_collection;
 pub(crate) use collection::{CollectionControl, execute_unregistered_collection_controlled};
 #[cfg(test)]
 pub(crate) use collection::{execute_unregistered_collection, unbounded_collection_control};
+pub(crate) use pages::manifest_names_abandoned_root;
 pub use pages::{
     OrphanSweepReport, StoreCensusPageV1, UnregisteredCollectionPlan, UnregisteredStoreFinding,
     build_store_census, build_store_census_page, plan_unregistered_collection,
@@ -373,9 +374,6 @@ pub use pages::{
 };
 #[cfg(test)]
 pub(crate) use pages::{census_unregistered_project_dirs, sweep_orphan_stores};
-pub(crate) use pages::{
-    dir_size_bytes_controlled, manifest_names_abandoned_root, newest_mtime_secs_controlled,
-};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

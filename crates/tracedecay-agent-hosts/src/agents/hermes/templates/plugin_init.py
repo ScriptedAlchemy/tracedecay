@@ -14,6 +14,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
 
@@ -952,6 +953,69 @@ def _agent_visible_schema(schema: dict) -> dict:
         properties.pop("hermes_home", None)
     return visible
 
+
+# Hermes defers plugin tools behind `tool_search` once their schemas outgrow
+# the context threshold. Its BM25 index sees only the tool name, description,
+# and top-level parameter names, so a user question phrased in plain language
+# ("who calls this", "what was decided") rarely shares words with the engine's
+# terse descriptions and loses to tools that happen to contain "how" or
+# "this". Each entry names, in a user's words, the questions the tool opens.
+# It is prepended so `tool_search` hits, which show only the first 400
+# characters, keep it visible. Arguments, validation, and approval metadata
+# stay exactly as the catalog generated them.
+DISCOVERY_USE_FOR = {
+    "tracedecay_context": "how a feature or flow works end to end; where a behavior is implemented; a high-level map or overview of how the code is organized",
+    "tracedecay_search": "find a function, type or symbol by name, partial name or a description of what it does; what something is called",
+    "tracedecay_find_exact_symbol": "where a named function, struct, class or type is defined; what fields or members a type holds",
+    "tracedecay_source_body": "show the full implementation or source code of a known function or method as written",
+    "tracedecay_source_outline": "list every function, method and type defined in a file",
+    "tracedecay_signature": "the parameters and return type of a function without its body",
+    "tracedecay_files": "list every file in the project or a directory; a complete file inventory",
+    "tracedecay_grep": "find an exact string, literal, error message, config key or comment text in files",
+    "tracedecay_callers": "who calls a function; every call site, usage or reference; whether a rename is safe",
+    "tracedecay_callees": "what a function calls; its downstream calls",
+    "tracedecay_call_chain": "how one function reaches another; the call path between two functions",
+    "tracedecay_impact": "what breaks if a function, type or signature changes; blast radius; what else must change",
+    "tracedecay_affected": "which tests to run or re-test after editing files",
+    "tracedecay_test_map": "which tests cover a function or file",
+    "tracedecay_dead_code": "unused or unreachable functions with no remaining callers; code safe to delete",
+    "tracedecay_similar": "duplicated or near-identical logic implemented in more than one place",
+    "tracedecay_redundancy": "redundant or copy-pasted code",
+    "tracedecay_diagnose": "a build, compile or type check fails; explain the compiler error and how to fix it",
+    "tracedecay_diagnostics": "current compiler errors and warnings; why the code does not compile",
+    "tracedecay_health": "code quality, architecture, coupling and complexity review; structural risks",
+    "tracedecay_complexity": "the most complex functions; what to refactor first",
+    "tracedecay_circular": "circular dependencies or import cycles between modules",
+    "tracedecay_module_api": "the public API of a module or directory",
+    "tracedecay_implementations": "which types implement a trait or interface",
+    "tracedecay_rename_preview": "preview renaming a symbol everywhere before applying it",
+    "tracedecay_rename_symbol": "rename a function, method or type everywhere",
+    "tracedecay_pr_context": "review or summarize a pull request or branch against its base; find regressions in a change",
+    "tracedecay_commit_context": "summarize uncommitted, staged or recent commit changes; what a commit touched",
+    "tracedecay_git_diff": "which files and hunks changed in the working tree or staging area",
+    "tracedecay_branch_diff": "compare another branch with the current one; what a branch changed and whether it merged",
+    "tracedecay_git_blame": "who last modified a line and when",
+    "tracedecay_git_history": "the commit history of a file or path",
+    "tracedecay_changelog": "draft a changelog or release notes for recent changes",
+    "tracedecay_todos": "TODO, FIXME and HACK comments left in code",
+    "tracedecay_message_search": "what was said in an earlier conversation or session; find a past discussion; what I was working on last time",
+    "tracedecay_sessions_for": "which sessions or agents produced a commit or file; who made unexpected changes",
+    "tracedecay_project_list": "which other projects, repositories or codebases are registered",
+    "tracedecay_fact_store_search": "what was decided, agreed or recorded about the project; recall durable decisions and conventions",
+    "tracedecay_fact_store_add": "remember, record or save a decision, convention or fact for later sessions",
+    "tracedecay_memory_status": "whether project memory is available and healthy before recalling facts",
+    "tracedecay_analytics": "how the tools, skills and hooks are being used; usage statistics",
+}
+
+
+def _discoverable_schema(schema: dict) -> dict:
+    """The agent-visible schema with its plain-language use cases first."""
+    visible = _agent_visible_schema(schema)
+    use_for = DISCOVERY_USE_FOR.get(visible.get("name"))
+    if use_for:
+        visible["description"] = f"Use for: {use_for}. {visible.get('description', '')}".rstrip()
+    return visible
+
 def _decode_tool_args(arguments):
     if arguments is None:
         return {}
@@ -1833,6 +1897,19 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         return translated
     return translated
 
+# Hermes 0.16 carries the session through tool_execution but drops it on
+# registry.dispatch. Keep it only for the dynamic extent of this invocation.
+_lcm_session = ContextVar("tracedecay_lcm_session", default=None)
+
+def _with_lcm_session(*, next_call, tool_name=None, session_id=None, **_kwargs):
+    if tool_name not in LCM_TOOL_ALIASES:
+        return next_call()
+    token = _lcm_session.set(session_id)
+    try:
+        return next_call()
+    finally:
+        _lcm_session.reset(token)
+
 def _handle_lcm_tool_call(name, arguments=None, config=None, **kwargs) -> str:
     """Dispatch retrieval using the calling Hermes session, without owning compaction."""
     tool_name, tool_args = _normalize_memory_tool_call(name, arguments)
@@ -1845,8 +1922,9 @@ def _handle_lcm_tool_call(name, arguments=None, config=None, **kwargs) -> str:
     if tool_args.get("error"):
         return json.dumps({"error": tool_args["error"]})
     tool_args.setdefault("provider", STANDARD_HERMES_LCM_PROVIDER)
-    if kwargs.get("session_id"):
-        tool_args.setdefault("session_id", kwargs["session_id"])
+    session_id = kwargs.get("session_id") or _lcm_session.get()
+    if session_id:
+        tool_args.setdefault("session_id", session_id)
     if (
         native_name == "lcm_grep"
         and tool_args.get("scope") in ("current", "session")
@@ -2295,6 +2373,9 @@ def register(ctx):
             return handler(*args, **kwargs)
         return bound
 
+    register_middleware = getattr(ctx, "register_middleware", None)
+    if callable(register_middleware):
+        register_middleware("tool_execution", _with_lcm_session)
     ctx.register_hook("pre_llm_call", _pre_llm_call)
     ctx.register_hook("on_session_end", lambda **_kwargs: _join_host_receipts())
     try:
@@ -2351,7 +2432,7 @@ def register(ctx):
                 raw_handler,
                 context_hermes_home,
             )
-            visible_schema = _agent_visible_schema(schema)
+            visible_schema = _discoverable_schema(schema)
             try:
                 register_tool(
                     name=name,

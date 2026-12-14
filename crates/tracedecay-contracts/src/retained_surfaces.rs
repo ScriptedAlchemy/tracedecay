@@ -135,11 +135,6 @@ impl RetainedSurfaceOperation {
         Self::Workflows,
     ];
 
-    /// Operations with a current callable transport. Daemon grants, HTTP
-    /// routes, and the SDK all derive from this exact mounted set, which is
-    /// the full catalog today.
-    pub const CALLABLE: [Self; 27] = Self::ALL;
-
     /// Additional SDK controls that cannot live in the bounds-only operation body.
     pub const fn sdk_operation_contract(self) -> RetainedSdkOperationContractV1 {
         match self {
@@ -767,10 +762,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             RetainedSurfaceOperation::ALL
         );
-        assert_eq!(
-            RetainedSurfaceOperation::CALLABLE,
-            RetainedSurfaceOperation::ALL
-        );
     }
 
     #[test]
@@ -827,7 +818,6 @@ mod tests {
         let result_type = "tracedecay_contracts::retained_surfaces::FactStoreCurateResultV1";
 
         assert!(RetainedSurfaceOperation::ALL.contains(&operation));
-        assert!(RetainedSurfaceOperation::CALLABLE.contains(&operation));
         let catalog_launchers = contribution
             .executable_schemas()
             .iter()
@@ -911,7 +901,7 @@ mod tests {
     #[test]
     fn exact_retained_tools_publish_their_mounted_cli_bindings() {
         let contribution = retained_surface_catalog_contribution().expect("contribution");
-        for operation in RetainedSurfaceOperation::CALLABLE {
+        for operation in RetainedSurfaceOperation::ALL {
             let capability = CapabilityId::new(capability_id(operation)).expect("capability id");
             let surfaces = contribution
                 .bindings()

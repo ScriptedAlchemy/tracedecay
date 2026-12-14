@@ -15,17 +15,6 @@ use tracedecay_policy::hint_delivery::{
 use tracedecay_policy::intent_action_facts::{ActionFactInputV1, first_action_fact};
 use tracedecay_policy::intent_catalog;
 
-/// A hook hint category is a Context Scout intent: one vocabulary for hints,
-/// hint analytics, hint settlement, and Scout suggestions. The catalog text
-/// lives in [`tracedecay_policy::intent_catalog`].
-pub type HintCategory = ContextScoutIntentKindV1;
-
-// Machine-readable expected-tool list for a hint-category `key` (the value
-// stored in `analytics_events.hint_category`), or `None` when the key is
-// unknown. Lets the hint-outcome correlator map an emitted hint to the tools
-// that would satisfy it without re-parsing hint prose.
-pub(crate) use tracedecay_policy::intent_catalog::expected_tools_for_key;
-
 #[cfg(test)]
 use tracedecay_policy::intent_catalog::INTENT_CATALOG as CATEGORY_SPECS;
 
@@ -46,7 +35,7 @@ pub struct ToolHintInput {
     pub trusted_failure: bool,
     /// Text an edit tool adds (Write `content`, Edit `new_string`, the joined
     /// `MultiEdit` `new_string`s). Used only to detect a newly added
-    /// function-sized body for the [`HintCategory::EditRedundancy`] nudge; other
+    /// function-sized body for the [`ContextScoutIntentKindV1::EditRedundancy`] nudge; other
     /// surfaces leave it `None`.
     pub edit_text: Option<String>,
     pub hints_enabled: bool,
@@ -72,7 +61,7 @@ impl Default for ToolHintInput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolHint {
-    pub category: HintCategory,
+    pub category: ContextScoutIntentKindV1,
     pub message: String,
     pub context: String,
     pub nonblocking: bool,
@@ -127,7 +116,7 @@ pub struct ToolHintDedupe {
     /// Number of budget-counting hints already emitted per session.
     emitted: HashMap<String, usize>,
     /// Per (session, category) escalation state.
-    categories: HashMap<(String, HintCategory), CategoryState>,
+    categories: HashMap<(String, ContextScoutIntentKindV1), CategoryState>,
 }
 
 impl ToolHintDedupe {
@@ -139,7 +128,7 @@ impl ToolHintDedupe {
     pub fn decide(
         &mut self,
         session_id: impl Into<String>,
-        category: HintCategory,
+        category: ContextScoutIntentKindV1,
     ) -> HintDeliveryDecisionV1 {
         let session_id = session_id.into();
         let delivered_in_session = *self.emitted.get(&session_id).unwrap_or(&0);
@@ -203,7 +192,7 @@ impl ToolHintDedupe {
     fn from_persisted(persisted: PersistedHints) -> Self {
         let mut categories = HashMap::new();
         for entry in persisted.categories {
-            let Some(category) = HintCategory::from_key(&entry.category) else {
+            let Some(category) = ContextScoutIntentKindV1::from_key(&entry.category) else {
                 continue;
             };
             categories.insert(
@@ -308,7 +297,7 @@ pub fn decide_hint(input: &ToolHintInput) -> Option<ToolHint> {
 }
 
 #[tracing::instrument(name = "hosts.hooks.tool_hints.classify", level = "trace", skip_all)]
-fn classify_hint(input: &ToolHintInput) -> Option<HintCategory> {
+fn classify_hint(input: &ToolHintInput) -> Option<ContextScoutIntentKindV1> {
     first_action_fact(&input.action_fact_input())
 }
 
@@ -328,7 +317,7 @@ impl ToolHintInput {
     }
 }
 
-fn hint_for_category(category: HintCategory) -> ToolHint {
+fn hint_for_category(category: ContextScoutIntentKindV1) -> ToolHint {
     let entry = intent_catalog::entry(category);
     ToolHint {
         category,
@@ -339,7 +328,7 @@ fn hint_for_category(category: HintCategory) -> ToolHint {
 }
 
 #[cfg(test)]
-fn category_skill(category: HintCategory) -> &'static str {
+fn category_skill(category: ContextScoutIntentKindV1) -> &'static str {
     intent_catalog::entry(category).skill
 }
 

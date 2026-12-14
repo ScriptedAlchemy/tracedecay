@@ -683,13 +683,8 @@ fn durable_journal_reopens_the_byte_identical_terminal() {
     assert_eq!(replay, terminal);
 }
 
-#[tokio::test]
-async fn session_evidence_timeout_ledger_projects_a_typed_terminal() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let run_id = "run.session-evidence-timeout";
-    let admission = session_reflector_admission(run_id, "request.session-evidence-timeout");
-    let (authority, _, _) = retained_external_authority(temp.path(), admission).await;
-    let ledger: AutomationRunLedgerRecord = serde_json::from_value(json!({
+fn session_timeout_record(run_id: &str) -> AutomationRunLedgerRecord {
+    serde_json::from_value(json!({
         "schema_version": 2,
         "run_id": run_id,
         "trigger": "scheduler",
@@ -705,7 +700,39 @@ async fn session_evidence_timeout_ledger_projects_a_typed_terminal() {
         "completed_at": "100",
         "completed_at_micros": 100_000_000,
     }))
-    .expect("timeout ledger record");
+    .expect("timeout ledger record")
+}
+
+#[tokio::test]
+async fn reused_scheduler_skip_requires_the_exact_task_and_reason() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let run_id = "run.session-retry";
+    let admission = session_reflector_admission(run_id, "request.session-retry");
+    let (authority, _, _) = retained_external_authority(temp.path(), admission).await;
+    let prior = session_timeout_record("run.session-prior");
+    let mut reused = super::ReusedSchedulerSkip {
+        requested_run_id: run_id.to_owned(),
+        task_key: prior.task_key.clone(),
+        reason: prior.error.clone().expect("skipped reason"),
+        prior_record: Box::new(prior),
+    };
+    authority
+        .validate_reused_scheduler_skip(&reused)
+        .expect("exact prior skip");
+    reused.task_key = "memory_curator".to_owned();
+    assert!(authority.validate_reused_scheduler_skip(&reused).is_err());
+    reused.task_key.clone_from(&reused.prior_record.task_key);
+    reused.reason = "backend_disabled".to_owned();
+    assert!(authority.validate_reused_scheduler_skip(&reused).is_err());
+}
+
+#[tokio::test]
+async fn session_evidence_timeout_ledger_projects_a_typed_terminal() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let run_id = "run.session-evidence-timeout";
+    let admission = session_reflector_admission(run_id, "request.session-evidence-timeout");
+    let (authority, _, _) = retained_external_authority(temp.path(), admission).await;
+    let ledger = session_timeout_record(run_id);
 
     let terminal = authority
         .terminal_for_run(&ledger, None)

@@ -417,3 +417,55 @@ fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 const fn invalid() -> ObservationRecordParseErrorV1 {
     ObservationRecordParseErrorV1::InvalidCanonicalEnvelope
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_session_header;
+
+    #[test]
+    fn parses_identity_scope_and_parent_filename() {
+        let line = br#"{
+            "type":"session",
+            "id":"child-session",
+            "cwd":"/work/project",
+            "parentSession":"sessions/2026-09-25T16-00-00-000Z_parent-session.jsonl",
+            "timestamp":"2026-09-25T16:00:00.000Z"
+        }"#;
+
+        let header = parse_session_header(line).expect("valid Pi session header");
+        assert_eq!(header.session_id, "child-session");
+        assert_eq!(header.cwd, "/work/project");
+        assert_eq!(header.parent_session_id.as_deref(), Some("parent-session"));
+    }
+
+    #[test]
+    fn rejects_headers_without_the_pi_session_contract() {
+        let lines: [&[u8]; 6] = [
+            br#"{"type":"message","id":"a","cwd":"/work"}"#.as_slice(),
+            br#"{"type":"session","id":"","cwd":"/work"}"#,
+            br#"{"type":"session","id":"child","cwd":""}"#,
+            br#"{"type":"session","id":123,"cwd":"/work"}"#,
+            b"not json",
+            b"[]",
+        ];
+
+        for line in lines {
+            assert_eq!(parse_session_header(line), None, "{line:?}");
+        }
+
+        let header = parse_session_header(
+            br#"{"type":"session","id":"child","cwd":"/work","parentSession":"parent-session"}"#,
+        )
+        .unwrap();
+        assert_eq!(header.parent_session_id, None);
+    }
+
+    #[test]
+    fn parent_session_accepts_a_platform_native_file_path() {
+        let header = parse_session_header(
+            br#"{"type":"session","id":"child","cwd":"/work","parentSession":"C:\\pi\\sessions\\1_parent.jsonl"}"#,
+        )
+        .unwrap();
+        assert_eq!(header.parent_session_id.as_deref(), Some("parent"));
+    }
+}

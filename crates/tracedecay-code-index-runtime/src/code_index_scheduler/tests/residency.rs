@@ -391,7 +391,7 @@ async fn install_releasable_park_graph(
         deadline: Instant::now() + SERVING_SEAT_FAILURE_CEILING,
     };
     let graphs = GraphDbRegistry::new(GraphDbRegistryConfig { max_open: 1 }).expect("graphs");
-    let _owner = graphs
+    let owner = graphs
         .resolve_lazy_owner_attachment(GraphDbOwnerRegistrationV1 {
             operation: registration(),
             authority_attachment: Box::new(attachment),
@@ -446,13 +446,13 @@ async fn install_releasable_park_graph(
             &GraphPublicationOperationContextV1::new(&control, &probe()).unwrap(),
         )
         .expect("journal graph replay");
+    let lease = owner.issue_lease().expect("publication lease");
     let commit = graphs
-        .publish_verified(
-            registration(),
+        .publish_verified_with_lease(
+            &lease,
             &mut authority,
             &GraphPublicationOperationContextV1::new(&control, &probe()).unwrap(),
             &replay.key,
-            Some(manifest.into()),
         )
         .expect("publish verified graph");
     let graph = Arc::new(
@@ -541,7 +541,7 @@ async fn a_parked_worktree_releases_the_remaining_graph_owner_when_a_reader_drai
             .await
             .unwrap_or_else(|_| panic!("{held:?} stayed resident after its reader drained"))
             .expect("park release reports headroom");
-        assert!(graph_copy_kinds(&owners.report(Instant::now())).is_empty());
+        assert_eq!(graph_copy_kinds(&owners.report(Instant::now())), []);
 
         let reader = graph
             .await_rewarm_and_retain_for(

@@ -1513,44 +1513,23 @@ impl GraphDbRegistry {
         Ok(())
     }
 
-    /// Publishes the journaled replay behind `publication_key` through the
-    /// one crash-safe first-publish protocol: apply the graph batch as
+    /// Runs the gateless phase of one verified publication behind
+    /// `publication_key`, the first half of the one crash-safe first-publish
+    /// protocol: replay resolution, native staging, the sealed-store build,
+    /// and the durable recovered-digest proof (apply the graph batch as
     /// unverified projection work, close and reopen the database file,
-    /// recompute the recovered generation digest from actual rows, and only
-    /// then advance the relational verified head by compare-and-swap. A
-    /// successful WAL sync during the apply is not a publication receipt;
-    /// nothing is served until the recovered digest matches.
+    /// recompute the recovered generation digest from actual rows), without
+    /// advancing the relational verified head or installing a read-side
+    /// lease. A successful WAL sync during the apply is not a publication
+    /// receipt; nothing is served until the recovered digest matches.
     ///
-    /// A supplied manifest carries the native rows already in the caller's
-    /// hands (a sealed code generation's projection, or a manifest whose
-    /// canonical source is metadata-only) so first publication
-    /// does not re-read and re-project the canonical replay source. It is
-    /// validated against the journaled replay binding before any row is
-    /// applied; a foreign manifest for the same journaled replay conflicts.
-    /// Without one, the manifest is reconstructed from the journaled
-    /// canonical replay source.
-    pub fn publish_verified(
-        &self,
-        registration: GraphDbRegistration,
-        authority: &mut dyn GraphPublicationStoreV1,
-        context: &GraphPublicationOperationContextV1<'_>,
-        publication_key: &GraphPublicationKeyV1,
-        supplied_rows: Option<GraphGenerationRows>,
-    ) -> Result<VerifiedGraphCommit, GraphDbError> {
-        let operation = self.registered_operation(registration)?;
-        self.publish_verified_inner(
-            &operation,
-            authority,
-            context,
-            publication_key,
-            supplied_rows,
-        )
-    }
-
-    /// Runs the gateless phase of one verified publication, replay
-    /// resolution, native staging, the sealed-store build, and the durable
-    /// recovered-digest proof, without advancing the relational verified
-    /// head or installing a read-side lease.
+    /// Supplied rows carry the native rows already in the caller's hands (a
+    /// sealed code generation's projection, or a manifest whose canonical
+    /// source is metadata-only) so first publication does not re-read and
+    /// re-project the canonical replay source. They are validated against
+    /// the journaled replay binding before any row is applied; foreign rows
+    /// for the same journaled replay conflict. Without them, the manifest is
+    /// reconstructed from the journaled canonical replay source.
     ///
     /// A publication that turns out to be already durably linearized
     /// (an idempotent replay of the current head, or superseded history)
@@ -1659,11 +1638,13 @@ impl GraphDbRegistry {
             .sibling_layered_row_spill(projection, sibling)
     }
 
-    /// Publishes through an already-issued, registry-validated graph lease.
+    /// Publishes through an already-issued, registry-validated graph lease,
+    /// replaying the journaled source with no supplied rows.
     ///
     /// The caller retains the exact operation lease through the publication;
     /// this does not reconstruct a Store registration or mint a second graph
     /// client token.
+    #[tracing::instrument(name = "graph_db.generation.publish", level = "trace", skip_all)]
     pub fn publish_verified_with_lease(
         &self,
         database: &GraphDbLeaseV1,
@@ -1672,28 +1653,16 @@ impl GraphDbRegistry {
         publication_key: &GraphPublicationKeyV1,
     ) -> Result<VerifiedGraphCommit, GraphDbError> {
         let operation = self.registered_operation_with_lease(database)?;
-        self.publish_verified_inner(&operation, authority, context, publication_key, None)
-    }
-
-    #[tracing::instrument(name = "graph_db.generation.publish", level = "trace", skip_all)]
-    fn publish_verified_inner(
-        &self,
-        operation: &RegisteredGraphDbOperationV1,
-        authority: &mut dyn GraphPublicationStoreV1,
-        context: &GraphPublicationOperationContextV1<'_>,
-        publication_key: &GraphPublicationKeyV1,
-        supplied_rows: Option<GraphGenerationRows>,
-    ) -> Result<VerifiedGraphCommit, GraphDbError> {
         match self.prepare_verified_publication_inner(
-            operation,
+            &operation,
             authority,
             context,
             publication_key,
-            supplied_rows,
+            None,
         )? {
             GraphPublicationPreparationV1::Settled(commit) => Ok(*commit),
             GraphPublicationPreparationV1::Proven(proven) => {
-                self.complete_verified_publication_inner(operation, authority, context, *proven)
+                self.complete_verified_publication_inner(&operation, authority, context, *proven)
             }
         }
     }
@@ -2957,7 +2926,34 @@ mod historical_publication_reuse_tests {
         GraphProjectionIdentity, GraphProperty, GraphPropertyName, GraphWatermark,
         SourceGeneration,
     };
-    use crate::{GraphProjectorRevision, SealedCodeGenerationReplay, SealedGraphStateDigest};
+    use crate::{
+        GraphGenerationRows, GraphProjectorRevision, GraphPublicationPreparationV1,
+        SealedCodeGenerationReplay, SealedGraphStateDigest, VerifiedGraphCommit,
+    };
+
+    /// Drives one verified publication through the production prepare and
+    /// complete phases with no serving gate between them.
+    fn publish_through_phases(
+        registry: &GraphDbRegistry,
+        registration: GraphDbRegistration,
+        authority: &mut dyn GraphPublicationStoreV1,
+        context: &GraphPublicationOperationContextV1<'_>,
+        publication_key: &GraphPublicationKeyV1,
+        supplied_rows: Option<GraphGenerationRows>,
+    ) -> Result<VerifiedGraphCommit, GraphDbError> {
+        match registry.prepare_verified_publication(
+            registration.clone(),
+            authority,
+            context,
+            publication_key,
+            supplied_rows,
+        )? {
+            GraphPublicationPreparationV1::Settled(commit) => Ok(*commit),
+            GraphPublicationPreparationV1::Proven(proven) => {
+                registry.complete_verified_publication(registration, authority, context, *proven)
+            }
+        }
+    }
 
     #[derive(Debug)]
     struct TestCancellation;
@@ -3363,15 +3359,15 @@ mod historical_publication_reuse_tests {
         // operation under test is being counted.
         let _ = crate::take_graph_db_verification_counters();
         reset_sealed_copy_proofs();
-        let first = registry
-            .publish_verified(
-                registration(binding.clone(), &root),
-                &mut authority,
-                &context,
-                &key,
-                None,
-            )
-            .unwrap();
+        let first = publish_through_phases(
+            &registry,
+            registration(binding.clone(), &root),
+            &mut authority,
+            &context,
+            &key,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             recovered_generation_enumerations(),
             0,
@@ -3641,16 +3637,15 @@ mod historical_publication_reuse_tests {
         // operation under test is being counted.
         let _ = crate::take_graph_db_verification_counters();
         reset_sealed_copy_proofs();
-        let republished = fixture
-            .registry
-            .publish_verified(
-                registration(fixture.binding.clone(), &fixture.root),
-                &mut fixture.authority,
-                &context,
-                &fixture.key,
-                None,
-            )
-            .unwrap();
+        let republished = publish_through_phases(
+            &fixture.registry,
+            registration(fixture.binding.clone(), &fixture.root),
+            &mut fixture.authority,
+            &context,
+            &fixture.key,
+            None,
+        )
+        .unwrap();
         assert_eq!(republished.head, fixture.head);
         assert_eq!(republished.recovered_digest, fixture.head.recovered_digest);
         assert_eq!(republished.snapshot.generation(), &fixture.generation);
@@ -3717,16 +3712,15 @@ mod historical_publication_reuse_tests {
         // Discard what the fixture's own publication proved; only the
         // operation under test is being counted.
         let _ = crate::take_graph_db_verification_counters();
-        let resumed = fixture
-            .registry
-            .publish_verified(
-                registration(fixture.binding.clone(), &fixture.root),
-                &mut fixture.authority,
-                &context,
-                &fixture.key,
-                None,
-            )
-            .unwrap();
+        let resumed = publish_through_phases(
+            &fixture.registry,
+            registration(fixture.binding.clone(), &fixture.root),
+            &mut fixture.authority,
+            &context,
+            &fixture.key,
+            None,
+        )
+        .unwrap();
         assert_eq!(resumed.head, fixture.head);
         assert_eq!(resumed.snapshot.generation(), &fixture.generation);
         // One proof, whichever kind. Before the duplicate-proof fix this
@@ -3862,16 +3856,15 @@ mod historical_publication_reuse_tests {
 
         let (control, probe) = control_and_probe();
         let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-        let repaired = fixture
-            .registry
-            .publish_verified(
-                registration(fixture.binding.clone(), &fixture.root),
-                &mut fixture.authority,
-                &context,
-                &fixture.key,
-                Some(Arc::clone(&manifest).into()),
-            )
-            .unwrap();
+        let repaired = publish_through_phases(
+            &fixture.registry,
+            registration(fixture.binding.clone(), &fixture.root),
+            &mut fixture.authority,
+            &context,
+            &fixture.key,
+            Some(Arc::clone(&manifest).into()),
+        )
+        .unwrap();
         assert_eq!(repaired.head, fixture.head);
         assert_eq!(repaired.snapshot.generation(), &fixture.generation);
         assert_eq!(
@@ -3940,7 +3933,8 @@ mod historical_publication_reuse_tests {
         let (control, probe) = control_and_probe();
         let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
         assert!(matches!(
-            fixture.registry.publish_verified(
+            publish_through_phases(
+                &fixture.registry,
                 registration(fixture.binding.clone(), &fixture.root),
                 &mut fixture.authority,
                 &context,

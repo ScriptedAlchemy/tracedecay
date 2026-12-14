@@ -18,6 +18,7 @@ use tracedecay_private_fs::FileLease;
 use tracedecay_private_fs::framed_log::rename_noreplace;
 
 use crate::storage::retry_transient_file_op;
+use crate::store_telemetry::store_path_with_suffix;
 
 #[path = "sqlite_snapshot_connection.rs"]
 mod connection;
@@ -96,9 +97,9 @@ fn reserve_attempt_staging(destination: &Path) -> io::Result<PathBuf> {
 
 fn retire_attempt_scratch(staging: &Path) -> io::Result<()> {
     for member in [
-        with_suffix(staging, "-wal"),
-        with_suffix(staging, "-shm"),
-        with_suffix(staging, "-journal"),
+        store_path_with_suffix(staging, "-wal"),
+        store_path_with_suffix(staging, "-shm"),
+        store_path_with_suffix(staging, "-journal"),
         staging.to_path_buf(),
     ] {
         match fs::remove_file(member) {
@@ -138,9 +139,9 @@ fn occupied_destination_member(member: &Path) -> io::Error {
 fn reject_occupied_destination_family(destination: &Path) -> io::Result<()> {
     for member in [
         destination.to_path_buf(),
-        with_suffix(destination, "-wal"),
-        with_suffix(destination, "-shm"),
-        with_suffix(destination, "-journal"),
+        store_path_with_suffix(destination, "-wal"),
+        store_path_with_suffix(destination, "-shm"),
+        store_path_with_suffix(destination, "-journal"),
     ] {
         match fs::symlink_metadata(&member) {
             Ok(_) => return Err(occupied_destination_member(&member)),
@@ -280,8 +281,8 @@ fn backup_offline_wal_family_without_shm(
     checkpoint: impl Fn() -> io::Result<()>,
 ) -> io::Result<bool> {
     let source_state = family_state(source)?;
-    let wal = with_suffix(source, "-wal");
-    let shm = with_suffix(source, "-shm");
+    let wal = store_path_with_suffix(source, "-wal");
+    let shm = store_path_with_suffix(source, "-shm");
     let has_durable_wal = source_state
         .iter()
         .any(|state| state.path == wal && state.bytes > 0);
@@ -295,7 +296,7 @@ fn backup_offline_wal_family_without_shm(
     checkpoint()?;
     fs::copy(source, staging_path)?;
     checkpoint()?;
-    fs::copy(&wal, with_suffix(staging_path, "-wal"))?;
+    fs::copy(&wal, store_path_with_suffix(staging_path, "-wal"))?;
     let staging = Connection::open_with_flags(staging_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(io::Error::other)?;
     fold_staging_to_standalone(staging, staging_path, checkpoint)?;
@@ -321,7 +322,7 @@ pub(crate) fn fold_staging_to_standalone(
     }
     drop(staging);
     for suffix in ["-wal", "-shm", "-journal"] {
-        match fs::remove_file(with_suffix(staging_path, suffix)) {
+        match fs::remove_file(store_path_with_suffix(staging_path, suffix)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -755,7 +756,7 @@ fn prepare_one(
         })?;
     let has_wal = source_state
         .iter()
-        .any(|state| state.path == with_suffix(source, "-wal"));
+        .any(|state| state.path == store_path_with_suffix(source, "-wal"));
     let mode = if has_wal || matches!(policy, SnapshotSourcePolicy::Foreign) {
         if reflink_copy::reflink(source, &target).is_ok() {
             SnapshotMode::Reflink
@@ -768,11 +769,11 @@ fn prepare_one(
     };
     let wal_bytes = source_state
         .iter()
-        .find(|state| state.path == with_suffix(source, "-wal"))
+        .find(|state| state.path == store_path_with_suffix(source, "-wal"))
         .map_or(0, |state| state.bytes);
     let shm_bytes = source_state
         .iter()
-        .find(|state| state.path == with_suffix(source, "-shm"))
+        .find(|state| state.path == store_path_with_suffix(source, "-shm"))
         .map_or(0, |state| state.bytes);
     let copy_bytes = snapshot_admission_bytes(mode, main.bytes, wal_bytes, shm_bytes);
     if durable_family_witness(source)? != durable_family_state(source, &source_state) {
@@ -884,7 +885,7 @@ fn copy_snapshot_family(
         }
         SnapshotMode::Reflink => {
             for suffix in ["-wal", "-shm"] {
-                let source_member = with_suffix(&prepared.source, suffix);
+                let source_member = store_path_with_suffix(&prepared.source, suffix);
                 let Some(_) = prepared
                     .source_state
                     .iter()
@@ -892,7 +893,10 @@ fn copy_snapshot_family(
                 else {
                     continue;
                 };
-                control.copy_file(&source_member, &with_suffix(&prepared.target, suffix))?;
+                control.copy_file(
+                    &source_member,
+                    &store_path_with_suffix(&prepared.target, suffix),
+                )?;
             }
         }
         SnapshotMode::DirectImmutable => {}
@@ -1211,7 +1215,7 @@ fn family_state(path: &Path) -> io::Result<Vec<FileState>> {
 }
 
 fn durable_family_state(path: &Path, states: &[FileState]) -> Vec<FileState> {
-    let wal = with_suffix(path, "-wal");
+    let wal = store_path_with_suffix(path, "-wal");
     states
         .iter()
         .filter(|state| state.path == path || (state.path == wal && state.bytes > 0))
@@ -1226,15 +1230,9 @@ fn durable_family_witness(path: &Path) -> io::Result<Vec<FileState>> {
 pub(super) fn family_paths(path: &Path) -> [PathBuf; 3] {
     [
         path.to_path_buf(),
-        with_suffix(path, "-wal"),
-        with_suffix(path, "-shm"),
+        store_path_with_suffix(path, "-wal"),
+        store_path_with_suffix(path, "-shm"),
     ]
-}
-
-pub(super) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(suffix);
-    PathBuf::from(value)
 }
 
 pub(crate) fn immutable_uri(path: &Path) -> io::Result<String> {
@@ -1387,7 +1385,13 @@ mod tests {
                  INSERT INTO durable(value) VALUES ('wal-resident');",
             )
             .unwrap();
-        assert!(with_suffix(&path, "-wal").metadata().unwrap().len() > 0);
+        assert!(
+            store_path_with_suffix(&path, "-wal")
+                .metadata()
+                .unwrap()
+                .len()
+                > 0
+        );
         let before = durable_family_witness(&path).unwrap();
 
         let snapshot = open(&path).await.unwrap();
@@ -1410,11 +1414,9 @@ mod tests {
             snapshot.path()
         );
         assert!(
-            ["-wal", "-shm"].into_iter().all(|suffix| !with_suffix(
-                &snapshot.identity_path,
-                suffix
-            )
-            .exists())
+            ["-wal", "-shm"]
+                .into_iter()
+                .all(|suffix| !store_path_with_suffix(&snapshot.identity_path, suffix).exists())
         );
         assert_eq!(durable_family_witness(&path).unwrap(), before);
     }
@@ -1468,7 +1470,7 @@ mod tests {
     async fn foreign_wal_snapshot_reads_wal_frames_and_leaves_live_durable_family_untouched() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("foreign.db");
-        let shm = with_suffix(&path, "-shm");
+        let shm = store_path_with_suffix(&path, "-shm");
         let writer = Connection::open(&path).unwrap();
         writer
             .execute_batch(
@@ -1479,7 +1481,13 @@ mod tests {
                  INSERT INTO durable(value) VALUES ('wal-resident');",
             )
             .unwrap();
-        assert!(with_suffix(&path, "-wal").metadata().unwrap().len() > 0);
+        assert!(
+            store_path_with_suffix(&path, "-wal")
+                .metadata()
+                .unwrap()
+                .len()
+                > 0
+        );
         // A live WAL reader records its read mark in the mapped `-shm`. The
         // store bumps the mtime only when the page is clean, which host
         // writeback makes true at random; write it back so every run does.
@@ -1519,7 +1527,7 @@ mod tests {
         assert!(
             ["-wal", "-shm"]
                 .into_iter()
-                .all(|suffix| !with_suffix(&identity_path, suffix).exists()),
+                .all(|suffix| !store_path_with_suffix(&identity_path, suffix).exists()),
             "the materialized snapshot must be one standalone file"
         );
         assert_eq!(durable_family_witness(&path).unwrap(), before);
@@ -1711,7 +1719,7 @@ mod tests {
                  INSERT INTO durable(value) VALUES ('original');",
             )
             .unwrap();
-        assert!(with_suffix(&other, "-wal").is_file());
+        assert!(store_path_with_suffix(&other, "-wal").is_file());
         let source_before = durable_family_witness(&source).unwrap();
         let other_before = durable_family_witness(&other).unwrap();
         let snapshots = SnapshotSet::capture(&[source.clone(), other.clone()])
@@ -1780,10 +1788,14 @@ mod tests {
         let path = temp.path().join("source.db");
         fs::write(&path, b"database bytes").unwrap();
         let generation = SourceGeneration::capture(&path).unwrap();
-        fs::write(with_suffix(&path, "-shm"), b"transient lock state").unwrap();
-        fs::write(with_suffix(&path, "-wal"), b"").unwrap();
+        fs::write(
+            store_path_with_suffix(&path, "-shm"),
+            b"transient lock state",
+        )
+        .unwrap();
+        fs::write(store_path_with_suffix(&path, "-wal"), b"").unwrap();
         generation.validate().unwrap();
-        fs::write(with_suffix(&path, "-wal"), b"logical frame").unwrap();
+        fs::write(store_path_with_suffix(&path, "-wal"), b"logical frame").unwrap();
         assert_eq!(
             generation.validate().unwrap_err().to_string(),
             format!(

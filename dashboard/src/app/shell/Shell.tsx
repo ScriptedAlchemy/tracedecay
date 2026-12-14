@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router';
-import { channelForPathname } from '../channels.ts';
+import { workspaceForPathname } from '../workspaceCatalog.ts';
 import { NavRail } from './NavRail';
 import { ScopeBar } from './ScopeBar';
 import { ScopeUrlSync } from '../../data/scope/UrlSync.tsx';
@@ -51,7 +51,7 @@ export function Shell() {
   }, []);
   usePaletteHotkey(openPalette);
   const { pathname } = useLocation();
-  const channel = channelForPathname(pathname);
+  const channel = workspaceForPathname(pathname);
   return (
     // The chassis pads the frame at desktop widths only: below `md` the rail
     // is already compact and every pixel goes to the aperture.
@@ -60,7 +60,7 @@ export function Shell() {
         <span aria-hidden className="td-corners pointer-events-none absolute inset-[5px] z-10" />
         <a
           href="#td-main"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-[var(--radius-standard)] focus:bg-surface-3 focus:px-3 focus:py-2"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-[var(--radius-panel)] focus:bg-surface-3 focus:px-3 focus:py-2"
         >
           Skip to content
         </a>

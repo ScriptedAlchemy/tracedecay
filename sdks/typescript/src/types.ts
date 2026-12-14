@@ -15,7 +15,10 @@ export type CanonicalJsonSchema = Readonly<Record<string, unknown>>;
 export type CanonicalCancellation = Readonly<Record<string, unknown>>;
 export interface ContractRef { schema_id: string; schema_revision: number; [key: string]: unknown }
 export interface SafeDiagnostic { code: string; message: string; [key: string]: unknown }
-export type ApplicationProblemDetailV1 = { kind: "parked"; cause: string; remedy: string; retries_on_wake: boolean; [key: string]: unknown } | { kind: "stale_refresh_frontier"; requested: number; committed: number; active: number; [key: string]: unknown } | { kind: "stale_precondition"; field: string; requested: number; current: number; [key: string]: unknown } | { kind: "lock_deadline"; resource: string; deadline_ms: number; [key: string]: unknown } | { kind: "diagnostics_unsupported"; file: string | null; searched: { path: string; present: boolean; [key: string]: unknown }[]; [key: string]: unknown } | { kind: "reset_required"; authority: string; found_version: number | null; required_version: number | null; reason: string; remedy: string; [key: string]: unknown } | { kind: "diagnostics_pending"; producer: string; generation: string | null; [key: string]: unknown } | { kind: "code_graph_rewarming"; retry_after_millis: number; [key: string]: unknown } | { kind: "project_open_backoff"; retry_after_millis: number; cause: string; [key: string]: unknown };
+type DaemonServiceUnitObservationV1 = { readonly state: "not_installed" } | { readonly error: string; readonly state: "unobservable" } | { readonly path: string; readonly serves: string; readonly state: "installed" };
+type DiagnosticsSearchedTsconfigV1 = { readonly path: string; readonly present: boolean };
+
+export type ApplicationProblemDetailV1 = { readonly cause: string; readonly kind: "parked"; readonly remedy: string; readonly retries_on_wake: boolean } | { readonly active: number; readonly committed: number; readonly kind: "stale_refresh_frontier"; readonly requested: number } | { readonly current: number; readonly field: string; readonly kind: "stale_precondition"; readonly requested: number } | { readonly deadline_ms: number; readonly kind: "lock_deadline"; readonly resource: string } | { readonly authority: string; readonly found_version?: number | null; readonly kind: "reset_required"; readonly reason: string; readonly remedy: string; readonly required_version?: number | null } | { readonly file?: string | null; readonly kind: "diagnostics_unsupported"; readonly searched: readonly DiagnosticsSearchedTsconfigV1[] } | { readonly generation?: string | null; readonly kind: "diagnostics_pending"; readonly producer: string } | { readonly kind: "code_graph_rewarming"; readonly retry_after_millis: number } | { readonly cause: string; readonly kind: "project_open_backoff"; readonly retry_after_millis: number } | { readonly kind: "daemon_unreachable"; readonly named_by?: string | null; readonly service_unit: DaemonServiceUnitObservationV1; readonly socket: string };
 export interface OperationReceipt { started_at: number; ended_at: number; effective_deadline: unknown; cancellation: unknown | null; budget: { units_consumed: number; bytes_consumed: number; elapsed_micros: number; [key: string]: unknown }; termination: OperationTermination; [key: string]: unknown }
 export interface EffectReceipt { operation: string; request_id: string; actor: string; scope: Record<string, unknown>; effect_class: string; idempotency_key: string; input_digest: string; expected_state: string; policy_digest: string; configuration_digest: string; catalog_digest: string; privacy_digest: string; outcome: EffectTermination; committed_state: string | null; external_proof: string | null; [key: string]: unknown }
 export type PageCursor = { kind: "opaque"; cursor: string; [key: string]: unknown }; export interface PageState { sort_contract_id: string; sort_revision: number; total: number | null; returned: number; cursor: PageCursor | null; expires_at: number | null; [key: string]: unknown }
@@ -77,10 +80,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isSafeUnsignedInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isSafeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value);
 }
 
 function isBoundedOpaqueString(value: unknown, maximumBytes: number): value is string {
@@ -176,64 +175,15 @@ function isDiagnostic(value: unknown): boolean {
   );
 }
 
+const APPLICATION_PROBLEM_DETAIL_SCHEMA: CanonicalJsonSchema = {"$defs":{"ApplicationProblemDetailV1":{"description":"The structured facts behind a problem. Adapters read these fields; the\nproblem's `message` is only their one human rendering.","oneOf":[{"additionalProperties":false,"description":"The worktree's code index is parked until the operator applies\n`remedy`; repeating the request cannot change the answer.","properties":{"cause":{"type":"string"},"kind":{"const":"parked","type":"string"},"remedy":{"type":"string"},"retries_on_wake":{"type":"boolean"}},"required":["kind","cause","remedy","retries_on_wake"],"type":"object"},{"additionalProperties":false,"description":"A session refresh asked to begin from a source frontier the\ncommitted projection has already passed.","properties":{"active":{"format":"uint64","minimum":0,"type":"integer"},"committed":{"format":"uint64","minimum":0,"type":"integer"},"kind":{"const":"stale_refresh_frontier","type":"string"},"requested":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","requested","committed","active"],"type":"object"},{"additionalProperties":false,"description":"A compare-and-swap request named `requested` in `field`, but the\nauthority holds `current`. Resending with `current` is a new request.","properties":{"current":{"format":"uint64","minimum":0,"type":"integer"},"field":{"type":"string"},"kind":{"const":"stale_precondition","type":"string"},"requested":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","field","requested","current"],"type":"object"},{"additionalProperties":false,"description":"A writer lock stayed held by other writers past its admission\ndeadline.","properties":{"deadline_ms":{"format":"uint64","minimum":0,"type":"integer"},"kind":{"const":"lock_deadline","type":"string"},"resource":{"type":"string"}},"required":["kind","resource","deadline_ms"],"type":"object"},{"additionalProperties":false,"description":"A persisted store whose shape this binary does not open. It is served\nin this typed state until the operator runs `remedy`, which deletes\nthe old data; nothing is migrated or backed up.","properties":{"authority":{"type":"string"},"found_version":{"format":"int64","type":["integer","null"]},"kind":{"const":"reset_required","type":"string"},"reason":{"type":"string"},"remedy":{"type":"string"},"required_version":{"format":"int64","type":["integer","null"]}},"required":["kind","authority","reason","remedy"],"type":"object"},{"additionalProperties":false,"description":"No compiler runs automatically for the diagnostics scope: no tsconfig\nowns `file`, or, for a workspace read (`file` null), none exists under\nthe project root. `searched` lists the owner search's candidates,\nnearest first; it is empty for a workspace read or a file outside the\nproject root.","properties":{"file":{"type":["string","null"]},"kind":{"const":"diagnostics_unsupported","type":"string"},"searched":{"items":{"$ref":"#/$defs/DiagnosticsSearchedTsconfigV1"},"type":"array"}},"required":["kind","searched"],"type":"object"},{"additionalProperties":false,"description":"The TypeScript `producer` has not published diagnostics for the\ncurrent code generation yet. `generation` is the last generation it\npublished, null when it has published none.","properties":{"generation":{"type":["string","null"]},"kind":{"const":"diagnostics_pending","type":"string"},"producer":{"type":"string"}},"required":["kind","producer"],"type":"object"},{"additionalProperties":false,"description":"The code graph's engine or catalog was released for memory and was\nstill warming again when the read's budget ran out;\n`retry_after_millis` is the measured warm-up it still needs.","properties":{"kind":{"const":"code_graph_rewarming","type":"string"},"retry_after_millis":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","retry_after_millis"],"type":"object"},{"additionalProperties":false,"description":"A completed project open was rejected. The owner retains its bounded\nfailure explanation and the measured delay before another open is\nadmitted.","properties":{"cause":{"type":"string"},"kind":{"const":"project_open_backoff","type":"string"},"retry_after_millis":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","retry_after_millis","cause"],"type":"object"},{"additionalProperties":false,"description":"No TraceDecay daemon accepts connections on `socket`. `named_by` is\nthe environment variable that chose the socket, when one did;\n`service_unit` is what this client observed of the managed service.","properties":{"kind":{"const":"daemon_unreachable","type":"string"},"named_by":{"type":["string","null"]},"service_unit":{"$ref":"#/$defs/DaemonServiceUnitObservationV1"},"socket":{"type":"string"}},"required":["kind","socket","service_unit"],"type":"object"}]},"DaemonServiceUnitObservationV1":{"description":"The managed daemon service unit as a client observed it, from the unit\nfile alone.","oneOf":[{"additionalProperties":false,"properties":{"state":{"const":"not_installed","type":"string"}},"required":["state"],"type":"object"},{"additionalProperties":false,"description":"The unit file could not be read.","properties":{"error":{"type":"string"},"state":{"const":"unobservable","type":"string"}},"required":["state","error"],"type":"object"},{"additionalProperties":false,"description":"The unit file at `path` serves the socket `serves`.","properties":{"path":{"type":"string"},"serves":{"type":"string"},"state":{"const":"installed","type":"string"}},"required":["state","path","serves"],"type":"object"}]},"DiagnosticsSearchedTsconfigV1":{"additionalProperties":false,"description":"One tsconfig location the diagnostics owner search checked.","properties":{"path":{"description":"Relative to the project root, forward-slash separated.","type":"string"},"present":{"description":"The config exists, but neither it nor its references include the\nfile.","type":"boolean"}},"required":["path","present"],"type":"object"}},"description":"The structured facts behind a problem. Adapters read these fields; the\nproblem's `message` is only their one human rendering.","oneOf":[{"additionalProperties":false,"description":"The worktree's code index is parked until the operator applies\n`remedy`; repeating the request cannot change the answer.","properties":{"cause":{"type":"string"},"kind":{"const":"parked","type":"string"},"remedy":{"type":"string"},"retries_on_wake":{"type":"boolean"}},"required":["kind","cause","remedy","retries_on_wake"],"type":"object"},{"additionalProperties":false,"description":"A session refresh asked to begin from a source frontier the\ncommitted projection has already passed.","properties":{"active":{"format":"uint64","minimum":0,"type":"integer"},"committed":{"format":"uint64","minimum":0,"type":"integer"},"kind":{"const":"stale_refresh_frontier","type":"string"},"requested":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","requested","committed","active"],"type":"object"},{"additionalProperties":false,"description":"A compare-and-swap request named `requested` in `field`, but the\nauthority holds `current`. Resending with `current` is a new request.","properties":{"current":{"format":"uint64","minimum":0,"type":"integer"},"field":{"type":"string"},"kind":{"const":"stale_precondition","type":"string"},"requested":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","field","requested","current"],"type":"object"},{"additionalProperties":false,"description":"A writer lock stayed held by other writers past its admission\ndeadline.","properties":{"deadline_ms":{"format":"uint64","minimum":0,"type":"integer"},"kind":{"const":"lock_deadline","type":"string"},"resource":{"type":"string"}},"required":["kind","resource","deadline_ms"],"type":"object"},{"additionalProperties":false,"description":"A persisted store whose shape this binary does not open. It is served\nin this typed state until the operator runs `remedy`, which deletes\nthe old data; nothing is migrated or backed up.","properties":{"authority":{"type":"string"},"found_version":{"format":"int64","type":["integer","null"]},"kind":{"const":"reset_required","type":"string"},"reason":{"type":"string"},"remedy":{"type":"string"},"required_version":{"format":"int64","type":["integer","null"]}},"required":["kind","authority","reason","remedy"],"type":"object"},{"additionalProperties":false,"description":"No compiler runs automatically for the diagnostics scope: no tsconfig\nowns `file`, or, for a workspace read (`file` null), none exists under\nthe project root. `searched` lists the owner search's candidates,\nnearest first; it is empty for a workspace read or a file outside the\nproject root.","properties":{"file":{"type":["string","null"]},"kind":{"const":"diagnostics_unsupported","type":"string"},"searched":{"items":{"$ref":"#/$defs/DiagnosticsSearchedTsconfigV1"},"type":"array"}},"required":["kind","searched"],"type":"object"},{"additionalProperties":false,"description":"The TypeScript `producer` has not published diagnostics for the\ncurrent code generation yet. `generation` is the last generation it\npublished, null when it has published none.","properties":{"generation":{"type":["string","null"]},"kind":{"const":"diagnostics_pending","type":"string"},"producer":{"type":"string"}},"required":["kind","producer"],"type":"object"},{"additionalProperties":false,"description":"The code graph's engine or catalog was released for memory and was\nstill warming again when the read's budget ran out;\n`retry_after_millis` is the measured warm-up it still needs.","properties":{"kind":{"const":"code_graph_rewarming","type":"string"},"retry_after_millis":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","retry_after_millis"],"type":"object"},{"additionalProperties":false,"description":"A completed project open was rejected. The owner retains its bounded\nfailure explanation and the measured delay before another open is\nadmitted.","properties":{"cause":{"type":"string"},"kind":{"const":"project_open_backoff","type":"string"},"retry_after_millis":{"format":"uint64","minimum":0,"type":"integer"}},"required":["kind","retry_after_millis","cause"],"type":"object"},{"additionalProperties":false,"description":"No TraceDecay daemon accepts connections on `socket`. `named_by` is\nthe environment variable that chose the socket, when one did;\n`service_unit` is what this client observed of the managed service.","properties":{"kind":{"const":"daemon_unreachable","type":"string"},"named_by":{"type":["string","null"]},"service_unit":{"$ref":"#/$defs/DaemonServiceUnitObservationV1"},"socket":{"type":"string"}},"required":["kind","socket","service_unit"],"type":"object"}]};
 function isProblemDetail(value: unknown): boolean {
-  if (!isRecord(value)) {
-    return false;
-  }
-  switch (value.kind) {
-    case "parked":
-      return (
-        typeof value.cause === "string" &&
-        typeof value.remedy === "string" &&
-        typeof value.retries_on_wake === "boolean"
-      );
-    case "stale_refresh_frontier":
-      return (
-        isSafeUnsignedInteger(value.requested) &&
-        isSafeUnsignedInteger(value.committed) &&
-        isSafeUnsignedInteger(value.active)
-      );
-    case "stale_precondition":
-      return (
-        typeof value.field === "string" &&
-        isSafeUnsignedInteger(value.requested) &&
-        isSafeUnsignedInteger(value.current)
-      );
-    case "lock_deadline":
-      return typeof value.resource === "string" && isSafeUnsignedInteger(value.deadline_ms);
-    case "diagnostics_unsupported":
-      return (
-        (value.file === null || typeof value.file === "string") &&
-        Array.isArray(value.searched) &&
-        value.searched.every(
-          (candidate) =>
-            isRecord(candidate) &&
-            typeof candidate.path === "string" &&
-            typeof candidate.present === "boolean",
-        )
-      );
-    case "diagnostics_pending":
-      return (
-        typeof value.producer === "string" &&
-        (value.generation === null || typeof value.generation === "string")
-      );
-    case "code_graph_rewarming":
-      return isSafeUnsignedInteger(value.retry_after_millis);
-    case "project_open_backoff":
-      return isSafeUnsignedInteger(value.retry_after_millis) && typeof value.cause === "string";
-    case "reset_required":
-      return (
-        typeof value.authority === "string" &&
-        (value.found_version === null || isSafeInteger(value.found_version)) &&
-        (value.required_version === null || isSafeInteger(value.required_version)) &&
-        typeof value.reason === "string" &&
-        typeof value.remedy === "string"
-      );
-    default:
-      return false;
+  try {
+   decodeCanonicalSchema(value, APPLICATION_PROBLEM_DETAIL_SCHEMA);
+   return true;
+  } catch {
+   return false;
   }
 }
-
 export function isHttpProblemEnvelope(value: unknown): value is HttpProblemEnvelope {
   if (
     !isRecord(value) ||

@@ -12,12 +12,13 @@ use tracedecay_domain::process_heap::{
 use tracedecay_domain::{CodeGenerationId, ProjectId, WorktreeId};
 
 use super::{
-    CgroupMemoryCeilingV1, ProcessResidentMemoryV1, ProcessResidentSampleV1,
-    RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1,
+    CgroupMemoryCeilingV1, DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
+    ProcessResidentSampleV1, RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1,
     RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1, ResidentMemoryAdmissionFailureV1,
     ResidentMemoryComponentIdV1, ResidentMemoryKeyV1, ResidentMemoryPressureStateV1,
     ResidentMemoryPressureV1, cgroup_service_ceiling_bytes, cgroup_v2_memory_ceiling_v1,
-    process_admission_reservations_v1, resident_memory_authority_v1,
+    install_pressure_reclaimer_once, process_admission_reservations_v1,
+    register_process_allocator_pressure_reclaimer_v1, resident_memory_authority_v1,
 };
 
 fn bytes(value: u64) -> NonZeroU64 {
@@ -862,6 +863,25 @@ fn hard_ceiling(max_bytes: u64) -> CgroupMemoryCeilingV1 {
         max_bytes: Some(max_bytes),
         high_bytes: None,
     }
+}
+
+#[test]
+fn missing_host_size_uses_the_hard_ceiling_or_default() {
+    let ceiling = DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1.get() * 2;
+    assert_eq!(
+        resident_memory_authority_v1(0, Some(hard_ceiling(ceiling)), None)
+            .limit_bytes
+            .get(),
+        ceiling
+    );
+    assert_eq!(
+        resident_memory_authority_v1(0, None, None).limit_bytes,
+        DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1
+    );
+    assert_eq!(
+        resident_memory_authority_v1(1, None, None).limit_bytes,
+        bytes(1)
+    );
 }
 
 #[test]
@@ -1914,8 +1934,15 @@ fn dropped_pressure_reclaimer_registration_is_not_called() {
 
 #[test]
 fn allocator_trim_reclaimer_runs_under_pressure_and_reports_only_measured_release() {
-    let (_authority, pressure) = pressure_authority();
     let order = Arc::new(Mutex::new(Vec::new()));
+    let sample_order = Arc::clone(&order);
+    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
+        bytes(PRESSURE_TEST_LIMIT_BYTES),
+        Arc::new(move || {
+            sample_order.lock().expect("order").push("resample");
+            None
+        }),
+    ));
     let state_order = Arc::clone(&order);
     let _state = pressure
         .register_pressure_reclaimer(
@@ -1926,7 +1953,7 @@ fn allocator_trim_reclaimer_runs_under_pressure_and_reports_only_measured_releas
             }),
         )
         .expect("state reclaimer registration");
-    let _trim = super::register_process_allocator_pressure_reclaimer_v1(&pressure)
+    let _trim = register_process_allocator_pressure_reclaimer_v1(&pressure)
         .expect("allocator trim registration");
 
     // Below the high watermark the trim never runs: freed pages are only
@@ -1935,7 +1962,10 @@ fn allocator_trim_reclaimer_runs_under_pressure_and_reports_only_measured_releas
     assert!(order.lock().expect("order").is_empty());
 
     pressure.publish_observed_resident_bytes(pressure.high_watermark_bytes());
-    assert_eq!(order.lock().expect("order").as_slice(), ["state"]);
+    assert_eq!(
+        order.lock().expect("order").as_slice(),
+        ["state", "resample"]
+    );
 
     let trim = super::release_process_allocator_memory_v1();
     // A trim can only claim bytes the kernel surface measured on both sides.
@@ -1968,7 +1998,7 @@ fn allocator_trim_readmits_growth_when_memory_recovers_inside_checkpoint_throttl
         limit,
         Arc::clone(&pressure),
     ));
-    let _trim = super::register_process_allocator_pressure_reclaimer_v1(&pressure)
+    let _trim = register_process_allocator_pressure_reclaimer_v1(&pressure)
         .expect("allocator trim registration");
     let owner = key("project-a", "worktree-a", "generation-a", "canonical");
 
@@ -1988,21 +2018,49 @@ fn allocator_trim_readmits_growth_when_memory_recovers_inside_checkpoint_throttl
 }
 
 #[test]
-fn allocator_pressure_reclaimer_installation_preserves_registration_failure() {
+fn process_pressure_reclaimer_installation_retains_one_registration() {
+    let (_authority, pressure) = pressure_authority();
+    let registration = OnceLock::new();
+    let calls = Arc::new(AtomicU64::new(0));
+    let register = || {
+        let calls = Arc::clone(&calls);
+        pressure.register_pressure_reclaimer(
+            10,
+            Arc::new(move |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                0
+            }),
+        )
+    };
+
+    assert_eq!(
+        install_pressure_reclaimer_once(&registration, register),
+        Ok(true)
+    );
+    assert_eq!(
+        install_pressure_reclaimer_once(&registration, register),
+        Ok(false)
+    );
+    pressure.publish_observed_resident_bytes(pressure.high_watermark_bytes());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn process_pressure_reclaimer_installation_preserves_registration_failure() {
     let pressure = Arc::new(ResidentMemoryPressureV1::new(bytes(
         PRESSURE_TEST_LIMIT_BYTES,
     )));
     pressure.lock_state().next_sequence = u64::MAX;
     let registration = OnceLock::new();
 
-    let failure =
-        super::install_process_allocator_pressure_reclaimer_on_v1(&registration, &pressure)
-            .expect_err("sequence exhaustion must not report an installed reclaimer");
+    let register = || register_process_allocator_pressure_reclaimer_v1(&pressure);
+    let failure = install_pressure_reclaimer_once(&registration, register)
+        .expect_err("sequence exhaustion must not report an installed reclaimer");
 
     assert_eq!(failure, super::ResidentMemoryPressureRegistrationFailureV1);
-    assert!(registration.get().is_some_and(Result::is_err));
+    pressure.lock_state().next_sequence = 0;
     assert_eq!(
-        super::install_process_allocator_pressure_reclaimer_on_v1(&registration, &pressure)
+        install_pressure_reclaimer_once(&registration, register)
             .expect_err("a stored registration failure must remain truthful"),
         failure
     );
@@ -2518,7 +2576,7 @@ fn allocator_reclaim_preserves_cgroup_pressure_until_sample_recovers() {
         limit,
         Arc::new(move || Some(*sampled.lock().expect("sample"))),
     ));
-    let _reclaimer = super::register_process_allocator_pressure_reclaimer_v1(&pressure)
+    let _reclaimer = register_process_allocator_pressure_reclaimer_v1(&pressure)
         .expect("register allocator reclaimer");
     let authority = Arc::new(ProcessResidentMemoryV1::with_pressure(
         limit,

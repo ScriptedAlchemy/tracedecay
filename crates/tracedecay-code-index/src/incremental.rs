@@ -40,8 +40,9 @@ pub enum ChunkIncrementErrorV1 {
 
 /// The canonical chunks produced for one immutable code generation.
 ///
-/// Construction validates every per-file document/chunk binding, rejects
-/// mixed-generation rows, flattens files, and orders chunks by typed identity.
+/// Construction validates each document/chunk binding, rejects duplicate
+/// file occurrences and chunk identities, and orders chunks by typed identity.
+/// Carried files may retain their original extraction generation.
 /// The fields stay private so downstream diffing can rely on those invariants.
 /// Rows are `Arc`-shared with the per-file artifacts they were flattened
 /// from, so the aggregate orders pointers instead of copying the corpus.
@@ -52,52 +53,6 @@ pub struct GenerationChunkManifestV1 {
 }
 
 impl GenerationChunkManifestV1 {
-    /// Construct a canonical generation chunk manifest from file pages that
-    /// have already been validated at extract/rematerialize/share time.
-    ///
-    /// Skips the corpus-wide `file.validate()` fan-out. File-page
-    /// `generation_id` is extraction provenance and may predate this publish.
-    pub(crate) fn from_validated_files(
-        generation_id: CodeGenerationId,
-        files: Vec<CodeFileChunksV1>,
-    ) -> Result<Self, ChunkIncrementErrorV1> {
-        generation_id.validate().map_err(|error| {
-            ChunkIncrementErrorV1::NonCanonical(crate::noncanonical::noncanonical_from_domain(
-                error,
-            ))
-        })?;
-
-        let capacity = files.iter().map(|file| file.chunks.len()).sum();
-        let mut chunks = Vec::with_capacity(capacity);
-        let mut file_occurrences = BTreeSet::new();
-        for file in files {
-            file.document.generation_id.validate().map_err(|error| {
-                ChunkIncrementErrorV1::NonCanonical(crate::noncanonical::noncanonical_from_domain(
-                    error,
-                ))
-            })?;
-            if !file_occurrences.insert(file.document.file_occurrence_id.clone()) {
-                return Err(ChunkIncrementErrorV1::DuplicateFileOccurrence(
-                    file.document.file_occurrence_id,
-                ));
-            }
-            chunks.extend(file.chunks);
-        }
-        crate::parallelism::install(|| chunks.par_sort_by(|left, right| left.id.cmp(&right.id)))?;
-        if let Some(duplicate) = chunks
-            .windows(2)
-            .find(|pair| pair[0].id == pair[1].id)
-            .map(|pair| pair[0].id.clone())
-        {
-            return Err(ChunkIncrementErrorV1::DuplicateChunk(duplicate));
-        }
-
-        Ok(Self {
-            generation_id,
-            chunks,
-        })
-    }
-
     pub fn new(
         generation_id: CodeGenerationId,
         files: Vec<CodeFileChunksV1>,
@@ -127,7 +82,25 @@ impl GenerationChunkManifestV1 {
         })?;
         validated.into_iter().collect::<Result<(), _>>()?;
 
-        Self::from_validated_files(generation_id, files)
+        let capacity = files.iter().map(|file| file.chunks.len()).sum();
+        let mut chunks = Vec::with_capacity(capacity);
+        let mut file_occurrences = BTreeSet::new();
+        for file in files {
+            let occurrence = file.document.file_occurrence_id;
+            if !file_occurrences.insert(occurrence.clone()) {
+                return Err(ChunkIncrementErrorV1::DuplicateFileOccurrence(occurrence));
+            }
+            chunks.extend(file.chunks);
+        }
+        crate::parallelism::install(|| chunks.par_sort_by(|left, right| left.id.cmp(&right.id)))?;
+        if let Some(pair) = chunks.windows(2).find(|pair| pair[0].id == pair[1].id) {
+            return Err(ChunkIncrementErrorV1::DuplicateChunk(pair[0].id.clone()));
+        }
+
+        Ok(Self {
+            generation_id,
+            chunks,
+        })
     }
 
     /// The generation all chunks are anchored to.

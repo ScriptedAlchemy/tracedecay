@@ -67,8 +67,13 @@ fn intake_capability_binds_sanitized_bytes_digest_and_receipts() {
     source.content_digest = source_digest(bytes);
 
     let admission = intake();
+    let alternate_source = SanitizedCodeFileV1 {
+        file_occurrence_id: id("file.alternate"),
+        logical_path: "src/alternate.rs".to_owned(),
+        ..source.clone()
+    };
     let capability = admission
-        .admit(snapshot(vec![source.clone()]))
+        .admit(snapshot(vec![source.clone(), alternate_source.clone()]))
         .expect("receipt-bound snapshot capability");
     let candidate = ValidatedCodeFileV1 {
         generation_id: id::<CodeGenerationId>("generation.fixture"),
@@ -81,6 +86,20 @@ fn intake_capability_binds_sanitized_bytes_digest_and_receipts() {
         .bind_file(&capability, &project_id, candidate.clone())
         .expect("matching file becomes receipt-bound");
     assert_eq!(bound.sanitized_bytes(), bytes);
+
+    let mut wrong_occurrence = candidate.clone();
+    wrong_occurrence.file.file_occurrence_id = alternate_source.file_occurrence_id.clone();
+    assert_eq!(
+        admission.bind_file(&capability, &project_id, wrong_occurrence),
+        Err(IntakeRejectionV1::UnsanitizedInput)
+    );
+
+    let mut wrong_path = candidate.clone();
+    wrong_path.file.logical_path = alternate_source.logical_path.clone();
+    assert_eq!(
+        admission.bind_file(&capability, &project_id, wrong_path),
+        Err(IntakeRejectionV1::UnsanitizedInput)
+    );
 
     let mut forged_bytes = candidate.clone();
     forged_bytes.sanitized_bytes = b"pub fn forged() {}\n".to_vec();
@@ -104,7 +123,7 @@ fn intake_capability_binds_sanitized_bytes_digest_and_receipts() {
         Err(IntakeRejectionV1::UnsanitizedInput)
     ));
 
-    let mut alternate_snapshot = snapshot(vec![source]);
+    let mut alternate_snapshot = snapshot(vec![source, alternate_source]);
     alternate_snapshot.sanitization_receipts =
         vec![id::<SanitizationReceiptId>("receipt.alternate")];
     let alternate_capability = admission

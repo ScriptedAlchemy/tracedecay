@@ -81,7 +81,7 @@ fn tool_cli_help_matches_rendered_help_end_to_end() {
     let home = TempDir::new().expect("create isolated TraceDecay home");
     let def = get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
+        .iter()
         .next()
         .expect("at least one MCP tool definition");
     let short = short_name(&def.name);
@@ -97,7 +97,7 @@ fn tool_cli_help_matches_rendered_help_end_to_end() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        render_tool_cli_help(&def),
+        render_tool_cli_help(def),
         "CLI help output should be exactly the rendered help"
     );
 }

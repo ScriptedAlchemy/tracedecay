@@ -310,17 +310,6 @@ impl DiagnosticMerge {
             omitted_count,
         }
     }
-
-    pub fn into_items(self) -> Vec<GatewayDiagnostic> {
-        self.items
-    }
-}
-
-pub fn merge_diagnostics(
-    upstream: Vec<GatewayDiagnostic>,
-    tracedecay: Vec<GatewayDiagnostic>,
-) -> DiagnosticMerge {
-    DiagnosticMerge::new(upstream, tracedecay)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -331,7 +320,7 @@ pub struct DiagnosticProjectionError;
 pub fn project_upstream_diagnostics(
     diagnostics: Vec<GatewayDiagnostic>,
 ) -> Result<(Vec<GatewayDiagnostic>, ManifestDigest), DiagnosticProjectionError> {
-    let items = merge_diagnostics(diagnostics, Vec::new()).into_items();
+    let items = DiagnosticMerge::new(diagnostics, Vec::new()).items;
     let identity = items
         .iter()
         .map(|item| {
@@ -531,7 +520,7 @@ mod tests {
     fn merge_is_deterministic_deduplicated_and_provenance_preserving() {
         let upstream = diagnostic(DiagnosticSource::TraceDecay, "same");
         let tracedecay = diagnostic(DiagnosticSource::Upstream, "same");
-        let merged = merge_diagnostics(
+        let merged = DiagnosticMerge::new(
             vec![upstream.clone(), upstream],
             vec![tracedecay.clone(), tracedecay],
         );
@@ -556,7 +545,7 @@ mod tests {
                 )
             })
             .collect();
-        let merged = merge_diagnostics(Vec::new(), diagnostics);
+        let merged = DiagnosticMerge::new(Vec::new(), diagnostics);
 
         assert_eq!(merged.items.len(), MAX_DOCUMENT_DIAGNOSTICS);
         assert_eq!(merged.omitted_count, 1);

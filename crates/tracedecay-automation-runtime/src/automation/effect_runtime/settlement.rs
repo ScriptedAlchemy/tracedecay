@@ -127,24 +127,6 @@ impl<T: Send + 'static> RetainedSettlementWaiter<T> {
     }
 }
 
-pub struct ReusedSchedulerSkipStartError {
-    error: tracedecay_domain::errors::TraceDecayError,
-    _authority: AutomationEffectAuthority,
-    _guard: AutomationRunSettlementGuard,
-}
-
-impl ReusedSchedulerSkipStartError {
-    pub fn into_error(self) -> tracedecay_domain::errors::TraceDecayError {
-        self.error
-    }
-}
-
-impl std::fmt::Display for ReusedSchedulerSkipStartError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(formatter)
-    }
-}
-
 impl<T: Send + 'static> RetainedSettlementWaiter<Result<T>> {
     pub async fn wait(self) -> Result<T> {
         self.result.await.map_err(|_| {
@@ -834,31 +816,6 @@ impl AutomationEffectAuthority {
             .await
             .map(|owned| owned.value)
         })
-    }
-
-    pub fn start_reused_scheduler_skip_abandonment_observed(
-        self,
-        reused: ReusedSchedulerSkip,
-        guard: AutomationRunSettlementGuard,
-        observer: Option<AutomationLedgerObserver>,
-    ) -> std::result::Result<
-        RetainedSettlementWaiter<Result<AutomationRunLedgerRecord>>,
-        Box<ReusedSchedulerSkipStartError>,
-    > {
-        if let Err(error) = self.validate_reused_scheduler_skip(&reused) {
-            return Err(Box::new(ReusedSchedulerSkipStartError {
-                error,
-                _authority: self,
-                _guard: guard,
-            }));
-        }
-        Ok(RetainedSettlementWaiter::start_future(async move {
-            self.abandon_retained(RetainedSettlementGuardOwner::Single(guard))
-                .await?;
-            let prior_record = *reused.prior_record;
-            observe_automation_ledger(observer, &prior_record);
-            Ok(prior_record)
-        }))
     }
 
     async fn settle_pair_leg(

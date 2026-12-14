@@ -86,8 +86,6 @@ pub use ports::{
     RuntimeSubmitRequestV1, single_shard_required_coverage_v1,
 };
 pub use repository_read::{
-    CodeReadOperationV1, CodeReadResultV1, CodeRecoveryCandidatesPageV1,
-    CodeRecoveryCandidatesQueryV1, CodeRecoveryRepositoriesPageV1, CodeRecoveryRepositoriesQueryV1,
     DiagnosticReadOperationV1, DiagnosticReadResultV1, ExternalSourceReadOperationV1,
     ExternalSourceReadResultV1, FactReadOperationV1, FactReadResultV1, ObservationReadOperationV1,
     ObservationReadResultV1, ProfileReadOperationV1, ProfileReadResultV1, ProjectReadOperationV1,

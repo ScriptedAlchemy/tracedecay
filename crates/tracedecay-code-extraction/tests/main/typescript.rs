@@ -1108,10 +1108,9 @@ fn test_ts_unknown_language_key_surfaces_parse_error() {
         .result;
 
     assert!(
-        result
-            .errors
-            .iter()
-            .any(|err| err.contains("unknown language key 'definitely-not-registered'")),
+        result.errors.iter().any(|err| err
+            .starts_with("failed to load definitely-not-registered grammar: ")
+            && err.contains("unknown language key 'definitely-not-registered'")),
         "unknown TypeScript provider keys should be returned as parse errors: {:?}",
         result.errors
     );

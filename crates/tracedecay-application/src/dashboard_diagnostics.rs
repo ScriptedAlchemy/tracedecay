@@ -21,7 +21,8 @@ use tracedecay_graph_db::GraphCancellation;
 use tracedecay_lsp::analyzer::activity::{active_languages_for_files, documents_for_adapter};
 use tracedecay_lsp::analyzer::adapters::builtin_adapters;
 use tracedecay_lsp::analyzer::broker::{
-    DiagnosticBroker, DiagnosticsSnapshot, EngineState, NodeSpan,
+    CompletedRefresh, DiagnosticBroker, DiagnosticsSnapshot, EngineState, NodeSpan,
+    RefreshCommitOutcome,
 };
 use tracedecay_lsp::analyzer::settings::{
     CodeDiagnosticsSettings, IdleBackfillMode, save_settings,
@@ -370,50 +371,28 @@ impl DashboardDiagnosticsAuthorityV1 {
                 let authority = self.clone();
                 let reader = reader.clone();
                 let cancellation = Arc::clone(&cancellation);
+                let project_root = authority.inner.project_root.clone();
                 let task_language = language.to_owned();
                 let (tx, rx) = tokio::sync::oneshot::channel::<Result<()>>();
                 NativeTask::spawn(async move {
                     let completed = prepared.collect_diagnostics(Duration::from_secs(5)).await;
                     let refresh_result = {
                         let mut broker = authority.inner.broker.lock().await;
-                        let refresh_result = broker
-                            .finish_refresh(completed)
-                            .map_err(analyzer_runtime_config_error);
-                        if refresh_result.is_ok() {
-                            let project_root = authority.inner.project_root.clone();
-                            broker
-                                .resolve_enclosing_nodes(move |file| {
-                                    let reader = reader.clone();
-                                    let cancellation = Arc::clone(&cancellation);
-                                    let project_root = project_root.clone();
-                                    async move {
-                                        node_spans_for_file(
-                                            &reader,
-                                            cancellation,
-                                            &project_root,
-                                            &file,
-                                        )
-                                    }
-                                })
-                                .await;
-                        }
-                        let snapshot = broker.snapshot();
-                        let files_with_diagnostics =
-                            files_with_diagnostics(&snapshot, &task_language);
-                        broker.record_backfill_progress(
+                        Self::settle_refresh_completion(
+                            &mut broker,
                             &task_language,
                             document_count,
-                            if refresh_result.is_ok() {
-                                document_count
-                            } else {
-                                0
+                            completed,
+                            move |file| {
+                                let reader = reader.clone();
+                                let cancellation = Arc::clone(&cancellation);
+                                let project_root = project_root.clone();
+                                async move {
+                                    node_spans_for_file(&reader, cancellation, &project_root, &file)
+                                }
                             },
-                            files_with_diagnostics,
-                            refresh_result
-                                .is_ok()
-                                .then(tracedecay_runtime_core::tracedecay::current_timestamp),
-                        );
-                        refresh_result
+                        )
+                        .await
                     };
                     let _ = tx.send(refresh_result);
                 })
@@ -439,6 +418,50 @@ impl DashboardDiagnosticsAuthorityV1 {
             Err(error) => return Err(analyzer_runtime_config_error(error).into()),
         }
         Ok(())
+    }
+
+    async fn settle_refresh_completion<Fetch, FetchFuture>(
+        broker: &mut DiagnosticBroker,
+        language: &str,
+        document_count: usize,
+        completed: CompletedRefresh,
+        mut fetch_node_spans: Fetch,
+    ) -> Result<()>
+    where
+        Fetch: FnMut(String) -> FetchFuture + Send,
+        FetchFuture: std::future::Future<Output = Vec<NodeSpan>> + Send,
+    {
+        let commit = broker
+            .finish_refresh_snapshot(completed)
+            .map_err(analyzer_runtime_config_error);
+        match commit {
+            Ok(RefreshCommitOutcome::Applied(_)) => {
+                broker.resolve_enclosing_nodes(&mut fetch_node_spans).await;
+                let snapshot = broker.snapshot();
+                let files_with_diagnostics = files_with_diagnostics(&snapshot, language);
+                broker.record_backfill_progress(
+                    language,
+                    document_count,
+                    document_count,
+                    files_with_diagnostics,
+                    Some(tracedecay_runtime_core::tracedecay::current_timestamp()),
+                );
+                Ok(())
+            }
+            Ok(RefreshCommitOutcome::Superseded) => Ok(()),
+            Err(error) => {
+                let snapshot = broker.snapshot();
+                let files_with_diagnostics = files_with_diagnostics(&snapshot, language);
+                broker.record_backfill_progress(
+                    language,
+                    document_count,
+                    0,
+                    files_with_diagnostics,
+                    None,
+                );
+                Err(error)
+            }
+        }
     }
 
     async fn reconcile_project_language_activity(

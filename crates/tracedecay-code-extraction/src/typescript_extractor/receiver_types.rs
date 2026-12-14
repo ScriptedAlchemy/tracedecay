@@ -610,6 +610,7 @@ pub(super) fn record_callable(
 #[cfg(test)]
 mod tests {
     use super::{SCOPE_LOOKUP_NODE_VISITS, TypeScriptExtractor, TypeScriptTypeRowV1};
+    use crate::LanguageExtractor;
 
     fn repeated_receiver_walk(calls: usize, written: bool) -> usize {
         let mut source =
@@ -627,7 +628,7 @@ mod tests {
         }
         source.push_str("}\n");
         SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.set(0));
-        let artifact = TypeScriptExtractor::extract_typescript_artifact("repeated.ts", &source);
+        let artifact = TypeScriptExtractor.extract_artifact("repeated.ts", &source);
         let visits = SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.replace(0));
         assert!(
             artifact.result.errors.is_empty(),
@@ -686,7 +687,7 @@ mod tests {
         }
         source.push_str("}\n");
         SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.set(0));
-        let artifact = TypeScriptExtractor::extract_typescript_artifact("distinct.ts", &source);
+        let artifact = TypeScriptExtractor.extract_artifact("distinct.ts", &source);
         let visits = SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.replace(0));
         assert!(
             artifact.result.errors.is_empty(),
@@ -730,7 +731,7 @@ mod tests {
     #[test]
     fn cached_receiver_scope_keeps_call_site_order_and_inner_shadows() {
         let source = "class Worker { push() {} }\nfunction run() { receiver.push(); const receiver = new Worker(); receiver.push(); { const receiver = unknownValue; receiver.push(); } receiver.push(); }";
-        let artifact = TypeScriptExtractor::extract_typescript_artifact("scopes.ts", source);
+        let artifact = TypeScriptExtractor.extract_artifact("scopes.ts", source);
         assert!(artifact.result.errors.is_empty());
         let sites = artifact
             .typescript_types

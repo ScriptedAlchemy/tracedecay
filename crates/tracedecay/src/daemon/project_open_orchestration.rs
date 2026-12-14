@@ -50,6 +50,75 @@ where
     })?
 }
 
+/// Foreground project admission: claim the route's open, ride it out for one
+/// bounded publication wait, and re-claim once when an explicit-init request
+/// met a missing index.
+///
+/// Foreground requests must never pin a connection while a cold project
+/// warm-up runs; the open task stays tracked and continues in the background
+/// after the wait expires. `claim` errors propagate without a retry, while a
+/// refused claim is the request's outcome and may still earn the init retry.
+pub(super) async fn await_project_open_for_request<
+    Claim,
+    ClaimFuture,
+    Published,
+    PublishedFuture,
+    Ready,
+    ReadyFuture,
+>(
+    tasks: &crate::daemon::project_open_admission::ProjectOpenTasks,
+    route: &crate::daemon::project_open_admission::ProjectRouteKey,
+    project_path: &Path,
+    allow_init: bool,
+    claim: Claim,
+    published: Published,
+    ready: Ready,
+) -> Result<Arc<crate::mcp::McpServer>>
+where
+    Claim: Fn() -> ClaimFuture,
+    ClaimFuture: std::future::Future<
+            Output = Result<crate::daemon::project_open_admission::ProjectOpenTaskClaim>,
+        >,
+    Published: Fn() -> PublishedFuture,
+    PublishedFuture: std::future::Future<Output = Result<Option<Arc<crate::mcp::McpServer>>>>,
+    Ready: Fn() -> ReadyFuture,
+    ReadyFuture: std::future::Future<Output = Result<Option<Arc<crate::mcp::McpServer>>>>,
+{
+    let mut retry_init = allow_init;
+    loop {
+        let claim = claim().await?;
+        // The bound starts here, after the open is claimed. Starting it at
+        // connection arrival let route enrollment spend it, and the request
+        // then answered warming for a refusal already on the watch.
+        let publication_deadline = crate::daemon::project_open_publication_deadline(Instant::now());
+        let result = match claim.in_flight() {
+            Ok(state) => {
+                await_open_publication(
+                    state,
+                    project_path,
+                    publication_deadline,
+                    &published,
+                    &ready,
+                )
+                .await
+            }
+            Err(refusal) => Err(refusal),
+        };
+        if tasks
+            .admit_explicit_init_retry(
+                route,
+                &mut retry_init,
+                result.as_ref().err(),
+                publication_deadline,
+            )
+            .await?
+        {
+            continue;
+        }
+        return result;
+    }
+}
+
 /// Ride out one claimed project open for the bounded publication wait.
 ///
 /// `published` probes for the published server on every iteration. `ready`
@@ -57,12 +126,14 @@ where
 /// publishes the server before it flips to Ready, but the waiter read the
 /// cache before it read the state, so a publication that raced the iteration
 /// is honored instead of answering a spurious failure.
-pub(super) async fn await_claimed_project_open<Published, PublishedFuture, Ready, ReadyFuture>(
-    claim: crate::daemon::project_open_admission::ProjectOpenTaskClaim,
+async fn await_open_publication<Published, PublishedFuture, Ready, ReadyFuture>(
+    state: tokio::sync::watch::Receiver<
+        crate::daemon::project_open_admission::ProjectOpenTaskState,
+    >,
     project_path: &Path,
     publication_deadline: Instant,
-    published: Published,
-    ready: Ready,
+    published: &Published,
+    ready: &Ready,
 ) -> Result<Arc<crate::mcp::McpServer>>
 where
     Published: Fn() -> PublishedFuture,
@@ -70,68 +141,55 @@ where
     Ready: Fn() -> ReadyFuture,
     ReadyFuture: std::future::Future<Output = Result<Option<Arc<crate::mcp::McpServer>>>>,
 {
-    match claim {
-        crate::daemon::project_open_admission::ProjectOpenTaskClaim::InFlight(state) => {
-            let recorded = state.clone();
-            let publication = async {
-                let mut state = state;
-                loop {
-                    if let Some(server) = published().await? {
-                        return Ok(server);
-                    }
-                    let current = state.borrow().clone();
-                    match current {
-                        crate::daemon::project_open_admission::ProjectOpenTaskState::Opening => {
-                            tokio::select! {
-                                changed = state.changed() => {
-                                    changed.map_err(|_| TraceDecayError::Config {
-                                        message: "project open task ended before reporting an outcome"
-                                            .to_string(),
-                                    })?;
-                                }
-                                slept = native_runtime::sleep_until(Instant::now() + Duration::from_millis(25)) => {
-                                    slept.map_err(|message| TraceDecayError::Config { message })?;
-                                }
-                            }
-                        }
-                        crate::daemon::project_open_admission::ProjectOpenTaskState::Ready => {
-                            if let Some(server) = ready().await? {
-                                return Ok(server);
-                            }
-                            return Err(TraceDecayError::Config {
-                                message: "project open completed without publishing a server"
+    let recorded = state.clone();
+    let publication = async {
+        let mut state = state;
+        loop {
+            if let Some(server) = published().await? {
+                return Ok(server);
+            }
+            let current = state.borrow().clone();
+            match current {
+                crate::daemon::project_open_admission::ProjectOpenTaskState::Opening => {
+                    tokio::select! {
+                        changed = state.changed() => {
+                            changed.map_err(|_| TraceDecayError::Config {
+                                message: "project open task ended before reporting an outcome"
                                     .to_string(),
-                            });
+                            })?;
                         }
-                        crate::daemon::project_open_admission::ProjectOpenTaskState::Failed(
-                            failure,
-                        ) => {
-                            return Err(failure.to_error());
+                        slept = native_runtime::sleep_until(Instant::now() + Duration::from_millis(25)) => {
+                            slept.map_err(|message| TraceDecayError::Config { message })?;
                         }
                     }
                 }
-            };
-            // Riding out an open is a park, not work: the admission slot is
-            // released for the wait's duration so a tool that needs no project
-            // owner is never shed by a queue of warming clients. The wait stays
-            // bounded by PROJECT_OPEN_REQUEST_DEADLINE inside the helper.
-            crate::daemon::project_routing::prefer_recorded_open_failure(
-                park_admission(wait_for_project_open_publication(
-                    project_path,
-                    publication_deadline,
-                    publication,
-                ))
-                .await,
-                &recorded,
-            )
+                crate::daemon::project_open_admission::ProjectOpenTaskState::Ready => {
+                    if let Some(server) = ready().await? {
+                        return Ok(server);
+                    }
+                    return Err(TraceDecayError::Config {
+                        message: "project open completed without publishing a server".to_string(),
+                    });
+                }
+                crate::daemon::project_open_admission::ProjectOpenTaskState::Failed(failure) => {
+                    return Err(failure.to_error());
+                }
+            }
         }
-        crate::daemon::project_open_admission::ProjectOpenTaskClaim::Failed(failure) => {
-            Err(failure.to_error())
-        }
-        crate::daemon::project_open_admission::ProjectOpenTaskClaim::Saturated => {
-            Err(crate::daemon::project_routing::project_open_task_capacity_error())
-        }
-    }
+    };
+    // Riding out an open is a park, not work: the admission slot is
+    // released for the wait's duration so a tool that needs no project
+    // owner is never shed by a queue of warming clients. The wait stays
+    // bounded by PROJECT_OPEN_REQUEST_DEADLINE inside the helper.
+    crate::daemon::project_routing::prefer_recorded_open_failure(
+        park_admission(wait_for_project_open_publication(
+            project_path,
+            publication_deadline,
+            publication,
+        ))
+        .await,
+        &recorded,
+    )
 }
 
 #[tracing::instrument(name = "daemon.project.orchestrate.start", level = "trace", skip_all)]
@@ -400,7 +458,7 @@ fn remote_deleted_project_route_error(identity: &str) -> TraceDecayError {
 /// in [`tracedecay_project::project::TraceDecay::resolve_registered_configuration_layout`]
 /// consults the project's own enrollment marker (and the repository-identity
 /// marker) BEFORE it ever asks the registry, and a successful open republishes
-/// the registry rows via `register_project_store_in_global_registry`. A guard
+/// the registry rows via `tracedecay_global_db::register_project_store`. A guard
 /// that admits strictly less than the resolver behind it therefore refuses
 /// projects whose data is entirely intact.
 ///
@@ -581,7 +639,7 @@ pub(super) async fn schedule_portable_project_server_warmup(
     {
         return Ok(());
     }
-    match Box::pin(begin_portable_project_open(
+    Box::pin(begin_portable_project_open(
         lifecycle,
         store_administration,
         project_open_gates,
@@ -595,15 +653,8 @@ pub(super) async fn schedule_portable_project_server_warmup(
         project_open_attempts,
     ))
     .await
-    {
-        crate::daemon::project_open_admission::ProjectOpenTaskClaim::InFlight(_) => Ok(()),
-        crate::daemon::project_open_admission::ProjectOpenTaskClaim::Failed(failure) => {
-            Err(failure.to_error())
-        }
-        crate::daemon::project_open_admission::ProjectOpenTaskClaim::Saturated => {
-            Err(crate::daemon::project_routing::project_open_task_capacity_error())
-        }
-    }
+    .in_flight()?;
+    Ok(())
 }
 
 #[cfg(any(not(unix), test))]
@@ -642,59 +693,41 @@ pub(super) async fn portable_project_server_for_request(
     {
         return Ok(server);
     }
-    // Foreground requests must never pin a connection while a cold project
-    // warm-up runs. The open task remains tracked and continues in the
-    // background after this bounded wait expires.
-    let mut retry_init = handshake.allow_init;
-    loop {
-        let claim = Box::pin(begin_portable_project_open(
-            lifecycle.clone(),
-            store_administration.clone(),
-            Arc::clone(&project_open_gates),
-            invocation.clone(),
-            http_application_registry.clone(),
-            handshake.clone(),
-            canonical_project_path.clone(),
-            route.clone(),
-            None,
-            #[cfg(test)]
-            project_open_attempts.clone(),
-        ))
-        .await;
-        // The bound starts here, after the open is claimed. Starting it at
-        // connection arrival let route enrollment spend it, and the request
-        // then answered warming for a refusal already on the watch.
-        let publication_deadline = crate::daemon::project_open_publication_deadline(Instant::now());
-        let probe = || {
-            portable_cached_project_server(
-                &store_administration,
-                &canonical_project_path,
-                handshake,
-                requirement,
-            )
-        };
-        let result = await_claimed_project_open(
-            claim,
+    let tasks =
+        crate::daemon::project_routing::project_open_tasks(project_open_gates.as_ref()).await;
+    let probe = || {
+        portable_cached_project_server(
+            &store_administration,
             &canonical_project_path,
-            publication_deadline,
-            probe,
-            probe,
+            handshake,
+            requirement,
         )
-        .await;
-        if crate::daemon::project_routing::project_open_tasks(project_open_gates.as_ref())
-            .await
-            .admit_explicit_init_retry(
-                &route,
-                &mut retry_init,
-                result.as_ref().err(),
-                publication_deadline,
-            )
-            .await?
-        {
-            continue;
-        }
-        return result;
-    }
+    };
+    await_project_open_for_request(
+        &tasks,
+        &route,
+        &canonical_project_path,
+        handshake.allow_init,
+        || {
+            let claim = Box::pin(begin_portable_project_open(
+                lifecycle.clone(),
+                store_administration.clone(),
+                Arc::clone(&project_open_gates),
+                invocation.clone(),
+                http_application_registry.clone(),
+                handshake.clone(),
+                canonical_project_path.clone(),
+                route.clone(),
+                None,
+                #[cfg(test)]
+                project_open_attempts.clone(),
+            ));
+            async move { Ok::<_, TraceDecayError>(claim.await) }
+        },
+        probe,
+        probe,
+    )
+    .await
 }
 
 #[cfg(any(not(unix), test))]

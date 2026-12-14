@@ -287,12 +287,11 @@ pub(super) async fn resolved_project_server_key(
                 tracedecay_runtime_core::branch::current_branch(&probe_path).or_else(|| {
                     tracedecay_runtime_core::worktree::detached_worktree_graph_scope(&probe_path)
                 });
-            let (_, fallback_warning) =
-                tracedecay_project::project::TraceDecay::resolve_serving_branch(
-                    &probe_path,
-                    &data_root,
-                    graph_scope.as_deref(),
-                );
+            let (_, fallback_warning) = tracedecay_application::tracedecay::resolve_serving_branch(
+                &probe_path,
+                &data_root,
+                graph_scope.as_deref(),
+            );
             fallback_warning
         },
     )

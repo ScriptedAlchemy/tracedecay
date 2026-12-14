@@ -56,7 +56,7 @@ pub fn advertised_tools() -> Result<Vec<AdvertisedToolV1>> {
         )
     })?;
     Ok(definitions
-        .into_iter()
+        .iter()
         .map(|tool| {
             let read_only = tool
                 .annotations
@@ -65,9 +65,9 @@ pub fn advertised_tools() -> Result<Vec<AdvertisedToolV1>> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             AdvertisedToolV1 {
-                name: tool.name,
-                description: tool.description,
-                input_schema: tool.input_schema,
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
                 read_only,
             }
         })
@@ -94,12 +94,6 @@ pub fn advertised_tool_schemas_json(advertised_tools: &[AdvertisedToolV1]) -> Re
         .map_err(|e| TraceDecayError::Config {
             message: format!("failed to serialize tool schemas.json: {e}"),
         })
-}
-
-/// The tool names whose output honours a `format` argument.
-#[must_use]
-pub fn format_capable_tool_names() -> &'static [&'static str] {
-    tracedecay_mcp_catalog::format_capable_tool_names()
 }
 
 #[cfg(test)]

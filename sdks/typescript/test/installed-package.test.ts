@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   type ChildProcess,
   execFileSync,
@@ -20,7 +20,6 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const REPOSITORY_ROOT = resolve(PACKAGE_ROOT, "../..");
 const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
 
 interface DaemonAuthority {
@@ -66,6 +65,24 @@ function builtAddon(): string {
     throw new Error("TRACEDECAY_SDK_ADDON must name the built tracedecay_sdk_node.node");
   }
   return resolve(addon);
+}
+
+function requiredTestBinary(): string {
+  const configured = process.env.TRACEDECAY_TEST_BIN;
+  if (configured === undefined || configured.trim() === "") {
+    throw new Error(
+      "TRACEDECAY_TEST_BIN must name the absolute path of a staged TraceDecay CLI binary",
+    );
+  }
+  if (!isAbsolute(configured)) {
+    throw new Error(`TRACEDECAY_TEST_BIN must be an absolute path, got: ${configured}`);
+  }
+
+  const binary = resolve(configured);
+  if (!existsSync(binary)) {
+    throw new Error(`TRACEDECAY_TEST_BIN does not exist: ${binary}`);
+  }
+  return binary;
 }
 
 function isolatedEnvironment(home: string): NodeJS.ProcessEnv {
@@ -151,6 +168,7 @@ it(
       throw new Error("installed-package conformance requires Unix daemon sockets");
     }
 
+    const binary = requiredTestBinary();
     const scratch = mkdtempSync(join(tmpdir(), "tracedecay-sdk-installed-"));
     const home = join(scratch, "home");
     const profile = join(home, ".tracedecay");
@@ -158,9 +176,6 @@ it(
     const consumer = join(scratch, "consumer");
     const socket = join(profile, "daemon.sock");
     const authorityPath = join(profile, "daemon-authority.json");
-    const binary = resolve(
-      process.env.TRACEDECAY_TEST_BIN ?? join(REPOSITORY_ROOT, "target/debug/tracedecay"),
-    );
     const env = isolatedEnvironment(home);
     let daemon: ChildProcess | undefined;
     let tarball: string | undefined;
@@ -168,9 +183,6 @@ it(
     let daemonStderr = "";
 
     try {
-      expect(existsSync(binary), `missing production daemon binary: ${binary}`).toBe(
-        true,
-      );
       mkdirSync(home, { recursive: true });
       mkdirSync(project, { recursive: true });
       mkdirSync(consumer, { recursive: true });
