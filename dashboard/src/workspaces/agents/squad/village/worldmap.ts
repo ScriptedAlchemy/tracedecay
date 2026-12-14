@@ -1,6 +1,15 @@
 import type { RepositoryEntry, RepositoryGraph, RepositorySurvey } from '../model.ts';
 import type { TravelSummary } from './travel.ts';
 
+/** Coverage belongs to the whole sample, never to an individual doorstep. */
+export function graphCoverage({ filesIndexed, filesListed, unresolved, truncated }: RepositoryGraph['coverage']) {
+  return [
+    `${filesIndexed} of ${filesListed} listed files indexed`,
+    unresolved > 0 && `${unresolved} unresolved reference${unresolved === 1 ? '' : 's'} in this sample`,
+    truncated && 'Results truncated',
+  ].filter(Boolean).join(' · ');
+}
+
 export type RoadGrade = 'rural' | 'track' | 'cobbled' | 'avenue';
 export type GraphEdge = RepositoryGraph['edges'][number];
 export interface WorldRoute {

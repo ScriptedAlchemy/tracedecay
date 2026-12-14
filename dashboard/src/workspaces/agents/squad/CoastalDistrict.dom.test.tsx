@@ -210,7 +210,7 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
     nodes: [{ id: 'manual', path: 'docs/api.ts', kind: 'file' }, { id: 'spec', path: 'tests/api.test.ts', kind: 'file' }],
     edges: [{ id: 'ref', source: 'spec', target: 'manual', kind: 'imports',
       authority: state === 'guessed' ? 'heuristic_candidate' : 'module_resolved' }],
-    coverage: { filesIndexed: 2, filesListed: 640, truncated: true, unresolved: 0, limitations: [] },
+    coverage: { filesIndexed: 2, filesListed: 640, truncated: true, unresolved: 3, limitations: [] },
   }));
   render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath: vi.fn() }));
   const walk = await openWalk();
@@ -218,6 +218,13 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   await act(async () => { await readGraph.mock.results[0]!.value; });
   chooseFootpath(walk, 'docs', 'library');
   walkTo(walk, 'ArrowUp');
+  if (state === 'stale') {
+    expect(within(walk).getByText(/Graph changed/)).toBeTruthy();
+    expect(within(walk).queryByText(/unresolved references/)).toBeNull();
+  } else {
+    fireEvent.click(within(walk).getByText(state === 'current' ? 'Graph coverage' : 'No verified link in this view'));
+    expect(within(walk).getByText('2 of 640 listed files indexed · 3 unresolved references in this sample · Results truncated')).toBeTruthy();
+  }
   if (state !== 'current') {
     expect(within(walk).queryByText(/Code link/)).toBeNull();
     expect(within(walk).queryByText(/Guide me to/)).toBeNull();

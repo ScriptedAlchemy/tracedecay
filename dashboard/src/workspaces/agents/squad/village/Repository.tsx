@@ -12,7 +12,7 @@ import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts
 import { Walk, type WalkBookmark } from './Walk.tsx';
 import type { WalkControl, WalkPose as FreeRoamPose } from './walking.ts';
 import { useWorldMap } from './useWorldMap.ts';
-import { roadNames } from './worldmap.ts';
+import { graphCoverage, roadNames } from './worldmap.ts';
 import { districtPlaces } from './districtPlaces.ts';
 import './Repository.css';
 
@@ -1035,7 +1035,7 @@ export function Repository({
                 ? world.routes.length + ' graph connections' : world.state === 'stale' ? 'Graph changed' : 'Graph unavailable'}</summary>
               <p>District area and building size follow file count. Higher ground represents deeper directories.
                 Folder names and extensions suggest the architecture. Connections come from the TraceDecay graph.</p>
-              <p>{world.state === 'partial' && graph ? `Bounded graph: ${graph.coverage.filesIndexed} indexed files of ${graph.coverage.filesListed} listed. ` :
+              <p>{world.generation && graph ? `Partial graph · ${graphCoverage(graph.coverage)}. ` :
                 'No current graph connections are available for this view. '}
                 Only visible, verified relationships become roads. Empty space does not prove that no relationship exists.
                 {world.omissions > 0 && ` ${world.omissions} graph records were withheld.`}</p>

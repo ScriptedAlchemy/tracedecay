@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler } from 'react';
 import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
 import { useWorldMap } from './useWorldMap.ts';
-import { roadNames } from './worldmap.ts';
+import { graphCoverage, roadNames } from './worldmap.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import { coastalScene, type Frontage } from './coastalScene.ts';
 import { addresses, type Address } from './coastalRoutes.ts';
@@ -120,7 +120,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
   const parcels: Readonly<Partial<Record<Address, RepositoryEntry>>> = district;
   const entries = useMemo(() => showingOverview ? Object.values(district) : value?.entries ?? [],
     [showingOverview, district, value]);
-  const { world: map, graph } = useWorldMap(scope, directory, value, entries, people, projectWork?.readGraph);
+  const { world: map, graph, graphPending } = useWorldMap(scope, directory, value, entries, people, projectWork?.readGraph);
   const nodePaths = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node.path])), [graph]);
   const inspectPath = projectWork?.inspectPath;
   const stops: Plot[] = addresses.map(key => ({
@@ -208,7 +208,8 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
     );
     const plot = stops.find(stop => stop.key === key)?.entry;
     const connections = plot && graph && map.routes.filter(r => r.from === plot.path || r.to === plot.path);
-    if (!row && !connections?.length) return;
+    const showGraph = plot && projectWork?.readGraph;
+    if (!row && !showGraph) return;
     const path = row && doorstepFile(row);
     const name = row && actorLabel(row.actor, discriminators);
     return (
@@ -222,6 +223,14 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
         </>}
+        {showGraph && (graphPending ? <small>Checking connections…</small>
+          : map.state === 'stale' ? <small>Graph changed. Links hidden until refreshed.</small>
+          : !map.generation || !graph ? <small>Graph unavailable. You can still explore.</small>
+          : <details>
+              <summary>{connections?.length ? 'Graph coverage' : 'No verified link in this view'}</summary>
+              <small>{graphCoverage(graph.coverage)}</small>
+              <small>Missing links don’t mean this code is unused.</small>
+            </details>)}
         {connections?.map(route => {
           const other = route.from === plot?.path ? route.to : route.from;
           const pairs = new Map<string, { source: string; target: string; evidence: Map<string, number> }>();
