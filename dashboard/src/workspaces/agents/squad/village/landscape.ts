@@ -179,11 +179,12 @@ export function landscape(centers: T.Vector3[], seed: number) {
   for (let k = Math.round(min / 29); k <= Math.round(max / 29); k++) {
     const bridge = group(scenery, stream(k * 29), 0, k * 29);
     bridge.rotation.y = 0.095;
+    bridge.name = 'bridge';
     for (let j = -9; j <= 9; j++)
-      box(bridge, j % 2 ? '#aa5538' : '#de9149', j * 0.335, 0.32 - j * j * 0.0034, 0, 0.326, 0.123, 1.96);
+      box(bridge, j % 2 ? '#aa5538' : '#de9149', j * 0.335, 0.32 - j * j * 0.0034, 0, 0.326, 0.123, 1.96).name = 'plank';
     for (const s of [-1, 1]) {
       for (const x of [-2.8, 0, 2.8]) disc(bridge, '#854538', x, 0.46, s * 0.88, 0.1, 0.94);
-      box(bridge, '#90472e', 0, 0.76, s * 0.88, 5.85, 0.114, 0.12);
+      box(bridge, '#90472e', 0, 0.76, s * 0.88, 5.85, 0.114, 0.12).name = 'rail';
       post(bridge, 2.8 * s, s * 0.88, 1.24);
     }
   }

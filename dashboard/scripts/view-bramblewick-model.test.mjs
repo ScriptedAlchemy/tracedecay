@@ -115,3 +115,53 @@ test('reject invalid inputs and geometry with no visible pixels', async (t) => {
     }`);
   await assert.rejects(render(fixture), /No visible pixels/);
 });
+
+test('discover models by category and inspect unbatched, hidden and repeated parts', async (t) => {
+  const dir = await scratch(t);
+  const models = await render('--list', '--json');
+  assert.equal(new Set(models.map(m => m.id)).size, models.length);
+  for (const id of ['mill', 'landmark-library', 'bridge', 'rabbit', 'boat-repair', 'stations', 'parcel']) {
+    assert.ok(models.some(m => m.id === id && m.category && m.title), id);
+  }
+  const harbor = await render('--list', '--search', 'harbor', '--json');
+  assert.ok(harbor.length > 1 && harbor.every(m => m.category === 'Harbor'));
+  const parts = await render('rabbit', '--parts', '--json');
+  assert.ok(parts.some(p => p.name === 'signal' && !p.visible));
+  const ears = parts.filter(p => p.name === 'ear');
+  assert.equal(ears.length, 2);
+  const mesh = parts.find(p => p.id.startsWith(ears[1].id + '/') && !p.name && p.geometry);
+  assert.ok(mesh.label.includes('ears / ear'));
+  const one = await render('rabbit', '--part', mesh.id, '--out', join(dir, 'ear'));
+  assert.ok(one.triangles > 0 && one.dimensions.every(n => n > 0));
+  const filtered = await render('boat', '--parts', '--search', 'chimney', '--json');
+  assert.ok(filtered.length > 1 && filtered.every(p => p.label.includes('chimney')));
+});
+
+test('browse a local gallery, filter by part, pick a mesh and return to the full model', async (t) => {
+  const dir = await scratch(t);
+  const result = await render('--all', '--search', 'mill', '--out', join(dir, 'gallery'));
+  const entries = JSON.parse(await readFile(result.manifest, 'utf8'));
+  assert.equal(entries.length, result.count);
+  assert.ok(entries.length >= 2);
+  const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  page.setDefaultTimeout(6000);
+  await page.goto(pathToFileURL(result.index).href);
+  await page.getByRole('searchbox').fill('wheel');
+  assert.equal(await page.getByRole('link').count(), 1);
+  await page.getByRole('link').click();
+  const select = page.getByLabel('Inspect part');
+  await select.waitFor();
+  const parts = JSON.parse(await readFile(entries.find(m => m.id === 'mill').manifest, 'utf8')).parts;
+  const wheel = parts.find(p => p.name === 'wheel');
+  await select.selectOption(wheel.id);
+  assert.match(await page.title(), /wheel/);
+  await page.getByRole('button', { name: 'Front', exact: true }).click();
+  await page.locator('canvas').dblclick();
+  assert.ok((await select.inputValue()).startsWith(wheel.id + '/'));
+  await page.getByRole('button', { name: 'Parent' }).click();
+  assert.equal(await select.inputValue(), wheel.id);
+  await page.getByRole('button', { name: 'Whole model' }).click();
+  assert.equal(await select.inputValue(), '');
+});
