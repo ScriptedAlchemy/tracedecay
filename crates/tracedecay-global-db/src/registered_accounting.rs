@@ -162,6 +162,7 @@ impl RegisteredGlobalDb {
                     WHEN before_tokens > after_tokens
                     THEN before_tokens - after_tokens
                     ELSE 0 END), 0),
+                    COALESCE(SUM(after_tokens), 0),
                     COUNT(*),
                     COALESCE(MAX(id), 0)
              FROM savings_ledger",
@@ -183,12 +184,17 @@ impl RegisteredGlobalDb {
                     .get::<i64>(0)
                     .map_err(|error| format!("failed to decode saved tokens: {error}"))?
                     .max(0) as u64,
+                response_tokens: u64::try_from(
+                    row.get::<i64>(1)
+                        .map_err(|error| format!("failed to decode response tokens: {error}"))?,
+                )
+                .map_err(|error| format!("invalid savings response tokens: {error}"))?,
                 calls: row
-                    .get::<i64>(1)
+                    .get::<i64>(2)
                     .map_err(|error| format!("failed to decode savings calls: {error}"))?
                     .max(0) as u64,
             },
-            row.get::<i64>(2)
+            row.get::<i64>(3)
                 .map_err(|error| format!("failed to decode savings watermark: {error}"))?
                 .max(0),
         ))
@@ -214,6 +220,7 @@ impl RegisteredGlobalDb {
                         WHEN before_tokens > after_tokens
                         THEN before_tokens - after_tokens
                         ELSE 0 END), 0),
+                    COALESCE(SUM(after_tokens), 0),
                     COUNT(*)
              FROM savings_ledger",
             project.as_deref(),
@@ -240,8 +247,12 @@ impl RegisteredGlobalDb {
                         format!("failed to decode savings history saved tokens: {error}")
                     })?
                     .max(0) as u64,
+                response_tokens: u64::try_from(row.get::<i64>(2).map_err(|error| {
+                    format!("failed to decode savings history response tokens: {error}")
+                })?)
+                .map_err(|error| format!("invalid savings history response tokens: {error}"))?,
                 calls: row
-                    .get::<i64>(2)
+                    .get::<i64>(3)
                     .map_err(|error| format!("failed to decode savings history calls: {error}"))?
                     .max(0) as u64,
             });

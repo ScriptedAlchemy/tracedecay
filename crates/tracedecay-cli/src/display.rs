@@ -212,6 +212,7 @@ pub fn print_gain_total(
     project: &str,
     range: &str,
     saved_tokens: u64,
+    response_tokens: u64,
     calls: u64,
     usd: Option<f64>,
 ) {
@@ -219,12 +220,18 @@ pub fn print_gain_total(
     println!("  {:<28} {:>12}", "Scope", project);
     println!("  {:<28} {:>12}", "Range", range);
     println!("  {:<28} {:>12}", "Tool calls", calls);
-    println!("  {:<28} {:>12}", "Tokens saved", saved_str);
+    println!("  {:<28} {:>12}", "Savings (estimate)", saved_str);
     println!(
         "  {:<28} {:>12}",
-        "USD saved (Sonnet input)",
+        "Returned tokens (estimate)",
+        format_token_count(response_tokens)
+    );
+    println!(
+        "  {:<28} {:>12}",
+        "USD estimate (Sonnet input)",
         usd.map_or_else(|| "unavailable".to_owned(), |value| format!("${value:.2}"))
     );
+    print_gain_estimate_basis();
 }
 
 pub fn print_gain_history<F: Fn(u64) -> Option<f64>>(
@@ -232,8 +239,8 @@ pub fn print_gain_history<F: Fn(u64) -> Option<f64>>(
     to_usd: F,
 ) {
     println!(
-        "  {:<12} {:>10} {:>8} {:>10}",
-        "Day (UTC)", "Tokens", "Calls", "USD"
+        "  {:<12} {:>12} {:>13} {:>8} {:>10}",
+        "Day (UTC)", "Saved est.", "Returned est.", "Calls", "USD est."
     );
     for r in rows {
         let days_since_epoch = r.day / 86_400;
@@ -241,11 +248,22 @@ pub fn print_gain_history<F: Fn(u64) -> Option<f64>>(
         let saved_str = format_token_count(r.saved_tokens);
         let usd = to_usd(r.saved_tokens);
         println!(
-            "  {:<12} {:>10} {:>8} {:>10}",
+            "  {:<12} {:>12} {:>13} {:>8} {:>10}",
             date,
             saved_str,
+            format_token_count(r.response_tokens),
             r.calls,
             usd.map_or_else(|| "unavailable".to_owned(), |value| format!("${value:.2}"))
         );
     }
+    print_gain_estimate_basis();
+}
+
+fn print_gain_estimate_basis() {
+    println!(
+        "  Returned tokens estimate settled tool content, not host injection or provider billing."
+    );
+    println!(
+        "  Savings already deduct each response from its recorded baseline, with a zero floor per call."
+    );
 }

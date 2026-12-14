@@ -79,6 +79,7 @@ fn handle_gain_inner<'a>(
                 .map(|row| tracedecay_global_db::SavingsDay {
                     day: row.day,
                     saved_tokens: row.saved_tokens,
+                    response_tokens: row.response_tokens,
                     calls: row.calls,
                 })
                 .collect::<Vec<_>>();
@@ -89,6 +90,7 @@ fn handle_gain_inner<'a>(
                         serde_json::json!({
                             "day": r.day,
                             "saved_tokens": r.saved_tokens,
+                            "response_tokens": r.response_tokens,
                             "calls": r.calls,
                             "usd": estimate_dollars_saved(r.saved_tokens),
                         })
@@ -103,6 +105,7 @@ fn handle_gain_inner<'a>(
 
         let AdminCliResultV1::GainTotal(AdminCliGainTotalV1 {
             saved_tokens,
+            response_tokens,
             calls,
         }) = result
         else {
@@ -115,6 +118,7 @@ fn handle_gain_inner<'a>(
                 "range": range,
                 "project": project_filter.clone().unwrap_or_else(|| "ALL".to_string()),
                 "saved_tokens": saved_tokens,
+                "response_tokens": response_tokens,
                 "calls": calls,
                 "usd": usd,
             });
@@ -124,6 +128,7 @@ fn handle_gain_inner<'a>(
                 project_filter.as_deref().unwrap_or("ALL projects"),
                 range,
                 saved_tokens,
+                response_tokens,
                 calls,
                 usd,
             );

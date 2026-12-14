@@ -28,16 +28,19 @@ async fn record_and_query_savings_round_trip() {
 
     let total_a = runtime.sum_savings_for_test(Some("/proj/a"), 0).await;
     assert_eq!(total_a.saved_tokens, 11_400);
+    assert_eq!(total_a.response_tokens, 600);
     assert_eq!(total_a.calls, 2);
 
     let total_all = runtime.sum_savings_for_test(None, 0).await;
     assert_eq!(total_all.saved_tokens, 16_150);
+    assert_eq!(total_all.response_tokens, 850);
     assert_eq!(total_all.calls, 3);
 
     // Range filter: only entries after now+90 -> only the third one
     let recent = runtime.sum_savings_for_test(None, now + 90).await;
     assert_eq!(recent.calls, 1);
     assert_eq!(recent.saved_tokens, 4_750);
+    assert_eq!(recent.response_tokens, 250);
 }
 
 #[tokio::test]
@@ -62,7 +65,9 @@ async fn savings_history_buckets_by_day() {
     assert_eq!(history.len(), 2);
     // Newest first
     assert_eq!(history[0].saved_tokens, 720); // day2: 800 - 80
+    assert_eq!(history[0].response_tokens, 80);
     assert_eq!(history[1].saved_tokens, 1350); // day1: (1000-100) + (500-50)
+    assert_eq!(history[1].response_tokens, 150);
 }
 
 #[tokio::test]
@@ -82,6 +87,7 @@ async fn savings_project_filters_canonicalize_read_side() {
         .sum_savings_for_test(Some(&project_with_trailing_slash), 0)
         .await;
     assert_eq!(total.saved_tokens, 1750);
+    assert_eq!(total.response_tokens, 250);
     assert_eq!(total.calls, 1);
 
     let history = runtime
@@ -89,6 +95,7 @@ async fn savings_project_filters_canonicalize_read_side() {
         .await;
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].saved_tokens, 1750);
+    assert_eq!(history[0].response_tokens, 250);
     assert_eq!(history[0].calls, 1);
 }
 
@@ -109,6 +116,7 @@ async fn record_savings_canonicalizes_project_path_on_write() {
         .sum_savings_for_test(Some(&canonical_project), 0)
         .await;
     assert_eq!(total.saved_tokens, 2600);
+    assert_eq!(total.response_tokens, 400);
     assert_eq!(total.calls, 1);
 
     let history = runtime
@@ -116,5 +124,6 @@ async fn record_savings_canonicalizes_project_path_on_write() {
         .await;
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].saved_tokens, 2600);
+    assert_eq!(history[0].response_tokens, 400);
     assert_eq!(history[0].calls, 1);
 }

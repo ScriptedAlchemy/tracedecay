@@ -888,7 +888,10 @@ mod tests {
             &|| false,
         )
         .unwrap();
-        assert!(excluded.source_read_receipts.is_empty());
+        assert_eq!(
+            excluded.source_read_receipts,
+            [] as [tracedecay_contracts::GitSourceReadReceiptV1; 0]
+        );
         assert_eq!(excluded.changes.len(), 2);
         assert!(
             excluded
