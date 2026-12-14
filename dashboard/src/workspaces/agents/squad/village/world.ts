@@ -16,8 +16,8 @@ import { ball, batch, dispose, group, v } from './models.ts';
 import { working, neighborhoods, type Resident } from './residents.ts';
 import { buildHome } from './architecture.ts';
 import { homeFor } from './history.ts';
-import { occupations, outcomesAt, setback, walkCycle } from './activity.ts';
-import { replayMotion } from './replayMotion.ts';
+import { occupations, outcomesAt, setback, stationApproach, stations, walkCycle, type Activity, type RecordedActivity } from './activity.ts';
+import { replayMotion, turnToward } from './replayMotion.ts';
 import type { Moment } from './playback.ts';
 import { yard } from './workshops.ts';
 
@@ -26,6 +26,7 @@ type Citizen = ReturnType<typeof addressOf> & {
   street: number;
   home: ReturnType<typeof homeFor>;
   tasks: ReturnType<typeof occupations>;
+  benches: readonly RecordedActivity[] | undefined;
 };
 export interface Tag {
   key: string;
@@ -118,6 +119,14 @@ export function mountWorld(
   let replayOutcomes: ReadonlyMap<string, ReturnType<typeof outcomesAt>> = new Map();
   const residentsInReplay = replayMotion();
   let replayReduced = false;
+  type Stance = { x: number; z: number; turn: number; step: number };
+  const liveMotion = new Map<
+    string,
+    { rig: ReturnType<typeof creature>; place: string; still: boolean; from: Stance; drawn: Stance; start: number; duration: number }
+  >();
+  let liveWalking = false;
+  const keepCurrentStation = (tasks: Activity[], shown?: Activity) =>
+    shown && tasks.length > 1 && tasks.includes(shown) ? [shown, ...tasks.filter((t) => t !== shown)] : tasks;
 
   const pins = new Map<number, T.Vector3>();
   const centerAt = (i: number) => centers[pages[i]!.rows[0]!.lot ?? i]!;
@@ -200,6 +209,7 @@ export function mountWorld(
         if (d.rig) dispose(d.rig.root);
         dispose(d.building);
         detailed.delete(id);
+        liveMotion.delete(id);
       }
     for (const c of visible) {
       const { row, house, home, tasks } = c;
@@ -216,7 +226,7 @@ export function mountWorld(
         home.style,
         home.stage,
         [...home.paths].slice(0, 4),
-        row.recorded ?? tasks[0],
+        c.benches ?? tasks[0],
         ...(row.recorded ? [outcomes] : []),
       ]);
       if (current?.key === key) continue;
@@ -231,7 +241,7 @@ export function mountWorld(
         tasks[0]!,
         [...home.paths],
         -Math.sign(c.angle),
-        row.recorded,
+        c.benches,
         outcomes,
       );
       if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
@@ -327,14 +337,31 @@ export function mountWorld(
     renderer.shadowMap.enabled = level === 'home';
     renderer.shadowMap.needsUpdate = true;
   }
+  function liveGoal(c: Citizen, travel: boolean): Stance {
+    const inward = -Math.sign(c.angle);
+    const station = c.benches?.[0];
+    if (station) return { ...stationApproach(station, inward, c.house), step: 0 };
+    const state = walkCycle(c.tasks[0]!, paused || stale ? 0 : time, c.home.seed);
+    let x = c.at.x + state.x * inward;
+    let z = c.at.z + state.z;
+    if (travel) {
+      const u = (state.x + 1.84) / 3.03;
+      const green = centerAt(c.street);
+      const lane = green.x - inward * 1.86;
+      x = lane + (c.at.x - lane) * u * u;
+      z = c.at.z + (green.z - c.at.z - (c.row.place < 2 ? 1.99 : -1.99)) * (1 - u) ** 2;
+      z += Math.sin(u * Math.PI) * 0.67;
+    }
+    return { x, z, turn: state.turn * inward, step: state.step };
+  }
   function pose() {
+    liveWalking = false;
     for (const c of citizens) {
       const d = detailed.get(c.row.actor.id);
       if (!d?.rig) continue;
       const { rig, location } = d;
       const focused = c.row.actor.id === chosen;
       const task = c.tasks[0]!;
-      const inward = -Math.sign(c.angle);
       const recorded = c.row.recorded?.[0];
       let step: number;
       if (replayMoment) {
@@ -346,23 +373,40 @@ export function mountWorld(
         rig.pose(replayReduced ? 0 : time, state.busy && !setback(outcome), focused, false, false, false);
         step = state.step;
       } else {
-        const state = walkCycle(task, paused || stale ? 0 : time, c.home.seed);
-        location.copy(c.at);
-        location.x += state.x * inward;
-        const travel = task === 'message' || task === 'subagent' || task === 'file_search';
-        if (travel && !focused) {
-          const u = (state.x + 1.84) / 3.03;
-          const green = centerAt(c.street);
-          // Leave from the gate, keeping to this side of the lane on the way to the common.
-          const cross = (1 - u) ** 2;
-          const lane = green.x - inward * 1.86;
-          location.x = lane + (c.at.x - lane) * u * u;
-          location.z = c.at.z + (green.z - c.at.z - (c.row.place < 2 ? 1.99 : -1.99)) * cross;
-          location.z += Math.sin(u * Math.PI) * 0.67;
-        } else location.z += state.z;
-        rig.root.rotation.y = state.turn * inward;
+        const still = paused || stale;
+        const travel = !c.benches && task === 'subagent' && !focused;
+        const goal = liveGoal(c, travel);
+        const place = [c.benches?.[0] ?? task, travel, c.at.x, c.at.z].join();
+        let motion = liveMotion.get(c.row.actor.id);
+        if (motion?.rig !== rig) {
+          motion = { rig, place, still, from: goal, drawn: goal, start: time, duration: 0 };
+          liveMotion.set(c.row.actor.id, motion);
+        } else if (motion.place !== place || motion.still !== still) {
+          const changedWhilePaused = still && motion.place !== place;
+          const distance = Math.hypot(goal.x - motion.drawn.x, goal.z - motion.drawn.z);
+          Object.assign(motion, {
+            place,
+            still,
+            from: changedWhilePaused ? goal : motion.drawn,
+            start: time,
+            duration: changedWhilePaused || !distance ? 0 : T.MathUtils.clamp(distance / 1.6, 0.4, 2.5),
+          });
+        }
+        const u = motion.duration ? T.MathUtils.clamp((time - motion.start) / motion.duration, 0, 1) : 1;
+        if (!still && u < 1) liveWalking = true;
+        const { from } = motion;
+        const eased = T.MathUtils.smoothstep(u, 0, 1);
+        location.x = from.x + (goal.x - from.x) * eased;
+        location.z = from.z + (goal.z - from.z) * eased;
+        const heading = Math.atan2(goal.x - from.x, goal.z - from.z);
+        const stride = T.MathUtils.lerp(from.step, Math.sin(u * Math.PI) * Math.sin(time * 10), T.MathUtils.smoothstep(u, 0, 0.18));
+        step = u < 1 ? T.MathUtils.lerp(stride, goal.step, T.MathUtils.smoothstep(u, 0.8, 1)) : goal.step;
+        const turn = u < 1
+          ? turnToward(turnToward(from.turn, heading, T.MathUtils.smoothstep(u, 0, 0.2)), goal.turn, T.MathUtils.smoothstep(u, 0.75, 1))
+          : goal.turn;
+        motion.drawn = { x: location.x, z: location.z, turn, step };
+        rig.root.rotation.y = turn;
         rig.pose(time, working(c.row), focused, !!c.row.requests, task === 'settled');
-        step = state.step;
       }
       location.y = 0.105 * Math.abs(step);
       rig.root.position.copy(location);
@@ -412,7 +456,7 @@ export function mountWorld(
     const moving = aim.distanceTo(target) + Math.abs(span - width) > 0.003;
     const replayWalking =
       replayMoment && !paused && !stale && [...detailed.keys()].some(residentsInReplay.walking);
-    if (!changed && !moving && !replayWalking && dt < 1 / 14) {
+    if (!changed && !moving && !replayWalking && !liveWalking && dt < 1 / 14) {
       schedule();
       return;
     }
@@ -421,7 +465,7 @@ export function mountWorld(
     aim.lerp(target, smooth);
     span += (width - span) * smooth;
     if (changed || moving) view();
-    const animate = (replayWalking || work || time < animateUntil) && !paused && !stale;
+    const animate = (replayWalking || liveWalking || work || time < animateUntil) && !paused && !stale;
     if (animate) time += dt;
     if (animate || changed || moving) {
       pose();
@@ -450,7 +494,7 @@ export function mountWorld(
     if (visitor.root.visible && here) visitor.action(here.state, elapsed);
     renderer.render(scene, camera);
     changed = false;
-    if (animate || moving || acting) {
+    if (animate || liveWalking || moving || acting) {
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       schedule();
     }
@@ -528,20 +572,27 @@ export function mountWorld(
     pages = neighborhoods(streets);
     districtCount = pages.filter((p) => p.area.first === p.index).length;
     markerKey = '';
+    const shown = new Map(citizens.filter((c) => !c.row.recorded).map((c) => [c.row.actor.id, c.tasks[0]]));
     citizens = streets.flatMap((rows, street) =>
-      rows.map((row) => ({
-        row,
-        street,
-        home: row.home ?? homeFor(row.actor),
-        tasks: occupations(row),
-        ...addressOf(row, centers[row.lot ?? street]!),
-      })),
+      rows.map((row) => {
+        const tasks = keepCurrentStation(occupations(row), row.recorded ? undefined : shown.get(row.actor.id));
+        const benches = row.recorded ?? tasks.filter((task): task is RecordedActivity => Object.hasOwn(stations, task));
+        return {
+          row,
+          street,
+          home: row.home ?? homeFor(row.actor),
+          tasks,
+          benches: benches.length || row.recorded ? benches : undefined,
+          ...addressOf(row, centers[row.lot ?? street]!),
+        };
+      }),
     );
     if (newMoment) {
       const records = replay?.moment.records ?? [];
       replayOutcomes = new Map(
         [...new Set(records.map(({ actor }) => actor))].map((actor) => [actor, outcomesAt(actor, records)]),
       );
+      liveMotion.clear();
       if (!replay) residentsInReplay.clear();
     }
     if (replay) {

@@ -76,9 +76,11 @@ function pullRequest(link: ThreadPullRequestLink | ThreadLinkedPullRequest) {
 }
 
 export function issueWork(issue: ThreadIssueKey & { displayKey: string; title: string }) {
+  const host = issue.host.trim().toLowerCase();
+  const scope = issue.scope.trim();
   return {
     id: digest(['issue', threadIssueKeyOf(issue)]), kind: 'issue' as const,
-    scope: displayScope(issue.host.trim().toLowerCase(), issue.scope.trim()),
+    scope: scope.includes('/') ? `${host}/${scope}` : displayScope(host, scope),
     key: issue.displayKey, title: issue.title,
   };
 }

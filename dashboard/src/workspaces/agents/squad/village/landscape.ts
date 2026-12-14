@@ -608,9 +608,9 @@ export function landmark(group: T.Group, style: HomeStyle, seed: number) {
   const accent = accents[pick % accents.length]!;
   builders[style](group, styles[style], accent);
   grounds(group, pick, accent);
-  if (pick % 2 && style !== 'glasshouse') {
-    disc(group, wood, 1.9, 0.8, -1.6, 0.12, 1.6);
-    point(group, '#2f6b4d', 1.9, 1.9, -1.6, 0.75, 2);
-    point(group, '#43834e', 1.9, 2.7, -1.6, 0.55, 1.6);
+  if (pick % 2 && style !== 'glasshouse' && style !== 'cottage') {
+    disc(group, wood, 1.55, 0.8, -2, 0.12, 1.6);
+    point(group, '#2f6b4d', 1.55, 1.9, -2, 0.75, 2);
+    point(group, '#43834e', 1.55, 2.7, -2, 0.55, 1.6);
   }
 }

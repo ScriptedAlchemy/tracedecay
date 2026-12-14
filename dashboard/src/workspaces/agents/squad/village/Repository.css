@@ -209,6 +209,12 @@
   height: 45%;
   padding: 0;
 }
+.td-estate-map[data-flat='false'][data-close='false'][data-roaming='false'] > button[data-positioned='true'] {
+  pointer-events: none;
+}
+.td-estate-map[data-flat='false'] > button[data-positioned='true'] > span {
+  pointer-events: auto;
+}
 .td-estate-map[data-close='true'] button[aria-hidden='true'] {
   visibility: hidden;
 }
@@ -550,12 +556,13 @@
   outline-offset: -2px;
 }
 .td-estate-map[data-roaming='true'] > button[data-plot] {
+  --label-width: min(200px, 52%);
   position: absolute;
   top: var(--plot-y);
-  left: var(--plot-x);
+  left: clamp(var(--label-width) / 2, var(--plot-x), 100% - var(--label-width) / 2);
   bottom: auto;
-  width: auto;
-  max-width: min(200px, 52%);
+  width: max-content;
+  max-width: var(--label-width);
   height: auto;
   transform: translate(-50%, -100%);
   padding: 4px;
@@ -580,6 +587,18 @@
   position: absolute;
   top: 12px;
   right: 12px;
+  display: flex;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+}
+.td-estate-roam-tools select {
+  min-width: 0;
+  max-width: 44cqi;
+  text-overflow: ellipsis;
+  touch-action: manipulation;
+}
+.td-estate-roam-tools button {
+  flex-shrink: 0;
 }
 .td-estate-roam-pad {
   position: absolute;

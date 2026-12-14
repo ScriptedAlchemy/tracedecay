@@ -1,6 +1,7 @@
 import type { Group } from 'three';
 import { ball, box, group, point } from './models.ts';
 import type { folderPlan } from './estateLayout.ts';
+import { markTread, rectangularGround } from './walking.ts';
 
 type Plan = ReturnType<typeof folderPlan>;
 
@@ -14,9 +15,10 @@ export function estateGrounds(lot: Group, plan: Plan, roof: string, trim: string
   box(yard, stone, 0, 0.02, -0.06, plan.terraces ? 3.78 : 3.14, 0.16, depth);
   box(yard, coping, 0, 0.083, -0.06, plan.terraces ? 3.82 : 3.18, 0.035, depth + 0.05);
   const gateZ = manor ? 2.62 : 2.16;
-  const start = 1.18;
+  const start = 1.18, length = gateZ + 0.24 - start;
+  if (manor) markTread(yard, rectangularGround(0, start + length / 2, 1.1, length, 0.1));
   for (let i = 0; i < 6; i++) {
-    const run = (gateZ + 0.24 - start) / 6;
+    const run = length / 6;
     const split = (i % 2 ? 0.36 : 0.64);
     for (const side of [-1, 1]) {
       const w = side < 0 ? split : 1 - split;
@@ -45,10 +47,12 @@ export function estateGrounds(lot: Group, plan: Plan, roof: string, trim: string
     box(pier, '!#ffe4a1', 0, 1.16, 0, 0.13, 0.17, 0.19);
     point(pier, roof, 0, 1.33, 0, 0.19, 0.13);
     ball(pier, '#cda258', 0, 1.41, 0, 0.035);
-    const wall = group(yard, side * 1.55, 0, gateZ - 0.29);
-    wall.rotation.y = side * 0.46;
-    box(wall, stone, 0, 0.18, 0, 1.37, 0.42, 0.18);
-    box(wall, coping, 0, 0.42, 0, 1.42, 0.11, 0.25);
+    const reach = 1.12, splay = 0.1;
+    const wall = group(yard, side * (0.92 + reach / 2 * Math.cos(splay)), 0, gateZ + 0.06 - reach / 2 * Math.sin(splay));
+    wall.name = 'gate-wall';
+    wall.rotation.y = side * splay;
+    box(wall, stone, 0, 0.18, 0, reach - 0.05, 0.42, 0.18);
+    box(wall, coping, 0, 0.42, 0, reach, 0.11, 0.25);
     for (let j = -2; j <= 2; j++)
       box(wall, trim, j * 0.25, 0.56, 0, 0.081, 0.22, 0.085);
   }

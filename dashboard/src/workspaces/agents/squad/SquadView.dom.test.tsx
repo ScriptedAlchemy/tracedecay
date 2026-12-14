@@ -8,7 +8,7 @@ import { mountWorld } from './village/world.ts';
 import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
 
 vi.mock('./village/world.ts', () => ({
-  mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), close: vi.fn() })),
+  mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), presence: vi.fn(), close: vi.fn() })),
 }));
 vi.mock('./village/estate.ts', () => ({
   estate: () => { throw new Error('WebGL unavailable'); },
@@ -220,11 +220,119 @@ describe('SquadView', () => {
     expect(filtered.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
   });
 
-  it('returns focus to the exact request or to Attention after settlement', () => {
+  it('reaches a filtered grandchild’s root-owned request and keeps focus through permission changes and resolution', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      const lead = actor('Lead', { threadId: owner.threadId });
+      const child = actor('Delegate', { parentId: lead.id, link: 'linked' });
+      const worker = actor('agent-50', { parentId: child.id, link: 'linked' });
+      const other = { ...approval, implicated: null, owner: { ...owner, threadId: 'other-thread' } };
+      const model = squad({
+        actors: [lead, child, ...Array.from({ length: 47 }, (_, i) => actor(`peer-${i}`)), worker],
+        requests: [other, approval],
+      });
+      const open = vi.fn().mockResolvedValue(undefined);
+      const projectWork = { readIssues: vi.fn(), operator: { actorId: lead.id, state: 'request' as const } };
+      const props = { initial: worker.id, model, projectWork, onOpenRequest: open };
+      const { rerender } = render(<ControlledSquad {...props} />);
+      const roster = openRoster();
+      await user.type(roster.getByRole('searchbox'), 'Lead');
+      expect(roster.queryByRole('button', { name: /agent-50/ })).toBeNull();
+      await user.keyboard('{Escape}');
+      const show = screen.getByRole('button', { name: 'Show requests' });
+      show.focus();
+      await user.keyboard('{Enter}');
+      expect(document.activeElement?.textContent).toBe('Open request');
+      expect(open).not.toHaveBeenCalled();
+      await user.keyboard('{Enter}');
+      expect(open).toHaveBeenCalledExactlyOnceWith(owner);
+      await user.keyboard('{Escape}');
+      expect(document.activeElement).toBe(show);
+      rerender(<ControlledSquad {...props} model={{ ...model, requests: [other] }} />);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Requests' }));
+      rerender(<ControlledSquad {...props} />);
+      screen.getByRole('button', { name: 'Show requests' }).focus();
+      await user.keyboard('{Enter}');
+      const drawer = within(screen.getByRole('region', { name: 'Attention' }));
+      expect(screen.getByTitle('Visit your T3 thread')).toBeTruthy();
+      rerender(<ControlledSquad {...props} model={{ ...model, coverage: { ...model.coverage, stale: true } }} />);
+      expect(screen.queryByTitle('Visit your T3 thread')).toBeNull();
+      expect(drawer.queryByRole('button', { name: 'Open request' })).toBeNull();
+      rerender(<ControlledSquad initial={worker.id} projectWork={projectWork} model={model} />);
+      expect(drawer.queryByRole('button', { name: 'Open request' })).toBeNull();
+      rerender(<ControlledSquad {...props} />);
+      expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Attention' }));
+      expect(screen.getByTitle('Visit your T3 thread')).toBeTruthy();
+      await user.keyboard('{Escape}');
+      const restored = screen.getByRole('button', { name: 'Show requests' });
+      expect(document.activeElement).toBe(restored);
+      restored.blur();
+      fireEvent.click(restored);
+      await user.keyboard('{Enter}');
+      expect(open).toHaveBeenNthCalledWith(2, owner);
+      rerender(<ControlledSquad {...props} model={{ ...model, requests: [other] }} />);
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
+      expect(selected().getByRole('heading', { name: worker.id })).toBeTruthy();
+      await user.keyboard('{Escape}');
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Requests' }));
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns from a pending resident to the filtered roster page and falls back if they left', async () => {
+    const user = userEvent.setup();
+    const actors = [actor('Lead'), ...Array.from({ length: 9 }, (_, i) => actor('agent-' + (42 + i)))];
+    const { rerender } = render(<ControlledSquad model={squad({ actors, requests: [approval] })} />);
+    const roster = openRoster();
+    await user.type(roster.getByRole('searchbox'), 'agent-');
+    await user.click(roster.getByRole('button', { name: 'Next' }));
+    const worker = roster.getByRole('button', { name: 'agent-50, codex, idle' });
+    worker.focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'agent-50' }));
+    expect(screen.getByText(approval.reason!)).toBeTruthy();
+    await user.keyboard('{Escape}');
+    const restored = within(screen.getByRole('region', { name: 'Agent roster' }));
+    expect(restored.getByRole<HTMLInputElement>('searchbox').value).toBe('agent-');
+    expect(document.activeElement).toBe(restored.getByRole('button', { name: 'agent-50, codex, idle' }));
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'agent-50' }));
+    await user.keyboard('{Escape}');
+    await user.click(restored.getByRole('button', { name: 'Previous' }));
+    await user.click(restored.getByRole('button', { name: 'agent-42, codex, idle' }));
+    rerender(<ControlledSquad model={squad({ actors: actors.slice(2) })} />);
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Selected agent unavailable' }));
+    await user.click(selected().getByRole('button', { name: 'Clear selection' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agents' }));
+  });
+
+  it('keeps focus on the selected resident when its last request resolves in Agent details', () => {
+    const model = squad({ actors: [actor('agent-50')], requests: [approval] });
+    const props = { initial: 'agent-50', onOpenRequest: vi.fn() };
+    const { rerender } = render(<ControlledSquad {...props} model={model} />);
+    attention().getByRole('button', { name: 'Open request' }).focus();
+    rerender(<ControlledSquad {...props} model={{ ...model, requests: [] }} />);
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'agent-50' }));
+  });
+
+  it('returns focus to the exact request or to Attention after settlement', async () => {
+    const user = userEvent.setup();
     const other = { ...approval, owner: { ...owner, threadId: 'other-thread' } };
     const props = { selectedId: null, onSelect: vi.fn(), onOpenRequest: vi.fn(), returnToRequest: owner };
     const first = render(<SquadView {...props} model={squad({ requests: [other, approval] })} />);
     expect(document.activeElement).toBe(attention().getAllByRole('button', { name: 'Open request' })[1]);
+    await user.keyboard('{Escape}');
+    const requests = screen.getByRole('button', { name: 'Requests' });
+    expect(document.activeElement).toBe(requests);
+    first.rerender(<SquadView {...props} returnToRequest={{ ...owner }} model={squad({ requests: [other, approval] })} />);
+    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(requests);
+    expect(props.onOpenRequest).not.toHaveBeenCalled();
     first.unmount();
     render(<SquadView {...props} model={squad({ requests: [other] })} />);
     expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Attention' }));

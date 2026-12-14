@@ -6,6 +6,7 @@ import type { folderLandmark } from './estateLayout.ts';
 import { ball, beam, bevelBox, box, disc, group, point, v } from './models.ts';
 import { clay, tiledGable } from './roofTiles.ts';
 import { finishSurface, surface } from './surfaces.ts';
+import { markTread } from './walking.ts';
 
 type Landmark = ReturnType<typeof folderLandmark>;
 type Role = Landmark['role'];
@@ -445,7 +446,7 @@ const towers: Record<Role, Tower> = {
     door(group(p, 0, 0.2, 0), c, girth * 0.65, girth * 0.4, block * 0.6);
     for (const [x, z] of corners)
       box(p, c.trim, x * girth * 0.65, 0.2 + block / 2, z * girth * 0.65, 0.12, block, 0.12);
-    const h = floors * FLOOR - block,
+    const h = floors * FLOOR * 1.5 - block,
       segments = Math.max(2, Math.ceil(floors / 5));
     let y = 0.2 + block;
     for (let s = 0; s < segments; s++) {
@@ -500,18 +501,23 @@ function pitchedRoof(block: T.Group, c: Palette, span: number, depth: number, h:
 
 function platform(p: T.Group, plan: Plan, home: number, c: Palette, stamp: number) {
   let y = PAD;
-  const back = home - 1.45;
+  const back = home - 1.45, front = home + 1.75;
   for (let k = 0; k < plan.terraces; k++) {
-    const half = 1.85 + 0.2 * (plan.terraces - 1 - k),
-      front = home + 1.75;
+    const half = 1.85 + 0.2 * (plan.terraces - 1 - k);
     const level = group(p, 0, y, (front + back) / 2);
     level.name = 'terrace';
     box(level, stone, 0, TERRACE / 2, 0, half * 2, TERRACE, front - back);
     box(level, capstone, 0, TERRACE - 0.02, 0, half * 2 + 0.06, 0.04, front - back + 0.06);
-    box(level, capstone, 0, TERRACE / 4, (front - back) / 2 + 0.11, 1, TERRACE / 2, 0.22);
     y += TERRACE;
   }
-  return podium(p, plan, c, stamp, y, back, home + 1.75);
+  const risers = 2 * plan.terraces;
+  const rise = TERRACE / 2;
+  for (let i = 1; i < risers; i++) {
+    const depth = (risers - i) * TERRACE / plan.terraces;
+    const tread = box(p, capstone, 0, PAD + (i - 0.5) * rise, front + depth / 2, 1, rise, depth);
+    if (plan.podium) markTread(tread);
+  }
+  return podium(p, plan, c, stamp, y, back, front);
 }
 
 function podium(p: T.Group, plan: Plan, c: Palette, stamp: number, y: number, back: number, front: number) {
@@ -626,6 +632,8 @@ export function folderComplex(lot: T.Group, landmark: Landmark, stamp: number) {
   finishSurface(lot, 'stone', mesh => mesh.material === unpainted &&
     ['BufferGeometry', 'BoxGeometry'].includes(mesh.geometry.type) && [stone, capstone, footing].includes(mesh.userData.tint));
 
-  const sign = tier === 'shed' ? [1.55, 1.95, 0.72] : tier === 'workshop' ? [1.62, 2, 0.74] : [1.7, 2.08, 0.76];
-  return { x: side * sign[0]!, z: sign[1]!, scale: sign[2]! };
+  if (plan.podium) return { x: side * 1.18, z: 2.98, scale: 0.72 };
+  if (tier === 'shed') return { x: side * 1.55, z: 1.95, scale: 0.72 };
+  if (tier === 'workshop') return { x: side * 1.62, z: 2, scale: 0.74 };
+  return { x: side * 1.7, z: 2.08, scale: 0.76 };
 }

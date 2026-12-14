@@ -121,6 +121,33 @@ describe('landmark', () => {
     expect(walls(4).length).toBeGreaterThan(8);
   });
 
+  it('keeps the fir behind a landmark clear of its roof, eaves and outbuildings', () => {
+    const local = v();
+    for (const style of styles) {
+      for (const seed of [7, 41, 1001]) {
+        const { marker, parts } = build(style, seed);
+        const crowns = parts.filter((part) => ['#2f6b4d', '#43834e'].includes(part.userData.tint));
+        expect(crowns, style).toHaveLength(style === 'glasshouse' || style === 'cottage' ? 0 : 2);
+        if (!crowns.length) { dispose(marker); continue; }
+        const { x, z } = crowns[0]!.position;
+        const pierced: string[] = [];
+        for (const part of parts) {
+          const at = part.position;
+          if (Math.hypot(at.x - x, at.z - z) < 0.01 || (Math.hypot(at.x, at.z) > 2.2 && at.y < 0.8)) continue;
+          for (const point of corners(part)) {
+            for (const crown of crowns) {
+              local.copy(point).applyMatrix4(crown.matrixWorld.clone().invert());
+              if (Math.abs(local.y) <= 0.5 && Math.hypot(local.x, local.z) < 0.5 - local.y)
+                pierced.push(`${part.userData.tint} at ${point.toArray().map((n) => n.toFixed(2))}`);
+            }
+          }
+        }
+        expect(pierced, `${style} ${seed}`).toEqual([]);
+        dispose(marker);
+      }
+    }
+  });
+
   it('draws a whole street of landmarks with a handful of shared shapes', () => {
     const distant = new T.Group();
     let parts = 0;

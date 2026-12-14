@@ -16,7 +16,10 @@ export async function openTools(page) {
   return drawer;
 }
 
-export async function openPanel(t) {
+export async function openPanel(t, {
+  remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'),
+  pageOptions, configureHost,
+} = {}) {
   const web = resolve(process.env.T3_ROOT, 'apps/web');
   const require = createRequire(join(web, 'package.json'));
   const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
@@ -47,11 +50,13 @@ export async function openPanel(t) {
     window.unmount = () => root.render(null);
   `);
   const host = join(root, 'host');
+  const config = await configureHost?.({ web, require, root });
   const builder = await createRsbuild({
     cwd: root,
     rsbuildConfig: {
-      source: { entry: { host: entry } },
-      output: { assetPrefix: '/', distPath: { root: host } },
+      ...config,
+      source: { ...config?.source, entry: { host: entry } },
+      output: { ...config?.output, assetPrefix: '/', distPath: { root: host } },
     },
   });
   await builder.build();
@@ -60,13 +65,12 @@ export async function openPanel(t) {
     args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
   });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 460, height: 840 } });
+  const page = await browser.newPage({ viewport: { width: 460, height: 840 }, ...pageOptions });
   page.setDefaultTimeout(8000);
   const origin = 'http://127.0.0.1:41273';
-  const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web');
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
+    if (url.origin !== origin || url.pathname.startsWith('/.well-known/')) return route.abort();
     const isRemote = url.pathname.startsWith('/remote/');
     const directory = isRemote ? remote : host;
     const file = resolve(directory, url.pathname.slice(isRemote ? 8 : 1));

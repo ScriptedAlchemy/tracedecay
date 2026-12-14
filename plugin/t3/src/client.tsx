@@ -76,7 +76,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const inspectionOrigin = useRef<HTMLElement | null>(null);
   const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
   const [model, setModel] = useState<Squad | null>(null);
-  const [notice, setNotice] = useState<string | null>('Reading project evidence…');
+  const [warning, setWarning] = useState<string | null>('Reading project evidence…');
+  const [paging, setPaging] = useState(false);
+  const notice = warning ?? (paging ? 'Refreshing project evidence…' : null);
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
   const operator = workspace && current && model && !notice && !model.coverage.stale
     ? operatorVisit(current, model.actors, workspace)
@@ -148,17 +150,17 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
           signal: abort.signal,
           ...(revision !== undefined && { knownRevision: revision }),
           onRetry: ({ kind }) => {
-            if (!abort.signal.aborted) setNotice(kind === 'conflict' ? changed : offline);
+            if (!abort.signal.aborted) setWarning(kind === 'conflict' ? changed : offline);
           },
           readPage: async (input, signal) => {
             const result = await client.invoke(identity, readSquad, input, { scope, signal });
-            if (!signal.aborted && result.ok && result.value.next) setNotice(updating);
+            if (!signal.aborted && result.ok && result.value.next) setPaging(true);
             return result;
           },
         });
         if (abort.signal.aborted) return;
         if (outcome.status === 'cancelled') {
-          setNotice(offline);
+          setWarning(offline);
           return;
         }
         if (outcome.status === 'failed') {
@@ -169,13 +171,13 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
             select(null);
             setReturning(undefined);
             savePanelState(panel, { selectedId: null });
-            setNotice('Project evidence is unavailable for this project.');
-          } else setNotice(outcome.kind === 'conflict' ? changed : offline);
+            setWarning('Project evidence is unavailable for this project.');
+          } else setWarning(outcome.kind === 'conflict' ? changed : offline);
           return;
         }
         setCanInspect(true);
         if (outcome.status === 'busy') {
-          setNotice(outcome.state === 'retrying' ? 'Recovering project evidence…' : updating);
+          setWarning(outcome.state === 'retrying' ? 'Recovering project evidence…' : updating);
           return;
         }
         if (outcome.status === 'complete') {
@@ -183,10 +185,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
           setModel(squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated, outcome.actorCount));
         }
         revision = outcome.revision;
-        setNotice(null);
+        setWarning(null);
       } catch {
-        if (!abort.signal.aborted) setNotice(offline);
+        if (!abort.signal.aborted) setWarning(offline);
       } finally {
+        if (!abort.signal.aborted) setPaging(false);
         busy = false;
         schedule(dirty ? 250 : 5000);
       }
@@ -259,7 +262,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
     {!model && utilities}
     {notice && <p className="td-project-world-notice" role="status">{notice}</p>}
     {model && <SquadView
-      model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
+      model={warning ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
       selectedId={selectedId}
       utilityControls={utilities}
       projectWork={{

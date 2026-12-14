@@ -55,11 +55,11 @@ export function useWatch(
     if (!watch || disabled) return;
     const next = nextShot(current, watch.seen);
     if (!next) return;
-    // Coalesce bursts during the hold. Re-evaluate on each new observation
-    // so a resolved request never pulls the camera back.
     const timer = setTimeout(
       () => {
-        set({ key: next, seen: new Set(current.keys()), holdUntil: performance.now() + 5000 });
+        const seen = new Set([...watch.seen].filter((key) => current.has(key)));
+        seen.add(next);
+        set({ key: next, seen, holdUntil: performance.now() + 5000 });
       },
       Math.max(0, watch.holdUntil - performance.now()),
     );
@@ -77,7 +77,8 @@ export function useWatch(
       // actors become eligible on a subsequent change.
       const seen = new Set([...initial].filter(([, shot]) => shot.priority < 3).map(([key]) => key));
       const key = nextShot(initial, seen);
-      set({ key, seen: new Set(initial.keys()), holdUntil: key ? performance.now() + 5000 : 0 });
+      if (key) seen.add(key);
+      set({ key, seen, holdUntil: key ? performance.now() + 5000 : 0 });
     },
   };
 }

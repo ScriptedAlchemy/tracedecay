@@ -1,0 +1,287 @@
+import * as T from 'three';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Operation } from '../model.ts';
+import type * as paint from './paint.ts';
+import type { Resident } from './residents.ts';
+import { mountWorld } from './world.ts';
+
+const rendered = vi.hoisted(() => new Map<unknown, unknown>());
+
+vi.mock('three', async (importOriginal) => {
+  const three = await importOriginal<typeof T>();
+  return {
+    ...three,
+    WebGLRenderer: vi.fn(class {
+      shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false, type: 0 };
+      toneMapping = 0;
+      toneMappingExposure = 1;
+      canvas: HTMLCanvasElement;
+      constructor({ canvas }: { canvas: HTMLCanvasElement }) {
+        this.canvas = canvas;
+      }
+      getContext = () => ({ fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync() {} });
+      setPixelRatio() {}
+      setSize() {}
+      render(scene: T.Scene) {
+        rendered.set(this.canvas, scene);
+        scene.updateMatrixWorld();
+      }
+      dispose() {}
+      forceContextLoss() {}
+    }),
+  };
+});
+
+vi.mock('./paint.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof paint>();
+  const gradient = () => ({ addColorStop() {} });
+  return {
+    ...original,
+    paper: (_width: number, _height: number, seed: number) => ({
+      c: {
+        save() {}, restore() {}, setTransform() {}, resetTransform() {}, rect() {}, strokeRect() {}, clip() {},
+        bezierCurveTo() {}, ellipse() {}, fillRect() {}, translate() {}, scale() {}, stroke() {}, beginPath() {},
+        moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {}, fill() {}, fillText() {},
+        createLinearGradient: gradient, createRadialGradient: gradient,
+        measureText: (label: string) => ({ width: label.length * 16 }),
+      },
+      dab() {},
+      wash: () => '#ffffff',
+      random: original.brush(seed),
+      finish: () => new T.Texture(),
+    }),
+    leaves: () => new T.Texture(),
+    shingles: () => new T.Texture(),
+    skyline: () => new T.Texture(),
+  };
+});
+
+vi.mock('./landscape.ts', async () => {
+  const three = await vi.importActual<typeof T>('three');
+  return { landscape: () => new three.Group(), landmark: () => {} };
+});
+
+let frames: FrameRequestCallback[] = [];
+let hidden = false;
+const mounted: { close(): void }[] = [];
+
+beforeEach(() => {
+  now = 0;
+  frames = [];
+  hidden = false;
+  rendered.clear();
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly changed: () => void) {}
+    observe() { this.changed(); }
+    disconnect() {}
+  });
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly changed: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe() { this.changed([{ isIntersecting: true }]); }
+    disconnect() {}
+  });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+});
+
+afterEach(() => {
+  for (const scene of mounted.splice(0)) scene.close();
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(document, 'hidden');
+});
+
+function lead(...kinds: string[]): Resident {
+  return {
+    actor: {
+      id: 'lead', threadId: 'thread-lead', name: 'Lead', provider: 'codex', parentId: null, link: 'root',
+      status: 'running', startedAt: null, endedAt: null,
+    },
+    active: kinds.map((kind, i): Operation => ({ id: `${kind}-${i}`, actorId: 'lead', kind, label: kind, status: 'running' })),
+    requests: 0,
+    place: 0,
+  };
+}
+
+type Options = { id?: string | null; paused?: boolean };
+
+function world(row: Resident, options: Options = {}) {
+  const canvas = document.createElement('canvas');
+  Object.defineProperty(canvas, 'clientWidth', { value: 800 });
+  Object.defineProperty(canvas, 'clientHeight', { value: 600 });
+  canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+  const scene = mountWorld(canvas, () => {}, () => {}, () => {}, () => {}, 7);
+  mounted.push(scene);
+  const update = (next: Resident, { id = null, paused = false }: Options = {}) =>
+    scene.update([[next]], id, false, paused, false, new Map(), null);
+  update(row, options);
+  return {
+    update,
+    get stations() {
+      const names: string[] = [];
+      (rendered.get(canvas) as T.Scene).traverse((part) => {
+        if (part.name === 'file_search' || part.name === 'test') names.push(part.name);
+      });
+      return names;
+    },
+    get position() {
+      let rig: T.Object3D | undefined;
+      (rendered.get(canvas) as T.Scene).traverse((part) => { if (part.userData.actorId === 'lead' && part.userData.threadId) rig = part; });
+      return rig!.position.clone();
+    },
+  };
+}
+
+const frameMs = 100;
+let now = 0;
+function step(count = 1) {
+  for (let i = 0; i < count; i++) {
+    now += frameMs;
+    const due = frames;
+    frames = [];
+    for (const callback of due) callback(now);
+  }
+}
+
+function trace(subject: ReturnType<typeof world>, count: number) {
+  const points = [subject.position];
+  for (let i = 0; i < count; i++) {
+    step();
+    points.push(subject.position);
+  }
+  return points;
+}
+
+const largestStride = (points: T.Vector3[]) =>
+  Math.max(...points.slice(1).map((p, i) => Math.hypot(p.x - points[i]!.x, p.z - points[i]!.z)));
+
+function untilAway(subject: ReturnType<typeof world>, gate: T.Vector3, distance: number) {
+  for (let i = 0; i < 200 && subject.position.distanceTo(gate) < distance; i++) step();
+  expect(subject.position.distanceTo(gate)).toBeGreaterThan(distance);
+}
+
+const maxWalkingUnitsPerSecond = 4.5;
+const walkingStride = maxWalkingUnitsPerSecond * frameMs / 1000;
+
+function alongside(subject: ReturnType<typeof world>, control: ReturnType<typeof world>, count: number) {
+  for (let i = 0; i < count; i++) {
+    step();
+    expect(subject.position.distanceTo(control.position)).toBeLessThan(1e-9);
+  }
+}
+
+it('keeps simultaneous stations visible and holds a repeated edit at its own station', () => {
+  const subject = world(lead('file_search', 'test'));
+  step();
+  expect(subject.stations.sort()).toEqual(['file_search', 'test']);
+  subject.update(lead('file_change'));
+  step(40);
+  const editor = subject.position;
+  subject.update(lead('file_change', 'file_change'));
+  expect(trace(subject, 140).every(point => point.distanceTo(editor) < 1e-9)).toBe(true);
+  subject.update(lead('test'));
+  step(40);
+  expect(subject.position.distanceTo(editor)).toBeGreaterThan(1);
+});
+
+it('walks search → edit → test from the displayed position to each station', () => {
+  const subject = world(lead('file_search'));
+  const editing = world(lead('file_change'));
+  const testing = world(lead('test'));
+  step();
+  const before = subject.position;
+  subject.update(lead('file_change'));
+  const edit = trace(subject, 40);
+  expect(edit[0]!.distanceTo(before)).toBe(0);
+  expect(largestStride([before, ...edit])).toBeLessThan(walkingStride);
+  expect(subject.position.distanceTo(editing.position)).toBeLessThan(1e-9);
+  subject.update(lead('file_change', 'file_change'));
+  subject.update(lead('file_change'));
+  alongside(subject, editing, 20);
+  expect(subject.position.distanceTo(before)).toBeGreaterThan(2);
+  const beforeTest = subject.position;
+  subject.update(lead('test'));
+  const test = trace(subject, 40);
+  expect(largestStride([beforeTest, ...test])).toBeLessThan(walkingStride);
+  expect(subject.position.distanceTo(testing.position)).toBeLessThan(1e-9);
+});
+
+it('keeps a resident at a station while a concurrent operation starts, reorders and ends', () => {
+  const subject = world(lead('file_search'));
+  const searching = world(lead('file_search'));
+  step(60);
+  for (const kinds of [['file_search', 'test'], ['test', 'file_search'], ['file_search']]) {
+    subject.update(lead(...kinds));
+    alongside(subject, searching, 5);
+  }
+});
+
+it('freezes mid-walk on Pause, snaps a task change while paused, and resumes without a jump', () => {
+  const subject = world(lead('file_search'));
+  const testing = world(lead('test'));
+  step();
+  subject.update(lead('file_change'));
+  step(3);
+  const frozen = subject.position;
+  subject.update(lead('file_change'), { paused: true });
+  testing.update(lead('test'), { paused: true });
+  expect(trace(subject, 10).every((p) => p.distanceTo(frozen) === 0)).toBe(true);
+
+  const station = world(lead('test'), { paused: true });
+  subject.update(lead('test'), { paused: true });
+  step();
+  expect(subject.position.distanceTo(station.position)).toBeLessThan(1e-9);
+  expect(subject.position.distanceTo(frozen)).toBeGreaterThan(0.5);
+  const still = subject.position;
+  expect(trace(subject, 10).every((p) => p.distanceTo(still) === 0)).toBe(true);
+  subject.update(lead('test'));
+  testing.update(lead('test'));
+  step(30);
+  alongside(subject, testing, 20);
+
+  subject.update(lead('file_change'));
+  step(3);
+  const paused = subject.position;
+  subject.update(lead('file_change'), { paused: true });
+  step(5);
+  expect(subject.position.distanceTo(paused)).toBe(0);
+  subject.update(lead('file_change'));
+  expect(largestStride([paused, ...trace(subject, 40)])).toBeLessThan(walkingStride);
+});
+
+it('starts a task change made while hidden from the displayed position once the scene is visible', () => {
+  const subject = world(lead('file_search'));
+  step();
+  const before = subject.position;
+  hidden = true;
+  subject.update(lead('file_change'));
+  step(30);
+  expect(subject.position.distanceTo(before)).toBe(0);
+  hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  const shown = trace(subject, 40);
+  expect(largestStride([before, ...shown])).toBeLessThan(walkingStride);
+});
+
+it('finishes a return home after the last operation has stopped and then sleeps', () => {
+  const subject = world(lead('file_search'));
+  const row = lead();
+  const idle = { ...row, actor: { ...row.actor, status: 'idle' } };
+  const home = world(idle);
+  step(50);
+  expect(subject.position.distanceTo(home.position)).toBeGreaterThan(1);
+  subject.update(idle);
+  step(50);
+  expect(subject.position.distanceTo(home.position)).toBeLessThan(1e-9);
+  expect(frames).toHaveLength(0);
+});
+
+it('walks a travelling resident back to the yard when it is selected', () => {
+  const subject = world(lead('subagent'));
+  step();
+  const gate = subject.position;
+  untilAway(subject, gate, 3);
+  const before = subject.position;
+  subject.update(lead('subagent'), { id: 'lead' });
+  expect(largestStride([before, ...trace(subject, 40)])).toBeLessThan(walkingStride);
+});

@@ -52,6 +52,10 @@ Use **Free roam** for direct movement on the rendered ground, or **Walk** for a 
 
 The close view uses layered clay roofs, recessed workshop windows with furnishings, timber joints, masonry foundations, planted glasshouses and brass observatories. Cliffs, stone garden paths, leaf canopies, flowers, water and reflected daylight share the same scene as the clothed residents and wooden PR boats. Short names keep gate signs readable; selection and the World key retain full paths. This surface detail does not add land, destinations or graph evidence, and local garden paving does not claim a route's traffic grade. Scenery renders on demand and keeps gates and verified crossing surfaces clear.
 
+The map shows up to six districts at once. **Previous** and **Next** keep your current district and heading while loading nearby streets. Use **Travel to gate** for a destination without a road. During a graph refresh, guided movement pauses until the route is verified again.
+
+Bramblewick remembers district positions for each checkout and branch. The browser keeps hashed identifiers, slot numbers and observation times for up to eight revisions with 256 addresses each. If local storage is unavailable, positions last only for the current session. Clearing that data or opening a different browser can change the layout.
+
 Use **Find** to match part of a file path or a recent move, including an old path. Select **Clear** to return to the directory view. In **Branches**, **Find** matches branch and worktree names. Git supplies tracked and unignored paths independently of the native symbol sample. Repository search covers names and the bounded moves and removals list below. The map refreshes on new file observations, on return to the page and every two minutes while visible. **Refresh** forces a new read.
 
 Gold flags mark changes in the latest commit and tracked working files. The survey follows up to 48 moves and removals across the working diff and the latest 16 first-parent commits. Git needs at least 60% similarity to infer a move. Rewrites, unstaged new paths, reused names, shallow history and larger refactors can leave a move unresolved. The panel shows up to four entries at a time and requests twelve per page. A partial result means some evidence was omitted.
@@ -76,7 +80,7 @@ A boat represents one linked pull request. Crossed flags on the boat, affected h
 
 See [workflow ownership](OWNERSHIP.md) for the shared Effect services, retained native engine and remaining standalone callers.
 
-For an installed trial, see [the canary guide](CANARY.md). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/103761c24c5a39616d7ab37fb059187f925fda2f) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
+For an installed trial, see [the canary guide](CANARY.md). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/709bea3a8dc55390478bbddc6ca25047ba08b0bc) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"
@@ -116,6 +120,16 @@ node plugin/t3/build.mjs "$T3_ROOT" --engine
 dashboard/node_modules/.bin/tsc -p plugin/t3
 T3_ROOT="$T3_ROOT" node --test plugin/t3/test/*.test.mjs
 ```
+
+To check the installed village, run these commands after the native build with Chromium installed. The test installs a temporary distribution, walks across a bridge, opens the verified source line and follows a pending request to its owner. It supplies the provider events and browser session. The second run emulates touch in a 390-pixel viewport.
+
+```sh
+export T3_ROOT TD_BUILD_DIST="$PWD/plugin/t3/dist"
+node --test plugin/t3/test/installedVillage.mjs
+TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
+```
+
+To measure the emitted panel separately, run `BRAMBLEWICK_SCALE=full node --test plugin/t3/test/bramblewickScale.mjs` with the same environment. It checks synthetic populations of 1, 10, 50 and 200 residents. The timings include automated input and stop at the request callback.
 
 For an offline distribution, run `node plugin/t3/package.mjs "$T3_ROOT" "$OUTPUT"` with a new output directory. The packager stages the selected remote under `public` and the locked release, resources and selection under `plugin-artifacts`. For installation on another execution host, distribute the server-only companion and publish its SHA-256 separately through a trusted channel. See [Distributing the T3 feature release](DISTRIBUTION.md) for target selection, verification and rollback. The command leaves existing installations alone. The helper exchanges at most 65,536 bytes per request or response, including the frame. The pinned T3 standalone executable can use its embedded Node runtime. Electron can run the helper in Node mode.
 

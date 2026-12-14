@@ -520,6 +520,11 @@
 .td-town-playback li + li {
   margin-top: 8px;
 }
+.td-town-playback li button {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: middle;
+}
 .td-town-playback code {
   display: block;
   color: #9fe0cd;

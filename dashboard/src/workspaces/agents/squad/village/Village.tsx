@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import { type RefCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { neighborhoods, working, type Resident } from './residents.ts';
-import { destinations, workName, workStatus, checkoutLabel, type Destination } from './work.ts';
+import { destinations, workName, workScope, workStatus, checkoutLabel, type Destination } from './work.ts';
 import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
 import { homeFor, observations } from './history.ts';
@@ -25,7 +25,8 @@ interface VillageProps {
   selectedId: string | null;
   onSelect: (id: string) => void;
   walkToRepository?: (() => void) | undefined;
-  onShowRequests?: () => void;
+  onShowRequests?: (trigger: HTMLButtonElement) => void;
+  requestTriggerRef?: RefCallback<HTMLButtonElement>;
   onUnavailable: () => void;
   stale: boolean;
   subtitle?: string;
@@ -85,6 +86,7 @@ export function Village({
   selectedId,
   onSelect,
   onShowRequests,
+  requestTriggerRef,
   onUnavailable,
   stale,
   subtitle,
@@ -226,8 +228,7 @@ export function Village({
     return () => loaded.presence();
   }, [loaded, hostActor, action, targetActor, destinationId]);
   const watch = useWatch(people, !live || paused || stale || !!replay || scrubbing || !ready, selectedId, host);
-  const frame =
-    replayMoment?.records[0]?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
+  const frame = replay?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
   const visible = useMemo(
     () =>
       scrubbing && !replay
@@ -540,8 +541,8 @@ export function Village({
                 className="td-town-work"
                 data-kind={item.kind}
                 style={pins.get('work:' + item.id)}
-                aria-label={workName(item) + ' · ' + item.scope}
-                title={[item.scope, item.title, workStatus(item)].filter(Boolean).join(' · ')}
+                aria-label={workName(item) + ' · ' + workScope(item)}
+                title={[workScope(item), item.title, workStatus(item)].filter(Boolean).join(' · ')}
                 aria-pressed={spot?.item.id === item.id}
                 onClick={() => visit(item.id)}
               >
@@ -573,6 +574,9 @@ export function Village({
             notice={replayNotice}
             live={live}
             seek={seek}
+            focusActor={(actor) => {
+              if (replay) setRecording({ ...stopReplay(replay), actor });
+            }}
             toggleReplay={toggleReplay}
             replayDisabled={stale || !ready}
             watching={watch.watching}
@@ -618,8 +622,8 @@ export function Village({
         </div>
         {replay || watch.watching ? null : spot ? (
           <div className="td-town-caption td-town-destination" aria-live="polite">
-            <strong title={spot.item.title ?? spot.item.scope}>
-              {spot.item.scope} · {workName(spot.item)}
+            <strong title={spot.item.title ?? workScope(spot.item)}>
+              {workScope(spot.item)} · {workName(spot.item)}
             </strong>
             {spot.item.title && <span>{spot.item.title}</span>}
             <span>
@@ -698,7 +702,7 @@ export function Village({
             {!scrubbing && chosen.actor.work?.length ? (
               <div>
                 {chosen.actor.work.map((item) => (
-                  <button key={item.id} type="button" title={item.scope} onClick={() => visit(item.id)}>
+                  <button key={item.id} type="button" aria-label={workName(item) + ' · ' + workScope(item)} title={workScope(item)} onClick={() => visit(item.id)}>
                     {workName(item)}
                   </button>
                 ))}
@@ -710,7 +714,11 @@ export function Village({
             {!scrubbing && chosen.requests > 0 && (
               <span>
                 {chosen.requests} pending {chosen.requests === 1 ? 'request' : 'requests'}
-                {onShowRequests && <button type="button" onClick={onShowRequests}>Show requests</button>}
+                {onShowRequests && (
+                  <button type="button" ref={requestTriggerRef} onClick={(event) => onShowRequests(event.currentTarget)}>
+                    Show requests
+                  </button>
+                )}
               </span>
             )}
             {!scrubbing && !chosen.requests && !chosen.active.length && (
