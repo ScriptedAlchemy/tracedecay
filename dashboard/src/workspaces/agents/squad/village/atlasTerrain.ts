@@ -1,10 +1,10 @@
 import * as T from 'three';
 import { ball, bevelBox, box, disc, group, point, shape, tau, v } from './models.ts';
 import { bridgeBay, bridgePost, rockShelves } from './waterfront.ts';
-import { bridgeArch, cobbledStrip, gardenPath, pavingTop } from './stonework.ts';
+import { bridgeArch, cobbledStrip, gardenPath, joinGardenPaths, pavingTop, type PavingFootprint } from './stonework.ts';
 import { canopyTree, ivyCascade, meadowClump } from './vegetation.ts';
 import { brush } from './paint.ts';
-import { finishSurface, recessedSurface, surface } from './surfaces.ts';
+import { finishSurface, paintedSurface, recessedSurface, surface } from './surfaces.ts';
 import type { region } from './region.ts';
 import { markFloorDetail, type GroundFace } from './walking.ts';
 import type { RoadGrade } from './worldmap.ts';
@@ -61,7 +61,7 @@ export function island(center: T.Vector3, mass: number, random: () => number, el
     const r = radius * (1 + 0.115 * Math.sin(3 * angle + phase) + 0.065 * Math.cos(5 * angle - phase) + 0.065 * random());
     return v(r * Math.cos(angle), height, r * Math.sin(angle) * 0.92);
   });
-  return { center, outline, height, phase, landings: [] as T.Vector3[] };
+  return { center, outline, height, phase, landings: [] as T.Vector3[], approaches: [] as PavingFootprint[] };
 }
 
 export function terrain(islands: Island[], land: Land, seed = 0) {
@@ -263,26 +263,83 @@ function lane(site: Island, p: T.Vector3) {
 }
 
 // The centre remains level with the walk surface. Only the shoulders taper into
-// the bank, and their irregular outline never leaves the admitted road width.
+// the bank. Mottled verge paint changes the visible dirt edge inside that surface,
+// without moving the graph corridor or reducing its admitted flat tread.
 const earthRibbon = (() => {
-  const geometry = new T.BufferGeometry(), positions: number[] = [], colors: number[] = [], indices: number[] = [];
+  const geometry = new T.BufferGeometry(), positions: number[] = [], colors: number[] = [], uv: number[] = [], indices: number[] = [];
   const rows = [-0.5, -0.465, -0.31, -0.2, 0, 0.2, 0.31, 0.465, 0.5];
-  const sections = 20;
+  const sections = 24;
   for (let i = 0; i <= sections; i++) for (let j = 0; j < rows.length; j++) {
-    const x = i / sections - 0.5, z = rows[j]!;
+    const u = i / sections, x = u - 0.5, z = rows[j]!;
     const edge = j === 0 || j === rows.length - 1;
-    const feather = 0.975 + 0.025 * Math.sin(i * 1.7 + j * 2.1);
+    const feather = 0.975 + 0.025 * Math.sin(u * tau * 3 + j * 2.1);
     positions.push(x, edge ? 0 : 1, edge ? z * feather : z);
-    const tone = (edge ? 0.78 : j === 2 || j === 6 ? 0.92 : 1) *
-      (0.975 + 0.025 * Math.sin(i * 2.3 + j * 1.7));
-    colors.push(tone, tone, tone);
+    const verge = T.MathUtils.smoothstep(Math.abs(z),
+      0.33 + 0.05 * Math.sin(u * tau * 2 + Math.sign(z) * 1.7), 0.485);
+    const worn = j === 2 || j === 6 ? 0.91 : 1;
+    const tone = worn * (0.91 + 0.09 * Math.sin(u * tau * 3 + j * 1.7));
+    colors.push(tone * (1 - verge * 0.34), tone * (1 + verge * 0.05), tone * (1 - verge * 0.38));
+    uv.push(u * 4.5, (z + 0.5) * 2.4);
     if (i === sections || j === rows.length - 1) continue;
     const a = i * rows.length + j, b = a + rows.length;
     indices.push(a, a + 1, b, b, a + 1, b + 1);
   }
   geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+})();
+
+// One shared profile serves every bank section. End widths agree exactly, while
+// shallow scallops stay inside the routing clearance. The same samples below
+// define the rendered turf and its outer walking shoulders.
+const meadowProfile = Array.from({ length: 13 }, (_, i) => {
+  const u = i / 12, taper = Math.sin(Math.PI * u);
+  return { u, left: -0.5 * (1 - 0.12 * taper * (0.7 + 0.3 * Math.sin(u * tau * 2))),
+    right: 0.5 * (1 - 0.12 * taper * (0.7 + 0.3 * Math.cos(u * tau * 2))) };
+});
+const meadowTurf = (() => {
+  const geometry = new T.BufferGeometry(), positions: number[] = [], colors: number[] = [], uv: number[] = [], indices: number[] = [];
+  const rows = 7;
+  for (const [i, sample] of meadowProfile.entries()) for (let j = 0; j < rows; j++) {
+    const z = T.MathUtils.lerp(sample.left, sample.right, j / (rows - 1));
+    positions.push(sample.u - 0.5, 0, z);
+    const tone = 0.81 + 0.13 * Math.sin(sample.u * tau * 2 + j * 1.4) + 0.06 * Math.cos(j * 2.1);
+    colors.push(tone * (0.96 + 0.04 * Math.cos(j)), tone, tone * 0.91);
+    uv.push(sample.u * 5, (z + 0.5) * 3);
+    if (i === meadowProfile.length - 1 || j === rows - 1) continue;
+    const a = i * rows + j, b = a + rows;
+    indices.push(a, a + 1, b, b, a + 1, b + 1);
+  }
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+})();
+const meadowBank = (() => {
+  const geometry = new T.BufferGeometry(), positions: number[] = [], colors: number[] = [], uv: number[] = [];
+  const triangle = (points: T.Vector3[], shade: number) => {
+    for (const p of points) {
+      positions.push(p.x, p.y, p.z);
+      colors.push(shade, shade, shade * 0.94);
+      uv.push((p.x + 0.5) * 4, -p.y * 3);
+    }
+  };
+  for (let i = 1; i < meadowProfile.length; i++) for (const side of ['left', 'right'] as const) {
+    const a = meadowProfile[i - 1]!, b = meadowProfile[i]!;
+    const p = v(a.u - 0.5, 0, a[side]), q = v(b.u - 0.5, 0, b[side]);
+    const r = v(p.x, -1, p.z), t = v(q.x, -1, q.z);
+    const shade = 0.88 + 0.08 * Math.sin(i * 1.7);
+    if (side === 'left') { triangle([p, q, r], shade); triangle([r, q, t], shade * 0.93); }
+    else { triangle([p, r, q], shade); triangle([r, t, q], shade * 0.93); }
+  }
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   geometry.computeVertexNormals();
   return geometry;
 })();
@@ -296,18 +353,21 @@ function roadStrip(root: T.Group, length: number, width: number, seed: number, g
   markFloorDetail(path);
   path.name = grade === 'rural' ? 'rural-path' : 'worn-track';
   const random = brush(seed);
-  const earth = shape(path, earthRibbon, grade === 'rural' ? '#a18e6c' : '#a89470',
+  const earth = shape(path, earthRibbon, grade === 'rural' ? '#aa9270' : '#b39b76',
     0, edge, 0, length, pavingTop - edge, width);
+  earth.material = paintedSurface('earth');
   if (random() > 0.5) earth.rotation.y = Math.PI;
-  const stones = Math.min(10, Math.max(2, Math.ceil(length / 0.038)));
+  const stones = Math.min(14, Math.max(3, Math.ceil(length / 0.018)));
   for (let i = 0; i < stones; i++) {
-    const side = i % 2 ? 1 : -1;
-    const chip = ball(path, random() > 0.5 ? '#9b987c' : '#b1a385',
+    const side = i % 2 ? 1 : -1, radius = 0.00045 + random() * 0.0002;
+    const chip = ball(path, random() > 0.5 ? '#969077' : '#bdaf90',
       (i + 0.25 + random() * 0.5) * length / stones - length / 2,
-      edge + (pavingTop - edge) * 0.68,
-      side * width * (0.435 + random() * 0.018), 0.0012 + random() * 0.0008,
-      0.00045, 0.0009 + random() * 0.0006);
-    chip.rotation.y = random() * tau;
+      pavingTop + 0.0001,
+      side * (width / 2 - 0.004 + radius + 0.00035), 0.001 + random() * 0.0009,
+      0.00035, radius);
+    // All gravel lies beyond the central GroundFace. Its low relief never
+    // changes the authoritative tread or creates a body-height obstacle.
+    chip.rotation.y = 0;
     chip.material = surface('stone');
   }
   return path;
@@ -341,6 +401,7 @@ export function streets(root: T.Group, site: Island) {
   const entry = roadStrip(plaza, end - 0.085, 0.075, Math.round(center.z * 991), null);
   entry.position.z = (end + 0.1) / 2;
   entry.rotation.y = Math.PI / 2;
+  joinGardenPaths(plaza, site.approaches);
 }
 
 function approach(root: T.Group, site: Island, end: T.Vector3, grade: RoadGrade, width: number) {
@@ -348,7 +409,9 @@ function approach(root: T.Group, site: Island, end: T.Vector3, grade: RoadGrade,
   const path = group(root, end.x, site.height, end.z);
   path.rotation.y = Math.atan2(end.z - site.center.z, site.center.x - end.x);
   const run = Math.hypot(site.center.x - end.x, site.center.z - end.z) * (1 - 0.76 / 0.9);
-  roadStrip(path, run + 0.014, width, Math.round((end.x + end.z) * 997), grade).position.x = run / 2;
+  const tread = roadStrip(path, run + 0.014, width, Math.round((end.x + end.z) * 997), grade);
+  tread.position.x = run / 2;
+  site.approaches.push({ root: tread, length: run + 0.014, width });
   if (grade === 'cobbled' || grade === 'avenue') for (const side of [-1, 1]) {
     const threshold = bevelBox(path, '#b7ae94', 0, 0.002, side * (width / 2 - 0.004),
       0.016, 0.004, 0.007);
@@ -448,39 +511,54 @@ function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: s
       .map((p) => p.applyMatrix4(bridge.matrix));
     ground.push([corners[0]!, corners[1]!, corners[2]!], [corners[0]!, corners[2]!, corners[3]!]);
     if (meadow) {
-      // Neighbouring gardens on the same bank share a broad terrace. The
-      // channel crossings remain open bridges; this turns the occupied plots
-      // into connected headlands without inventing plots for empty slots.
-      const bank = 0.13 + 0.022 * Math.sin(Math.PI * (i + 0.5) / sections);
-      const h = y + rise / 2 + 0.02;
-      box(bridge, i % 2 ? '#999b82' : '#a9a68c', x + run / 2,
-        y + rise / 2 - 0.022 - h / (2 * Math.cos(pitch)), 0,
-        length * 1.015, h, bank * 2 + 0.026).rotation.z = pitch;
-      box(bridge, meadow, x + run / 2, y + rise / 2 - 0.014, 0,
-        length * 1.015, 0.006, bank * 2).rotation.z = pitch;
-      // Dress the existing supporting bank below its exact turf edge. These
-      // shared stone instances break the large cuboid wall into eroded strata;
-      // neither the cap nor the walkable shoulders move with the decoration.
-      const courses = Math.max(2, Math.min(7, Math.ceil((y + rise / 2) / 0.022)));
-      const columns = Math.max(2, Math.min(5, Math.ceil(run / 0.034)));
-      for (const side of [-1, 1]) for (let row = 0; row < courses; row++) {
-        for (let col = 0; col < columns; col++) {
-          const u = (col + 0.5) / columns, top = y + rise * u - 0.019;
-          const course = (top + 0.012) / courses;
-          const shade = ['#8b8e80', '#a8a48d', '#989981', '#b4ae98'][(col + row * 3 + i) % 4]!;
-          const rock = ball(bridge, shade, x + run * u,
-            top - (row + 0.6) * course,
-            side * (bank + 0.009 + Math.sin(row * 1.7 + col + i) * 0.002),
-            run / columns * 0.64, Math.max(0.003, course * 0.41), 0.008 + 0.002 * Math.sin(col + i));
-          rock.rotation.set(side * 0.05, side * 0.09, pitch + Math.sin(col + row) * 0.05);
-          rock.material = surface('stone');
-        }
+      // A narrow, planted bank stays inside the same route clearance used by
+      // layout. Scalloped turf replaces the old broad rectangular connector.
+      const bank = width / 2 + 0.02, lip = -0.011;
+      const bankGroup = group(bridge, x + run / 2, y + rise / 2 + lip, 0);
+      bankGroup.rotation.z = pitch;
+      markFloorDetail(bankGroup);
+      const turf = shape(bankGroup, meadowTurf, meadow, 0, 0, 0, length, 1, bank * 2);
+      turf.name = 'meadow-bank-turf';
+      turf.material = paintedSurface('earth');
+      const skirt = shape(bankGroup, meadowBank, '#a49d83', 0, -0.000001, 0,
+        length, y + rise / 2 + 0.03, bank * 2);
+      skirt.name = 'meadow-bank-skirt';
+      skirt.material = paintedSurface('stone');
+      // Small eroded ledges sit below the turf, within its original corridor.
+      for (const side of [-1, 1]) for (let col = 0; col < 3; col++) {
+        const sample = meadowProfile[2 + col * 4]!;
+        const edge = (side < 0 ? -sample.left : sample.right) * bank * 2;
+        const rock = ball(bankGroup, col % 2 ? '#999881' : '#b2ac91',
+          (sample.u - 0.5) * length, -0.012 - col % 2 * 0.009,
+          side * (edge - 0.004), length * 0.12, 0.006, 0.004);
+        rock.material = surface('stone');
       }
-      const lip = -0.014 + 0.003 / Math.cos(pitch);
-      for (const [near, far] of [[-bank, -width / 2 - 0.003], [width / 2 + 0.003, bank]]) {
-        const edge = [v(x, y + lip, near), v(x + run, y + rise + lip, near),
-          v(x + run, y + rise + lip, far), v(x, y + lip, far)]
-          .map((p) => p.applyMatrix4(bridge.matrix));
+      // Existing folded-leaf clumps keep this bounded: one small verge patch
+      // per side and section, with no collision barrier across the road.
+      for (const side of [-1, 1]) {
+        const at = (i + Number(side > 0)) % 2 ? 4 : 8;
+        const sample = meadowProfile[at]!;
+        const outer = (side < 0 ? -sample.left : sample.right) * bank * 2;
+        const clump = meadowClump(bankGroup, Math.round(start.x * 977 + start.z * 991) + i * 1777 + side * 37,
+          (i + Number(side > 0)) % 4 === 0);
+        clump.name = 'roadside-verge';
+        clump.position.set((sample.u - 0.5) * length, 0, side * (outer - 0.004));
+        clump.rotation.y = i * 2.39996 + side;
+        clump.scale.set(0.026, 0.026, 0.026);
+      }
+      // Transform the exact shared turf vertices into the same local world as
+      // the road faces. Both adjacent sections end at the identical width and
+      // datum, including slopes; there is no approximate second bank surface.
+      bankGroup.updateMatrix();
+      const transform = bridge.matrix.clone().multiply(bankGroup.matrix);
+      for (let j = 1; j < meadowProfile.length; j++) for (const side of [-1, 1]) {
+        const a = meadowProfile[j - 1]!, b = meadowProfile[j]!;
+        const near = side * (width / 2 + 0.003);
+        const farA = (side < 0 ? a.left : a.right) * bank * 2;
+        const farB = (side < 0 ? b.left : b.right) * bank * 2;
+        const edge = [v((a.u - 0.5) * length, 0, near), v((b.u - 0.5) * length, 0, near),
+          v((b.u - 0.5) * length, 0, farB), v((a.u - 0.5) * length, 0, farA)]
+          .map(p => p.applyMatrix4(transform));
         ground.push([edge[0]!, edge[1]!, edge[2]!], [edge[0]!, edge[2]!, edge[3]!]);
       }
     }

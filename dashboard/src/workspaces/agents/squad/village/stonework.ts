@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { OBB } from 'three/examples/jsm/math/OBB.js';
 import { bevelBox, group, shape } from './models.ts';
 import { brush } from './paint.ts';
 import { finishSurface } from './surfaces.ts';
@@ -145,6 +146,76 @@ export function gardenPath(parent: T.Object3D, length: number, width: number, se
 // The strip runs along local X, with the same exact bounds as the walking lane.
 export function cobbledStrip(parent: T.Object3D, length: number, width: number, seed: number) {
   return laidPath(parent, length, width, seed, false);
+}
+
+export type PavingFootprint = { root: T.Object3D; length: number; width: number };
+
+/** Fit the ends of adjacent garden courses without laying one stone over another. */
+export function joinGardenPaths(root: T.Object3D, reserved: readonly PavingFootprint[] = []) {
+  root.updateWorldMatrix(true, true);
+  const inverse = root.matrixWorld.clone().invert();
+  const stones: T.Mesh[] = [];
+  root.traverse(part => { if (part instanceof T.Mesh && part.name === 'path-sett') stones.push(part); });
+  const placed: { course: T.Object3D; bounds: T.Box3; shape: OBB }[] = [];
+  const basis = new T.Matrix4(), matrix = new T.Matrix4(), scale = new T.Vector3();
+  const bounds = new T.Box3(), footprint = new OBB();
+  const joint = 0.0001;
+  function measure(local: T.Box3, factor = 1) {
+    matrix.copy(basis).scale(scale.set(factor, 1, factor));
+    bounds.copy(local).applyMatrix4(matrix);
+    footprint.fromBox3(local).applyMatrix4(matrix);
+    // Three's OBB only translates an offset centre; the fitted footprint must
+    // follow the whole scale/rotation just like its broad-phase bounds.
+    bounds.getCenter(footprint.center);
+    footprint.halfSize.x += joint;
+    footprint.halfSize.z += joint;
+    bounds.expandByScalar(joint * 2);
+  }
+  for (const path of reserved) {
+    path.root.updateWorldMatrix(true, true);
+    basis.multiplyMatrices(inverse, path.root.matrixWorld);
+    // The admitted approach owns its whole tread, including rural earth and
+    // paved joints. Decorative chips and thresholds do not enlarge that claim.
+    measure(new T.Box3(new T.Vector3(-path.length / 2, 0, -path.width / 2),
+      new T.Vector3(path.length / 2, pavingTop, path.width / 2)));
+    placed.push({ course: path.root, bounds: bounds.clone(), shape: footprint.clone() });
+  }
+  for (const stone of stones) {
+    const course = stone.parent!;
+    if (!stone.geometry.boundingBox) stone.geometry.computeBoundingBox();
+    const local = stone.geometry.boundingBox!;
+    basis.multiplyMatrices(inverse, stone.matrixWorld);
+    measure(local);
+    // Stones inside a single course already occupy disjoint cells. Only its
+    // neighbours at a bend or entrance can need fitting, and all work is local
+    // to this courtyard's construction, never retained as walking obstacles.
+    const neighbours = placed.filter(other => other.course !== course && other.bounds.intersectsBox(bounds));
+    const overlaps = () => neighbours.some(other => footprint.intersectsOBB(other.shape));
+    if (overlaps()) {
+      let low = 0, high = 1;
+      for (let i = 0; i < 9; i++) {
+        const middle = (low + high) / 2;
+        measure(local, middle);
+        if (overlaps()) high = middle;
+        else low = middle;
+      }
+      if (low === 0) {
+        stone.removeFromParent();
+        continue;
+      }
+      measure(local, low);
+      // A covered centre has no available stone. Do not turn its remaining
+      // sliver into tiny rubble; the continuous bedding fills that joint.
+      if (Math.min(footprint.halfSize.x, footprint.halfSize.z) * 2 - joint * 2 < 0.006) {
+        stone.removeFromParent();
+        continue;
+      }
+      stone.scale.x *= low;
+      stone.scale.z *= low;
+      stone.updateMatrix();
+    }
+    placed.push({ course, bounds: bounds.clone(), shape: footprint.clone() });
+  }
 }
 
 // The masonry sits below the existing pitched deck, keeping its walking surface

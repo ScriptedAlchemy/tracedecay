@@ -4,7 +4,7 @@ export type SurfaceKind = 'plaster' | 'timber' | 'stone' | 'terracotta' | 'fabri
 
 // A small immutable material library is shared by all districts. Instance colours
 // keep the semantic palette; grain does not allocate a material per stone or leaf.
-const materials = new Map<SurfaceKind | `recessed:${SurfaceKind}`, T.MeshStandardMaterial>();
+const materials = new Map<SurfaceKind | `recessed:${SurfaceKind}` | `painted:${SurfaceKind}`, T.MeshStandardMaterial>();
 const settings: Record<SurfaceKind, { roughness: number; metalness: number; relief: number }> = {
   plaster: { roughness: 0.93, metalness: 0, relief: 0.018 },
   timber: { roughness: 0.76, metalness: 0, relief: 0.023 },
@@ -81,6 +81,20 @@ export function recessedSurface(kind: SurfaceKind) {
   material.polygonOffset = true;
   material.polygonOffsetFactor = 1;
   material.polygonOffsetUnits = 1;
+  materials.set(key, material);
+  return material;
+}
+
+/** Shared grain for authored vertex paint, still multiplied by each instance's tint. */
+export function paintedSurface(kind: SurfaceKind) {
+  const key = `painted:${kind}` as const;
+  const prior = materials.get(key);
+  if (prior) return prior;
+  const source = surface(kind), material = source.clone();
+  material.name = source.name + '-painted';
+  material.vertexColors = true;
+  material.onBeforeCompile = source.onBeforeCompile;
+  material.customProgramCacheKey = source.customProgramCacheKey;
   materials.set(key, material);
   return material;
 }
