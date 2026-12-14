@@ -62,22 +62,21 @@ fn a_stalled_configuration_request_names_the_daemon_phase_still_open() {
     let other = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    tracing::subscriber::with_default(subscriber, || {
-        let sent = Instant::now();
-        let _entered = runtime.enter();
-        let execute = tracing::trace_span!("daemon.service.configuration.execute");
-        drop(tracing::trace_span!("daemon.service.configuration.apply"));
-        let _other = other.enter();
-        let _unrelated = tracing::trace_span!("daemon.service.configuration.reconcile");
+    let _capture = tracedecay_runtime_core::logging::set_tracing_capture(subscriber);
+    let sent = Instant::now();
+    let _entered = runtime.enter();
+    let execute = tracing::trace_span!("daemon.service.configuration.execute");
+    drop(tracing::trace_span!("daemon.service.configuration.apply"));
+    let _other = other.enter();
+    let _unrelated = tracing::trace_span!("daemon.service.configuration.reconcile");
 
-        let diagnosis = phases.diagnose(runtime.handle().id(), sent, Instant::now());
-        assert!(diagnosis.contains("execute open for"), "{diagnosis}");
-        assert!(diagnosis.contains("apply took"), "{diagnosis}");
-        assert!(!diagnosis.contains("reconcile"), "{diagnosis}");
+    let diagnosis = phases.diagnose(runtime.handle().id(), sent, Instant::now());
+    assert!(diagnosis.contains("execute open for"), "{diagnosis}");
+    assert!(diagnosis.contains("apply took"), "{diagnosis}");
+    assert!(!diagnosis.contains("reconcile"), "{diagnosis}");
 
-        drop(execute);
-        let diagnosis = phases.diagnose(runtime.handle().id(), sent, Instant::now());
-        assert!(diagnosis.contains("execute took"), "{diagnosis}");
-        assert!(!diagnosis.contains("open for"), "{diagnosis}");
-    });
+    drop(execute);
+    let diagnosis = phases.diagnose(runtime.handle().id(), sent, Instant::now());
+    assert!(diagnosis.contains("execute took"), "{diagnosis}");
+    assert!(!diagnosis.contains("open for"), "{diagnosis}");
 }
