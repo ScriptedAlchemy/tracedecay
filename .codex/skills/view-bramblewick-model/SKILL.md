@@ -1,26 +1,40 @@
 ---
 name: view-bramblewick-model
-description: Render and inspect Bramblewick Three.js models from the current TraceDecay checkout. Use when building, changing, comparing or showing a 3D workshop, resident, prop, landscape, or individual part.
+description: List, render and inspect Bramblewick Three.js models and parts from the current TraceDecay checkout. Use for the model catalog, gallery, or when building, comparing or showing a building, character, bridge, prop, landscape or individual mesh.
 ---
 
 # View a Bramblewick model
 
 Run from the TraceDecay root. The command bundles the current files on every run, including uncommitted edits. It uses the dashboard dependencies and Playwright Chromium without starting T3 or a server. If dependencies are missing, run `pnpm install` at the root. For a missing browser, run `pnpm --dir dashboard exec playwright install chromium`.
 
+## Find a model or part
+
 ```sh
 node dashboard/scripts/view-bramblewick-model.mjs --list
-node dashboard/scripts/view-bramblewick-model.mjs mill --stage 2 --seed 42 --verified
-node dashboard/scripts/view-bramblewick-model.mjs mill --stage 2 --seed 42 --verified --part proof-lamp
+node dashboard/scripts/view-bramblewick-model.mjs --list --search harbor --json
+node dashboard/scripts/view-bramblewick-model.mjs --all --stage 3 --verified
+node dashboard/scripts/view-bramblewick-model.mjs mill --stage 3 --parts --search wheel
+node dashboard/scripts/view-bramblewick-model.mjs rabbit --parts --json
+```
+
+- Use `--list` for the current checkout's grouped IDs. Use `--all` to render every preset once and open the returned `index` locally. The gallery filters by category, model and named part. Keep the gallery folder together because its viewers share one script. Add `--search` to either command to limit models by category, ID or title.
+- Use `MODEL --parts` to enumerate the actual groups and meshes, including unnamed and hidden pieces, before batching. Filter by name, hierarchy, geometry, tint or ID with `--search`. Use `--json` for automation. IDs follow child order, so keep the same options and list again after edits.
+- For a visual search, open a model, double-click a piece, then use **Parent** to inspect its assembly or **Whole model** to reset. The part picker also reaches obscured pieces. A selected hidden part is shown in isolation.
+
+## Render and return the result
+
+```sh
+node dashboard/scripts/view-bramblewick-model.mjs mill --stage 3 --part wheel
+node dashboard/scripts/view-bramblewick-model.mjs boat-repair --part cabin
+node dashboard/scripts/view-bramblewick-model.mjs observatory --stage 3 --wear 2
 node dashboard/scripts/view-bramblewick-model.mjs folder --path docs --files 730
 node dashboard/scripts/view-bramblewick-model.mjs file --path crates/core/src/lib.rs
 ```
 
-## Inspect and return the result
-
-1. Read the JSON on stdout. Open `preview` and `views` with the agent's image viewer. Check silhouette, joins, floating parts, occlusion and material changes from the angled, front, side, back and top views. Check `blankViews` for edge-on or culled surfaces.
-2. For a detail, use a unique name from `named` or inspect `parts` in the `manifest` for a child ID such as `0/3`. Rerun with `--part` and the same options. IDs describe that build's child order and can change with edits.
-3. For a comparison, render before and after with the same seed, stage and size. Each run creates a fresh temporary directory. Use `--out` with a new directory to keep a result. Each view fits independently, so compare `dimensions` for physical size.
-4. Show the relevant PNG and link the interactive `viewer` HTML using the returned absolute paths. Open the HTML locally to orbit, zoom or reset the camera. Describe what the renders show. Lighting, pose and survey inputs are staged. Check the running world separately for movement, gameplay, layout and frame time.
+1. Pass a unique name or an exact ID from `--parts` to `--part`. Omit it to render the whole object. Use a single-model run for a standalone offline viewer.
+2. Read the JSON on stdout. Open `preview` and `views` with the agent's image viewer. Check the silhouette, joins, occlusion, floating parts and materials. Check `blankViews` for edge-on or culled surfaces.
+3. For comparisons, keep the same seed, stage, wear and size. Each view fits independently, so compare `dimensions` for physical size. Each run gets a fresh temporary directory unless you specify a new one with `--out`.
+4. Show the relevant PNG and link the interactive `viewer` or gallery `index` using the returned absolute paths. Lighting, pose and survey inputs are staged. Check movement, layout and frame time in the running world separately.
 
 ## Render a builder without a preset
 
@@ -38,6 +52,8 @@ export default function build(root, { seed }) {
 node dashboard/scripts/view-bramblewick-model.mjs dashboard/src/workspaces/agents/squad/village/boat.preview.js --part ferry
 ```
 
-Only run trusted local fixtures. They execute in the browser and can be JS or TypeScript. See `dashboard/stories/bramblewick/bramblewickPresets.ts` for options and examples. Remove your temporary fixture when done.
+Run only trusted JS or TypeScript fixtures. They accept the same part commands. Remove temporary fixtures when done.
+
+When adding a reusable model, register its real builder with `add` in `dashboard/stories/bramblewick/bramblewickPresets.ts` so it appears in both listing and gallery. Give meaningful Three.js groups a `name` to make them searchable. Child IDs are automatic.
 
 After changing the viewer, run `node --test dashboard/scripts/view-bramblewick-model.test.mjs`.
