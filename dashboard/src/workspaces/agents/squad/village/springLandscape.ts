@@ -125,9 +125,9 @@ type Band = {
 const bands: Band[] = [
   { inner: 22, outer: 46, rings: 28, segments: 240, crest: 0.66, low: 1.6, high: 6.8, freq: 0.055, rough: 1.5,
     grass: ['#4c8532', '#73a63a', '#9fc046', '#c6cf58'], rock: '#c2946a', peak: '#c9c776', mist: 0 },
-  { inner: 40, outer: 64, rings: 10, segments: 170, crest: 0.58, low: 7, high: 17, freq: 0.04, rough: 3.4,
+  { inner: 40, outer: 64, rings: 17, segments: 240, crest: 0.58, low: 7, high: 17, freq: 0.04, rough: 3.4,
     grass: ['#356f43', '#4f8848', '#74a453', '#98b862'], rock: '#58737d', peak: '#b9b98a', mist: 0.04 },
-  { inner: 58, outer: 84, rings: 9, segments: 140, crest: 0.6, low: 15, high: 31, freq: 0.03, rough: 5.5,
+  { inner: 58, outer: 84, rings: 14, segments: 190, crest: 0.6, low: 15, high: 31, freq: 0.03, rough: 5.5,
     grass: ['#4f8a7c', '#6896a0', '#87a7bb', '#a6b8cf'], rock: '#9a91b0', peak: '#e4e4f0', mist: 0.08 },
 ];
 
@@ -179,7 +179,7 @@ function terrain(parent: T.Object3D, band: Band, height: (x: number, z: number) 
       const g = band.grass;
       const patch = flowers(x * 0.09 + 13, z * 0.09, 2);
       c.set(g[Math.max(0, Math.min(3, Math.floor(lift * 2.6 + patch * 1.6 + r() * 0.7)))]!);
-      c.multiplyScalar(0.86 + 0.14 * r());
+      c.multiplyScalar(0.72 + 0.34 * r());
       c.lerp(new T.Color(band.rock), smoothstep(0.85, 1.5, slope) * 0.64);
       if (band.mist >= 0.08) c.lerp(new T.Color(band.peak), smoothstep(0.62, 1, lift) * 0.7);
       if (!band.mist) {
@@ -204,6 +204,31 @@ function terrain(parent: T.Object3D, band: Band, height: (x: number, z: number) 
   const mesh = new T.Mesh(geo, land);
   mesh.name = 'hillside';
   parent.add(mesh);
+
+  return groundSampler(position, band);
+}
+
+function groundSampler(position: Float32Array, { rings, segments }: Band) {
+  // Trees and villages need the triangle surface. The noise field between
+  // vertices can sit above a valley or below a rendered ridge.
+  const ray = new T.Ray(v(), v(0, -1, 0));
+  const a = v(), b = v(), c = v(), d = v(), hit = v();
+  return (x: number, z: number) => {
+    const angle = Math.atan2(x - hub.x, hub.z - z);
+    const sector = Math.floor((angle + tau) * segments / tau) % segments;
+    const first = sector * (rings + 1);
+    ray.origin.set(x, 64, z);
+    a.fromArray(position, first * 3);
+    b.fromArray(position, (first + rings + 1) * 3);
+    for (let j = 1; j <= rings; j++) {
+      c.fromArray(position, (first + j) * 3);
+      d.fromArray(position, (first + rings + 1 + j) * 3);
+      if (ray.intersectTriangle(a, b, c, false, hit) || ray.intersectTriangle(b, d, c, false, hit)) return hit.y;
+      a.copy(c);
+      b.copy(d);
+    }
+    return water;
+  };
 }
 
 function broadleaf(parent: T.Object3D, r: () => number, x: number, y: number, z: number, s: number, palette: string[],
@@ -233,6 +258,7 @@ function fir(parent: T.Object3D, r: () => number, x: number, y: number, z: numbe
 function forest(parent: T.Object3D, height: (x: number, z: number) => number, band: Band, seed: number,
   clusters: number, scale: number, firs: number) {
   const r = brush(seed);
+  const verge = brush(seed + 733);
   const leafy = [['#4f7f37', '#6f9a3f', '#94b54b'], ['#3f6d3c', '#5c8a43', '#7aa34c']];
   for (let c = 0; c < clusters; c++) {
     const a = r() * tau;
@@ -247,7 +273,12 @@ function forest(parent: T.Object3D, height: (x: number, z: number) => number, ba
       const slope = Math.hypot(height(x + e, z) - height(x - e, z), height(x, z + e) - height(x, z - e)) / (2 * e);
       if (y < water + 0.5 || slope > 0.95) continue;
       const s = scale * (0.8 + r() * 0.55);
-      const ground = y - 0.35 * s;
+      // Low foliage breaks up the silhouettes where distant trunks meet
+      // slopes outside the town's shadow map.
+      const ground = y - 0.18 * s;
+      const shade = ['#315631', '#477034', '#739040'][k % 3]!;
+      put(parent, lump, solid, aerial(shade, x, y, z), x, y, z,
+        s * (0.66 + verge() * 0.55), s * (0.26 + verge() * 0.23), s * 0.71).rotation.y = verge() * tau;
       if (conifer && r() < 0.85) fir(parent, r, x, ground, z, s * 1.2);
       else broadleaf(parent, r, x, ground, z, s, leafy[Math.floor(r() * 2)]!, lump);
     }
@@ -380,8 +411,9 @@ export function springHills(parent: T.Group, seed: number) {
   root.name = 'countryside';
   parent.add(root);
   const r = brush(seed + 404);
-  const layers = hills(seed);
-  layers.forEach(({ band, height }, k) => terrain(root, band, height, seed + k * 31));
+  const layers = hills(seed).map(({ band, height }, k) => ({
+    band, height: terrain(root, band, height, seed + k * 31),
+  }));
   const [near, mid] = layers;
   forest(root, near!.height, near!.band, seed + 1, 100, 1.05, 0.3);
   forest(root, mid!.height, mid!.band, seed + 2, 110, 1.7, 0.62);

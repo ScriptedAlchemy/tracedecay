@@ -52,10 +52,10 @@ function streetGraphics(world: World, front: Frontage) {
           dock();
           dock = undefined;
         }
-        // Only request idle frames at the pool. The world owns visibility and GPU pacing.
-        if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 60);
+        // Limit ambient water frames. The world owns visibility and GPU pacing.
+        if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 85);
       });
-      scene = coastalScene(surface.renderer, surface.seed, front);
+      scene = coastalScene(surface.renderer, surface.seed, front, surface.wake);
       return scene.roads;
     },
     district(district: CoastalDistrict) {

@@ -134,7 +134,7 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   return { shop, flow, updateDistrict };
 }
 
-export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage) {
+export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage, wake?: () => void) {
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
@@ -147,11 +147,17 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   Object.assign(light.shadow.camera, { left: -15, right: 15, top: 15, bottom: -15, far: 40 });
   light.shadow.camera.updateProjectionMatrix();
   scene.add(light, light.target, new T.HemisphereLight(0xc2deff, 0xffc2c7, 1.54));
-  scene.fog = new T.Fog(0xd1dfef, 19, 67);
+  const haze = new T.Fog(0xd1dfef, 19, 67);
+  scene.fog = haze;
   const sky = springSky();
   scene.background = sky;
   const { shop, flow, updateDistrict } = district(scene, front, seed);
-  let nearSpring = false;
+  const channel = new T.Box3(
+    new T.Vector3(river.left, river.water, plunge.z),
+    new T.Vector3(river.right, river.water, 7),
+  );
+  const frustum = new T.Frustum();
+  const projection = new T.Matrix4();
   const town = group(scene);
   const water = canal();
   scene.add(water);
@@ -163,6 +169,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   // identity, activity, request count or clickable name to the visitor.
   let visitor: ReturnType<typeof springTraveller> | undefined;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  if (wake) reduced.addEventListener('change', wake);
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
@@ -195,7 +202,11 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
     position(pose: WalkPose, phase: number, look?: Look) {
       const road = roads.find((r) => r.path === pose.path)!;
       const { at, yaw, facing } = road.position(pose);
-      nearSpring = !look?.view && pose.path === 'falls' && at.z < -14;
+      // Overlook pulls the camera back past the near fog boundary.
+      // Keep the upper terraces as legible as they are from the square.
+      const retreat = look?.view === 'overlook' ? 19 : 0;
+      haze.near = 19 + retreat;
+      haze.far = 67 + retreat;
       const player = actors.traveller ?? visitor;
       if (player) {
         player.actor.position.copy(at);
@@ -226,7 +237,12 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       const canvas = renderer.domElement;
       return camera.aspect !== canvas.clientWidth / Math.max(1, canvas.clientHeight);
     },
-    get flowing() { return nearSpring && !reduced.matches; },
+    get flowing() {
+      if (reduced.matches) return false;
+      // Read the matrices updated by the last render, including a dragged camera.
+      frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      return frustum.intersectsBox(channel);
+    },
     render() {
       const canvas = renderer.domElement;
       const now = performance.now();
@@ -239,6 +255,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       return port.sailing;
     },
     close() {
+      if (wake) reduced.removeEventListener('change', wake);
       water.removeFromParent();
       water.geometry.dispose();
       water.dispose();

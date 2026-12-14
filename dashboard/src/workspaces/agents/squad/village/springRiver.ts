@@ -353,11 +353,13 @@ export function canal() {
           float blur=length(fwidth(plane));
           vec2 q=plane+vec2(.55*sin(plane.y*.37+1.7),.4*sin(plane.x*.29+.4));
           q+=vec2(.16*sin(plane.y*2.3+plane.x),.13*sin(plane.x*1.9+plane.y*.71));
-          vec3 w=wave(q,vec2(.08,1.),4.3,.076,0.,blur)
-            +wave(q,vec2(-.35,.94),7.9,.09,1.3,blur)
-            +wave(q,vec2(.46,.89),12.7,.08,4.1,blur)
-            +wave(q,vec2(-.16,.99),19.3,.07,2.2,blur)
-            +wave(q,vec2(.7,.71),31.,.05,5.6,blur);
+          // Plane y points upstream. Integer phase speeds carry crests
+          // toward the harbor and match on both sides of the 2π wrap.
+          vec3 w=wave(q,vec2(.08,1.),4.3,.076,2.*flow,blur)
+            +wave(q,vec2(-.35,.94),7.9,.09,1.3+3.*flow,blur)
+            +wave(q,vec2(.46,.89),12.7,.08,4.1+5.*flow,blur)
+            +wave(q,vec2(-.16,.99),19.3,.07,2.2+7.*flow,blur)
+            +wave(q,vec2(.7,.71),31.,.05,5.6+9.*flow,blur);
           vec3 n=normalize(vec3(-w.x,1.,w.y));
           vec3 v=normalize(cameraPosition-world);
           float facing=max(dot(v,n),0.);
