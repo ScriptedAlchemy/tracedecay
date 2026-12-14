@@ -2213,6 +2213,17 @@ fn reference_evidence_span(
     let rust_call = matches!(reference.reference_kind, EdgeKind::Calls | EdgeKind::TypeOf)
         && reference.file_path.ends_with(".rs");
     let source_at_site = raw_source_at_site;
+    if reference.file_path.ends_with(".py")
+        && reference.reference_kind == EdgeKind::Calls
+        && let Some((_, member)) = reference.reference_name.rsplit_once("::")
+        && !member.is_empty()
+        && source_at_site.starts_with(member)
+    {
+        return Some(SourceSpan {
+            start_byte: site_start as u64,
+            end_byte: site_start.checked_add(member.len())? as u64,
+        });
+    }
     if rust_call {
         let token = if source_at_site.starts_with(&reference.reference_name) {
             reference.reference_name.as_str()

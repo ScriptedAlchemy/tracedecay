@@ -1066,9 +1066,7 @@ where
     {
         return Ok(None);
     }
-    let Some(candidates) = by_simple_name.get(simple_name)? else {
-        return Ok(None);
-    };
+    let mut candidates = by_simple_name.get(simple_name)?.unwrap_or_default();
     if !qualified && import.is_none() && has_rust_glob {
         for (candidate_index, symbol) in &candidates {
             if *candidate_index == index
@@ -1102,6 +1100,22 @@ where
     } else {
         None
     };
+    if let Some(walk) = &walk {
+        // A re-export may rename a function. Probe the names given by the
+        // exact export walk and still require that walk to match the symbol.
+        let alias_targets = walk
+            .chains
+            .iter()
+            .flatten()
+            .filter(|hop| hop.member.is_empty())
+            .filter_map(|hop| hop.import_qualified.as_deref().or(Some(&hop.exported_name)))
+            .filter_map(|name| name.rsplit("::").next())
+            .filter(|name| *name != simple_name)
+            .collect::<BTreeSet<_>>();
+        for name in alias_targets {
+            candidates.extend(by_simple_name.get(name)?.into_iter().flatten());
+        }
+    }
     let mut compatible = Vec::new();
     for (candidate_index, symbol) in &candidates {
         if files[*candidate_index].language() != file.language()
@@ -1141,6 +1155,7 @@ where
                                 ))
                     }
                     Some(crate_path) => rust_crate_qualified_name_matches(
+                        rust,
                         crate_path,
                         source_path,
                         files[*candidate_index].logical_path(),
@@ -1155,6 +1170,7 @@ where
             }
             Some(binding) => match binding.module_kind {
                 ImportModuleKindV1::ProjectRelative => project_import_matches(
+                    rust,
                     binding,
                     &binding.logical_path,
                     files[*candidate_index].logical_path(),
@@ -1253,7 +1269,9 @@ struct RustSymbolTargetV1<'a> {
     symbol: &'a LineageSymbolRecordV1,
 }
 
+#[derive(Default)]
 struct RustFileIndexV1 {
+    explicit_bin_roots: BTreeMap<String, Option<usize>>,
     modules: BTreeMap<(String, String), Option<usize>>,
     crate_roots: BTreeMap<String, Option<usize>>,
 }
@@ -1270,8 +1288,7 @@ impl RustFileIndexV1 {
         files: &[T],
         charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let mut modules = BTreeMap::new();
-        let mut crate_roots = BTreeMap::new();
+        let mut rust = Self::default();
         // Cargo manifests are found by path without scanning the set per
         // crate root.
         let mut by_path = HashMap::new();
@@ -1279,12 +1296,65 @@ impl RustFileIndexV1 {
             reserve_resolution_map(&mut by_path, charge)?;
             by_path.insert(file.logical_path(), index);
         }
+        for file in files {
+            let manifest = Path::new(file.logical_path());
+            if manifest.file_name().and_then(|name| name.to_str()) != Some("Cargo.toml") {
+                continue;
+            }
+            let Some(parent) = manifest.parent() else {
+                continue;
+            };
+            let facts = file.binding()?;
+            for entry in facts.symbols().iter().filter(|entry| {
+                entry.simple_name == "path" && entry.qualified_name.ends_with("::bin::path")
+            }) {
+                let Some(path) = entry
+                    .signature
+                    .as_deref()
+                    .and_then(|signature| toml::from_str::<toml::Value>(signature.trim_end()).ok())
+                    .and_then(|pair| {
+                        pair.get("path")
+                            .and_then(toml::Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .and_then(|path| normalize_project_path(&parent.join(path)))
+                else {
+                    continue;
+                };
+                // The alternate layout needs an explicit conventional binary
+                // entry point. A directory shared by multiple custom targets
+                // cannot attest one crate's module namespace.
+                let Some(dir) = path.parent().and_then(Path::to_str) else {
+                    continue;
+                };
+                let Some(path) = path.to_str() else {
+                    continue;
+                };
+                if dir.is_empty()
+                    || rust_source_root(path).is_some()
+                    || Path::new(path).file_name().and_then(|name| name.to_str()) != Some("main.rs")
+                {
+                    continue;
+                }
+                let Some(index) = by_path
+                    .get(path)
+                    .copied()
+                    .filter(|index| files[*index].language() == "rust")
+                else {
+                    continue;
+                };
+                charge(ResolutionMemoryChangeV1::Retain(
+                    std::mem::size_of::<(String, Option<usize>)>() + dir.len(),
+                ))?;
+                insert_unique_index(&mut rust.explicit_bin_roots, dir.to_owned(), index);
+            }
+        }
         for (index, file) in files.iter().enumerate() {
             if file.language() != "rust" {
                 continue;
             }
             let logical_path = file.logical_path();
-            let Some(source_root) = rust_source_root(logical_path) else {
+            let Some(source_root) = rust.source_root(logical_path) else {
                 continue;
             };
             let Some(relative) = logical_path
@@ -1293,13 +1363,16 @@ impl RustFileIndexV1 {
             else {
                 continue;
             };
+            if rust.explicit_bin_roots.contains_key(source_root) && relative == "lib.rs" {
+                continue;
+            }
             if let Some(module) = rust_file_module(relative) {
                 let before = super::resident_bytes::btree_bytes(
-                    modules.len(),
+                    rust.modules.len(),
                     std::mem::size_of::<((String, String), Option<usize>)>(),
                 );
                 let after = super::resident_bytes::btree_bytes(
-                    modules.len().saturating_add(1),
+                    rust.modules.len().saturating_add(1),
                     std::mem::size_of::<((String, String), Option<usize>)>(),
                 );
                 charge(ResolutionMemoryChangeV1::Retain(
@@ -1309,20 +1382,21 @@ impl RustFileIndexV1 {
                         .saturating_add(module.len()),
                 ))?;
                 insert_unique_index(
-                    &mut modules,
+                    &mut rust.modules,
                     (source_root.to_owned(), module.to_owned()),
                     index,
                 );
             }
             if relative == "lib.rs"
+                && !rust.explicit_bin_roots.contains_key(source_root)
                 && let Some(crate_name) = rust_crate_name(files, &by_path, source_root)?
             {
                 let before = super::resident_bytes::btree_bytes(
-                    crate_roots.len(),
+                    rust.crate_roots.len(),
                     std::mem::size_of::<(String, Option<usize>)>(),
                 );
                 let after = super::resident_bytes::btree_bytes(
-                    crate_roots.len().saturating_add(1),
+                    rust.crate_roots.len().saturating_add(1),
                     std::mem::size_of::<(String, Option<usize>)>(),
                 );
                 charge(ResolutionMemoryChangeV1::Retain(
@@ -1330,17 +1404,28 @@ impl RustFileIndexV1 {
                         .saturating_sub(before)
                         .saturating_add(crate_name.capacity()),
                 ))?;
-                insert_unique_index(&mut crate_roots, crate_name, index);
+                insert_unique_index(&mut rust.crate_roots, crate_name, index);
             }
         }
-        Ok(Self {
-            modules,
-            crate_roots,
+        Ok(rust)
+    }
+
+    fn source_root<'path>(&self, path: &'path str) -> Option<&'path str> {
+        rust_source_root(path).or_else(|| {
+            std::iter::successors(path.rsplit_once('/').map(|(dir, _)| dir), |dir| {
+                dir.rsplit_once('/').map(|(parent, _)| parent)
+            })
+            .find_map(|dir| {
+                self.explicit_bin_roots
+                    .get(dir)
+                    .map(|root| root.map(|_| dir))
+            })
+            .flatten()
         })
     }
 
     fn module(&self, source_path: &str, module: &str) -> Option<usize> {
-        let source_root = rust_source_root(source_path)?;
+        let source_root = self.source_root(source_path)?;
         self.modules
             .get(&(source_root.to_owned(), module.to_owned()))
             .copied()
@@ -1420,7 +1505,8 @@ where
             && (binding.module_specifier == "super"
                 || binding.module_specifier.starts_with("super::"))
     }) {
-        let Some(module) = rust_relative_module(&binding.module_specifier, source.logical_path())
+        let Some(module) =
+            rust_relative_module(rust, &binding.module_specifier, source.logical_path())
         else {
             continue;
         };
@@ -1433,6 +1519,7 @@ where
         };
         let matches = match binding.module_kind {
             ImportModuleKindV1::ProjectRelative => project_import_matches(
+                rust,
                 binding,
                 &binding.logical_path,
                 files[target.index].logical_path(),
@@ -1597,7 +1684,7 @@ fn rust_expand_path_head(
     let source_path = file.logical_path();
     let head = segments[0];
     if matches!(head, "crate" | "self" | "super") {
-        return rust_relative_path(source_path, segments)
+        return rust_relative_path(rust, source_path, segments)
             .map(|path| (RustPathOriginV1::InCrate, path));
     }
     if let Some(binding) = unique_named_import(file, head) {
@@ -1612,7 +1699,7 @@ fn rust_expand_path_head(
         let expanded_segments = expanded.iter().map(String::as_str).collect::<Vec<_>>();
         let head = expanded_segments[0];
         if matches!(head, "crate" | "self" | "super") {
-            return rust_relative_path(source_path, &expanded_segments)
+            return rust_relative_path(rust, source_path, &expanded_segments)
                 .map(|path| (RustPathOriginV1::InCrate, path));
         }
         let root_index = rust.crate_root(head)?;
@@ -1632,7 +1719,7 @@ fn rust_expand_path_head(
     }
     let mut relative = vec!["self"];
     relative.extend_from_slice(segments);
-    rust_relative_path(source_path, &relative).map(|path| (RustPathOriginV1::InCrate, path))
+    rust_relative_path(rust, source_path, &relative).map(|path| (RustPathOriginV1::InCrate, path))
 }
 
 /// Whether the head of the qualified Rust path `reference_name` is attested
@@ -1666,7 +1753,7 @@ fn rust_qualified_owner_is_project_attested(
         return true;
     }
     let source_path = file.logical_path();
-    rust_relative_module(&format!("self::{head}"), source_path)
+    rust_relative_module(rust, &format!("self::{head}"), source_path)
         .is_some_and(|module| rust.module(source_path, &module).is_some())
         || file.symbols().iter().any(|symbol| {
             symbol.simple_name == head
@@ -1676,12 +1763,16 @@ fn rust_qualified_owner_is_project_attested(
 
 /// The crate-root-relative module segments of a `crate::`/`self::`/`super::`
 /// path from `source_path`, followed by the path's remaining segments.
-fn rust_relative_path(source_path: &str, segments: &[&str]) -> Option<Vec<String>> {
+fn rust_relative_path(
+    rust: &RustFileIndexV1,
+    source_path: &str,
+    segments: &[&str],
+) -> Option<Vec<String>> {
     let prefix_len = segments
         .iter()
         .take_while(|segment| matches!(**segment, "crate" | "self" | "super"))
         .count();
-    let module = rust_relative_module(&segments[..prefix_len].join("::"), source_path)?;
+    let module = rust_relative_module(rust, &segments[..prefix_len].join("::"), source_path)?;
     let mut path = module
         .split('/')
         .filter(|part| !part.is_empty())
@@ -1710,6 +1801,7 @@ fn unique_named_import<'a>(
 }
 
 fn rust_reexport_visible<T>(
+    rust: &RustFileIndexV1,
     files: &[T],
     binding: &CodeIndexImportEvidenceV1,
     access_index: usize,
@@ -1727,7 +1819,7 @@ where
     let access_path = files[access_index].logical_path();
     let scope_path = files[scope_index].logical_path();
     let (Some(access_root), Some(scope_root)) =
-        (rust_source_root(access_path), rust_source_root(scope_path))
+        (rust.source_root(access_path), rust.source_root(scope_path))
     else {
         return false;
     };
@@ -1852,7 +1944,7 @@ where
         return Ok(());
     }
     let scope_path = files[scope_index].logical_path();
-    let Some(source_root) = rust_source_root(scope_path) else {
+    let Some(source_root) = rust.source_root(scope_path) else {
         return Ok(());
     };
     let Some(relative_scope) = scope_path
@@ -1880,7 +1972,7 @@ where
     let scope = files[scope_index].binding()?;
     let mut bindings = scope.imports().iter().filter(|binding| {
         binding.local_name.as_deref() == Some(exported_name)
-            && rust_reexport_visible(files, binding, access_index, scope_index)
+            && rust_reexport_visible(rust, files, binding, access_index, scope_index)
     });
     let binding = match (bindings.next(), bindings.next()) {
         (Some(binding), None) => binding,
@@ -1899,9 +1991,12 @@ where
                 chain.push(hop);
                 return Ok(());
             };
-            let Some(qualified) =
-                rust_import_qualified_name(&binding.module_specifier, imported_name, scope_path)
-            else {
+            let Some(qualified) = rust_import_qualified_name(
+                rust,
+                &binding.module_specifier,
+                imported_name,
+                scope_path,
+            ) else {
                 chain.push(hop);
                 return Ok(());
             };
@@ -1996,6 +2091,7 @@ where
         let root_path = files[hop.origin_index].logical_path();
         if (target.index == hop.scope_index
             && rust_crate_qualified_name_matches(
+                rust,
                 &hop.qualified,
                 root_path,
                 target_path,
@@ -2013,6 +2109,7 @@ where
             )?
             || hop.import_qualified.as_deref().is_some_and(|qualified| {
                 rust_crate_qualified_name_matches(
+                    rust,
                     qualified,
                     root_path,
                     target_path,
@@ -2058,12 +2155,13 @@ where
         return Ok(false);
     };
     let Some(qualified) =
-        rust_import_qualified_name(&binding.module_specifier, imported_name, scope_path)
+        rust_import_qualified_name(rust, &binding.module_specifier, imported_name, scope_path)
     else {
         return Ok(false);
     };
     let root_path = files[origin_index].logical_path();
     if rust_crate_qualified_name_matches(
+        rust,
         &format!("{qualified}{member}"),
         root_path,
         files[target.index].logical_path(),
@@ -2088,6 +2186,7 @@ where
 }
 
 fn project_import_matches(
+    rust: &RustFileIndexV1,
     binding: &CodeIndexImportEvidenceV1,
     source_path: &str,
     target_path: &str,
@@ -2104,11 +2203,12 @@ fn project_import_matches(
             return false;
         };
         let Some(qualified) =
-            rust_import_qualified_name(&binding.module_specifier, imported_name, source_path)
+            rust_import_qualified_name(rust, &binding.module_specifier, imported_name, source_path)
         else {
             return false;
         };
         return rust_crate_qualified_name_matches(
+            rust,
             &qualified,
             source_path,
             target_path,
@@ -2128,11 +2228,12 @@ fn project_import_matches(
 }
 
 fn rust_import_qualified_name(
+    rust: &RustFileIndexV1,
     module_specifier: &str,
     imported_name: &str,
     source_path: &str,
 ) -> Option<String> {
-    let module = rust_relative_module(module_specifier, source_path)?;
+    let module = rust_relative_module(rust, module_specifier, source_path)?;
     Some(if module.is_empty() {
         imported_name.to_owned()
     } else {
@@ -2140,13 +2241,17 @@ fn rust_import_qualified_name(
     })
 }
 
-fn rust_relative_module(module_specifier: &str, source_path: &str) -> Option<String> {
+fn rust_relative_module(
+    rust: &RustFileIndexV1,
+    module_specifier: &str,
+    source_path: &str,
+) -> Option<String> {
     let module = if module_specifier == "crate" {
         Vec::new()
     } else if let Some(module) = module_specifier.strip_prefix("crate::") {
         module.split("::").collect()
     } else {
-        let source_root = rust_source_root(source_path)?;
+        let source_root = rust.source_root(source_path)?;
         let relative = source_path.strip_prefix(source_root)?.strip_prefix('/')?;
         let source_module = rust_file_module(relative)?;
         let mut module = source_module
@@ -2263,6 +2368,7 @@ where
     // The member's own identity settles nearly every candidate (another
     // crate, another member name) without scanning either file's rows.
     let Some(impl_owner) = rust_inherent_method_owner(
+        rust,
         exported_name,
         member,
         root_path,
@@ -2283,6 +2389,7 @@ where
     let Some(scope_type) = scope.symbols().iter().find(|symbol| {
         relation_target_kind_is_compatible(RelationEdgeKindV1::TypeOf, &symbol.kind)
             && rust_crate_qualified_name_matches(
+                rust,
                 &scope_qualified_type,
                 root_path,
                 scope.logical_path(),
@@ -2328,7 +2435,7 @@ where
         .filter(|binding| {
             binding.is_glob && binding.module_kind == ImportModuleKindV1::ProjectRelative
         })
-        .filter_map(|binding| rust_relative_module(&binding.module_specifier, impl_path))
+        .filter_map(|binding| rust_relative_module(rust, &binding.module_specifier, impl_path))
         .collect::<Vec<_>>();
     for module in &glob_modules {
         if let Some(glob_scope) = rust.module(impl_path, module)
@@ -2373,14 +2480,15 @@ fn rust_method_belongs_to_type_impl(
 /// `Type` is bound by that module's own imports, which file import rows do
 /// not attest.
 fn rust_inherent_method_owner<'a>(
+    rust: &RustFileIndexV1,
     type_name: &str,
     member: &str,
     source_path: &str,
     target_path: &str,
     target_qualified_name: &'a str,
 ) -> Option<&'a str> {
-    let source_root = rust_source_root(source_path)?;
-    if rust_source_root(target_path) != Some(source_root) {
+    let source_root = rust.source_root(source_path)?;
+    if rust.source_root(target_path) != Some(source_root) {
         return None;
     }
     let relative_file = target_path
@@ -2415,15 +2523,16 @@ fn rust_inherent_method_owner<'a>(
 /// reference. Standard Cargo source roots scope the match, so equal module
 /// paths in sibling workspace crates cannot cross-bind.
 fn rust_crate_qualified_name_matches(
+    rust: &RustFileIndexV1,
     reference_path: &str,
     source_path: &str,
     target_path: &str,
     target_qualified_name: &str,
 ) -> bool {
-    let Some(source_root) = rust_source_root(source_path) else {
+    let Some(source_root) = rust.source_root(source_path) else {
         return false;
     };
-    if rust_source_root(target_path) != Some(source_root) {
+    if rust.source_root(target_path) != Some(source_root) {
         return false;
     }
     let Some(symbol_path) = target_qualified_name
@@ -2504,12 +2613,14 @@ fn rust_source_root(path: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        file_qualified_name_matches, rust_crate_qualified_name_matches, rust_import_qualified_name,
+        RustFileIndexV1, file_qualified_name_matches, rust_crate_qualified_name_matches,
+        rust_import_qualified_name,
     };
     use tracedecay_code_extraction::{LanguageExtractor, RustExtractor};
 
     #[test]
     fn rust_crate_qualified_names_stay_inside_their_cargo_source_root() {
+        let rust = &RustFileIndexV1::default();
         let call = RustExtractor
             .extract_artifact(
                 "src/alpha/mod.rs",
@@ -2531,24 +2642,28 @@ mod tests {
                 .any(|node| node.qualified_name == "src/beta/mod.rs::run")
         );
         assert!(rust_crate_qualified_name_matches(
+            rust,
             "outer::beta::run",
             "src/alpha/mod.rs",
             "src/outer/beta/mod.rs",
             "src/outer/beta/mod.rs::run",
         ));
         assert!(!rust_crate_qualified_name_matches(
+            rust,
             "beta::run",
             "crates/one/src/alpha/mod.rs",
             "crates/two/src/beta/mod.rs",
             "crates/two/src/beta/mod.rs::run",
         ));
         assert!(!rust_crate_qualified_name_matches(
+            rust,
             "beta::run",
             "src/bin/tool.rs",
             "src/beta/mod.rs",
             "src/beta/mod.rs::run",
         ));
         assert!(!rust_crate_qualified_name_matches(
+            rust,
             "run",
             "src/main.rs",
             "src/lib.rs",
@@ -2568,8 +2683,10 @@ mod tests {
 
     #[test]
     fn rust_relative_imports_use_the_source_module() {
+        let rust = &RustFileIndexV1::default();
         assert_eq!(
             rust_import_qualified_name(
+                rust,
                 "self::read::nested",
                 "Detail",
                 "crates/tracedecay-contracts/src/feedback/mod.rs",
@@ -2579,6 +2696,7 @@ mod tests {
         );
         assert_eq!(
             rust_import_qualified_name(
+                rust,
                 "super::shared",
                 "Item",
                 "crates/tracedecay-contracts/src/feedback/read.rs",

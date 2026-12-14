@@ -1338,7 +1338,7 @@ const javaSerializationHooks = new Set(['readObject', 'readObjectNoData', 'readR
 
 function reviewableJavaMethod(row) {
   return row.kind === 'method' && !javaSerializationHooks.has(row.name) &&
-    typeof row.signature === 'string' && !/@|\bnative\b/.test(row.signature);
+    typeof row.signature === 'string' && /\bprivate\b/.test(row.signature) && !/@|\bnative\b/.test(row.signature);
 }
 
 // Absence from a sampled graph alone is weak evidence. For this explicit

@@ -955,7 +955,7 @@ impl PythonExtractor {
     /// not a graph symbol, so calls in it (a decorator's `wrapper`, a closure)
     /// belong to the enclosing function, as lambda calls do.
     fn extract_call_sites(state: &mut ExtractionState<'_>, node: TsNode<'_>, fn_node_id: &str) {
-        Self::extract_scoped_calls(state, node, fn_node_id, &HashSet::new());
+        Self::extract_scoped_calls(state, node, fn_node_id, &HashSet::new(), false);
     }
 
     fn binding_names(state: &ExtractionState<'_>, node: TsNode<'_>, names: &mut HashSet<String>) {
@@ -1023,6 +1023,7 @@ impl PythonExtractor {
         node: TsNode<'_>,
         owner: &str,
         inherited: &HashSet<String>,
+        instance_body: bool,
     ) {
         if matches!(node.kind(), "function_definition" | "lambda") {
             let body = node.child_by_field_name("body");
@@ -1030,23 +1031,53 @@ impl PythonExtractor {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
                 if Some(child) != body {
-                    Self::extract_scoped_calls(state, child, owner, inherited);
+                    Self::extract_scoped_calls(state, child, owner, inherited, instance_body);
                 }
             }
             if let Some(body) = body {
                 let mut bound = inherited.clone();
+                Self::local_binding_names(state, body, &mut bound);
+                let mut method = false;
                 if let Some(parameters) = node.child_by_field_name("parameters") {
+                    method = state.class_depth > 0
+                        && node.kind() == "function_definition"
+                        && node
+                            .parent()
+                            .and_then(|block| block.parent())
+                            .is_some_and(|parent| parent.kind() == "class_definition")
+                        && !bound.contains("self")
+                        && parameters
+                            .named_child(0)
+                            .is_some_and(|first| state.node_text(first) == "self");
                     Self::binding_names(state, parameters, &mut bound);
                 }
-                Self::local_binding_names(state, body, &mut bound);
-                Self::extract_scoped_calls(state, body, owner, &bound);
+                Self::extract_scoped_calls(state, body, owner, &bound, method);
             }
             return;
         }
         if node.kind() == "call"
             && let Some(callee) = node.named_child(0)
         {
-            let name = state.node_text(callee).to_owned();
+            // Only a direct, unshadowed receiver has a class-scoped lookup key.
+            let (name, site) = if instance_body
+                && callee.kind() == "attribute"
+                && !callee.has_error()
+                && callee
+                    .child_by_field_name("object")
+                    .is_some_and(|receiver| state.node_text(receiver) == "self")
+                && let Some(token) = callee.child_by_field_name("attribute")
+            {
+                let class = state
+                    .node_stack
+                    .iter()
+                    .skip(1)
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                (format!("{class}::{}", state.node_text(token)), token)
+            } else {
+                (state.node_text(callee).to_owned(), callee)
+            };
             if !name.split('.').next().is_some_and(|head| {
                 inherited.contains(head)
                     && state
@@ -1058,8 +1089,8 @@ impl PythonExtractor {
                     from_node_id: owner.to_owned(),
                     reference_name: name,
                     reference_kind: EdgeKind::Calls,
-                    line: node.start_position().row as u32,
-                    column: node.start_position().column as u32,
+                    line: site.start_position().row as u32,
+                    column: site.start_position().column as u32,
                     file_path: state.file_path.clone(),
                     unmodeled_import: None,
                     argument_count: None,
@@ -1068,7 +1099,7 @@ impl PythonExtractor {
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            Self::extract_scoped_calls(state, child, owner, inherited);
+            Self::extract_scoped_calls(state, child, owner, inherited, instance_body);
         }
     }
 

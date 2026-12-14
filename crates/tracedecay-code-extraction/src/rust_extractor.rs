@@ -1832,7 +1832,10 @@ impl RustExtractor {
                 let child = cursor.node();
                 match child.kind() {
                     "call_expression" => {
-                        if let Some(callee) = child.child_by_field_name("function") {
+                        let callee = child.child_by_field_name("function");
+                        if let Some(callee) =
+                            callee.filter(|node| !node.has_error() && !node.is_missing())
+                        {
                             let member_callee = if callee.kind() == "generic_function" {
                                 callee.child_by_field_name("function").unwrap_or(callee)
                             } else {
@@ -1911,6 +1914,9 @@ impl RustExtractor {
                                     argument_count: Self::argument_count(child),
                                 });
                             }
+                        } else if state.errors.is_empty() {
+                            // A recovered field can have a zero-width name. Keep valid nested calls.
+                            state.errors.push("incomplete Rust call target".to_owned());
                         }
                         Self::extract_call_sites(state, child, fn_node_id, receivers);
                     }
