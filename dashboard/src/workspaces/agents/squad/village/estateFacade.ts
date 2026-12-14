@@ -126,13 +126,17 @@ export function piers(face: T.Object3D, span: number, y: number, h: number, coun
   }
 }
 
-export function cornice(p: T.Object3D, w: number, d: number, y: number, trim: string, bed: string, reach = 0.09) {
+export function cornice(p: T.Object3D, w: number, d: number, y: number, trim: string, bed: string,
+  reach = 0.09, doorwayWidth = 0) {
   box(p, bed, 0, y + 0.018, 0, w + reach, 0.036, d + reach);
   box(p, trim, 0, y + 0.066, 0, w + 2 * reach, 0.06, d + 2 * reach);
-  faces(p, w, d, y, (face, span) => {
+  faces(p, w, d, y, (face, span, index) => {
     const n = Math.max(2, Math.round(span / 0.22));
-    for (let i = 0; i < n; i++)
-      box(face, trim, -span / 2 + (span * (i + 0.5)) / n, -0.03, reach / 2, 0.05, 0.07, reach);
+    for (let i = 0; i < n; i++) {
+      const x = -span / 2 + (span * (i + 0.5)) / n;
+      if (index === 0 && Math.abs(x) < doorwayWidth / 2) continue;
+      box(face, trim, x, -0.03, reach / 2, 0.05, 0.07, reach);
+    }
   });
 }
 

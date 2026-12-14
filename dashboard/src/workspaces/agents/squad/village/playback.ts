@@ -1,4 +1,4 @@
-import { observations, currentHomes } from './history.ts';
+import { areaOf, completed, observations, currentHomes } from './history.ts';
 import { failedCI, workName, workStatus } from './work.ts';
 import type { Actor, FileObservation, ToolObservation } from '../model.ts';
 import type { RecordedActivity } from './activity.ts';
@@ -182,8 +182,51 @@ function replayHomes(actors: readonly Actor[]) {
   return new Map(actors.map((actor) => [actor.id, homes.get(actor.checkout?.id ?? null)!.get(actor.id)!]));
 }
 
+// Allocate in observation order so a seek rebuilds the same reservations as playback.
+function replayLots() {
+  type Slot = { lot: number; place: number };
+  const arrivals = new Map<string, Slot>();
+  const workshops = new Map<string, Slot & { area: string }>();
+  const relocated = new Map<string, Slot>();
+  const next = new Map<string, Slot>();
+  let nextLot = 0;
+  function allocate(checkout: string | null, area: string | null) {
+    const district = JSON.stringify([checkout, area]);
+    const free = next.get(district);
+    const slot = free && free.place < 4 ? free : { lot: nextLot++, place: 0 };
+    next.set(district, { lot: slot.lot, place: slot.place + 1 });
+    return slot;
+  }
+  function reserve(record: Observation, checkout: string | null) {
+    const { actor } = record;
+    const key = JSON.stringify([actor, checkout]);
+    if (!arrivals.has(key)) arrivals.set(key, allocate(checkout, null));
+    if (record.kind !== 'file' || !completed(record.file) || record.file.action === 'delete') return;
+    const source = record.file.checkoutId ?? checkout;
+    const workshop = JSON.stringify([actor, source]);
+    if (workshops.has(workshop)) return;
+    const area = areaOf(record.file.path);
+    workshops.set(workshop, { ...allocate(source, area), area });
+    // A peer's rename can give this resident an area they never edited directly.
+    if (!relocated.has(actor)) relocated.set(actor, { lot: nextLot++, place: 0 });
+  }
+  function position(actor: string, checkout: string | null, area: string | null): Slot {
+    const key = JSON.stringify([actor, checkout]);
+    if (!area) return arrivals.get(key)!;
+    const workshop = workshops.get(key);
+    return workshop?.area === area ? workshop : relocated.get(actor)!;
+  }
+  return { reserve, position };
+}
+
+function recordedCheckout(ids?: ReadonlySet<string>) {
+  return ids?.size === 1 ? ids.values().next().value : undefined;
+}
+
 export function reconstruct(streets: Streets, moments: readonly Moment[], index: number) {
   index = boundedIndex(moments, index, -1);
+  const identities = new Map(streets.flat().map(({ actor }) => [actor.id, actor]));
+  const lots = replayLots();
   const history = new Map<string, {
     records: Map<string, Observation>;
     checkout: { time: number; ids: Set<string> } | null;
@@ -192,6 +235,7 @@ export function reconstruct(streets: Streets, moments: readonly Moment[], index:
   for (let i = 0; i <= index; i++) {
     const moment = moments[i]!;
     for (const record of moment.records) {
+      if (!identities.has(record.actor)) continue;
       const evidence = history.get(record.actor) ?? { records: new Map<string, Observation>(), checkout: null };
       const item = record.kind === 'file' ? record.file : record.tool;
       const key = operationKey(record);
@@ -208,20 +252,21 @@ export function reconstruct(streets: Streets, moments: readonly Moment[], index:
       tasks.add(item.kind);
       activities.set(record.actor, tasks);
     }
+    for (const record of moment.records) {
+      const evidence = history.get(record.actor);
+      if (evidence) lots.reserve(record, recordedCheckout(evidence.checkout?.ids) ?? null);
+    }
   }
-  const identities = new Map(streets.flat().map(({ actor }) => [actor.id, actor]));
-  const rows = [...history].flatMap(([actorId, evidence]) => {
-    const actor = identities.get(actorId);
-    if (!actor) return [];
-    const checkout = evidence.checkout?.ids;
-    const id = checkout?.size === 1 ? checkout.values().next().value : undefined;
+  const rows = [...history].map(([actorId, evidence]) => {
+    const actor = identities.get(actorId)!;
+    const id = recordedCheckout(evidence.checkout?.ids);
     const files: FileObservation[] = [];
     const tools: ToolObservation[] = [];
     for (const record of evidence.records.values()) {
       if (record.kind === 'file') files.push(record.file);
       else tools.push(record.tool);
     }
-    return [{
+    return {
       actor: {
         id: actor.id,
         ...(actor.threadId && { threadId: actor.threadId }),
@@ -239,11 +284,15 @@ export function reconstruct(streets: Streets, moments: readonly Moment[], index:
       active: [],
       requests: 0,
       recorded: [...(activities.get(actor.id) ?? [])],
-    }];
+    };
   });
   const actors = rows.map((row) => row.actor);
   const homes = replayHomes(actors);
-  const planned = assignDistricts(actors, new Map(), homes);
+  const planned = new Map(assignDistricts(actors, new Map(), homes));
+  for (const [actor, address] of planned) {
+    const { lot, place } = lots.position(actor, address.checkoutId, address.area);
+    planned.set(actor, { ...address, lot, place });
+  }
   return arrange(
     rows.map((row) => ({ ...row, home: homes.get(row.actor.id)! })),
     new Map(),

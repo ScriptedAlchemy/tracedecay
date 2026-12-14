@@ -242,7 +242,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.getByRole('button', { name: 'Inspect', exact: true }).click();
     await page.getByText('src/lib.rs:2').click();
     assert.deepEqual(await page.evaluate(() => window.opened), [{
-      kind: 'file', environmentId: 'env', threadId: 'thread', path: 'src/lib.rs', line: 2,
+      kind: 'file', environmentId: 'env', threadId: 'thread', path: 'src/lib.rs',
     }]);
     await page.getByLabel('Decision for this file').fill('Keep this public');
     await page.getByRole('button', { name: 'Save decision' }).click();

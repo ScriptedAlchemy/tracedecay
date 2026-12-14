@@ -1,6 +1,7 @@
 import { Box3, Group, Mesh, Vector3 } from 'three';
 import { expect, it } from 'vitest';
-import type { ToolObservation } from '../model.ts';
+import type { FileObservation, ToolObservation } from '../model.ts';
+import { stationApproach } from './activity.ts';
 import { addressOf, lots } from './geography.ts';
 import { reconstruct, timeline } from './playback.ts';
 import { replayMotion } from './replayMotion.ts';
@@ -12,14 +13,13 @@ const tool = (id: string, second: number, kind: ToolObservation['kind'], checkou
   id, at: new Date(start + second * 1000).toISOString(), kind, status: 'completed', exitCode: 0, checkoutId,
 });
 
-function resident(id: string, tools: ToolObservation[]): Resident {
+function resident(id: string, tools: ToolObservation[], files: FileObservation[] = []): Resident {
   return {
-    actor: { id, name: id, provider: 'codex', parentId: null, link: 'root', status: null, startedAt: null, endedAt: null, tools },
+    actor: { id, name: id, provider: 'codex', parentId: null, link: 'root', status: null, startedAt: null, endedAt: null, tools, files },
     place: 0, active: [], requests: 0,
   };
 }
 
-const centers = lots(3);
 const lead = resident('lead', [
   tool('fmt', 0, 'command'),
   tool('check', 1, 'command'),
@@ -33,13 +33,14 @@ const lead = resident('lead', [
 ]);
 const worker = resident('worker', [tool('peek', -1, 'web_search'), tool('notify', 7, 'message'), tool('inspect', 8, 'file_search')]);
 const streets = [[lead, worker]];
-const moments = timeline(streets.flat());
 type Motion = ReturnType<typeof replayMotion>;
 type Pose = ReturnType<Motion['pose']>;
 
-function renderFrame(motion: Motion, second: number, still = false) {
+function renderFrame(motion: Motion, second: number, still = false, scene = streets) {
+  const moments = timeline(scene.flat());
   const index = moments.findIndex((moment) => moment.time === start + second * 1000);
-  const rows = reconstruct(streets, moments, index).flat();
+  const rows = reconstruct(scene, moments, index).flat();
+  const centers = lots(Math.max(...rows.map((row) => row.lot!)) + 1);
   motion.frame(rows.map((row) => {
     const address = addressOf(row, centers[row.lot!]!);
     return {
@@ -99,6 +100,47 @@ it('holds through another resident’s turn and starts a new station walk at the
   expect(distance(mid, terminal)).toBeGreaterThan(0.2);
   expect(distance(mid, stacks)).toBeGreaterThan(0.2);
   expect(mid.step).not.toBe(0);
+});
+
+it('keeps an idle resident at their own terminal when a checkout neighbor makes their first edit', () => {
+  const editor = resident('editor', [tool('read', -1, 'file_search')], [{
+    id: 'edit', at: new Date(start + 1000).toISOString(), kind: 'file_change',
+    checkoutId: 'main', path: 'ui/screen.tsx', status: 'completed',
+  }]);
+  const shared = [[editor, resident('idle', [tool('build', 0, 'command')])]];
+  const motion = replayMotion();
+  renderFrame(motion, 0, true, shared);
+  const terminal = motion.pose('idle', 0);
+  expect(terminal.busy).toBe(true);
+
+  const rows = renderFrame(motion, 1, false, shared);
+  expect(rows.find((row) => row.actor.id === 'editor')).toMatchObject({
+    recorded: ['file_change'], home: { area: 'ui' },
+  });
+  const idle = rows.find((row) => row.actor.id === 'idle')!;
+  const { house, angle } = addressOf(idle, lots(idle.lot! + 1)[idle.lot!]!);
+  expect(motion.walking('idle')).toBe(false);
+  const resting = motion.pose('idle', 1.2);
+  expect(resting).toEqual({ ...terminal, busy: false });
+  expect(resting).toMatchObject(stationApproach('command', -Math.sign(angle), house));
+});
+
+it('keeps an idle owner with their house when another resident moves its file', () => {
+  const edit: FileObservation = {
+    id: 'edit', at: new Date(start).toISOString(), kind: 'file_change',
+    checkoutId: 'main', path: 'ui/screen.tsx', status: 'completed',
+  };
+  const scene = [[resident('owner', [], [edit]), resident('mover', [], [{
+    ...edit, id: 'move', at: new Date(start + 1000).toISOString(),
+    action: 'rename', previousPath: edit.path, path: 'app/screen.tsx',
+  }])]];
+  const motion = replayMotion();
+  const before = renderFrame(motion, 0, true, scene)[0]!;
+  const owner = renderFrame(motion, 1, false, scene).find((row) => row.actor.id === 'owner')!;
+  expect(owner).toMatchObject({ recorded: [], home: { area: 'app' } });
+  expect(owner.lot).not.toBe(before.lot);
+  const { at } = addressOf(owner, lots(owner.lot! + 1)[owner.lot!]!);
+  expect(motion.pose('owner', 1)).toMatchObject({ x: at.x, z: at.z, busy: false, step: 0 });
 });
 
 it('retargets an interrupted walk from the last drawn position even when the house moves and observations tie', () => {

@@ -6,7 +6,7 @@ type Yard = { id: string; house: Point; at: Point; direction: number; tasks?: re
 type Pose = Point & { turn: number; step: number };
 type Box = { min: Vector2; max: Vector2 };
 type Walk = { from: Pose; curve: CurvePath<Vector2>; duration: number; start?: number };
-type ResidentMotion = { drawn: Pose; target: Pose; working: boolean; walk?: Walk };
+type ResidentMotion = { gate: Point; drawn: Pose; target: Pose; working: boolean; walk?: Walk };
 
 const furnitureClearance = 0.38;
 const shelfFootprintHalfDepth = 0.42;
@@ -122,18 +122,18 @@ export function replayMotion() {
       const prior = residents.get(id);
       const task = tasks?.[0];
       if (!task) {
-        const state = prior ?? { drawn: gate, target: gate, working: false };
-        state.working = false;
-        residents.set(id, state);
+        if (prior && prior.gate.x === gate.x && prior.gate.z === gate.z) prior.working = false;
+        else residents.set(id, { gate, drawn: gate, target: gate, working: false });
         continue;
       }
       const target = { ...stationApproach(task, direction, house), step: 0 };
       if (prior?.target.x === target.x && prior.target.z === target.z) {
+        prior.gate = gate;
         prior.working = true;
         continue;
       }
       const from = prior?.drawn ?? gate;
-      const state: ResidentMotion = { drawn: target, target, working: true };
+      const state: ResidentMotion = { gate, drawn: target, target, working: true };
       if (!still && Math.hypot(from.x - target.x, from.z - target.z) > 1e-6) {
         boxes ??= yards.flatMap(yardBoxes);
         const curve = route(from, target, boxes);

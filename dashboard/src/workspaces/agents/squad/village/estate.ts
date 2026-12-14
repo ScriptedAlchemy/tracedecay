@@ -32,7 +32,7 @@ function sameRoads(previous: WorldMap, next: WorldMap) {
 }
 
 export function estate(canvas: HTMLCanvasElement, seed: number,
-  onRoads?: (roads: readonly (readonly [string, string])[]) => void) {
+  onRoads?: (roads: readonly (readonly [string, string])[], hasBridges: boolean) => void) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
@@ -92,13 +92,21 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   const hits: T.Intersection[] = [];
 
   function frameBuilding(key: string, building: T.Object3D, size: number, gate?: T.Vector3) {
+    // A repository path can share a name with any part of the building.
+    function descendant(name: string) {
+      for (const child of building.children) {
+        const part = child.getObjectByName(name);
+        if (part) return part;
+      }
+    }
     const origin = building.getWorldPosition(v());
     const bounds = new T.Box3().setFromObject(building);
     const top = bounds.max.y - origin.y;
     const center = origin.clone().add(v(0, top * 0.32, 0));
-    const sign = building.getObjectByName('plaque')?.getWorldPosition(v()) ?? origin.clone().add(v(0, size * 1.4, size * 2));
+    const sign = descendant('plaque')?.getWorldPosition(v()) ?? origin.clone().add(v(0, size * 1.4, size * 2));
     sign.y += size * 0.45;
-    const door = building.getObjectByName('threshold')?.localToWorld(v(0, WALK_EYE_HEIGHT, 0)) ?? center;
+    const door = descendant('street-entrance')?.getWorldPosition(v()) ??
+      descendant('threshold')?.localToWorld(v(0, WALK_EYE_HEIGHT, 0)) ?? center;
     anchors.set(key, { origin, sign, door, center, size, top, front: bounds.max.z - origin.z, ...(gate ? { gate } : {}) });
   }
   function render() {
@@ -286,7 +294,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       districts = worldSlots(world, Math.max(6, plots.length), districts);
       const chart = repositoryScene(plots, seed, districts, world);
       horizon(town, seed, 32, [...world.land.values()]);
-      onRoads?.(chart.roads);
+      onRoads?.(chart.routes.map(({ from, to }) => [from, to]), chart.roads.length > 0);
       town.add(chart.root);
       for (const [path, { lot, size, gate }] of chart.sites) frameBuilding(path, lot, size, gate);
       surface = chart.surface;
@@ -302,7 +310,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       // Equal caps keep that absence visible without inventing terrain or roads.
       const chart = atlas(plots.length, seed, v(0, 0, LAND_DEPTH * 0.055), LAND_WIDTH, LAND_DEPTH,
         undefined, { land: new Map(), routes: [] });
-      onRoads?.(chart.roads.map(([a, b]) => [plots[a]!.key, plots[b]!.key]));
+      onRoads?.([], false);
       town.add(chart.surface);
       buildings = group(town);
       for (const [index, plot] of plots.entries()) {

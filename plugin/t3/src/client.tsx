@@ -1,6 +1,6 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspaceActionResult, WorkspacePanelProps, WorkspaceResource } from '@t3tools/plugin-api/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RequestOwner, Squad, MapQuery, GraphQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
@@ -19,17 +19,17 @@ import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
-type PanelState = { selectedId: string | null; focus?: RequestOwner };
+type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
 const panelStateKey = 'tracedecay.workspace.selection';
 const panelLimit = 64;
 
-function restorePanelStates(): Map<string, PanelState> {
+function restorePanelSelections(): Map<string, string> {
   try {
     const entries: unknown = JSON.parse(window.sessionStorage.getItem(panelStateKey) ?? '[]');
     if (Array.isArray(entries)) {
       return new Map(entries.slice(-panelLimit).flatMap(entry =>
         Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string'
-          ? [[entry[0], { selectedId: entry[1] }] as const] : [],
+          ? [[entry[0], entry[1]] as const] : [],
       ));
     }
   } catch {
@@ -38,19 +38,22 @@ function restorePanelStates(): Map<string, PanelState> {
   return new Map();
 }
 
-const panelStates = restorePanelStates();
+const selections = restorePanelSelections();
+const requests = new Map<string, RequestIntent>();
 
-function savePanelState(panel: string, state: PanelState) {
-  panelStates.delete(panel);
-  if (state.selectedId !== null || state.focus) panelStates.set(panel, state);
-  const oldest = panelStates.keys().next();
-  if (panelStates.size > panelLimit && !oldest.done) panelStates.delete(oldest.value);
+function rememberPanelValue<T>(values: Map<string, T>, panel: string, value: T | null) {
+  values.delete(panel);
+  if (value !== null) values.set(panel, value);
+  const oldest = values.keys().next();
+  if (values.size > panelLimit && !oldest.done) values.delete(oldest.value);
+}
+
+function savePanelSelection(panel: string, selectedId: string | null) {
+  // A new selection or revoked access supersedes any outstanding return.
+  requests.delete(panel);
+  rememberPanelValue(selections, panel, selectedId);
   try {
-    // Pending request focus is consumed by a panel remount in this document.
-    const selections = [...panelStates].flatMap(([scope, { selectedId }]) =>
-      selectedId === null ? [] : [[scope, selectedId]],
-    );
-    if (selections.length) window.sessionStorage.setItem(panelStateKey, JSON.stringify(selections));
+    if (selections.size) window.sessionStorage.setItem(panelStateKey, JSON.stringify([...selections]));
     else window.sessionStorage.removeItem(panelStateKey);
   } catch {
     // Keep using the in-memory selection when browser storage is unavailable.
@@ -108,14 +111,28 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   }, [client, environmentId, projectId, threadId]);
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
-  const [returning, setReturning] = useState(() => panelStates.get(panel)?.focus);
-  const [selectedId, select] = useState<string | null>(() => panelStates.get(panel)?.selectedId ?? null);
-  useEffect(() => {
-    if (returning && model) {
-      if (panelStates.get(panel)?.focus === returning) savePanelState(panel, { selectedId });
-      setReturning(undefined);
+  const [returning, setReturning] = useState<RequestOwner>();
+  const [selectedId, select] = useState<string | null>(() => selections.get(panel) ?? null);
+  useLayoutEffect(() => {
+    // Only the returning mount can claim focus. The host may still be resolving the handoff.
+    const request = requests.get(panel);
+    if (!request) return;
+    const restore = () => {
+      requests.delete(panel);
+      setReturning(request.owner);
+    };
+    if (request.completed) {
+      restore();
+      return;
     }
-  }, [returning, model, panel, selectedId]);
+    request.onComplete = restore;
+    return () => {
+      if (request.onComplete === restore) delete request.onComplete;
+    };
+  }, [panel]);
+  useEffect(() => {
+    if (returning && model) setReturning(undefined);
+  }, [returning, model]);
 
   useEffect(() => {
     const scope = { type: 'project' as const, environmentId, projectId };
@@ -170,7 +187,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
             setCanInspect(false);
             select(null);
             setReturning(undefined);
-            savePanelState(panel, { selectedId: null });
+            savePanelSelection(panel, null);
             setWarning('Project evidence is unavailable for this project.');
           } else setWarning(outcome.kind === 'conflict' ? changed : offline);
           return;
@@ -208,14 +225,24 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
 
   const requestAction = workspace?.actions.openResource ?? pageActions?.openRuntimeRequest;
   async function openRequest(owner: RequestOwner) {
-    if (!requestAction || owner.environmentId !== environmentId || owner.projectId !== projectId)
-      throw new Error('This request belongs to a different project.');
-    const result = await requestAction({
-      kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId,
-    });
-    if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
-    if (result.status !== 'completed') throw new Error('T3 could not open this request.');
-    savePanelState(panel, { selectedId, focus: owner });
+    const request: RequestIntent = { owner, completed: false };
+    setReturning(undefined);
+    rememberPanelValue(requests, panel, request);
+    try {
+      if (!requestAction || owner.environmentId !== environmentId || owner.projectId !== projectId)
+        throw new Error('This request belongs to a different project.');
+      const action = await requestAction({
+        kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId,
+      });
+      const result = action.status === 'pending' ? await action.result : action;
+      if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
+      if (result.status !== 'completed') throw new Error('T3 could not open this request.');
+      if (requests.get(panel) !== request || ('returnFocus' in result && result.returnFocus === false)) return;
+      request.completed = true;
+      request.onComplete?.();
+    } finally {
+      if (!request.completed && requests.get(panel) === request) requests.delete(panel);
+    }
   }
 
   function inspectPath(path: string) {
@@ -297,7 +324,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       {...(returning && { returnToRequest: returning })}
       onSelect={id => {
         const next = selectedId === id ? null : id;
-        savePanelState(panel, { selectedId: next });
+        setReturning(undefined);
+        savePanelSelection(panel, next);
         select(next);
       }}
       {...(requestAction && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}

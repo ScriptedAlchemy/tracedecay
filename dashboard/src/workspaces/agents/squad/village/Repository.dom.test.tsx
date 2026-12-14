@@ -351,6 +351,8 @@ it('still navigates when WebGL is unavailable', async () => {
   await at(container, SQUAD);
   await user.click(plot(container, SQUAD + '/SquadView.css'));
   expect(plot(container, SQUAD + '/SquadView.css').getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'Inspect file' })).toBeNull();
+  expect(screen.getByText('Open this checkout in a thread workspace to inspect the file.')).toBeTruthy();
   expect(plots(container).every((button) => !button.hasAttribute('inert') && button.getAttribute('aria-hidden') !== 'true')).toBe(true);
   await user.keyboard('{Escape}');
   await user.click(screen.getByRole('button', { name: '↑ Up' }));
@@ -425,11 +427,76 @@ it('falls back to the flat view, with every plot reachable, when the WebGL conte
   const user = userEvent.setup();
   const { container } = await root();
   await waitFor(() => expect(api.paint).toHaveBeenCalled(), wait);
+  plot(container, VILLAGE).focus();
+  await user.keyboard('{+}');
+  screen.getByRole('button', { name: 'Rotate left' }).focus();
   fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
   await waitFor(() => expect(map(container).getAttribute('data-flat')).toBe('true'));
   expect(api.close).toHaveBeenCalled();
+  expect(document.activeElement).toBe(plot(container, VILLAGE));
   await user.click(plot(container, SQUAD));
   await at(container, SQUAD);
+});
+
+async function startKeyboardWalk() {
+  const api = renderer();
+  api.walk.mockImplementation(() => [{ path: 'b', length: 1, near: 0.2, far: 0.8 }]);
+  gl.estate.mockReturnValue(api);
+  const user = userEvent.setup();
+  const { container } = render(<Harness read={reader(() => ['a/index.ts', 'b/index.ts'])} />);
+  (await screen.findByRole('button', { name: 'Walk' }, wait)).focus();
+  const status = screen.getByRole('status');
+  expect(status.textContent).not.toMatch(/flat|list/i);
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Walk the repository' }));
+  return { api, user, container, status };
+}
+
+it.each([false, true])('hands Walk controls to a keyboard-operable flat plot on WebGL loss (reduced motion %s)', async reduced => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: reduced && query === '(prefers-reduced-motion: reduce)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  }));
+  const { api, user, container, status } = await startKeyboardWalk();
+  if (!reduced) await user.tab();
+  const control = reduced ? screen.getByRole('group', { name: 'Walk the repository' })
+    : screen.getByRole('button', { name: 'Previous road or step left' });
+  expect(document.activeElement).toBe(control);
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockReturnValueOnce(41);
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+  try {
+    fireEvent.keyDown(control, { key: 'ArrowUp' });
+    expect(api.step.mock.lastCall![0].distance).toBeGreaterThan(0);
+    api.step.mockClear();
+    fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
+    expect(cancel).toHaveBeenCalledWith(41);
+  } finally {
+    frame.mockRestore();
+    cancel.mockRestore();
+  }
+  expect(api.close).toHaveBeenCalledOnce();
+  expect(map(container).dataset.flat).toBe('true');
+  expect(screen.getByRole('status')).toBe(status);
+  expect(status.textContent).toMatch(/3D view unavailable.*flat view/i);
+  const folder = plot(container, 'b');
+  expect(document.activeElement).toBe(folder);
+  expect(folder.closest('[inert], [aria-hidden="true"]')).toBeNull();
+  expect(fireEvent.keyDown(folder, { key: 'ArrowUp', repeat: true })).toBe(true);
+  fireEvent.keyUp(folder, { key: 'ArrowUp' });
+  await user.keyboard('{Enter}');
+  await at(container, folder.title);
+  expect(api.step).not.toHaveBeenCalled();
+  expect(api.control).not.toHaveBeenCalled();
+});
+
+it('leaves keyboard focus in search when WebGL is lost during Walk', async () => {
+  const { user, container } = await startKeyboardWalk();
+  const search = screen.getByRole('searchbox');
+  await user.click(search);
+  fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
+  expect(map(container).dataset.flat).toBe('true');
+  expect(document.activeElement).toBe(search);
+  await user.keyboard('index');
+  expect(draft()).toBe('index');
 });
 
 it('walks from the largest districts through later streets without losing the keyboard', async () => {
@@ -760,7 +827,7 @@ it('keeps the occupied district and heading while loading nearby streets without
   expect(titles(container)).toEqual(['12.ts', '13.ts', '14.ts', '15.ts']);
 });
 
-it('keeps the existing street during a pending read, rejects a different checkout and cancels on exit', async () => {
+it.each(['exit', 'WebGL loss'])('keeps the street, rejects a different checkout and cancels a pending read on %s', async reason => {
   const files = Array.from({ length: 16 }, (_, i) => String(i).padStart(2, '0') + '.ts');
   const api = renderer();
   const pose = { x: 1, y: 1, z: 3, bearing: 0.7, tilt: 0.1 };
@@ -784,7 +851,18 @@ it('keeps the existing street during a pending read, rejects a different checkou
   expect(screen.getByRole('status').textContent).toMatch(/street unavailable/i);
   await next();
   await waitFor(() => expect(pending).toHaveLength(2));
-  await user.click(screen.getByRole('button', { name: 'Overview' }));
+  if (reason === 'exit') {
+    await user.click(screen.getByRole('button', { name: 'Overview' }));
+  } else {
+    screen.getByRole('button', { name: 'Walk forward' }).focus();
+    await user.keyboard('{ArrowUp>}');
+    expect(api.control).toHaveBeenLastCalledWith('forward', true);
+    fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
+    expect(document.activeElement).toBe(plot(container, '08.ts'));
+    api.control.mockClear();
+    await user.keyboard('{/ArrowUp}{ArrowUp}');
+    expect(api.control).not.toHaveBeenCalled();
+  }
   expect(pending[1]!.signal.aborted).toBe(true);
   await act(async () => pending[1]!.reply(result));
   expect(street()).toBe('8');

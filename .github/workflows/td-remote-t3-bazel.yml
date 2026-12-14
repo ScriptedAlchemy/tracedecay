@@ -37,7 +37,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: 709bea3a8dc55390478bbddc6ca25047ba08b0bc
+      T3_PIN_SHA: ae911489848eb0775ece8780ee9537dbb4c5cd5d
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -142,6 +142,7 @@ jobs:
         run: |
           pnpm --filter @tracedecay/dashboard exec vitest run src/workspaces/agents/squad --maxWorkers=3
           node --test --test-concurrency=1 plugin/t3/test/panel*.test.mjs \
+            plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs \
             plugin/t3/test/adoptedConsumerPanel.test.mjs plugin/t3/test/villageReplayCases.test.mjs \
             plugin/t3/test/impactSource.test.mjs plugin/t3/test/squad.test.mjs plugin/t3/test/worldGraph.test.mjs
 

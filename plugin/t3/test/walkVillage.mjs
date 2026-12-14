@@ -8,6 +8,17 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
   const folder = target.path.split('/')[0];
 
+  async function activate(control, key = 'Tab') {
+    if (touch) return control.tap();
+    await control.waitFor();
+    const limit = await page.locator('button, a, input, select, textarea, summary, [tabindex]').count();
+    for (let tabs = 0; !await control.evaluate(node => node.matches(':focus')); tabs++) {
+      assert.ok(tabs <= limit, `${control} unreachable by ${key}`);
+      await page.keyboard.press(key);
+    }
+    await page.keyboard.press('Enter');
+  }
+
   async function cross(onBridge) {
     assert.ok(await walk.evaluate(element => element.contains(document.activeElement)));
     let release;
@@ -74,9 +85,12 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   await zone('Gate').locator('.td-walk-sign strong[title="' + folder + '"]').waitFor();
   await choose(button('Map overview', walk));
   assert.equal(await page.locator('.td-estate-map button[data-plot][aria-pressed="true"]').getAttribute('title'), folder);
-  await choose(button('Village'));
-  await choose(requests);
+  const village = button('Village');
+  await activate(village, 'Shift+Tab');
+  await village.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await activate(requests);
+  if (!touch) await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
   const request = page.locator('li.td-squad-request').filter({ has: page.getByText(requestId, { exact: true }) });
   await request.getByRole('button', { name: /Reviewer/ }).waitFor();
-  await choose(button('Open request', request));
+  await activate(button('Open request', request));
 }

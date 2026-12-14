@@ -107,7 +107,7 @@ function casement(p: T.Object3D, c: Palette, x: number, y: number, z: number, w 
 }
 
 function door(p: T.Object3D, c: Palette, z: number, w = 0.32, h = 0.62) {
-  box(p, c.trim, 0, h / 2, z + 0.006, w, h, 0.02);
+  const panel = box(p, c.trim, 0, h / 2, z + 0.006, w, h, 0.02);
   for (const side of [-1, 1]) {
     bevelBox(p, c.trim, side * w * 0.27, h / 2, z + 0.02, w * 0.45, h * 0.95, 0.022);
     box(p, '#392b25', side * w * 0.15, h * 0.28, z + 0.035, w * 0.2, 0.022, 0.008);
@@ -121,6 +121,7 @@ function door(p: T.Object3D, c: Palette, z: number, w = 0.32, h = 0.62) {
   box(p, c.wall, 0, h + 0.03, z + 0.03, w + 0.14, 0.06, 0.07);
   box(p, c.roof, 0, h + 0.08, z + 0.1, w + 0.24, 0.04, 0.2);
   box(p, stone, 0, 0.02, z + 0.08, w + 0.16, 0.04, 0.14);
+  return panel;
 }
 
 function chimney(p: T.Object3D, c: Palette, x: number, z: number, from: number, to: number) {
@@ -524,7 +525,8 @@ function podium(p: T.Group, plan: Plan, c: Palette, stamp: number, y: number, ba
   const depth = front - back;
   const width = 3.7,
     bay = width / 5,
-    recess = 0.34,
+    // A low cornice hides a deeply recessed door from the lantern gate.
+    recess = plan.podium === 1 ? 0.14 : 0.34,
     loggia = depth / 2 - recess;
   const storeys = Array.from({ length: plan.podium }, (_, k) => {
     const storey = group(p, 0, y + k * FLOOR, (front + back) / 2);
@@ -533,8 +535,10 @@ function podium(p: T.Group, plan: Plan, c: Palette, stamp: number, y: number, ba
     faces(storey, width, depth, 0, (face, span, index) =>
       bays(face, span, FLOOR, index % 2 ? 4 : 5, c.trim,
         (b) => (index === 0 && b === 2 ? null : glow(stamp, k * 5 + b, index))));
-    if (k === 0) door(storey, c, loggia, 0.42, FLOOR * 0.68);
-    else {
+    if (k === 0) {
+      const panel = door(storey, c, loggia, 0.42, FLOOR * 0.68);
+      panel.name = 'street-entrance';
+    } else {
       box(storey, c.trim, 0, 0.03, depth / 2 - recess / 2, bay, 0.06, recess);
       casement(storey, c, 0, FLOOR * 0.55, loggia, 0.24, FLOOR * 0.46);
       balustrade(group(storey, 0, 0, depth / 2), bay - 0.06, 0.06, capstone, c.trim);
@@ -546,13 +550,13 @@ function podium(p: T.Group, plan: Plan, c: Palette, stamp: number, y: number, ba
   if (ground && roof) {
     faces(ground, width, depth, 0, (face, span, index) =>
       piers(face, span, 0, plan.podium * FLOOR, index % 2 ? 4 : 5, c.wall, 0.08));
-    roofTerrace(roof, c, width, depth);
+    roofTerrace(roof, c, width, depth, ground === roof ? bay : 0);
   }
   return y;
 }
 
-function roofTerrace(roof: T.Group, c: Palette, width: number, depth: number) {
-  cornice(roof, width, depth, FLOOR - 0.096, c.trim, c.wall, 0.08);
+function roofTerrace(roof: T.Group, c: Palette, width: number, depth: number, doorwayWidth: number) {
+  cornice(roof, width, depth, FLOOR - 0.096, c.trim, c.wall, 0.08, doorwayWidth);
   const rail = group(roof, 0, FLOOR, depth / 2 - 0.06);
   const stairClearance = 0.98;
   const span = width / 2 - 0.23 - stairClearance;

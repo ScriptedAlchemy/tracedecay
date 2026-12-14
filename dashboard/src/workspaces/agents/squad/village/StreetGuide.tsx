@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { homeFor, houseNames } from './history.ts';
 import { checkoutLabel } from './work.ts';
 import { actorLabel } from '../model.ts';
@@ -86,6 +86,18 @@ export function StreetGuide({
   const first = Math.floor((index - area.first) / 8) * 8;
   const pending = pages.filter((p) => p.requests);
   const active = pages.filter((p) => p.active);
+  const currentStreet = useRef<HTMLButtonElement>(null);
+  const restoreStreetFocus = useRef(false);
+  const nextRequestRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      restoreStreetFocus.current = button === button.ownerDocument.activeElement;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!pending.length && restoreStreetFocus.current) currentStreet.current?.focus();
+    restoreStreetFocus.current = false;
+  }, [pending.length]);
   const jump = (list: typeof pages) => walk((list.find((p) => p.index > index) ?? list[0]!).index);
   return (
     <nav className="td-streets" aria-label="Street directory">
@@ -116,7 +128,7 @@ export function StreetGuide({
           </button>
         )}
         {pending.length > 0 && (
-          <button type="button" className="td-streets-alert" onClick={() => jump(pending)}>
+          <button ref={nextRequestRef} type="button" className="td-streets-alert" onClick={() => jump(pending)}>
             Next request
           </button>
         )}
@@ -129,6 +141,7 @@ export function StreetGuide({
             <button
               type="button"
               key={page.index}
+              ref={index === page.index ? currentStreet : null}
               aria-label={label}
               aria-current={index === page.index ? 'location' : undefined}
               title={label + ' · ' + page.rows.map((r) => actorLabel(r.actor, discriminators)).join(', ')}
