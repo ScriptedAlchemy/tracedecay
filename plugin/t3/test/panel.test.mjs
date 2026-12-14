@@ -286,6 +286,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
       assert.equal(fileRead.input.path,'src/lib.rs');
       assert.equal(fileRead.scope.threadId,'thread');
       await tools.locator(':scope > summary').click();
+      await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Inspect file');
       await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
       await button('Branches').click();
       await estate.getByRole('button',{name:/old-work/}).click();

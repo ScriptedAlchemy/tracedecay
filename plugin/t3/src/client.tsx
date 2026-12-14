@@ -66,6 +66,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const activity = workspace?.activity;
   const inspect = useRef<((path: string) => void) | null>(null);
   const tools = useRef<HTMLDetailsElement | null>(null);
+  const inspectionOrigin = useRef<HTMLElement | null>(null);
   const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
@@ -194,11 +195,25 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   }
 
   function inspectPath(path: string) {
-    if (tools.current) tools.current.open = true;
-    inspect.current?.(path);
+    const drawer = tools.current;
+    if (!drawer || !inspect.current) return;
+    const origin = drawer.ownerDocument.activeElement;
+    inspectionOrigin.current = origin instanceof HTMLElement && !drawer.contains(origin) &&
+      drawer.closest('.td-project-world')?.contains(origin) ? origin : null;
+    drawer.open = true;
+    inspect.current(path);
   }
 
-  const utilities = workspace && <details className="td-world-tools" ref={tools}>
+  const utilities = workspace && <details className="td-world-tools" ref={tools}
+    onToggle={event => {
+      const drawer = event.currentTarget;
+      if (event.target !== drawer || drawer.open) return;
+      const origin = inspectionOrigin.current;
+      inspectionOrigin.current = null;
+      const { activeElement, body } = drawer.ownerDocument;
+      if (origin?.isConnected && (drawer.contains(activeElement) || activeElement === body))
+        origin.focus({ preventScroll: true });
+    }}>
     <summary>Tools</summary>
     <div className="td-world-tools-content">
       {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}

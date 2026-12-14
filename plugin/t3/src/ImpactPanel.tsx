@@ -5,6 +5,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'reac
 import { Review } from './curation/Review.tsx';
 import { Retraction } from './Retraction.tsx';
 import { decisionDomain, readImpact, remember } from './impact.ts';
+import { openImpactSource, type SourceActions, type SourceTarget } from './impactSource.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
 
@@ -19,9 +20,9 @@ const status = {
   missing: 'The source is missing, excluded or outside the supported file limits.',
   unindexed: 'This file could not be indexed.',
 };
-type OpenFile = (path: string, line?: number) => void;
+type SourceNotice = { analysis: Ready; changed: boolean; message: string };
 
-function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
+function Candidates({ analysis, open }: { analysis: Ready; open: (target: SourceTarget) => void }) {
   const { coverage } = analysis;
   const ambiguous = analysis.selection === 'symbol_ambiguous';
   const missing = analysis.selection === 'symbol_not_found';
@@ -39,8 +40,9 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
           ? <p>Test attribution exceeded its work budget.</p>
           : entries.length === 0 ? <p>No candidates in this snapshot.</p>
           : <ul>{entries.map(row => <li key={JSON.stringify(row)}>
-            <button type="button" className="td-impact-entry" onClick={() => open(row.path, row.line)}>
+            <button type="button" className="td-impact-entry" onClick={() => open(row)}>
               {row.name} <code>{row.path}:{row.line}</code>
+              {row.path !== analysis.path && <small> · Current file, line may have moved</small>}
             </button>
           </li>)}</ul>}
       </section>;
@@ -55,7 +57,8 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
   </>;
 }
 
-export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope' | 'actions'> & {
+export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope'> & {
+  actions: SourceActions;
   inspectFile: Ref<(path: string) => void>;
   work: readonly LinkedWork[];
 }) {
@@ -72,18 +75,28 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const [pending, setPending] = useState<Pending>();
   const [feedbackLocked, setFeedbackLocked] = useState(false);
   const [message, setMessage] = useState('');
+  const [source, setSource] = useState<SourceNotice>();
   const [busy, setBusy] = useState<'read' | 'save'>();
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   const analysis = report?.analysis;
   const canSave = client.commandAvailability(identity, decisionDomain.localId, remember, scope).available;
 
-  function open(path: string, line?: number) {
-    const result = actions.openResource({
-      kind: 'file', environmentId: scope.environmentId, threadId: scope.threadId,
-      path, ...(line !== undefined && { line }),
-    });
-    if (result.status !== 'completed') setMessage('This file is unavailable in the current conversation.');
+  async function open(target: SourceTarget) {
+    if (analysis?.state !== 'ready') return;
+    const request = { analysis, changed: target === 'current', message: 'Opening file…' };
+    setSource(request);
+    const result = await openImpactSource(actions, scope, analysis, target);
+    const reason = result.status === 'refused' ? result.reason : undefined;
+    const changed = reason === 'source-changed' &&
+      target !== 'current' && target.path === analysis.path;
+    const message = changed || (request.changed && result.status === 'completed')
+      ? 'This file changed after inspection. Inspect again to refresh its locations.'
+      : result.status === 'completed' ? ''
+      : reason === 'scope-mismatch' ? 'T3 could not verify the inspected checkout.'
+      : reason === 'permission-denied' ? 'T3 denied access to this file.'
+      : 'This file is unavailable in the current conversation.';
+    setSource(previous => previous === request ? { analysis, changed: changed || request.changed, message } : previous);
   }
 
   useImperativeHandle(inspectFile, () => (file) => {
@@ -112,6 +125,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     const controller = new AbortController();
     active.current = controller;
     setBusy('read');
+    setSource(undefined);
     setReport(undefined);
     setMessage('Inspecting the current worktree…');
     try {
@@ -203,7 +217,16 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
       {busy === 'read' && <button type="button" onClick={() => { active.current?.abort(); setMessage('Cancelled.'); }}>Cancel</button>}
     </form>
     {message && <p role="status">{message}</p>}
-    {analysis && (analysis.state === 'ready' ? <Candidates analysis={analysis} open={open} /> : <p>{status[analysis.state]}</p>)}
+    {analysis && (analysis.state === 'ready' ? <>
+      <button type="button" onClick={() => void open({ path: analysis.path })}>Open inspected file</button>
+      {!actions.openSource && <p>This version of T3 opens current files without checking the snapshot.</p>}
+      {source?.analysis === analysis && <>
+        {source.message && <p role="status">{source.message}</p>}
+        {source.changed && actions.openSource &&
+          <button type="button" onClick={() => void open('current')}>Open current file</button>}
+      </>}
+      <Candidates analysis={analysis} open={open} />
+    </> : <p>{status[analysis.state]}</p>)}
     {checks && <section>
       <strong>Linked pull request checks</strong>
       {checks.state === 'observed' ? <>
@@ -220,7 +243,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     {report && <section>
       <strong>Project decisions</strong>
       <Review report={report} scope={scope} container={container} disabled={!!busy || !!pending}
-        openFile={open} lockInspection={setFeedbackLocked}
+        openFile={path => void open({ path })} lockInspection={setFeedbackLocked}
         invalidateInspection={notice => { setReport(undefined); setMessage(notice); }} />
       <Retraction report={report} scope={scope} disabled={!!busy || !!pending || feedbackLocked}
         lock={setFeedbackLocked} invalidate={notice => { setReport(undefined); setMessage(notice); }} />
