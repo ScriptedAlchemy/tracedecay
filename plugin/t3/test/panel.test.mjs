@@ -184,7 +184,14 @@ test('emitted workspace panel retries an uncertain decision with its original co
     const explore = page.locator('.td-town-world-menus').getByText('Explore', { exact: true });
     await explore.waitFor();
     assert.equal(await visit.isVisible(), false, 'exploration controls stay in their closed world menu');
-    assert.deepEqual(await page.evaluate(() => window.reads.filter(r=>r.operation!=='checkout-map').map(r=>r.operation)), ['squad']);
+    // A slow first render can span a background refresh. Exploration stays idle
+    // until requested, and every subsequent roster read must reuse its revision.
+    const initial = await page.evaluate(() => window.reads.filter(r => r.operation !== 'checkout-map'));
+    assert.equal(initial[0].operation, 'squad');
+    for (const read of initial.slice(1)) {
+      assert.equal(read.operation, 'squad');
+      assert.equal(read.input.knownRevision, 1);
+    }
     assert.equal(await button('Watch').isDisabled(), true);
     await button('Replay').click();
     await page.locator('.td-town-playback').getByText('src/lib.rs').waitFor();
