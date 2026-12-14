@@ -39,17 +39,29 @@ export function paper(width: number, height: number, seed: number) {
 
 export function skyline(castle = true) {
   const { c, dab, wash, random: r, finish } = paper(1536, 640, 518);
-  c.fillStyle = wash(['#65b6c5', '#ffebb4', '#f7cb90', '#8ba597']);
+  c.fillStyle = wash(['#659fd4', '#b4d4ed', '#eee8d6', '#c1d0c5']);
   c.fillRect(0, 0, 1536, 640);
-  for (let j = 0; j < 25; j++) {
+  for (let j = 0; j < 18; j++) {
     const x = r() * 1536,
       y = r() * 280;
-    for (let i = 0; i < 23; i++)
-      dab('#fff4da45', x + r() * 260, y + r() * 26, 15 + r() * 76, 2 + r() * 11, -0.04);
+    for (let i = 0; i < 12; i++) {
+      const px = x + r() * 210, py = y + r() * 30;
+      const w = 18 + r() * 55, h = 8 + r() * 23;
+      c.save();
+      c.translate(px, py);
+      c.scale(w, h);
+      const cloud = c.createRadialGradient(0, -0.2, 0.08, 0, 0, 1);
+      cloud.addColorStop(0, '#fffaf2ed');
+      cloud.addColorStop(0.5, '#fffaf2c7');
+      cloud.addColorStop(0.8, '#fff9ee63');
+      cloud.addColorStop(1, '#fff9ee00');
+      dab(cloud, 0, 0, 1);
+      c.restore();
+    }
   }
   for (let j = 0; j < 5; j++) {
-    const y = 218 + 69 * j;
-    c.fillStyle = wash([['#b5bea9', '#9fb7ae', '#7aa7a2', '#447d7a', '#235b57'][j]!, '#ffdc9a'], y - 50, 253);
+    const y = 265 + 61 * j;
+    c.fillStyle = wash([['#b4c5d7', '#9bb8c6', '#88a6ad', '#72958b', '#668577'][j]!, '#d7d7b4'], y - 50, 253);
     c.beginPath();
     c.moveTo(-2, 640);
     for (let x = 0; x < 1540; x++) {
@@ -86,7 +98,7 @@ export function skyline(castle = true) {
       }
     }
   }
-  return finish();
+  return finish(3);
 }
 
 export function meadow() {

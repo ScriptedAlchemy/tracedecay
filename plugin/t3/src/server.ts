@@ -37,7 +37,7 @@ import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
-import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
+import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -80,13 +80,17 @@ function bounded(thread: ThreadSummary) {
     const history = actors.flatMap(({ id, files, tools }) => [
       ...(files ?? []).map(event => ({ id, event })), ...(tools ?? []).map(event => ({ id, event })),
     ]);
+    const previouslyIncomplete = new Set(actors.filter(actor => actor.historyIncomplete).map(actor => actor.id));
+    const recordedActors = new Set(history.map(row => row.id));
     const fileCount = history.filter(({ event }) => 'path' in event).length;
     const toolCount = history.length - fileCount;
     const fileGap = 'Some file history exceeded the thread display budget.';
     const toolGap = 'Some tool history exceeded the thread display budget.';
     if (fileCount) gaps.push(fileGap);
     if (toolCount) gaps.push(toolGap);
-    if (history.length) actors.splice(0, actors.length, ...actors.map(({ files: _files, tools: _tools, ...actor }) => actor));
+    if (history.length) actors.splice(0, actors.length, ...actors.map(({ files: _files, tools: _tools, ...actor }) => ({
+      ...actor, ...(recordedActors.has(actor.id) && { historyIncomplete: true as const }),
+    })));
     const root = actors[0];
     const work = [...(root?.work ?? [])];
     if (root?.work) actors[0] = { ...root, work };
@@ -140,6 +144,23 @@ function bounded(thread: ThreadSummary) {
       }
       for (const [index, files] of filesByActor) actors[index] = { ...actors[index]!, files: files.reverse() };
       for (const [index, tools] of toolsByActor) actors[index] = { ...actors[index]!, tools: tools.reverse() };
+      for (const [index, actor] of actors.entries()) {
+        if (previouslyIncomplete.has(actor.id)) continue;
+        const held = [...(actor.files ?? []).filter(file => file.kind === 'file_change'), ...(actor.tools ?? [])];
+        const key = (event: FileObservation | ToolObservation) => JSON.stringify([event.id, 'path' in event ? event.path : null]);
+        const keys = new Set(held.map(key));
+        const times = held.map(event => Date.parse(event.at));
+        const first = Math.min(...times), last = Math.max(...times);
+        const hole = history.some(({ id, event }) => id === actor.id &&
+          (!('path' in event) || event.kind === 'file_change') && !keys.has(key(event)) &&
+          Date.parse(event.at) >= first && Date.parse(event.at) <= last);
+        // A clean retained prefix/suffix still supports adjacent journeys. A
+        // skipped event inside that window makes their ordering unknown.
+        if (!hole) {
+          const { historyIncomplete: _incomplete, ...complete } = actor;
+          actors[index] = complete;
+        }
+      }
       if (fileCount && filesRetained === fileCount) gaps.splice(gaps.indexOf(fileGap), 1);
       if (toolCount && toolsRetained === toolCount) gaps.splice(gaps.indexOf(toolGap), 1);
     }
@@ -381,6 +402,29 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
     .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
 }));
 
+const decodeGraph = Schema.decodeUnknownEffect(RepositoryGraph);
+function unavailableGraph(input: { readonly checkoutId: string; readonly head: string | null }): typeof RepositoryGraph.Type {
+  return { checkoutId: input.checkoutId, head: input.head, generation: null, observedAt: Date.now(),
+    state: 'unavailable', nodes: [], edges: [], coverage: {
+      filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: false,
+      limitations: ['TraceDecay graph evidence is unavailable for this checkout.'],
+    } };
+}
+const projectWorldGraph = implementFeatureOperation(projectGraph, Effect.fn('TraceDecay.projectWorldGraph')(function* (input) {
+  const { queryProjectRoot, scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'project' || !queryProjectRoot) return unavailableGraph(input);
+  return yield* queryProjectRoot('project', 'engine', { worldGraph: { ...input, environmentId: scope.environmentId } })
+    .pipe(Effect.flatMap(decodeGraph), Effect.map(graph => graph.checkoutId === input.checkoutId && graph.head === input.head
+      ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
+}));
+const checkoutWorldGraph = implementFeatureOperation(threadGraph, Effect.fn('TraceDecay.checkoutWorldGraph')(function* (input) {
+  const { queryProjectWorker, scope } = yield* FeatureInvocation;
+  if (!queryProjectWorker) return unavailableGraph(input);
+  return yield* queryProjectWorker('project', 'engine', { worldGraph: { ...input, environmentId: scope.environmentId } })
+    .pipe(Effect.flatMap(decodeGraph), Effect.map(graph => graph.checkoutId === input.checkoutId && graph.head === input.head
+      ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
+}));
+
 const modelChoices = implementFeatureOperation(generationModels, Effect.fn('TraceDecay.modelChoices')(function* () {
   const { generationModels } = yield* FeatureInvocation;
   // One unsupported model ID must not hide other usable choices.
@@ -397,7 +441,7 @@ export const featurePlugin = {
     hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph,
     codeQuery, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
     hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
 } satisfies ServerFeaturePlugin;

@@ -83,7 +83,9 @@ export type FolderTier = (typeof tiers)[number]['tier'];
 // structure counts never shrink as a folder grows, and all of them reach a fixed limit.
 export function folderPlan(files: number) {
   const { tier, towers, annexes, terraces, podium, wings, footprint } = tiers.find(({ min }) => files >= min)!;
-  const tallest = files < 100 ? 0 : Math.min(22, Math.round(7 + 3 * Math.log2(files / 100)));
+  // Density grows into a village quarter instead of a modern high-rise skyline.
+  // Keep the same monotonic, bounded file-count mapping and structure thresholds.
+  const tallest = files < 100 ? 0 : Math.min(8, Math.round(3 + Math.log2(files / 100)));
   return {
     tier,
     floors: towers.map((share) => Math.max(3, Math.round(tallest * share))),

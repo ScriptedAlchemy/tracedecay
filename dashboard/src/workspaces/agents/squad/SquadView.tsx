@@ -635,7 +635,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             {mode === 'repository' && projectWork?.readMap ? (
               <Repository survey={survey} departure={departure}
                 operator={projectWork.operator} travellerId={selectedId ?? projectWork.currentActorId}
-                inspect={projectWork.inspectPath} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
+                inspect={projectWork.inspectPath} readGraph={projectWork.readGraph} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
                 deliveryFocus.current = id;
                 depart(undefined);
                 survey.reset();

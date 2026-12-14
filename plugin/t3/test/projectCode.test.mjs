@@ -10,6 +10,7 @@ import { PluginOperationJson } from '@t3tools/contracts';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
+import { RepositoryGraph } from '../src/core/survey.ts';
 
 const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
@@ -53,6 +54,39 @@ async function fixture(t) {
 
 const names = result => result.nodes.map(node => node.name);
 const groupNames = (result, key) => result.symbolGroups[0][key].map(id => result.nodes.find(node => node.id === id).name);
+
+test('repository world graph retains real native call and import evidence across a dirty checkout update', async t => {
+  const { root, reader, run, git } = await fixture(t);
+  git('-C', root, 'add', '.');
+  git('-C', root, 'commit', '-qm', 'graph fixture');
+  const environmentId = 'world-native-fixture';
+  const input = { paths: ['src', 'lib.rs'], environmentId,
+    checkoutId: createHash('sha256').update(JSON.stringify([environmentId, root])).digest('hex'),
+    head: git('-C', root, 'rev-parse', 'HEAD').toString().trim() };
+  const decode = Schema.decodeUnknownSync(RepositoryGraph);
+  const outline = await run({ operation: 'symbols', filePath: symbol.filePath });
+  const greet = outline.nodes.find(node => node.name === 'greet');
+  const first = decode(await reader.query(null, { worldGraph: input }));
+  assert.equal(first.state, 'partial');
+  assert.ok(first.nodes.some(node => node.id === greet.id && node.path === symbol.filePath));
+  const byId = new Map(first.nodes.map(node => [node.id, node]));
+  assert.ok(first.edges.some(edge => edge.kind === 'calls' && edge.target === greet.id &&
+    byId.get(edge.source)?.path === 'src/use.ts'));
+  assert.ok(first.edges.some(edge => edge.kind === 'imports' && edge.authority === 'module_resolved' &&
+    byId.get(edge.source)?.path === 'src/use.ts' && byId.get(edge.target)?.path === symbol.filePath));
+  assert.ok(first.edges.every(edge => ['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'module_resolved'].includes(edge.authority)));
+  assert.equal(first.coverage.filesIndexed, 4);
+  assert.equal((await reader.query(null, { worldGraph: input })).generation, first.generation);
+  await writeFile(join(root, symbol.filePath), 'export function renamed() {}\n');
+  const changed = decode(await reader.query(null, { worldGraph: input }));
+  assert.equal(changed.state, 'partial');
+  assert.notEqual(changed.generation, first.generation);
+  assert.ok(!changed.nodes.some(node => node.id === greet.id));
+  assert.ok(!changed.edges.some(edge => edge.source === greet.id || edge.target === greet.id));
+  const stale = decode(await reader.query(null, { worldGraph: { ...input, head: '0'.repeat(40) } }));
+  assert.equal(stale.state, 'stale');
+  assert.deepEqual(stale.edges, []);
+});
 
 test('project queries preserve native symbol and call evidence, UTF-16 locations and shortest routes', async t => {
   const { run, reader } = await fixture(t);

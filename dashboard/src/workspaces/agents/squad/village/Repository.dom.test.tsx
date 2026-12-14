@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Actor, MapQuery, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import type { Actor, GraphQuery, MapQuery, ProjectWork, RepositoryEntry, RepositoryGraph, RepositorySurvey } from '../model.ts';
 import { homeFor } from './history.ts';
 import { Repository, useSurvey } from './Repository.tsx';
 
@@ -101,12 +101,21 @@ const listing = (directory: string) =>
     ),
   ].sort();
 
-function Harness({ read, stale = false, snapshot, scope = 'tracedecay', inspect }: {
+const graphReader = async ({ paths, checkoutId, head }: GraphQuery): Promise<RepositoryGraph> => ({
+  checkoutId, head, generation: 'fixture-graph', observedAt: 100, state: 'partial',
+  nodes: paths.map(path => ({ id: path, path, kind: 'file' })),
+  edges: paths.slice(1).map((path, index) => ({ id: 'fixture-edge-' + index, source: paths[index]!, target: path,
+    kind: 'imports', authority: 'module_resolved' })),
+  coverage: { filesListed: paths.length, filesIndexed: paths.length, unresolved: 0, truncated: false, limitations: [] },
+});
+
+function Harness({ read, stale = false, snapshot, scope = 'tracedecay', inspect, readGraph = graphReader }: {
   read: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   stale?: boolean; snapshot?: 'historical'; scope?: string; inspect?: (path: string) => void;
+  readGraph?: ProjectWork['readGraph'];
 }) {
   const state = useSurvey(read, stale, 'files');
-  return <Repository survey={state} scope={scope} people={[]} visit={vi.fn()} stale={stale} snapshot={snapshot} inspect={inspect} />;
+  return <Repository survey={state} scope={scope} people={[]} visit={vi.fn()} stale={stale} snapshot={snapshot} inspect={inspect} readGraph={readGraph} />;
 }
 const reader = (files: () => readonly string[] = () => FILES) =>
   vi.fn(async (query: MapQuery, _signal: AbortSignal) => survey(files(), query));
@@ -400,12 +409,12 @@ it('crosses only a connected bridge and restores keyboard focus to the new addre
   const { container } = await root(read);
   plot(container, SQUAD).focus();
   await user.keyboard('{+}');
-  expect(screen.getAllByRole('button', { name: /Cross bridge to/ })).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: /Follow connection to/ })).toHaveLength(1);
   const before = read.mock.calls.length;
-  await user.click(screen.getByRole('button', { name: 'Cross bridge to village' }));
+  await user.click(screen.getByRole('button', { name: 'Follow connection to village' }));
   expect(api.focus).toHaveBeenLastCalledWith(VILLAGE);
   expect(document.activeElement).toBe(plot(container, VILLAGE));
-  await user.click(screen.getByRole('button', { name: 'Cross bridge to squad' }));
+  await user.click(screen.getByRole('button', { name: 'Follow connection to squad' }));
   expect(document.activeElement).toBe(plot(container, SQUAD));
   expect(read).toHaveBeenCalledTimes(before);
 });
@@ -456,7 +465,7 @@ it('keeps street characters in the surveyed checkout, branch and workshop as evi
   const cast = vi.fn();
   gl.estate.mockReturnValue({ ...renderer(), cast });
   const query = { directory: '', offset: 0, branches: false };
-  const value = survey(['gate.ts', 'shop/a.ts'], query);
+  const value = survey(['gate.ts', 'shop/a.ts', 'side.ts'], query);
   const state = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
   function resident(id: string, path: string, checkout = 'main', branch = 'main') {
     const actor: Actor = {
@@ -472,7 +481,7 @@ it('keeps street characters in the surveyed checkout, branch and workshop as evi
   ];
   const panel = (people: typeof other, travellerId: string) =>
     <Repository survey={state} scope="project" stale={false} people={people} travellerId={travellerId}
-      departure="main" visit={vi.fn()} />;
+      departure="main" visit={vi.fn()} readGraph={graphReader} />;
   const { rerender, container } = render(panel([
     ...other, resident('lead', 'gate.ts'), resident('keeper', 'shop/a.ts'),
   ], 'lead'));
@@ -480,7 +489,7 @@ it('keeps street characters in the surveyed checkout, branch and workshop as evi
   expect(cast.mock.lastCall?.[0].map((p: { threadId: string }) => p.threadId)).toEqual(['thread-lead', 'thread-keeper']);
   rerender(<Repository survey={state} scope="project" stale={false}
     people={[resident('lead', 'gate.ts'), resident('keeper', 'shop/a.ts')]} travellerId="keeper"
-    operator={{ actorId: 'lead', state: 'repository' }} departure="main" visit={vi.fn()} />);
+    operator={{ actorId: 'lead', state: 'repository' }} departure="main" visit={vi.fn()} readGraph={graphReader} />);
   expect(container.querySelector('[data-character="traveller"]')?.textContent).toBe('You · lead');
   expect(cast.mock.lastCall?.[0][0]).toMatchObject({ threadId: 'thread-lead', action: 'repository' });
   rerender(panel(other, 'other'));
@@ -500,7 +509,7 @@ it('holds a walk offline without exposing the old road or resuming it in another
   const panel = (stale: boolean, checkoutId = 'main') => {
     const value = !stale ? { ...data, checkoutId } : undefined;
     const survey = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
-    return <Repository survey={survey} scope="project" stale={stale} people={[]} visit={vi.fn()} />;
+    return <Repository survey={survey} scope="project" stale={stale} people={[]} visit={vi.fn()} readGraph={graphReader} />;
   };
   const { rerender, container } = render(panel(false));
   const user = userEvent.setup();
@@ -513,11 +522,11 @@ it('holds a walk offline without exposing the old road or resuming it in another
   expect(sign()).toBeUndefined();
   expect(screen.getByText(/Walk paused until/)).toBeTruthy();
   rerender(panel(false));
-  expect(sign()).toBe(target);
+  await waitFor(() => expect(sign()).toBe(target));
   rerender(panel(true));
   rerender(panel(false, 'other'));
   expect(sign()).toBeUndefined();
-  expect(screen.getByRole('button', { name: 'Walk' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'Walk' })).toBeTruthy();
 });
 
 it('free roams into a folder, inspects its exact file and restores the parent pose without another source query', async () => {
@@ -659,7 +668,7 @@ it('preserves initial guided departure and clears both modes on real scope chang
   const query = { directory: '', offset: 0, branches: false };
   const value = survey(['one.ts', 'two.ts'], query);
   const state = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
-  const panel = (scope: string) => <Repository survey={state} scope={scope} departure="main" stale={false} people={[]} visit={vi.fn()} />;
+  const panel = (scope: string) => <Repository survey={state} scope={scope} departure="main" stale={false} people={[]} visit={vi.fn()} readGraph={graphReader} />;
   const user = userEvent.setup();
   const view = render(panel('project-a'));
   const guided = await screen.findByRole('group', { name: 'Walk the repository' });
@@ -679,4 +688,34 @@ it('preserves initial guided departure and clears both modes on real scope chang
   view.rerender(panel('project-c'));
   await waitFor(() => expect(map(view.container).getAttribute('data-roaming')).toBe('false'));
   expect(screen.queryByRole('group', { name: 'Walk the repository' })).toBeNull();
+});
+
+it('clears old graph roads across project changes and ignores a late reply for the previous project', async () => {
+  const query = { directory: '', offset: 0, branches: false };
+  const value = survey(['one.ts', 'two.ts'], query);
+  const state = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
+  const pending: { query: GraphQuery; signal: AbortSignal; resolve: (graph: RepositoryGraph) => void }[] = [];
+  const readGraph: NonNullable<ProjectWork['readGraph']> = (query, signal) =>
+    new Promise(resolve => pending.push({ query, signal, resolve }));
+  const panel = (scope: string) => <Repository survey={state} scope={scope} stale={false} people={[]} visit={vi.fn()} readGraph={readGraph} />;
+  async function reply(index: number, kind: string) {
+    const request = pending[index]!;
+    const graph = await graphReader(request.query);
+    await act(async () => request.resolve({ ...graph, edges: graph.edges.map(edge => ({ ...edge, kind })) }));
+  }
+  const view = render(panel('project-a'));
+  await waitFor(() => expect(pending).toHaveLength(1));
+  await reply(0, 'first-project relation');
+  expect(screen.getByText('first-project relation')).toBeTruthy();
+  view.rerender(panel('project-b'));
+  await waitFor(() => expect(pending).toHaveLength(2));
+  expect(screen.queryByText('first-project relation')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Walk' })).toBeNull();
+  view.rerender(panel('project-c'));
+  await waitFor(() => expect(pending).toHaveLength(3));
+  expect(pending[1]!.signal.aborted).toBe(true);
+  await reply(2, 'current-project relation');
+  await reply(1, 'retired-project relation');
+  expect(screen.getByText('current-project relation')).toBeTruthy();
+  expect(screen.queryByText('retired-project relation')).toBeNull();
 });

@@ -1,19 +1,61 @@
 import * as T from 'three';
-import { ball, box, group, point, tau, v } from './models.ts';
+import { ball, box, disc, group, point, tau, v } from './models.ts';
 import { bridgeBay, bridgePost, rockShelves } from './waterfront.ts';
+import { bridgeArch, cobbledStrip } from './stonework.ts';
+import { canopyTree } from './vegetation.ts';
+import { brush } from './paint.ts';
 import type { region } from './region.ts';
 import type { GroundFace } from './walking.ts';
+import type { RoadGrade } from './worldmap.ts';
 
 type Land = ReturnType<typeof region>;
 type Island = ReturnType<typeof island>;
 
+function groundGrain(seed: number) {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const random = brush(seed ^ 0x3c6ef372);
+  for (let pixel = 0; pixel < size * size; pixel++) {
+    const tone = Math.round(240 + random() * 15);
+    data.set([tone, tone, Math.max(0, tone - 7), 255], pixel * 4);
+  }
+  for (let i = 0; i < 2400; i++) {
+    const x = Math.floor(random() * size), y = Math.floor(random() * size);
+    const length = 1 + Math.floor(random() * 3), tone = i % 3 ? 203 : 255;
+    for (let k = 0; k < length; k++) {
+      const at = (y * size + (x + k) % size) * 4;
+      data.set([tone, tone, Math.max(0, tone - 7), 255], at);
+    }
+  }
+  const map = new T.DataTexture(data, size, size);
+  map.colorSpace = T.SRGBColorSpace;
+  map.wrapS = map.wrapT = T.RepeatWrapping;
+  map.generateMipmaps = true;
+  map.minFilter = T.LinearMipmapLinearFilter;
+  map.magFilter = T.LinearFilter;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+  return map;
+}
+
 // Coordinates are measured in plot spacings. Every ledge follows the same headlands,
 // but the beach widens in coves and a sloping seam cuts across the exposed rock.
-export function island(center: T.Vector3, mass: number, random: () => number) {
-  const height = 0.061 + 0.067 * mass;
-  const radius = 0.318 + 0.042 * mass;
-  const phase = tau * random();
+export function island(center: T.Vector3, mass: number, random: () => number, elevation?: number,
+  neighbours?: readonly number[]) {
+  const height = elevation ?? 0.061 + 0.067 * mass;
+  const radius = 0.36 + 0.04 * mass;
+  // A supplied profile is repository geography: file count controls radius,
+  // directory depth controls elevation, and real graph bearings shape its ports.
+  // Only an explicit no-data preview may use an authored random coastline.
+  const phase = neighbours === undefined ? tau * random() : 0;
   const outline = Array.from({ length: 20 }, (_, i) => {
+    if (neighbours !== undefined) {
+      const angle = i * tau / 20;
+      const facing = neighbours.reduce((max, bearing) => Number.isFinite(bearing)
+        ? Math.max(max, Math.max(0, Math.cos(angle - bearing)) ** 8) : max, 0);
+      const r = radius * (1 + 0.08 * facing);
+      return v(r * Math.cos(angle), height, r * Math.sin(angle));
+    }
     const angle = (i + 0.34 * random()) * tau / 20;
     const r = radius * (1 + 0.115 * Math.sin(3 * angle + phase) + 0.065 * Math.cos(5 * angle - phase) + 0.065 * random());
     return v(r * Math.cos(angle), height, r * Math.sin(angle) * 0.92);
@@ -21,7 +63,7 @@ export function island(center: T.Vector3, mass: number, random: () => number) {
   return { center, outline, height, phase, landings: [] as T.Vector3[] };
 }
 
-export function terrain(islands: Island[], land: Land) {
+export function terrain(islands: Island[], land: Land, seed = 0) {
   const vertices: number[] = [], colors: number[] = [];
   const tint = new T.Color();
   function triangle(a: T.Vector3, b: T.Vector3, c: T.Vector3, color: string, light = 1) {
@@ -49,7 +91,7 @@ export function terrain(islands: Island[], land: Land) {
         local(0.86, height),
       ];
     });
-    const bands = ['#59baa9', '#a4ddc2', '#eaca86', '#79564a', '#b99269', '#94735c', '#77944f', land.grass[2]!];
+    const bands = ['#72bac4', '#b6ded3', '#d6c5a1', '#777c73', '#b1ad94', '#929480', '#77944f', land.grass[2]!];
     const grass = new T.Color(land.grass[2]!);
     const shade = grass.clone().lerp(new T.Color(land.grass[0]!), 0.36);
     rings.forEach((ring, i) => {
@@ -81,8 +123,12 @@ export function terrain(islands: Island[], land: Land) {
   const geometry = new T.BufferGeometry();
   geometry.setAttribute('position', new T.Float32BufferAttribute(vertices, 3));
   geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  const uv: number[] = [];
+  for (let i = 0; i < vertices.length; i += 3) uv.push(vertices[i]! * 3, vertices[i + 2]! * 3);
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   geometry.computeVertexNormals();
-  const mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ vertexColors: true }));
+  const map = groundGrain(seed);
+  const mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ vertexColors: true, map }));
   mesh.receiveShadow = mesh.castShadow = true;
   return mesh;
 }
@@ -106,15 +152,28 @@ export function shoreline(root: T.Group, site: Island, random: () => number, lan
       const p = outline[start + j]!;
       const inset = 0.91 + 0.048 * random();
       const x = center.x + p.x * inset, z = center.z + p.z * inset;
-      if (site.landings.some((end) => Math.hypot(end.x - x, end.z - z) < 0.078)) continue;
+      if (site.landings.some((end) => Math.hypot(end.x - x, end.z - z) < 0.135)) continue;
       if (garden && site.landings.some((end) =>
         (x - center.x) * (end.x - center.x) + (z - center.z) * (end.z - center.z) > 0)) continue;
-      const h = 0.077 + 0.071 * random();
+      const h = 0.13 + 0.09 * random();
       ball(root, land.grass[1]!, x + h * 0.12, height + 0.001, z - h * 0.09, h * 0.39, 0.002, h * 0.28);
-      box(root, '#704c36', x, height + h * 0.16, z, h * 0.105, h * 0.32, h * 0.105);
-      const amber = random() > 0.81;
-      point(root, amber ? '#b8793f' : '#305e48', x, height + h * 0.51, z, h * 0.33, h * 0.66);
-      point(root, amber ? '#d49b4f' : '#4e8456', x - h * 0.02, height + h * 0.75, z, h * 0.24, h * 0.63);
+      const tone = random();
+      const tree = canopyTree(root, Math.floor(random() * 0xffffffff), tone > 0.66 ? 'blossom' : tone > 0.56 ? 'amber' : 'green');
+      tree.position.set(x, height, z);
+      tree.scale.setScalar(h);
+    }
+  }
+  // A narrow seep spills down an exposed bluff into the tidal pool. Keep it
+  // outside the plateau and away from the bridge approaches.
+  const spill = outline[4]!;
+  const x = center.x + spill.x * 1.04, z = center.z + spill.z * 1.04;
+  if (height > 0.09 && !site.landings.some((p) => Math.hypot(p.x - x, p.z - z) < 0.1)) {
+    const fall = group(root, x, 0, z);
+    fall.rotation.y = Math.atan2(spill.x, spill.z);
+    for (let i = -2; i <= 2; i++) {
+      const h = height * (0.86 + 0.06 * Math.cos(i));
+      box(fall, i % 2 ? '#a2e1e4' : '#d7f2e7', i * 0.006, h / 2 + 0.008, 0.005 * Math.abs(i), 0.005, h, 0.006);
+      ball(fall, '#cfede0', i * 0.007, 0.008, 0.024, 0.009, 0.003, 0.017);
     }
   }
 }
@@ -143,6 +202,16 @@ function lane(site: Island, p: T.Vector3) {
 
 // A paved lane follows the headlands. Every approach meets it on the same
 // radial line as its bridge, so the lane also connects sparse diagonal crossings.
+function roadStrip(root: T.Group, length: number, width: number, seed: number, grade: RoadGrade | null) {
+  if (grade === 'cobbled' || grade === 'avenue') return cobbledStrip(root, length, width, seed);
+  const path = group(root);
+  path.name = grade === null ? 'garden-path' : grade === 'rural' ? 'rural-path' : 'worn-track';
+  box(path, grade === null ? '#b5a17e' : grade === 'rural' ? '#ad9870' : '#b49669', 0, 0.003, 0, length, 0.006, width);
+  if (grade === 'track') for (const side of [-1, 1])
+    box(path, '#867752', 0, 0.0063, side * width * 0.29, length, 0.001, width * 0.13);
+  return path;
+}
+
 export function streets(root: T.Group, site: Island) {
   const { center, height, outline } = site;
   const plaza = group(root, center.x, height, center.z);
@@ -154,59 +223,114 @@ export function streets(root: T.Group, site: Island) {
       const bush = group(plaza, at.x * 0.87, 0, at.z * 0.87);
       ball(bush, i % 2 ? '#578341' : '#42734b', 0, 0.017, 0, 0.043, 0.031, 0.036);
       ball(bush, '#7caf4b', 0.019, 0.034, 0.009, 0.024, 0.019, 0.022);
-      if (i % 2) ball(bush, '#ffe58b', 0.024, 0.054, 0.009, 0.008);
+      for (const x of [-0.012, 0.006, 0.023]) {
+        ball(bush, i % 3 ? '#f3b9c5' : '#fff0d5', x, 0.045 + x * 0.2, 0.013, 0.005);
+        ball(bush, '#e8bb66', x + 0.002, 0.05 + x * 0.2, 0.013, 0.002);
+      }
       continue;
     }
     const angle = Math.atan2(p.z - q.z, q.x - p.x);
     const length = p.distanceTo(q);
     const section = group(plaza, (p.x + q.x) * 0.38, 0, (p.z + q.z) * 0.38);
     section.rotation.y = angle;
-    box(section, '#ae7953', 0, 0.001, 0, length * 0.94, 0.004, 0.064);
-    box(section, i % 3 ? '#f1cb8a' : '#edc182', 0, 0.003, 0, length * 0.92, 0.003, 0.049);
-    for (const x of [-0.23, 0.23])
-      box(section, '#ffdfa6', x * length, 0.004, 0.028, length * 0.4, 0.004, 0.01);
+    // Shared courtyard lanes are ungraded. Only a particular graph edge's
+    // landing and bridge can claim its observed infrastructure level.
+    roadStrip(section, length * 0.94, 0.06, i * 1777 + Math.round(center.x * 991), null);
   }
   // The front path ends under the workshop's porch, clear of its central pad.
   const end = landing(site, center.clone().add(v(0, 0, 1))).z - center.z;
-  box(plaza, '#ecc689', 0, 0.003, (end + 0.1) / 2, 0.075, 0.005, end - 0.085);
-  for (const side of [-1, 1]) {
-    const x = side * 0.056;
-    // A diagonal bridge can meet the front gate. Its landing must not run
-    // through a lantern, including the wider cap at the visitor's eye height.
-    if (site.landings.some((p) => Math.hypot(p.x - center.x - x, p.z - center.z - end + 0.025) < 0.08)) continue;
-    box(plaza, '#78503b', x, 0.032, end - 0.025, 0.009, 0.064, 0.009);
-    box(plaza, '#ffdc76', x, 0.066, end - 0.025, 0.018, 0.022, 0.018);
-    point(plaza, '#41585d', x, 0.084, end - 0.025, 0.018, 0.016);
-  }
+  const entry = roadStrip(plaza, end - 0.085, 0.075, Math.round(center.z * 991), null);
+  entry.position.z = (end + 0.1) / 2;
+  entry.rotation.y = Math.PI / 2;
 }
 
-function approach(root: T.Group, site: Island, end: T.Vector3) {
+function approach(root: T.Group, site: Island, end: T.Vector3, grade: RoadGrade, width: number) {
   site.landings.push(end);
   const path = group(root, end.x, site.height, end.z);
   path.rotation.y = Math.atan2(end.z - site.center.z, site.center.x - end.x);
   const run = Math.hypot(site.center.x - end.x, site.center.z - end.z) * (1 - 0.76 / 0.9);
-  box(path, '#f9d898', run / 2, 0.004, 0, run + 0.014, 0.005, 0.064);
-  box(path, '#c5915b', 0, 0.006, 0, 0.015, 0.007, 0.077);
+  roadStrip(path, run + 0.014, width, Math.round((end.x + end.z) * 997), grade).position.x = run / 2;
+  if (grade === 'cobbled' || grade === 'avenue')
+    box(path, '#d4c7a7', 0, 0.006, 0, 0.015, 0.007, width + 0.012);
 }
 
-export function crossing(root: T.Group, a: Island, b: Island) {
+export function crossing(root: T.Group, a: Island, b: Island, meadow?: string, grade: RoadGrade = 'rural') {
   const start = landing(a, b.center), end = landing(b, a.center);
-  approach(root, a, start);
-  approach(root, b, end);
+  const width = { rural: 0.079, track: 0.09, cobbled: 0.11, avenue: 0.145 }[grade];
+  approach(root, a, start, grade, width);
+  approach(root, b, end, grade, width);
+  return crossingSpan(root, start, end, meadow, grade);
+}
+
+/** A bend changes the rendered alignment, never the relation that owns the road. */
+export function routedCrossing(root: T.Group, a: Island, b: Island,
+  route: readonly { x: number; z: number }[], grade: RoadGrade, meadow?: string) {
+  if (route.length <= 2) {
+    const bridge = crossing(root, a, b, meadow, grade);
+    return { ground: bridge.ground, path: [v(a.center.x, a.height, a.center.z),
+      bridge.start, bridge.end, v(b.center.x, b.height, b.center.z)] };
+  }
+  const start = landing(a, v(route[1]!.x, 0, route[1]!.z));
+  const end = landing(b, v(route.at(-2)!.x, 0, route.at(-2)!.z));
+  const width = { rural: 0.079, track: 0.09, cobbled: 0.11, avenue: 0.145 }[grade];
+  approach(root, a, start, grade, width);
+  approach(root, b, end, grade, width);
+  const knots = [start, ...route.slice(1, -1).map(p => v(p.x, 0, p.z)), end];
+  const lengths = knots.slice(1).map((p, i) => Math.hypot(p.x - knots[i]!.x, p.z - knots[i]!.z));
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  let travelled = 0;
+  for (let i = 1; i < knots.length - 1; i++) {
+    travelled += lengths[i - 1]!;
+    knots[i]!.y = start.y + (end.y - start.y) * travelled / total;
+  }
+  const ground: GroundFace[] = [];
+  for (let i = 1; i < knots.length; i++)
+    ground.push(...crossingSpan(root, knots[i - 1]!, knots[i]!, undefined, grade,
+      i > 1, i < knots.length - 1).ground);
+  for (const knot of knots.slice(1, -1)) {
+    const radius = width / 2 + 0.006, y = knot.y + 0.0095;
+    const deck = disc(root, grade === 'rural' || grade === 'track' ? '#b58e5c' : '#c8b99e',
+      knot.x, y - 0.006, knot.z, radius, 0.012);
+    deck.name = 'road-bend-deck';
+    const center = v(knot.x, y, knot.z);
+    for (let i = 0; i < 16; i++) {
+      const at = i * tau / 16, next = (i + 1) * tau / 16;
+      ground.push([center, v(knot.x + Math.cos(at) * radius, y, knot.z + Math.sin(at) * radius),
+        v(knot.x + Math.cos(next) * radius, y, knot.z + Math.sin(next) * radius)]);
+    }
+  }
+  return { ground, path: [v(a.center.x, a.height, a.center.z), ...knots, v(b.center.x, b.height, b.center.z)] };
+}
+
+function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: string | undefined,
+  grade: RoadGrade, openStart = false, openEnd = false) {
+  const width = { rural: 0.079, track: 0.09, cobbled: 0.11, avenue: 0.145 }[grade];
+  const rail = width / 2 - 0.0075;
+  const paved = grade === 'cobbled' || grade === 'avenue';
   const span = Math.hypot(end.x - start.x, end.z - start.z);
   const bridge = group(root, start.x, 0, start.z);
   bridge.rotation.y = Math.atan2(start.z - end.z, end.x - start.x);
   const sections = Math.min(9, Math.max(2, Math.ceil(span / 0.15)));
+  // A bend is an open junction. End rails otherwise cut across the next span
+  // even though both deck surfaces meet, creating a visible and physical barrier.
+  const railFrom = openStart ? width * 0.8 : 0;
+  const railTo = span - (openEnd ? width * 0.8 : 0);
   const deck = (t: number) => start.y + (end.y - start.y) * t + 0.005 + 0.044 * t * (1 - t);
   const ground: GroundFace[] = [];
   bridge.updateMatrix();
+  if (!meadow && paved) bridgeArch(bridge, span, start.y, end.y, width);
   for (let i = 0; i <= sections; i++) {
     const t = i / sections, x = t * span, y = deck(t);
-    for (const z of [-0.032, 0.032]) {
+    for (const z of meadow || x < railFrom || x > railTo ? [] : [-rail, rail]) {
       const top = y + 0.036;
       box(bridge, '#684738', x, top / 2 - 0.004, z, 0.012, top + 0.008, 0.012);
       box(bridge, '#edc38c', x, top, z, 0.014, 0.005, 0.014);
       bridgePost(bridge, x, y, z, i === 0 || i === sections);
+      if (grade === 'avenue' && (i === 0 || i === sections)) {
+        box(bridge, '#685143', x, y + 0.07, z, 0.01, 0.09, 0.01);
+        box(bridge, '#ffe6a0', x, y + 0.12, z, 0.02, 0.024, 0.02);
+        point(bridge, '#476165', x, y + 0.137, z, 0.021, 0.014);
+      }
     }
     if (i === sections) break;
     const run = span / sections, rise = deck((i + 1) / sections) - y;
@@ -214,19 +338,52 @@ export function crossing(root: T.Group, a: Island, b: Island) {
     // The usable deck stops inside the handrails. Its top follows the same
     // pitched plank sections, rather than a second approximate bridge curve.
     const top = 0.009 / (2 * Math.cos(pitch));
-    const corners = [v(x, y + top, -0.026), v(x + run, y + rise + top, -0.026),
-      v(x + run, y + rise + top, 0.026), v(x, y + top, 0.026)]
+    const half = meadow ? width / 2 - 0.004 : rail - 0.006;
+    const corners = [v(x, y + top, -half), v(x + run, y + rise + top, -half),
+      v(x + run, y + rise + top, half), v(x, y + top, half)]
       .map((p) => p.applyMatrix4(bridge.matrix));
     ground.push([corners[0]!, corners[1]!, corners[2]!], [corners[0]!, corners[2]!, corners[3]!]);
-    for (const z of [-0.032, 0.032]) {
-      box(bridge, '#704933', x + run / 2, y + rise / 2 - 0.009, z, length, 0.017, 0.011).rotation.z = pitch;
-      box(bridge, '#a3734c', x + run / 2, y + rise / 2 + 0.026, z, length, 0.006, 0.006).rotation.z = pitch;
+    if (meadow) {
+      // Neighbouring gardens on the same bank share a broad terrace. The
+      // channel crossings remain open bridges; this turns the occupied plots
+      // into connected headlands without inventing plots for empty slots.
+      const bank = 0.13 + 0.022 * Math.sin(Math.PI * (i + 0.5) / sections);
+      const h = y + rise / 2 + 0.02;
+      box(bridge, i % 2 ? '#999b82' : '#a9a68c', x + run / 2,
+        y + rise / 2 - 0.022 - h / (2 * Math.cos(pitch)), 0,
+        length * 1.015, h, bank * 2 + 0.026).rotation.z = pitch;
+      box(bridge, meadow, x + run / 2, y + rise / 2 - 0.014, 0,
+        length * 1.015, 0.006, bank * 2).rotation.z = pitch;
+      const lip = -0.014 + 0.003 / Math.cos(pitch);
+      for (const [near, far] of [[-bank, -width / 2 - 0.003], [width / 2 + 0.003, bank]]) {
+        const edge = [v(x, y + lip, near), v(x + run, y + rise + lip, near),
+          v(x + run, y + rise + lip, far), v(x, y + lip, far)]
+          .map((p) => p.applyMatrix4(bridge.matrix));
+        ground.push([edge[0]!, edge[1]!, edge[2]!], [edge[0]!, edge[2]!, edge[3]!]);
+      }
     }
-    bridgeBay(bridge, { x, y, run, rise }, i, sections);
+    const edgeStart = Math.max(x, railFrom), edgeEnd = Math.min(x + run, railTo);
+    if (!meadow && edgeEnd > edgeStart) {
+      const edgeRun = edgeEnd - edgeStart, edgeRise = rise * edgeRun / run;
+      const edgeY = y + rise * (edgeStart - x) / run;
+      for (const z of [-rail, rail]) {
+        box(bridge, '#704933', edgeStart + edgeRun / 2, edgeY + edgeRise / 2 - 0.009, z,
+          Math.hypot(edgeRun, edgeRise), 0.017, 0.011).rotation.z = pitch;
+        box(bridge, '#a3734c', edgeStart + edgeRun / 2, edgeY + edgeRise / 2 + 0.026, z,
+          Math.hypot(edgeRun, edgeRise), 0.006, 0.006).rotation.z = pitch;
+      }
+      bridgeBay(bridge, { x: edgeStart, y: edgeY, run: edgeRun, rise: edgeRise },
+        i + Number(openStart), sections + Number(openStart) + Number(openEnd));
+    }
     for (let j = 0; j < 4; j++) {
       const u = (j + 0.5) / 4;
-      box(bridge, ['#d8a569', '#c68c54', '#e3b879', '#d29d63'][j]!, x + run * u, y + rise * u, 0,
-        length * 0.245, 0.009, 0.079).rotation.z = pitch;
+      const color = paved ? ['#d3c4a9', '#c8b99e', '#e3d6bc', '#c6b89b'][j]! :
+        meadow ? (grade === 'rural' ? '#ad9870' : '#b49669') : ['#b88b58', '#c29b65', '#b08a56', '#c8a16e'][j]!;
+      box(bridge, color, x + run * u, y + rise * u, 0,
+        length * 0.25, 0.009, width).rotation.z = pitch;
+      if (paved) for (const z of [-width * 0.3, 0, width * 0.3])
+        box(bridge, '#a49880', x + run * u, y + rise * u + 0.0046, z,
+          length * 0.006, 0.0004, width * 0.3).rotation.z = pitch;
     }
   }
   return { start, end, span, sections, deck, ground };

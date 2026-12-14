@@ -1,9 +1,11 @@
 import * as T from 'three';
-import { crossing, island, streets, shoreline, terrain } from './atlasTerrain.ts';
+import { routedCrossing, island, streets, shoreline, terrain } from './atlasTerrain.ts';
 import { batch, group, panel, v } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { region } from './region.ts';
 import { walkingObstacles, type GroundFace } from './walking.ts';
+import type { LandFact, RoadGrade } from './worldmap.ts';
+import { routeRoad, type RoadCorridor } from './roadRouting.ts';
 
 type Island = ReturnType<typeof island>;
 
@@ -30,37 +32,62 @@ export function sea(root: T.Group, seed: number, size: number, islands: Island[]
     dab('#c5f1d642', x, z, length, size * 0.00066, -0.08);
     if (i % 3 === 0) dab('#a2decf38', x + length, z + size * 0.0027, length * 0.55, size * 0.00055, -0.08);
   }
-  panel(root, new T.MeshBasicMaterial({ map: finish(9) }), 0, -0.001, 0, size, size).rotation.x = -Math.PI / 2;
+  panel(root, new T.MeshPhongMaterial({ map: finish(5), specular: '#c6e6ef', shininess: 85 }),
+    0, -0.001, 0, size, size).rotation.x = -Math.PI / 2;
 }
 
-// Minimum-length connections span just the occupied islands, including sparse folder maps.
-function bridges(root: T.Group, islands: Island[]) {
+export interface AtlasEvidence {
+  readonly land: ReadonlyMap<number, LandFact>;
+  readonly routes: readonly { readonly from: number; readonly to: number; readonly grade: RoadGrade; readonly id: string }[];
+}
+
+// Only an admitted TraceDecay relation may connect two places. Unconnected
+// districts stay unconnected, even when a convenient bridge could fit between them.
+function bridges(root: T.Group, islands: ReadonlyMap<number, Island>, land: ReturnType<typeof region>, evidence?: AtlasEvidence) {
   const roads: [Island, Island][] = [];
+  const paths: T.Vector3[][] = [];
   const ground: GroundFace[] = [];
-  const pending = islands.slice(1).map((site) => ({ site, near: islands[0]!, distance: Infinity }));
-  let last = islands[0];
-  while (last && pending.length) {
-    let closest = 0;
-    for (const [index, edge] of pending.entries()) {
-      const distance = last.center.distanceToSquared(edge.site.center);
-      if (distance < edge.distance) {
-        edge.near = last;
-        edge.distance = distance;
-      }
-      if (edge.distance < pending[closest]!.distance) closest = index;
-    }
-    const [edge] = pending.splice(closest, 1);
-    ground.push(...crossing(root, edge!.near, edge!.site).ground);
-    roads.push([edge!.near, edge!.site]);
-    last = edge!.site;
+  const corridors: RoadCorridor[] = [];
+  const obstacles = [...islands.values()].map(site => ({ x: site.center.x, z: site.center.z,
+    radius: Math.max(...site.outline.map(point => Math.hypot(point.x, point.z))) }));
+  // Reserve short local spans before long detours so an outer road cannot
+  // enclose the destination of a shorter road. Stable ties make refresh order
+  // irrelevant. This changes physical alignment, never graph connectivity.
+  const routes = [...evidence?.routes ?? []].sort((a, b) => a.from - b.from || a.to - b.to || a.id.localeCompare(b.id));
+  const span = (edge: typeof routes[number]) => {
+    const a = islands.get(edge.from), b = islands.get(edge.to);
+    return a && b ? a.center.distanceToSquared(b.center) : Infinity;
+  };
+  const order = new Map<Island, number>();
+  for (const [slot, site] of islands) order.set(site, slot);
+  for (const edge of [...routes].sort((a, b) => span(a) - span(b) || routes.indexOf(a) - routes.indexOf(b))) {
+    const from = islands.get(edge.from), to = islands.get(edge.to);
+    if (!from || !to || from === to) continue;
+    const knots = routeRoad(from.center, to.center, obstacles, edge.grade === 'avenue' ? 0.12 : 0.09, corridors);
+    if (!knots) continue;
+    const a = evidence!.land.get(edge.from), b = evidence!.land.get(edge.to);
+    const parent = (path: string) => path.split('/').slice(0, -1).join('/');
+    const meadow = a && b && parent(a.path) === parent(b.path) && from.center.distanceToSquared(to.center) < 2.3;
+    const route = group(root);
+    route.name = 'graph-route:' + edge.id;
+    const crossing = routedCrossing(route, from, to, knots, edge.grade, meadow ? land.grass[2] : undefined);
+    ground.push(...crossing.ground);
+    paths.push(crossing.path);
+    roads.push([from, to]);
+    // Reserve only the physical bridge. The common island is the actual graph
+    // node, so its open approach is the one place two roads may meet.
+    const span = crossing.path.slice(1, -1);
+    const radius = { rural: 0.06, track: 0.065, cobbled: 0.075, avenue: 0.095 }[edge.grade];
+    for (let i = 1; i < span.length; i++) corridors.push({ from: span[i - 1]!, to: span[i]!, radius });
   }
-  return { roads, ground };
+  const indexes = roads.map((_, i) => i).sort((a, b) =>
+    order.get(roads[a]![0])! - order.get(roads[b]![0])! || order.get(roads[a]![1])! - order.get(roads[b]![1])!);
+  return { roads: indexes.map(i => roads[i]!), ground, paths: indexes.map(i => paths[i]!) };
 }
 
 export function atlas(count: number, seed: number, middle: T.Vector3, width: number, depth: number,
-  filesBySlot?: readonly number[]) {
+  filesBySlot?: readonly number[], evidence?: AtlasEvidence) {
   const surface = new T.Group();
-  const random = brush(seed);
   const land = region(seed);
   const targetRows = Math.max(1, Math.min(count, Math.round(Math.sqrt(count * depth / width))));
   const columns = Math.max(1, Math.ceil(count / targetRows));
@@ -72,14 +99,15 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
   const centers = Array.from({ length: count }, (_, i) => {
     const row = Math.floor(i / columns), col = i % columns;
     const rowLength = Math.min(columns, count - row * columns);
-    const stagger = columns > 1 ? (row % 2 ? 0.08 : -0.08) : 0;
-    const x = (col - (rowLength - 1) / 2 + stagger + (random() - 0.5) * 0.075) * dx;
-    const z = (row - (rows - 1) / 2 + Math.sin(col * 2 + row) * 0.044 + (random() - 0.5) * 0.055) * dz;
+    const stagger = columns > 1 ? (row % 2 ? 0.17 : -0.17) : 0;
+    const x = (col - (rowLength - 1) / 2 + stagger) * dx;
+    const z = (row - (rows - 1) / 2) * dz;
     return v(x / step, 0, z / step);
   }).sort((a, b) => a.lengthSq() - b.lengthSq());
   const positions: T.Vector3[] = [];
   const islands: Island[] = [];
   const slots = new Map<Island, number>();
+  const sites = new Map<number, Island>();
   const props = group(surface);
   for (const [slot, center] of centers.entries()) {
     const at = center.clone().multiplyScalar(step).add(middle);
@@ -87,15 +115,23 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
     const files = filesBySlot?.[slot] ?? 0;
     if (filesBySlot && files <= 0) continue;
     const local = brush(seed ^ Math.imul(slot + 1, 0x85ebca6b));
-    const mass = filesBySlot ? Math.min(1, Math.log2(1 + files) / 13) : 0.48 + local() * 0.22;
-    const site = island(center, mass, local);
+    const fact = evidence?.land.get(slot);
+    const mass = fact?.mass ?? (filesBySlot ? Math.min(1, Math.log2(1 + files) / 13) : 0.5);
+    const neighbours = evidence || filesBySlot ? (evidence?.routes ?? []).flatMap(route => {
+      const other = route.from === slot ? route.to : route.to === slot ? route.from : undefined;
+      if (other === undefined || other === slot || !centers[other] ||
+        (filesBySlot && !(filesBySlot[other]! > 0))) return [];
+      return [Math.atan2(centers[other]!.z - center.z, centers[other]!.x - center.x)];
+    }) : undefined;
+    const site = island(center, mass, local, fact?.elevation, neighbours);
     islands.push(site);
     slots.set(site, slot);
+    sites.set(slot, site);
     at.y += site.height * step;
   }
   sea(surface, seed, 2.65 * Math.max(width, depth) / step, islands, land);
-  if (islands.length) surface.add(terrain(islands, land));
-  const connections = bridges(props, islands);
+  if (islands.length) surface.add(terrain(islands, land, seed));
+  const connections = bridges(props, sites, land, evidence);
   const roads = connections.roads.map(([a, b]) => [slots.get(a)!, slots.get(b)!] as const);
   const ground: GroundFace[] = [...connections.ground];
   for (const { center, height, outline } of islands) {
@@ -113,6 +149,11 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
   batch(props);
   const world = (p: { x: number; y: number; z: number }) => v(p.x, p.y, p.z).multiplyScalar(step).add(middle);
   return { surface, positions, roads, scale: step / 14.4, obstacles,
+    caps: new Map([...sites].map(([slot, site]) => [slot, {
+      center: world(v(site.center.x, site.height, site.center.z)),
+      outline: site.outline.map(p => world(v(site.center.x + p.x, site.height, site.center.z + p.z))),
+    }])),
+    paths: connections.paths.map(path => path.map(world)),
     ground: ground.map(([a, b, c]): GroundFace => [world(a), world(b), world(c)]),
   };
 }

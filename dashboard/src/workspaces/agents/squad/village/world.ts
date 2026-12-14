@@ -46,6 +46,8 @@ export function mountWorld(
   seed: number,
 ) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
@@ -60,12 +62,12 @@ export function mountWorld(
   let visiting: string | null = null;
   scene.background = new T.Color(region(seed).grass[0]!);
   const camera = new T.OrthographicCamera(-20, 20, 15, -15, 0.1, 2000);
-  const sun = new T.DirectionalLight(0xffe3ae, 2.13);
+  const sun = new T.DirectionalLight(0xffe4b7, 2.65);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.normalBias = 0.04;
   sun.shadow.bias = -0.00024;
-  scene.add(sun, sun.target, new T.HemisphereLight(0xfff4e1, 0xffcad7, 1.78));
+  scene.add(sun, sun.target, new T.HemisphereLight(0xe0efff, 0x72785d, 1.16));
   let scenery: T.Group | undefined;
   let centers: T.Vector3[] = [];
   let citizens: Citizen[] = [];
@@ -143,7 +145,8 @@ export function mountWorld(
       const inset = Math.min(0.24, 135 / h);
       const origin = middle.clone();
       origin.z += depth * inset * 0.42;
-      chart = atlas(districtCount, seed, origin, fit, depth * (1 - inset));
+      chart = atlas(districtCount, seed, origin, fit, depth * (1 - inset), undefined,
+        { land: new Map(), routes: [] });
       scene.add(chart.surface);
       chartKey = dimensions;
       markerKey = '';
@@ -518,7 +521,7 @@ export function mountWorld(
     if (centers.length < capacity) {
       if (scenery) dispose(scenery);
       centers = lots(capacity);
-      scenery = landscape(centers, seed);
+      scenery = landscape(centers, seed, 'agent-hub');
       scene.add(scenery);
     }
     canvas.dataset.lots = String(centers.length);

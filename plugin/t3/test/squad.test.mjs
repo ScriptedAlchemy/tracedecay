@@ -1170,6 +1170,139 @@ test('terminal tool outcomes survive storage with exact actors and leave live op
   } });
 });
 
+test('auditable search and native Read targets survive retained projection without private tool bodies', async () => {
+  const store = workerStore();
+  store.records.set('thread/lead', { type: 'thread', threadId: 'lead', revision: 'old',
+    actors: [], operations: [], requests: [], gaps: [] });
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-12', cursor: 'old-cursor' });
+  const later = '2026-12-11T00:00:01.000Z';
+  const records = { thread: [appThread('lead')],
+    node: ['root', 'search', 'read'].map(id => ({
+      ...executionNode(id, id === 'root' ? 'root_turn' : 'tool_call', id === 'root' ? null : 'root'),
+      status: 'completed',
+    })),
+    'turn-item': [
+      fileItem('search-record', 'search', { type: 'file_search', pattern: 'private-search-query', results: [
+        { fileName: 'src/context.ts', preview: 'private-source-preview' },
+        { fileName: workspaceRoot + '/src/context.ts', line: 3 },
+        { fileName: 'src/main.ts' },
+      ] }),
+      fileItem('read-record', 'read', { type: 'dynamic_tool', toolName: 'Read',
+        nativeItemRef: { driver: 'claudeAgent', nativeId: 'private-native-tool-id', strength: 'strong' },
+        input: { file_path: workspaceRoot + '/src/context.ts', offset: 1, limit: 20 },
+        output: 'private-read-output', completedAt: later, updatedAt: later }),
+    ],
+  };
+  await store.run(['lead'], undefined, { records, onReady: async () => {
+    assert.deepEqual(store.cursors, [undefined]);
+    assert.equal(store.records.get('checkpoint').cache, `workspace-${worker.version}`);
+    const { threads } = await readSquadPage(store);
+    const projected = squadForProject('project', threads, false);
+    const actor = projected.actors[0];
+    assert.deepEqual(actor.tools.map(tool => tool.fileAccess), [
+      { kind: 'search', paths: ['src/context.ts', 'src/main.ts'] },
+      { kind: 'read', paths: ['src/context.ts'] },
+    ]);
+    assert.ok(actor.tools.every(tool => tool.checkoutId === actor.checkout.id));
+    assert.deepEqual(squadForProject('project', [...threads, ...threads], false).actors[0].tools, actor.tools);
+    assert.doesNotMatch(JSON.stringify([...store.records]), /private-|secret-project-parent|file_path|offset|preview/);
+  } });
+});
+
+test('file targets fail closed for failed, unowned, ambiguous, escaping, and foreign tool records', async () => {
+  const read = { type: 'dynamic_tool', toolName: 'Read',
+    nativeItemRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' },
+    input: { file_path: 'src/ok.ts' } };
+  const details = [
+    read,
+    { ...read, status: 'failed' },
+    { ...read, status: 'cancelled' },
+    { ...read, input: { file_path: '../other/private.ts' } },
+    { ...read, input: { file_path: '/outside/private.ts' } },
+    { ...read, input: { file_path: 'src/a.ts', path: 'src/b.ts' } },
+    { ...read, input: { path: 'src/unknown.ts' } },
+    { ...read, nativeItemRef: { driver: 'codex', nativeId: 'native', strength: 'strong' } },
+    { type: 'file_search', results: [{ fileName: 'src/valid.ts' }, { fileName: '../outside.ts' }] },
+    { type: 'file_search', pattern: 'src/guess.ts' },
+    { type: 'command_execution', input: 'rg private-query src/guess.ts', exitCode: 0 },
+    { ...read, id: 'foreign-record' },
+  ];
+  const records = { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), ...details.map((_, i) =>
+      executionNode('target-' + i, 'tool_call', 'root')),
+      executionNode('delegate-tool', 'tool_call', 'child-0')].map(row => ({ ...row, status: 'completed' })),
+    subagent: [subagentRecord(0, 'completed')],
+    'turn-item': [...details.map((detail, i) => fileItem('target-record-' + i, 'target-' + i, detail)),
+      fileItem('delegate-read', 'delegate-tool', read)],
+  };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    replaceRecord(kind, row) {
+      return kind === 'turn-item' && row.id === 'foreign-record' ? { ...row, threadId: 'else' } : row;
+    },
+  }), 'lead'));
+  assert.deepEqual(summary.actors.flatMap(actor => actor.tools ?? []).filter(tool => tool.fileAccess)
+    .map(tool => tool.fileAccess), [{ kind: 'read', paths: ['src/ok.ts'] }]);
+  assert.ok(summary.actors[0].tools.some(tool => tool.status === 'failed' && !tool.fileAccess));
+  assert.ok(summary.actors.some(actor => actor.tools?.some(tool => tool.checkoutId === null && !tool.fileAccess)));
+  assert.match(summary.gaps.join(' '), /auditable file targets/);
+  assert.match(summary.gaps.join(' '), /unsafe or ambiguous/);
+  assert.match(summary.gaps.join(' '), /source identity/);
+  assert.doesNotMatch(JSON.stringify(summary), /private-|guess\.ts|outside\.ts/);
+  assert.ok(summary.actors.every(actor => actor.historyIncomplete));
+});
+
+test('a rejected timestamp marks only its known actor and survives project profile merging', async () => {
+  const read = { type: 'dynamic_tool', toolName: 'Read',
+    nativeItemRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' }, input: { file_path: 'src/a.ts' } };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(0, 'completed')],
+    node: [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root')]
+      .map(row => ({ ...row, status: 'completed' })),
+    'turn-item': [fileItem('valid-read', 'exact', read), fileItem('bad-read', 'exact', {
+      ...read, startedAt: '2026-12-12T00:00:00.000Z',
+    })],
+  }), 'lead'));
+  assert.equal(summary.actors[0].historyIncomplete, true);
+  assert.equal(summary.actors[0].tools.length, 1);
+  assert.equal(summary.actors[1].historyIncomplete, undefined);
+  const later = { ...summary, watermark: (summary.watermark ?? 0) + 1,
+    actors: summary.actors.map(({ historyIncomplete: _gap, ...actor }) => actor) };
+  const projected = squadForProject('project', [summary, later], false);
+  assert.equal(projected.actors.find(actor => actor.id === summary.actors[0].id).historyIncomplete, true);
+  assert.equal(projected.actors.find(actor => actor.id === summary.actors[1].id).historyIncomplete, undefined);
+});
+
+test('storage keeps clean retained suffixes usable and marks an omitted event inside their window', async () => {
+  const at = index => new Date(Date.parse(timestamp) + index * 1000).toISOString();
+  const read = (index, path) => fileItem('read-' + index, 'exact', {
+    type: 'dynamic_tool', toolName: 'Read', input: { file_path: path },
+    nativeItemRef: { driver: 'claudeAgent', nativeId: 'native-' + index, strength: 'strong' },
+    completedAt: at(index), updatedAt: at(index),
+  });
+  const suffix = Array.from({ length: 100 }, (_, index) => read(index, 'src/' + 'a'.repeat(1500) + index + '.ts'));
+  const middle = fileItem('large-middle', 'exact', {
+    type: 'file_search', results: Array.from({ length: 50 }, (_, index) => ({ fileName: 'src/' + 'b'.repeat(1000) + index + '.ts' })),
+    completedAt: at(2), updatedAt: at(2),
+  });
+  for (const [items, incomplete] of [[suffix, false], [[read(1, 'src/a.ts'), middle, read(3, 'src/b.ts')], true]]) {
+    const store = workerStore();
+    await store.run(['lead'], undefined, { records: { thread: [appThread('lead')],
+      node: [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root')]
+        .map(row => ({ ...row, status: 'completed' })), 'turn-item': items }, onReady: async () => {
+      const { threads: [summary] } = await readSquadPage(store);
+      const actor = squadForProject('project', [summary], false).actors[0];
+      assert.ok(Buffer.byteLength(JSON.stringify(store.records.get('thread/lead'))) <= 48000);
+      assert.equal(actor.historyIncomplete, incomplete ? true : undefined);
+      if (incomplete) assert.equal(actor.tools.length, 2);
+      else {
+        assert.ok(actor.tools.length > 1 && actor.tools.length < items.length);
+        assert.deepEqual(actor.tools.map(tool => tool.at), items.slice(-actor.tools.length)
+          .map(item => JSON.parse(encodeTurnItem(item)).completedAt));
+      }
+    } });
+  }
+});
+
 test('tool history rejects mismatched source, run, ancestry, and invalid timestamps', async () => {
   const node = [executionNode('root', 'root_turn', null),
     executionNode('exact', 'tool_call', 'root'), executionNode('orphan', 'tool_call', 'missing'),

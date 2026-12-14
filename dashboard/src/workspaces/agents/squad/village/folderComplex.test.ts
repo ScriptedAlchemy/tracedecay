@@ -103,7 +103,7 @@ describe('folder architecture', () => {
       for (const files of populations) {
         const { lot, reach, top, bottom } = survey(folder(path, extension, files));
         expect(reach, path + ' ' + files).toBeLessThanOrEqual(3.45);
-        expect(top, path + ' ' + files).toBeLessThanOrEqual(10.7);
+        expect(top, path + ' ' + files).toBeLessThanOrEqual(6.2);
         expect(bottom, path + ' ' + files).toBeGreaterThanOrEqual(-0.11);
         dispose(lot);
       }
@@ -135,10 +135,10 @@ describe('folder architecture', () => {
     expect(lots.map(({ landmark }) => landmark.plan.tier)).toEqual(['shed', 'complex', 'quarter', 'metropolis']);
     expect(lots.map(({ counts }) => [counts.tower, counts.wing, counts.podium]))
       .toEqual([[0, 0, 0], [1, 0, 0], [2, 1, 1], [4, 2, 2]]);
-    expect(complex!.top - shed!.top).toBeGreaterThan(1.5);
-    expect(quarter!.top - complex!.top).toBeGreaterThan(2);
-    expect(metropolis!.top - quarter!.top).toBeGreaterThan(2.5);
-    expect(metropolis!.top).toBeGreaterThan(10);
+    expect(complex!.top - shed!.top).toBeGreaterThan(0.5);
+    expect(quarter!.top - complex!.top).toBeGreaterThan(0.5);
+    expect(metropolis!.top - quarter!.top).toBeGreaterThan(0.5);
+    expect(metropolis!.top).toBeLessThan(6.2);
     for (const { lot } of lots) dispose(lot);
   });
 
@@ -209,7 +209,7 @@ describe('folder architecture', () => {
     }
   });
 
-  it('keeps the walk from the gate to the front steps clear below the lintel', () => {
+  it('keeps the central garden gate open through eye and head height', () => {
     for (const [path, extension] of kinds) {
       for (const files of [3, 60, 190, 730, 4146]) {
         const landmark = folderLandmark(folder(path, extension, files));
@@ -219,7 +219,7 @@ describe('folder architecture', () => {
         const blocked: string[] = [];
         points(lot, ({ x, y, z }) => {
           const along = z / landmark.scale;
-          if (Math.abs(x) < 0.22 && y > 0.16 && y < 0.68 && along > 1.95 && along < 2.75)
+          if (Math.abs(x) < 0.22 && y > 0.16 && y < 1.46 * landmark.scale && along > 1.95 && along < 2.75)
             blocked.push([x, y, along].map((n) => n.toFixed(2)).join());
         });
         expect(blocked, path + ' ' + files).toEqual([]);

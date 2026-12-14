@@ -4,10 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import type { Plot } from './Repository.tsx';
 import { estate } from './estate.ts';
-import { estateSlots } from './estateLayout.ts';
 import { fileStreet } from './fileStreet.ts';
 import { dispose } from './models.ts';
 import type * as paint from './paint.ts';
+import { worldMap, worldSlots } from './worldmap.ts';
+import type { WalkPose } from './walking.ts';
 
 vi.mock('three', async (importOriginal) => ({
   ...(await importOriginal<typeof T>()),
@@ -64,6 +65,24 @@ const districts = [
   folder('tests', '.rs', 190),
   folder('plugin', '.js', 183),
 ];
+
+function paintWorld(graphics: ReturnType<typeof estate>, plots: readonly Plot[], overview: boolean,
+  address = '', restore?: WalkPose | null) {
+  // Git land remains explorable without graph evidence; it has no invented roads.
+  const entries = plots.flatMap(plot => plot.entry ? [plot.entry] : []);
+  graphics.paint(plots, overview, address, restore, worldMap(entries, undefined, undefined));
+}
+
+function connectedWorld(plots: readonly Plot[]) {
+  const entries = plots.flatMap(plot => plot.entry ? [plot.entry] : []);
+  const snapshot = { checkoutId: 'fixture', head: null };
+  return worldMap(entries, snapshot, { ...snapshot, state: 'partial', generation: 'fixture', observedAt: 1,
+    nodes: entries.map(entry => ({ id: entry.path, path: entry.path, kind: 'file' })),
+    edges: entries.slice(1).map((entry, index) => ({ id: 'fixture-edge-' + index, source: entries[index]!.path,
+      target: entry.path, kind: 'imports', authority: 'module_resolved' })),
+    coverage: { filesListed: entries.length, filesIndexed: entries.length, unresolved: 0, truncated: false, limitations: [] },
+  });
+}
 
 function canvasEnvironment() {
   const disconnect = vi.fn();
@@ -160,7 +179,7 @@ describe('repository village geometry', () => {
         button.textContent = key;
         return button;
       }));
-      graphics.paint(plots, overview);
+      paintWorld(graphics, plots, overview);
       const [scene, camera] = rendered.lastCall!;
       const positions = new Map([...map.querySelectorAll('button')].map((button) => {
         const path = button.textContent!;
@@ -253,7 +272,7 @@ describe('repository village geometry', () => {
     const graphics = estate(canvas, 42);
     const renderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
     const plots: Plot[] = districts.map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
-    graphics.paint(plots, true, 'project-a/root');
+    paintWorld(graphics, plots, true, 'project-a/root');
     expect(graphics.roam(true)).toBe(true);
     const gate = graphics.save()!;
     expect(vi.mocked(renderer.render).mock.lastCall![1]).toBeInstanceOf(T.PerspectiveCamera);
@@ -281,13 +300,13 @@ describe('repository village geometry', () => {
     expect(graphics.save()).toEqual(origin);
     expect(scene.getObjectByName('crates')).toBe(building);
     expect(building.getWorldPosition(new T.Vector3())).toEqual(address);
-    graphics.paint(plots.map(p => ({ ...p, entry: { ...p.entry!, changed: 1 } })), true, 'project-a/root');
+    paintWorld(graphics, plots.map(p => ({ ...p, entry: { ...p.entry!, changed: 1 } })), true, 'project-a/root');
     expect(graphics.save()).toEqual(origin);
     graphics.roam(false);
-    graphics.paint(plots.slice(0, 4), false, 'project-a/crates');
+    paintWorld(graphics, plots.slice(0, 4), false, 'project-a/crates');
     graphics.roam(true);
     graphics.roam(false);
-    graphics.paint(plots, true, 'project-a/root', origin);
+    paintWorld(graphics, plots, true, 'project-a/root', origin);
     graphics.roam(true);
     expect(graphics.save()).toEqual(origin);
     graphics.control('forward', true);
@@ -316,10 +335,10 @@ describe('repository village geometry', () => {
     expect(canvas.dataset.rendered).toBeUndefined();
   });
 
-  it('shows the nearby gate without projecting distant names through its facade', () => {
+  it.each([920, 460])('shows the nearby gate without projecting distant names through its facade at width %s', (width) => {
     canvasEnvironment();
     const map = document.createElement('div'), canvas = map.appendChild(document.createElement('canvas'));
-    Object.defineProperties(canvas, { clientWidth: { value: 920 }, clientHeight: { value: 600 } });
+    Object.defineProperties(canvas, { clientWidth: { value: width }, clientHeight: { value: 680 } });
     const plots: Plot[] = districts.map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
     const signs = plots.map((plot, index) => {
       const button = map.appendChild(document.createElement('button'));
@@ -328,7 +347,7 @@ describe('repository village geometry', () => {
       return button;
     });
     const graphics = estate(canvas, 42);
-    graphics.paint(plots, true, 'project-a/root');
+    paintWorld(graphics, plots, true, 'project-a/root');
     expect(graphics.roam(true)).toBe(true);
     expect(signs[0]!.dataset.offscreen).toBe('false');
     const visible = signs.filter(sign => sign.dataset.offscreen === 'false');
@@ -361,12 +380,13 @@ describe('repository village geometry', () => {
     const renderer: T.WebGLRenderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
     const rendered = vi.mocked(renderer.render).mock;
     const plots: Plot[] = districts.slice(0, 4).map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
-    graphics.paint(plots, true, 'project-a/root');
+    paintWorld(graphics, plots, true, 'project-a/root');
     const estateScene = rendered.lastCall![0];
     expect(graphics.roam(true)).toBe(true);
     graphics.control('forward', true);
     expect(schedule).toHaveBeenCalledOnce();
-    const roads = graphics.walk(plots, estateSlots(plots.map(p => p.key), 6), islands);
+    const connected = connectedWorld(plots);
+    const roads = graphics.walk(plots, worldSlots(connected, 6), islands, connected);
     expect(cancel).toHaveBeenCalledWith(42);
     expect(graphics.save()).toBeNull();
     const angle = graphics.step({ path: roads[0]!.path, distance: 0.1, side: 0, facing: 1 }, 0, { yaw: 0.3, pitch: 0.1 });
@@ -378,7 +398,7 @@ describe('repository village geometry', () => {
     const count = rendered.calls.length;
     // Child layout starts Walk before these parent passive effects run.
     expect(graphics.roam(false)).toBe(false);
-    graphics.paint(plots, false, 'project-a/street');
+    paintWorld(graphics, plots, false, 'project-a/street');
     graphics.focus(plots[0]!.key);
     expect(rendered.calls.length).toBe(count);
     resized();

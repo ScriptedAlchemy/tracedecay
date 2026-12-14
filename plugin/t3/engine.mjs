@@ -19,6 +19,7 @@ const maxFile = 1024 * 1024;
 // memory admission budget; thread and path aliases never create another owner.
 const retainedWorktrees = 2;
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected']);
+const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 // Nearby context shares the roster with query matches. Only matches can
 // spend the larger budget.
 const sample = Object.freeze({
@@ -164,7 +165,7 @@ async function verified(root, snapshot, signal) {
   return snapshot.head === await headOf(root, signal) ? { ...snapshot, files } : null;
 }
 
-async function capture(root, path, signal, other, compare = false, terms, retained) {
+async function capture(root, path, signal, other, compare = false, terms, retained, visiblePaths) {
   const names = await git(root, ['ls-files', '--cached', '-z', ...(path ? [] : ['--others', '--exclude-standard'])], signal);
   const listed = new Set(names.split('\0').filter(Boolean));
   let prefix = '';
@@ -186,7 +187,7 @@ async function capture(root, path, signal, other, compare = false, terms, retain
   const paths = new Set([...listed].filter(name => logicalPath(name) && source(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
   const head = await headOf(root, signal);
-  const hints = (compare ? retained?.hints : undefined) ??
+  const hints = visiblePaths ? {} : (compare ? retained?.hints : undefined) ??
     (paths.size > sample.context.files ? await captureHints(root, signal, prefix, terms) : {});
   const directory = path ? dirname(path).split('/') : [];
   const language = path && extname(path);
@@ -202,10 +203,24 @@ async function capture(root, path, signal, other, compare = false, terms, retain
   };
   // Nearby matches for a common basename (e.g. ./history) would otherwise
   // lose every slot to alphabetically earlier but unrelated packages.
-  const candidates = [...paths].map(name => ({
+  let candidates = [...paths].map(name => ({
     name, priority: name === path || name === other ? 0 : hints.declarations?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
     rank: rank(name),
   })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (visiblePaths) {
+    // Each visible plot gets a turn in the same bounded native snapshot.
+    // A large first folder must not consume every slot before its neighbors.
+    const groups = [...new Set(visiblePaths)].sort().map(path => candidates.filter(({ name }) =>
+      name === path || name.startsWith(path + '/')));
+    const ordered = [], seen = new Set();
+    for (let offset = 0; groups.some(group => offset < group.length); offset++) {
+      for (const group of groups) {
+        const row = group[offset];
+        if (row && !seen.has(row.name)) { seen.add(row.name); ordered.push(row); }
+      }
+    }
+    candidates = ordered;
+  }
   const files = [];
   let size = 0, failed = 0, opens = 0, matched = 0, relevantOmitted = 0;
   for (const { name, priority } of candidates) {
@@ -221,7 +236,7 @@ async function capture(root, path, signal, other, compare = false, terms, retain
     opens++;
     let file;
     try {
-      file = await readSource(root, name, files.length ? limit.bytes - size : maxFile,
+      file = await readSource(root, name, visiblePaths || files.length ? limit.bytes - size : maxFile,
         compare ? undefined : retained?.sourceStamps?.get(name));
     } catch {
       failed++;
@@ -620,13 +635,16 @@ export function createReader({ workspaceRoot, projectId }, addon) {
   }
   let busy = false;
   async function query(worktreePath, input) {
-    if (busy) return unavailable;
+    const graph = validWorldGraph(input?.worldGraph) ? input.worldGraph : undefined;
+    const absent = () => graph ? unavailableGraph(graph) : unavailable;
+    if (busy) return absent();
     busy = true;
     try {
-      return await read(worktreePath, input);
+      const result = await read(worktreePath, input);
+      return graph && !result.coverage ? absent() : result;
     } catch (error) {
-      if (!input?.projectCode || stop.signal.aborted) throw error;
-      return unavailable;
+      if ((!input?.projectCode && !graph) || stop.signal.aborted) throw error;
+      return absent();
     } finally {
       busy = false;
     }
@@ -641,7 +659,9 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       return scores;
     }
     const code = input?.projectCode;
-    if (code !== undefined) {
+    if (input?.worldGraph !== undefined) {
+      if (!validWorldGraph(input.worldGraph) || code !== undefined || input.survey || input.path !== undefined) return unavailable;
+    } else if (code !== undefined) {
       if (!validQuery(code)) return unavailable;
     } else if (!input?.survey && (!logicalPath(input?.path) ||
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
@@ -691,6 +711,11 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       return survey(checkout.root, checkoutPath, input.survey, signal);
     }
     const code = input.projectCode;
+    const graph = input.worldGraph;
+    if (graph) {
+      if (graph.checkoutId !== digest(JSON.stringify([graph.environmentId, checkoutPath]))) return unavailableGraph(graph);
+      if (graph.head !== ((await headOf(checkout.root, signal)) ?? null)) return unavailableGraph(graph, 'stale');
+    }
     const worktree = digest(checkout.root);
     const retained = retainedGeneration(checkout);
     let current = retained;
@@ -707,7 +732,7 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     // For path-only impact, prioritize files mentioning the module in an import.
     const module = path && posix.basename(path, posix.extname(path));
     const imported = module && module !== 'index' ? '/' + module : undefined;
-    const terms = inspect ? retained?.terms : {
+    const terms = graph ? undefined : inspect ? retained?.terms : {
       literals: [
         code?.text, !code?.filePath && code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
         code ? (code.operation === 'affected' || code.direction === 'imported-by') && imported :
@@ -718,10 +743,13 @@ export function createReader({ workspaceRoot, projectId }, addon) {
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       ignoreCase: code?.operation === 'search',
     };
-    const snapshot = await capture(checkout.root, path, signal, other, compare, terms, retained);
+    const snapshot = await capture(checkout.root, path, signal, other, compare, terms, retained, graph?.paths);
     signal.throwIfAborted();
+    if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     if (compare) return projectReport(checkoutPath, code.operation, languages, snapshot, retained);
-    if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) return code ? unavailable : { state: 'missing' };
+    if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
+      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : { state: 'missing' };
+    }
     if (!retained) {
       while (generations.size >= retainedWorktrees) clearGeneration(generations.keys().next().value);
       current = { checkout, engine: new CodeEngine(projectId, worktree) };
@@ -752,6 +780,12 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       current.sourceStamps = checked && new Map(checked.files.map(({ path, sha, size, stamp }) =>
         [path, { path, sha, size, stamp }]));
       return checked;
+    }
+    if (graph) {
+      const facts = await current.engine.facts(true);
+      signal.throwIfAborted();
+      const checked = await verifySnapshot();
+      return checked ? repositoryGraph(graph, facts, checked, current.indexed.sourceWindows) : unavailableGraph(graph, 'stale');
     }
     if (code) {
       if (code.operation === 'status') {
@@ -841,6 +875,21 @@ async function serve() {
   } finally {
     shutdown();
   }
+}
+
+function validWorldGraph(query) {
+  return query !== null && typeof query === 'object' &&
+    typeof query.environmentId === 'string' && query.environmentId.length > 0 && query.environmentId.length <= 2048 &&
+    typeof query.checkoutId === 'string' && /^[a-f0-9]{64}$/.test(query.checkoutId) &&
+    (query.head === null || (typeof query.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(query.head))) &&
+    Array.isArray(query.paths) && query.paths.length > 0 && query.paths.length <= 12 && query.paths.every(logicalPath);
+}
+
+function unavailableGraph(query, state = 'unavailable', filesListed = 0) {
+  return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
+    state, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
+      limitations: [state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
+        'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
 
 function validQuery(query) {
@@ -1009,6 +1058,106 @@ function sourceEvidence(files, snapshot, sourceWindows) {
     indexed.set(file.path, { ...coordinates(captured, window), language: file.language, digest: captured.sha });
   }
   return { indexed, windows };
+}
+
+function repositoryGraph(query, facts, snapshot, sourceWindows) {
+  const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
+  if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
+  const sources = new Map(snapshot.files.map(file => [file.path, file]));
+  const nodes = new Map(), candidates = new Map();
+  const identities = new Map(), conflicts = new Set();
+  const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 2048;
+  const kind = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
+  const within = (row, path) => Number.isSafeInteger(row.startByte) && Number.isSafeInteger(row.endByte) &&
+    row.startByte >= 0 && row.endByte >= row.startByte && row.endByte <=
+      (windows.get(path)?.sanitizedBytes ?? sources.get(path)?.size ?? 0) && indexed.get(path)?.contains(row);
+  // Inspect identities before verification: an invalid duplicate must not make
+  // its valid peer appear unambiguous, or overwrite a canonical file node.
+  for (const row of facts.symbols) {
+    const identity = JSON.stringify([row.path, row.kind]);
+    if (identities.has(row.id) && identities.get(row.id) !== identity) conflicts.add(row.id);
+    identities.set(row.id, identity);
+  }
+  for (const path of indexed.keys()) {
+    const id = 'file:' + path;
+    if (identities.has(id) && identities.get(id) !== JSON.stringify([path, 'file'])) conflicts.add(id);
+  }
+  for (const row of facts.symbols) {
+    const file = indexed.get(row.path);
+    if (!conflicts.has(row.id) && file && identifier(row.id) && kind(row.kind) && within(row, row.path) && displaySymbol(row, file)) {
+      nodes.set(row.id, { id: row.id, path: row.path, kind: row.kind });
+    }
+  }
+  function relation(source, target, kind, authority) {
+    if (!nodes.has(source) || !nodes.has(target)) return;
+    const id = digest(JSON.stringify([snapshot.fingerprint, source, target, kind, authority]));
+    candidates.set(id, { id, source, target, kind, authority });
+  }
+  for (const edge of facts.relations) {
+    const from = nodes.get(edge.source);
+    if (from && staticAuthorities.has(edge.authority) && kind(edge.kind) && within(edge, from.path)) {
+      relation(edge.source, edge.target, edge.kind, edge.authority);
+    }
+  }
+  function fileNode(path) {
+    const id = 'file:' + path;
+    if (conflicts.has(id)) return undefined;
+    nodes.set(id, { id, path, kind: 'file' });
+    return id;
+  }
+  for (const row of facts.imports) {
+    if (row.moduleChecked !== true || !indexed.has(row.path) || windows.has(row.path)) continue;
+    const range = { startByte: row.statementStart, endByte: row.statementEnd };
+    if (!within(range, row.path) || range.startByte === range.endByte) continue;
+    if (nodes.has(row.targetSymbol)) {
+      relation(fileNode(row.path), row.targetSymbol, 'imports', 'name_resolved');
+    }
+    if (row.targetPath !== row.path && indexed.has(row.targetPath) && !windows.has(row.targetPath)) {
+      relation(fileNode(row.path), fileNode(row.targetPath), 'imports', 'module_resolved');
+    }
+  }
+  const visible = new Map(), edges = [];
+  const ordered = [...candidates.values()].sort((a, b) => {
+    const cross = edge => nodes.get(edge.source).path !== nodes.get(edge.target).path;
+    return Number(cross(b)) - Number(cross(a)) || a.id.localeCompare(b.id);
+  });
+  for (const edge of ordered) {
+    const required = [...new Set([edge.source, edge.target])].filter(id => !visible.has(id));
+    if (edges.length >= 200 || visible.size + required.length > 200) continue;
+    for (const id of required) visible.set(id, nodes.get(id));
+    edges.push(edge);
+  }
+  // Retain isolated native nodes too; absence of a verified edge is not a road.
+  const groups = snapshot.files.map(file => [...nodes.values()].filter(node => node.path === file.path));
+  for (let offset = 0; visible.size < 200 && groups.some(group => offset < group.length); offset++) {
+    for (const group of groups) {
+      const node = group[offset];
+      if (node && visible.size < 200) visible.set(node.id, node);
+    }
+  }
+  const limitations = [
+    'Partial native graph sampled across visible paths: at most 64 files and 512 KiB of source.',
+    'Edges project verified canonical static relations and resolved imports; they do not record agent travel.',
+  ];
+  if (indexed.size < snapshot.files.length) limitations.push('Some captured files had no matching native source digest.');
+  if (snapshot.failed) limitations.push('Some source files could not be read safely.');
+  if (windows.size) limitations.push('Sanitized source windows limit which symbols and imports can be verified.');
+  if (conflicts.size) limitations.push('Conflicting native node identities and their relations are excluded.');
+  if (facts.relations.some(edge => !staticAuthorities.has(edge.authority))) {
+    limitations.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
+  }
+  if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
+  const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
+    observedAt: Date.now(), state: 'partial', nodes: [...visible.values()], edges,
+    coverage: { filesListed: snapshot.listed, filesIndexed: indexed.size, unresolved: facts.unresolved.length,
+      truncated: snapshot.omitted > 0 || visible.size < nodes.size || edges.length < candidates.size, limitations } };
+  while (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {
+    result.coverage.truncated = true;
+    if (edges.length) edges.pop();
+    else if (result.nodes.length) result.nodes.pop();
+    else return unavailableGraph(query, 'unavailable', snapshot.listed);
+  }
+  return result;
 }
 
 function displaySymbol(row, file) {

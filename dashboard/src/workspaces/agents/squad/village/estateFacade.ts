@@ -4,6 +4,35 @@ import { ball, box, group, shape } from './models.ts';
 const pyramid = new T.ConeGeometry(Math.SQRT2 / 2, 1, 4);
 pyramid.rotateY(Math.PI / 4);
 
+const opening = new T.Shape();
+opening.moveTo(-0.5, 0);
+opening.lineTo(0.5, 0);
+opening.lineTo(0.5, 0.65);
+opening.absellipse(0, 0.65, 0.5, 0.35, 0, Math.PI, false, 0);
+opening.closePath();
+const glassArch = new T.ExtrudeGeometry(opening, { depth: 1, bevelEnabled: false, curveSegments: 6 });
+const frameShape = opening.clone();
+const aperture = new T.Path();
+aperture.moveTo(-0.38, 0.12);
+aperture.lineTo(0.38, 0.12);
+aperture.lineTo(0.38, 0.65);
+aperture.absellipse(0, 0.65, 0.38, 0.23, 0, Math.PI, false, 0);
+aperture.closePath();
+frameShape.holes.push(aperture);
+const archFrame = new T.ExtrudeGeometry(frameShape, { depth: 1, bevelEnabled: false, curveSegments: 6 });
+
+export function archedWindow(p: T.Object3D, x: number, y: number, z: number, width: number, height: number,
+  trim: string, glass: string) {
+  const window = group(p, x, y, z);
+  window.name = 'arched-window';
+  shape(window, archFrame, trim, 0, 0, 0, width, height, 0.038);
+  shape(window, glassArch, glass, 0, height * 0.12, -0.014, width * 0.76, height * 0.76, 0.015);
+  box(window, trim, 0, height * 0.42, 0.018, Math.min(0.026, width * 0.1), height * 0.61, 0.035);
+  box(window, trim, 0, height * 0.42, 0.018, width * 0.76, Math.min(0.022, height * 0.08), 0.035);
+  box(window, trim, 0, height * 0.08, 0.025, width * 1.12, 0.035, 0.09);
+  return window;
+}
+
 export function pyramidRoof(p: T.Object3D, c: string, x: number, y: number, z: number, side: number, h: number) {
   return shape(p, pyramid, c, x, y + h / 2, z, side, h, side);
 }
@@ -40,8 +69,7 @@ export function bays(face: T.Object3D, span: number, h: number, count: number, t
     const glass = paneOrOpening(i);
     if (!glass) continue;
     const x = -span / 2 + bay * (i + 0.5);
-    box(face, glass, x, h * 0.45, -REVEAL + 0.006, bay * 0.6, h * 0.56, 0.012);
-    box(face, trim, x, h * 0.15, -REVEAL + 0.02, bay * 0.66, 0.022, 0.04);
+    archedWindow(face, x, h * 0.1, -REVEAL + 0.022, bay * 0.68, h * 0.74, trim, glass);
   }
 }
 

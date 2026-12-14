@@ -4,7 +4,7 @@ import { ball, batch, box, disc, group, panel, point, shape, tau } from './model
 import { brush, leaves, paper } from './paint.ts';
 import { foliage, post } from './town.ts';
 import { stream } from './geography.ts';
-import { bridges, planting, valley, type Plant, type Planting, type Valley } from './valley.ts';
+import { planting, valley, type LandscapeUse, type Plant, type Planting, type Valley } from './valley.ts';
 import type { HomeStyle } from './architecture.ts';
 
 // Faceted stone and soft crowns read as carved shapes from across the valley.
@@ -94,7 +94,7 @@ function ground(centers: T.Vector3[], seed: number, vale: Valley, plan: Planting
     lanes.bezierCurveTo(bx, bz, cx, cz, dx, dz);
   }
   for (const { x, z } of centers) {
-    for (const side of [-1, 1]) {
+    for (const side of vale.use === 'preview' ? [-1, 1] : []) {
       lanes.moveTo(x, z);
       lanes.quadraticCurveTo(x + side * 1.8, z - 4, x + side * 4.25, z - 6.9);
       lanes.moveTo(x, z);
@@ -159,9 +159,10 @@ function ground(centers: T.Vector3[], seed: number, vale: Valley, plan: Planting
   return finish(21);
 }
 
-export function landscape(centers: T.Vector3[], seed: number) {
+export function landscape(centers: T.Vector3[], seed: number, use: LandscapeUse = 'agent-hub') {
   const scenery = new T.Group();
-  const vale = valley(centers, seed);
+  scenery.name = use === 'agent-hub' ? 'agent-hub-garden' : 'landscape-preview';
+  const vale = valley(centers, seed, use);
   const plan = planting(vale, centers, seed);
   shape(
     scenery,
@@ -287,7 +288,7 @@ export function landscape(centers: T.Vector3[], seed: number) {
       );
     if (!tone) ball(scenery, '!#ffd9ea', x + 0.3, 0.1, z, 0.11);
   }
-  for (const z of bridges(centers)) {
+  for (const z of vale.crossings) {
     const bridge = group(scenery, stream(z), 0, z);
     bridge.rotation.y = 0.095;
     bridge.name = 'bridge';

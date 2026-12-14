@@ -172,6 +172,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
   const gaps = new Set<string>();
+  let incompleteHistory = false;
+  const incompleteActors = new Set<string>();
+  const historyGap = (message: string) => { incompleteHistory = true; gaps.add(message); };
   const requestItemType = (item: FeatureEvidenceRecord) => {
     if (item.nextOffset === null) return true;
     const type = turnItemType(item.json);
@@ -252,30 +255,30 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (Result.isFailure(result)) {
         if (result.failure.reason !== 'undeclared' && result.failure.reason !== 'invalid-input')
           return yield* result.failure;
-        gaps.add(`The host did not provide a filtered ${label} history.`);
+        historyGap(`The host did not provide a filtered ${label} history.`);
         return records;
       }
       const page: FeatureEvidencePage = result.success;
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       for (const row of page.items) {
         if (row.characters > maxRecordCharacters) {
-          gaps.add(`Some ${label} records exceeded the source record limit.`);
+          historyGap(`Some ${label} records exceeded the source record limit.`);
           continue;
         }
         if (characters < itemHeaderCharacters) {
-          gaps.add(`Some ${label} history exceeded the source read limit.`);
+          historyGap(`Some ${label} history exceeded the source read limit.`);
           return records;
         }
         const body = yield* jsonFor('turn-item', row.id, chunk => {
           const header = Math.min(itemHeaderCharacters, chunk.characters);
           characters -= header;
           if (chunk.characters !== row.characters || !selects(turnItemType(chunk.json))) {
-            gaps.add(`Some ${label} history records were unavailable from the host filter.`);
+            historyGap(`Some ${label} history records were unavailable from the host filter.`);
             return false;
           }
           const rest = chunk.characters - header;
           if (rest > characters) {
-            gaps.add(`Some ${label} history exceeded the source read limit.`);
+            historyGap(`Some ${label} history exceeded the source read limit.`);
             return false;
           }
           characters -= rest;
@@ -283,29 +286,29 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         }).pipe(Effect.result);
         if (Result.isFailure(body)) {
           if (body.failure.reason !== 'not-found') return yield* body.failure;
-          gaps.add(`Some ${label} history records were unavailable.`);
+          historyGap(`Some ${label} history records were unavailable.`);
           continue;
         }
         if (body.success === null) continue;
         const item = decode(body.success);
         if (Result.isFailure(item)) {
-          gaps.add(`Some ${label} history records could not be decoded.`);
+          historyGap(`Some ${label} history records could not be decoded.`);
           continue;
         }
         if (item.success.id !== row.id || item.success.threadId !== threadId || item.success.runId !== row.runId) {
-          gaps.add(`Some ${label} history records did not match their source identity.`);
+          historyGap(`Some ${label} history records did not match their source identity.`);
           continue;
         }
         records.push(item.success);
       }
       if (page.nextCursor !== null && (page.nextCursor === cursor || page.items.length === 0)) {
-        gaps.add(`Some ${label} history pages were unavailable.`);
+        historyGap(`Some ${label} history pages were unavailable.`);
         return records;
       }
       cursor = page.nextCursor;
       remaining -= page.items.length;
     } while (cursor !== null && remaining > 0 && characters > 0);
-    if (cursor !== null) gaps.add(`A thread has additional ${label} history beyond the display limit.`);
+    if (cursor !== null) historyGap(`A thread has additional ${label} history beyond the display limit.`);
     return records;
   });
 
@@ -415,10 +418,13 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     if (item.type === 'checkpoint' && item.files.length === 0) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
-      gaps.add('Some file observations had no known actor.');
+      historyGap('Some file observations had no known actor.');
       continue;
     }
-    const observations = fileObservations(item, workspace, actorId === root ? checkout?.id ?? null : null, gaps);
+    const fileGaps = new Set<string>();
+    const observations = fileObservations(item, workspace, actorId === root ? checkout?.id ?? null : null, fileGaps);
+    for (const gap of fileGaps) gaps.add(gap);
+    if (item.type === 'file_change' && fileGaps.size) incompleteActors.add(actorId);
     if (observations.length === 0) continue;
     const previous = filesByActor.get(actorId);
     if (previous) previous.push(...observations);
@@ -433,11 +439,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     if (isWorkspacePreparation(item, item.nodeId === null ? undefined : byNode.get(item.nodeId))) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
-      gaps.add('Some tool observations had no known actor.');
+      historyGap('Some tool observations had no known actor.');
       continue;
     }
-    const observed = toolObservation(item, scope, actorId === root ? checkout?.id ?? null : null, gaps);
-    if (!observed) continue;
+    const observed = toolObservation(item, workspace, actorId === root ? checkout?.id ?? null : null, gaps);
+    if (!observed) { incompleteActors.add(actorId); continue; }
     const previous = toolsByActor.get(actorId);
     if (previous) previous.push(observed);
     else toolsByActor.set(actorId, [observed]);
@@ -449,6 +455,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const actors: Actor[] = [{
     ...(checkout && { checkout }), ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }),
     ...(rootTools && { tools: rootTools }),
+    ...((incompleteHistory || incompleteActors.has(root)) && { historyIncomplete: true }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',
@@ -465,6 +472,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     actors.push({
       ...(observations && { files: observations }),
       ...(outcomes && { tools: outcomes }),
+      ...((incompleteHistory || incompleteActors.has(id)) && { historyIncomplete: true }),
       id, parentId, name: child.title?.slice(0, 120) || child.driver,
       provider: child.providerInstanceId, link: parentId === null ? 'missing_parent' : 'linked',
       status: child.status, startedAt: stamp(child.startedAt), endedAt: stamp(child.completedAt),

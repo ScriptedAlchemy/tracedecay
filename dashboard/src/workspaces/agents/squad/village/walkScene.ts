@@ -1,8 +1,8 @@
 import * as T from 'three';
 import { walkCharacters } from './walkCharacters.ts';
 import { squadHash } from '../layout.ts';
-import { buildHome } from './architecture.ts';
 import { sea } from './atlas.ts';
+import { horizon } from './atmosphere.ts';
 import { crossing, island, shoreline, terrain } from './atlasTerrain.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { fileBuilding, flag, folderBuilding } from './fileStreet.ts';
@@ -11,6 +11,8 @@ import { brush, skyline } from './paint.ts';
 import { region } from './region.ts';
 import type { Plot } from './Repository.tsx';
 import { walkRoad, type WalkPose } from './walkRoad.ts';
+import { canopyTree } from './vegetation.ts';
+import type { RoadGrade, WorldMap } from './worldmap.ts';
 
 function traveler(parent: T.Object3D) {
   const actor = group(parent);
@@ -60,12 +62,16 @@ function traveler(parent: T.Object3D) {
 const radius = 1.14;
 const slots = 6;
 
-function paving(parent: T.Group, x: number, y: number, z: number, angle: number, length: number) {
+function paving(parent: T.Group, x: number, y: number, z: number, angle: number, length: number, grade: RoadGrade) {
   const path = group(parent, x, y, z);
   path.rotation.y = angle;
   const count = Math.ceil(length / 0.027);
   const size = length / count;
   box(path, '#a56843', 0, 0.002, length / 2, 0.088, 0.007, length);
+  if (grade === 'rural' || grade === 'track') {
+    box(path, grade === 'rural' ? '#ad9870' : '#b49669', 0, 0.007, length / 2, 0.088, 0.004, length);
+    return;
+  }
   for (let i = 0; i < count; i++) {
     const split = i % 2 ? 0.013 : -0.013;
     for (const side of [-1, 1]) {
@@ -89,19 +95,9 @@ function paving(parent: T.Group, x: number, y: number, z: number, angle: number,
 function orchard(parent: T.Group, stamp: number) {
   const random = brush(stamp);
   for (const side of [-1, 1]) {
-    const evergreen = group(parent, side * 0.182, 0, -0.056);
-    const height = 0.12 + 0.085 * random();
-    disc(evergreen, '#694237', 0, height * 0.22, 0, 0.008, height * 0.44);
-    for (let i = 0; i < 3; i++)
-      point(
-        evergreen,
-        ['#255143', '#36755b', '#5c9263'][i]!,
-        0,
-        height * (0.45 + i * 0.19),
-        0,
-        0.052 - i * 0.01,
-        height * 0.58,
-      );
+    const tree = canopyTree(parent, stamp + side * 397, side < 0 ? 'blossom' : 'green');
+    tree.position.set(side * 0.23, 0, -0.065);
+    tree.scale.setScalar(0.19 + 0.05 * random());
     const path = group(parent, side * 0.146, 0, 0.137);
     path.rotation.y = side * 0.56;
     for (let j = -3; j <= 3; j++) {
@@ -155,13 +151,15 @@ export function walkScene(
   plots: readonly Plot[],
   seed: number,
   addresses: ReadonlyMap<string, number>,
+  world: WorldMap,
 ) {
   const scene = new T.Scene();
   const land = region(seed);
   const sky = skyline(false);
   scene.background = sky;
-  scene.fog = new T.Fog(0xffeecf, 1.3, 3.9);
-  const light = new T.DirectionalLight(0xffe1ba, 2.22);
+  scene.fog = new T.Fog(0xcbdad9, 1.9, 6.8);
+  horizon(scene, seed, 2.15, [...world.land.values()]);
+  const light = new T.DirectionalLight(0xffe4b7, 2.65);
   light.position.set(-1.4, 2.1, 1.1);
   light.shadow.mapSize.set(2048, 2048);
   Object.assign(light.shadow.camera, { left: -1.65, right: 1.65, bottom: -1.65, top: 1.65, near: 0.1, far: 5 });
@@ -169,26 +167,37 @@ export function walkScene(
   light.shadow.normalBias = 0.001;
   light.shadow.bias = -0.0001;
   light.castShadow = true;
-  scene.add(light, new T.HemisphereLight(0xfff1e3, 0xbac9e0, 1.6));
+  scene.add(light, new T.HemisphereLight(0xe0efff, 0x72785d, 1.16));
   const camera = new T.PerspectiveCamera(60, 1, 0.005, 10);
   const village = group(scene);
-  const town = island(v(), 1, brush(seed));
+  const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);
+  const originFact = origin ? world.land.get(origin) : undefined;
+  const neighbours = plots.flatMap(plot => {
+    const edge = world.routes.find(route => (route.from === origin && route.to === plot.key) ||
+      (route.to === origin && route.from === plot.key));
+    const slot = addresses.get(plot.key);
+    if (!edge || slot === undefined || !plot.entry) return [];
+    const angle = Math.PI - (slot * tau) / slots;
+    return [{ plot, edge, angle, center: v(radius * Math.sin(angle), 0, radius * Math.cos(angle)) }];
+  });
+  const town = island(v(), originFact?.mass ?? 0, brush(seed), originFact?.elevation,
+    neighbours.map(({ center }) => Math.atan2(center.z, center.x)));
   const sites = [town];
   const stone = group(village);
   const roads: ReturnType<typeof walkRoad>[] = [];
-  for (const plot of plots) {
+  for (const { plot, edge, angle, center } of neighbours) {
     const entry = plot.entry!;
-    const slot = addresses.get(plot.key)!;
-    const angle = Math.PI - (slot * tau) / slots;
-    const center = v(radius * Math.sin(angle), 0, radius * Math.cos(angle));
     const stamp = squadHash(plot.key) ^ seed;
-    const site = island(center, Math.min(1, Math.log2(1 + entry.files) / 13), brush(stamp));
+    const fact = world.land.get(plot.key);
+    const site = island(center, fact?.mass ?? 0, brush(stamp), fact?.elevation,
+      [Math.atan2(-center.z, -center.x)]);
     sites.push(site);
-    const bridge = crossing(stone, town, site);
+    const siblings = origin?.split('/').slice(0, -1).join('/') === plot.key.split('/').slice(0, -1).join('/');
+    const bridge = crossing(stone, town, site, siblings ? land.grass[2] : undefined, edge.grade);
     const road = walkRoad(plot.key, bridge, radius - (entry.folder ? 0.218 : 0.182));
     roads.push(road);
-    paving(stone, 0, town.height, 0, angle, road.near);
-    paving(stone, center.x, site.height, center.z, angle + Math.PI, radius - road.far);
+    paving(stone, 0, town.height, 0, angle, road.near, edge.grade);
+    paving(stone, center.x, site.height, center.z, angle + Math.PI, radius - road.far, edge.grade);
     const grounds = group(stone, center.x, site.height, center.z);
     grounds.rotation.y = angle + Math.PI;
     orchard(grounds, stamp);
@@ -203,7 +212,7 @@ export function walkScene(
     shoreline(stone, site, brush(stamp ^ 391), land, true);
   }
   sea(group(scene), seed, 10, sites, land);
-  scene.add(terrain(sites, land));
+  scene.add(terrain(sites, land, seed));
   disc(stone, '#b47348', 0, town.height + 0.003, 0, 0.123, 0.013);
   disc(stone, '#ffdda2', 0, town.height + 0.009, 0, 0.116, 0.003);
   for (let i = 0; i < slots; i++) {
@@ -214,10 +223,6 @@ export function walkScene(
     const angle = ((i + 0.5) * tau) / slots;
     const verge = group(stone, 0, town.height, 0);
     verge.rotation.y = angle;
-    const house = group(verge, 0, 0, 0.216);
-    house.scale.setScalar(0.034);
-    house.rotation.y = Math.PI;
-    buildHome(house, i % 2 ? 'cottage' : 'mill', seed + i, 0, false);
     for (const side of [-1, 1]) {
       const post = group(verge, side * 0.074, 0, 0.176);
       disc(post, '#47333a', 0, 0.039, 0, 0.003, 0.078);
@@ -237,7 +242,8 @@ export function walkScene(
   return {
     cast: actors.update,
     draw(pose: WalkPose, phase: number) {
-      const road = roads.find((road) => road.path === pose.path)!;
+      const road = roads.find((road) => road.path === pose.path);
+      if (!road) return;
       const { dx, dz } = road;
       const x = dx * pose.distance - dz * pose.side;
       const z = dz * pose.distance + dx * pose.side;

@@ -597,3 +597,24 @@
   }
   .td-estate-roam-pad { bottom: 12px; left: 12px; }
 }
+.td-estate-evidence {
+  margin: 0.65rem 0;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid #b9a88255;
+  border-radius: 0.7rem;
+  background: #f5eddd;
+  color: #453f32;
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+.td-estate-evidence > summary { cursor: pointer; font-weight: 650; }
+.td-estate-evidence p { margin: 0.65rem 0; }
+.td-estate-evidence code { display: block; overflow-wrap: anywhere; font-size: 0.7rem; }
+.td-estate-road-key { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; padding: 0; list-style: none; }
+.td-estate-road-key li::before { content: ''; display: inline-block; width: 1.7rem; height: 0.22rem; margin-right: 0.35rem; background: #ad9870; vertical-align: middle; }
+.td-estate-road-key [data-grade='track']::before { height: 0.3rem; background: #987a4b; }
+.td-estate-road-key [data-grade='cobbled']::before { height: 0.38rem; background: #aaa08b; }
+.td-estate-road-key [data-grade='avenue']::before { height: 0.48rem; background: #d2bd94; border-block: 1px solid #796951; }
+.td-estate-connections { padding-left: 1rem; }
+.td-estate-connections > li { margin: 0.4rem 0; overflow-wrap: anywhere; }
+.td-estate-connections button { margin: 0.25rem 0.4rem 0.25rem 0; }

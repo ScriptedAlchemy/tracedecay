@@ -33,6 +33,7 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const threadOwners = new Map<string, Observation>();
   const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
   const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
+  const incompleteHistory = new Set<string>();
   const operations = new Map<string, Operation>();
   const requests: AttentionRequest[] = [];
   const reasons = new Set<string>();
@@ -40,6 +41,7 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   for (const thread of threads) {
     for (const reason of thread.gaps) reasons.add(reason);
     for (const actor of thread.actors) {
+      if (actor.historyIncomplete) incompleteHistory.add(actor.id);
       const row = { actor, watermark: thread.watermark ?? -1, thread: thread.threadId,
         delegate: actor.id !== threadKey(thread.threadId) };
       const owner = threadOwners.get(actor.id);
@@ -88,6 +90,7 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
       ...(owner && { threadId: owner.thread }),
       ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       ...(tools && { tools }),
+      ...(incompleteHistory.has(id) && { historyIncomplete: true }),
       link: missing ? 'missing_parent' : actor.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
     });

@@ -177,11 +177,11 @@ add('Landscape', 'orchard', 'Orchard grove and path', root => {
   journeys(root).update(new Map(), null, null, new Map(), lots(2), 0, true);
 });
 add('Landscape', 'bridge', 'Timber river crossing', (root, { seed }) => {
-  const bridge = landscape(lots(2), seed).getObjectByName('bridge');
+  const bridge = landscape(lots(2), seed, 'preview').getObjectByName('bridge');
   if (!bridge) throw new Error('Landscape has no bridge');
   root.add(bridge);
 });
-add('Landscape', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed)));
+add('Landscape', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed, 'preview')));
 add('Landscape', 'atlas', 'Islands and landmarks', (root, { seed }) => {
   const chart = atlas(styles.length, seed, new Vector3(), 36, 28);
   root.add(chart.surface);

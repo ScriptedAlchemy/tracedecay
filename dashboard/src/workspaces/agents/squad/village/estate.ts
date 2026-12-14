@@ -6,13 +6,16 @@ import type { WalkCharacter } from './walkPeople.ts';
 import { walkScene } from './walkScene.ts';
 import type { Road, WalkPose as GuidedPose } from './walkRoad.ts';
 import { atlas } from './atlas.ts';
+import { horizon } from './atmosphere.ts';
 import { buildHome } from './architecture.ts';
-import { estateSlots, folderLandmark } from './estateLayout.ts';
-import { fileStreet, flag, folderBuilding } from './fileStreet.ts';
+import { flag } from './fileStreet.ts';
+import { repositoryScene } from './repositoryScene.ts';
 import { batch, dispose, group, v } from './models.ts';
 import { weather } from './overgrowth.ts';
-import { rectangularGround, walkingObstacles, walkStep, walkSurface, WALK_EYE_HEIGHT, type WalkControl, type WalkPose as FreeRoamPose } from './walking.ts';
+import { skyline } from './paint.ts';
+import { walkingObstacles, walkStep, walkSurface, WALK_EYE_HEIGHT, type WalkControl, type WalkPose as FreeRoamPose } from './walking.ts';
 import type { Plot } from './Repository.tsx';
+import { worldSlots, type WorldMap } from './worldmap.ts';
 
 // A viewport change reframes this land; it never moves a workshop or bridge.
 const LAND_WIDTH = 28, LAND_DEPTH = 40;
@@ -20,17 +23,22 @@ const LAND_WIDTH = 28, LAND_DEPTH = 40;
 export function estate(canvas: HTMLCanvasElement, seed: number,
   onRoads?: (roads: readonly (readonly [string, string])[]) => void) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
-  const light = new T.DirectionalLight(0xffe6c0, 2.35);
+  const light = new T.DirectionalLight(0xffe4b7, 2.65);
   light.castShadow = true;
   light.shadow.mapSize.set(1536, 1536);
   light.shadow.normalBias = 0.028;
   light.shadow.bias = -0.0002;
   light.position.set(-18, 27, 14);
   const scene = new T.Scene();
-  scene.add(light, new T.HemisphereLight(0xfff1e3, 0xc1bdd9, 1.65));
+  const sky = skyline(false);
+  scene.background = sky;
+  scene.fog = new T.Fog(0xcbdad9, 43, 140);
+  scene.add(light, new T.HemisphereLight(0xe0efff, 0x72785d, 1.16));
   const camera = new T.OrthographicCamera(-15, 15, 15, -15, 0.1, 200);
   const eyes = new T.PerspectiveCamera(64, 1, 0.03, 250);
   let pitch = 0.68;
@@ -39,8 +47,9 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   let address = '';
   let prior: T.Group | undefined;
   let districts: ReadonlyMap<string, number> = new Map();
-  let street: ReadonlyMap<string, number> = new Map();
-  const anchors = new Map<string, { origin: T.Vector3; sign: T.Vector3; center: T.Vector3; size: number; top: number; front: number }>();
+  let world: WorldMap | undefined;
+  let graphPlaced = false;
+  const anchors = new Map<string, { origin: T.Vector3; sign: T.Vector3; center: T.Vector3; size: number; top: number; front: number; gate?: T.Vector3 }>();
   let surface = walkSurface([], [], 1);
   let guided: ReturnType<typeof walkScene | typeof springScene> | undefined;
   let guidedPose: GuidedPose | undefined;
@@ -70,14 +79,14 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   const direction = v();
   const hits: T.Intersection[] = [];
 
-  function frameBuilding(key: string, building: T.Object3D, size: number) {
+  function frameBuilding(key: string, building: T.Object3D, size: number, gate?: T.Vector3) {
     const origin = building.getWorldPosition(v());
     const bounds = new T.Box3().setFromObject(building);
     const top = bounds.max.y - origin.y;
     const center = origin.clone().add(v(0, top * 0.32, 0));
     const sign = building.getObjectByName('plaque')?.getWorldPosition(v()) ?? origin.clone().add(v(0, size * 1.4, size * 2));
     sign.y += size * 0.45;
-    anchors.set(key, { origin, sign, center, size, top, front: bounds.max.z - origin.z });
+    anchors.set(key, { origin, sign, center, size, top, front: bounds.max.z - origin.z, ...(gate ? { gate } : {}) });
   }
   function render() {
     if (closed || guided || !width || !height || document.hidden || !visible) return;
@@ -125,15 +134,24 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   function arrive(key: string | null = focus) {
     const anchor = (key && anchors.get(key)) || anchors.values().next().value;
     if (!anchor) return null;
+    const faceGate = (x: number, y: number, z: number) => ({ x, y, z,
+      bearing: Math.atan2(anchor.sign.x - x, z - anchor.sign.z),
+      tilt: T.MathUtils.clamp(Math.atan2(anchor.sign.y - y - surface.unit * WALK_EYE_HEIGHT,
+        Math.hypot(anchor.sign.x - x, anchor.sign.z - z)), -0.8, 0.85),
+    });
+    if (anchor.gate) {
+      const { x, z } = anchor.gate, y = surface.grounded(x, z);
+      if (y !== undefined) return faceGate(x, y, z);
+    }
     // The gate is on the front face. Test the actual cap and obstacles before
     // choosing a landing, including after a survey changes the building's size.
-    const clear = Math.max(surface.unit * 4.4, anchor.front + anchor.size * 1.4);
-    for (const distance of [clear, clear - surface.unit * 0.4, surface.unit * 4.2, surface.unit * 3.8, surface.unit * 3.4]) {
-      for (const angle of [0, 0.25, -0.25, 0.6, -0.6, 1, -1, Math.PI]) {
+    const clear = Math.max(surface.unit * 5.25, anchor.front + anchor.size * 2.25);
+    for (const distance of [clear, clear - surface.unit * 0.4, surface.unit * 4.6, surface.unit * 4.1, surface.unit * 3.6]) {
+      for (const angle of [0.3, -0.3, 0, 0.6, -0.6, 1, -1, Math.PI]) {
         const x = anchor.origin.x + Math.sin(angle) * distance;
         const z = anchor.origin.z + Math.cos(angle) * distance;
         const y = surface.grounded(x, z);
-        if (y !== undefined) return { x, y, z, bearing: -angle, tilt: 0.05 };
+        if (y !== undefined) return faceGate(x, y, z);
       }
     }
     return null;
@@ -148,12 +166,26 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     frame = 0;
     if (roaming) { render(); return; }
     const anchor = focus && anchors.get(focus);
+    const mapCenter = v();
+    let mapZoom = 1;
+    if (!overview && plots[0]?.entry && anchors.size) {
+      // A file view keeps the same district coordinates as guided walking.
+      // Reframe its occupied addresses, leaving room for roofs and gate labels.
+      const sites = [...anchors.values()].map(site => site.origin);
+      const xs = sites.map(site => site.x);
+      const ys = sites.map(site => site.y * Math.cos(pitch) - site.z * Math.sin(pitch));
+      const left = Math.min(...xs), right = Math.max(...xs), low = Math.min(...ys), high = Math.max(...ys);
+      mapCenter.x = (left + right) / 2;
+      mapCenter.z = sites.reduce((sum, site) => sum + site.z, 0) / sites.length;
+      mapCenter.y = ((low + high) / 2 + mapCenter.z * Math.sin(pitch)) / Math.cos(pitch);
+      mapZoom = Math.min(1, width * 0.5 / Math.max(1, right - left), height * 0.5 / Math.max(1, high - low));
+    }
     const target = anchor
       ? {
           center: anchor.center, pitch: 0.41, bearing,
           zoom: Math.max(1, Math.min(width / (7.7 * anchor.size), height / (anchor.top * 1.5 + anchor.size))),
         }
-      : { center: v(), pitch, bearing: 0, zoom: 1 };
+      : { center: mapCenter, pitch, bearing: 0, zoom: mapZoom };
     const origin = view;
     const turn = target.bearing - origin.bearing;
     const arc = Math.atan2(Math.sin(turn), Math.cos(turn));
@@ -213,41 +245,20 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     const town = group(scene);
     prior = town;
     signs = canvas.parentElement?.querySelectorAll<HTMLButtonElement>('button[data-plot]');
-    if (overview) {
-      const capacity = Math.max(6, plots.length);
-      districts = estateSlots(plots.map((plot) => plot.key), capacity, districts);
-      const population = Array<number>(capacity).fill(0);
-      for (const plot of plots) population[districts.get(plot.key)!] = plot.entry!.files;
-      const chart = atlas(capacity, seed, v(0, 0, LAND_DEPTH * 0.07), LAND_WIDTH, LAND_DEPTH, population);
-      const paths = new Map([...districts].map(([path, slot]) => [slot, path]));
-      onRoads?.(chart.roads.map(([a, b]) => [paths.get(a)!, paths.get(b)!]));
-      town.add(chart.surface);
-      const buildings = group(town);
-      for (const plot of plots) {
-        const position = chart.positions[districts.get(plot.key)!]!;
-        const marker = group(buildings, position.x, position.y, position.z);
-        marker.name = plot.key;
-        const entry = plot.entry!;
-        const stamp = squadHash(plot.key) ^ seed;
-        const landmark = folderLandmark(entry);
-        const size = chart.scale * landmark.scale;
-        marker.scale.setScalar(size);
-        folderBuilding(marker, landmark, stamp);
-        frameBuilding(plot.key, marker, size);
-        if (entry.changed) flag(marker, entry.changed);
-      }
-      surface = walkSurface(chart.ground, [...chart.obstacles, ...walkingObstacles(buildings)], chart.scale);
-      batch(buildings);
-    } else if (plots[0]?.entry) {
-      onRoads?.([]);
-      const sites = fileStreet(town, plots.map((plot) => plot.entry!), seed, LAND_WIDTH, LAND_DEPTH, street);
-      street = new Map(sites.map(({ entry, slot }) => [entry.path, slot]));
-      for (const { entry, size } of sites) frameBuilding(entry.path, town.getObjectByName(entry.path)!, size);
-      surface = walkSurface(rectangularGround(0, 0, LAND_WIDTH * 1.6, LAND_DEPTH * 1.6), walkingObstacles(town),
-        Math.min(LAND_WIDTH / 2 / 9.4, LAND_DEPTH / 2 / 21));
-      batch(town);
+    if (plots[0]?.entry && world) {
+      districts = worldSlots(world, Math.max(6, plots.length), districts);
+      const chart = repositoryScene(plots, seed, districts, world);
+      horizon(town, seed, 32, [...world.land.values()]);
+      onRoads?.(chart.roads);
+      town.add(chart.root);
+      for (const [path, { lot, size, gate }] of chart.sites) frameBuilding(path, lot, size, gate);
+      surface = chart.surface;
+      batch(chart.buildings);
     } else {
-      const chart = atlas(plots.length, seed, v(0, 0, LAND_DEPTH * 0.055), LAND_WIDTH, LAND_DEPTH);
+      // Branch references have no admitted code graph or per-branch census.
+      // Equal caps keep that absence visible without inventing terrain or roads.
+      const chart = atlas(plots.length, seed, v(0, 0, LAND_DEPTH * 0.055), LAND_WIDTH, LAND_DEPTH,
+        undefined, { land: new Map(), routes: [] });
       onRoads?.(chart.roads.map(([a, b]) => [plots[a]!.key, plots[b]!.key]));
       town.add(chart.surface);
       const buildings = group(town);
@@ -255,7 +266,8 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
         const position = chart.positions[index]!;
         const marker = group(buildings, position.x, position.y, position.z);
         marker.name = plot.key;
-        const tip = plot.tip!;
+        const tip = plot.tip;
+        if (!tip) continue;
         const size = chart.scale * (tip.current ? 1.25 : tip.worktree ? 1.1 : 0.94);
         marker.scale.setScalar(size);
         const style = tip.current ? 'observatory' : tip.worktree ? 'mill' : 'cottage';
@@ -298,11 +310,11 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   window.addEventListener('blur', stop);
   document.addEventListener('visibilitychange', visibility);
   return {
-    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>, islands = false): Road[] {
+    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>, islands: boolean, evidence: WorldMap): Road[] {
       stop();
       roaming = false;
       leaveGuided();
-      guided = (islands ? walkScene : springScene)(renderer, next, seed, slots);
+      guided = (islands ? walkScene : springScene)(renderer, next, seed, slots, evidence);
       return guided.roads;
     },
     step(next: GuidedPose, phase: number, view?: Look) {
@@ -319,12 +331,20 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       leaveGuided();
       build();
     },
-    paint(next: readonly Plot[], showOverview: boolean, place = '', restore?: FreeRoamPose | null) {
-      if (place !== address) { pose = null; visited = false; districts = new Map(); street = new Map(); }
+    paint(next: readonly Plot[], showOverview: boolean, place: string,
+      restore: FreeRoamPose | null | undefined, evidence: WorldMap) {
+      if (place !== address) { pose = null; visited = false; districts = new Map(); graphPlaced = false; }
       address = place;
       if (restore) { pose = { ...restore }; visited = true; }
+      if (!graphPlaced && evidence.generation) {
+        // The first graph read can arrive after the Git census. Cluster the
+        // initial map then, but never relocate a visitor already on foot.
+        if (!visited) districts = new Map();
+        graphPlaced = true;
+      }
       plots = next;
       overview = showOverview;
+      world = evidence;
       build();
     },
     focus(key: string | null) {
@@ -384,6 +404,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       window.removeEventListener('blur', stop);
       document.removeEventListener('visibilitychange', visibility);
       dispose(scene);
+      sky.dispose();
       light.shadow.dispose();
       renderer.dispose();
       delete canvas.dataset.rendered;

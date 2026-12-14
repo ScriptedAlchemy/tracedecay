@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { squadHash } from '../layout.ts';
-import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey, RepositoryGraph } from '../model.ts';
 import type { Resident } from './residents.ts';
 import { workName } from './work.ts';
 import { usePlotZoom } from './usePlotZoom.ts';
@@ -10,6 +10,8 @@ import { folderLandmark } from './estateLayout.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
 import { Walk, type WalkBookmark } from './Walk.tsx';
 import type { WalkControl, WalkPose as FreeRoamPose } from './walking.ts';
+import { observedTravel } from './travel.ts';
+import { worldMap, roadNames } from './worldmap.ts';
 import './Repository.css';
 
 export interface Plot {
@@ -110,6 +112,7 @@ export function Repository({
   operator,
   snapshot,
   inspect,
+  readGraph,
   scope,
   people,
   visit,
@@ -121,6 +124,7 @@ export function Repository({
   operator?: ProjectWork['operator'];
   snapshot?: 'saved' | 'historical';
   inspect?: ProjectWork['inspectPath'];
+  readGraph?: ProjectWork['readGraph'];
   scope: string;
   people: readonly Resident[];
   visit: (actor: string) => void;
@@ -223,6 +227,36 @@ export function Repository({
             })),
     [value, query.branches, first, overview],
   );
+  const entries = useMemo(() => plots.flatMap(plot => plot.entry ? [plot.entry] : []), [plots]);
+  const graphQuery = useMemo(() => value && entries.length && !query.branches ? {
+    paths: entries.map(entry => entry.path), checkoutId: value.checkoutId, head: value.head,
+  } : undefined, [value, entries, query.branches]);
+  const graphRequest = useMemo(() => readGraph && graphQuery && !stale && !snapshot
+    ? { query: graphQuery, read: readGraph, scope } : undefined,
+  [readGraph, graphQuery, scope, stale, snapshot]);
+  const [graphReading, setGraphReading] = useState<{ request: typeof graphRequest; graph: RepositoryGraph }>();
+  const [readingGraph, setReadingGraph] = useState(false);
+  const [finishedGraph, setFinishedGraph] = useState<typeof graphRequest>();
+  useEffect(() => {
+    setGraphReading(undefined);
+    setReadingGraph(false);
+    setFinishedGraph(undefined);
+    if (!graphRequest) return;
+    const controller = new AbortController();
+    setReadingGraph(true);
+    void graphRequest.read(graphRequest.query, controller.signal).then(graph => {
+      if (!controller.signal.aborted) setGraphReading({ request: graphRequest, graph });
+    }, () => { /* The Git land remains usable while the graph is unavailable. */ }).finally(() => {
+      if (!controller.signal.aborted) { setReadingGraph(false); setFinishedGraph(graphRequest); }
+    });
+    return () => controller.abort();
+  }, [graphRequest]);
+  const graph = graphRequest && graphReading?.request === graphRequest ? graphReading.graph : undefined;
+  const traffic = useMemo(() => observedTravel(people, entries, {
+    scope, checkoutId: value?.checkoutId ?? null,
+  }), [people, entries, scope, value?.checkoutId]);
+  const world = useMemo(() => worldMap(entries, value, graph, traffic, scope), [entries, value, graph, traffic, scope]);
+  const graphPending = !!graphRequest && finishedGraph !== graphRequest;
   const map = useRef<HTMLDivElement>(null);
   const roamToggle = useRef<HTMLButtonElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -230,25 +264,26 @@ export function Repository({
   const seed = squadHash(scope);
   const habitat = region(seed);
   const spot = plots.find((p) => p.key === selected);
-  const canWalk = !fallback && ready && !snapshot && !stale && !query.branches && !!value && plots.length > 0 && plots.length <= 6;
+  const canWalk = !fallback && ready && !snapshot && !stale && !query.branches && !!value && plots.length > 0 && plots.length <= 6 && world.routes.length > 0;
   const onFoot = canWalk && walking?.checkout === value.checkoutId;
   useEffect(() => {
-    if (walking && (fallback || error || snapshot || (!stale && ready && value && !onFoot))) walk(null);
-  }, [walking, stale, fallback, error, snapshot, value, onFoot, ready]);
+    if (walking && (fallback || error || snapshot || (!stale && ready && value && !onFoot && !graphPending))) walk(null);
+  }, [walking, stale, fallback, error, snapshot, value, onFoot, ready, graphPending]);
   const landmark = spot?.entry?.folder ? folderLandmark(spot.entry) : undefined;
   const neighbors = spot && roads.flatMap(([a, b]) =>
     a === spot.key ? [b] : b === spot.key ? [a] : []);
   const canRoam = ready && !!value && !!plots.length && !stale && !fallback && snapshot !== 'historical';
   const freeRoam = roaming && canRoam && !onFoot;
   const address = JSON.stringify([scope, value?.checkoutId, query.directory, query.branches, query.filesOnly, query.search, offset, overview]);
-  const latest = useRef({ plots, overview, address, focus: spot?.key ?? null, roaming: freeRoam });
+  const latest = useRef({ plots, overview, address, world, focus: spot?.key ?? null, roaming: freeRoam });
   useEffect(() => {
     latest.current.plots = plots;
     latest.current.overview = overview;
     latest.current.address = address;
-    graphics.current?.paint(plots, overview, address, value ? pendingPose.current : null);
+    latest.current.world = world;
+    graphics.current?.paint(plots, overview, address, value ? pendingPose.current : null, world);
     if (value && graphics.current) pendingPose.current = null;
-  }, [plots, overview, address, value]);
+  }, [plots, overview, address, value, world]);
   useEffect(() => {
     latest.current.roaming = freeRoam;
     const started = graphics.current?.roam(freeRoam);
@@ -307,7 +342,7 @@ export function Repository({
       .then(({ estate }) => {
         if (closed || !canvas.current) return;
         graphics.current = estate(canvas.current, seed, setRoads);
-        graphics.current.paint(latest.current.plots, latest.current.overview, latest.current.address, pendingPose.current);
+        graphics.current.paint(latest.current.plots, latest.current.overview, latest.current.address, pendingPose.current, latest.current.world);
         pendingPose.current = null;
         graphics.current.focus(latest.current.focus);
         setReady(true);
@@ -644,7 +679,7 @@ export function Repository({
         }}
       >
         <canvas ref={canvas} aria-hidden="true" />
-        {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots}
+        {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots} world={world}
           operator={operator?.state}
           traveller={people.find(({ actor }) => actor.id === (operator?.actorId ?? travellerId) &&
             actor.checkout?.id === value.checkoutId && actor.checkout.branch === value.branch)}
@@ -713,10 +748,10 @@ export function Repository({
           </div>
         )}
         {!onFoot && !freeRoam && spot && !fallback && !!neighbors?.length && (
-          <div className="td-estate-roads" role="group" aria-label="Cross a bridge">
+          <div className="td-estate-roads" role="group" aria-label="Follow a graph connection">
             {plots.filter((p) => neighbors.includes(p.key)).map((next) => (
               <button type="button" key={next.key} title={next.key}
-                aria-label={'Cross bridge to ' + next.label} onClick={() => crossBridge(next.key)}>
+                aria-label={'Follow connection to ' + next.label} onClick={() => crossBridge(next.key)}>
                 ↗ {next.label}
               </button>
             ))}
@@ -796,9 +831,54 @@ export function Repository({
           {!onFoot && overview && (
             <div className="td-estate-note">
               {habitat.title} · {plots.length} largest folders by file count.{' '}
-              {!fallback && 'More files raise the island and grow the workshop. Bridges show walking routes. '}
+              {!fallback && 'File count grows the land and buildings. Directory depth raises the terrain. Roads follow TraceDecay relationships. '}
               Choose File street for individual buildings or All streets for the full directory.
             </div>
+          )}
+          {!query.branches && (
+            <details className="td-estate-evidence">
+              <summary>World key · {readingGraph ? 'Reading TraceDecay graph…' : world.state === 'partial'
+                ? world.routes.length + ' graph connections' : world.state === 'stale' ? 'Graph changed' : 'Graph unavailable'}</summary>
+              <p>District area and building size follow file count. Higher ground represents deeper directories.
+                Folder names and extensions suggest the architecture. Connections come from the TraceDecay graph.</p>
+              <p>{world.state === 'partial' && graph ? `Bounded graph: ${graph.coverage.filesIndexed} indexed files of ${graph.coverage.filesListed} listed. ` :
+                'No current graph connections are available for this view. '}
+                Only visible, verified relationships become roads. Empty space does not prove that no relationship exists.
+                {world.omissions > 0 && ` ${world.omissions} graph records were withheld.`}</p>
+              {ready && !fallback && world.routes.length > roads.length && <p>
+                {world.routes.length - roads.length} connections are listed below but have no traversable road in this layout.
+              </p>}
+              <p>{traffic.observations} file observations in retained activity · {traffic.actions.search} searches · {traffic.actions.read} reads · {traffic.actions.edit} edits.
+                {traffic.coverage === 'unknown' ? ' Journey history is unknown.' : ' Journey history is partial; these counts are lower bounds.'}
+                {' '}Refreshing the view or walking through it does not add traffic.
+                {people.some(person => person.actor.historyIncomplete) && ' Journeys are withheld for agents with gaps in the retained timeline.'}
+                {traffic.unplaced > 0 && ` ${traffic.unplaced} targets are outside this view.`}
+                {traffic.ambiguous > 0 && ` ${traffic.ambiguous} observations have no unambiguous target order.`}</p>
+              <ul className="td-estate-road-key">
+                <li data-grade="rural">Rural path · 0–2 routed journeys</li>
+                <li data-grade="track">Worn track · 3–7</li>
+                <li data-grade="cobbled">Cobbled road · 8–23</li>
+                <li data-grade="avenue">Busy avenue · 24+</li>
+              </ul>
+              <p>Journeys between adjacent places count directly. A unique shortest graph route can carry an inferred journey;
+                equally short alternatives and disconnected places receive no inferred traffic.
+                {world.unassigned > 0 && ` ${world.unassigned} journeys could not be assigned to one route.`}</p>
+              {world.routes.length > 0 && <ul className="td-estate-connections">
+                {world.routes.map(route => <li key={route.id} data-grade={route.grade}>
+                  <details>
+                    <summary>{route.from} ↔ {route.to} · {roadNames[route.grade]}</summary>
+                    <p>{route.direct} direct journeys · {route.inferred} inferred crossings · {route.edges.length} graph relations</p>
+                    <button type="button" onClick={() => choose(route.from)}>View {route.from}</button>
+                    <button type="button" onClick={() => choose(route.to)}>View {route.to}</button>
+                    <ul>{route.edges.map(edge => <li key={edge.id}>
+                      <strong>{edge.kind}</strong> · {edge.authority}
+                      <code>{edge.source} → {edge.target}</code>
+                    </li>)}</ul>
+                  </details>
+                </li>)}
+              </ul>}
+              {!!graph?.coverage.limitations.length && <ul>{graph.coverage.limitations.map(reason => <li key={reason}>{reason}</li>)}</ul>}
+            </details>
           )}
           {!onFoot && spot && (
             <div className="td-estate-note">

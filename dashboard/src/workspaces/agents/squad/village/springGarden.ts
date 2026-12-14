@@ -77,9 +77,18 @@ function leaves(palette: string[], bloom: boolean) {
   return new T.MeshLambertMaterial({ map: finish(9), alphaTest: 0.48, side: T.DoubleSide });
 }
 
-export function springGarden(parent: T.Group, seed: number) {
-  const r = brush(seed);
-  const faces = [leaves(greens, false), leaves(cherry, true)];
+export interface SpringPlanting {
+  readonly unit: number;
+  readonly sites: readonly { readonly center: T.Vector3; readonly seed: number }[];
+  /** Returns the actual flat ground height only when the entire plant fits. */
+  readonly clear: (x: number, z: number, radius: number) => number | undefined;
+}
+
+export function springGarden(parent: T.Group, seed: number, planting?: SpringPlanting) {
+  let r = brush(seed);
+  // Live plots may have no safe tree placement. Allocate leaf textures only
+  // when a tree actually joins the scene, so scene disposal owns every map.
+  const faces: T.MeshLambertMaterial[] = [];
   function tree(x: number, y: number, z: number, scale: number, pink = false) {
     const p = group(parent, x, y, z);
     p.name = pink ? 'cherry-tree' : 'oak-tree';
@@ -92,7 +101,8 @@ export function springGarden(parent: T.Group, seed: number) {
         0.28, 0.14 + 0.05 * (j % 4), 0.23);
     }
     const colors = pink ? cherry : greens;
-    const mat = faces[pink ? 1 : 0]!;
+    const materialIndex = pink ? 1 : 0;
+    const mat = faces[materialIndex] ??= leaves(colors, pink);
     const knee = v(-0.14, 1.66, 0.07), split = v(0.09, 2.4, 0);
     beam(p, wood, v(0, -0.18, 0), knee, 0.192);
     beam(p, wood, knee, split, 0.166);
@@ -151,6 +161,38 @@ export function springGarden(parent: T.Group, seed: number) {
       z + Math.sin(k * 2.1) * 0.133 * size, size * (1 + r() * 0.36), hue + k);
   }
 
+  if (planting) {
+    // Decoration follows measured plot positions. The caller excludes every
+    // building and rendered road; this branch creates no land or connection.
+    for (const site of planting.sites.slice(0, 12)) {
+      r = brush(seed ^ site.seed);
+      let trees = 0;
+      const phase = r() * tau;
+      for (let i = 0; i < 16 && trees < 2; i++) {
+        const angle = phase + i * tau / 16;
+        const radius = 4.45 * planting.unit;
+        const x = site.center.x + Math.cos(angle) * radius;
+        const z = site.center.z + Math.sin(angle) * radius;
+        const size = (0.27 + 0.04 * r()) * planting.unit;
+        const y = planting.clear(x, z, size * 3.4);
+        if (y === undefined) continue;
+        tree(x, y, z, size, (site.seed + trees) % 2 === 0);
+        trees++;
+      }
+      for (let i = 0; i < 12; i++) {
+        const angle = phase + i * tau / 12;
+        const radius = (3.65 + r() * 0.9) * planting.unit;
+        const x = site.center.x + Math.cos(angle) * radius;
+        const z = site.center.z + Math.sin(angle) * radius;
+        const size = (0.6 + 0.2 * r()) * planting.unit;
+        const y = planting.clear(x, z, 0.28 * size);
+        if (y !== undefined) flowers(x, y, z, size, i + site.seed);
+      }
+    }
+    return;
+  }
+
+  // The standalone garden preset keeps its authored riverbank composition.
   for (let j = 0; j < 68; j++) {
     const z = 2.38 - j * 0.163;
     if (z > -6.15) flowers(bank(z) - 0.21 - 0.14 * r(), 0, z, 0.42 + r() * 0.42, j);

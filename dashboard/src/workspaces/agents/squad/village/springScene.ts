@@ -1,20 +1,30 @@
 import * as T from 'three';
+import { squadHash } from '../layout.ts';
+import type { RepositoryEntry } from '../model.ts';
 import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
-import { riverboat } from './crafts.ts';
+import { horizon } from './atmosphere.ts';
+import { folderLandmark } from './estateLayout.ts';
 import { batch, dispose, group } from './models.ts';
 import { paper } from './paint.ts';
 import type { Plot } from './Repository.tsx';
+import { repositoryScene } from './repositoryScene.ts';
 import { springKeeper, springTraveller } from './springCast.ts';
-import { ridges, springGarden, springSky } from './springGarden.ts';
+import { springGarden, springSky } from './springGarden.ts';
 import { springHall } from './springHall.ts';
 import { springGlasshouse, springObservatory } from './springLandmarks.ts';
-import { canal, promenade, springBridge } from './springRiver.ts';
-import { river, springRoute, streetCamera, terrace, type Look } from './springRoutes.ts';
+import { springRoads, streetCamera, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
+import { walkingObstacles, walkSurface } from './walking.ts';
+import type { WorldMap } from './worldmap.ts';
 
-function lamplight(town: T.Group, shop: T.Group) {
+function lamplight(town: T.Group, shop: T.Group | undefined, unit: number) {
+  const fixtures: T.Object3D[] = [];
+  town.traverse((node) => {
+    if (node.name === 'lantern' || node.name === 'lantern-post') fixtures.push(node);
+  });
+  if (!fixtures.length && !shop) return;
   const { c, finish } = paper(96, 96, 4);
   const halo = c.createRadialGradient(48, 48, 0, 48, 48, 48);
   halo.addColorStop(0, '#fff4bfef');
@@ -24,10 +34,6 @@ function lamplight(town: T.Group, shop: T.Group) {
   c.fillStyle = halo;
   c.fillRect(0, 0, 96, 96);
   const material = new T.SpriteMaterial({ map: finish(0), blending: T.AdditiveBlending, depthWrite: false, opacity: 0.76 });
-  const fixtures: T.Object3D[] = [];
-  town.traverse((node) => {
-    if (node.name === 'lantern' || node.name === 'lantern-post') fixtures.push(node);
-  });
   for (const fixture of fixtures) {
     const glow = new T.Sprite(material);
     const post = fixture.name === 'lantern-post';
@@ -35,61 +41,50 @@ function lamplight(town: T.Group, shop: T.Group) {
     glow.scale.setScalar(post ? 1.1 : 0.86);
     fixture.add(glow);
   }
-  const warm = new T.PointLight(0xffb34c, 1.36, 2.5);
-  warm.position.set(-0.32, 1.26, 0.86);
-  shop.add(warm);
+  if (!fixtures.length) {
+    material.map?.dispose();
+    material.dispose();
+  }
+  if (shop) {
+    const warm = new T.PointLight(0xffb34c, 1.36, 2.5 * unit);
+    warm.position.set(-0.32, 1.26, 0.86);
+    shop.add(warm);
+  }
 }
 
-function district(scene: T.Scene, plots: readonly Plot[], slots: ReadonlyMap<string, number>, seed: number) {
-  const town = group(scene);
-  const address = (site: number) => plots.find((p) => slots.get(p.key) === site);
-  promenade(town, seed);
-  springBridge(town, seed);
-  springGarden(town, seed);
-  ridges(town, seed);
-  const shop = group(town, -2.97, 0, -1.73);
-  shop.rotation.y = 0.31;
-  springWorkshop(shop, address(1)?.label ?? 'Workshop', seed);
-  springHall(group(town, 0, terrace, -16.2), address(0)?.key ?? 'Bramblewick', seed);
-  springObservatory(group(town, 12.15, 0, -13.6));
-  springGlasshouse(group(town, 5.7, 0, -15.95));
-  for (const [x,z,kind] of [
-    [18.5, -10.45, 'mill'], [20, -5, 'cottage'], [-8.25, -4.5, 'forge'], [-9.25, 1.2, 'mill'],
-    [15.7, -17.5, 'library'], [-7, -13, 'cottage'],
-  ] as const) {
-    const home = group(town, x, 0, z);
-    home.rotation.y = x < 0 ? 1.07 : -0.83;
-    home.scale.setScalar(1.44);
-    buildHome(home, kind, seed, 1, false);
+// Model choice repeats the same code-role mapping used by the overview. The
+// measured file count controls a bounded footprint; slot number means nothing.
+function springBuilding(lot: T.Group, entry: RepositoryEntry, seed: number) {
+  const model = group(lot), landmark = folderLandmark(entry);
+  switch (landmark.role) {
+    case 'docs': springHall(model, entry.path, seed); break;
+    case 'tests': springObservatory(model); break;
+    case 'assets': springGlasshouse(model); break;
+    case 'config': buildHome(model, 'cottage', seed, landmark.stage, false); break;
+    case 'generated': buildHome(model, 'forge', seed, landmark.stage, false); break;
+    default: springWorkshop(model, entry.path, seed);
   }
-  const lodge = group(town, 14.8, 5.67, -28);
-  lodge.rotation.y = -0.53;
-  lodge.scale.setScalar(1.02);
-  buildHome(lodge, 'library', seed, 2, false);
-  const library = group(town, -5.45, 0, -8.05);
-  library.rotation.y = Math.PI / 2;
-  buildHome(library, 'library', seed, 1, false);
-  const cottage = group(town, 15, 0, -7.7);
-  cottage.rotation.y = -Math.PI / 2;
-  buildHome(cottage, 'cottage', seed, 0, false);
-  const boat = riverboat(town, 'unknown', seed);
-  boat.position.set(9.05, river.water, -16.6);
-  boat.rotation.y = -1.2;
-  boat.scale.setScalar(0.95);
-  lamplight(town, shop);
-  batch(town);
-  return shop;
+  // The rich preview assets have different authored origins and widths. Fit
+  // their actual geometry inside the shared cap without moving the code plot.
+  lot.updateWorldMatrix(true, true);
+  const bounds = new T.Box3().setFromObject(model, true).applyMatrix4(lot.matrixWorld.clone().invert());
+  const center = bounds.getCenter(new T.Vector3());
+  const extent = Math.max(bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z) / 2;
+  const footprint = 2.45 + Math.min(0.75, Math.log2(1 + Math.max(0, entry.files)) / 13 * 0.75);
+  const scale = footprint / Math.max(0.01, extent);
+  model.scale.setScalar(scale);
+  model.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
 }
 
 function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit') {
   const actor = springKeeper(shop, kind);
   if (kind === 'fox') {
-    actor.position.set(-0.36, 0, 0.17);
-    actor.scale.setScalar(1.15);
+    actor.position.set(-0.65, 0, 0.2);
+    actor.scale.setScalar(1.05);
   } else {
-    actor.position.set(1.26, 0.14, 0.42);
+    actor.position.set(0.65, 0, 0.2);
     actor.scale.setScalar(0.93);
-    actor.rotation.y = 0.45;
+    actor.rotation.y = -0.3;
   }
   return { actor, height: 1.04 };
 }
@@ -112,36 +107,87 @@ function traveller(town: T.Group) {
 }
 
 export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], seed: number,
-  slots: ReadonlyMap<string, number>) {
+  slots: ReadonlyMap<string, number>, world: WorldMap) {
   const scene = new T.Scene();
-  const camera = new T.PerspectiveCamera(50, 1, 0.055, 100);
+  const chart = repositoryScene(plots, seed, slots, world, springBuilding);
+  const unit = chart.scale;
+  scene.add(chart.root);
+  const extent = Math.max(12 * unit, ...[...chart.sites.values()].map(site =>
+    Math.hypot(site.lot.position.x, site.lot.position.z) + 8 * unit));
+  const camera = new T.PerspectiveCamera(58, 1, 0.045 * unit, extent * 5);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
-  light.target.position.set(2, 0, -7);
-  light.position.set(15, 11, 2);
+  light.position.set(extent * -0.7, extent * 1.2, extent * 0.65);
   light.castShadow = true;
   light.shadow.mapSize.set(2048, 2048);
   light.shadow.bias = -0.00019;
-  light.shadow.normalBias = 0.008;
-  Object.assign(light.shadow.camera, { left: -15, right: 15, top: 15, bottom: -15, far: 40 });
+  light.shadow.normalBias = 0.008 * unit;
+  Object.assign(light.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent, far: extent * 4 });
   light.shadow.camera.updateProjectionMatrix();
   scene.add(light, light.target, new T.HemisphereLight(0xc2deff, 0xffc2c7, 1.54));
-  scene.fog = new T.Fog(0xafd4f6, 13, 50);
+  scene.fog = new T.Fog(0xafd4f6, extent * 0.9, extent * 3);
   const sky = springSky();
   scene.background = sky;
-  const shop = district(scene, plots, slots, seed);
+  horizon(chart.root, seed, extent * 1.3, [...world.land.values()]);
+
+  const garden = group(chart.root), planted: { x: number; z: number; radius: number }[] = [];
+  const segmentDistance = (x: number, z: number, a: T.Vector3, b: T.Vector3) => {
+    const dx = b.x - a.x, dz = b.z - a.z, length = dx * dx + dz * dz;
+    const t = length ? T.MathUtils.clamp(((x - a.x) * dx + (z - a.z) * dz) / length, 0, 1) : 0;
+    return Math.hypot(x - a.x - dx * t, z - a.z - dz * t);
+  };
+  springGarden(garden, seed, {
+    unit,
+    sites: [...chart.sites].map(([key, site]) => ({ center: site.lot.position, seed: squadHash(key) })),
+    clear(x, z, radius) {
+      const y = chart.surface.grounded(x, z);
+      if (y === undefined) return;
+      for (let i = 0; i < 8; i++) {
+        const a = i * Math.PI / 4;
+        const floor = chart.surface.grounded(x + Math.cos(a) * radius, z + Math.sin(a) * radius);
+        if (floor === undefined || Math.abs(floor - y) > unit * 0.05) return;
+      }
+      for (const { bounds } of chart.obstacles) {
+        if (bounds.max.y < y + unit * 0.3) continue;
+        if (bounds.min.x < x + radius && bounds.max.x > x - radius &&
+          bounds.min.z < z + radius && bounds.max.z > z - radius) return;
+      }
+      for (const route of chart.routes) for (let i = 1; i < route.points.length; i++) {
+        if (segmentDistance(x, z, route.points[i - 1]!, route.points[i]!) < radius + unit * 1.4) return;
+      }
+      if (planted.some(p => Math.hypot(p.x - x, p.z - z) < radius + p.radius)) return;
+      planted.push({ x, z, radius });
+      return y;
+    },
+  });
+  const obstacles = [...chart.obstacles, ...walkingObstacles(garden)];
+  const surface = walkSurface(chart.ground, obstacles, unit);
+  const origin = world.order.find(key => chart.sites.has(key) && (world.land.get(key)?.degree ?? 0) > 0);
+  const originSite = origin ? chart.sites.get(origin) : undefined;
+  const shop = originSite ? group(chart.root, originSite.gate.x, originSite.gate.y, originSite.gate.z) : undefined;
+  shop?.scale.setScalar(unit);
+  lamplight(chart.buildings, shop, unit);
+  batch(chart.buildings);
+  batch(garden);
+
+  // Only actual graph neighbours with a fully grounded physical route can be
+  // selected from this origin. Reversing a road also reverses its bridge limits.
+  const roads = springRoads(origin, chart.routes, surface);
   const town = group(scene);
-  const water = canal();
-  scene.add(water);
-  const roads = plots.map(({ key }) => springRoute(key, slots.get(key)!));
-  const actors = walkCharacters(scene, () => traveller(town), 0.55, kind => shopkeeper(shop, kind));
+  const actors = walkCharacters(scene, () => {
+    const player = traveller(town);
+    player.actor.scale.setScalar(unit);
+    return player;
+  }, 0.55 * unit, shop ? kind => shopkeeper(shop, kind) : undefined);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
     cast: actors.update,
     draw(pose: WalkPose, phase: number, look?: Look) {
-      const road = roads.find((r) => r.path === pose.path)!;
-      const { at, yaw, facing } = road.position(pose);
+      const road = roads.find((r) => r.path === pose.path);
+      const position = road?.position(pose);
+      if (!road || !position) return;
+      const { at, yaw, facing } = position;
       const player = actors.traveller;
       if (player) {
         player.actor.position.copy(at);
@@ -151,12 +197,14 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
       const resident = actors.gate;
       if (resident) {
         const gate = road.position({ ...pose, distance: road.length, side: -0.046 });
-        resident.position.copy(gate.at);
-        resident.rotation.y = gate.facing + Math.PI + 0.45;
+        if (gate) {
+          resident.position.copy(gate.at);
+          resident.rotation.y = gate.facing + Math.PI + 0.45;
+        }
       }
       const canvas = renderer.domElement;
       camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-      const { x, y, z, angle, pitch, fov } = streetCamera(at, yaw, camera.aspect, look);
+      const { x, y, z, angle, pitch, fov } = streetCamera(at, yaw, camera.aspect, look, surface, obstacles);
       camera.position.set(x, y, z);
       camera.rotation.set(pitch, -angle, 0, 'YXZ');
       camera.fov = fov;
@@ -166,9 +214,6 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
       return angle;
     },
     close() {
-      water.removeFromParent();
-      water.geometry.dispose();
-      water.dispose();
       dispose(scene);
       sky.dispose();
       light.shadow.dispose();

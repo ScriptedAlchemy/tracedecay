@@ -63,8 +63,8 @@ export function flag(parent: T.Group, changed = 1) {
   box(banner, '!#ffcd47', width * 0.31, 0.036, 0.165, 0.13, 0.13, 0.022).rotation.z = Math.PI / 4;
 }
 
-// A small painted tile faces the camera at the gate. It belongs to the
-// model, so it stays with the right building throughout a zoom.
+// A small wooden trade sign hangs beside the gate. The exact path remains on
+// the accessible world label; this sign only repeats the building's role.
 function plaque(
   lot: T.Group,
   style: HomeStyle,
@@ -72,24 +72,30 @@ function plaque(
   stamp: number,
   at = { x: (style === 'mill' ? 1 : -1) * 1.97, z: 2.66, scale: 1 },
 ) {
-  const sign = group(lot, at.x, 1.07 * at.scale, at.z);
+  const sign = group(lot, at.x, 1.16 * at.scale, at.z);
   sign.name = 'plaque';
   sign.scale.setScalar(at.scale);
-  for (const x of [-0.54, 0.54]) box(sign, '#653524', x, -0.6, 0, 0.12, 1.2, 0.12);
-  const tile = group(sign);
-  tile.rotation.x = -0.61;
-  box(tile, '#723723', 0, 0, 0, 1.81, 1.09, 0.14);
+  box(sign, '#674b34', -0.5, -0.5, 0, 0.095, 1.4, 0.1);
+  box(sign, '#674b34', 0.01, 0.27, 0, 1.17, 0.09, 0.1);
+  for (const x of [-0.3, 0.3]) box(sign, '#c4a569', x, 0.13, 0, 0.025, 0.22, 0.028);
+  const tile = group(sign, 0, -0.15, 0);
+  tile.name = 'hanging-role-sign';
+  tile.rotation.z = 0.025;
+  box(tile, '#62432f', 0, 0, 0, 1.02, 0.52, 0.1);
   const { c, finish } = paper(192, 112, stamp);
-  c.fillStyle = '#ffebb8';
+  c.fillStyle = '#c4a478';
   c.fillRect(0, 0, 192, 112);
-  c.fillStyle = enamel[style];
+  c.fillStyle = '#674b34';
   c.fillRect(5, 5, 182, 102);
-  c.fillStyle = '#fff4cd';
+  c.fillStyle = '#77583a';
+  for (const y of [24, 55, 86]) c.fillRect(6, y, 180, 2);
+  c.fillStyle = '#f6e8c8';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.font = 'bold 65px monospace';
-  c.fillText(label, 96, 61, 158);
-  panel(tile, new T.MeshBasicMaterial({ map: finish() }), 0, 0, 0.081, 1.71, 0.99);
+  c.font = 'bold 53px Georgia, serif';
+  c.fillText(label, 96, 60, 156);
+  panel(tile, new T.MeshBasicMaterial({ map: finish() }), 0, 0, 0.056, 0.96, 0.46);
+  ball(sign, enamel[style], -0.5, 0.36, 0, 0.06);
 }
 
 // A folder's lot grows from a single workshop into a terraced complex and then a skyline,
@@ -180,7 +186,7 @@ export function fileStreet(
   const random = brush(seed);
   const columns = 2;
   const rows = Math.max(2, Math.ceil(entries.length / columns));
-  // Reserve enough room for a 22-storey building and its street sign.
+  // Keep room for the largest quarter and its street sign.
   // A new neighbor must not rescale the rest of the street.
   const size = Math.min(width / columns / 9.4, depth / rows / 21);
   const slots = estateSlots(entries.map((entry) => entry.path), rows * columns, previous);

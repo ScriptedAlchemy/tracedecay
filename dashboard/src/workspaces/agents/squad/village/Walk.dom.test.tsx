@@ -2,14 +2,23 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Walk, type WalkBookmark } from './Walk.tsx';
 import type { Plot } from './Repository.tsx';
+import { worldMap } from './worldmap.ts';
 
-const plots: Plot[] = ['src/a.ts', 'tests/b.ts'].map((path) => ({
+const plots: Plot[] = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map((path) => ({
   key: path,
   label: path,
   level: 0,
   entry: { path, folder: false, extension: '.ts', files: 1, changed: 0 },
 }));
-function mount() {
+const snapshot = { checkoutId: 'fixture', head: null };
+const world = worldMap(plots.map(plot => plot.entry!), snapshot, {
+  ...snapshot, state: 'partial', generation: 'fixture', observedAt: 1,
+  nodes: plots.map(plot => ({ id: plot.key, path: plot.key, kind: 'file' })),
+  edges: [plots[0]!, plots[2]!].map(plot => ({ id: plot.key, source: plots[1]!.key,
+    target: plot.key, kind: 'imports', authority: 'module_resolved' })),
+  coverage: { filesListed: 3, filesIndexed: 3, unresolved: 0, truncated: false, limitations: [] },
+});
+function mount(walkable = true) {
   const frames = new Map<number, FrameRequestCallback>();
   let id = 0;
   const view = document.defaultView!;
@@ -28,7 +37,7 @@ function mount() {
     });
   const graphics = {
     walk: () =>
-      plots.map((p) => ({
+      plots.filter(p => walkable && p.key !== plots[1]!.key).map((p) => ({
         path: p.key,
         near: 0.25,
         far: 0.75,
@@ -51,6 +60,7 @@ function mount() {
   const props = {
     graphics,
     plots,
+    world,
     bookmark,
     visit,
     exit: vi.fn(),
@@ -69,6 +79,17 @@ function mount() {
 }
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it('releases the guided scene when every physical graph approach is withheld', () => {
+  const { region, bookmark, graphics, frames, unmount } = mount(false);
+  expect(region.dataset.zone).toBe('No walkable graph routes');
+  expect(bookmark.pose).toBeUndefined();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(0);
+  expect(graphics.overview).not.toHaveBeenCalled();
+  unmount();
+  expect(graphics.overview).toHaveBeenCalledOnce();
 });
 
 it('leaves letter keys and shortcuts alone and stops immediately when the walker loses focus', () => {

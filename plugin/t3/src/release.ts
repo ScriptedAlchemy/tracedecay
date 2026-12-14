@@ -13,7 +13,7 @@ import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActiv
 import { readCode } from './codeQuery.ts';
 import { readDecisions } from './decisionSearch.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
+import { generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
@@ -30,7 +30,7 @@ declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
-    localId: 'project', version: 12, evidence: { version: '2' },
+    localId: 'project', version: 13, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
@@ -70,7 +70,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
     }, hostedSummaryHistoryTool, threadActivityTool, comparePeerActivityTool],
     operations: [
-      projectSurvey, threadSurvey, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions,
+      projectSurvey, threadSurvey, projectGraph, threadGraph, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
       readAdoptedDecisions, readAdoptedSummaries,

@@ -1,9 +1,10 @@
 import { estateGrounds } from './estateGrounds.ts';
 import * as T from 'three';
 import { buildHome, type HomeStyle } from './architecture.ts';
-import { balustrade, bays, brackets, cornice, faces, pyramidRoof, pinnacle, piers, railing, insetWall } from './estateFacade.ts';
+import { archedWindow, balustrade, bays, brackets, cornice, faces, pyramidRoof, pinnacle, piers, railing, insetWall } from './estateFacade.ts';
 import type { folderLandmark } from './estateLayout.ts';
 import { ball, beam, box, disc, group, point, v } from './models.ts';
+import { clay, tiledGable } from './roofTiles.ts';
 
 type Landmark = ReturnType<typeof folderLandmark>;
 type Role = Landmark['role'];
@@ -42,16 +43,17 @@ interface Palette {
 const corners = [[-1, -1], [-1, 1], [1, -1], [1, 1]] as const;
 
 const palettes: Record<Exclude<Role, 'source'>, Palette> = {
-  tests: { wall: '#dda381', trim: '#393152', roof: '#50508c', accent: '#84ded7', glass: '#778baf' },
-  docs: { wall: '#e8c39a', trim: '#62506c', roof: '#942e4c', accent: gold, glass: '#546a83' },
-  config: { wall: '#ffe4ae', trim: '#734327', roof: '#c0603d', accent: '#78d3b6', glass: '#5f8f86' },
+  tests: { wall: '#e2d3b8', trim: '#39455b', roof: '#273f65', accent: '#84ded7', glass: '#778baf' },
+  docs: { wall: '#efe0c4', trim: '#715342', roof: '#be5936', accent: gold, glass: '#546a83' },
+  config: { wall: '#f3e4c9', trim: '#734d35', roof: '#c0603d', accent: '#78d3b6', glass: '#5f8f86' },
   assets: { wall: '#acddba', trim: '#17595c', roof: '#44b5a1', accent: '#ff7768', glass: '#87dec2' },
   generated: { wall: '#c38970', trim: '#472f37', roof: '#7a4a48', accent: '#ffac49', glass: '#5b4650' },
 };
 
 function palette(role: Role, style: HomeStyle): Palette {
   if (role !== 'source') return palettes[role];
-  return { wall: '#ffe2ad', trim: '#713b33', roof: enamel[style], accent: gold, glass: '#4f6f8f' };
+  return { wall: '#f1e2c7', trim: '#6e4937',
+    roof: style === 'observatory' || style === 'glasshouse' ? enamel[style] : '#be5936', accent: gold, glass: '#4f6f8f' };
 }
 
 // Deterministic lit and unlit windows, about three in four lit.
@@ -88,16 +90,13 @@ function gabled(p: T.Object3D, w: number, d: number, h: number, c: Palette, eave
     box(p, c.roof, side * (run / 2 + 0.035), h + w / 2 - run / 2 + 0.035, 0, run * Math.SQRT2 + 0.06, 0.1,
       d + 2 * eave).rotation.z = -side * Math.PI / 4;
   box(p, c.trim, 0, h + w / 2 + 0.06, 0, 0.12, 0.12, d + 2 * eave + 0.04);
+  if (c.roof !== '#b7efd9') tiledGable(p, w, d, h, w / 2, c.roof === '#be5936' || c.roof === '#c0603d'
+    ? clay : [c.roof, c.roof, c.trim], eave);
   return h + w / 2;
 }
 
 function casement(p: T.Object3D, c: Palette, x: number, y: number, z: number, w = 0.26, h = 0.32, glass = lit) {
-  box(p, glass, x, y, z + 0.008, w, h, 0.02);
-  for (const side of [-1, 1]) {
-    box(p, c.trim, x + side * (w / 2 + 0.02), y, z + 0.025, 0.04, h + 0.08, 0.05);
-    box(p, c.trim, x, y + side * (h / 2 + 0.02), z + 0.025, w, 0.04, 0.05);
-  }
-  box(p, c.trim, x, y - h / 2 - 0.05, z + 0.04, w + 0.12, 0.03, 0.08);
+  archedWindow(p, x, y - h / 2, z + 0.008, w + 0.06, h + 0.05, c.trim, glass);
 }
 
 function door(p: T.Object3D, c: Palette, z: number, w = 0.32, h = 0.62) {
@@ -312,7 +311,12 @@ const towers: Record<Role, Tower> = {
     const { y, w } = squareTower(p, floors, girth, 1, c, (y, w, d, i) => {
       insetWall(p, c.wall, y + FLOOR / 2, w, FLOOR, d);
       if (i % 4 === 0 && i) cornice(p, w, d, y - 0.06, c.roof, c.trim, 0.06);
-      glazed(p, stamp, i, y, w, d, capstone, i === 0);
+      glazed(p, stamp, i, y, w, d, c.trim, i === 0);
+      faces(p, w, d, y, (face, span) => {
+        for (const side of [-1, 1])
+          box(face, c.trim, side * span * 0.42, FLOOR * 0.5, 0.014, 0.035, FLOOR * 0.86, 0.038)
+            .rotation.z = side * 0.28;
+      });
     }, 3);
     const crown = clockStage(p, c, w, y);
     return clockSpire(p, c, w, crown.y, crown.clock);
@@ -331,17 +335,14 @@ const towers: Record<Role, Tower> = {
     });
     return observingGallery(p, c, r, y);
   },
-  // Stacked volumes, alternately turned, with page edges and a reading lantern.
-  docs(p, floors, girth, c) {
-    const covers = [c.roof, '#546a83', '#62506c', '#c88c3a'];
+  // A cream-stone reading tower with arched bays and a warm reading lantern.
+  docs(p, floors, girth, c, stamp) {
     let { y, w } = squareTower(p, floors, girth, 0.84, c, (y, w, d, i) => {
-      const volume = group(p, 0, y, 0);
-      volume.rotation.y = i % 2 ? 0.07 : -0.05;
-      box(volume, covers[i % 4]!, 0, FLOOR / 2, 0, w, FLOOR - 0.02, d);
-      for (const z of [-1, 1]) box(volume, paper, 0, FLOOR / 2, z * (d / 2 + 0.005), w - 0.1, FLOOR - 0.12, 0.02);
-      const spine = i % 2 ? 1 : -1;
-      box(volume, paper, -spine * (w / 2 + 0.005), FLOOR / 2, 0, 0.02, FLOOR - 0.12, d - 0.1);
-      box(volume, gold, spine * (w / 2 + 0.006), FLOOR / 2, 0, 0.02, 0.06, d - 0.06);
+      insetWall(p, c.wall, y + FLOOR / 2, w, FLOOR, d);
+      glazed(p, stamp, i, y, w, d, c.trim, i === 0);
+      if (i % 3 === 2) cornice(p, w, d, y + FLOOR - 0.08, c.trim, capstone, 0.055);
+      for (const [x, z] of corners)
+        box(p, capstone, (x * w) / 2, y + FLOOR / 2, (z * d) / 2, 0.07, FLOOR, 0.07);
     });
     const lantern = w * 0.36;
     disc(p, c.trim, 0, y + 0.05, 0, lantern + 0.12, 0.1);

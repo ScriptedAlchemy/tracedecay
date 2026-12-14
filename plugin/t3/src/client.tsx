@@ -1,7 +1,7 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspaceActionResult, WorkspacePanelProps, WorkspaceResource } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RequestOwner, Squad, MapQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { RequestOwner, Squad, MapQuery, GraphQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { AdoptedPanel } from './AdoptedPanel.tsx';
@@ -11,7 +11,7 @@ import { SummaryPanel } from './SummaryPanel.tsx';
 import { squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type ThreadSummary } from './schema.ts';
+import { identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph, type ThreadSummary } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
 import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
@@ -91,6 +91,17 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
         scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
       });
     if (!result.ok) throw new Error('Local Git map unavailable');
+    return result.value;
+  }, [client, environmentId, projectId, threadId]);
+  const readGraph = useCallback(async (query: GraphQuery, signal: AbortSignal) => {
+    const result = threadId
+      ? await client.invoke(identity, threadGraph, query, {
+        scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000,
+      })
+      : await client.invoke(identity, projectGraph, query, {
+        scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
+      });
+    if (!result.ok) throw new Error('TraceDecay graph unavailable');
     return result.value;
   }, [client, environmentId, projectId, threadId]);
   const [canInspect, setCanInspect] = useState(false);
@@ -252,7 +263,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       selectedId={selectedId}
       utilityControls={utilities}
       projectWork={{
-        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap, readGraph }),
         ...(workspace && canInspect && !notice && !model.coverage.stale && {
           inspectPath,
         }),

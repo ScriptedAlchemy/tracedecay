@@ -1,6 +1,11 @@
-import { CatmullRomCurve3, MathUtils, Vector3 } from 'three';
+import { Box3, MathUtils, Ray, Vector3 } from 'three';
+import { OBB } from 'three/examples/jsm/math/OBB.js';
+import type { RepositoryRoute } from './repositoryScene.ts';
 import type { WalkPose } from './walkRoad.ts';
+import type { WalkObstacle, walkSurface } from './walking.ts';
 
+// These dimensions belong to the standalone river/stair model previews. The
+// repository scene gets all land and crossings from repositoryScene instead.
 export const river = { left: 2.25, right: 10.45, crossing: -7.7, width: 2.12, water: -0.65 };
 export const stairs = { first: 10.6, depth: 0.34, height: 0.143, count: 12 };
 export const terrace = stairs.height * stairs.count;
@@ -21,68 +26,113 @@ export function stairHeight(z: number) {
 
 export type Look = { yaw: number; pitch: number };
 
-export function streetCamera(at: Vector3, yaw: number, aspect: number, look?: Look) {
-  const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
-  const approach = MathUtils.smoothstep(-at.z, 0, 4);
-  const back = 4.25 - 1.12 * approach;
-  const bearing = yaw + 0.038 * (1 - approach) + (look?.yaw ?? 0);
-  const clearance = 0.58 + 0.64 * MathUtils.smoothstep(-at.z, 4.3, 7.7);
-  const limit = Math.asin(MathUtils.clamp((at.x + clearance) / back, -1, 1));
-  const constrained = Math.min(bearing, limit);
-  const blend = MathUtils.smoothstep(-at.z, 1, 2.6) * (1 - MathUtils.smoothstep(-at.z, 8, 9.4));
-  const angle = MathUtils.lerp(bearing, constrained, blend * (1 - MathUtils.smoothstep(at.x, 2, 3)));
-  const tilt = look?.pitch ?? 0;
-  const height = 1.68 + 0.33 * portrait - tilt * 3.8;
-  const pitch = -0.067 - 0.09 * approach - 0.08 * portrait + tilt;
-  const x = at.x - Math.sin(angle) * back + 0.15 * (1 - approach);
-  const z = at.z + Math.cos(angle) * back;
-  const elevation = at.y > 0 && -at.z >= stairs.first
-    ? Math.min(terrace, ((-at.z - stairs.first) / stairs.depth + 0.5) * stairs.height)
-    : at.y;
-  return { x, y: elevation + height, z, angle, pitch, fov: 51 + 23 * portrait + 7 * approach };
+type Surface = ReturnType<typeof walkSurface>;
+export type GroundedRoute = { readonly points: readonly Vector3[]; readonly near: number; readonly far: number };
+
+/** Follow a rendered gate-to-gate polyline; smoothing must never leave its deck. */
+export function springRoute(path: string, route: GroundedRoute, surface: Surface) {
+  const points = route.points.filter((point, i, all) => !i ||
+    Math.hypot(point.x - all[i - 1]!.x, point.z - all[i - 1]!.z) > 1e-8);
+  if (points.length < 2 || !(surface.unit > 0) || points.some(point =>
+    ![point.x, point.y, point.z].every(Number.isFinite))) return undefined;
+  const distances = [0];
+  for (let i = 1; i < points.length; i++) distances.push(distances[i - 1]! +
+    Math.hypot(points[i]!.x - points[i - 1]!.x, points[i]!.z - points[i - 1]!.z));
+  const span = distances[distances.length - 1]!;
+  // Walk's speed and lateral limits are expressed in sixteenth-model units.
+  const unit = 16 * surface.unit, length = span / unit;
+  const near = MathUtils.clamp(route.near / unit, 0, length);
+  const far = MathUtils.clamp(route.far / unit, near, length);
+  function center(distance: number) {
+    const along = MathUtils.clamp(distance, 0, span);
+    let segment = 1;
+    while (segment < points.length - 1 && distances[segment]! < along) segment++;
+    const from = points[segment - 1]!, to = points[segment]!;
+    const extent = distances[segment]! - distances[segment - 1]!;
+    const at = from.clone().lerp(to, (along - distances[segment - 1]!) / extent);
+    return { at, direction: to.clone().sub(from).setY(0).normalize() };
+  }
+  // repositoryScene certifies obstacle clearance. This extra bounded check
+  // rejects missing deck data instead of inventing an interpolated floor.
+  const checks = Math.ceil(span / (surface.unit * 0.4));
+  if (checks > 4096) return undefined;
+  for (let i = 0; i <= checks; i++) {
+    const { at } = center(span * i / checks);
+    if (surface.height(at.x, at.z) === undefined) return undefined;
+  }
+  function sample(distance: number, side = 0) {
+    const along = MathUtils.clamp(distance * unit, 0, span);
+    const { at, direction } = center(along);
+    const y = surface.height(at.x, at.z);
+    if (y === undefined) return undefined;
+    at.y = y;
+    // A lateral control can reach a corner or railing before reaching its
+    // nominal limit. Use the same swept movement as Free roam to stop there.
+    const lateral = surface.move(at, -direction.z * side * unit, direction.x * side * unit);
+    at.set(lateral.x, lateral.y, lateral.z);
+    const ahead = center(along + 1.1 * surface.unit).at;
+    const behind = center(along - 1.1 * surface.unit).at;
+    return { at, yaw: Math.atan2(ahead.x - behind.x, behind.z - ahead.z),
+      facing: Math.atan2(direction.x, direction.z) };
+  }
+  return { path, length, near, far, position: (pose: WalkPose) => sample(pose.distance, pose.side) };
 }
 
-const approach = [[0, 0], [0, -3], [-0.22, -5]];
-const crossing = [...approach, [0.45, -6.94], [2.25, -7.7], [4, -7.7], [9, -7.7], [10.45, -7.7]];
-const paths = [
-  [...approach, [-0.15, -7.7], [0, -10.6], [0, -stairs.first - stairs.depth * stairs.count - hallLanding]],
-  [[0, 0], [-0.4, -0.32], [-1.48, -0.57]],
-  [...crossing, [11.7, -8.02], [12.15, -9.55], [12.15, -10.98]],
-  [...approach, [0.2, -8], [1.95, -10.3], [3.8, -12.45], [5.7, -14.15]],
-  [...approach, [-0.71, -6.67], [-2.1, -7.89], [-3.62, -8.05]],
-  [...crossing, [12.1, -7.7], [13.25, -7.7]],
-];
+/** Select direct, physically admitted neighbours without inventing a road. */
+export function springRoads(origin: string | undefined, routes: readonly RepositoryRoute[], surface: Surface) {
+  return routes.flatMap(route => {
+    if (route.from !== origin && route.to !== origin) return [];
+    const reverse = route.to === origin;
+    const span = route.points.slice(1).reduce((sum, p, i) => sum + Math.hypot(
+      p.x - route.points[i]!.x, p.z - route.points[i]!.z), 0);
+    const road = springRoute(reverse ? route.from : route.to, {
+      points: reverse ? [...route.points].reverse() : route.points,
+      near: reverse ? span - route.far : route.near,
+      far: reverse ? span - route.near : route.far,
+    }, surface);
+    return road ? [{ ...road, id: route.id }] : [];
+  });
+}
 
-export function springRoute(path: string, site: number) {
-  const curve = new CatmullRomCurve3(paths[site]!.map(([x, z]) => new Vector3(x, 0, z)));
-  const span = curve.getLength();
-  const length = span / 16;
-  const crosses = site === 2 || site === 5;
-  function crossingAt(x: number) {
-    let low = 0, high = 1;
-    for (let i = 0; i < 16; i++) {
-      const mid = (low + high) / 2;
-      if (curve.getPointAt(mid).x < x) low = mid;
-      else high = mid;
+/** A follow camera is clipped by actual geometry, independent of world origin. */
+export function streetCamera(at: Vector3, yaw: number, aspect: number, look: Look | undefined,
+  surface: Pick<Surface, 'unit' | 'height'>, obstacles: readonly WalkObstacle[]) {
+  const unit = surface.unit;
+  const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
+  const angle = yaw + (look?.yaw ?? 0);
+  const back = (3.65 + portrait * 0.35) * unit;
+  const anchor = at.clone().add(new Vector3(0, 1.04 * unit, 0));
+  const destination = at.clone().add(new Vector3(-Math.sin(angle) * back,
+    (1.8 + 0.3 * portrait) * unit, Math.cos(angle) * back));
+  const direction = destination.clone().sub(anchor), distance = direction.length();
+  const ray = new Ray(anchor, direction.normalize());
+  const bounds = new Box3(), shape = new OBB(), hit = new Vector3();
+  const padding = 0.18 * unit;
+  let clear = distance;
+  for (const obstacle of obstacles) {
+    bounds.copy(obstacle.bounds).expandByScalar(padding);
+    if (!ray.intersectsBox(bounds)) continue;
+    shape.copy(obstacle.shape);
+    shape.halfSize.addScalar(padding);
+    if (shape.containsPoint(anchor)) {
+      clear = 0;
+      break;
     }
-    return high * length;
+    if (!shape.intersectRay(ray, hit)) continue;
+    clear = Math.min(clear, Math.max(0, anchor.distanceTo(hit) - 0.06 * unit));
   }
-  const near = crosses ? crossingAt(river.left) : length;
-  const far = crosses ? crossingAt(river.right) : length;
-  function sample(distance: number, side = 0) {
-    const t = MathUtils.clamp(distance / length, 0, 1);
-    const at = curve.getPointAt(t);
-    const dir = curve.getTangentAt(t);
-    at.x -= dir.z * side * 16;
-    at.z += dir.x * side * 16;
-    at.y = crosses ? deck(at.x) : site === 0 ? stairHeight(at.z) : 0;
-    const ahead = curve.getPointAt(Math.min(1, t + 1.4 / span));
-    const behind = curve.getPointAt(Math.max(0, t - 1.3 / span));
-    const yaw = Math.atan2(ahead.x - behind.x, behind.z - ahead.z) * MathUtils.smoothstep(t, 0, 0.45);
-    return { at, yaw, facing: Math.atan2(dir.x, dir.z) };
+  // A higher neighbouring plateau can also occlude the camera. Water is not
+  // walkable terrain, but the camera may remain above it while following a road.
+  for (let offset = 0.15 * unit; offset < clear; offset += 0.15 * unit) {
+    ray.at(offset, hit);
+    const floor = surface.height(hit.x, hit.z);
+    if (floor === undefined || floor < hit.y - padding) continue;
+    clear = Math.max(0, offset - 0.15 * unit);
+    break;
   }
-  return {
-    path, site, length, near, far,
-    position: (pose: WalkPose) => sample(pose.distance, pose.side),
-  };
+  ray.at(clear, destination);
+  const horizontal = Math.max(1.2 * unit, Math.hypot(destination.x - at.x, destination.z - at.z));
+  const targetHeight = at.y + (1.08 + (look?.pitch ?? 0) * 3) * unit;
+  return { x: destination.x, y: destination.y, z: destination.z, angle,
+    pitch: Math.atan2(targetHeight - destination.y, horizontal), fov: 58 + 20 * portrait };
 }

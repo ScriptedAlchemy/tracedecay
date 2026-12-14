@@ -1,9 +1,12 @@
 import * as T from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { atlas } from './atlas.ts';
+import { island } from './atlasTerrain.ts';
 import { dispose, v } from './models.ts';
+import { brush } from './paint.ts';
 import type * as paint from './paint.ts';
 import { walkSurface } from './walking.ts';
+import type { RoadGrade } from './worldmap.ts';
 
 vi.mock('./paint.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof paint>()),
@@ -14,8 +17,13 @@ vi.mock('./paint.ts', async (importOriginal) => ({
 
 const charts: ReturnType<typeof atlas>[] = [];
 const middle = v(-18, 1.2, 27);
-function chart(count: number, files?: readonly number[], width = 26, depth = 38) {
-  const result = atlas(count, 42, middle, width, depth, files);
+function chart(count: number, files?: readonly number[], width = 26, depth = 38, connected = true, grade: RoadGrade = 'rural') {
+  const occupied = Array.from({ length: count }, (_, slot) => slot).filter(slot => !files || files[slot]! > 0);
+  // Explicit fixture graph; the renderer must not infer additional connections.
+  const routes = connected ? occupied.slice(1).map((to, index) => ({
+    from: occupied[index]!, to, grade, id: 'fixture-edge-' + index,
+  })) : [];
+  const result = atlas(count, 42, middle, width, depth, files, { land: new Map(), routes });
   result.surface.updateMatrixWorld();
   charts.push(result);
   return result;
@@ -27,6 +35,71 @@ function ground(surface: T.Group, x: number, z: number) {
 afterEach(() => { for (const { surface } of charts.splice(0)) dispose(surface); });
 
 describe('district archipelago', () => {
+  it('keeps shared garden lanes ungraded when a busy edge meets a rural edge', () => {
+    const result = atlas(3, 42, middle, 28, 40, [64, 64, 64], { land: new Map(), routes: [
+      { id: 'busy', from: 0, to: 1, grade: 'avenue' },
+      { id: 'quiet', from: 0, to: 2, grade: 'rural' },
+    ] });
+    charts.push(result);
+    expect(result.roads).toHaveLength(2);
+    const busy = result.surface.getObjectByName('graph-route:busy')!;
+    const quiet = result.surface.getObjectByName('graph-route:quiet')!;
+    expect(busy.getObjectByName('cobbled-lane')).toBeDefined();
+    expect(quiet.getObjectByName('rural-path')).toBeDefined();
+    expect(quiet.getObjectByName('cobbled-lane')).toBeUndefined();
+    expect(result.surface.getObjectByName('garden-path')).toBeDefined();
+    result.surface.traverse(node => {
+      if (node.name !== 'cobbled-lane') return;
+      let parent: T.Object3D | null = node;
+      while (parent && !parent.name.startsWith('graph-route:')) parent = parent.parent;
+      expect(parent, 'Only a particular graph edge may promote its own road').toBe(busy);
+    });
+  });
+
+  it('keeps measured shorelines independent of project seed, slot seed and graph row order', () => {
+    const a = island(v(), 0.5, brush(42), 0.12, [0, Math.PI / 2]);
+    const b = island(v(7, 0, -11), 0.5, brush(9517), 0.12, [Math.PI / 2, 0, 0]);
+    expect(b.outline).toEqual(a.outline);
+    expect(b.phase).toBe(a.phase);
+    const random = vi.fn(() => 0.99);
+    island(v(), 0.5, random, 0.12, []);
+    expect(random).not.toHaveBeenCalled();
+  });
+
+  it('faces a bounded shoreline port toward actual graph neighbours', () => {
+    const east = island(v(), 0.5, brush(42), 0.12, [0]);
+    const north = island(v(), 0.5, brush(42), 0.12, [Math.PI / 2]);
+    const empty = island(v(), 0.5, brush(42), 0.12, []);
+    const radius = (site: typeof east, index: number) => Math.hypot(site.outline[index]!.x, site.outline[index]!.z);
+    expect(radius(east, 0)).toBeGreaterThan(radius(north, 0));
+    expect(radius(north, 5)).toBeGreaterThan(radius(east, 5));
+    for (let i = 0; i < 20; i++) {
+      expect(radius(empty, i)).toBeCloseTo(radius(empty, 0));
+      expect(radius(east, i)).toBeLessThanOrEqual(radius(empty, 0) * 1.081);
+      expect(east.outline[i]!.y).toBe(0.12);
+    }
+  });
+
+  it('wires unconnected code plots to equal data-only caps without creating a bridge', () => {
+    const before = atlas(2, 42, middle, 32, 17, [128, 128], { land: new Map(), routes: [] });
+    const after = atlas(2, 9517, middle, 32, 17, [128, 128], { land: new Map(), routes: [] });
+    charts.push(before, after);
+    expect(before.roads).toEqual([]);
+    expect(after.roads).toEqual([]);
+    expect(after.caps).toEqual(before.caps);
+    const a = before.caps.get(0)!, b = before.caps.get(1)!;
+    for (let i = 0; i < 20; i++) {
+      const aa = a.outline[i]!.clone().sub(a.center), bb = b.outline[i]!.clone().sub(b.center);
+      expect(aa.distanceTo(bb)).toBeLessThan(1e-8);
+    }
+  });
+
+  it('keeps nearby places disconnected when the graph supplies no relation', () => {
+    const result = chart(2, [4, 4000], 32, 17, false);
+    expect(result.roads).toEqual([]);
+    const center = result.positions[0]!.clone().lerp(result.positions[1]!, 0.5);
+    expect(walkSurface(result.ground, result.obstacles, result.scale).height(center.x, center.z)).toBeUndefined();
+  });
   it('keeps occupied slots in place, sizes their flat tops independently, and leaves empty plots underwater', () => {
     const before = chart(6, [2, 0, 130, 0, 0, 0]);
     const after = chart(6, [4000, 0, 130, 0, 17, 0]);
@@ -54,7 +127,8 @@ describe('district archipelago', () => {
   });
 
   it('spans open water with a raised timber deck supported by piles and joined to both plateaus', () => {
-    const { positions, surface, scale } = chart(2, [4, 4000], 32, 17);
+    const result = chart(2, [4, 4000], 32, 17);
+    const { positions, surface, scale } = result;
     const [a, b] = positions as [T.Vector3, T.Vector3];
     const direction = b.clone().sub(a).setY(0).normalize();
     const side = v(-direction.z, 0, direction.x);
@@ -67,6 +141,7 @@ describe('district archipelago', () => {
     const center = a.clone().lerp(b, 0.5);
     const water = center.clone().addScaledVector(side, 0.16 * step);
     expect(ground(surface, water.x, water.z)).toBeLessThan(middle.y);
+    expect(walkSurface(result.ground, result.obstacles, scale).height(water.x, water.z)).toBeUndefined();
     const alongPiles = center.clone().addScaledVector(direction, -0.14 * step).addScaledVector(side, 0.032 * step);
     for (const altitude of [0.001, 0.045]) {
       alongPiles.y = middle.y + altitude * step;
@@ -100,21 +175,27 @@ describe('district archipelago', () => {
     }
   });
 
-  it('walks every diagonal bridge at its rendered deck height without stepping into water', () => {
-    const result = chart(6, [4, 4000, 130, 9, 870, 27]);
+  it.each(['rural', 'track', 'cobbled', 'avenue'] as const)('walks every %s bridge without stepping into water or another road’s rails', (grade) => {
+    const result = chart(6, [4, 4000, 130, 9, 870, 27], 26, 38, true, grade);
+    expect(result.roads).toEqual([[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]);
     const surface = walkSurface(result.ground, result.obstacles, result.scale);
-    for (const [a, b] of result.roads) {
+    for (const [index, [a, b]] of result.roads.entries()) {
       const from = result.positions[a]!, to = result.positions[b]!;
       let at = { x: from.x, y: from.y, z: from.z };
-      const dx = (to.x - from.x) / 160, dz = (to.z - from.z) / 160;
-      for (let i = 0; i < 160; i++) at = surface.move(at, dx, dz);
-      expect(at.x).toBeCloseTo(to.x, 5);
+      for (const point of result.paths[index]!.slice(1)) {
+        for (let i = 0; i < 2048; i++) {
+          const dx = point.x - at.x, dz = point.z - at.z, distance = Math.hypot(dx, dz);
+          if (distance < 1e-7) break;
+          const stride = Math.min(1, result.scale * .12 / distance);
+          const next = surface.move(at, dx * stride, dz * stride);
+          if (Math.hypot(next.x - at.x, next.z - at.z) < 1e-9) break;
+          at = next;
+        }
+        expect(Math.hypot(at.x - point.x, at.z - point.z), `route ${a}->${b} knot ${point.toArray()} at ${JSON.stringify(at)}; bare ${walkSurface(result.ground, [], result.scale).grounded(point.x, point.z)}; occupied ${surface.grounded(point.x, point.z)}`).toBeLessThan(0.001);
+      }
+      expect(at.x, `bridge ${a} to ${b}; start ${from.toArray()}; end ${to.toArray()}; stopped ${JSON.stringify(at)}`).toBeCloseTo(to.x, 5);
       expect(at.z).toBeCloseTo(to.z, 5);
       expect(at.y).toBeCloseTo(to.y, 5);
-      const center = from.clone().lerp(to, 0.5);
-      const across = v(-(to.z - from.z), 0, to.x - from.x).normalize();
-      center.addScaledVector(across, result.scale * 2.3);
-      expect(surface.height(center.x, center.z)).toBeUndefined();
     }
     // The first faces are the same pitched bridge sections used by the renderer.
     for (const [a, b, c] of result.ground.slice(0, result.roads.length * 4)) {

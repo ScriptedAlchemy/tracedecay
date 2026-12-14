@@ -102,6 +102,34 @@ export interface MapQuery {
   offset: number;
   branches: boolean;
 }
+/** A bounded view of TraceDecay's native graph, bound to the surveyed checkout. */
+export interface RepositoryGraph {
+  readonly checkoutId: string;
+  readonly head: string | null;
+  readonly generation: string | null;
+  readonly observedAt: number;
+  readonly state: 'partial' | 'unavailable' | 'stale';
+  readonly nodes: readonly { readonly id: string; readonly path: string; readonly kind: string }[];
+  readonly edges: readonly {
+    readonly id: string;
+    readonly source: string;
+    readonly target: string;
+    readonly kind: string;
+    readonly authority: string;
+  }[];
+  readonly coverage: {
+    readonly filesListed: number;
+    readonly filesIndexed: number;
+    readonly unresolved: number;
+    readonly truncated: boolean;
+    readonly limitations: readonly string[];
+  };
+}
+export interface GraphQuery {
+  readonly paths: readonly string[];
+  readonly checkoutId: string;
+  readonly head: string | null;
+}
 export interface OperatorVisit {
   readonly actorId: string;
   readonly state: OperatorAction;
@@ -113,6 +141,7 @@ export interface ProjectWork {
   readonly operator?: OperatorVisit;
   inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
   linkedHere?: readonly string[];
@@ -140,12 +169,18 @@ export interface ToolObservation {
   readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted';
   readonly checkoutId: string | null;
   readonly exitCode?: number;
+  readonly fileAccess?: {
+    readonly kind: 'read' | 'search';
+    readonly paths: readonly string[];
+  };
 }
 
 export interface Actor {
   readonly threadId?: string;
   readonly settled?: boolean;
   readonly quiet?: boolean;
+  /** Known missing ordering evidence inside the retained observation window. */
+  readonly historyIncomplete?: true;
   readonly files?: readonly FileObservation[];
   readonly tools?: readonly ToolObservation[];
   readonly checkout?: Checkout;
