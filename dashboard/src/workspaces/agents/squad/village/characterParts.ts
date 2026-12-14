@@ -23,8 +23,8 @@ ear.center();
 ear.scale(1 / earSize.x, 1 / earSize.y, 1 / earSize.z);
 
 // A curved, lenticular blade with a raised keel. Feather tips, fur locks and
-// leaves have an actual tapered volume, including their backs, rather than
-// being flattened spheres. Every instance shares the same indexed geometry.
+// leaves have an actual tapered volume, including their backs. Every instance
+// shares the same indexed geometry.
 function bladeGeometry() {
   const positions: number[] = [], uv: number[] = [], indices: number[] = [];
   const rows = 16, columns = 12;

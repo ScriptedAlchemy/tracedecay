@@ -98,7 +98,7 @@ export function springRoute(path: string, route: GroundedRoute, surface: Surface
   return { path, length, near, far, position: (pose: WalkPose) => sample(pose.distance, pose.side) };
 }
 
-/** Select direct, physically admitted neighbours without inventing a road. */
+/** Select direct, physically admitted neighbours. */
 export function springRoads(origin: string | undefined, routes: readonly RepositoryRoute[], surface: Surface) {
   return routes.flatMap(route => {
     if (route.from !== origin && route.to !== origin) return [];

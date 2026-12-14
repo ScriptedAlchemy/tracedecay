@@ -108,8 +108,6 @@ export function canopyTree(parent: T.Object3D, seed: number, tone: keyof typeof 
     const clump = shape(crown, canopyMass, colors[0]!, center.x, center.y, center.z, rx * 0.52, ry * 0.52, rz * 0.52);
     clump.rotation.y = turn;
     // Leaves sit around the branch-supported crown, including its underside.
-    // The measured envelope is unchanged even though the outline is no longer
-    // a handful of smooth balls. Count is fixed, independent of frame rate.
     for (let j = 0; j < 14; j++) {
       const a = j * 2.39996 + turn;
       const h = 1 - 2 * (j + 0.5) / 14, rim = Math.sqrt(1 - h * h);
