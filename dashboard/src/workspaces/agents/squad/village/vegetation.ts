@@ -42,8 +42,7 @@ export function canopyTree(parent: T.Object3D, seed: number, tone: keyof typeof 
     const center = v(x, y, z).applyAxisAngle(v(0, 1, 0), turn);
     const clump = shape(crown, foliage, colors[1 + i % 3]!, center.x, center.y, center.z, rx, ry, rz);
     clump.rotation.y = turn;
-    // Small offset tufts break the spherical edge without billboards, particles,
-    // individual leaves or a per-frame animation/shader budget.
+    // Small offset tufts break the spherical edge.
     for (let j = 0; j < 2; j++) {
       const a = random() * Math.PI * 2;
       const r = 0.06 + random() * 0.025;

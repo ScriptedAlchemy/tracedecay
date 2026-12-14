@@ -12,7 +12,7 @@ export type Vessel = { id: string; state: ReturnType<typeof boatState>; label: s
 const capacity = 3;
 export type Berth = { readonly position: Vector3; readonly yaw: number; readonly scale: number };
 
-/** Moor beyond measured land, at the rendered sea's waterline. This adds no ground or route. */
+/** Moor beyond measured land, at the rendered sea's waterline. */
 export function harborPlaces(outlines: readonly (readonly Vector3[])[], ground: readonly GroundFace[],
   water: { readonly height: number; readonly bounds: Box3 }, unit: number) {
   const land = new Box3();
