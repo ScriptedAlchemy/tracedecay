@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use crate::project_route::{ProjectRouteFailure, ProjectRouteFailureKind};
 use tracedecay_contracts::ResolvedScope;
 use tracedecay_global_db::ProjectRegistryContext;
-use tracedecay_session_memory::context::ApplicationScopeError;
+use tracedecay_runtime_core::cancellation::MonotonicDeadline;
+use tracedecay_session_memory::context::{ApplicationScopeError, RegisteredScopeResolver};
 
 /// The explicit failure states when a query-facing MCP entry point resolves
 /// its exact application scope. Every variant fails closed: no path, CWD, or
@@ -143,21 +144,58 @@ pub fn resolve_query_scope(
     owner: &ProjectRegistryContext,
     requested_root: &Path,
 ) -> Result<(PathBuf, ResolvedScope), QueryScopeError> {
-    let project_id =
-        tracedecay_domain::ProjectId::new(owner.project.project_id.clone()).map_err(|_| {
-            QueryScopeError::NonCanonicalProjectId {
-                project_id: owner.project.project_id.clone(),
-            }
-        })?;
-    let scope_root =
-        tracedecay_session_memory::context::RegisteredScopeResolver::canonical_scope_root(
-            Path::new(&owner.project.canonical_root),
-            requested_root,
-            &project_id,
-        )
-        .map_err(QueryScopeError::from)?;
+    let project_id = query_project_id(owner)?;
+    let scope_root = RegisteredScopeResolver::canonical_scope_root(
+        Path::new(&owner.project.canonical_root),
+        requested_root,
+        &project_id,
+    )?;
+    validated_query_scope(scope_root, &project_id)
+}
+
+/// Resolve a selected route off the async executor. The authorization walk
+/// can share another caller's discovery, including a non-repository answer
+/// that is never cached. Marker reads and identity derivation share its budget.
+pub async fn resolve_query_scope_bounded(
+    owner: &ProjectRegistryContext,
+    requested_root: &Path,
+    deadline: MonotonicDeadline,
+) -> Result<(PathBuf, ResolvedScope), QueryScopeError> {
+    let project_id = query_project_id(owner)?;
+    let registered = PathBuf::from(&owner.project.canonical_root);
+    let requested = requested_root.to_owned();
+    tracedecay_runtime_core::git_discovery::bounded_repository_probe(
+        requested_root,
+        deadline,
+        move || {
+            let scope_root = RegisteredScopeResolver::canonical_scope_root_blocking(
+                &registered,
+                &requested,
+                &project_id,
+            )?;
+            validated_query_scope(scope_root, &project_id)
+        },
+    )
+    .await
+    .map_err(|reason| QueryScopeError::Resolution(format!("repository discovery {reason}")))?
+}
+
+fn query_project_id(
+    owner: &ProjectRegistryContext,
+) -> Result<tracedecay_domain::ProjectId, QueryScopeError> {
+    tracedecay_domain::ProjectId::new(owner.project.project_id.clone()).map_err(|_| {
+        QueryScopeError::NonCanonicalProjectId {
+            project_id: owner.project.project_id.clone(),
+        }
+    })
+}
+
+fn validated_query_scope(
+    scope_root: PathBuf,
+    project_id: &tracedecay_domain::ProjectId,
+) -> Result<(PathBuf, ResolvedScope), QueryScopeError> {
     let resolved =
-        tracedecay_code_index_runtime::resolved_scope_for_project(&scope_root, &project_id)
+        tracedecay_code_index_runtime::resolved_scope_for_project(&scope_root, project_id)
             .map_err(|error| QueryScopeError::Resolution(error.to_string()))?;
     resolved
         .validate()
@@ -232,6 +270,76 @@ mod tests {
             aliases: Vec::new(),
             stores: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn selected_scope_joins_a_concurrent_non_repository_walk() {
+        use tracedecay_runtime_core::git_repository as git;
+        let temp = TempDir::new().unwrap();
+        let root = canonical_existing_identity(temp.path()).unwrap();
+        let owner = owner_for(
+            &root,
+            &tracedecay_runtime_core::storage::default_profile_project_id(&root),
+        );
+        let expected = resolve_query_scope_with_root(&owner, &root).unwrap();
+        let mut block = git::block_repository_discovery_for_test(&root);
+        git::hold_repository_discovery_clock_for_test(&root);
+        let walk = std::thread::spawn({
+            let root = root.clone();
+            move || git::repository_topology(&root)
+        });
+        block.wait_entered().await;
+        let resolution = tokio::spawn({
+            let root = root.clone();
+            async move {
+                super::resolve_query_scope_bounded(
+                    &owner,
+                    &root,
+                    super::MonotonicDeadline::at(
+                        std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    ),
+                )
+                .await
+            }
+        });
+        git::wait_for_topology_callers_for_test(&root, 1, || u64::from(resolution.is_finished()))
+            .await;
+        let joined = git::repository_topology_wait_count_for_test(&root);
+        block.release();
+        let topology = walk.join().unwrap();
+        let result = resolution.await.unwrap();
+        git::reset_repository_discovery_for_test(&root);
+        assert!(matches!(
+            topology,
+            Err(git::GitRepositoryError::NotARepository { .. })
+        ));
+        assert_eq!(joined, 1);
+        assert_eq!(result.unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn selected_scope_defers_when_the_walk_outlives_its_budget() {
+        use tracedecay_runtime_core::git_repository as git;
+        let temp = TempDir::new().unwrap();
+        let root = canonical_existing_identity(temp.path()).unwrap();
+        let owner = owner_for(
+            &root,
+            &tracedecay_runtime_core::storage::default_profile_project_id(&root),
+        );
+        let block = git::block_repository_discovery_for_test(&root);
+        // The parked-walk hook expires the discovery budget deterministically.
+        let deadline = super::MonotonicDeadline::at(
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        );
+        let result = super::resolve_query_scope_bounded(&owner, &root, deadline).await;
+        block.release();
+        git::reset_repository_discovery_for_test(&root);
+        let failure = result.unwrap_err().into_route_failure();
+        assert_eq!(
+            failure.kind,
+            crate::project_route::ProjectRouteFailureKind::Unavailable
+        );
+        assert!(failure.detail.contains("deadline exceeded"));
     }
 
     #[test]
