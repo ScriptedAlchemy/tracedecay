@@ -138,6 +138,36 @@ it('drops a late recording check when the reader disappears', async () => {
   expect(screen.queryByRole('status')).toBeNull();
 });
 
+it('opens module operations without treating the file scope as a named impact target', async () => {
+  const source = program.files[0]!;
+  const scope = { ...source.definitions[0]!, name: '<module>', kind: 'module', exported: false };
+  const page = placePage({ ...program, files: [{ ...source, definitions: [scope] }] });
+  const inspect = vi.fn();
+  const { container } = render(<Symbols path={file.path} checkoutId="fixture" revision="rev"
+    readPlaces={async () => page} inspect={inspect} show={vi.fn()} />);
+  fireEvent.click(container.querySelector('.td-symbol-open')!);
+  fireEvent.click(await screen.findByRole('button', { name: /^<module> / }));
+  expect(screen.getByText('nested()')).toBeTruthy();
+  expect(screen.queryByText('Inspect impact')).toBeNull();
+  fireEvent.click(button('Inspect working file'));
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(file.path);
+});
+
+it('retains impact inspection for native module declarations', async () => {
+  const source = program.files[0]!;
+  const scope = { ...source.definitions[0]!, name: 'store', kind: 'module', blocks: [] };
+  const path = 'src/lib.rs';
+  const page = placePage({ ...program, files: [{ ...source, path, definitions: [scope] }] });
+  const inspect = vi.fn();
+  const { container } = render(<Symbols path={path} checkoutId="fixture" revision="rev"
+    readPlaces={async () => page} inspect={inspect} show={vi.fn()} />);
+  fireEvent.click(container.querySelector('.td-symbol-open')!);
+  fireEvent.click(await screen.findByRole('button', { name: /^store / }));
+  expect(screen.getByText(/Declaration only/)).toBeTruthy();
+  fireEvent.click(button('Inspect impact'));
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(path, 'store');
+});
+
 it('opens a checkout room on demand, ignores late replies and returns to its file', async () => {
   let finish!: (value: PlaceResult) => void;
   const pending = new Promise<PlaceResult>(resolve => { finish = resolve; });
