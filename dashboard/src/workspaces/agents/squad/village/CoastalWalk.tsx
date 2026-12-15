@@ -117,7 +117,7 @@ function streetGraphics(world: World, ready: (available: boolean) => void, conti
 }
 
 export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, visiting: workId, replay,
-  people, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+  people, actorsAvailable, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
   world: World;
   outing: { file?: string | undefined; follow?: string | undefined; thread?: string } | null;
@@ -129,6 +129,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   replay: boolean;
   returnGate?: ProjectWork['returnGate'];
   people: readonly Resident[];
+  actorsAvailable: boolean;
   ownerId: string | undefined;
   survey?: CoastalSurvey | undefined;
   projectTravel?: SquadViewProps['projectTravel'];
@@ -235,7 +236,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     return () => controller.abort();
   }, [read, value, location, directory, offset, destination, following, overview]);
   const follow = useThreadTravel({
-    destination, following, thread: request?.thread, people, suspended: overview, work: projectWork, owner, neighbors, survey, value,
+    destination, following, thread: request?.thread, suspended: overview, work: projectWork, neighbors, survey, value,
+    // Retained rows can still be inspected, but cannot supply a new destination.
+    people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
     travel: projectTravel, names: discriminators, homes: housing.doors,
     enter(page, next, parents) {
       trail.current = parents;

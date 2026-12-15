@@ -47,6 +47,7 @@ interface VillageProps {
   inspect?: SquadViewProps['onInspectFile'];
   discriminators: ReadonlyMap<string, string>;
   omissions: string;
+  actorsAvailable?: boolean;
   partialRoster?: boolean;
   rosterMatches?: ReadonlySet<string> | undefined;
 }
@@ -147,6 +148,7 @@ export function Village({
   projectWork,
   discriminators,
   omissions,
+  actorsAvailable = true,
   partialRoster = false,
   rosterMatches,
 }: VillageProps) {
@@ -266,6 +268,9 @@ export function Village({
     if (stale) { setOuting(null); setOverview(true); }
   }, [stale]);
   useLayoutEffect(() => {
+    if (!actorsAvailable && outing?.follow) setOuting({ owner: outing.owner });
+  }, [actorsAvailable, outing]);
+  useLayoutEffect(() => {
     if (!walking && returnToWalk.current) {
       returnToWalk.current = false;
       walkButton.current?.focus({ preventScroll: true });
@@ -295,7 +300,7 @@ export function Village({
   // the walker. Keep the current checkout owner when following a colleague.
   function followResident(id: string) {
     const target = actors.get(id);
-    if (!target?.threadId || target.retained || !live || stale || replay) return;
+    if (!actorsAvailable || !target?.threadId || target.retained || !live || stale || replay) return;
     rewind(null);
     const host = outing?.owner ?? projectWork?.currentActorId;
     const current = host ? actors.get(host) : undefined;
@@ -683,7 +688,7 @@ export function Village({
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {loaded && <Suspense fallback={onFoot && <button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+            <CoastalWalk world={loaded} people={people} actorsAvailable={actorsAvailable} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!walking}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} visiting={spot?.item.id} replay={!!replay}
@@ -972,7 +977,7 @@ export function Village({
               {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
             </h3>
             {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
-            {live && !stale && !drawerOpen && !scrubbing && !replay && chosen.actor.threadId && !chosen.actor.retained &&
+            {actorsAvailable && live && !stale && !drawerOpen && !scrubbing && !replay && chosen.actor.threadId && !chosen.actor.retained &&
               <button type="button" onClick={() => followResident(chosen.actor.id)}>Follow in world</button>}
             {!scrubbing && !stale && chosen.tip && (
               <span title={wearGuide}>

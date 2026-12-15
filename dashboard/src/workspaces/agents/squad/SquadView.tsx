@@ -752,6 +752,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 renderEvidence={drawer ? undefined : renderEvidence}
                 scope={model.scope}
                 survey={readMap ? survey : undefined}
+                actorsAvailable={coverage.actors !== 'unavailable'}
                 partialRoster={coverage.actors !== 'complete'}
                 projectWork={projectWork}
                 inspect={onInspectFile}

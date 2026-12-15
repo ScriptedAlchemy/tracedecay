@@ -936,6 +936,34 @@ it('identifies a home as a fallback when there is no confirmed file location', a
   expect(within(walk).queryByText('child/tools.ts')).toBeNull();
 });
 
+it('revokes resident travel and both follow controls when actor observations become unavailable', async () => {
+  let signal: AbortSignal | undefined;
+  const readMap = vi.fn(async (query: MapQuery, abort: AbortSignal): Promise<RepositorySurvey> => {
+    if (!query.locate) return projectMap([entry('child', true)]);
+    signal = abort;
+    return new Promise(resolve => abort.addEventListener('abort', () => resolve(projectMap([]))));
+  });
+  const work = { readMap, currentActorId: active.id };
+  const partial: Squad = { ...live, actors: [active, rowan], coverage: { ...live.coverage, actors: 'partial' } };
+  const view = render(squad(work, partial, rowan.id));
+  const walk = await followResident();
+  await waitFor(() => expect(signal).toBeDefined());
+  const unavailable: Squad = { ...partial, coverage: { ...live.coverage, actors: 'unavailable' } };
+  view.rerender(squad(work, unavailable, rowan.id));
+  expect(signal!.aborted).toBe(true);
+  expect(walk.dataset.follow).toBeUndefined();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
+  expect(screen.queryByRole('button', { name: 'Follow in world' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Agent details' }));
+  expect(screen.queryByRole('button', { name: 'Follow in world' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Close details' }));
+  view.rerender(squad(work, partial, rowan.id));
+  expect(screen.getByRole('button', { name: 'Follow in world' })).toBeTruthy();
+  const resumed = await openWalk();
+  expect(resumed.dataset.follow).toBeUndefined();
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['child/tools.ts']);
+});
+
 it('cancels the walk if another thread takes the same actor ID during a lookup', async () => {
   let finish!: (page: RepositorySurvey) => void;
   let signal: AbortSignal | undefined;
