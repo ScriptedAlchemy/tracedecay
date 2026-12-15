@@ -231,7 +231,8 @@ if (process.send) {
         id: 'provider-owner', driver: 'codex', providerInstanceId: 'codex', providerSessionId: null,
         appThreadId: id, ownerNodeId: null, nativeThreadRef: null, nativeConversationHeadRef: null, status: 'idle',
         firstRunOrdinal: null, lastRunOrdinal: null, handoffIds: [], forkedFrom: null,
-        pendingBackgroundTasks: [], createdAt: now, updatedAt: now,
+        pendingBackgroundTasks: [{ taskId: 'offline-command', kind: 'command', awaited: true }],
+        createdAt: now, updatedAt: now,
       };
     };
     const request = status => {
@@ -253,6 +254,7 @@ if (process.send) {
       for (const projectId of projectIds) yield* host.createProjectAt(projectId, workspace);
       yield* write([
         thread(a, moved), thread(a, stable), ...changed.map(id => thread(b, id)), thread(b, adoptee),
+        message('original-text', changed[1], 'Before stopping.'),
         event('provider-initial', 'provider-thread.updated', changed[0], provider(changed[0])),
         event('request-pending', 'runtime-request.updated', changed[0], request('pending')),
         move(moved, b, 'moved-into-b'), message('message-in-b', moved, 'Present at the prune boundary.'),
@@ -264,6 +266,14 @@ if (process.send) {
     verifyPublication(root, seed);
     assert.deepEqual(seed.symbols, ['beforeRecovery']);
     assert.ok(saved['thread/' + moved]);
+    const oldOwner = 'thread/' + changed[0];
+    const newOwner = 'thread/' + adoptee;
+    const edited = 'thread/' + changed[1];
+    const background = row => row.operations.filter(op => op.kind === 'command').map(op => op.id);
+    const command = JSON.stringify(['background', 'provider-owner', 'offline-command']);
+    assert.deepEqual(background(saved[oldOwner]), [command]);
+    assert.deepEqual(background(saved[newOwner]), []);
+    assert.deepEqual(saved[oldOwner].requests.map(req => req.owner.requestId), ['offline-request']);
     assert.deepEqual(await readdir(leases), []);
     assert.deepEqual(await readdir(stage), []);
     const boundary = JSON.parse(seed.cursor).afterSequence;
@@ -325,7 +335,15 @@ if (process.send) {
     t.diagnostic(JSON.stringify({ release: release.releaseId, inventory, boundary, watermark,
       seed, interrupted, recovered, crashLeases: crashLeases.length, recoveredLeases: recoveredLeases.length }));
 
-    fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution' AND record_key = 'checkpoint'", pluginId);
+    assert.deepEqual(background(roster[1][oldOwner]), []);
+    assert.deepEqual(background(roster[1][newOwner]), [command]);
+    assert.deepEqual(roster[1][oldOwner].requests, []);
+    assert.notEqual(roster[1][edited].revision, saved[edited].revision);
+
+    // Rebuild only the derived execution records. Leaving old rows here could
+    // hide a missed update or removal when comparing the two projections.
+    fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution'", pluginId);
+    for (const projectId of projectIds) assert.deepEqual(readRecords(root, projectId), {});
     const clean = await runChild(root, 'clean', t.signal);
     assert.deepEqual(clean.symbols, recovered.symbols);
     for (const [index, projectId] of projectIds.entries()) {
