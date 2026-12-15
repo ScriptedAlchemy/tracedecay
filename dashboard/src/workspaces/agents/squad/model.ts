@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { RoadBounds, WalkPose } from './village/walkRoad.ts';
 import type { OperatorAction } from './village/operator.ts';
 
 export interface Checkout {
@@ -211,7 +212,15 @@ export type PlaceResult =
   | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
   | (CheckoutAddress & { state: 'page'; generation: string; gzip: boolean; data: string; offset: number; next: number | null });
 
+export type FileGate = Pick<RepositorySurvey, 'checkoutId' | 'branch' | 'head'> & {
+  path: string;
+  pose: WalkPose;
+  route: RoadBounds;
+};
+
 export interface ProjectWork {
+  returnGate?: (checkoutId: string) => FileGate | undefined;
+  rememberGate?: (gate: FileGate) => void;
   /** The host is opening the playable village, with its own project or thread checkout. */
   readonly startOnFoot?: boolean;
   readonly journey?: import('./village/threadTravel.ts').Journey;

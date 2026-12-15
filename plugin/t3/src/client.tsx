@@ -1,7 +1,7 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { beginVisit } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
@@ -49,6 +49,7 @@ function restorePanelStates(): Map<string, PanelState> {
 }
 
 const panelStates = restorePanelStates();
+const projectGates = new Map<string, FileGate>();
 
 type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
 const requests = new Map<string, RequestIntent>();
@@ -81,6 +82,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
+  const gateKey = (checkoutId: string) => JSON.stringify([environmentId, projectId, checkoutId]);
   const activity = workspace?.activity;
   const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
   const tools = useRef<HTMLDetailsElement | null>(null);
@@ -393,6 +395,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       })}
       projectWork={{
         ...(sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
+        ...(projectTravel && !notice && !model.coverage.stale && {
+          rememberGate: (gate: FileGate) => rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate),
+          ...(!workspace && { returnGate: (checkoutId: string) => projectGates.get(gateKey(checkoutId)) }),
+        }),
         ...(__TRACEDECAY_HAS_ENGINE__ && { readMap, readGraph, readPlaces, startOnFoot: !!projectTravel || !!visit }),
         ...(workspace && canInspect && !notice && !model.coverage.stale && {
           inspectPath,

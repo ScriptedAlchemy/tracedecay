@@ -547,6 +547,77 @@ it('keeps separate directed file pairs inspectable on a shared folder route', as
   }
 });
 
+it('returns to a verified file gate without a resident and drops a changed checkout before locating it', async () => {
+  const path = 'docs/guide.ts';
+  const readMap = vi.fn(async ({ directory }: MapQuery) => projectMap(
+    directory ? [{ ...entry(path), ordinal: 0 }] : [entry('docs', true)]));
+  const rememberGate = vi.fn();
+  const work = { readMap, startOnFoot: true, rememberGate };
+  const first = render(squad(work));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'docs' });
+  chooseFootpath(walk, 'docs');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
+  await within(walk).findByRole('option', { name: path });
+  const key = chooseFootpath(walk, path);
+  walkTo(walk, 'ArrowUp');
+  expect(rememberGate).toHaveBeenCalled();
+  const gate = rememberGate.mock.lastCall![0];
+  expect(gate).toMatchObject({ path, checkoutId: 'project', branch: 'main', head: 'head', pose: { path: key, facing: 1 } });
+  first.unmount();
+  readMap.mockClear();
+  rememberGate.mockClear();
+  const returnGate = vi.fn(() => gate);
+  const next = render(squad({ ...work, returnGate }));
+  const returned = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  expect((await within(returned).findByTitle(key)).textContent).toBe(path);
+  expect(returned.dataset.zone).toBe('Gate');
+  expect(returnGate).toHaveBeenCalledExactlyOnceWith('project');
+  expect(rememberGate.mock.lastCall![0]).toEqual(gate);
+  expect(document.activeElement).toBe(returned);
+  expect(readMap.mock.calls.map(([query]) => query.locate)).toEqual([undefined, path]);
+  walkTo(returned, 'ArrowDown');
+  chooseFootpath(returned, 'Guild hall · docs');
+  walkTo(returned, 'ArrowUp');
+  fireEvent.click(within(returned).getByRole('button', { name: 'Parent folder' }));
+  await within(returned).findByRole('option', { name: 'docs' });
+  next.unmount();
+  for (const change of [{ checkoutId: 'other' }, { branch: 'other' }, { head: 'other' }]) {
+    readMap.mockClear();
+    const stale = render(squad({ ...work, returnGate: () => ({ ...gate, ...change }) }));
+    await screen.findByText('The previous file gate could not be verified.');
+    expect(screen.getByRole('group', { name: 'Walk Bramblewick' }).dataset.zone).toBe('Market square');
+    expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['']);
+    stale.unmount();
+  }
+});
+
+it('keeps a manual choice when a delayed file gate returns and refuses a missing gate', async () => {
+  const path = 'src/same.ts', key = JSON.stringify(['path', 'project', path]);
+  const gate = {
+    checkoutId: 'project', branch: 'main', head: 'head', path,
+    pose: { path: key, facing: 1 as const, distance: 1, side: 0 },
+    route: { path: key, length: 1, near: 1, far: 1 },
+  };
+  const root = projectMap([entry('src', true), entry('other.ts')]);
+  let finish!: (survey: RepositorySurvey) => void;
+  const waiting = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const readMap = vi.fn(async (query: MapQuery) => query.locate ? waiting : root);
+  const work = { readMap, startOnFoot: true, returnGate: () => gate };
+  const first = render(squad(work));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+  chooseFootpath(walk, 'other.ts');
+  walkTo(walk, 'ArrowUp');
+  await act(async () => finish(projectMap([{ ...entry(path), ordinal: 0 }])));
+  expect(within(walk).getByTitle(JSON.stringify(['path', 'project', 'other.ts'])).textContent).toBe('other.ts');
+  first.unmount();
+  render(squad({ ...work, readMap: async query => query.locate ? projectMap([]) : root }));
+  await screen.findByText('The previous file gate could not be verified.');
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' }).dataset.zone).toBe('Market square');
+});
+
 it('keeps both project travel and the return to the parent folder available inside a directory', async () => {
   const readMap = vi.fn(async ({ directory }: MapQuery) => projectMap(
     directory ? [entry('docs/guide.ts')] : [entry('docs', true)]));
