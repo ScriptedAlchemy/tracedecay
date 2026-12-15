@@ -105,18 +105,18 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
     const section = page.locator('.td-impact section').filter({ hasText: 'Linked pull request checks' });
 
     await inspect.click();
-    const attributed = section.getByText(/^Checks ran on/);
+    const attributed = section.getByText(/^Check target [0-9a-f]{40}/);
     await attributed.waitFor();
     assert.equal(await attributed.innerText(),
-      `Checks ran on ${earlier} · base ${base} when observed · not the current pull request head · Compared with the local commit different`);
+      `Check target ${earlier} · base ${base} when observed · not the current pull request head · Compared with the local commit different · CI checkout unverified`);
     assert.match(await section.innerText(), new RegExp(`Pull request head ${head} on feature · base main`));
-    assert.equal(await section.getByText('The host does not say which commit the checks ran on.').count(), 0);
+    assert.equal(await section.getByText('Check target unknown.').count(), 0);
     const read = await page.evaluate(() => window.reads.filter(r => r.operation === 'impact').at(-1).input);
     assert.deepEqual(read.linkedPullRequest, { host: 'github.com', repository: 'demo/mill', number: 1 });
 
     await inspect.click();
-    await section.getByText('The host does not say which commit the checks ran on.').waitFor();
-    assert.equal(await section.getByText(/^Checks ran on/).count(), 0);
+    await section.getByText('Check target unknown.').waitFor();
+    assert.equal(await section.getByText(/^Check target [0-9a-f]{40}/).count(), 0);
     // The detail head stays labelled as the pull request head, never as the checks commit.
     assert.match(await section.innerText(), new RegExp(`Pull request head ${head}`));
 
@@ -136,16 +136,19 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
     const report = page.getByRole('status').filter({ hasText: 'Provider report' });
     const mismatch = await report.innerText();
     assert.match(mismatch, new RegExp(`PR head ${head}`));
-    assert.match(mismatch, new RegExp(`Checked commit ${earlier}`));
-    assert.doesNotMatch(mismatch, /Checked commit unknown/);
+    assert.match(mismatch, new RegExp(`Check target ${earlier}`));
+    assert.doesNotMatch(mismatch, /Check target unknown/);
     assert.match(mismatch, /not the current PR head/);
+    assert.match(mismatch, new RegExp(`Base at observation ${base}`));
+    assert.match(mismatch, /CI checkout unverified/);
     assert.deepEqual(await providerReads(), ['impact', 'impact', 'boat-checks']);
 
     await page.getByRole('button', { name: 'Refresh checks', exact: true }).click();
-    await report.getByText(/Checked commit unknown/).waitFor();
+    await report.getByText(/Check target unknown/).waitFor();
     const unknown = await report.innerText();
     assert.match(unknown, new RegExp(`PR head ${head}`));
-    assert.doesNotMatch(unknown, /Checked commit [0-9a-f]{40}|not the current PR head/i);
+    assert.match(unknown, /Base at observation unknown/);
+    assert.doesNotMatch(unknown, /Check target [0-9a-f]{40}|not the current PR head/i);
     assert.deepEqual(await providerReads(), ['impact', 'impact', 'boat-checks', 'boat-checks']);
     assert.deepEqual(errors, []);
   });
