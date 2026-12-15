@@ -28,7 +28,7 @@ export async function openPanel(t, {
   t.after(() => rm(root, { recursive: true, force: true }));
   await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
   const presenceImports = presence ? `
-    import * as presenceHooks from ${JSON.stringify(join(web, 'src/components/plugins/useOperatorPresence.ts'))};
+    import { useOperatorPresenceSnapshot } from ${JSON.stringify(join(web, 'src/components/plugins/useOperatorPresence.ts'))};
     import { HiddenThreadContext } from ${JSON.stringify(join(web, 'src/components/chat/backgroundThread.ts'))};
     import { scopedThreadKey, scopeThreadRef } from '@t3tools/client-runtime/environment';
   ` : '';
@@ -40,21 +40,17 @@ export async function openPanel(t, {
       column.innerHTML = '<form data-chat-composer-form><input data-testid="composer-editor" aria-label="' + scope.projectId + '"></form>';
       document.body.prepend(column);
     };
-    // The pinned host returns signals directly. Newer hosts expose a snapshot.
-    const usePresence = Reflect.get(presenceHooks, 'useOperatorPresenceSnapshot')
-      ?? Reflect.get(presenceHooks, 'useOperatorPresence');
-    function InstrumentedPanel({ Panel, props, generation, hidden }) {
+    function InstrumentedPanel({ Panel, props, generation }) {
       const { environmentId, threadId, projectId } = props.scope;
-      const signals = usePresence(window, scopeThreadRef(environmentId, threadId), projectId, generation);
-      const state = 'value' in signals ? signals.value : signals.operatorPresence;
-      return createElement(Panel, { ...props, ...(state ? { operatorPresence: state } : {}) });
+      const signals = useOperatorPresenceSnapshot(window, scopeThreadRef(environmentId, threadId), projectId, generation);
+      return createElement(Panel, { ...props, operatorPresence: signals.value, operatorActivity: signals.activity });
     }
     window.mountPresence = async (client, props, kind = 'workspace.panel', generation = 'first', hidden = false) => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
       root.render(createElement(FeatureClientProvider, { client },
         createElement(HiddenThreadContext.Provider, { value: hidden },
-          createElement(InstrumentedPanel, { Panel: Component, props, generation, hidden }))));
+          createElement(InstrumentedPanel, { Panel: Component, props, generation }))));
     };
   ` : '';
   const entry = join(root, 'host.mjs');

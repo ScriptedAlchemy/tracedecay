@@ -25,7 +25,11 @@ import './client.css';
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const squadPageLocalId = 'squad';
 
-type PanelState = { selectedId: string | null; source?: ProjectWork['sourceReturn'] };
+type SourceVisit = {
+  origin: NonNullable<ProjectWork['sourceReturn']>;
+  failure: Promise<string | null>;
+};
+type PanelState = { selectedId: string | null; source?: SourceVisit };
 const panelStateKey = 'tracedecay.workspace.selection';
 const panelLimit = 64;
 
@@ -57,12 +61,8 @@ function rememberPanelValue<T>(values: Map<string, T>, panel: string, value: T |
 }
 
 function savePanelState(panel: string, state: PanelState) {
-  panelStates.delete(panel);
-  if (state.selectedId !== null) panelStates.set(panel, state);
-  const oldest = panelStates.keys().next();
-  if (panelStates.size > panelLimit && !oldest.done) panelStates.delete(oldest.value);
+  rememberPanelValue(panelStates, panel, state.selectedId === null ? null : state);
   try {
-    // Pending request focus is consumed by a panel remount in this document.
     const selections = [...panelStates].flatMap(([scope, { selectedId }]) =>
       selectedId === null ? [] : [[scope, selectedId]],
     );
@@ -146,8 +146,19 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       crossing.current.replaceChildren(canvas);
   }, [model, visit]);
   const [sourceReturn, setSourceReturn] = useState(() => panelStates.get(panel)?.source);
+  const [inspection, setInspection] = useState(sourceReturn);
   const [returning, setReturning] = useState<RequestOwner>();
   const [selectedId, select] = useState<string | null>(() => panelStates.get(panel)?.selectedId ?? null);
+  useLayoutEffect(() => {
+    if (!inspection) return;
+    let active = true;
+    void inspection.failure.then(message => {
+      if (!active || !message) return;
+      if (panelStates.get(panel)?.source === inspection) savePanelState(panel, { selectedId });
+      setSourceError(message);
+    });
+    return () => { active = false; };
+  }, [inspection, panel, selectedId]);
   useLayoutEffect(() => {
     // Only the returning mount can claim focus. The host may still be resolving the handoff.
     const request = requests.get(panel);
@@ -228,6 +239,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
             select(null);
             setReturning(undefined);
             setSourceReturn(undefined);
+            setInspection(undefined);
+            setSourceError(null);
             requests.delete(panel);
             savePanelState(panel, { selectedId: null });
             setWarning('Project evidence is unavailable for this project.');
@@ -274,21 +287,19 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const owner = selected && sourceOwner(selected);
   const inspectSelected = selected && selected === current && canInspect
     ? (path: string) => inspectPath(path)
-    : sourceAction && owner && selected ? async (path: string, camera?: VillageViewpoint) => {
+    : sourceAction && owner && selected ? (path: string, camera?: VillageViewpoint) => {
       setSourceError(null);
-      try {
-        const result = await sourceAction({ kind: 'workspace', environmentId, projectId, ...owner, path });
-        if (result.status === 'completed') {
-          if (panelStates.get(panel)?.selectedId === selected.id) {
-            savePanelState(panel, { selectedId, source: {
-              actorId: selected.id, checkoutDigest: owner.checkoutDigest, path, ...(camera && { camera }),
-            } });
-          }
-        } else if (result.status === 'refused') setSourceError(`T3 could not open this file (${result.reason}).`);
-        else setSourceError('Source navigation is unavailable.');
-      } catch {
-        setSourceError('Source navigation is unavailable.');
-      }
+      const open = async () => sourceAction({ kind: 'workspace', environmentId, projectId, ...owner, path });
+      const unavailable = 'Source navigation is unavailable.';
+      const source = {
+        origin: { actorId: selected.id, checkoutDigest: owner.checkoutDigest, path, ...(camera && { camera }) },
+        failure: open().then(result => {
+          if (result.status === 'completed') return null;
+          return result.status === 'refused' ? `T3 could not open this file (${result.reason}).` : unavailable;
+        }, () => unavailable),
+      };
+      savePanelState(panel, { selectedId, source });
+      setInspection(source);
     } : undefined;
 
   async function openRequest(owner: RequestOwner) {
@@ -381,7 +392,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
           actor={actor} stale={!!notice || model.coverage.stale} />,
       })}
       projectWork={{
-        ...(sourceReturn && sourceAction && { sourceReturn }),
+        ...(sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
         ...(__TRACEDECAY_HAS_ENGINE__ && { readMap, readGraph, readPlaces, startOnFoot: !!projectTravel || !!visit }),
         ...(workspace && canInspect && !notice && !model.coverage.stale && {
           inspectPath,
@@ -422,6 +433,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
         savePanelState(panel, { selectedId: next });
         setSourceError(null);
         setSourceReturn(undefined);
+        setInspection(undefined);
         select(next);
       }}
       {...((workspace || pageActions?.openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}

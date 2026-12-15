@@ -615,6 +615,17 @@ export function Village({
                 available={moments.length > 0}
               />
             )}
+            <div className="td-town-camera" onPointerDown={() => navigation.current++}>
+              <button type="button" aria-label="Zoom out" onClick={() => graphics.current?.zoom(0.8)}>
+                <Icon name="zoomOut" />
+              </button>
+              <button ref={resetButton} type="button" aria-label="Reset view" onClick={reset}>
+                <Icon name="home" />
+              </button>
+              <button type="button" aria-label="Zoom in" onClick={() => graphics.current?.zoom(1.25)}>
+                <Icon name="zoomIn" />
+              </button>
+            </div>
           </div>
         )}
         <div
@@ -777,17 +788,6 @@ export function Village({
                 {pinScopes.has(item.id) && <small> {pinScopes.get(item.id)}</small>}
               </button>
             ))}
-          <div className="td-town-camera">
-            <button type="button" aria-label="Zoom out" onClick={() => graphics.current?.zoom(0.8)}>
-              <Icon name="zoomOut" />
-            </button>
-            <button ref={resetButton} type="button" aria-label="Reset view" onClick={reset}>
-              <Icon name="home" />
-            </button>
-            <button type="button" aria-label="Zoom in" onClick={() => graphics.current?.zoom(1.25)}>
-              <Icon name="zoomIn" />
-            </button>
-          </div>
           {!chosen && !spot && streets.length !== 2 && (
             <span className="td-town-hint">
               {people.length ? 'Drag to explore · Scroll or pinch to zoom' : 'No agents in this view'}

@@ -651,7 +651,7 @@
   }
 }
 .td-squad[data-display='village'] .td-squad-status:empty { display: none; }
-@container (width < 600px) {
+@container td-squad (width < 760px) {
   .td-squad[data-display='village'] .td-squad-drawer { inset-block-end: 7.2rem; }
 }
 

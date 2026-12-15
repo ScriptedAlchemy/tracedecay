@@ -154,10 +154,11 @@ jobs:
           # Two upgrade cases require a previous distribution and its pin.
           node --test plugin/t3/test/package.test.mjs
 
-      - name: Install the browser used by the emitted panel journeys
-        working-directory: t3code/apps/web
-        # Call the binary directly: pnpm exec can resync the filtered install first.
-        run: node_modules/.bin/playwright install --only-shell chromium
+      - name: Install the Chromium builds pinned by the dashboard and T3
+        # Direct binaries keep pnpm from resyncing the filtered host install.
+        run: |
+          dashboard/node_modules/.bin/playwright install --only-shell chromium
+          "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
 
       - name: Exercise the emitted web panels, selection and decision results in a browser
         run: |
