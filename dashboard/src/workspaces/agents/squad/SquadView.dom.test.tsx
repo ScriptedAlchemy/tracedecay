@@ -1,13 +1,19 @@
 import { readFileSync } from 'node:fs';
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import { mountWorld } from './village/world.ts';
+import type CoastalWalk from './village/CoastalWalk.tsx';
 import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
 
-vi.mock('./village/CoastalWalk.tsx', () => ({ default: () => null }));
+vi.mock('./village/CoastalWalk.tsx', () => ({
+  default: ({ overview, people, visit, exit }: ComponentProps<typeof CoastalWalk>) => overview ? null : <>
+    {people.map(({ actor }) => <button key={actor.id} onClick={() => visit(actor.id)}>Visit {actor.name}</button>)}
+    <button onClick={exit}>Map overview</button>
+  </>,
+}));
 vi.mock('./village/world.ts', () => ({
   mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), presence: vi.fn(), close: vi.fn() })),
 }));
@@ -141,21 +147,27 @@ describe('SquadView', () => {
           model={squad({ actors: [actor('agent-50')], requests: [approval] })}
           onOpenRequest={open}
         />);
-        const display = within(screen.getByRole('toolbar', { name: 'Squad display' }));
-        await waitFor(() => expect(display.getByRole('button', { name: 'Map' }).getAttribute('aria-pressed')).toBe('true'));
-        const village = display.getByRole<HTMLButtonElement>('button', { name: 'Village' });
-        expect(village.disabled).toBe(false);
-        expect(document.getElementById(village.getAttribute('aria-describedby')!)?.textContent)
-          .toContain('3D is unavailable. Showing the map. Choose Village to retry.');
+        const retry = await screen.findByRole<HTMLButtonElement>('button', { name: 'Retry village' });
+        expect(retry.disabled).toBe(false);
+        expect(document.getElementById(retry.getAttribute('aria-describedby')!)?.textContent)
+          .toContain('3D is unavailable');
+        expect(screen.queryByRole('region', { name: 'Bramblewick village' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Follow in world' })).toBeNull();
         expect(board().getByRole('button', { name: 'agent-50, idle' })).toBeTruthy();
         expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
         await user.click(attention().getByRole('button', { name: 'Open request' }));
         expect(open).toHaveBeenCalledExactlyOnceWith(owner);
-        if (failure === 'context creation failure') {
-          await user.click(village);
-          await waitFor(() => expect(display.getByRole('button', { name: 'Village' }).getAttribute('aria-pressed')).toBe('true'));
-          expect(screen.queryByText('3D is unavailable. Showing the map. Choose Village to retry.')).toBeNull();
+        await user.click(retry);
+        if (failure === 'missing browser support') {
+          expect(screen.getByRole('button', { name: 'Retry village' })).toBe(retry);
+          expect(board().getByRole('button', { name: 'agent-50, idle' })).toBeTruthy();
+          vi.stubGlobal('IntersectionObserver', class {});
+          await user.click(retry);
         }
+        expect(await screen.findByRole('region', { name: 'Bramblewick village' })).toBeTruthy();
+        expect(screen.queryByRole('button', { name: 'Retry village' })).toBeNull();
+        expect(screen.queryByRole('region', { name: 'Squad map' })).toBeNull();
+        expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
       } finally {
         vi.unstubAllGlobals();
       }
@@ -282,37 +294,97 @@ describe('SquadView', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agents' }));
   });
 
-  it('keeps one display Tab stop and lets arrow keys explore modes without switching views', async () => {
+  it('keeps the world mounted when opening the roster and requests from the keyboard', async () => {
     vi.stubGlobal('IntersectionObserver', class {});
     vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
     try {
       const user = userEvent.setup();
-      render(<SquadView model={squad({ actors: [actor('Basil')] })} selectedId={null} onSelect={vi.fn()}
+      const { container } = render(<SquadView model={squad({ actors: [actor('Basil')] })} selectedId={null} onSelect={vi.fn()}
         projectWork={{ readMap: () => new Promise<RepositorySurvey>(() => {}), readIssues: vi.fn() }}
         utilityControls={<button>Tools</button>} />);
-      const display = within(screen.getByRole('toolbar', { name: 'Squad display' }));
-      const village = display.getByRole('button', { name: 'Village' });
-      const map = display.getByRole('button', { name: 'Map' });
-      await user.tab();
-      expect(document.activeElement).toBe(village);
-      await user.keyboard('{ArrowLeft}');
-      expect(document.activeElement).toBe(map);
-      await user.keyboard('{Home}{ArrowRight}');
-      expect(document.activeElement).toBe(map);
-      expect(display.getAllByRole('button')).toEqual([village, map]);
-      expect(village.getAttribute('aria-pressed')).toBe('true');
-      await user.tab();
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tools' }));
-      await user.tab({ shift: true });
-      expect(document.activeElement).toBe(village);
-      for (const name of ['Tools', 'Observations', 'Residents', 'Requests']) {
+      const village = screen.getByRole('region', { name: 'Bramblewick village' });
+      const canvas = village.querySelector('canvas');
+      expect(canvas).toBeTruthy();
+      expect(screen.queryByRole('toolbar', { name: 'Squad display' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Map' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Deployment map' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Retry village' })).toBeNull();
+      for (const name of ['Tools', 'Observations', 'Residents']) {
         await user.tab();
         expect(document.activeElement).toBe(name === 'Observations' ? screen.getByText(name) : screen.getByRole('button', { name }));
       }
-      village.focus();
-      await user.keyboard('{End}{Enter}');
-      expect(map.getAttribute('aria-pressed')).toBe('true');
-      expect(map.tabIndex).toBe(0);
+      await user.keyboard('{Enter}');
+      const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+      expect(roster.getByRole('button', { name: 'Basil, codex, idle' })).toBeTruthy();
+      await user.keyboard('{Escape}{Tab}');
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Requests' }));
+      await user.keyboard('{Enter}');
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
+      await user.keyboard('{Escape}');
+      expect(container.querySelector('canvas')).toBe(canvas);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores focus to a visited resident and lets you follow the same selection again', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      const model = squad({ actors: [actor('Basil', { threadId: 'thread-basil' })] });
+      render(<ControlledSquad model={model} projectWork={{ startOnFoot: true }} />);
+      const resident = await screen.findByRole('button', { name: 'Visit Basil' });
+      resident.focus();
+      await user.keyboard('{Enter}');
+      expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Basil' }));
+      await user.keyboard('{Escape}');
+      expect(document.activeElement).toBe(resident);
+      await user.keyboard('{Enter}');
+      expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Basil' }));
+      await user.click(selected().getByRole('button', { name: 'Follow in world' }));
+      expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Map overview' }));
+      await user.click(screen.getByRole('button', { name: 'Agent details' }));
+      await user.click(selected().getByRole('button', { name: 'Follow in world' }));
+      expect(screen.getByRole('button', { name: 'Visit Basil' })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('offers follow only for an observed thread in a live world and revokes it on context loss', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const observed = actor('Basil', { threadId: 'thread-basil' });
+      const model = squad({ actors: [observed] });
+      const { container, rerender } = render(<ControlledSquad model={model} initial={observed.id} />);
+      const follow = () => selected().queryByRole('button', { name: 'Follow in world' });
+      expect(follow()).toBeTruthy();
+      for (const blocked of [
+        { ...model, coverage: { ...model.coverage, stale: true } },
+        { ...model, coverage: { ...model.coverage, actors: 'unavailable' as const } },
+        { ...model, actors: [actor('Basil')] },
+        { ...model, actors: [{ ...observed, retained: true as const }] },
+      ]) {
+        rerender(<ControlledSquad model={blocked} initial={observed.id} />);
+        expect(follow()).toBeNull();
+      }
+      rerender(<ControlledSquad model={model} initial={observed.id} />);
+      expect(screen.getByText('Village overview')).toBeTruthy();
+      fireEvent.click(follow()!);
+      expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+      expect(screen.queryByText('Village overview')).toBeNull();
+      fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
+      fireEvent.click(screen.getByRole('button', { name: 'Agent details' }));
+      expect(follow()).toBeNull();
+      expect(board().getByRole('button', { name: 'Basil, idle' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry village' }));
+      expect(screen.getByText('Village overview')).toBeTruthy();
+      expect(follow()).toBeTruthy();
+      rerender(<ControlledSquad model={{ ...model, scope: 'codex-replay' }} initial={observed.id} />);
+      expect(follow()).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

@@ -157,7 +157,6 @@
   background: var(--squad-panel);
 }
 
-.td-squad-display { display: flex; gap: .3rem; }
 .td-squad-board {
   position: relative;
   display: flex;
@@ -660,13 +659,13 @@
   .td-squad[data-display='village'] .td-squad-drawer { inset-block-end: 7.2rem; }
 }
 
-/* Keep the display and utility controls above the walking surface. */
-.td-squad[data-display='village']:has(.td-walk) > .td-squad-header {
+/* A walk without host utilities can use the entire viewport. */
+.td-squad[data-display='village']:has(.td-walk) > .td-squad-header:has(.td-squad-hud-actions:not(:empty)) {
   position: relative;
   inset: auto;
   max-inline-size: none;
   padding: .4rem .75rem;
-  justify-content: space-between;
+  justify-content: flex-end;
 }
 
 @container td-squad (width < 546px) {

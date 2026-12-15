@@ -95,6 +95,9 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     await choose(start);
   }
   await directory('');
+  const world = await page.locator('.td-town canvas').elementHandle();
+  assert.ok(world);
+  await button('Agents', walk).waitFor();
   for (const [i, folder] of folders.entries()) {
     await take(folder);
     await hold('ArrowUp', 'Gate', i === 0 ? advance : undefined);
@@ -197,7 +200,9 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await choose(button('Map overview', walk));
   await walk.waitFor({ state: 'detached' });
   await start.and(page.locator(':focus')).waitFor();
-  assert.equal(await button('Village').getAttribute('aria-pressed'), 'true');
+  assert.equal(await world.evaluate(canvas => canvas === document.querySelector('.td-town canvas')), true);
+  assert.equal(await page.getByRole('region', { name: 'Squad map' }).count(), 0);
+  await button('Residents').waitFor();
   assert.equal(await requests.getAttribute('data-attention'), 'true');
   await activate(requests, 'Shift+Tab');
   if (!touch) await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();

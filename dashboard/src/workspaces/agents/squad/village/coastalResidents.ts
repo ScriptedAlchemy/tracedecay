@@ -12,6 +12,7 @@ import { replayMotion, turnToward } from './replayMotion.ts';
 import { working, type Resident } from './residents.ts';
 import { distress } from './signals.ts';
 import { yard } from './workshops.ts';
+import { residentThread } from './walkPeople.ts';
 
 type Stance = { x: number; z: number; turn: number; step: number };
 export type Gate = { at: T.Vector3; facing: number };
@@ -30,6 +31,7 @@ const house = { x: 0, z: 0 };
 const at = { x: -.94, z: 3.7 };
 export function coastalResidents(parent: T.Group) {
   const mounted = new Map<string, Occupant>();
+  const threads = new Map<string, string>();
   const replays = new Map<string, ReturnType<typeof replayMotion>>();
   const post = parcels(parent);
   let links = group(parent);
@@ -70,6 +72,11 @@ export function coastalResidents(parent: T.Group) {
   }
   function update(rows: readonly Resident[], positions: ReadonlyMap<string, T.Vector3>, chosen: string | null,
     showLinks: boolean, frozen: boolean, recording?: Moment, still = false) {
+    threads.clear();
+    for (const row of rows) {
+      const thread = residentThread(row);
+      if (thread) threads.set(row.actor.id, thread);
+    }
     if (post.update(rows, positions, time, frozen)) flyingUntil = time + 2.5;
     if (moment !== recording) {
       // Each doorstep has its own local coordinates and furniture obstacles.
@@ -106,6 +113,17 @@ export function coastalResidents(parent: T.Group) {
     if (!frozen) time += dt;
     post.tick(time);
     let animate = time < flyingUntil;
+    // Suppress duplicate bodies only. Keep independent work, links and
+    // request controls on their own actor IDs, even for an aliased thread.
+    const occupied = new Set([...cast.keys()].map(id => threads.get(id)));
+    const owners = new Map<string, Resident>();
+    for (const row of rows) {
+      const thread = threads.get(row.actor.id);
+      if (!thread || occupied.has(thread)) continue;
+      const owner = owners.get(thread);
+      if (!owner || row.actor.id === chosen || (owner.actor.id !== chosen && row.requests > owner.requests))
+        owners.set(thread, row);
+    }
     const ids = new Set(rows.map(row => row.actor.id));
     for (const [id, occupant] of mounted) {
       if (ids.has(id)) continue;
@@ -145,7 +163,8 @@ export function coastalResidents(parent: T.Group) {
       }
       // An actor already walking, at a gate or minding the shop has a live
       // transform in this scene. Do not draw a second resident at home.
-      if (!actor.threadId || cast.has(id)) {
+      const thread = threads.get(id);
+      if (!thread || owners.get(thread) !== row) {
         if (resident.rig) dispose(resident.rig.root);
         delete resident.rig;
         continue;
@@ -188,7 +207,8 @@ export function coastalResidents(parent: T.Group) {
             goal.turn, T.MathUtils.smoothstep(u, .75, 1)),
         };
         animate ||= u < 1 || working(row);
-        rig.pose(time, working(row), id === chosen, !!row.requests, current === 'settled');
+        const attention = row.requests ? true : actor.status === 'failed' ? 'failed' : false;
+        rig.pose(time, working(row), id === chosen, attention, current === 'settled');
       }
       rig.root.position.set(stance.x, .105 * Math.abs(stance.step), stance.z);
       rig.root.rotation.y = stance.turn;

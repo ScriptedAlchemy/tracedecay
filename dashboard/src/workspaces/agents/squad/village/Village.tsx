@@ -1,5 +1,6 @@
 import { lazy, Suspense, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
+import { residentStatus } from './walkPeople.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { matchLabel, neighborhoods, working, type Resident } from './residents.ts';
@@ -24,7 +25,9 @@ import './Village.css';
 const CoastalWalk = lazy(() => import('./CoastalWalk.tsx'));
 
 interface VillageProps {
-  hidden?: boolean;
+  agentsControl?: ReactNode;
+  onVisitResident?: (id: string, trigger?: HTMLButtonElement) => void;
+  followRequest?: { actorId: string } | undefined;
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -44,6 +47,7 @@ interface VillageProps {
   inspect?: SquadViewProps['onInspectFile'];
   discriminators: ReadonlyMap<string, string>;
   omissions: string;
+  actorsAvailable?: boolean;
   partialRoster?: boolean;
   rosterMatches?: ReadonlySet<string> | undefined;
 }
@@ -122,7 +126,9 @@ function Icon({ name }: { name: keyof typeof icons }) {
 }
 
 export function Village({
-  hidden = false,
+  agentsControl,
+  onVisitResident,
+  followRequest,
   streets,
   selectedId,
   onSelect,
@@ -142,6 +148,7 @@ export function Village({
   projectWork,
   discriminators,
   omissions,
+  actorsAvailable = true,
   partialRoster = false,
   rosterMatches,
 }: VillageProps) {
@@ -152,7 +159,7 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<{ owner: string | undefined; file?: string | undefined; gate?: ProjectWork['returnGate'] } | null>(() =>
+  const [outing, setOuting] = useState<{ owner: string | undefined; file?: string | undefined; follow?: string; thread?: string; gate?: ProjectWork['returnGate'] } | null>(() =>
     live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
       ? { owner: projectWork.currentActorId, gate: projectWork.returnGate } : null);
   const [overview, setOverview] = useState(!outing);
@@ -261,6 +268,9 @@ export function Village({
     if (stale) { setOuting(null); setOverview(true); }
   }, [stale]);
   useLayoutEffect(() => {
+    if (!actorsAvailable && outing?.follow) setOuting({ owner: outing.owner });
+  }, [actorsAvailable, outing]);
+  useLayoutEffect(() => {
     if (!walking && returnToWalk.current) {
       returnToWalk.current = false;
       walkButton.current?.focus({ preventScroll: true });
@@ -275,7 +285,7 @@ export function Village({
     const checkout = survey?.projectCheckout;
     const local = checkout ? rows.filter(({ actor }) =>
       actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch) : rows;
-    return rows.find(r => r.actor.id === selectedId) ?? local.find(r => r.requests) ??
+    return local.find(r => r.actor.id === selectedId) ?? local.find(r => r.requests) ??
       local.find(r => r.actor.id === projectWork?.currentActorId) ?? local.find(working) ?? local[0];
   }
   function enterStreet(file?: string) {
@@ -286,6 +296,26 @@ export function Village({
     if (!outing || file) setOuting({ owner: streetOwner()?.actor.id, file });
     setOverview(false);
   }
+  // A roster pick is an inspection. Only an explicit follow request may move
+  // the walker. Keep the current checkout owner when following a colleague.
+  function followResident(id: string) {
+    const target = actors.get(id);
+    if (!actorsAvailable || !target?.threadId || target.retained || !live || stale || replay) return;
+    rewind(null);
+    const host = outing?.owner ?? projectWork?.currentActorId;
+    const current = host ? actors.get(host) : undefined;
+    const checkout = survey?.projectCheckout;
+    const local = !checkout || (checkout.id === current?.checkout?.id && checkout.branch === current.checkout.branch);
+    const owner = current?.threadId && local ? current.id : streetOwner()?.actor.id;
+    watch.stop();
+    setExploring(false);
+    setVisiting(null);
+    onDismissDrawer?.();
+    setOuting({ owner, follow: id, thread: target.threadId });
+    setOverview(false);
+    town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+  }
+  const consumed = useRef<typeof followRequest>(undefined);
   const focus = streets.findIndex((rows) => rows.some((r) => r.actor.id === selectedId));
   const page = streets.findIndex((rows) => rows.some((r) => r.actor.id === anchor));
   const index = focus < 0 ? Math.max(0, page) : focus;
@@ -359,6 +389,11 @@ export function Village({
       setExploring(false);
     }
   }, [drawerOpen, watch.stop]);
+  useLayoutEffect(() => {
+    if (!followRequest || consumed.current === followRequest) return;
+    consumed.current = followRequest;
+    if (selectedId === followRequest.actorId) followResident(followRequest.actorId);
+  });
   const frame = replay?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
   const visible = useMemo(
     () =>
@@ -420,6 +455,7 @@ export function Village({
     const window = replay?.moments ?? moments;
     if (!stale && ready && window[index]) {
       setReplayNotice(null);
+      if (outing?.follow) setOuting({ owner: outing.owner });
       setRecording({ ...replayFrame(window, index), speed: replay?.speed ?? 1 });
     }
   }
@@ -562,7 +598,6 @@ export function Village({
     <>
       <div
         ref={town}
-        hidden={hidden}
         className="td-town"
         data-ready={ready}
         data-world="true"
@@ -653,14 +688,20 @@ export function Village({
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {loaded && <Suspense fallback={onFoot && <button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+            <CoastalWalk world={loaded} people={people} actorsAvailable={actorsAvailable} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!walking}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} visiting={spot?.item.id} replay={!!replay}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
-              visit={id => { leaveStreet(); if (selectedId !== id) follow(id); }}
+              agentsControl={agentsControl}
+              visit={id => {
+                if (stale || replay || !actors.has(id)) return;
+                const active = town.current?.ownerDocument.activeElement;
+                if (onVisitResident) onVisitResident(id, active?.tagName === 'BUTTON' ? active as HTMLButtonElement : undefined);
+                else if (selectedId !== id) follow(id);
+              }}
               visitBoat={id => { leaveStreet(); visit(id); }} inspect={inspect}
               requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
@@ -726,7 +767,9 @@ export function Village({
           {visible
             .flat()
             .filter((r) => pins.has(r.actor.id))
-            .map(({ actor, active, requests }) => {
+            .map(row => {
+              const { actor, active, requests } = row;
+              const status = stale || scrubbing ? undefined : residentStatus(row);
               const label = actorLabel(actor, discriminators);
               if (replay) {
                 return (
@@ -741,6 +784,7 @@ export function Village({
                   key={actor.id}
                   ref={captionLink}
                   className="td-town-label"
+                  data-resident-state={status}
                   data-roster-match={liveRosterMatches?.has(actor.id) || undefined}
                   aria-pressed={actor.id === selectedId}
                   title={[label, ...active.map((o) => o.label)].join(' · ')}
@@ -760,6 +804,8 @@ export function Village({
                     <span>{actor.name}</span>
                     {active.length > 0 && <b>{active.length}</b>}
                     {requests > 0 && <i>!</i>}
+                    {status === 'failed' && <i aria-hidden="true">×</i>}
+                    {status === 'waiting' && <i aria-hidden="true">…</i>}
                   </span>
                   {discriminators.has(actor.id) && <small>{discriminators.get(actor.id)}</small>}
                 </button>
@@ -931,6 +977,8 @@ export function Village({
               {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
             </h3>
             {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
+            {actorsAvailable && live && !stale && !drawerOpen && !scrubbing && !replay && chosen.actor.threadId && !chosen.actor.retained &&
+              <button type="button" onClick={() => followResident(chosen.actor.id)}>Follow in world</button>}
             {!scrubbing && !stale && chosen.tip && (
               <span title={wearGuide}>
                 {tipLabel(chosen.tip.value, chosen.tip.observed, chosen.tip.baseline)}

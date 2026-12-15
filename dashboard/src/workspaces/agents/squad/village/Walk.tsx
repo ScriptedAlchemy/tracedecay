@@ -11,7 +11,7 @@ import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
 import type { useThreadTravel } from './useThreadTravel.ts';
-import { walkPeople, type WalkCharacter } from './walkPeople.ts';
+import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
 export type WalkBookmark = {
@@ -132,7 +132,7 @@ export function GuidedWalk({
     return rows ? `⚠ ${plot.label} · ${warningLabel(rows)}` : plot.label;
   }
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
-  const characters = walkPeople(traveller, village.shop, linked, operator);
+  const characters = walkPeople(traveller, village.shop, selected?.key === 'workshop' ? [] : linked, operator);
   const guest = characters.find(person => person.role === 'gate');
   const present = linked.find(r => r.actor.id === guest?.actorId) ?? linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
   const arrival = !overview && !follow && !view.camera && view.zone === 'Gate' ? present?.actor.id : undefined;
@@ -594,13 +594,14 @@ export function GuidedWalk({
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
         {follow && <div className="td-coast-pages">
-          {follow.phase === 'walking' || follow.phase === 'finding' ? <>
-            <small>Following {follow.name}</small>
+          {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
+            <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : 'Following ' + follow.name}</small>
             <button type="button" onClick={() => interrupt.current()}>Stop</button>
-          </> : follow.phase === 'arrived' ? (
+          </> : follow.phase === 'arrived' ? <>
             <small>{follow.name === selected?.entry?.path ? follow.reason : follow.name + ' · ' + follow.reason}</small>
-          ) : <>
-            {follow.phase === 'blocked' && <small>Route unavailable</small>}
+            {follow.explicit && <button type="button" onClick={() => interrupt.current()}>Stop</button>}
+          </> : <>
+            {follow.phase === 'blocked' && <small>{follow.problem}</small>}
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
         </div>}
@@ -642,12 +643,15 @@ export function GuidedWalk({
         <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
           <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action }) => (
-        <button key={actorId} type="button" data-character={role}
-          title={(action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + threadId}
+      {characters.map(({ role, actorId, name, threadId, requests, action, status }) => (
+        <button key={actorId} type="button" data-character={role} data-status={status}
+          aria-description={residentStatusLabels[status]}
+          title={(action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + residentStatusLabels[status] + ' · ' + threadId}
           aria-label={'Visit ' + name + ' · ' + role + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
-          {action ? 'You · ' : requests > 0 && '⚑ '}{name}
+          {action && 'You · '}{name}
+          {status !== 'unknown' && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
+            residentStatusLabels[status]}</small>}
         </button>
       ))}
       <div className="td-walk-actions">{village.requests}</div>

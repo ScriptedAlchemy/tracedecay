@@ -64,7 +64,7 @@
   transform: rotate(45deg);
   background: #fff1d0;
 }
-.td-walk-actions { display: flex; top: 2%; right: 1.5%; gap: 6px; max-width: 32%; }
+.td-walk-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; top: 2%; right: 1.5%; gap: 6px; max-width: 32%; }
 .td-town-viewport .td-walk button {
   display: block;
   min-height: 38px;
@@ -90,6 +90,15 @@
   border-radius: 8px;
   font: 600 clamp(12px, 1.1cqi, 15px)/1.1 Georgia, serif;
 }
+.td-walk button[data-character] small {
+  display: block;
+  padding-top: 2px;
+  color: #ead7b5;
+  font: 600 11px/1.1 system-ui, sans-serif;
+}
+.td-walk [data-character][data-status='active'] small { color: #abf7da; }
+.td-walk [data-character][data-status='failed'] small { color: #ffac9c; }
+.td-walk [data-character][data-status='request'] small { color: #ffdb75; }
 .td-town-viewport .td-walk button[data-character][hidden] { display: none; }
 .td-walk-actions b {
   display: inline-grid;
