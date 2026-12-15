@@ -501,8 +501,13 @@ it('picks a grouped request and frames its occupied door even when the survey co
 it('pulls the same lens above a surveyed gate and lands at the exact pose without replacing a mesh or boat', async () => {
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-  const bytes = await geometryBytes('streets');
-  const fetchAsset = vi.fn(async () => new Response(bytes));
+  const streets = await geometryBytes('streets');
+  const house = await geometryBytes('house');
+  const fetchAsset = vi.fn(async (url: URL) => {
+    if (url.pathname.includes('house.glb')) return new Response(house);
+    expect(url.pathname).toContain('streets.glb');
+    return new Response(streets);
+  });
   vi.stubGlobal('fetch', fetchAsset);
   const { scene: world, canvas, show } = mount();
   const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
@@ -524,7 +529,7 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   const look = { yaw: .18, pitch: -.05 };
   coast.position(pose, 0, look);
   step();
-  expect(await surface.kit.load()).toBeDefined();
+  expect(await surface.kit.loadHouse()).toBeDefined();
   step(2);
   const { scene, camera } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
@@ -540,7 +545,8 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   const planter = scene.getObjectByName('blossom')!.parent!;
   expect(planter.userData.workId).toBe(issue.id);
   expect(planter.position.distanceTo(walker.position)).toBeLessThan(1.5);
-  const mesh = building.getObjectByProperty('isMesh', true) as T.Mesh;
+  const studies = building.getObjectByName('furnished-studies')!;
+  const mesh = studies.getObjectByProperty('isMesh', true) as T.Mesh;
   const disposed = vi.fn();
   mesh.geometry.addEventListener('dispose', disposed);
   const before = camera.matrixWorld.clone(), projection = camera.projectionMatrix.clone();
@@ -581,7 +587,8 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   expect(walker.matrixWorld).toEqual(feet);
   expect(hull()).toBe(vessel);
   expect(scene.getObjectByName(road.path)).toBe(door);
-  expect(fetchAsset).toHaveBeenCalledOnce();
+  expect(door.getObjectByName('furnished-studies')).toBe(studies);
+  expect(fetchAsset).toHaveBeenCalledTimes(2);
   expect(disposed).not.toHaveBeenCalled();
   mounted.pop()!.close();
   mounted.pop()!.close();

@@ -1,9 +1,10 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
-import { avenue, laneBend, laneSpacing, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
+import { avenue, laneBend, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, beam, box, dispose, group, panel, point, shape, v } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
+import { fileFacade } from './streetHouse.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
@@ -131,11 +132,18 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
   batch(house);
   if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
   let building: T.Object3D | undefined;
+  let detailed = false;
+  const entry = site.entry ?? site.region?.entry;
   return {
     site,
-    furnish(facades: Facades) {
-      building = facades(style);
+    file: entry && !entry.folder,
+    furnish(facades: Facades, model?: T.Group) {
+      if (building && detailed === !!model) return false;
+      building?.removeFromParent();
+      detailed = !!model;
+      building = model ? fileFacade(model, style, stamp) : facades(style);
       house.add(building);
+      return true;
     },
     close() {
       building?.removeFromParent();
@@ -183,12 +191,21 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let facades = kit.current;
   let loading = false;
   let released = false;
+  let furnishing = false;
+  const nearby = new Set<string>();
+  async function loadHouse() {
+    furnishing = true;
+    const model = await kit.loadHouse();
+    if (released || !facades) return;
+    if (model) for (const key of nearby) homes.get(key)?.furnish(facades, model);
+    if (nearby.size) ready?.(!!model);
+  }
   async function load() {
     loading = true;
     const models = await kit.load();
     if (released) return;
     facades = models;
-    if (models) for (const home of homes.values()) home.furnish(models);
+    if (models) for (const [key, home] of homes) home.furnish(models, nearby.has(key) ? kit.house : undefined);
     ready?.(!!models);
   }
   function clear() {
@@ -239,27 +256,36 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     },
     focus(at: T.Vector3, path: string, overview?: MapBounds) {
       let changed = ground.focus(at.z, overview);
-      const cell = [Math.round(at.x / 5), Math.round(at.z / laneSpacing),
+      const cell = [Math.round(at.x / 2), Math.round(at.z / 2),
         overview?.center.x, overview?.center.z, overview?.radius].join(',');
       if (visible !== cell) {
         visible = cell;
+        nearby.clear();
         for (const site of plots.values()) {
           if (site.facade && path !== site.key && !homes.has(site.key)) continue;
-          const model = homes.get(site.key);
+          let model = homes.get(site.key);
           const range = Math.hypot(at.x - site.x, at.z - site.z);
           const mapped = overview && Math.hypot(overview.center.x - site.x, overview.center.z - site.z) <= overview.radius + 5;
           if ((range < 23 || mapped) && !model) {
-            const home = parcel(scene, site, seed);
-            homes.set(site.key, home);
-            if (facades) home.furnish(facades);
-            else if (!loading) void load();
+            model = parcel(scene, site, seed);
+            homes.set(site.key, model);
+            if (!facades && !loading) void load();
             changed = true;
           } else if (model && range > 31 && !mapped) {
             model.close();
             homes.delete(site.key);
             changed = true;
+            continue;
           }
+          if (!model) continue;
+          // A map pan may be many terraces away from the retained walker.
+          // Only the immediate neighbors of either point need furnished bays.
+          const close = model.file && (range < 7.5 || (overview && overview.radius < 26 &&
+            Math.hypot(overview.center.x - site.x, overview.center.z - site.z) < 7.5));
+          if (close) nearby.add(site.key);
+          if (facades && model.furnish(facades, close ? kit.house : undefined)) changed = true;
         }
+        if (nearby.size && !kit.house && !furnishing) void loadHouse();
       }
       if (focus !== path) {
         if (plots.get(focus)?.facade) {

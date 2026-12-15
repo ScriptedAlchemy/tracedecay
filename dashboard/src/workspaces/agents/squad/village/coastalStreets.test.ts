@@ -3,13 +3,24 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { departingLane, frameWalk, districtPlaces, districtRoute, regionStreet, streetCamera, surveySize } from './coastalDistrict.ts';
 import { walkCourse } from './threadTravel.ts';
 import { coastalStreets } from './coastalStreets.ts';
-import { geometryBytes } from './loadBuilding.testHelper.ts';
+import { geometryBytes, loadBuilding } from './loadBuilding.testHelper.ts';
 import { dispose } from './models.ts';
 import { streetKit } from './streetKit.ts';
 import { houseNames } from './history.ts';
 import type { HomeStyle } from './architecture.ts';
 
 afterEach(() => vi.unstubAllGlobals());
+
+async function streetAssets() {
+  const streets = await geometryBytes('streets'), house = await geometryBytes('house');
+  const fetchAsset = vi.fn(async (url: URL) => {
+    if (url.pathname.includes('house.glb')) return new Response(house);
+    expect(url.pathname).toContain('streets.glb');
+    return new Response(streets);
+  });
+  vi.stubGlobal('fetch', fetchAsset);
+  return fetchAsset;
+}
 
 it('puts every shipped Blender entrance on both sides of the actual walk and shares meshes across visits', async () => {
   const sources = [
@@ -20,12 +31,7 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
     path, folder: !path.includes('.'), files: 1, extension: '', changed: 0,
   }));
   const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
-  const bytes = await geometryBytes('streets');
-  const fetchAsset = vi.fn(async (url: URL) => {
-    expect(url.pathname).toContain('streets.glb');
-    return new Response(bytes);
-  });
-  vi.stubGlobal('fetch', fetchAsset);
+  const fetchAsset = await streetAssets();
   const scene = new T.Scene();
   const street = coastalStreets(scene, 17, new T.MeshBasicMaterial());
   street.update(sites.slice(0, 2), []);
@@ -35,11 +41,14 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
   await vi.waitFor(() => expect(scene.getObjectByName(sites[0]!.key)?.getObjectByName('mill')).toBeDefined());
   street.update(sites, []);
   street.focus(center, '');
+  await vi.waitFor(() => expect(scene.getObjectByName('furnished-studies')).toBeDefined());
   const geometry = new Set<T.BufferGeometry>();
   for (const [index, site] of sites.entries()) {
     const route = districtRoute(site);
     const { at } = route.position({ distance: route.length, path: site.key, side: 0, facing: 1 });
+    street.focus(at, site.key);
     const parcel = scene.getObjectByName(site.key)!;
+    expect(!!parcel.getObjectByName('furnished-studies')).toBe(!site.entry!.folder);
     const model = parcel.getObjectByName(sources[Math.floor(index / 2)]![1])!;
     expect(model, site.label).toBeDefined();
     model.traverse(part => { if (part instanceof T.Mesh) geometry.add(part.geometry); });
@@ -97,7 +106,7 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
   expect(scene.getObjectByName(sites[0]!.key)).toBeUndefined();
   street.focus(center, '');
   expect(scene.getObjectByName(sites[0]!.key)?.getObjectByName('mill')).toBeDefined();
-  expect(fetchAsset).toHaveBeenCalledOnce();
+  expect(fetchAsset).toHaveBeenCalledTimes(2);
   expect(freed).not.toHaveBeenCalled();
   street.release();
   dispose(scene);
@@ -150,8 +159,7 @@ it('does not attach a late model or redraw a departed street while the overview 
 });
 
 it('keeps the walker visible past the facing signs throughout both turns into a doorway', async () => {
-  const bytes = await geometryBytes('streets');
-  vi.stubGlobal('fetch', async () => new Response(bytes));
+  await streetAssets();
   const entries = ['benchmark_data', 'crates', 'dashboard', 'docs', 'tests', 'worker.ts',
     'plugins', 'api.ts', 'main.go', 'styles.css', 'config.toml', 'index.d.ts'].map(path =>
     ({ path, folder: !path.includes('.'), files: 1, extension: '', changed: 0 }));
@@ -163,12 +171,17 @@ it('keeps the walker visible past the facing signs throughout both turns into a 
   street.update(sites, []);
   street.focus(new T.Vector3(-15, 0, 12), '');
   await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true));
+  await vi.waitFor(() => expect(scene.getObjectByName('furnished-studies')).toBeDefined());
   scene.updateMatrixWorld(true);
   const ray = new T.Raycaster();
   const obstacles = sites.map(site => scene.getObjectByName(site.key)!);
+  const point = new T.Vector3();
   try {
     for (const site of sites) {
       const route = districtRoute(site);
+      street.focus(new T.Vector3(site.x, site.y, site.z), site.key);
+      scene.updateMatrixWorld(true);
+      const bounds = obstacles.map(house => new T.Box3().setFromObject(house));
       for (const side of [0, -.012, .012]) for (const pan of [0, -.63, .63]) {
         for (let step = 0; step <= 44; step++) {
           const distance = route.length - step * .07 / 16;
@@ -179,7 +192,13 @@ it('keeps the walker visible past the facing signs throughout both turns into a 
           ray.ray.direction.y += 1.04;
           ray.far = ray.ray.direction.sub(ray.ray.origin).length();
           ray.ray.direction.normalize();
-          const hit = ray.intersectObjects(obstacles)[0];
+          // Only test triangles of plots reached before the eye, including
+          // a camera that starts inside the bounding box of an overhang.
+          const hit = ray.intersectObjects(obstacles.filter((_, i) => {
+            const box = bounds[i]!;
+            return box.containsPoint(ray.ray.origin) || (ray.ray.intersectBox(box, point) &&
+              ray.ray.origin.distanceTo(point) <= ray.far);
+          }))[0];
           if (hit) throw new Error(site.label + ' obscured at ' + [step, side, pan, hit.distance].join(', '));
         }
       }
@@ -192,10 +211,9 @@ it('keeps the walker visible past the facing signs throughout both turns into a 
 });
 
 it('pans along the street with the player visible while a departing address loses its sign', async () => {
-  const bytes = await geometryBytes('streets');
-  vi.stubGlobal('fetch', async () => new Response(bytes));
+  await streetAssets();
   const kit = streetKit();
-  await kit.load();
+  expect(await kit.loadHouse()).toBeDefined();
   const scene = new T.Scene();
   const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
   try {
@@ -224,6 +242,7 @@ it('pans along the street with the player visible while a departing address lose
         const { pose, lift, done } = course(t);
         const road = roads.find(road => road.path === pose.path)!;
         const { at, yaw } = road.position(pose);
+        if (street.focus(at, pose.path)) scene.updateMatrixWorld(true);
         const eye = at.clone().add(new T.Vector3(0, 1.04, 0));
         frameWalk(camera, streetCamera(road.site, at, yaw, camera.aspect), at, lift);
         camera.updateMatrixWorld();
@@ -295,6 +314,64 @@ it('fills neighboring doors across folder reads while keeping each visiting chec
   } finally {
     street.release();
     kit.close();
+    dispose(scene);
+  }
+});
+
+it('shares the actual cutaway roof and furnished bays between the walker and a distant map neighborhood', async () => {
+  const fetchAsset = await streetAssets();
+  const kit = streetKit();
+  const scene = new T.Scene();
+  const streets = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
+  const house = await loadBuilding('house');
+  const entries = Array.from({ length: surveySize }, (_, i) => ({
+    path: 'file-' + i + '.ts', folder: false, files: 1, extension: '.ts', changed: 0,
+  }));
+  const local = districtPlaces([], { checkoutId: 'one', total: entries.length, entries, largest: [] });
+  const remote = regionStreet({ id: 'two', label: 'Two', group: '' }, 'other', entries, 3, 4, 0);
+  const door = local[0]!, other = remote[1]!;
+  const at = new T.Vector3(door.x, door.y, door.z);
+  const center = new T.Vector3(other.x, other.y, other.z);
+  const studies = (key: string) => scene.getObjectByName(key)?.getObjectByName('furnished-studies');
+  try {
+    streets.update([...local, ...remote], []);
+    streets.focus(at, door.key);
+    await vi.waitFor(() => expect(studies(door.key)).toBeDefined());
+    const near = studies(door.key)!;
+    streets.focus(at, door.key, { center, radius: 18 });
+    scene.updateMatrixWorld(true);
+    expect(studies(door.key)).toBe(near);
+    const mapped = studies(other.key)!;
+    expect(mapped).toBeDefined();
+    expect(mapped).not.toBe(near);
+    expect(studies(remote.at(-1)!.key)).toBeUndefined();
+    expect(studies(local.at(-1)!.key)).toBeUndefined();
+    for (const [i, part] of near.children.entries()) {
+      expect((mapped.children[i] as T.Mesh).geometry).toBe((part as T.Mesh).geometry);
+    }
+    // Compare the depth of both rows of rooms and all three dormers with
+    // the shipped cutaway, through the actual transformed street parcels.
+    for (const model of [near, mapped]) {
+      for (const x of [-2.16, 0, 2.16]) for (const y of [.8, 2.55, x ? 4.1 : 4.5]) {
+        if (!x && y === .8) continue; // At street level the full-size entry covers this bay.
+        const origin = new T.Vector3(x, y, 3);
+        const direction = new T.Vector3(0, 0, -1);
+        const source = new T.Raycaster(origin, direction).intersectObject(house)[0]!;
+        const ray = new T.Raycaster(model.localToWorld(origin), direction.transformDirection(model.matrixWorld));
+        const hit = ray.intersectObject(model.parent!)[0]!;
+        expect(model.worldToLocal(hit.point).z).toBeCloseTo(source.point.z, 4);
+      }
+    }
+    streets.focus(at, door.key, { center, radius: 70 });
+    expect(studies(other.key)).toBeUndefined();
+    expect(scene.getObjectByName(other.key)?.getObjectByName('mill')).toBeDefined();
+    streets.focus(at, door.key);
+    expect(scene.getObjectByName(other.key)).toBeUndefined();
+    expect(fetchAsset).toHaveBeenCalledTimes(2);
+  } finally {
+    streets.release();
+    kit.close();
+    dispose(house);
     dispose(scene);
   }
 });
