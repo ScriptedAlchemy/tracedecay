@@ -281,14 +281,14 @@ mod tests {
             authority: EdgeAuthorityV1::SyntaxExact,
             ..edge.clone()
         };
-        assert_eq!(resolve(&pair, &syntax), [receiver.clone()]);
+        assert_eq!(resolve(&pair, &syntax), std::slice::from_ref(&receiver));
         let bare = CodeIndexUnresolvedReferenceV1 {
             reference_name: "get".into(),
             ..receiver.clone()
         };
         assert_eq!(
             resolve(&[pair[1], ("src/lib.rs", &bare), pair[0]], &edge),
-            [receiver.clone()]
+            std::slice::from_ref(&receiver)
         );
         let other = CanonicalRelationEdgeV1 {
             from_occurrence: id("other"),
