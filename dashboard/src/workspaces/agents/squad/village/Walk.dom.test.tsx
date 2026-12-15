@@ -243,6 +243,7 @@ it('orbits only with a captured drag and recentres at a new destination', () => 
   pointer('pointermove', 200);
   expect(bookmark.look).toBeUndefined();
   pointer('pointerdown', 200);
+  rerender(<><GuidedWalk {...props} start={() => streets()} /><input /></>);
   pointer('pointermove', 150);
   pointer('lostpointercapture', 150);
   const look = bookmark.look;

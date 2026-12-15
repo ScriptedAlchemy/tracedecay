@@ -429,6 +429,10 @@ it('keeps district and street picks on occupied lots across the same resident la
     expect(lantern.parent!.getWorldPosition(new T.Vector3())).toEqual(centers[lot]);
     const point = lantern.getWorldPosition(new T.Vector3()).project(camera);
     const tap = { pointerId: 1, button: 0, clientX: (1 + point.x) * 400, clientY: (1 - point.y) * 300 };
+    const calls = walk.mock.calls.length;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { ...tap, clientX: tap.clientX + 30 }));
+    canvas.dispatchEvent(new PointerEvent('pointerup', tap));
+    expect(walk).toHaveBeenCalledTimes(calls);
     canvas.dispatchEvent(new PointerEvent('pointerdown', tap));
     canvas.dispatchEvent(new PointerEvent('pointerup', tap));
   }

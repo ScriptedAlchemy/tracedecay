@@ -748,7 +748,7 @@ export function mountWorld(
     prev.copy(point);
   };
   canvas.onpointerup = (e) => {
-    if (!pointers.delete(e.pointerId) || drag) return;
+    if (!pointers.delete(e.pointerId) || drag || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) return;
     const point = groundAt(e.clientX, e.clientY);
     if (!point) return;
     let closest: Citizen | undefined;

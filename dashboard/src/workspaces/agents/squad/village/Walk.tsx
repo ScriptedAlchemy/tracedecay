@@ -97,6 +97,8 @@ export function GuidedWalk({
   const motion = useRef<{ course: NonNullable<typeof course>; sample: NonNullable<ReturnType<typeof walkCourse>>;
     elapsed: number } | undefined>(undefined);
   const interrupt = useRef<() => void>(() => {});
+  // Interrupting a course replaces the frame effect while the pointer is still captured.
+  const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const keys = useRef(new Map<string, Set<string | number>>());
   const visible = useRef(true);
 
@@ -195,10 +197,8 @@ export function GuidedWalk({
         shown = key;
       }
     }
-    let pointer: number | undefined;
-    let x = 0, y = 0;
     function grab(event: PointerEvent) {
-      if (event.target !== target || event.button !== 0 || pointer !== undefined) return;
+      if (event.target !== target || event.button !== 0 || drag.current) return;
       const panel = target.querySelector<HTMLElement>('.td-symbols');
       if (panel) {
         panel.focus({ preventScroll: true });
@@ -206,17 +206,16 @@ export function GuidedWalk({
       }
       interrupt.current();
       target.setPointerCapture(event.pointerId);
-      pointer = event.pointerId;
-      x = event.clientX;
-      y = event.clientY;
+      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
     }
     function turn(event: PointerEvent) {
-      if (pointer === undefined || event.pointerId !== pointer) return;
+      const pointer = drag.current;
+      if (!pointer || event.pointerId !== pointer.id) return;
       const prior = bookmark.look ?? { yaw: 0, pitch: 0 };
-      const yaw = prior.yaw - (event.clientX - x) * 0.004;
-      const pitch = prior.pitch + (event.clientY - y) * 0.002;
-      x = event.clientX;
-      y = event.clientY;
+      const yaw = prior.yaw - (event.clientX - pointer.x) * 0.004;
+      const pitch = prior.pitch + (event.clientY - pointer.y) * 0.002;
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
       bookmark.look = {
         ...prior,
         yaw: Math.max(-0.63, Math.min(0.63, yaw)),
@@ -225,7 +224,7 @@ export function GuidedWalk({
       paint();
     }
     function release(event: PointerEvent) {
-      if (event.pointerId === pointer) pointer = undefined;
+      if (event.pointerId === drag.current?.id) drag.current = undefined;
     }
     function cancelFrame() {
       if (frame !== undefined) win.cancelAnimationFrame(frame);
@@ -238,7 +237,7 @@ export function GuidedWalk({
       if (target.isConnected) paint();
     }
     function suspend() {
-      pointer = undefined;
+      drag.current = undefined;
       stop();
       pause(true);
     }
@@ -405,6 +404,7 @@ export function GuidedWalk({
     }
     target.addEventListener('pointerdown', grab);
     target.addEventListener('pointermove', turn);
+    target.addEventListener('pointercancel', release);
     target.addEventListener('lostpointercapture', release);
     suspendWalk.current = suspend;
     return () => {
@@ -412,6 +412,7 @@ export function GuidedWalk({
       cancelTravel();
       target.removeEventListener('pointerdown', grab);
       target.removeEventListener('pointermove', turn);
+      target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
   }, [start, graphics, bookmark, course, journey]);
