@@ -1,8 +1,9 @@
 import * as T from 'three';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fileHouse } from './fileHouse.ts';
+import { houseEvidence } from './fileHouseEvidence.ts';
 import { dispose } from './models.ts';
-import type { Definition, SourceFile } from './program.ts';
+import type { Block, Definition, Operation, SourceFile } from './program.ts';
 import { sharedSurface } from './surfaces.ts';
 
 const file: SourceFile = {
@@ -14,18 +15,34 @@ const file: SourceFile = {
   })),
 };
 
-function build(page: readonly Definition[]) {
+function build(page: readonly Definition[], source: SourceFile = file) {
   const parent = new T.Group();
-  fileHouse(parent, file, page);
+  fileHouse(parent, source, page);
   parent.updateMatrixWorld(true);
   return parent;
 }
 
-function captureLabels() {
-  const fillText = vi.fn();
-  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ fillText }) }) });
+// Signs draw on 896 px canvases; subordinate plates draw on 640 px ones.
+function captureText() {
+  const calls: { text: string; width: number }[] = [];
+  vi.stubGlobal('document', {
+    createElement: () => {
+      const canvas = { width: 0, height: 0, getContext: () => ({ fillText: (text: string) => calls.push({ text, width: canvas.width }) }) };
+      return canvas;
+    },
+  });
   onTestFinished(() => { vi.unstubAllGlobals(); });
-  return () => fillText.mock.calls.map(([text]) => text);
+  return calls;
+}
+
+function captureLabels() {
+  const calls = captureText();
+  return () => calls.filter(call => call.width === 896).map(call => call.text);
+}
+
+function capturePlates() {
+  const calls = captureText();
+  return () => calls.filter(call => call.width !== 896).map(call => call.text);
 }
 
 function pick(parent: T.Group, x: number, y: number) {
@@ -142,4 +159,136 @@ it('distinguishes same-named callbacks on the actual frontage by their source li
   const root = build(page);
   expect(labels().slice(1)).toEqual(['orElseSucceed #1 · L29', 'orElseSucceed #1 · L46']);
   dispose(root);
+});
+
+let ordinal = 0;
+const op = (kind: Operation['kind'], text: string, extra: Partial<Operation> = {}): Operation =>
+  ({ id: 'op-' + ordinal++, kind, text, line: 1, endLine: 1, ...extra });
+const flow = (...operations: Operation[]): Block[] => [{ id: 'b0', operations, exits: [] }];
+const member = (name: string, line: number, operations: Operation[], extra: Partial<Definition> = {}): Definition => ({
+  id: 'Owner#' + name, name, owner: 'Owner', kind: 'method', line, endLine: line + 9, visibility: 'public',
+  exported: false, limitations: [], blocks: flow(...operations), ...extra,
+});
+const helperCall = op('call', 'this.#helper()', { target: 'Owner##helper', binding: 'resolved' });
+const peekCall = op('call', 'this.#peek()', { target: 'Owner##peek', binding: 'candidate' });
+const run = member('run', 10, [
+  helperCall, peekCall,
+  op('call', 'nativeFailure(error)', { binding: 'unresolved', externalModule: './native' }),
+  op('call', 'parse(text)', { target: 'elsewhere#parse', binding: 'resolved' }),
+  op('call', 'mystery()', { binding: 'unresolved' }),
+  op('call', 'this.hidden()', { target: 'Owner#hidden', binding: 'resolved' }),
+  op('write', 'this.count = 1', { reference: 'member' }),
+  op('read', 'this.#cache', { reference: 'member' }),
+  op('read', 'this.#helper', { reference: 'member' }),
+  op('read', 'this.#cache.size', { reference: 'member' }),
+  op('read', 'local.value', { reference: 'member' }),
+  op('loop', 'for (const item of items)'), op('await', 'await reply'),
+], { exported: true });
+const callback: Definition = {
+  id: 'Owner.run#callback', name: '<callback map #1>', owner: 'Owner.run', kind: 'callback', line: 14, endLine: 14,
+  exported: false, limitations: [], blocks: flow(op('read', 'this.count', { reference: 'member' })),
+};
+const classFile: SourceFile = {
+  path: 'src/owner.ts', digest: 'digest', status: 'partial', limitations: [],
+  diagnostics: [{ line: 24, message: "';' expected.", source: 'TS1005' }],
+  definitions: [
+    run,
+    member('#helper', 20, [op('throw', 'throw failure'), op('read', 'this.count', { reference: 'member' })],
+      { visibility: 'private' }),
+    member('#peek', 40, [helperCall], { visibility: 'private', limitations: ['Unsupported syntax.'] }),
+    callback,
+    member('hidden', 60, []),
+  ],
+};
+const classPage = classFile.definitions.slice(0, 4);
+
+function arrows(root: T.Object3D) {
+  let count = 0;
+  root.getObjectByName('file-conduits')?.traverse(part => {
+    if (part instanceof T.Mesh && part.geometry instanceof T.ConeGeometry) count += part instanceof T.InstancedMesh ? part.count : 1;
+  });
+  return count;
+}
+
+describe('file house evidence', () => {
+  it('derives rooms, links, ports and member state only from recorded analysis', () => {
+    const evidence = houseEvidence(classFile, classPage);
+    expect(evidence.owner).toBe('Owner');
+    expect(evidence.total).toBe(5);
+    expect(evidence.rooms.map(room => [room.style, room.plate])).toEqual([
+      ['routine', 'method · L10'], ['routine', 'private method · L20'], ['routine', 'private method · L40'],
+      ['nested', 'callback · in run'],
+    ]);
+    expect(evidence.rooms.map(({ locked, exported, awaits, loops, throws, diagnostics, bounded }) =>
+      ({ locked, exported, awaits, loops, throws, diagnostics, bounded }))).toEqual([
+      { locked: false, exported: true, awaits: true, loops: true, throws: false, diagnostics: 0, bounded: false },
+      { locked: true, exported: false, awaits: false, loops: false, throws: true, diagnostics: 1, bounded: false },
+      { locked: true, exported: false, awaits: false, loops: false, throws: false, diagnostics: 0, bounded: true },
+      { locked: false, exported: false, awaits: false, loops: false, throws: false, diagnostics: 0, bounded: false },
+    ]);
+    // An unresolved call and a call to a declaration on another page draw nothing.
+    expect(evidence.links).toEqual([
+      { from: 0, to: 1, binding: 'resolved' }, { from: 0, to: 2, binding: 'candidate' },
+      { from: 2, to: 1, binding: 'resolved' },
+    ]);
+    expect(evidence.ports).toEqual([{ label: './native', rooms: [0] }, { label: 'other files', rooms: [0] }]);
+    // Methods, deeper paths, other receivers and an unowned callback are not drawers.
+    expect(evidence.state).toEqual([
+      { owner: 'Owner', name: 'count', written: true, rooms: [0, 1] },
+      { owner: 'Owner', name: '#cache', written: false, rooms: [0] },
+    ]);
+  });
+
+  it('treats directory-only declarations as unknown rather than empty evidence', () => {
+    const evidence = houseEvidence({ path: 'src/owner.ts' }, [{ id: 'a', name: 'run', kind: 'function', line: 3 }]);
+    expect(evidence).toEqual({
+      rooms: [{ id: 'a', style: 'routine', plate: 'function · L3', locked: false, exported: false, awaits: false,
+        loops: false, throws: false, diagnostics: 0, bounded: false }],
+      owner: undefined, links: [], ports: [], state: [], total: undefined,
+    });
+  });
+});
+
+describe('file house cutaway', () => {
+  it('connects page rooms through conduits and keeps every bay reachable', () => {
+    const plates = capturePlates();
+    const root = build(classPage, classFile);
+    expect(plates()).toEqual(expect.arrayContaining([
+      'method · L10', 'private method · L20', 'callback · in run',
+      'Instance state', 'written · read', 'count', 'read only', '#cache',
+      'Calls out', 'module', './native', 'resolved calls', 'other files',
+      'declared in', 'Owner', 'declarations shown', '4 of 5',
+    ]));
+    expect(arrows(root)).toBe(3);
+    const bounds = new T.Box3().setFromObject(root);
+    expect(new T.Box3(new T.Vector3(-4.3, 0, -1.4), new T.Vector3(4.3, 4.6, 1.45)).containsBox(bounds)).toBe(true);
+    for (const bay of root.children.filter(part => part.userData.definitionId)) {
+      const { x, y } = bay.position;
+      expect(pick(root, x, y + 1.39).bay).toBe(bay);
+      for (const dx of [-0.7, 0, 0.7]) expect(pick(root, x + dx, y + 0.38).bay).toBe(bay);
+    }
+    dispose(root);
+  });
+
+  it('removes a conduit with the call that supported it', () => {
+    captureText();
+    const without = { ...run, blocks: flow(helperCall) };
+    const root = build([without, ...classPage.slice(1)], classFile);
+    expect(arrows(root)).toBe(2);
+    expect(root.getObjectByName('call-wing')).toBeUndefined();
+    expect(root.getObjectByName('state-wing')?.parent).toBe(root);
+    dispose(root);
+  });
+
+  it('furnishes directory-only rooms without inventing owners, links or counts', () => {
+    const plates = capturePlates();
+    const root = new T.Group();
+    fileHouse(root, { path: 'src/owner.ts' }, [{ id: 'a', name: 'run', kind: 'function', line: 3 }]);
+    root.updateMatrixWorld(true);
+    expect(plates()).toEqual(['function · L3']);
+    expect(arrows(root)).toBe(0);
+    expect(root.getObjectByName('state-wing') ?? root.getObjectByName('call-wing')).toBeUndefined();
+    expect(pick(root, 0, .249 + 0.38).bay?.userData.definitionId).toBe('a');
+    dispose(root);
+  });
 });

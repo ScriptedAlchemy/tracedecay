@@ -1,6 +1,9 @@
 import * as T from 'three';
+import { bayAt, conduits } from './fileHouseConduits.ts';
+import { houseEvidence, type HouseSource, type RoomSource } from './fileHouseEvidence.ts';
+import { furnishRoom, plate } from './fileHouseRooms.ts';
 import { ball, batch, box, group, panel } from './models.ts';
-import type { Definition, SourceFile } from './program.ts';
+import type { Definition } from './program.ts';
 
 export const studySlots = [[4], [3, 5], [3, 4, 5], [0, 2, 3, 5], [0, 1, 2, 3, 5], [0, 1, 2, 3, 4, 5]];
 
@@ -10,7 +13,7 @@ function fit(name: string, limit: number) {
   return chars.length <= limit ? name : chars.slice(0, limit - tail - 1).join('') + '…' + chars.slice(-tail).join('');
 }
 
-export function declarationSign({ name, kind, line }: Definition) {
+export function declarationSign({ name, kind, line }: Pick<Definition, 'name' | 'kind' | 'line'>) {
   if (kind !== 'callback') return name;
   const location = ' · L' + line;
   return fit(name.replace(/^<callback (.+)>$/, '$1'), 22 - location.length) + location;
@@ -49,24 +52,30 @@ function sign(parent: T.Group, value: string, file: boolean) {
     0, 0, .091, w, h);
 }
 
-export function fileHouse(parent: T.Group, file: SourceFile, definitions: readonly Definition[]) {
+export function fileHouse(parent: T.Group, file: HouseSource, definitions: readonly RoomSource[]) {
   const header = group(parent);
   header.name = 'file-house';
   sign(header, file.path.split('/').at(-1)!, true);
   const shown = definitions.slice(0, 6);
+  const evidence = houseEvidence(file, shown);
   const slots = studySlots[shown.length - 1] ?? [];
   for (const [i, definition] of shown.entries()) {
     const slot = slots[i]!;
-    const bay = group(parent, (slot % 3 - 1) * 2.16, slot < 3 ? 1.865 : .249);
+    const { x, y } = bayAt(slot);
+    const bay = group(parent, x, y);
     bay.name = 'file-declaration';
     bay.userData.definitionId = definition.id;
     sign(bay, declarationSign(definition), false);
-    const opening = new T.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-    panel(bay, opening, 0, .674, .805, 1.953, 1.215);
+    furnishRoom(bay, evidence.rooms[i]!);
   }
-  for (const x of [-2.16, 0, 2.16]) {
-    const lamp = new T.PointLight(0xffb449, 2.9, 3.36);
-    lamp.position.set(x, 1.79, 1.22);
-    header.add(lamp);
+  conduits(parent, evidence, slots);
+  // The dormers carry file-level facts: the lexical scope most rooms share,
+  // and how much of the analyzed file this floor shows.
+  const attic = group(header);
+  if (evidence.owner) plate(attic, evidence.owner, -2.16, 3.99, 1.02, 1.5, .3, '#2f2a4a', '#ffe8b8', 'declared in');
+  if (evidence.total !== undefined && evidence.total > shown.length) {
+    plate(attic, shown.length + ' of ' + evidence.total, 2.16, 3.99, 1.02, 1.5, .3, '#3b2418', '#ffe8b8',
+      'declarations shown');
   }
+  batch(attic);
 }

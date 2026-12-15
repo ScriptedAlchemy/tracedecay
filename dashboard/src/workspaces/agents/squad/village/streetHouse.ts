@@ -36,6 +36,7 @@ function streetPorch(library: T.Object3D) {
 // one mesh per finish, shared across addresses and both camera modes.
 export function streetHouse(house: T.Group, library: T.Object3D) {
   const finishes = new Map<T.Material, T.BufferGeometry[]>();
+  const roof = house.getObjectByName('Dormer_2_•_Shingles') as T.Mesh;
   house.updateMatrixWorld(true);
   house.traverse(part => {
     if (!(part instanceof T.Mesh)) return;
@@ -48,27 +49,44 @@ export function streetHouse(house: T.Group, library: T.Object3D) {
   studies.name = 'furnished-studies';
   // The bottom step ends just behind the porch. The chimney stays inside the
   // same 4.4-wide foundation as the distant workshops.
-  studies.scale.set(.59, .92, .7);
+  studies.scale.set(.59, 1, .7);
   studies.position.set(0, .012, .45);
   for (const [material, pieces] of finishes) {
     const mesh = new T.Mesh(mergeGeometries(pieces), material);
+    if (material === roof.material) mesh.name = 'shingles';
     mesh.geometry.computeBoundingBox();
     mesh.castShadow = mesh.receiveShadow = true;
     studies.add(mesh);
   }
   building.add(studies);
-  return building;
+  // The distant workshops' roof glazes (streets.py) distinguish neighbors.
+  // Each style owns one finish for the whole kit, with the same texture and
+  // vertex buffers as its siblings. The other furnishings stay unchanged.
+  const variants = new T.Group();
+  for (const [style, { height, glaze }] of Object.entries(workshops)) {
+    const variant = building.clone();
+    variant.name = style;
+    variant.getObjectByName('furnished-studies')!.scale.y = height;
+    const tiles = variant.getObjectByName('shingles') as T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>;
+    tiles.material = tiles.material.clone();
+    tiles.material.vertexColors = false;
+    tiles.material.color.set(glaze);
+    variants.add(variant);
+  }
+  return variants;
 }
 
-const heights: Record<HomeStyle, number> = {
-  mill: .89, forge: .97, library: 1, cottage: .86, observatory: .99, glasshouse: .93,
+const workshops: Record<HomeStyle, { height: number; glaze: string }> = {
+  mill: { height: .89, glaze: '#ec7045' },
+  forge: { height: .97, glaze: '#a6504d' },
+  library: { height: 1, glaze: '#d45c37' },
+  cottage: { height: .86, glaze: '#f5804e' },
+  observatory: { height: .99, glaze: '#566492' },
+  glasshouse: { height: .93, glaze: '#2f9894' },
 };
 
-export function fileFacade(building: T.Group, style: HomeStyle, stamp: number) {
-  const facade = building.clone();
-  facade.name = style;
-  const studies = facade.getObjectByName('furnished-studies')!;
-  studies.scale.y = heights[style];
-  if (stamp & 1) studies.scale.x *= -1;
+export function fileFacade(variants: T.Group, style: HomeStyle, stamp: number) {
+  const facade = variants.getObjectByName(style)!.clone();
+  if (stamp & 1) facade.getObjectByName('furnished-studies')!.scale.x *= -1;
   return facade;
 }

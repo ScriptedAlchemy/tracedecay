@@ -387,7 +387,8 @@ it('shares the actual cutaway roof and furnished bays between the walker and a d
     path: 'file-' + i + '.ts', folder: false, files: 1, extension: '.ts', changed: 0,
   }));
   const local = districtPlaces([], { checkoutId: 'one', total: entries.length, entries, largest: [] });
-  const remote = regionStreet({ id: 'two', label: 'Two', group: '' }, 'other', entries, 3, 4, 0);
+  const remote = regionStreet({ id: 'two', label: 'Two', group: '' }, 'other',
+    entries.map(entry => ({ ...entry, path: entry.path + 'x', extension: '.tsx' })), 3, 4, 0);
   const door = local[0]!, other = remote[1]!;
   const at = new T.Vector3(door.x, door.y, door.z);
   const center = new T.Vector3(other.x, other.y, other.z);
@@ -403,6 +404,9 @@ it('shares the actual cutaway roof and furnished bays between the walker and a d
     const mapped = studies(other.key)!;
     expect(mapped).toBeDefined();
     expect(mapped).not.toBe(near);
+    const glaze = (model: T.Object3D) =>
+      (model.getObjectByName('shingles') as T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>).material.color.getHex();
+    expect(glaze(mapped)).not.toBe(glaze(near));
     expect(studies(remote.at(-1)!.key)).toBeUndefined();
     expect(studies(local.at(-1)!.key)).toBeUndefined();
     for (const [i, part] of near.children.entries()) {
@@ -423,7 +427,7 @@ it('shares the actual cutaway roof and furnished bays between the walker and a d
     }
     streets.focus(at, door.key, { center, radius: 70 });
     expect(studies(other.key)).toBeUndefined();
-    expect(scene.getObjectByName(other.key)?.getObjectByName('mill')).toBeDefined();
+    expect(scene.getObjectByName(other.key)?.getObjectByName('glasshouse')).toBeDefined();
     streets.focus(at, door.key);
     expect(scene.getObjectByName(other.key)).toBeUndefined();
     expect(fetchAsset).toHaveBeenCalledTimes(2);
@@ -431,6 +435,32 @@ it('shares the actual cutaway roof and furnished bays between the walker and a d
     streets.release();
     kit.close();
     dispose(house);
+    dispose(scene);
+  }
+});
+
+it('keeps a usable street entrance if the detailed model fails', async () => {
+  const streets = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async (url: URL) =>
+    url.pathname.includes('house.glb') ? new Response(null, { status: 404 }) : new Response(streets));
+  const entry = { path: 'worker.ts', folder: false, files: 1, changed: 0, extension: '.ts' };
+  const sites = districtPlaces([], { checkoutId: 'root', total: 1, entries: [entry], largest: [] });
+  const site = sites[0]!;
+  const scene = new T.Scene();
+  const ready = vi.fn();
+  const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), ready);
+  try {
+    street.update(sites, []);
+    const at = new T.Vector3(site.x, site.y, site.z);
+    street.focus(at, site.key);
+    await vi.waitFor(() => expect(ready).toHaveBeenLastCalledWith(false));
+    scene.updateMatrixWorld(true);
+    const home = scene.getObjectByName(site.key)!;
+    expect(home.getObjectByName('directory-sign-' + site.key)).toBeDefined();
+    const ray = new T.Raycaster(at.add(new T.Vector3(0, .5, 0)), new T.Vector3(0, 0, site.side));
+    expect(ray.intersectObject(home)[0]?.distance).toBeCloseTo(.7, 3);
+  } finally {
+    street.release();
     dispose(scene);
   }
 });

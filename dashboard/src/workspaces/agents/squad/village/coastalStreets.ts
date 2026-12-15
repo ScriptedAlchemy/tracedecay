@@ -69,7 +69,8 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
 function parcelSign(parent: T.Group, site: string, label: string, warning: boolean) {
   const plaque = group(parent, 0, 1.88, 1.85);
   plaque.name = 'directory-sign-' + site;
-  for (const side of [-1, 1]) box(plaque, '#70412b', side * 0.73, 0.1, -0.32, 0.075, 0.08, 0.68);
+  // Reach the recessed timber posts either side of the center study.
+  for (const side of [-1, 1]) box(plaque, '#70412b', side * .64, .1, -.59, .075, .08, 1.21);
   box(plaque, '#6f4935', 0, 0, 0, 1.72, 0.40, 0.055);
   if (typeof document === 'undefined') return;
   const canvas = document.createElement('canvas');
