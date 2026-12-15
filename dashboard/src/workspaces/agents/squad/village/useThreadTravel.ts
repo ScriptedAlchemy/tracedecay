@@ -15,6 +15,9 @@ type Guidance = {
 type Location = { directory: string; offset: number };
 type Input = {
   destination?: string | undefined;
+  following: string | undefined;
+  thread: string | undefined;
+  people: readonly Resident[];
   suspended: boolean;
   work: ProjectWork | undefined;
   owner: Resident | undefined;
@@ -27,7 +30,11 @@ type Input = {
   enter: (page: RepositorySurvey, query: MapQuery, parents: Location[]) => void;
 };
 
-export function useThreadTravel({ destination, suspended, work, owner, neighbors, survey, value, travel, names, homes, enter }: Input) {
+export function useThreadTravel({ destination, following, thread, people, suspended, work, owner, neighbors, survey, value,
+  travel, names, homes, enter }: Input) {
+  const explicit = following !== undefined;
+  const read = survey?.nearby?.read;
+  const withoutMap = explicit && !work?.readMap && !survey;
   const journey = work?.journey;
   const signal = work?.operator;
   const lastWork = owner && observedDestination(owner);
@@ -45,8 +52,8 @@ export function useThreadTravel({ destination, suspended, work, owner, neighbors
     pause(false);
   }
   useLayoutEffect(() => {
-    if (destination && paused) resume();
-  }, [destination]);
+    if ((destination || explicit) && paused) resume();
+  }, [destination, following, thread]);
   const enterStreet = useRef(enter);
   useLayoutEffect(() => { enterStreet.current = enter; });
 
@@ -54,49 +61,64 @@ export function useThreadTravel({ destination, suspended, work, owner, neighbors
   const subagent = signal?.targetActorId;
   const file = signal?.path;
   useLayoutEffect(() => {
-    if (!journey || !owner || (!subagent && !file)) return;
+    if (destination || explicit || !journey || !owner || (!subagent && !file)) return;
     setVisit({ actor: subagent ?? owner.actor.id, file, at: lastWork?.at });
     if (paused) resume();
   }, [journey, owner?.actor.id, subagent, file]);
 
-  const target = !visit || visit.actor === owner?.actor.id
-    ? owner : neighbors.find(r => r.actor.id === visit.actor);
+  // A missing or archived resident must never redirect the player to the host.
+  const target = explicit ? people.find(r => r.actor.id === following && !!thread && r.actor.threadId === thread && !r.actor.retained)
+    : !visit || visit.actor === owner?.actor.id ? owner : neighbors.find(r => r.actor.id === visit.actor);
   const actor = target?.actor;
   const observation = target === owner ? lastWork : target && observedDestination(target);
-  const selected = destination || (visit?.at === observation?.at && visit?.file);
-  const remembered = !visit && journey?.room;
+  const selected = destination || (!explicit && visit?.at === observation?.at && visit?.file);
+  const remembered = !explicit && !visit && journey?.room;
   const room = !destination && remembered && remembered.checkoutId === actor?.checkout?.id && remembered.head === value?.head &&
     (!observation || observation.path === remembered.path) ? remembered : undefined;
-  const path = selected || observation?.path || room?.path;
-  const reason = selected ? 'Selected file' : observation?.reason ?? (room ? 'Last visit' : 'Home');
+  const path = withoutMap ? undefined : selected || observation?.path || room?.path;
+  const reason = explicit && !path
+    ? observation ? 'Home · file map unavailable' : 'Home · work location unknown'
+    : selected ? 'Selected file' : observation?.reason ?? (room ? 'Last visit' : 'Home');
   const home = actor && homes?.get(actor.id);
-  const targetId = JSON.stringify([actor?.id, actor?.checkout?.id, actor?.checkout?.branch, path, destination, home, attempt]);
+  const host = owner?.actor.checkout;
+  const local = owner === target || (!!host && actor?.checkout?.id === host.id && actor.checkout.branch === host.branch);
+  const mismatch = value && (value.checkoutId !== actor?.checkout?.id || value.branch !== actor.checkout.branch);
+  const problem = explicit && ((withoutMap && !local) || mismatch) ? 'Different checkout or branch' :
+    explicit && value?.source ? 'Live checkout unavailable' : 'Route unavailable';
+  const targetId = JSON.stringify([following, actor?.id, actor?.threadId, actor?.checkout?.id, actor?.checkout?.branch,
+    path, destination, path ? undefined : home, withoutMap && local, attempt]);
   const initial = useRef(targetId);
-  const automatic = !!(destination || journey?.switched || visit || initial.current !== targetId || attempt);
+  const automatic = !!(explicit || destination || journey?.switched || visit || initial.current !== targetId || attempt);
   // A refresh may replace the checkout or remove a working file without a new observation.
   // Revalidate an existing course without turning the initial survey into an automatic visit.
   const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
   const present = !path || value?.entries.some(entry => !entry.folder && entry.path === path);
   const current = guidance?.id === id && (!guidance.course || present) ? guidance : undefined;
-  const via = journey?.projectChanged && !guidance && !attempt && travel?.currentId &&
+  const via = !explicit && journey?.projectChanged && !guidance && !attempt && travel?.currentId &&
     travel.places?.some(p => p.id === travel.currentId) ? JSON.stringify(['project', travel.currentId]) : undefined;
-  const read = survey?.nearby?.read;
   const error = survey?.error;
-  const enabled = !!destination || (!!journey && !!owner && owner.actor.id === work?.currentActorId);
-  const pending = !suspended && enabled && automatic && !paused && !current;
+  const enabled = explicit || !!destination || (!!journey && !!owner && owner.actor.id === work?.currentActorId);
+  const unknown = explicit && !target;
+  const pending = !unknown && !suspended && enabled && automatic && !paused && !current;
   useLayoutEffect(() => {
+    if (unknown) {
+      guide(undefined);
+      return;
+    }
     if (!pending) return;
     const blocked = () => guide({ id, phase: 'blocked' });
-    if (error || (!destination && (!actor || !home))) return blocked();
+    const go = (to: string) => guide({ id, phase: 'walking', course: { to, ...(via && { via }) }, ...(room && { room }) });
+    if (error || (!destination && (!actor || (!explicit && !home)))) return blocked();
+    // With no map service an assigned home is all we can offer. Never use
+    // that fallback to conceal a denied, stale, or mismatched lookup.
+    if (withoutMap) return local && home ? go(home) : blocked();
     if (!value) {
       if (survey?.value || !read) blocked();
       return;
     }
-    const go = (to: string) => guide({ id, phase: 'walking', course: { to, ...(via && { via }) }, ...(room && { room }) });
+    if (!destination && (explicit || path) && (value.source || mismatch)) return blocked();
     if (!path) return home ? go(home) : blocked();
-    if (!read || value.source === 'workspace' || (!destination &&
-      (value.source || value.checkoutId !== actor?.checkout?.id || value.branch !== actor.checkout.branch)))
-      return blocked();
+    if (!read || value.source === 'workspace') return blocked();
     const controller = new AbortController();
     const { signal } = controller;
     void locateStreet(path, value, read, signal).then(street => {
@@ -106,15 +128,15 @@ export function useThreadTravel({ destination, suspended, work, owner, neighbors
       go(JSON.stringify(['path', value.checkoutId, path]));
     }).catch(() => { if (!signal.aborted) blocked(); });
     return () => controller.abort();
-  }, [id, pending, error, read, destination, value, survey?.value, path, home, actor?.id, via]);
+  }, [id, pending, unknown, error, read, destination, value, survey?.value, path, home, actor?.id, via]);
 
   if (!enabled || !automatic) return;
-  const phase = paused ? 'paused' : current?.phase ?? 'finding';
+  const phase = paused ? 'paused' : unknown ? 'unknown' : current?.phase ?? 'finding';
   const name = destination || (actor ? actorLabel(actor, names) : 'resident');
   return {
-    name, reason, phase, target: destination ? undefined : target, path,
+    name, reason, phase, problem, explicit, target: destination ? undefined : target, path,
     course: phase === 'walking' ? current?.course : undefined,
-    destination: !paused ? current?.course?.to : undefined,
+    destination: phase === 'walking' || phase === 'arrived' ? current?.course?.to : undefined,
     room: phase === 'arrived' ? current?.room : undefined,
     cancel() { pause(true); },
     resume,

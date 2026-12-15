@@ -351,7 +351,8 @@ test('Map refuses a late method read and opens a fresh inspection in the moved t
       if (await overview.isVisible()) await choose(overview);
       await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
       await page.getByText(/3D is unavailable/).waitFor();
-      assert.equal(await button('Map').getAttribute('aria-pressed'), 'true');
+      await page.getByRole('region', { name: 'Squad map' }).waitFor();
+      await button('Retry village').waitFor();
       await choose(page.locator('.td-world-tools > summary'));
       const impact = page.locator('.td-impact').filter({ has: page.getByText('Code impact and decisions', { exact: true }) });
       if (!await impact.evaluate(node => node.open)) await choose(impact.locator(':scope > summary'));

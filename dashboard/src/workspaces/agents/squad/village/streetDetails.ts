@@ -1,6 +1,5 @@
 import * as T from 'three';
 import { paper } from './paint.ts';
-import { springKeeper } from './springCast.ts';
 
 export function lamplight(town: T.Group, shop: T.Group | undefined, unit: number) {
   const fixtures: T.Object3D[] = [];
@@ -33,21 +32,6 @@ export function lamplight(town: T.Group, shop: T.Group | undefined, unit: number
     warm.position.set(-0.32, 1.26, 0.86);
     shop.add(warm);
   }
-}
-
-export function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit', porch = false) {
-  const actor = springKeeper(shop, kind);
-  if (kind === 'fox') {
-    if (porch) actor.position.set(-0.36, 0.024, -0.155);
-    else actor.position.set(-0.36, 0, 0.022);
-    actor.scale.setScalar(1.15);
-  } else {
-    if (porch) actor.position.set(1.19, 0.145, 0.42);
-    else actor.position.set(0.65, 0, 0.2);
-    actor.scale.setScalar(0.93);
-    actor.rotation.y = -0.3;
-  }
-  return { actor, height: 1.04 };
 }
 
 export function footShadow(actor: T.Group, unit: number) {

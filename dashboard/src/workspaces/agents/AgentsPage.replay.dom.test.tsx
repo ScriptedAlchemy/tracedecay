@@ -115,11 +115,11 @@ describe('local Codex replay in standalone Agents', () => {
     const file = new File(['sample'], 'private-session-fixture.jsonl');
     await user.upload(input, file);
     expect(screen.getByText('Reading the local recording…')).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Squad map' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Bramblewick village' })).toBeNull();
     await waitFor(() => expect(decode).toHaveBeenCalledWith(file, expect.any(AbortSignal)));
     await act(async () => pending.resolve(recording()));
 
-    const map = within(await screen.findByRole('region', { name: 'Squad map' }));
+    const map = within(await screen.findByRole('region', { name: 'Bramblewick village' }));
     expect(map.getByText('Bramblewick')).toBeTruthy();
     expect(button('Return to stored squad')).toBeTruthy();
     expect(screen.queryByText(file.name)).toBeNull();
@@ -172,7 +172,7 @@ describe('local Codex replay in standalone Agents', () => {
     const storedRoster = await openRoster(user);
     const stored = storedRoster.getByRole('button', { name: 'Cursor, cursor, Retained session' });
     await user.click(stored);
-    await user.click(button('Map'));
+    const village = screen.getByRole('region', { name: 'Bramblewick village' });
     const address = screen.getByLabelText('Current address').textContent;
     expect(address).toContain('sessionId=session.cursor.solo');
     expect(screen.getByRole('link', { name: 'Open in Sessions' })).toBeTruthy();
@@ -186,7 +186,7 @@ describe('local Codex replay in standalone Agents', () => {
 
     await user.click(button('Return to stored squad'));
     expect(within(screen.getByRole('region', { name: 'Selected agent' })).getByRole('heading', { name: 'Cursor' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Map', pressed: true })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Bramblewick village' })).toBe(village);
     expect(screen.getByRole('link', { name: 'Open in Sessions' })).toBeTruthy();
     expect(document.activeElement).toBe(button('Open Codex recording'));
     const returnedRoster = await openRoster(user);
@@ -208,7 +208,7 @@ describe('local Codex replay in standalone Agents', () => {
     await waitFor(() => expect(decode).toHaveBeenCalledTimes(2));
     expect(firstSignal.aborted).toBe(true);
     await act(async () => first.resolve(recording('Stale replay')));
-    expect(screen.queryByRole('region', { name: 'Squad map' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Bramblewick village' })).toBeNull();
     await act(async () => second.reject(new Error('private-error-fixture.jsonl /path/raw-decoder-error')));
     expect(screen.getByRole('alert').textContent).toContain('This file could not be opened as a Codex recording');
     expect(screen.queryByText(/private-error-fixture|raw-decoder-error/)).toBeNull();

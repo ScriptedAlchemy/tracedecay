@@ -294,6 +294,17 @@ it('opens the character’s own agent details and retires the label when the thr
     expect(visitResident).toHaveBeenLastCalledWith(person.actor.id);
   }
   expect(screen.queryByRole('button', { name: /rabbit/ })).toBeNull();
+  const stalled = { ...gate, actor: { ...gate.actor, status: 'failed' } };
+  rerender(<GuidedWalk {...props} residents={() => [stalled]} visitResident={visitResident} />);
+  const button = screen.getByRole('button', { name: /gate · gate/ });
+  expect(button.textContent).toContain('Failed');
+  expect(button.getAttribute('aria-description')).toBe('Failed');
+  rerender(<GuidedWalk {...props} residents={() => [{ ...stalled, requests: 2 }]} visitResident={visitResident} />);
+  expect(button.textContent).toContain('2 requests');
+  expect(button.getAttribute('aria-description')).toBe('Request pending');
+  expect(button.title.endsWith(' · gate')).toBe(true);
+  fireEvent.click(button);
+  expect(visitResident).toHaveBeenLastCalledWith(gate.actor.id);
   rerender(<GuidedWalk {...props} />);
   expect(screen.queryByRole('button', { name: /Visit Scout/ })).toBeNull();
   expect(graphics.cast).toHaveBeenLastCalledWith([], []);

@@ -3,7 +3,7 @@ import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { batch, dispose, group } from './models.ts';
-import { footShadow, lamplight, shopkeeper } from './streetDetails.ts';
+import { footShadow, lamplight } from './streetDetails.ts';
 import { addresses, coastalRoute, coastalCamera, districtOverlook, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
 import { ridges, springGarden, springSky } from './springGarden.ts';
@@ -191,7 +191,7 @@ export function coastalScene(
   let gateVisible = false;
   const port = coastalHarbor(town);
   const { player } = coast;
-  const actors = walkCharacters(scene, player, 0.55, kind => shopkeeper(shop, kind, true));
+  const actors = walkCharacters(scene, player, .32, shop);
   const presence = new T.Mesh(new T.RingGeometry(.48, .61, 48), new T.MeshBasicMaterial({ color: 0xffe28d }));
   presence.rotation.x = -Math.PI / 2;
   presence.visible = false;
@@ -381,6 +381,11 @@ export function coastalScene(
           if (!('definition' in view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
             actor.position.copy(anchor.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
+            // Do not cover the right side of the open studies with the guest.
+            if ('file' in view && actors.gate && gateVisible) {
+              actors.gate.position.copy(anchor.localToWorld(new T.Vector3(1.36, 0, 2.53)));
+              actors.gate.rotation.y = anchor.parent.rotation.y - .5;
+            }
           } else {
             if (!restorePlayer) {
               const scale = actor.scale.clone();
@@ -513,7 +518,7 @@ export function coastalScene(
       // Decoding the model can precede the first draw by several frames.
       const view = interior ? ('file' in interior.view ? 'file' : 'civic' in interior.view ? 'civic' : 'function') : 'street';
       if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
-      actors.labels(canvas, camera);
+      actors.labels(canvas, camera, !!interior);
       waiting?.();
       return port.sailing;
     },

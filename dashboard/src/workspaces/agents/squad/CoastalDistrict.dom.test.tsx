@@ -882,6 +882,94 @@ function runFrames(count: number) {
   });
 }
 
+const rowan: Actor = {
+  ...active, id: 'rowan', threadId: 'rowan-thread', parentId: active.id, link: 'linked', name: 'Rowan',
+  files: [{ ...active.files![0]!, path: 'child/tools.ts' }],
+};
+
+async function followResident() {
+  fireEvent.click(await within(await screen.findByRole('complementary', { name: 'Agent details' }))
+    .findByRole('button', { name: 'Follow in world' }));
+  await act(() => vi.dynamicImportSettled());
+  return screen.findByRole('group', { name: 'Walk Bramblewick' });
+}
+
+it('follows the chosen resident across edits and reads on foot until explicitly interrupted', async () => {
+  const readMap = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
+    ? [{ ...entry(locate), ordinal: 0 }] : [entry('lib', true)]));
+  const inspectPath = vi.fn();
+  const work = { readMap, inspectPath, currentActorId: active.id };
+  const view = render(squad(work, { ...live, actors: [active, rowan] }, rowan.id));
+  const walk = await followResident();
+  const ui = within(walk);
+  async function arrive(path: string, reason: string) {
+    await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+    runFrames(2);
+    expect(walk.dataset.zone).toBe('Gate');
+    expect(ui.getByRole('status').textContent).toContain('Rowan · ' + reason);
+    expect(ui.getByRole('region', { name: 'Doorstep' }).textContent).toContain(path);
+    expect(ui.getByRole('button', { name: 'Visit Rowan · gate · rowan-thread' })).toBeTruthy();
+  }
+  const reading: Actor = { ...rowan, tools: [{ id: 'read', kind: 'command', status: 'completed',
+    at: '2026-09-01T00:00:01Z', checkoutId: 'project', fileAccess: { kind: 'read', paths: ['src/focus.ts'] } }] };
+  await arrive('child/tools.ts', 'Last edit');
+  view.rerender(squad(work, { ...live, actors: [active, reading] }, rowan.id));
+  await arrive('src/focus.ts', 'Last read');
+  fireEvent.click(ui.getByRole('button', { name: 'Stop' }));
+  view.rerender(squad(work, { ...live, actors: [active, rowan] }, rowan.id));
+  runFrames(10);
+  expect(walk.dataset.follow).toBe('paused');
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['child/tools.ts', 'src/focus.ts']);
+  fireEvent.click(ui.getByRole('button', { name: 'Follow Rowan' }));
+  await arrive('child/tools.ts', 'Last edit');
+  expect(inspectPath).not.toHaveBeenCalled();
+});
+
+it('identifies a home as a fallback when there is no confirmed file location', async () => {
+  const unknown: Actor = { ...rowan, historyIncomplete: true };
+  render(squad({ currentActorId: active.id }, { ...live, actors: [active, unknown] }, rowan.id));
+  const walk = await followResident();
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(2);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(within(walk).getByRole('status').textContent).toContain('Rowan · Home · work location unknown');
+  expect(within(walk).queryByText('child/tools.ts')).toBeNull();
+});
+
+it('cancels the walk if another thread takes the same actor ID during a lookup', async () => {
+  let finish!: (page: RepositorySurvey) => void;
+  let signal: AbortSignal | undefined;
+  const readMap = vi.fn(async (query: MapQuery, abort: AbortSignal): Promise<RepositorySurvey> => {
+    if (!query.locate) return projectMap([entry('child', true)]);
+    signal = abort;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const work = { readMap, currentActorId: active.id };
+  const view = render(squad(work, { ...live, actors: [active, rowan] }, rowan.id));
+  const walk = await followResident();
+  await waitFor(() => expect(signal).toBeDefined());
+  const other = { ...rowan, threadId: 'replacement-thread' };
+  view.rerender(squad(work, { ...live, actors: [active, other] }, rowan.id));
+  expect(signal!.aborted).toBe(true);
+  await act(async () => finish(projectMap([{ ...entry('child/tools.ts'), ordinal: 0 }])));
+  runFrames(10);
+  expect(walk.dataset.follow).toBe('unknown');
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['child/tools.ts']);
+});
+
+it('refuses to locate a follow target on a different branch even when paths match', async () => {
+  const foreign = { ...rowan, checkout: { ...rowan.checkout!, branch: 'other' } };
+  const readMap = vi.fn(async (_: MapQuery) => projectMap([entry('child/tools.ts')]));
+  render(squad({ readMap, currentActorId: active.id }, { ...live, actors: [active, foreign] }, rowan.id));
+  const walk = await followResident();
+  await waitFor(() => expect(walk.dataset.follow).toBe('blocked'));
+  runFrames(10);
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(within(walk).getByText('Different checkout or branch')).toBeTruthy();
+  expect(readMap.mock.calls.some(([query]) => query.locate)).toBe(false);
+});
+
 it('walks to an observed edit on the real street without opening source or taking typing focus', async () => {
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
   const work = followWork(async query => query.locate

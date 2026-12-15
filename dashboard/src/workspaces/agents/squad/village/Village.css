@@ -167,6 +167,12 @@
 .td-town-label i {
   background: #ffb440;
 }
+.td-town-label[data-resident-state='failed'] i {
+  background: #ff9080;
+}
+.td-town-label[data-resident-state='waiting'] i {
+  background: #bcd9ff;
+}
 .td-town .td-town-caption {
   position: absolute;
   z-index: 6;

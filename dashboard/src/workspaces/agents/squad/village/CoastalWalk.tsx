@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
@@ -118,9 +118,10 @@ function streetGraphics(world: World, ready: (available: boolean) => void, conti
 
 export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, visiting: workId, replay,
   people, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
-  requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
+  agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
   world: World;
-  outing: { file?: string | undefined } | null;
+  outing: { file?: string | undefined; follow?: string | undefined; thread?: string } | null;
+  agentsControl?: ReactNode;
   overview: boolean;
   mapTags: readonly Tag[];
   resume: () => void;
@@ -181,7 +182,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       return { ...site, ...(profile && { profile }), warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
     }).concat(region.sites);
   }, [projects, value, offset, housing, review.plots, map.routes, map.profiles, region.sites]);
-  const [destination, setDestination] = useState(outing?.file);
+  // File searches and following a thread are mutually exclusive. Leaving the
+  // street for a camera overview keeps the current instruction and position.
+  const [request, setRequest] = useState(outing);
+  const destination = request?.file;
+  const following = request?.follow;
   const read = survey?.nearby?.read;
   const pendingGate = useRef(returnGate);
   const [missedGate, setMissedGate] = useState(false);
@@ -190,16 +195,16 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (authority.current === read) return;
     authority.current = read;
     trail.current = [];
-    setDestination(undefined);
+    setRequest(null);
     setLocation({ directory: '', offset: 0, bookmark: {} });
   }, [read]);
   useLayoutEffect(() => {
     if (overview || !pendingGate.current || !value || !read) return;
     const { bookmark } = location;
     const gate = pendingGate.current(value.checkoutId);
-    if (!gate || bookmark.manual || destination || directory || offset || value.source) {
+    if (!gate || bookmark.manual || destination || following || directory || offset || value.source) {
       pendingGate.current = undefined;
-      if (departure && !bookmark.manual && !destination) region.go('hall', 'square');
+      if (departure && !bookmark.manual && !destination && !following) region.go('hall', 'square');
       return;
     }
     function missed() {
@@ -228,9 +233,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       }
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
-  }, [read, value, location, directory, offset, destination, overview]);
+  }, [read, value, location, directory, offset, destination, following, overview]);
   const follow = useThreadTravel({
-    destination, suspended: overview, work: projectWork, owner, neighbors, survey, value, travel: projectTravel, names: discriminators, homes: housing.doors,
+    destination, following, thread: request?.thread, people, suspended: overview, work: projectWork, owner, neighbors, survey, value,
+    travel: projectTravel, names: discriminators, homes: housing.doors,
     enter(page, next, parents) {
       trail.current = parents;
       survey?.nearby?.adopt(next, page);
@@ -245,9 +251,18 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     },
   });
   useLayoutEffect(() => {
-    if (!outing?.file) return;
-    if (outing.file === destination) follow?.resume();
-    else setDestination(outing.file);
+    if (!outing) {
+      setRequest(null);
+      return;
+    }
+    if (outing === request) return;
+    if (!outing.file && !outing.follow) {
+      setRequest(null);
+      return;
+    }
+    region.cancel();
+    if (outing.file === destination && outing.follow === following && outing.thread === request?.thread) follow?.resume();
+    setRequest(outing);
   }, [outing]);
   const nodePaths = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node.path])), [graph]);
   const [source, setSource] = useState<SourceVisit>();
@@ -277,7 +292,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   function travel(next: DistrictLocation) {
     setMissedGate(false);
     follow?.cancel();
-    setDestination(undefined);
+    setRequest(null);
     setLocation({ ...next, bookmark: {} });
     if (query?.directory !== next.directory || query.offset !== next.offset)
       survey?.go({ ...next, branches: false });
@@ -296,7 +311,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     } else inspectPath?.(entry.path);
   }
   const operator = projectWork?.operator;
-  const traveller = [owner, ...neighbors].find(r => r && r.actor.id === (operator?.actorId ?? travellerId)) ?? neighbors[0] ?? owner;
+  const traveller = [owner, ...neighbors].find(r => r && r.actor.id === (operator?.actorId ?? travellerId));
 
   const file = owner && doorstepFile(owner);
   const team = file ? neighbors.filter(row => doorstepFile(row) === file) : [];
@@ -469,8 +484,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       onSubmit={event => {
         event.preventDefault();
         const path = String(new FormData(event.currentTarget).get('path'));
+        region.cancel();
         if (path === destination) follow?.resume();
-        else setDestination(path);
+        else setRequest({ file: path });
         event.currentTarget.closest('details')?.removeAttribute('open');
         event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
       }}>
@@ -654,8 +670,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? (path, pose, route) => projectWork.rememberGate?.({ path, pose, route,
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
-      requests: requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>,
-      shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, search, symbols }}
+      requests: <>{agentsControl}
+        {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
+      </>,
+      shop: owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, search, symbols }}
     residents={residents} visitResident={visit} inspectable={!!inspectPath} hasRooms={!!projectWork?.readPlaces && !workspace && !!value} visit={visitPlot} />
   </>;
 }

@@ -61,6 +61,14 @@ export function creature(index: number, variant: number) {
     finishCharacter(part, [scarf, cloth], ['#d7ac59', '#d9ac62', '#bd8b4d']);
     batch(part);
   }
+  // The existing exclamation marks a request. A crossed seal is a failed
+  // thread. Keep both out of the live pose when replaying historical events.
+  const failure = group(root, 1.014, 2.293, .37);
+  failure.name = 'failed';
+  ball(failure, '!#8d263c', 0, 0, 0, .36, .36, .181);
+  for (const sign of [-1, 1])
+    box(failure, highlight, 0, 0, .183, .092, .426, .05).rotation.z = sign * Math.PI / 4;
+  batch(failure);
   const phase = ((variant % 47) / 47) * tau;
   const shade = new T.Mesh(
     new T.CircleGeometry(1, 36),
@@ -70,10 +78,11 @@ export function creature(index: number, variant: number) {
   shade.rotation.x = -Math.PI / 2;
   shade.position.set(0.065, 0.022, 0.012);
   root.add(shade);
-  function pose(t: number, active: boolean, focus: boolean, waiting: boolean, asleep = false, carry = active) {
+  function pose(t: number, active: boolean, focus: boolean, waiting: boolean | 'failed', asleep = false, carry = active) {
     if (asleep) t = 0;
     task.visible = carry;
-    signal.visible = waiting;
+    signal.visible = waiting === true;
+    failure.visible = waiting === 'failed';
     glow.visible = focus;
     const beat = t * 2.67 + phase;
     const blink = (t + phase + 1.42) % 4.43;

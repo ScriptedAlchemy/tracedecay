@@ -97,7 +97,8 @@ test('the workspace panel and project page send the selected host project ID to 
     }, scope);
     const picker = page.getByRole('combobox', { name: 'Project', exact: true });
     const visit = page.getByRole('button', { name: 'Visit project', exact: true });
-    const map = page.getByRole('button', { name: 'Map', exact: true });
+    const overview = page.getByRole('button', { name: 'Map overview' });
+    const walk = page.getByRole('button', { name: 'Walk Bramblewick' });
     for (const [index, kind] of ['workspace.panel', 'navigation.page'].entries()) {
       await page.evaluate(kind => window.showTravel(kind, true), kind);
       await picker.waitFor();
@@ -106,7 +107,10 @@ test('the workspace panel and project page send the selected host project ID to 
         'Orchard · project (current)', 'Orchard · another-orchard',
       ]);
       await picker.selectOption({ label: 'Orchard · another-orchard' });
-      await map.click();
+      await overview.or(walk).first().waitFor();
+      if (await walk.isVisible()) await walk.click();
+      await overview.click();
+      await walk.waitFor();
       assert.equal(await picker.inputValue(), 'another-orchard');
       assert.equal(await page.evaluate(() => window.visits.length), index);
       await visit.click();
@@ -501,11 +505,12 @@ test('a lost WebGL context shows an active map and keeps request navigation avai
     await page.evaluate(() => window.show());
     await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
     await page.getByText(/3D is unavailable/).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Map', exact: true }).getAttribute('aria-pressed'), 'true');
+    await page.getByRole('region', { name: 'Squad map' }).waitFor();
+    assert.equal(await page.locator('.td-town canvas').count(), 0);
     await openAttention(page);
     await attention(page).getByRole('button', { name: 'Open request' }).click();
     assert.equal(await page.evaluate(() => window.opened[0].requestId), 'root-approval');
-    await page.getByRole('button', { name: 'Village', exact: true }).click();
+    await page.getByRole('button', { name: 'Retry village', exact: true }).click();
     await page.locator('.td-town[data-ready=true]').waitFor();
     assert.deepEqual(errors, []);
   });

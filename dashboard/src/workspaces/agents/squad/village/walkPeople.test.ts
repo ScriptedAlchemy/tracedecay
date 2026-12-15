@@ -1,11 +1,12 @@
 import { Group, Scene } from 'three';
 import { expect, it } from 'vitest';
+import { coastalResidents } from './coastalResidents.ts';
 import { journeys } from './journeys.ts';
 import { dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { walkCharacters } from './walkCharacters.ts';
 import { springTraveller } from './springCast.ts';
-import { walkPeople } from './walkPeople.ts';
+import { residentStatus, walkPeople } from './walkPeople.ts';
 
 function row(id: string, threadId?: string, requests = 0): Resident {
   return {
@@ -37,13 +38,89 @@ it('assigns one role per thread and keeps the workshop tied to its own evidence'
   expect(walkPeople(undefined, [], [b]).map(p => p.role)).toEqual(['gate']);
 });
 
+it('prioritizes live evidence at the gate and leaves missing status unknown', () => {
+  const base = row('friend', 't');
+  const withStatus = (status: string) => ({ ...base, actor: { ...base.actor, id: status, threadId: status, status } });
+  const running = withStatus('running');
+  const failed = withStatus('failed');
+  const waiting = withStatus('waiting');
+  const pending = { ...failed, requests: 1 };
+  expect([base, running, failed, waiting, withStatus('completed'), withStatus('idle'), pending].map(residentStatus))
+    .toEqual(['unknown', 'active', 'failed', 'waiting', 'complete', 'idle', 'request']);
+  expect(walkPeople(undefined, [failed, running], [running, failed]).map(p => [p.actorId, p.role]))
+    .toEqual([['running', 'fox'], ['failed', 'gate']]);
+  expect(walkPeople(undefined, [running, pending], [pending]).filter(p => p.actorId === 'failed'))
+    .toEqual([expect.objectContaining({ role: 'gate', status: 'request' })]);
+});
+
+it('moves the same resident from the market to a verified gate, replacing stale props in place', () => {
+  const scene = new Scene();
+  const stall = group(scene);
+  const cast = walkCharacters(scene, springTraveller(group(scene)), .32, stall);
+  const helper = row('helper', 'thread');
+  const active = { ...helper, actor: { ...helper.actor, status: 'running' } };
+  const failed = { ...helper, actor: { ...helper.actor, status: 'failed' } };
+  cast.update(walkPeople(undefined, [helper], []));
+  const figure = stall.children[0]!;
+  const visible = (name: string) => figure.getObjectByName(name)!.visible;
+  expect(visible('task')).toBe(false);
+  cast.update(walkPeople(undefined, [active], [active]));
+  expect(stall.children).toHaveLength(0);
+  expect(cast.gate).toBe(figure);
+  expect(visible('task')).toBe(true);
+  cast.update(walkPeople(undefined, [], [failed]));
+  expect(visible('task')).toBe(false);
+  expect(visible('failed')).toBe(true);
+  cast.update(walkPeople(undefined, [], [{ ...failed, requests: 2 }]));
+  expect(cast.gate).toBe(figure);
+  expect(visible('failed')).toBe(false);
+  expect(visible('signal')).toBe(true);
+  cast.showLive(false);
+  expect(cast.positions.size).toBe(0);
+  expect(figure.visible).toBe(false);
+  cast.showLive(true);
+  expect([...cast.positions.keys()]).toEqual(['helper']);
+  cast.update([]);
+  expect(figure.parent).toBeNull();
+  dispose(scene);
+});
+
+it('shares bodies between the map and street without merging identical thread names across checkouts', () => {
+  const parent = new Group();
+  const residents = coastalResidents(parent);
+  const lead = row('lead', 'same');
+  const alias = row('alias', 'same', 1);
+  const other = { ...lead, actor: { ...lead.actor, id: 'other', checkout: { id: 'worktree', branch: 'main', name: 'Other' } } };
+  const missing = row('unowned', undefined, 2);
+  const rows = [lead, alias, other, missing];
+  const positions = new Map(rows.map(({ actor }, i) => [actor.id, v(i * 10, 0, 0)]));
+  const gates = new Map([...positions].map(([id, at]) => [id, { at, facing: 0 }]));
+  const bodies = () => {
+    const ids: string[] = [];
+    parent.traverse(part => { if (part.userData.threadId) ids.push(part.userData.actorId); });
+    return ids;
+  };
+  expect(walkPeople(lead, [other, alias], []).map(p => p.actorId)).toEqual(['lead', 'other']);
+  residents.update(rows, positions, null, false, true);
+  residents.draw(rows, gates, new Map(), null, new Set(), 0, true);
+  expect(bodies()).toEqual(['alias', 'other']);
+  expect(parent.getObjectByName('signal')?.visible).toBe(true);
+  // The lead is walking and outside the streamed crop. Its aliased home
+  // must still suppress its body while the other worktree keeps its own.
+  residents.draw([alias, other], gates, new Map([['lead', v()]]), null, new Set(), 0, true);
+  expect(bodies()).toEqual(['other']);
+  residents.update([], new Map(), null, false, true);
+  residents.draw([], new Map(), new Map(), null, new Set(), 0, true);
+  expect(bodies()).toEqual([]);
+  dispose(parent);
+});
+
 it('removes character meshes when evidence disappears and changes the owner on replacement', () => {
   const scene = new Scene();
   const stall = new Group();
   scene.add(stall);
   const player = springTraveller(group(scene));
-  const cast = walkCharacters(scene, player, 1,
-    () => ({ actor: group(stall), height: 1 }));
+  const cast = walkCharacters(scene, player, 1, stall);
   const a = row('a', 't-a');
   const b = row('b', 't-b');
   const c = row('c', 't-c');

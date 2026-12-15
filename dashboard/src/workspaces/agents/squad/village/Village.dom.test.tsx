@@ -256,7 +256,7 @@ function villageFixture() {
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
-it('keeps the same Overlook and walker when checking the squad map and roster', async () => {
+it('keeps the same Overlook and walker through on-foot roster inspection and map overview', async () => {
   const props = villageFixture();
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   const model = {
@@ -270,14 +270,14 @@ it('keeps the same Overlook and walker when checking the squad map and roster', 
   const overlook = within(walk).getByRole('button', { name: 'Overlook' });
   fireEvent.click(overlook);
   expect(overlook.getAttribute('aria-pressed')).toBe('true');
-  const deployment = within(screen.getByRole('toolbar', { name: 'Squad display' })).getByRole('button', { name: 'Map' });
-  expect(deployment.textContent).toBe('Squad Map');
-  fireEvent.click(deployment);
-  expect(screen.queryByRole('group', { name: 'Walk Bramblewick' })).toBeNull();
-  click('Agents');
+  expect(screen.queryByRole('toolbar', { name: 'Squad display' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Squad map' })).toBeNull();
+  const agents = screen.getByRole('button', { name: 'Agents' });
+  fireEvent.click(agents);
   expect(screen.getByRole('region', { name: 'Agent roster' })).toBeTruthy();
+  expect(container.querySelector('canvas')).toBe(canvas);
   click('Close details');
-  click('Village');
+  expect(document.activeElement).toBe(agents);
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(overlook.getAttribute('aria-pressed')).toBe('true');
   click('Map overview');

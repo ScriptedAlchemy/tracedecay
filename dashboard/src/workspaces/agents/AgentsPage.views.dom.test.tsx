@@ -123,13 +123,13 @@ describe('agents views', () => {
     } as JsonBodyType)));
     useScope.getState().selectProject('tracedecay', 'Current checkout', 'active');
     renderAgents('/agents');
-    expect(await screen.findByRole('button', { name: 'Village' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Retry village' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
     expect(screen.getByText(/Subagent tree unavailable/)).toBeTruthy();
     await screen.findByRole('option', { name: /tracedecay-wt$/ });
     act(() => useScope.getState().reconcileScope({ state: 'absent', reason: 'Withdrawn' }));
     expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Village' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry village' })).toBeNull();
     const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Travel to project' });
     expect(picker.selectedOptions[0]?.disabled).toBe(true);
     fireEvent.change(picker, { target: { value: 'tracedecay-wt' } });
