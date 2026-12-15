@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import type { ProjectWork, RepositoryEntry, RepositoryGraph, RepositorySurvey } from '../model.ts';
 import type { Resident } from './residents.ts';
 import { observedTravel } from './travel.ts';
-import { worldMap } from './worldmap.ts';
+import { warningsByPlot, worldMap } from './worldmap.ts';
 
 export function useWorldMap(
   scope: string, address: string, value: RepositorySurvey | undefined,
   entries: readonly RepositoryEntry[], people: readonly Resident[], readGraph: ProjectWork['readGraph'],
 ) {
+  const [reviewScope, setReviewScope] = useState<string>();
+  const owner = JSON.stringify([scope, value?.checkoutId]);
+  const enabled = !!readGraph && !!value && owner === reviewScope;
   const graphQuery = useMemo(() => value && entries.length ? {
     paths: entries.map(entry => entry.path), checkoutId: value.checkoutId, head: value.head,
-  } : undefined, [value, entries]);
+    ...(enabled && { reviewUnused: true }),
+  } : undefined, [value, entries, enabled]);
   const graphRequest = useMemo(() => readGraph && graphQuery
     ? { query: graphQuery, read: readGraph, identity: JSON.stringify([address, graphQuery.paths]) } : undefined,
   [readGraph, graphQuery, address]);
@@ -43,5 +47,9 @@ export function useWorldMap(
   const graphPending = !!graphRequest && finishedGraph !== graphRequest;
   const rechecking = graphPending && graphReading?.request.identity === graphRequest.identity;
   const sameReader = rechecking && graphReading.request.read === graphRequest.read;
-  return { graph, world, traffic, readingGraph, graphPending, rechecking, sameReader };
+  const current = enabled && world.generation && !graphPending ? graph : undefined;
+  const plots = useMemo(() => warningsByPlot(entries, current?.unused), [entries, current]);
+  const review = { enabled, available: !!graphRequest, pending: graphPending, graph: current, plots,
+    toggle: () => setReviewScope(enabled ? undefined : owner) };
+  return { graph, world, traffic, readingGraph, graphPending, rechecking, sameReader, review };
 }

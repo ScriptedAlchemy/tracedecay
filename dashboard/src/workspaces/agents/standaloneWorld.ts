@@ -1,3 +1,4 @@
+import { standaloneReview } from './standaloneReview.ts';
 import { useMemo } from 'react';
 import {
   CodeIndexFreshnessPayloadV1Schema,
@@ -87,6 +88,7 @@ function pageOffset(matching: readonly RepositoryEntry[], query: MapQuery) {
 export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps['projectWork'] {
   // Only the dashboard's active state mounts verified graph admission and projection.
   if (scope.kind !== 'project' || scope.activation !== 'active' || !scope.projectId) return undefined;
+  const review = standaloneReview(scope);
   const strataUrl = scopedUrl(scope, STRATA);
   const freshnessUrl = scopedUrl(scope, FRESHNESS);
   let current: { survey: IndexedSurvey; entries: ReadonlyMap<string, RepositoryEntry> } | undefined;
@@ -160,17 +162,22 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
       if (query.paths.some(path => !reading.entries.has(path))) {
         throw new Error('A graph address is absent from the indexed survey.');
       }
+      const findings = await review(!!query.reviewUnused, reading.survey.generation, signal);
+      signal.throwIfAborted();
+      if (reading !== current) throw new Error('Directory changed while checking code warnings.');
       return {
         checkoutId: reading.survey.checkoutId,
         head: reading.survey.head,
         observedAt: reading.survey.observedAt,
-        generation: null,
-        state: 'unavailable',
+        generation: findings?.generation ?? null,
+        state: findings ? 'partial' : 'unavailable',
+        ...(findings && { unused: findings.unused }),
         nodes: [],
         edges: [],
         coverage: {
           filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: true,
-          limitations: reading.survey.head ? [ROAD_LIMITATION] : [ROAD_LIMITATION, 'Source revision unavailable.'],
+          limitations: [ROAD_LIMITATION, ...(findings?.limitations ?? []),
+            ...(!reading.survey.head ? ['Source revision unavailable.'] : [])],
         },
       };
     },

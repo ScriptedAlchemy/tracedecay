@@ -1,3 +1,4 @@
+import { warningLabel, type WarningCount } from './reachability';
 import type { SceneFrame } from './Stage';
 import { partition, type District, type Tile } from './fileMap';
 
@@ -60,7 +61,7 @@ function etch(ctx: CanvasRenderingContext2D, {item, x, y, w, h}: Tile, level: nu
   }
 }
 
-export function silicon(item: District) {
+export function silicon(item: District, warnings?: ReadonlyMap<District, WarningCount>) {
   let atlas: HTMLCanvasElement | null = null;
   let regions: Tile[] = [];
   let lastWidth = 0;
@@ -106,7 +107,29 @@ export function silicon(item: District) {
     let caption = '';
     for (const [i,{x,y,w,h,item: row}] of regions.entries()) {
       const id = String(i);
-      const info = row.file ? 'depth ' + row.file.depth : row.count.toLocaleString()+' files';
+      const warning = warnings?.get(row);
+      const info = warning ? warningLabel(warning) : row.file ? 'depth ' + row.file.depth : row.count.toLocaleString()+' files';
+      const signal = warning?.files ? '#ff826c' : '#ffcc63';
+      if (warnings && !warning) {
+        ctx.fillStyle = '#020912af';
+        ctx.fillRect(x, y, w, h);
+      }
+      if (warning) {
+        ctx.save();
+        ctx.strokeStyle = signal; ctx.lineWidth = 2;
+        ctx.shadowColor = signal; ctx.shadowBlur = 9;
+        ctx.strokeRect(x+2,y+2,Math.max(0,w-4),Math.max(0,h-4));
+        const r = Math.min(w/4,h/4,11);
+        ctx.translate(x+w-r-5, y+r+5);
+        ctx.beginPath();
+        if (warning.files) {
+          ctx.moveTo(0,-r); ctx.lineTo(r,r); ctx.lineTo(-r,r); ctx.closePath();
+        } else ctx.arc(0,0,r,0,Math.PI*2);
+        ctx.fillStyle = signal; ctx.fill(); ctx.shadowBlur = 0;
+        ctx.fillStyle = '#180f06'; ctx.font = 'bold 13px system-ui'; ctx.textAlign = 'center';
+        if (r > 7) ctx.fillText('!',0,warning.files ? 7 : 5);
+        ctx.restore();
+      }
       frame.hit(id, row.name+' · '+info,x,y,w,h);
       if (hover === id) {
         caption = row.name+'  ·  '+info;
@@ -123,11 +146,11 @@ export function silicon(item: District) {
       if (ctx.measureText(name).width > w-25) {
         name = name.slice(0,Math.max(2,Math.floor((w-37)/(large?10:8)))) + '…';
       }
-      const tw = Math.min(w-8,Math.max(ctx.measureText(name).width, large?85:0)+18);
+      const tw = Math.min(w-8,Math.max(ctx.measureText(name).width, large ? warning ? 192 : 85 : 0)+18);
       const th = large?54:23;
       const tx = x+(w-tw)/2, ty = y+(h-th)/2;
       ctx.fillStyle='#03121df5';
-      ctx.strokeStyle=hover === id ? '#a6ffec' : '#83b4c497';
+      ctx.strokeStyle=hover === id ? '#a6ffec' : warning ? signal : '#83b4c497';
       ctx.lineWidth=1;
       ctx.beginPath();ctx.roundRect(tx,ty,tw,th,4);ctx.fill();ctx.stroke();
       ctx.textAlign='center';
@@ -135,7 +158,7 @@ export function silicon(item: District) {
       ctx.fillText(name,x+w/2,ty+(large?22:16),tw-8);
       if(large){
         ctx.font='500 13px system-ui';
-        ctx.fillStyle='#a2dacf';
+        ctx.fillStyle=warning ? signal : '#a2dacf';
         ctx.fillText(info,x+w/2,ty+41,tw-6);
       }
     }

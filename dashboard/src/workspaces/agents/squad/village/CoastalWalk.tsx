@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEven
 import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
 import { roadPosition } from './threadTravel.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
+import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { useWorldMap } from './useWorldMap.ts';
 import { graphCoverage, roadNames, type WorldRoute } from './worldmap.ts';
 import type { Loading } from './interiors.ts';
@@ -137,12 +138,14 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
     !query.search && !query.filesOnly && matchesCheckout(survey?.value, expected) ? survey.value : undefined;
   const entries = value?.entries ?? noEntries;
   const workspace = value?.source === 'workspace';
-  const { world: map, graph, graphPending } = useWorldMap(scope, directory, value, entries, people,
+  const { world: map, graph, graphPending, review } = useWorldMap(scope, directory, value, entries, people,
     workspace ? undefined : projectWork?.readGraph);
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => journey && owner ? homeGates(people, [owner, ...neighbors], discriminators) : undefined,
     [journey, owner, people, neighbors, discriminators]);
-  const sites = useMemo(() => districtPlaces(projects ?? [], value, offset, housing?.homes), [projects, value, offset, housing]);
+  const sites = useMemo(() => districtPlaces(projects ?? [], value, offset, housing?.homes)
+    .map(site => site.entry && review.plots.has(site.entry.path) ? { ...site, warning: true } : site),
+  [projects, value, offset, housing, review.plots]);
   const follow = useThreadTravel({
     work: projectWork, owner, neighbors, survey, value, travel: projectTravel, names: discriminators, homes: housing?.doors,
     enter(page, next, parents) {
@@ -269,6 +272,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
         </>}
+        {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
         {showGraph && (graphPending ? <small>Checking connections…</small>
           : map.state === 'stale' ? <small>Graph changed. Links hidden until refreshed.</small>
           : !map.generation || !graph ? <small>Graph unavailable. You can still explore.</small>
@@ -336,6 +340,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
   );
   const navigation = value ? (
     <nav className="td-coast-pages" aria-label="Repository streets">
+      <ReviewToggle review={review} />
       {offset > 0 && <button type="button" onClick={() => travel({ directory, offset: offset - surveySize })}>Previous street</button>}
       {offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
       {value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
@@ -354,7 +359,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
         <button type="button" onClick={survey.refresh}>Retry directory</button>
       </nav>
     ) : undefined;
-  return <GuidedWalk plots={stops} graphics={graphics} start={start}
+  return <GuidedWalk review={review} plots={stops} graphics={graphics} start={start}
     bookmark={location.bookmark} exit={exit} traveller={journey ? undefined : traveller} boats={boats}
     village={{ workspace, projects: !!projectTravel, graph: map, journey, follow,
       requests: requests && <button type="button" onClick={requests}>Requests</button>,

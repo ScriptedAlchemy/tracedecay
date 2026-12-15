@@ -59,7 +59,7 @@ export function Excursions({
   partialRoster: boolean;
   stale: boolean;
 }) {
-  if (!places.size && !source) return null;
+  if (!places.size && !source?.readIssues) return null;
   const list = [...places.values()];
   const failed = list.filter((d) => failedCI(d.item));
   const next = failed.length

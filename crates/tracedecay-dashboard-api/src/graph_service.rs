@@ -906,7 +906,7 @@ mod complexity_rendering_tests {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod acquisition_tests {
+pub(crate) mod acquisition_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -934,7 +934,7 @@ mod acquisition_tests {
         .expect("scope")
     }
 
-    fn admitted_context(
+    pub(crate) fn admitted_context(
         request: &CodeGraphReadAdmissionRequest<'_>,
         scope: &ResolvedScope,
     ) -> RequestContext {

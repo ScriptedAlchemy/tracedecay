@@ -6,7 +6,7 @@ import { ball, batch, beam, box, dispose, group, panel, shape, v } from './model
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { glowPost } from './springRiver.ts';
 
-function parcelSign(parent: T.Group, site: string, label: string) {
+function parcelSign(parent: T.Group, site: string, label: string, warning: boolean) {
   const plaque = group(parent, 0, 1.88, 1.85);
   plaque.name = 'directory-sign-' + site;
   for (const side of [-1, 1]) box(plaque, '#70412b', side * 0.73, 0.1, -0.32, 0.075, 0.08, 0.68);
@@ -19,7 +19,7 @@ function parcelSign(parent: T.Group, site: string, label: string) {
   if (!ink) return;
   ink.fillStyle = '#402923';
   ink.fillRect(0, 0, canvas.width, canvas.height);
-  ink.strokeStyle = '#d6aa6e';
+  ink.strokeStyle = warning ? '#ffc156' : '#d6aa6e';
   ink.lineWidth = 6;
   ink.strokeRect(12, 12, 616, 120);
   ink.fillStyle = '#ffedc8';
@@ -28,7 +28,18 @@ function parcelSign(parent: T.Group, site: string, label: string) {
   const letters = Array.from(label);
   const name = letters.length > 30 ? letters.slice(0, 29).join('') + '…' : label;
   ink.font = 'bold 76px Georgia, serif';
-  ink.fillText(name, 320, 75, 580);
+  if (warning) {
+    ink.fillStyle = '#ffc156';
+    ink.beginPath();
+    ink.moveTo(78, 24);
+    ink.lineTo(130, 115);
+    ink.lineTo(26, 115);
+    ink.fill();
+    ink.fillStyle = '#402923';
+    ink.fillText('!', 78, 85);
+    ink.fillStyle = '#ffedc8';
+  }
+  ink.fillText(name, warning ? 376 : 320, 75, warning ? 464 : 580);
   const paint = new T.CanvasTexture(canvas);
   paint.colorSpace = T.SRGBColorSpace;
   panel(plaque, new T.MeshBasicMaterial({ map: paint }), 0, 0, 0.03, 1.68, 0.378);
@@ -41,7 +52,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
   house.name = key;
   if (side > 0) house.rotation.y = Math.PI;
   const style = streetStyle(site);
-  if (!site.facade) parcelSign(house, key, project?.label ?? site.label.split('/').at(-1)!);
+  if (!site.facade) parcelSign(house, key, project?.label ?? site.label.split('/').at(-1)!, !!site.warning);
   for (const sign of [-1, 1]) {
     box(house, '#a18c70', sign * 1.46, 0.13, 1.73, 0.74, 0.26, 0.48);
     for (let i = 0; i < 7; i++) {

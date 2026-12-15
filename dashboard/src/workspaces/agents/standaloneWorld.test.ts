@@ -225,3 +225,32 @@ describe('standalone indexed project survey', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+it('limits warnings to the current checkout, generation and review without inventing routes', async () => {
+  const fetch = serve();
+  const { readMap, readGraph } = work();
+  const survey = await readMap!(root, signal());
+  const query = { ...survey, paths: ['src'] };
+  const report = (graph_generation: string) => Response.json(envelope({ status: 'measured', measurement: {
+    graph_generation, limitations: ['Partial'],
+    candidates: [{ id: 'exact', name: 'render', path: 'src/start.rs', line: 19 }],
+    unmounted: [{ path: 'src/nested/other.rs', manifest: 'Cargo.toml', package: 'app', ecosystem: 'cargo' }],
+  } }, { version: { graph_version: generation, entity_version: null } }));
+  fetch.mockClear();
+  fetch.mockImplementation(async () => report(generation));
+  expect((await readGraph!(query, signal())).unused).toBeUndefined();
+  const check = { ...query, reviewUnused: true };
+  await expect(readGraph!({ ...check, checkoutId: 'other' }, signal())).rejects.toThrow('does not match');
+  expect(fetch).not.toHaveBeenCalled();
+  const evidence = await readGraph!(check, signal());
+  expect(evidence.unused?.candidates[0]?.startLine).toBe(19);
+  expect(evidence.unused?.unmounted?.[0]?.path).toBe('src/nested/other.rs');
+  expect(evidence.edges).toEqual([]);
+  await readGraph!({ ...check, paths: ['src/start.rs'] }, signal());
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0]![0]).toBe(prefix + '/plugins/graph/reachability');
+  await readGraph!(query, signal());
+  fetch.mockImplementation(async () => report('g2'));
+  await expect(readGraph!(check, signal())).rejects.toThrow('index changed');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

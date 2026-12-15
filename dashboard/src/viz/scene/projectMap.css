@@ -32,3 +32,40 @@
   .file-die-bar span + span { order: 4; width: 100% }
   .file-die-results { top: 75px }
 }
+.file-scan {
+  padding: 4px 12px;
+  border: 1px solid #688194;
+  border-radius: 5px;
+  background: linear-gradient(#1e3846, #0b1924);
+}
+.file-scan[aria-pressed=true] { border-color: #ffcc63; color: #ffcc63 }
+.file-review {
+  display: flex;
+  gap: 0 14px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  background: #0b1c28;
+  padding-inline: 12px;
+  border-block: 1px solid #36596a;
+  position: relative;
+}
+.file-review b { color: #ff9080 }
+.file-review em { color: #ffcc63; font-style: normal }
+.file-review summary { cursor: pointer; padding-block: 8px }
+.file-review details div {
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 0;
+  max-height: 42vh;
+  overflow: auto;
+  width: min(100%, 560px);
+  padding: 12px;
+  background: #081726;
+  border: 1px solid #59778c;
+}
+.file-review p + p { margin-top: 8px }
+.file-review-step { display: flex; flex: 1; max-width: 620px; min-width: min(100%, 245px) }
+.file-review-step button { cursor: pointer; min-width: 38px; min-height: 38px; font-size: 20px }
+.file-review-step button:nth-child(2) { flex: 1; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }

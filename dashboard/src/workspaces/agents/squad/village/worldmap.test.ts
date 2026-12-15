@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RepositoryEntry, RepositoryGraph } from '../model.ts';
-import { containingPlot, worldMap as projectWorld, worldSlots } from './worldmap.ts';
+import { containingPlot, warningsByPlot, worldMap as projectWorld, worldSlots } from './worldmap.ts';
 import type { TravelSummary } from './travel.ts';
 
 const entry = (path: string, files = 1, folder = true): RepositoryEntry => ({ path, files, folder, changed: 0, extension: '.ts' });
@@ -97,4 +97,17 @@ describe('codebase world evidence', () => {
     expect(new Set(next.values()).size).toBe(next.size);
     expect(worldMap([...entries].reverse(), survey, source).order).toEqual(worldMap(entries, survey, source).order);
   });
+});
+
+it('places warnings at the deepest surveyed owner and rejects unrelated or invalid evidence', () => {
+  const entries = [entry('src'), entry('src/core'), entry('src/core/app.ts', 1, false)];
+  const candidate = { id: 'helper', name: 'helper', startLine: 7, path: 'src/core/app.ts' };
+  const file = { path: 'src/core/other.rs', package: 'core', manifest: 'Cargo.toml', ecosystem: 'cargo' };
+  const plots = warningsByPlot(entries, { limited: false, candidates: [candidate,
+    { ...candidate, path: 'src/core', id: 'folder' }, { ...candidate, path: 'src/../other.ts', id: 'escape' },
+    { ...candidate, path: 'src/zero.ts', startLine: 0, id: 'zero' }, { ...candidate, path: 'src2/test.ts', id: 'other' }],
+    unmounted: [file, { ...file, manifest: '../foreign.toml' }] });
+  expect(plots.size).toBe(2);
+  expect(plots.get('src/core/app.ts')).toEqual([candidate]);
+  expect(plots.get('src/core')).toEqual([file]);
 });

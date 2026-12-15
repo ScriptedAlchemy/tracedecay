@@ -115,7 +115,7 @@ function Harness({ read, stale = false, snapshot, scope = 'tracedecay', inspect,
   readGraph?: ProjectWork['readGraph'];
 }) {
   const state = useSurvey(read, stale, 'files');
-  return <Repository survey={state} scope={scope} people={[]} visit={vi.fn()} stale={stale} snapshot={snapshot} inspect={inspect} readGraph={readGraph} />;
+  return <Repository survey={state} scope={scope} people={[]} visit={vi.fn()} stale={stale} {...(snapshot && { snapshot })} inspect={inspect} readGraph={readGraph} />;
 }
 const reader = (files: () => readonly string[] = () => FILES) =>
   vi.fn(async (query: MapQuery, _signal: AbortSignal) => survey(files(), query));
@@ -137,7 +137,7 @@ const street = () => (screen.getByRole('combobox', { name: 'Repository street' }
 const at = (container: HTMLElement, directory: string) =>
   waitFor(() => {
     expect(where(container)).toBe(directory);
-    expect(screen.getByRole('status').textContent).not.toMatch(/Reading Git/);
+    expect(screen.getByRole('status').textContent).not.toMatch(/Reading repository/);
     expect(plots(container).length).toBeGreaterThan(0);
   }, wait);
 
@@ -969,4 +969,37 @@ it('returns to the retained gate after visiting a folder from the neighboring st
   expect(titles(container)).toEqual(['e', 'f', 'b']);
   await waitFor(() => expect(api.paint.mock.lastCall?.[3]).toEqual(pose), wait);
   expect(document.activeElement).toBe(map(container));
+});
+
+it('opts into a single review for the street and inspects only current warnings at the owning building', async () => {
+  const read = reader(() => ['keep.ts', 'review.ts']);
+  const inspect = vi.fn();
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async query => ({
+    ...await graphReader(query), nodes: [], edges: [],
+    unused: { limited: true, candidates: [
+      { id: 'review', path: 'review.ts', name: 'legacyHelper', startLine: 17 },
+      { id: 'other', path: 'other.ts', name: 'foreignHelper', startLine: 2 },
+    ] },
+  }));
+  const props = { read, inspect, readGraph };
+  const view = render(<Harness {...props} />);
+  await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
+  expect(readGraph.mock.calls[0]![0].reviewUnused).toBeUndefined();
+  expect(view.container.querySelector('mark')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Code warnings' }));
+  await waitFor(() => expect(view.container.querySelectorAll('mark')).toHaveLength(1));
+  expect(readGraph).toHaveBeenCalledTimes(2);
+  expect(readGraph.mock.calls[1]![0]).toMatchObject({ reviewUnused: true, paths: ['keep.ts', 'review.ts'] });
+  const marked = view.container.querySelector('mark')!.closest('button')!;
+  expect(marked.title).toBe('review.ts');
+  fireEvent.click(marked);
+  fireEvent.click(screen.getByText(/⚠ 1 unused candidate/));
+  expect(screen.getByText(/64 files, 512 KiB max/).textContent).toContain('Mount status is unknown');
+  expect(screen.queryByText(/foreignHelper/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect legacyHelper · review.ts:17' }));
+  expect(inspect).toHaveBeenCalledExactlyOnceWith('review.ts');
+  view.rerender(<Harness {...props} stale />);
+  expect(view.container.querySelector('mark')).toBeNull();
+  expect(screen.queryByText(/legacyHelper/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Code warnings' })).toBeNull();
 });

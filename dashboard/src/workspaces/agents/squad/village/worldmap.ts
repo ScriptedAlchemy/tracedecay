@@ -1,4 +1,4 @@
-import type { RepositoryEntry, RepositoryGraph, RepositorySurvey } from '../model.ts';
+import type { RepositoryEntry, RepositoryGraph, RepositorySurvey, UnmountedFile, UnusedCandidate } from '../model.ts';
 import type { TravelSummary } from './travel.ts';
 
 /** Coverage belongs to the whole sample, never to an individual doorstep. */
@@ -57,6 +57,21 @@ export function containingPlot(path: string, entries: readonly Pick<RepositoryEn
   if (!validPath(path)) return undefined;
   return entries.filter(entry => path === entry.path || (entry.folder && path.startsWith(entry.path + '/')))
     .sort((a, b) => b.path.length - a.path.length || pathOrder(a.path, b.path))[0]?.path;
+}
+
+export function warningsByPlot(entries: readonly RepositoryEntry[], review: RepositoryGraph['unused']) {
+  const plots = new Map<string, (UnusedCandidate | UnmountedFile)[]>();
+  if (!review) return plots;
+  for (const row of [...(review.unmounted ?? []), ...review.candidates]) {
+    const plot = containingPlot(row.path, entries);
+    if (!plot || entries.some(entry => entry.folder && entry.path === row.path)) continue;
+    if ('startLine' in row && (!Number.isSafeInteger(row.startLine) || row.startLine < 1 || !row.name)) continue;
+    if ('manifest' in row && !validPath(row.manifest)) continue;
+    const rows = plots.get(plot) ?? [];
+    rows.push(row);
+    plots.set(plot, rows);
+  }
+  return plots;
 }
 
 function uniquePath(from: string, to: string, adjacency: ReadonlyMap<string, readonly string[]>) {

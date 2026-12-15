@@ -19,6 +19,7 @@ export type DistrictSite = {
   entry?: RepositoryEntry;
   home?: HomeGate;
   facade?: HomeStyle;
+  warning?: boolean;
 };
 
 export function streetStyle({ entry, home, facade }: DistrictSite) {

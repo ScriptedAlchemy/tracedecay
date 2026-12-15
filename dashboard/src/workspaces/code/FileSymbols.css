@@ -50,3 +50,5 @@
 .file-symbols-list small { font-weight: 400; color: #abc7d4; font-size: 13px }
 .file-symbols-degree { text-align: right; min-width: 5em; font-size: 13px }
 .file-symbols-degree i { display: block; height: 2px; margin: 3px 0 0 auto; background: #63e7de }
+.file-findings { max-height: 30vh; overflow-y: auto; background: #231f1f }
+.file-findings p { padding-block: 5px; color: #ffce83 }
