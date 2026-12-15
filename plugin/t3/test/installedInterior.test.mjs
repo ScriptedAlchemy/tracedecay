@@ -152,7 +152,7 @@ test('installed rooms follow a verified call, return to the same operation and r
         await roads.selectOption({ label: path });
         await button('Go to gate').click();
         await street.getByText('Checking connections…').waitFor({ state: 'detached' });
-        await button('Symbols').click();
+        await button('Enter building').click();
         await street.getByRole('region', { name: 'Indexed symbols' }).getByText(path, { exact: true }).waitFor();
       }
       try {

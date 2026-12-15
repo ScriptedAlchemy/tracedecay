@@ -15,10 +15,19 @@ vi.mock('./village/world.ts', () => ({
     viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
   }),
 }));
+const house = vi.hoisted(() => ({
+  show: vi.fn(),
+  pick: vi.fn<() => string | undefined>(),
+}));
 vi.mock('./village/coastalScene.ts', () => ({
   coastalScene: () => ({
     updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
-    room() {}, step() {}, position() {}, cast() {}, moor() {}, close() {},
+    room(view?: unknown, status?: (state: string) => void) {
+      house.show(view);
+      status?.('ready');
+    },
+    pickDefinition: house.pick,
+    step() {}, position() {}, cast() {}, moor() {}, close() {},
   }),
 }));
 
@@ -37,6 +46,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   frames.clear();
+  house.pick.mockReset();
+  house.show.mockClear();
 });
 
 const live: Squad = {
@@ -95,6 +106,8 @@ function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
     for (let step = 1; step < 300 && frames.size; step++) {
       const pending = [...frames.values()];
       frames.clear();
+  house.pick.mockReset();
+  house.show.mockClear();
       pending.forEach(callback => callback(now + 80 * step));
     }
     fireEvent.keyUp(walk, { key });
@@ -150,6 +163,45 @@ function indexedMap(checkoutId: string) {
     ...projectMap([entry(source.path), entry('lib.ts')]), checkoutId, projectId: 'project-' + checkoutId, generation: source.generation, source: 'indexed',
   });
 }
+
+it('binds indexed signs to verified source across floors and clears them on return', async () => {
+  const symbols = Array.from({ length: 8 }, (_, i) => ({
+    ...source.symbols[0]!, id: 'd' + i, occurrence: 'occ' + i, name: 'sameName', line: i + 1, endLine: i + 1,
+  }));
+  const readSource = vi.fn(async () => ({
+    ...source, symbols, source: symbols.map((_, i) => 'line ' + (i + 1)).join('\n'),
+  }));
+  render(squad({ readMap: indexedMap('orchard'), source: 'indexed', readSource }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: source.path });
+  chooseFootpath(walk, source.path);
+  walkTo(walk, 'ArrowUp');
+  const gate = walk.dataset.road;
+  fireEvent.click(ui.getByRole('button', { name: 'Enter building' }));
+  const next = await ui.findByRole('button', { name: 'Next rooms' });
+  expect(house.show.mock.lastCall?.[0].definitions).toEqual(symbols.slice(0, 6));
+  fireEvent.click(next);
+  expect(house.show.mock.lastCall?.[0].definitions).toEqual(symbols.slice(6));
+  const front = walk.querySelector('.td-file-front')!;
+  house.pick.mockReturnValueOnce('d0').mockReturnValueOnce('d7');
+  fireEvent.click(front);
+  expect(ui.queryByText('Back')).toBeNull();
+  fireEvent.click(front);
+  expect(ui.getByLabelText('Source').textContent).toBe('line 8');
+  expect(ui.getByText(/Operation flow unavailable/)).toBeTruthy();
+  fireEvent.click(ui.getByText('Expand source'));
+  expect(walk.querySelector('.td-file-front')).toBeNull();
+  fireEvent.click(ui.getByText('Show building'));
+  fireEvent.change(ui.getByLabelText('Go to symbol'), { target: { value: 'd0' } });
+  expect(house.show.mock.lastCall?.[0].definitions).toEqual(symbols.slice(0, 6));
+  expect(readSource).toHaveBeenCalledTimes(1);
+  fireEvent.click(ui.getByText('Street'));
+  expect(house.show.mock.lastCall?.[0]).toBeUndefined();
+  expect(walk.dataset.road).toBe(gate);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(document.activeElement).toBe(walk);
+});
 
 it('opens verified source only on request, navigates its exact lines and returns to the same gate', async () => {
   const readSource = vi.fn<NonNullable<ProjectWork['readSource']>>(async ({ path }) =>
@@ -232,7 +284,7 @@ it('cancels a standalone read on project switch and withdraws the new source on 
     walkTo(walk, 'ArrowUp');
     fireEvent.click(within(walk).getByRole('button', { name: action }));
   }
-  await open('Symbols');
+  await open('Enter building');
   expect(screen.queryByLabelText('Open local index')).toBeNull();
   view.rerender(project('new'));
   expect(readSource.mock.calls[0]![1].aborted).toBe(true);
@@ -747,6 +799,8 @@ function runFrames(count: number) {
     for (let i = 0; i < count; ++i) {
       const pending = [...frames.values()];
       frames.clear();
+  house.pick.mockReset();
+  house.show.mockClear();
       pending.forEach(callback => callback(now + 50 * i));
     }
   });
@@ -960,7 +1014,7 @@ it('walks between checkout-specific doors without opening a page or using the or
   runFrames(240);
   expect(walk.dataset.road).toBe(JSON.stringify(['region', 'second', 'second-tree', 'src/index.ts']));
   expect(ui.queryByText('Inspect file')).toBeNull();
-  await act(async () => { fireEvent.click(ui.getByText('Symbols')); });
+  await act(async () => { fireEvent.click(ui.getByText('Enter building')); });
   expect(regionPlaces).toHaveBeenCalledWith('second');
   expect(placesRead).toHaveBeenCalledExactlyOnceWith(
     { path: 'src/index.ts', checkoutId: 'second-tree', head: 'head' }, expect.any(AbortSignal));

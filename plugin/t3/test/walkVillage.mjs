@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { villageFrames } from './villageFrames.mjs';
 
 const square = 'Market square';
 
@@ -15,7 +16,7 @@ export function villageControls(page, touch) {
   };
 }
 
-export async function walkVillage(page, { target, touch, advance, checkSource, requestId }) {
+export async function walkVillage(t, page, { target, touch, advance, checkSource, requestId }) {
   const activate = villageControls(page, touch);
   const choose = locator => touch ? locator.tap() : locator.click();
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
@@ -124,9 +125,28 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.equal(await address(), target.path);
 
-  await choose(button('Symbols', walk));
+  const frame = villageFrames(t, page, touch);
+  await frame('01-gate', 'street');
+  if (touch) await button('Enter building', walk).tap();
+  else await walk.press('Enter');
   const room = walk.getByRole('region', { name: 'Symbol directory' });
+  const ready = kind => room.and(page.locator(`[data-interior="${kind}"][data-model="ready"]`)).waitFor();
+  await ready('file');
+  await room.getByRole('region', { name: 'Indexed symbols' }).getByText(target.path, { exact: true }).waitFor();
+  await frame('02-file', 'file');
   await choose(room.getByRole('button', { name: /^Reader[.]run / }));
+  await ready('function');
+  await room.getByText(target.qualifiedName, { exact: true }).waitFor();
+  await room.getByText('Static structure · Possible paths', { exact: true }).waitFor();
+  const workshop = await frame('03-method', 'function');
+  if (touch) await button('Step closer ↑', room).tap();
+  else await room.press('ArrowUp');
+  await frame('04-closer', 'function');
+  if (touch) await button('Step back ↓', room).tap();
+  else await room.press('ArrowDown');
+  await frame('05-back', 'function', workshop);
+  await choose(button('return · L' + target.line, room));
+  await room.getByText('return "read";', { exact: true }).waitFor();
   const inspect = button('Inspect impact', room);
   await choose(inspect);
   await snapshot.waitFor({ state: 'attached' });
@@ -141,8 +161,10 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   await inspect.and(page.locator(':focus')).waitFor();
   await room.getByText('Reader · method', { exact: true }).waitFor();
   await choose(button('Street', room));
+  await room.waitFor({ state: 'detached' });
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.equal(await address(), target.path);
+  await frame('06-return', 'street');
 
   // Walk back out through each folder to its gate on the parent street.
   for (const folder of folders.toReversed()) {

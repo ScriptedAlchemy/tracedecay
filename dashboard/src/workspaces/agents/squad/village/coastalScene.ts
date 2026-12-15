@@ -392,11 +392,15 @@ export function coastalScene(
         details(frustum, camera, canvas.height);
       }
       renderer.render(scene, active);
+      // Decoding the model can precede the first draw by several frames.
+      const view = interior ? ('file' in interior.view ? 'file' : 'function') : 'street';
+      if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
       actors.labels(canvas, active);
       return port.sailing;
     },
     close(keepCoast = false) {
       reduced.removeEventListener('change', wake);
+      delete renderer.domElement.dataset.scene;
       buildings.close();
       streets.release();
       renderer.shadowMap.needsUpdate = true;

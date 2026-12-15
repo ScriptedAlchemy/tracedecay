@@ -489,10 +489,11 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
         checkoutId={away.survey.checkoutId} revision={away.survey.head} readPlaces={away.read}
         show={graphics.room} pickDefinition={graphics.pickDefinition} />;
     }
-    if (visiting) return <SourceDirectory key={source.path} visit={source} close={() => setSource(undefined)} />;
+    if (visiting) return <SourceDirectory key={source.path} visit={source} close={() => setSource(undefined)}
+      show={graphics.room} pickDefinition={graphics.pickDefinition} />;
     if (rechecking) return <small className="td-symbol-open" role="status">Rechecking the directory…</small>;
     if (path && inspectFile) {
-      return <button type="button" className="td-symbol-open" onClick={() => inspectFile(path)}>Symbols</button>;
+      return <button type="button" className="td-symbol-open" data-building-door onClick={() => inspectFile(path)}>Enter building</button>;
     }
     return <Symbols key={JSON.stringify([scope, expected?.id, expected?.branch, value?.head])}
       journey={journey} resume={follow?.room} path={path} workspace={workspace}
@@ -518,5 +519,5 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
       requests: requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>,
       shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, search, symbols }}
-    residents={residents} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;
+    residents={residents} visitResident={visit} inspectable={!!inspectPath} hasRooms={!!projectWork?.readPlaces && !workspace && !!value} visit={visitPlot} />;
 }
