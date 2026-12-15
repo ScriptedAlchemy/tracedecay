@@ -2,7 +2,7 @@ import { lazy, Suspense, type RefCallback, type ReactNode, useCallback, useEffec
 import { actorLabel, actorStatus } from '../model.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
-import { neighborhoods, working, type Resident } from './residents.ts';
+import { matchLabel, neighborhoods, working, type Resident } from './residents.ts';
 import { destinations, workName, workScope, workStatus, checkoutLabel, type Destination } from './work.ts';
 import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
@@ -44,6 +44,7 @@ interface VillageProps {
   discriminators: ReadonlyMap<string, string>;
   omissions: string;
   partialRoster?: boolean;
+  rosterMatches?: ReadonlySet<string> | undefined;
 }
 type Scene = ReturnType<typeof mountWorld>;
 type Recording = Replay & { readonly speed: number };
@@ -140,6 +141,7 @@ export function Village({
   discriminators,
   omissions,
   partialRoster = false,
+  rosterMatches,
 }: VillageProps) {
   const habitat = region(squadHash(scope ?? 'Bramblewick'));
   const live = scope !== 'codex-replay';
@@ -226,7 +228,9 @@ export function Village({
       observer?.disconnect();
     };
   }, [replay]);
-  const pages = useMemo(() => neighborhoods(sceneStreets), [sceneStreets]);
+  const liveRosterMatches = replay ? undefined : rosterMatches;
+  const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
+  const unlinkedCaption = partialRoster || stale ? 'No link observed in loaded residents' : 'No link in this squad';
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
   const [historyAt, rewind] = useState<{ actor: string; id: string | null; path: string | null } | null>(null);
   const orchard = useOrchard(stale);
@@ -720,13 +724,15 @@ export function Village({
                   key={actor.id}
                   ref={captionLink}
                   className="td-town-label"
+                  data-roster-match={liveRosterMatches?.has(actor.id) || undefined}
                   aria-pressed={actor.id === selectedId}
                   title={[label, ...active.map((o) => o.label)].join(' · ')}
                   aria-label={[
                     label,
                     actorStatus(actor),
                     ...(active.length ? [active.length + ' active operations'] : []),
-                    ...(requests ? [requests + ' pending requests'] : []),
+                    ...(requests ? [requests === 1 ? '1 pending request' : requests + ' pending requests'] : []),
+                    ...(liveRosterMatches?.has(actor.id) ? ['roster match'] : []),
                   ].join(', ')}
                   style={pins.get(actor.id)}
                   onClick={() => {
@@ -753,18 +759,21 @@ export function Village({
                   key={t.key}
                   type="button"
                   className="td-town-work td-town-pin"
+                  data-roster-match={summary.matches > 0 || undefined}
                   style={pins.get(t.key)}
                   onClick={() => walk(page.index, far)}
                   aria-label={
                     (far
                       ? 'Neighborhood of ' + page.area.size + ' residents'
                       : 'Visit street ' + (page.index + 1)) +
-                    (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '')
+                    (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '') +
+                    (summary.matches ? ', ' + matchLabel(summary.matches) : '')
                   }
                 >
                   {far ? page.area.size : 'St. ' + (page.index + 1)}
                   {summary.active > 0 ? ' · ' + summary.active + ' active' : ''}
                   {summary.requests > 0 ? ' · ! ' + summary.requests : ''}
+                  {summary.matches > 0 && <small>{matchLabel(summary.matches)}</small>}
                 </button>
               );
             })}
@@ -825,7 +834,7 @@ export function Village({
               visit={id => { closeExplore(); visit(id); }}
               selected={spot?.item.id ?? null}
               source={projectWork}
-              partialRoster={partialRoster}
+              unlinkedCaption={unlinkedCaption}
               orchard={orchard}
               stale={stale}
             />}
@@ -865,11 +874,7 @@ export function Village({
             )}
             {spot.item.kind === 'issue' && (
               <span>
-                {spot.residents.length
-                  ? 'Linked in this squad'
-                  : partialRoster || stale
-                    ? 'No link observed in loaded residents'
-                    : 'No link in this squad'}
+                {spot.residents.length ? 'Linked in this squad' : unlinkedCaption}
                 {orchard.value?.partial && ' · Partial list'}
                 {spot.item.stateName && orchard.value && (
                   <>

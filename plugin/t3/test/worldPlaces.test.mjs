@@ -333,14 +333,21 @@ test('file impact shows verified importing modules separately from callers and t
   const contents = {
     'src/port.ts': 'export const make = () => 3;',
     'src/port.test.ts': '// import site\nimport { make } from "./port.ts";\nexport const value = make;',
+    'src/use.ts': 'import { make } from "./port.ts";\nexport function use() { return make(); }',
     'src/unrelated.ts': 'export const text = "./port.ts";',
   };
   const { reader, write } = await fixture(t, contents);
   const inspect = () => reader.query(null, { path: 'src/port.ts' });
   const impact = await inspect();
   assert.equal(impact.state, 'ready');
-  assert.deepEqual(impact.importers, [{ path: 'src/port.test.ts', line: 2, sha256: hash(contents['src/port.test.ts']) }]);
+  const callerModule = { path: 'src/use.ts', line: 1, sha256: hash(contents['src/use.ts']) };
+  assert.deepEqual(impact.importers, [
+    { path: 'src/port.test.ts', line: 2, sha256: hash(contents['src/port.test.ts']) },
+    callerModule,
+  ]);
+  assert.deepEqual(impact.callers, [{ ...callerModule, name: 'use', line: 2 }]);
+  assert.equal(impact.coverage.relationSemantics, 'static_candidates');
   assert.deepEqual(impact.tests, []);
   await write('src/port.test.ts', 'export const text = "./port.ts";');
-  assert.deepEqual((await inspect()).importers, []);
+  assert.deepEqual((await inspect()).importers, [callerModule]);
 });

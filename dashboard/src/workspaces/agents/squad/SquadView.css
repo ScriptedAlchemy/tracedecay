@@ -40,7 +40,8 @@
 .td-squad ul { padding: 0; list-style: none; }
 .td-squad button, .td-squad input { font: inherit; color: inherit; }
 .td-squad button { cursor: pointer; }
-.td-squad button:disabled { cursor: default; opacity: .5; }
+.td-squad button:disabled,
+.td-squad .td-squad-paging button[aria-disabled="true"] { cursor: default; opacity: .5; }
 .td-squad button:focus-visible,
 .td-squad input:focus-visible,
 .td-squad summary:focus-visible,
@@ -568,6 +569,10 @@
   border: 1px solid var(--squad-edge);
   border-radius: 4px;
   background: var(--squad-base);
+}
+
+.td-squad button[data-roster-match] {
+  box-shadow: 0 0 0 2px #182e31, 0 0 0 4px #9af5e1;
 }
 
 .td-squad-roster input::placeholder { color: var(--squad-muted); opacity: 1; }

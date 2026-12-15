@@ -46,7 +46,7 @@ export function Excursions({
   selected,
   source,
   orchard,
-  partialRoster,
+  unlinkedCaption,
   stale,
   explore,
 }: {
@@ -56,7 +56,7 @@ export function Excursions({
   selected: string | null;
   source: ProjectWork | undefined;
   orchard: ReturnType<typeof useOrchard>;
-  partialRoster: boolean;
+  unlinkedCaption: string;
   stale: boolean;
 }) {
   if (!places.size && !source?.readIssues) return null;
@@ -74,7 +74,7 @@ export function Excursions({
       title: 'Gardens · linked issues',
       entries: list.filter((d) => d.item.kind === 'issue' && d.residents.length),
     },
-    { title: partialRoster || stale ? 'Orchard · incomplete roster' : 'Orchard · no link in this squad', entries: list.filter((d) => !d.residents.length) },
+    { title: 'Orchard · ' + unlinkedCaption, entries: list.filter((d) => !d.residents.length) },
   ];
   return (
     <nav className="td-town-work-nav" aria-label="Issues and pull requests">
