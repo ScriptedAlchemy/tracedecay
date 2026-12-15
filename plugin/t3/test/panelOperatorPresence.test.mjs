@@ -149,10 +149,13 @@ test('two projects with the same thread ID keep inspection and zoom independent 
   await installPresencePage(page);
   await page.evaluate(scopes => {
     for (const scope of scopes) window.addPresenceColumn(scope);
-    return window.presenceShow(scopes);
+    return window.presenceShow();
   }, [presenceScope, harborScope]);
   const panels = page.locator('.td-town[data-ready=true]');
-  await panels.nth(1).waitFor();
+  // Let the first project draw before opening the second beside it.
+  await panels.first().locator('canvas[data-level]').waitFor();
+  await page.evaluate(scopes => window.presenceShow(scopes), [presenceScope, harborScope]);
+  await panels.nth(1).locator('canvas[data-level]').waitFor();
   const orchard = panels.first();
   const harbor = panels.nth(1);
   await page.getByRole('button', { name: 'Residents', exact: true }).first().click();

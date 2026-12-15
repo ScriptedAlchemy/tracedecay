@@ -507,6 +507,12 @@ export function mountWorld(
       return;
     }
     last = now;
+    // A street may own the canvas for the entire visit. Only a visible
+    // overview needs the landscape for the latest set of lots.
+    if (!scenery && centers.length) {
+      scenery = landscape(centers, seed, 'agent-hub');
+      scene.add(scenery);
+    }
     const smooth = paused ? 1 : 1 - Math.exp(-dt * 12);
     aim.lerp(target, smooth);
     span += (width - span) * smooth;
@@ -628,13 +634,12 @@ export function mountWorld(
     if (replay && paused && !freeze) last = performance.now();
     replayMoment = replay?.moment;
     replayReduced = replay?.reducedMotion ?? false;
-    const initial = !scenery;
+    const initial = centers.length === 0;
     const capacity = Math.max(1, ...streets.map((rows, i) => (rows[0]?.lot ?? i) + 1));
     if (centers.length < capacity) {
       if (scenery) dispose(scenery);
+      scenery = undefined;
       centers = lots(capacity);
-      scenery = landscape(centers, seed, 'agent-hub');
-      scene.add(scenery);
     }
     canvas.dataset.lots = String(centers.length);
     pages = neighborhoods(streets);

@@ -187,6 +187,33 @@ function alongside(subject: ReturnType<typeof world>, control: ReturnType<typeof
   }
 }
 
+it('builds only the current overview when a street returns the canvas', () => {
+  const terrainFor = vi.spyOn(terrain, 'landscape').mockImplementation(() => new T.Group());
+  const { scene } = mount();
+  const show = (lot: number) =>
+    scene.update([[{ ...lead(), lot }]], null, false, true, false, new Map(), null);
+  show(0);
+  const street = scene.streets(vi.fn());
+  show(2);
+  step();
+  expect(terrainFor).not.toHaveBeenCalled();
+  street.release();
+  step(2);
+  expect(terrainFor).toHaveBeenCalledOnce();
+  expect(terrainFor.mock.calls[0]![0]).toHaveLength(3);
+  const first = terrainFor.mock.results[0]!.value as T.Group;
+  expect(first.parent).not.toBeNull();
+  show(2);
+  step();
+  expect(terrainFor).toHaveBeenCalledOnce();
+  show(3);
+  show(4);
+  step(2);
+  expect(first.parent).toBeNull();
+  expect(terrainFor).toHaveBeenCalledTimes(2);
+  expect(terrainFor.mock.calls[1]![0]).toHaveLength(5);
+});
+
 it('leaves room for input after a slow draw and resumes with the latest activity', () => {
   const subject = world(lead('file_search'));
   step();

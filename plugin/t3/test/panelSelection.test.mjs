@@ -74,6 +74,7 @@ const attention = page => page.getByRole('region', { name: 'Attention' });
 test('the workspace panel and project page send the selected host project ID to the canonical Squad page',
   { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
     const { page } = await mountSquad(t);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.evaluate(scope => {
       window.visits = [];
       const projects = [
@@ -99,13 +100,14 @@ test('the workspace panel and project page send the selected host project ID to 
     const map = page.getByRole('button', { name: 'Map', exact: true });
     for (const [index, kind] of ['workspace.panel', 'navigation.page'].entries()) {
       await page.evaluate(kind => window.showTravel(kind, true), kind);
-      await map.click();
       await picker.waitFor();
       assert.equal(await picker.inputValue(), scope.projectId);
       assert.deepEqual(await picker.locator('option').allTextContents(), [
         'Orchard · project (current)', 'Orchard · another-orchard',
       ]);
       await picker.selectOption({ label: 'Orchard · another-orchard' });
+      await map.click();
+      assert.equal(await picker.inputValue(), 'another-orchard');
       assert.equal(await page.evaluate(() => window.visits.length), index);
       await visit.click();
       await page.getByText('This project is no longer available.').waitFor();
