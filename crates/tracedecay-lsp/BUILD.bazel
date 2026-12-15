@@ -25,7 +25,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-lsp__da15f55fe1a",
+    name = "tracedecay-lsp__d5df5d3a207",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_lsp",
@@ -41,7 +41,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-lsp__db6f6cce2f2",
+    name = "tracedecay-lsp__d6b44d8406f",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_lsp",

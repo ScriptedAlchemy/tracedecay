@@ -41,7 +41,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-sessions__d76c280698a",
+    name = "tracedecay-sessions__d316b03accd",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_sessions",
@@ -49,7 +49,7 @@ rust_library(
     compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True) + ["//tests:fixtures_provider_normalization_claude", "//tests:fixtures_provider_normalization_cursor", "//tests:fixtures_provider_normalization_cursor_composer", "//tests:fixtures_provider_normalization_hermes", "//tests:fixtures_provider_normalization_kiro", "//tests:fixtures_provider_normalization_vibe", "//tests:fixtures_transcript_golden_cline_like_expected", "//tests:fixtures_transcript_golden_cline_like_input", "//tests:fixtures_transcript_golden_pi"],
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-capture:tracedecay-capture", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-framing:tracedecay-framing", "//crates/tracedecay-lcm:tracedecay-lcm__df0b18edfa9", "//crates/tracedecay-privacy:tracedecay-privacy", "//crates/tracedecay-private-fs:tracedecay-private-fs", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__d48ed7182e9", "//crates/tracedecay-rusqlite-runtime:tracedecay-rusqlite-runtime", "//crates/tracedecay-store:tracedecay-store"],
+    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-capture:tracedecay-capture", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-framing:tracedecay-framing", "//crates/tracedecay-lcm:tracedecay-lcm__d24def86fac", "//crates/tracedecay-privacy:tracedecay-privacy", "//crates/tracedecay-private-fs:tracedecay-private-fs", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__dbe89c64087", "//crates/tracedecay-rusqlite-runtime:tracedecay-rusqlite-runtime", "//crates/tracedecay-store:tracedecay-store"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(1),

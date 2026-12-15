@@ -44,6 +44,7 @@ url.workspace = true
 zeroize.workspace = true
 tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-automation = { path = "../tracedecay-automation" }
+tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-daemon-protocol = { path = "../tracedecay-daemon-protocol" }
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false }
 # Grammar-free schema-evidence types only: native-integration analysis compares
