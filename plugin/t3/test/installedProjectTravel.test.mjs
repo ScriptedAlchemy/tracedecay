@@ -21,7 +21,7 @@ import { openPanel } from './openPanel.mjs';
 // useProjectNavigation. Its places are the host project store's rows, a visit is refused unless the page ID is
 // this release's navigation page and the destination is in that store, and an accepted visit renders the page
 // with the scope that T3's own pluginPageLink and validatePluginPageSearch produce. T3's router, session and
-// lease checks are not run. T3 covers those in ProjectNavigation.browser.test.tsx.
+// lease checks are not run. T3 covers those in HostWorkspacePanel.browser.test.tsx.
 
 // Optional JSON with other worlds, each a project ID, a label and a list of repository paths. Only the paths
 // are planted, as empty files. Without it the three small worlds below are used.
