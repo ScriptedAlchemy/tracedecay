@@ -187,6 +187,25 @@ test('unsupported files, sanitized sources and unadmitted paths never provide fa
   }
 });
 
+test('a filtered opening comment preserves verified method lines and the checkout digest', async t => {
+  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
+  const path = 'library.ts';
+  const source = ['/**', ' * ' + marker, ' */', 'export class Library {', '  run() { return 42; }', '}'].join('\n');
+  const { program, query } = await fixture(t, {
+    [path]: source,
+    'gap.ts': ['/**', ' */ const value = "' + marker + '";', '/*', ' */', 'export function other() {}'].join('\n'),
+  });
+  const index = await program({ path, digest: hash(source) });
+  const file = index.files.find(row => row.path === path);
+  assert.equal(file.digest, hash(source));
+  assert.equal(file.status, 'partial');
+  assert.ok(file.limitations.some(reason => reason.includes('filtered opening comment')));
+  assert.ok(file.definitions.some(row => row.name === 'run' && row.line === 5));
+  assert.ok(!JSON.stringify(index).includes(marker));
+  assert.deepEqual((await query({ search: 'run' })).hits, []);
+  assert.deepEqual(await query({ path: 'gap.ts' }), { state: 'unavailable' });
+});
+
 test('repeat visits reuse the verified program but refresh after an edit or a new dependency', async t => {
   const path = 'src/main.ts';
   const { query, write, program } = await fixture(t, scripts);

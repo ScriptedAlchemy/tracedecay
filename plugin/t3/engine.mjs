@@ -1362,12 +1362,28 @@ function nativePlaces(file, view, symbols) {
   return { path: file.path, digest: file.sha, status: 'partial', definitions, diagnostics: [], limitations: [limitation] };
 }
 
+// A filtered license header can precede a fully attested module. Require
+// the first comment to close inside the verified suffix. Preserve line
+// numbers without sending any bytes from the omitted header to TypeScript.
+function afterFilteredHeader(source, window) {
+  const start = source.length - window.suffixBytes;
+  if (window.prefixBytes < 2 || start <= window.prefixBytes ||
+      source[0] !== 47 || source[1] !== 42) return;
+  const end = source.indexOf('*/', 2);
+  if (end < start) return;
+  const newline = source.indexOf(10, end + 2);
+  if (newline < 0 || source.subarray(end + 2, newline).toString().trim()) return;
+  const lines = source.subarray(0, newline + 1).toString().match(/\r\n|[\r\n\u2028\u2029]/g);
+  return '\n'.repeat(lines.length) + source.subarray(newline + 1).toString('utf8');
+}
+
 async function collectPlaces(root, snapshot, engine, signal, { revision, scripts, suffixes }, request) {
   const { files, head } = snapshot;
   const inputs = rankedSources(files).filter(file => suffixes.has(placeSuffix(file.path)) &&
     isUtf8(file.source) && !file.source.includes(0));
   const limitations = ['Only a bounded sample of Git-listed working files is inspected. Other definitions and calls may be missing.'];
   const native = [], entries = [];
+  let filteredHeader;
   if (request.path && !inputs.some(file => file.path === request.path)) {
     native.push({ path: request.path, digest: files[0].sha, status: 'unsupported', definitions: [], diagnostics: [],
       limitations: ['No supported source analyzer is available for this file type or encoding.'] });
@@ -1382,7 +1398,18 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
     for (const file of inputs) {
       const view = indexed.get(file.path);
       // Never feed original bytes to the compiler for a sanitized window.
-      if (!view || windows.has(file.path)) continue;
+      if (!view) continue;
+      const window = windows.get(file.path);
+      if (window) {
+        if (!request.search && file.path === request.path && scripts.has(placeSuffix(file.path))) {
+          const text = afterFilteredHeader(file.source, window);
+          if (text) {
+            filteredHeader = file;
+            entries.push({ path: file.path, text });
+          }
+        }
+        continue;
+      }
       if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
       else native.push(nativePlaces(file, view, symbols.get(file.path) ?? []));
     }
@@ -1403,13 +1430,23 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
   signal.throwIfAborted();
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;
   if (entryPath) limitations.push('Only this file and its relative imports available in the sample are included.');
-  const program = analyze(entries, { ...metadata, entryPath });
+  function compile(inputs) {
+    const program = analyze(inputs, { ...metadata, entryPath });
+    if (filteredHeader) {
+      const file = program.files.find(row => row.path === filteredHeader.path);
+      file.digest = filteredHeader.sha;
+      if (file.status === 'analyzed') file.status = 'partial';
+      file.limitations.push('A filtered opening comment was omitted. The digest identifies the complete checkout file.');
+    }
+    return program;
+  }
+  const program = compile(entries);
   if (request.search) return searchPlaces([...program.files, ...native], request);
   const bytes = Buffer.from(JSON.stringify(program));
   if (bytes.length <= maxProgramBytes || entries.length === 1) return bytes;
   // Dropping files after analysis would leave apparently resolved calls to absent definitions.
   limitations.push('Nearby files exceeded the program size limit. Only the selected file was analyzed.');
-  return Buffer.from(JSON.stringify(analyze(entries.filter(file => file.path === request.path), metadata)));
+  return Buffer.from(JSON.stringify(compile(entries.filter(file => file.path === request.path))));
 }
 
 function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
