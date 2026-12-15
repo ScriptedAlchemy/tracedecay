@@ -14,9 +14,8 @@ import { addonNapiLevel, boundedFile, nativeTarget, pinnedVariants, readAddon, s
 // host. The receipt binds that run to the inventory and descriptor, which a
 // merge preserves, so a combined companion can be checked against it.
 export const receiptKind = 'tracedecay-target-qualification';
-export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query']);
-// Recorded by current smokes. Not required, so receipts from earlier smokes stay checkable.
 export const isolationCheck = 'project-isolation';
+export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query', isolationCheck]);
 const maxMetadataBytes = 8 * 1024 * 1024;
 const maxFileBytes = 64 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -153,7 +152,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
       format: 1, kind: receiptKind, result: 'pass', pluginId: release.pluginId, releaseId: release.releaseId,
       target: targetKey(variant), minNapi: variant.minNapi, inventorySha256,
       descriptorSha256: sha256(canonicalArtifactJson(release)), companionSha256: pin, resources: declared,
-      runtime: { kind: electron ? 'electron' : 'node', ...host }, checks: [...requiredChecks, isolationCheck],
+      runtime: { kind: electron ? 'electron' : 'node', ...host }, checks: [...requiredChecks],
       environment: { path: runtimePath, systemNode: await systemNode() },
       query: { operation: 'symbols', name: 'checkout', ...first },
       isolation: { projects: projects.length, sharedStage: true, peer: { operation: 'symbols', name: projects[1].name, ...peer } },
@@ -172,9 +171,7 @@ function validRuntime(runtime) {
 
 const matchesQuery = (query, expected) => Object.entries(expected).every(([key, value]) => query?.[key] === value);
 
-function validIsolation({ checks, isolation }) {
-  // Receipts from before the paired smoke carry neither the claim nor the evidence.
-  if (!checks.includes(isolationCheck)) return isolation === undefined;
+function validIsolation({ isolation }) {
   return isolation?.projects === projects.length && isolation.sharedStage === true
     && matchesQuery(isolation.peer, expectedPeer);
 }
