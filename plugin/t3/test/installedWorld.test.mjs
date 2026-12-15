@@ -230,6 +230,12 @@ test('the installed world travels between projects and preserves owning approval
         if (!await attention.isVisible()) await button('Requests').click();
         await attention.waitFor();
       };
+      // Header utilities and observation details must leave the walking controls reachable.
+      for (const width of [1280, 1024, 600, 546, 320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await button('Loom').click({ trial: true });
+        await button('Requests').click({ trial: true });
+      }
       await showAttention();
       const target = attention.getByRole('listitem').filter({ hasText: 'precise-approval' });
       await target.getByRole('button', { name: 'World Child', exact: true }).click();
