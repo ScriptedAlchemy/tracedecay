@@ -1103,6 +1103,30 @@ test('message receipts yield the storage budget to active delegates and pending 
   });
 });
 
+test('a request keeps its T3 owner when the display budget removes its implicated actor', async () => {
+  const store = workerStore();
+  const children = Array.from({ length: 190 }, (_, i) => subagentRecord(i, 'running', null));
+  const records = {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: children,
+    'runtime-request': [children[0], children.at(-1)].map(({ id }) => ({
+      id: 'approval-' + id, nodeId: id, providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null,
+    })),
+  };
+  await store.run(['lead'], undefined, { records, onReady: async () => {
+    const [lead] = (await readSquadPage(store)).threads;
+    assert.match(lead.gaps.join(' '), /display budget/);
+    assert.ok(lead.actors.some(actor => actor.id === lead.requests[0].implicated.actorId));
+    assert.equal(lead.requests[1].implicated, null);
+    assert.deepEqual(lead.requests[1].owner, {
+      environmentId: 'environment', projectId: 'project', threadId: 'lead', requestId: 'approval-child-189',
+    });
+  } });
+});
+
 test('a changed worker cache refreshes version 8 summaries with recorded message receipts', async () => {
   const store = workerStore();
   const old = {

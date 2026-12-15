@@ -94,9 +94,12 @@ class RetirementCheckTest(unittest.TestCase):
         return str(path)
 
     def test_unconfigured_profile_is_unused(self) -> None:
-        code, report = self.run_check("--status-file", self.saved("unconfigured", UNCONFIGURED))
+        code, report = self.run_check(
+            "--status-file", self.saved("no-listener-or-nodes", {"kind": "unconfigured"}),
+            "--status-file", self.saved("no-enrollment", UNCONFIGURED),
+        )
         self.assertEqual(code, 0)
-        self.assertEqual(report["profiles"][0]["verdict"], "unused")
+        self.assertEqual([p["verdict"] for p in report["profiles"]], ["unused", "unused"])
 
     def test_pending_offline_frames_block_and_name_the_supported_steps(self) -> None:
         code, report = self.run_check("--status-file", self.saved("node", OFFLINE_NODE))
@@ -159,6 +162,8 @@ class RetirementCheckTest(unittest.TestCase):
 
     def test_missing_or_malformed_evidence_never_clears_a_profile(self) -> None:
         invalid = [
+            {**OFFLINE_NODE, "kind": "unconfigured"},
+            {"kind": "unconfigured", "coverage": "partial"},
             status(pending=False), status(pending=0.5), status(quarantined=-1),
             status(quarantined="0"), status(gap=None), status(coverage="false"),
             status(failover=0), status(recovery=None), status(enrolled=1),
@@ -258,7 +263,7 @@ class RetirementCheckTest(unittest.TestCase):
                 self.assertEqual(report["profiles"][0]["steps"], [])
 
     def test_reads_each_profile_through_the_installed_cli(self) -> None:
-        fixtures = {"node": OFFLINE_NODE, "authority": status()}
+        fixtures = {"node": OFFLINE_NODE, "authority": status(), "unused": {"kind": "unconfigured"}}
         for name, value in fixtures.items():
             (self.root / name).mkdir()
             (self.root / name / "status.json").write_text(json.dumps(value), encoding="utf-8")
@@ -276,11 +281,12 @@ class RetirementCheckTest(unittest.TestCase):
             "--tracedecay", str(fake),
             "--data-dir", str(self.root / "node"),
             "--data-dir", str(self.root / "authority"),
+            "--data-dir", str(self.root / "unused"),
         )
         self.assertEqual(code, 2)
-        self.assertEqual([p["verdict"] for p in report["profiles"]], ["blocked", "clear"])
+        self.assertEqual([p["verdict"] for p in report["profiles"]], ["blocked", "clear", "unused"])
         lines = calls.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines, [f"{self.root / 'node'} remote status --json", f"{self.root / 'authority'} remote status --json"])
+        self.assertEqual(lines, [f"{self.root / name} remote status --json" for name in fixtures])
 
     def test_a_failing_status_read_is_unknown(self) -> None:
         fake = self.root / "tracedecay"

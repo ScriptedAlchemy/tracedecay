@@ -1,18 +1,18 @@
 //! Bounded project-code reads over the retained sealed generation.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
-use tracedecay_code_index::production::{CodeIndexCapturedFileV1, CodeIndexPublishedGenerationV1};
+use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan,
     SymbolOccurrenceId,
 };
 
-use crate::capture::{FilePresentation, SourceWindow};
+use crate::capture::{PreparedFile, SourceWindow};
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::{Control, native_error};
 
@@ -110,68 +110,76 @@ impl Source<'_> {
         {
             return None;
         }
-        Some(Display { start, after_last })
+        Some(Display::Site { start, after_last })
     }
 }
 
-struct Display {
-    start: usize,
-    after_last: Option<usize>,
+// A sanitized span remains valid for facts and impact even when the checkout
+// changed there. Only unchanged windows can participate in project selection.
+enum Display {
+    OutsideWindow,
+    Unrenderable,
+    Site {
+        start: usize,
+        after_last: Option<usize>,
+    },
 }
 
 struct AnchoredSymbol {
     file: usize,
     span: SourceSpan,
-    display: Option<Display>,
+    display: Display,
 }
 
 impl AnchoredSymbol {
+    fn renderable(&self) -> bool {
+        matches!(self.display, Display::Site { .. })
+    }
+
     fn has_site(&self, span: SourceSpan) -> bool {
-        self.display.as_ref().is_some_and(|display| {
-            span.start_byte > self.span.start_byte
-                && span.end_byte < self.span.end_byte
-                && span.start_byte as usize > display.start
-                && display
-                    .after_last
-                    .is_none_or(|end| (span.start_byte as usize) < end)
-        })
+        let Display::Site { start, after_last } = self.display else {
+            return false;
+        };
+        span.start_byte > self.span.start_byte
+            && span.end_byte < self.span.end_byte
+            && span.start_byte as usize > start
+            && after_last.is_none_or(|end| (span.start_byte as usize) < end)
     }
 }
 
-pub(crate) struct SelectorIndex {
-    // These ordinals refer to the sealed generation's files, symbols and
-    // unresolved rows. The index owns no symbol, edge or source text.
+pub(crate) struct GenerationIndex {
+    // Keep file, symbol and reference ordinals with the generation they address.
+    pub(crate) sealed: CodeIndexPublishedGenerationV1,
     files: Vec<(u32, bool)>,
     anchors: Vec<Option<AnchoredSymbol>>,
     bound: Vec<bool>,
     summary: Summary,
 }
 
-impl SelectorIndex {
+impl GenerationIndex {
     pub(crate) fn prepare(
-        sealed: &CodeIndexPublishedGenerationV1,
-        captures: &[CodeIndexCapturedFileV1],
-        presentation: &[FilePresentation],
-        source_windows: &[SourceWindow],
+        sealed: CodeIndexPublishedGenerationV1,
+        prepared: &BTreeMap<String, PreparedFile>,
         control: &Control,
     ) -> Result<Self> {
         let snapshot = &sealed.snapshot().files;
-        let captured = captures
-            .iter()
-            .map(|file| (&file.file_occurrence_id, &*file.sanitized_bytes))
-            .collect::<HashMap<_, _>>();
-        let windows = source_windows
-            .iter()
-            .map(|w| (w.path.as_str(), w))
-            .collect::<HashMap<_, _>>();
+        if snapshot.len() != prepared.len() {
+            return Err(native_error(
+                "sealed file count differs from the prepared roster",
+            ));
+        }
         let mut paths = HashMap::new();
         let mut sources = Vec::with_capacity(snapshot.len());
         let mut files = Vec::with_capacity(snapshot.len());
         let mut indexed_languages = BTreeSet::new();
         let mut unverified = false;
         let mut present = 0;
-        for (index, (row, view)) in snapshot.iter().zip(presentation).enumerate() {
+        for (index, row) in snapshot.iter().enumerate() {
             control.checkpoint()?;
+            let view = prepared
+                .get(&row.logical_path)
+                .filter(|view| &view.file == row)
+                .ok_or_else(|| native_error("sealed file differs from the prepared roster"))?;
             let mut source = None;
             if row.disposition == SnapshotFileDispositionV1::Present {
                 present += 1;
@@ -182,11 +190,14 @@ impl SelectorIndex {
                 indexed_languages.insert(language.to_string());
                 paths.insert(&row.file_occurrence_id, index);
                 unverified |= !view.unchanged;
-                let window = windows.get(row.logical_path.as_str()).copied();
+                let window = view.window.as_ref();
                 if view.unchanged || window.is_some() {
-                    let bytes = *captured
-                        .get(&row.file_occurrence_id)
-                        .ok_or_else(|| native_error("missing captured source"))?;
+                    let bytes = view
+                        .captured
+                        .as_ref()
+                        .ok_or_else(|| native_error("missing captured source"))?
+                        .sanitized_bytes
+                        .as_ref();
                     let mut lines = vec![0];
                     lines.extend(
                         bytes
@@ -212,33 +223,40 @@ impl SelectorIndex {
                 let file = *paths
                     .get(&anchor.file_occurrence_id)
                     .ok_or_else(|| native_error("missing sealed file"))?;
-                if sources[file].is_some() {
-                    let (_, span) = spans.entry(id).or_insert((file, anchor.source_span));
-                    span.start_byte = span.start_byte.min(anchor.source_span.start_byte);
-                    span.end_byte = span.end_byte.max(anchor.source_span.end_byte);
-                }
+                let (_, span) = spans.entry(id).or_insert((file, anchor.source_span));
+                span.start_byte = span.start_byte.min(anchor.source_span.start_byte);
+                span.end_byte = span.end_byte.max(anchor.source_span.end_byte);
             }
         }
         let symbols = &sealed.symbols().symbols;
         let mut anchors = Vec::with_capacity(symbols.len());
         for symbol in symbols {
             control.checkpoint()?;
-            let anchor = spans.get(&symbol.occurrence).and_then(|&(file, span)| {
-                let source = sources[file].as_ref()?;
-                source.contains(span).then(|| AnchoredSymbol {
+            anchors.push(spans.get(&symbol.occurrence).map(|&(file, span)| {
+                let display = match &sources[file] {
+                    Some(source) if source.contains(span) => source
+                        .display(symbol, span)
+                        .unwrap_or(Display::Unrenderable),
+                    _ => Display::OutsideWindow,
+                };
+                AnchoredSymbol {
                     file,
                     span,
-                    display: source.display(symbol, span),
-                })
-            });
-            anchors.push(anchor);
+                    display,
+                }
+            }));
         }
-        let bound_keys = facts::bound_references(sealed, control)?;
+        let mut bound_keys = HashSet::new();
+        for edge in sealed.edges() {
+            control.checkpoint()?;
+            bound_keys.insert((&edge.from_occurrence, edge.kind, edge.evidence_span));
+        }
         let mut pending = 0;
         let mut bound = Vec::new();
         for (_, row) in sealed.unresolved_references() {
             control.checkpoint()?;
-            let is_bound = facts::is_bound(&bound_keys, row);
+            let is_bound =
+                bound_keys.contains(&(&row.from_occurrence, row.kind, row.evidence_span));
             pending += u32::from(!is_bound);
             bound.push(is_bound);
         }
@@ -251,6 +269,7 @@ impl SelectorIndex {
             unverified,
         };
         Ok(Self {
+            sealed,
             files,
             anchors,
             bound,
@@ -259,24 +278,58 @@ impl SelectorIndex {
     }
 
     pub(crate) fn retained_bytes(&self) -> u64 {
-        (self.files.capacity() * std::mem::size_of::<(u32, bool)>()
-            + self.anchors.capacity() * std::mem::size_of::<Option<AnchoredSymbol>>()
-            + self.bound.capacity()
-            + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
-            + self
-                .summary
-                .indexed_languages
-                .iter()
-                .map(String::capacity)
-                .sum::<usize>()) as u64
+        self.sealed.retained_bytes().saturating_add(
+            (self.files.capacity() * std::mem::size_of::<(u32, bool)>()
+                + self.anchors.capacity() * std::mem::size_of::<Option<AnchoredSymbol>>()
+                + self.bound.capacity()
+                + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
+                + self
+                    .summary
+                    .indexed_languages
+                    .iter()
+                    .map(String::capacity)
+                    .sum::<usize>()) as u64,
+        )
     }
 
-    pub(crate) fn select(
-        &self,
-        sealed: &CodeIndexPublishedGenerationV1,
-        query: &Query,
-        control: &Control,
-    ) -> Result<Selection> {
+    pub(crate) fn location(&self, index: usize) -> Option<(&str, SourceSpan)> {
+        let anchor = self.anchors[index].as_ref()?;
+        Some((
+            &self.sealed.snapshot().files[anchor.file].logical_path,
+            anchor.span,
+        ))
+    }
+
+    fn selectable(&self, index: usize) -> Option<&AnchoredSymbol> {
+        self.anchors[index]
+            .as_ref()
+            .filter(|anchor| !matches!(anchor.display, Display::OutsideWindow))
+    }
+
+    pub(crate) fn unbound<'a>(
+        &'a self,
+        control: &'a Control,
+    ) -> impl Iterator<Item = Result<&'a CodeIndexUnresolvedReferenceV1>> {
+        self.sealed
+            .unresolved_references()
+            .zip(&self.bound)
+            .filter_map(move |((_, row), &bound)| {
+                control
+                    .checkpoint()
+                    .map(|()| (!bound).then_some(row))
+                    .transpose()
+            })
+    }
+
+    pub(crate) fn ordinal(&self, id: &SymbolOccurrenceId) -> Option<usize> {
+        self.sealed
+            .symbols()
+            .symbols
+            .binary_search_by(|row| row.occurrence.cmp(id))
+            .ok()
+    }
+
+    pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
         let result = Selection {
             summary: self.summary.clone(),
             state: "unavailable".to_owned(),
@@ -294,6 +347,7 @@ impl SelectorIndex {
                 ..result
             });
         }
+        let sealed = &self.sealed;
         let files = &sealed.snapshot().files;
         let focus = query
             .path
@@ -309,7 +363,7 @@ impl SelectorIndex {
         let mut total = 0;
         for (index, row) in symbols.iter().enumerate() {
             control.checkpoint()?;
-            let Some(anchor) = &self.anchors[index] else {
+            let Some(anchor) = self.selectable(index) else {
                 continue;
             };
             if matches!(
@@ -340,7 +394,6 @@ impl SelectorIndex {
         let candidates = top.iter().map(|&(_, _, _, id)| id);
         let mut render = Render {
             index: self,
-            sealed,
             limit: query.limit,
             result,
             ids: HashSet::new(),
@@ -359,9 +412,8 @@ impl SelectorIndex {
             render.result.state = "not-found".to_owned();
         } else {
             if candidates.clone().any(|id| {
-                self.anchors[id]
-                    .as_ref()
-                    .is_none_or(|anchor| anchor.display.is_none())
+                self.selectable(id)
+                    .is_none_or(|anchor| !anchor.renderable())
             }) {
                 return Ok(render.result);
             }
@@ -385,8 +437,7 @@ impl SelectorIndex {
 }
 
 struct Render<'a> {
-    index: &'a SelectorIndex,
-    sealed: &'a CodeIndexPublishedGenerationV1,
+    index: &'a GenerationIndex,
     limit: usize,
     result: Selection,
     ids: HashSet<usize>,
@@ -398,7 +449,7 @@ impl Render<'_> {
         if self.paths.insert(file) {
             self.result
                 .files
-                .push(facts::file(&self.sealed.snapshot().files[file])?);
+                .push(facts::file(&self.index.sealed.snapshot().files[file])?);
         }
         Ok(())
     }
@@ -407,15 +458,16 @@ impl Render<'_> {
         if self.ids.contains(&index) {
             return Ok(true);
         }
-        let anchor = self.index.anchors[index]
-            .as_ref()
+        let anchor = self
+            .index
+            .selectable(index)
             .ok_or_else(|| native_error("missing symbol anchor"))?;
-        if self.ids.len() >= self.limit || anchor.display.is_none() {
+        if self.ids.len() >= self.limit || !anchor.renderable() {
             self.result.truncated = true;
             return Ok(false);
         }
-        let path = &self.sealed.snapshot().files[anchor.file].logical_path;
-        let row = &self.sealed.symbols().symbols[index];
+        let path = &self.index.sealed.snapshot().files[anchor.file].logical_path;
+        let row = &self.index.sealed.symbols().symbols[index];
         let mut symbol = facts::symbol(row, path, anchor.span, false);
         symbol.signature = symbol
             .signature
@@ -424,14 +476,6 @@ impl Render<'_> {
         self.result.symbols.push(symbol);
         self.add_file(anchor.file)?;
         Ok(true)
-    }
-
-    fn index_of(&self, id: &SymbolOccurrenceId) -> Option<usize> {
-        self.sealed
-            .symbols()
-            .symbols
-            .binary_search_by(|row| row.occurrence.cmp(id))
-            .ok()
     }
 
     fn connect(&mut self, source: usize, target: usize) -> Result<bool> {
@@ -445,7 +489,8 @@ impl Render<'_> {
     fn callers(&mut self, id: usize, depth: u32, control: &Control) -> Result<()> {
         // References into the sealed edge array only. Preserve the edge order
         // within each frontier, including call sites to an already visited node.
-        let sealed = self.sealed;
+        let index = self.index;
+        let sealed = &index.sealed;
         let mut incoming = HashMap::<usize, Vec<(usize, &CanonicalRelationEdgeV1)>>::new();
         for edge in sealed.edges() {
             control.checkpoint()?;
@@ -455,10 +500,10 @@ impl Render<'_> {
                 continue;
             }
             if let (Some(source), Some(target)) = (
-                self.index_of(&edge.from_occurrence),
-                self.index_of(&edge.to_occurrence),
-            ) && self.index.anchors[source].is_some()
-                && self.index.anchors[target].is_some()
+                index.ordinal(&edge.from_occurrence),
+                index.ordinal(&edge.to_occurrence),
+            ) && index.selectable(source).is_some()
+                && index.selectable(target).is_some()
             {
                 incoming.entry(target).or_default().push((source, edge));
             }
@@ -495,8 +540,8 @@ impl Render<'_> {
     }
 
     fn rust(&self, index: usize) -> bool {
-        self.index.anchors[index].as_ref().is_some_and(|anchor| {
-            self.sealed.snapshot().files[anchor.file]
+        self.index.selectable(index).is_some_and(|anchor| {
+            self.index.sealed.snapshot().files[anchor.file]
                 .language
                 .as_ref()
                 .is_some_and(|lang| lang.as_str() == "rust")
@@ -504,7 +549,8 @@ impl Render<'_> {
     }
 
     fn references(&mut self, id: usize, control: &Control) -> Result<()> {
-        let sealed = self.sealed;
+        let index = self.index;
+        let sealed = &index.sealed;
         let symbols = &sealed.symbols().symbols;
         let method = &symbols[id];
         let mut owner = None;
@@ -513,7 +559,7 @@ impl Render<'_> {
             for (i, row) in symbols.iter().enumerate() {
                 control.checkpoint()?;
                 if i != id
-                    && self.index.anchors[i].is_some()
+                    && index.selectable(i).is_some()
                     && row.kind == "method"
                     && row.simple_name == method.simple_name
                 {
@@ -530,8 +576,6 @@ impl Render<'_> {
             }
         }
         let mut guesses = Vec::new();
-        let bound = &self.index.bound;
-        let unresolved = || sealed.unresolved_references().zip(bound);
         // The qualifier is only a name-based hint. Guessed calls never enter
         // the incoming edge list, even at depths greater than one.
         let method_suffix = format!(".{}", method.simple_name);
@@ -552,17 +596,15 @@ impl Render<'_> {
         let is_guess = |row: &CodeIndexUnresolvedReferenceV1, source: usize, this: &Render<'_>| {
             possible(row)
                 && this.rust(source)
-                && this.index.anchors[source]
-                    .as_ref()
+                && this
+                    .index
+                    .selectable(source)
                     .is_some_and(|anchor| anchor.has_site(row.evidence_span))
         };
         if owner.is_some() {
-            for ((_, row), &bound) in unresolved() {
-                control.checkpoint()?;
-                if bound {
-                    continue;
-                }
-                if let Some(source) = self.index_of(&row.from_occurrence)
+            for row in index.unbound(control) {
+                let row = row?;
+                if let Some(source) = index.ordinal(&row.from_occurrence)
                     && is_guess(row, source, self)
                 {
                     self.result.has_guesses = true;
@@ -584,13 +626,10 @@ impl Render<'_> {
         }
         let mut others = Vec::new();
         let mut other_count = 0;
-        for ((_, row), &bound) in unresolved() {
-            control.checkpoint()?;
-            if bound {
-                continue;
-            }
-            let Some(source) = self
-                .index_of(&row.from_occurrence)
+        for row in index.unbound(control) {
+            let row = row?;
+            let Some(source) = index
+                .ordinal(&row.from_occurrence)
                 .filter(|source| self.ids.contains(source))
             else {
                 continue;
@@ -607,8 +646,8 @@ impl Render<'_> {
                 other_count += 1;
                 if others.len() < self.limit {
                     let usable = row.reference_name.encode_utf16().count() <= 512
-                        && self.index.anchors[source]
-                            .as_ref()
+                        && index
+                            .selectable(source)
                             .is_some_and(|anchor| anchor.has_site(row.evidence_span));
                     if usable {
                         others.push((other_count, row));

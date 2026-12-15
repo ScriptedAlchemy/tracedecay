@@ -184,6 +184,23 @@ fn remote_revoke_refuses_the_revoked_nodes_capture_transfer_and_replay() {
         RemoteReplayPendingRequestV1 {},
     )
     .unwrap();
+    // A single-event selector must never become a replay of every pending
+    // event. Reject the body before attempting to read even the credential.
+    let replay_path = write_json_fixture(&fixture.home_path, "replay.json", &replay);
+    let wrong_operation = run_remote_operation(
+        &fixture,
+        "replay-pending",
+        &fixture.home_path.join("absent.bin"),
+        &replay_path,
+    );
+    assert_eq!(wrong_operation.status.code(), Some(1));
+    assert!(wrong_operation.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&wrong_operation.stderr)
+            .contains("not valid JSON for this operation"),
+        "{wrong_operation:?}"
+    );
+
     let operations = [
         (
             "capture",
@@ -195,11 +212,7 @@ fn remote_revoke_refuses_the_revoked_nodes_capture_transfer_and_replay() {
             "request.remote-cli-revoked-transfer",
             write_json_fixture(&fixture.home_path, "transfer.json", &transfer),
         ),
-        (
-            "replay",
-            "request.remote-cli-revoked-replay",
-            write_json_fixture(&fixture.home_path, "replay.json", &replay),
-        ),
+        ("replay", "request.remote-cli-revoked-replay", replay_path),
         (
             "replay-pending",
             "request.remote-cli-revoked-replay-pending",

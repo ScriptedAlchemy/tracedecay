@@ -169,6 +169,34 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.throws(() => engine.facts(), { code: 'Closing' });
 });
 
+test('retained facts and impact see sanitized symbols outside the verified checkout window', async t => {
+  const engine = new CodeEngine('fixture.windows', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'worker.ts';
+  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
+  const source = [
+    'export function lookup() { return 1; }',
+    'export function hidden() { return "' + marker + '"; }',
+    'export function invoke() { return lookup(); }',
+    '',
+  ].join('\n');
+  await engine.index([{ path, source, pathRank: 4 }]);
+  // Change the retained file's ordinal and display rank independently.
+  await engine.indexRetained([{ path: 'ahead.ts', source: 'export function lookup() {}', pathRank: 2 }],
+    [{ path, digest: digest(source), pathRank: 0 }]);
+  const facts = await engine.facts();
+  const impact = await engine.impact(path, 'hidden');
+  const outline = await engine.selectProjectCodeV1('symbols', 10, 1, path);
+  assert.ok(facts.symbols.some(row => row.path === path && row.name === 'hidden'));
+  assert.deepEqual(impact.symbols, [{ path, name: 'hidden', line: 2 }]);
+  assert.notEqual(impact.sourceDigest, digest(source));
+  assert.deepEqual(outline.symbols.map(row => row.name), ['lookup', 'invoke']);
+  assert.equal(outline.truncated, false);
+  const matches = await engine.selectProjectCodeV1('symbols', 10, 1, undefined, 'lookup');
+  assert.deepEqual(matches.symbols.map(row => row.path), [path, 'ahead.ts']);
+  assert.ok(!JSON.stringify([facts, impact, outline, matches]).includes(marker));
+});
+
 test('Python imports survive call removal and rebind only to a current declaration', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());

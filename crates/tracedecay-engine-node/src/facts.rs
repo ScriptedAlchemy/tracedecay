@@ -1,21 +1,20 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
 //! Byte spans refer exclusively to the sanitized file digest returned with them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
-use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, RelationEdgeKindV1, SanitizedCodeFileV1, SnapshotFileDispositionV1,
-    SourceSpan, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, SanitizedCodeFileV1, SnapshotFileDispositionV1, SourceSpan,
 };
 
 use crate::capture::PreparedFile;
+use crate::selector::GenerationIndex;
 use crate::{Control, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
@@ -175,36 +174,16 @@ pub(crate) fn reference(row: &CodeIndexUnresolvedReferenceV1) -> Reference {
     }
 }
 
-type ReferenceKey<'a> = (&'a SymbolOccurrenceId, RelationEdgeKindV1, SourceSpan);
-
-pub(crate) fn bound_references<'a>(
-    sealed: &'a CodeIndexPublishedGenerationV1,
-    control: &Control,
-) -> Result<HashSet<ReferenceKey<'a>>> {
-    let mut bound = HashSet::new();
-    for edge in sealed.edges() {
-        control.checkpoint()?;
-        bound.insert((&edge.from_occurrence, edge.kind, edge.evidence_span));
-    }
-    Ok(bound)
-}
-
-pub(crate) fn is_bound(
-    bound: &HashSet<ReferenceKey<'_>>,
-    row: &CodeIndexUnresolvedReferenceV1,
-) -> bool {
-    bound.contains(&(&row.from_occurrence, row.kind, row.evidence_span))
-}
-
 // Refuse an oversized intermediate read as a unit. Truncating the census
 // before selector resolution would silently turn ambiguous names into hits.
 pub(crate) fn read(
-    sealed: &CodeIndexPublishedGenerationV1,
+    index: &GenerationIndex,
     prepared: &BTreeMap<String, PreparedFile>,
     control: &Control,
     resolve_imports: bool,
     test_attribution_limited: bool,
 ) -> Result<Facts> {
+    let sealed = &index.sealed;
     let mut bytes = 8_usize * 1024 * 1024;
     let mut charge = |size: usize| -> Result<()> {
         control.checkpoint()?;
@@ -214,27 +193,12 @@ pub(crate) fn read(
         Ok(())
     };
     let mut files = Vec::new();
-    let mut paths = HashMap::new();
     for row in &sealed.snapshot().files {
         if row.disposition != SnapshotFileDispositionV1::Present {
             continue;
         }
         charge(128 + row.logical_path.len())?;
-        paths.insert(&row.file_occurrence_id, row.logical_path.as_str());
         files.push(file(row)?);
-    }
-    let mut spans = HashMap::new();
-    for chunk in sealed.chunks().chunks() {
-        control.checkpoint()?;
-        let anchor = &chunk.anchor;
-        if let Some(id) = &anchor.symbol_occurrence_id {
-            let path = paths
-                .get(&anchor.file_occurrence_id)
-                .ok_or_else(|| native_error("missing sealed file"))?;
-            let (_, span) = spans.entry(id).or_insert((*path, anchor.source_span));
-            span.start_byte = span.start_byte.min(anchor.source_span.start_byte);
-            span.end_byte = span.end_byte.max(anchor.source_span.end_byte);
-        }
     }
     let provider = sealed.test_attribution_read();
     let mut tests = HashSet::new();
@@ -253,9 +217,9 @@ pub(crate) fn read(
         .then(|| crate::generation::potential_test_roots(sealed, control))
         .transpose()?;
     let mut symbols = Vec::new();
-    for row in &sealed.symbols().symbols {
-        let &(path, span) = spans
-            .get(&row.occurrence)
+    for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
+        let (path, span) = index
+            .location(ordinal)
             .ok_or_else(|| native_error("missing sealed symbol span"))?;
         charge(
             256 + path.len()
@@ -268,18 +232,13 @@ pub(crate) fn read(
         symbols.push(entry);
     }
     let mut relations = Vec::new();
-    let mut bound = HashSet::new();
     for edge in sealed.edges() {
         charge(256)?;
-        bound.insert((&edge.from_occurrence, edge.kind, edge.evidence_span));
         relations.push(relation(edge)?);
     }
     let mut unresolved = Vec::new();
-    for (_, row) in sealed.unresolved_references() {
-        control.checkpoint()?;
-        if is_bound(&bound, row) {
-            continue;
-        }
+    for row in index.unbound(control) {
+        let row = row?;
         charge(160 + row.reference_name.len())?;
         unresolved.push(reference(row));
     }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ use tracedecay_runtime_core::resident_memory::{
 
 use crate::capture::{Capture, PreparedFile, SourceFile, SourceWindow, capture};
 use crate::facts::{self, Facts};
-use crate::selector::SelectorIndex;
+use crate::selector::GenerationIndex;
 use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
@@ -77,9 +77,8 @@ pub struct Impact {
 }
 
 pub(crate) struct Generation {
-    sealed: CodeIndexPublishedGenerationV1,
     publication: MemorySealedPublicationStoreV1,
-    pub(crate) selector: SelectorIndex,
+    pub(crate) index: GenerationIndex,
     prepared: BTreeMap<String, PreparedFile>,
     _resident_memory: ResidentMemoryReservationV1,
     coverage: Coverage,
@@ -95,9 +94,7 @@ pub(crate) fn build_generation(
 ) -> Result<(Generation, Indexed)> {
     let Capture {
         snapshot,
-        captured_files,
         source_windows,
-        presentation,
         prepared,
     } = capture(
         files,
@@ -125,47 +122,41 @@ pub(crate) fn build_generation(
     let store = match previous {
         Some(previous) => previous.publication.fork_active(
             &generation_scope,
-            &previous.sealed.manifest().generation_id,
+            &previous.index.sealed.manifest().generation_id,
             &operation,
         ),
         None => Ok(MemorySealedPublicationStoreV1::default()),
     }
     .map_err(production_error)?;
     let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
-    let mut build_captured_files = captured_files.clone();
-    if let Some(previous) = previous
+    // Captured bytes request extraction, even during a cold fallback. Reuse only
+    // rows matched against the decoded seal after the owner's compatibility check.
+    let incumbent = if let Some(previous) = previous
         && owner
             .active_generation(&generation_scope, &operation)
             .map_err(production_error)?
             .is_some()
     {
-        let incumbent_files = previous
-            .sealed
-            .snapshot()
-            .files
-            .iter()
-            .map(|file| (&file.file_occurrence_id, file))
-            .collect::<HashMap<_, _>>();
-        let unchanged = snapshot
-            .files
-            .iter()
-            .filter(|file| {
-                incumbent_files
-                    .get(&file.file_occurrence_id)
-                    .is_some_and(|incumbent| *incumbent == *file)
-            })
-            .map(|file| &file.file_occurrence_id)
-            .collect::<HashSet<_>>();
-        // Captured bytes request extraction, including during a cold fallback.
-        // Omit only identical rows after the canonical compatibility check so
-        // the owner carries their sealed artifacts through either build path.
-        build_captured_files.retain(|file| !unchanged.contains(&file.file_occurrence_id));
-    }
+        Some(&previous.prepared)
+    } else {
+        None
+    };
+    let captured_files = prepared
+        .iter()
+        .filter_map(|(path, row)| {
+            let prior = incumbent.and_then(|files| files.get(path));
+            if prior.is_some_and(|prior| prior.file == row.file) {
+                None
+            } else {
+                row.captured.clone()
+            }
+        })
+        .collect();
     let request = CodeIndexBuildRequestV1 {
         resident_memory: Arc::clone(memory),
         sealed_at: snapshot.captured_at,
         snapshot,
-        captured_files: build_captured_files,
+        captured_files,
         changed_files: BTreeSet::new(),
         invalidations: BTreeSet::new(),
         ignored_source_admissions: Vec::new(),
@@ -208,25 +199,17 @@ pub(crate) fn build_generation(
             .prepare_test_attribution(control)
             .map_err(production_error)?;
     }
-    let selector = SelectorIndex::prepare(
-        &sealed,
-        &captured_files,
-        &presentation,
-        &source_windows,
-        control,
-    )?;
+    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
     let resident_bytes = NonZeroU64::new(
-        sealed
-            .retained_bytes()
-            .saturating_add(selector.retained_bytes())
-            .saturating_add(
-                prepared
-                    .values()
-                    .map(PreparedFile::retained_source_bytes)
-                    .sum(),
-            ),
+        index.retained_bytes().saturating_add(
+            prepared
+                .values()
+                .map(PreparedFile::retained_source_bytes)
+                .sum(),
+        ),
     )
     .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
+    let sealed = &index.sealed;
     let resident_memory = memory
         .reserve(
             ResidentMemoryKeyV1 {
@@ -283,9 +266,8 @@ pub(crate) fn build_generation(
     };
     Ok((
         Generation {
-            sealed,
+            index,
             publication,
-            selector,
             prepared,
             _resident_memory: resident_memory,
             coverage,
@@ -335,16 +317,12 @@ pub(crate) fn potential_test_roots<'a>(
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
         facts::read(
-            &self.sealed,
+            &self.index,
             &self.prepared,
             control,
             resolve_imports,
             self.coverage.test_attribution_limited,
         )
-    }
-
-    pub(crate) fn sealed(&self) -> &CodeIndexPublishedGenerationV1 {
-        &self.sealed
     }
 
     pub(crate) fn impact(
@@ -353,9 +331,10 @@ impl Generation {
         name: Option<&str>,
         control: &Control,
     ) -> Result<Impact> {
-        let files = &self.sealed.snapshot().files;
+        let sealed = &self.index.sealed;
+        let files = &sealed.snapshot().files;
         let mut result = Impact {
-            generation: self.sealed.manifest().generation_id.to_string(),
+            generation: sealed.manifest().generation_id.to_string(),
             path: path.to_owned(),
             source_digest: None,
             selection: "file_not_indexed".to_owned(),
@@ -371,38 +350,23 @@ impl Generation {
         };
         result.source_digest = Some(file.content_digest.to_string());
 
-        let paths = files
-            .iter()
-            .map(|file| (&file.file_occurrence_id, file.logical_path.as_str()))
-            .collect::<HashMap<_, _>>();
-        let mut by_occurrence = HashMap::new();
-        for chunk in self.sealed.chunks().chunks() {
-            control.checkpoint()?;
-            if let Some(id) = &chunk.anchor.symbol_occurrence_id {
-                let path = paths
-                    .get(&chunk.anchor.file_occurrence_id)
-                    .ok_or_else(|| native_error("sealed chunk references a missing file"))?;
-                by_occurrence.insert(id, *path);
-            }
-        }
+        let symbols = &sealed.symbols().symbols;
         let mut targets = HashSet::new();
-        let mut symbols = HashMap::new();
-        for symbol in &self.sealed.symbols().symbols {
+        for (ordinal, symbol) in symbols.iter().enumerate() {
             control.checkpoint()?;
-            if let Some(&symbol_path) = by_occurrence.get(&symbol.occurrence) {
-                symbols.insert(&symbol.occurrence, (symbol_path, symbol));
-                if path == symbol_path
-                    && name.is_none_or(|name| {
-                        name == symbol.simple_name || name == symbol.qualified_name
-                    })
-                {
-                    targets.insert(&symbol.occurrence);
-                    result.symbols.push(Entry {
-                        path: path.to_owned(),
-                        name: symbol.simple_name.clone(),
-                        line: symbol.start_line.saturating_add(1),
-                    });
-                }
+            if self
+                .index
+                .location(ordinal)
+                .is_some_and(|(symbol_path, _)| path == symbol_path)
+                && name
+                    .is_none_or(|name| name == symbol.simple_name || name == symbol.qualified_name)
+            {
+                targets.insert(&symbol.occurrence);
+                result.symbols.push(Entry {
+                    path: path.to_owned(),
+                    name: symbol.simple_name.clone(),
+                    line: symbol.start_line.saturating_add(1),
+                });
             }
         }
         result.selection = match (name, targets.len()) {
@@ -417,17 +381,19 @@ impl Generation {
             return Ok(result);
         }
         let entry = |id: &SymbolOccurrenceId| -> Result<Entry> {
-            let (path, symbol) = symbols.get(id).ok_or_else(|| {
-                native_error("sealed relation references an unavailable symbol anchor")
-            })?;
+            let missing =
+                || native_error("sealed relation references an unavailable symbol anchor");
+            let ordinal = self.index.ordinal(id).ok_or_else(missing)?;
+            let (path, _) = self.index.location(ordinal).ok_or_else(missing)?;
+            let symbol = &symbols[ordinal];
             Ok(Entry {
-                path: (*path).to_owned(),
+                path: path.to_owned(),
                 name: symbol.simple_name.clone(),
                 line: symbol.start_line.saturating_add(1),
             })
         };
         let mut callers = HashSet::new();
-        for edge in self.sealed.edges() {
+        for edge in sealed.edges() {
             control.checkpoint()?;
             if edge.kind == RelationEdgeKindV1::Calls
                 && targets.contains(&edge.to_occurrence)
@@ -436,7 +402,7 @@ impl Generation {
                 result.callers.push(entry(&edge.from_occurrence)?);
             }
         }
-        let attribution = self.sealed.test_attribution_read();
+        let attribution = sealed.test_attribution_read();
         if let Some(join) = &attribution.evidence {
             for record in &join.records {
                 control.checkpoint()?;

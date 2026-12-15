@@ -4,10 +4,10 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tracedecay_runtime_core::config::ProfileRoot;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tracedecay_contracts::RemoteListenerReadV1;
 use tracedecay_contracts::remote::composition::{
     PendingLocalEvidenceV1, PendingLocalUnavailableReasonV1, ShardCoverageStateV1,
 };
@@ -19,11 +19,10 @@ use tracedecay_contracts::remote::status::{
     RemoteOperationalReadinessV1, RemoteOperationalStatusReadV1, RemoteOperationalStatusV1,
     RemoteSpoolOperationalStatusV1,
 };
-use tracedecay_contracts::{ApplicationOutcome, RemoteListenerReadV1};
-use tracedecay_domain::{BrainNodeId, CurrentRemoteAuthorityStateV1};
-use tracedecay_sdk::remote_client::{EnrolledRemoteClient, RemoteClientError};
-
 use tracedecay_domain::errors::{Result, TraceDecayError};
+use tracedecay_domain::{BrainNodeId, CurrentRemoteAuthorityStateV1};
+use tracedecay_runtime_core::config::ProfileRoot;
+use tracedecay_sdk::remote_client::{EnrolledRemoteClient, RemoteClientError};
 
 use crate::cli::{RemoteAction, RemoteAuthorityArgs};
 
@@ -39,80 +38,27 @@ pub fn run(profile: &ProfileRoot, action: RemoteAction) -> Result<()> {
         } => run_enroll(authority, enrollment_credential_file),
         RemoteAction::Join { authority } => run_join(profile, authority),
         RemoteAction::Drain { authority } => run_drain(profile, authority),
-        RemoteAction::Capture { authority: args } => {
-            let request = read_protocol_request(&args.request_file)?;
-            let client = build_client(&args)?;
-            emit_protocol_response(
-                &{
-                    let _span = tracing::trace_span!("serve.remote.capture").entered();
-                    client.capture(&request).map_err(map_remote_client_error)?
-                },
-                args.json,
-            )
-        }
-        RemoteAction::Query { authority: args } => {
-            let request = read_protocol_request(&args.request_file)?;
-            let client = build_client(&args)?;
-            let response = {
-                let _span = tracing::trace_span!("serve.remote.query").entered();
-                client.query(&request).map_err(map_remote_client_error)?
-            };
-            // `--json` emits exactly the canonical wire response.
-            let local_spool = if args.json {
-                None
-            } else {
-                caller_local_spool_evidence(profile, &response)
-            };
-            emit_query_response(&response, local_spool.as_ref(), args.json)
-        }
-        RemoteAction::TransferFrame { authority: args } => {
-            let request = read_protocol_request(&args.request_file)?;
-            let client = build_client(&args)?;
-            emit_protocol_response(
-                &{
-                    let _span = tracing::trace_span!("serve.remote.transfer_frame").entered();
-                    client
-                        .transfer_frame(&request)
-                        .map_err(map_remote_client_error)?
-                },
-                args.json,
-            )
-        }
-        RemoteAction::Replay { authority: args } => {
-            let request = read_protocol_request(&args.request_file)?;
-            let client = build_client(&args)?;
-            emit_protocol_response(
-                &{
-                    let _span = tracing::trace_span!("serve.remote.replay").entered();
-                    client.replay(&request).map_err(map_remote_client_error)?
-                },
-                args.json,
-            )
-        }
-        RemoteAction::ReplayPending { authority: args } => {
-            let request = read_protocol_request(&args.request_file)?;
-            let client = build_client(&args)?;
-            emit_protocol_response(
-                &{
-                    let _span = tracing::trace_span!("serve.remote.replay_pending").entered();
-                    client
-                        .replay_pending(&request)
-                        .map_err(map_remote_client_error)?
-                },
-                args.json,
-            )
-        }
-        RemoteAction::Failover { authority: args } => {
-            let request = read_protocol_request(&args.request_file)?;
-            let client = build_client(&args)?;
-            emit_protocol_response(
-                &{
-                    let _span = tracing::trace_span!("serve.remote.failover").entered();
-                    client.failover(&request).map_err(map_remote_client_error)?
-                },
-                args.json,
-            )
-        }
+        RemoteAction::Capture { authority } => run_protocol(&authority, |client, request| {
+            let _span = tracing::trace_span!("serve.remote.capture").entered();
+            client.capture(request)
+        }),
+        RemoteAction::TransferFrame { authority } => run_protocol(&authority, |client, request| {
+            let _span = tracing::trace_span!("serve.remote.transfer_frame").entered();
+            client.transfer_frame(request)
+        }),
+        RemoteAction::Replay { authority } => run_protocol(&authority, |client, request| {
+            let _span = tracing::trace_span!("serve.remote.replay").entered();
+            client.replay(request)
+        }),
+        RemoteAction::ReplayPending { authority } => run_protocol(&authority, |client, request| {
+            let _span = tracing::trace_span!("serve.remote.replay_pending").entered();
+            client.replay_pending(request)
+        }),
+        RemoteAction::Failover { authority } => run_protocol(&authority, |client, request| {
+            let _span = tracing::trace_span!("serve.remote.failover").entered();
+            client.failover(request)
+        }),
+        RemoteAction::Query { authority } => run_query(profile, &authority),
         RemoteAction::Ledger {
             project_id,
             observation_id,
@@ -136,18 +82,48 @@ pub fn run(profile: &ProfileRoot, action: RemoteAction) -> Result<()> {
     }
 }
 
+fn run_protocol<Request: DeserializeOwned, Response: Serialize>(
+    args: &RemoteAuthorityArgs,
+    send: impl FnOnce(
+        &EnrolledRemoteClient,
+        &RemoteProtocolRequestV1<Request>,
+    ) -> std::result::Result<RemoteProtocolResponseV1<Response>, RemoteClientError>,
+) -> Result<()> {
+    let request = read_protocol_request(&args.request_file)?;
+    let client = build_client(args)?;
+    let response = send(&client, &request).map_err(map_remote_client_error)?;
+    emit_protocol_response(&response, args.json)
+}
+
+fn run_query(profile: &ProfileRoot, args: &RemoteAuthorityArgs) -> Result<()> {
+    let request = read_protocol_request(&args.request_file)?;
+    let client = build_client(args)?;
+    let response = {
+        let _span = tracing::trace_span!("serve.remote.query").entered();
+        client.query(&request).map_err(map_remote_client_error)?
+    };
+    emit_protocol_response(&response, args.json)?;
+    // The SDK validates that query successes are evidence. Only human output
+    // needs the caller's spool. JSON emits the canonical wire response alone.
+    if !args.json
+        && let Ok(envelope) = &response.result
+        && let Some(result) = envelope.outcome.payload()
+    {
+        let local_spool = caller_local_spool_evidence(profile, result);
+        print!("{}", render_query_coverage(result, local_spool.as_ref()));
+    }
+    Ok(())
+}
+
 #[tracing::instrument(name = "serve.remote.revoke", level = "trace", skip_all)]
 fn run_revoke(profile: &ProfileRoot, node_id: &str, json: bool) -> Result<()> {
     let node_id = BrainNodeId::new(node_id).map_err(|error| TraceDecayError::Config {
         message: format!("Remote Brain --node-id is not a node identity: {error}"),
     })?;
     let revocation = tracedecay::daemon::live_remote_node_revocation(profile, &node_id)?;
-    if json {
-        print!("{}", canonical_json_line(&revocation)?);
-    } else {
-        print!("{}", render_revocation_human(&node_id, &revocation));
-    }
-    Ok(())
+    emit_remote(&revocation, json, |value| {
+        render_revocation_human(&node_id, value)
+    })
 }
 
 fn render_revocation_human(
@@ -179,12 +155,7 @@ fn run_status(profile: &ProfileRoot, json: bool) -> Result<()> {
         let _span = tracing::trace_span!("serve.remote.status.read").entered();
         tracedecay::daemon::live_remote_operational_status(profile)?
     };
-    if json {
-        print!("{}", canonical_json_line(&status)?);
-    } else {
-        print!("{}", render_status_human(&status));
-    }
-    Ok(())
+    emit_remote(&status, json, render_status_human)
 }
 
 #[tracing::instrument(name = "serve.remote.enroll", level = "trace", skip_all)]
@@ -192,10 +163,7 @@ fn run_enroll(args: RemoteAuthorityArgs, enrollment_credential_file: PathBuf) ->
     let request: RemoteProtocolRequestV1<EnrollmentRequestV1> =
         read_protocol_request(&args.request_file)?;
     let enrollment_credential =
-        std::fs::read(&enrollment_credential_file).map_err(|error| TraceDecayError::File {
-            message: format!("failed to read Remote Brain enrollment credential file: {error}"),
-            path: enrollment_credential_file.display().to_string(),
-        })?;
+        read_remote_bytes(&enrollment_credential_file, "enrollment credential")?;
     let client = build_client(&args)?;
     emit_protocol_response(
         &{
@@ -213,19 +181,16 @@ fn run_join(profile: &ProfileRoot, args: RemoteAuthorityArgs) -> Result<()> {
     let json = args.json;
     let (request, credential) = node_operation_request(args)?;
     let discovery = tracedecay::daemon::live_remote_join(profile, &request, &credential)?;
-    if json {
-        print!("{}", canonical_json_line(&discovery)?);
-    } else {
+    emit_remote(&discovery, json, |discovery| {
         let enrollment = &discovery.enrollment.enrollment;
-        println!(
-            "Joined Brain {} as node {} (enrollment {} revision {})",
+        format!(
+            "Joined Brain {} as node {} (enrollment {} revision {})\n",
             enrollment.brain_id.as_str(),
             enrollment.node_id.as_str(),
             enrollment.enrollment_id.as_str(),
             enrollment.revision
-        );
-    }
-    Ok(())
+        )
+    })
 }
 
 #[tracing::instrument(name = "serve.remote.drain", level = "trace", skip_all)]
@@ -233,31 +198,36 @@ fn run_drain(profile: &ProfileRoot, args: RemoteAuthorityArgs) -> Result<()> {
     let json = args.json;
     let (request, credential) = node_operation_request(args)?;
     let drained = tracedecay::daemon::live_remote_drain(profile, &request, &credential)?;
-    if json {
-        print!("{}", canonical_json_line(&drained)?);
-    } else {
-        println!(
-            "Drained {} pending frame(s) to the authority",
+    emit_remote(&drained, json, |drained| {
+        format!(
+            "Drained {} pending frame(s) to the authority\n",
             drained.transferred.len()
-        );
+        )
+    })
+}
+
+fn validate_timeout(seconds: u64) -> Result<()> {
+    if seconds == 0 {
+        return Err(TraceDecayError::Config {
+            message: "Remote Brain --timeout-secs must be greater than zero".to_owned(),
+        });
     }
     Ok(())
+}
+
+fn read_remote_bytes(path: &Path, kind: &str) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|error| TraceDecayError::File {
+        message: format!("failed to read Remote Brain {kind} file: {error}"),
+        path: path.display().to_string(),
+    })
 }
 
 /// The node operation request and enrollment credential `args` name.
 fn node_operation_request(
     args: RemoteAuthorityArgs,
 ) -> Result<(tracedecay::daemon::RemoteNodeJoinRequestV1, Vec<u8>)> {
-    if args.timeout_secs == 0 {
-        return Err(TraceDecayError::Config {
-            message: "Remote Brain --timeout-secs must be greater than zero".to_owned(),
-        });
-    }
-    let credential =
-        std::fs::read(&args.credential_file).map_err(|error| TraceDecayError::File {
-            message: format!("failed to read Remote Brain credential file: {error}"),
-            path: args.credential_file.display().to_string(),
-        })?;
+    validate_timeout(args.timeout_secs)?;
+    let credential = read_remote_bytes(&args.credential_file, "credential")?;
     let trust_root_pem = args
         .trust_root_file
         .as_ref()
@@ -279,11 +249,7 @@ fn node_operation_request(
 
 #[tracing::instrument(name = "serve.remote.client", level = "trace", skip_all)]
 fn build_client(args: &RemoteAuthorityArgs) -> Result<EnrolledRemoteClient> {
-    if args.timeout_secs == 0 {
-        return Err(TraceDecayError::Config {
-            message: "Remote Brain --timeout-secs must be greater than zero".to_owned(),
-        });
-    }
+    validate_timeout(args.timeout_secs)?;
     // A plaintext endpoint selects the local daemon's nested `/remote` mount;
     // the SDK client fails closed on any non-loopback plaintext host.
     let local_daemon_target = args.endpoint.starts_with("http://");
@@ -292,29 +258,19 @@ fn build_client(args: &RemoteAuthorityArgs) -> Result<EnrolledRemoteClient> {
             message: "Remote Brain --trust-root-file applies only to HTTPS endpoints".to_owned(),
         });
     }
-    let credential =
-        std::fs::read(&args.credential_file).map_err(|error| TraceDecayError::File {
-            message: format!("failed to read Remote Brain credential file: {error}"),
-            path: args.credential_file.display().to_string(),
-        })?;
+    let credential = read_remote_bytes(&args.credential_file, "credential")?;
     let timeout = Duration::from_secs(args.timeout_secs);
     if local_daemon_target {
         return EnrolledRemoteClient::new_local_daemon(&args.endpoint, credential, timeout)
             .map_err(map_remote_client_error);
     }
     match &args.trust_root_file {
-        Some(path) => {
-            let pem = std::fs::read(path).map_err(|error| TraceDecayError::File {
-                message: format!("failed to read Remote Brain trust-root file: {error}"),
-                path: path.display().to_string(),
-            })?;
-            EnrolledRemoteClient::new_with_root_certificate(
-                &args.endpoint,
-                credential,
-                timeout,
-                pem,
-            )
-        }
+        Some(path) => EnrolledRemoteClient::new_with_root_certificate(
+            &args.endpoint,
+            credential,
+            timeout,
+            read_remote_bytes(path, "trust-root")?,
+        ),
         None => EnrolledRemoteClient::new(&args.endpoint, credential, timeout),
     }
     .map_err(map_remote_client_error)
@@ -340,38 +296,25 @@ fn read_protocol_request<T: DeserializeOwned>(path: &Path) -> Result<RemoteProto
     })
 }
 
+pub(crate) fn emit_remote<T: Serialize>(
+    value: &T,
+    json: bool,
+    human: impl FnOnce(&T) -> String,
+) -> Result<()> {
+    let output = if json {
+        canonical_json_line(value)?
+    } else {
+        human(value)
+    };
+    print!("{output}");
+    Ok(())
+}
+
 fn emit_protocol_response<T: Serialize>(
     response: &RemoteProtocolResponseV1<T>,
     json: bool,
 ) -> Result<()> {
-    if json {
-        print!("{}", canonical_json_line(response)?);
-    } else {
-        print!("{}", render_protocol_response(response));
-    }
-    protocol_exit_status(response)
-}
-
-/// Emits a query response with its coverage evidence, so a found/not-found
-/// answer is never read as complete while local captures have not replayed
-/// or the shard disclosed a degraded state.
-fn emit_query_response(
-    response: &RemoteProtocolResponseV1<RemoteQueryResultV1>,
-    local_spool: Option<&RemoteSpoolOperationalStatusV1>,
-    json: bool,
-) -> Result<()> {
-    if json {
-        print!("{}", canonical_json_line(response)?);
-    } else {
-        print!("{}", render_protocol_response(response));
-        if let Some(result) = query_payload(response) {
-            print!("{}", render_query_coverage(result, local_spool));
-        }
-    }
-    protocol_exit_status(response)
-}
-
-fn protocol_exit_status<T>(response: &RemoteProtocolResponseV1<T>) -> Result<()> {
+    emit_remote(response, json, render_protocol_response)?;
     match &response.result {
         Ok(_) => Ok(()),
         Err(problem) => Err(TraceDecayError::tool_refused(
@@ -389,9 +332,8 @@ fn protocol_exit_status<T>(response: &RemoteProtocolResponseV1<T>) -> Result<()>
 /// cannot answer leaves the wire's typed absence in place.
 fn caller_local_spool_evidence(
     profile: &ProfileRoot,
-    response: &RemoteProtocolResponseV1<RemoteQueryResultV1>,
+    payload: &RemoteQueryResultV1,
 ) -> Option<RemoteSpoolOperationalStatusV1> {
-    let payload = query_payload(response)?;
     if !matches!(
         payload.composition.pending_local,
         PendingLocalEvidenceV1::Unavailable {
@@ -407,20 +349,6 @@ fn caller_local_spool_evidence(
             | RemoteOperationalStatusReadV1::Unavailable,
         )
         | Err(_) => None,
-    }
-}
-
-fn query_payload(
-    response: &RemoteProtocolResponseV1<RemoteQueryResultV1>,
-) -> Option<&RemoteQueryResultV1> {
-    match &response.result {
-        Ok(envelope) => match &envelope.outcome {
-            ApplicationOutcome::Evidence(packet) => packet.payload.as_ref(),
-            ApplicationOutcome::Preview(_)
-            | ApplicationOutcome::Effect(_)
-            | ApplicationOutcome::Result(_) => None,
-        },
-        Err(_) => None,
     }
 }
 

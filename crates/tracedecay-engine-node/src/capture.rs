@@ -41,11 +41,12 @@ enum SourceInput {
 
 #[derive(Clone)]
 pub(crate) struct PreparedFile {
-    file: SanitizedCodeFileV1,
-    captured: Option<CodeIndexCapturedFileV1>,
+    pub(crate) file: SanitizedCodeFileV1,
+    pub(crate) rank: u32,
+    pub(crate) captured: Option<CodeIndexCapturedFileV1>,
     receipt: Option<SanitizationReceiptId>,
-    window: Option<SourceWindow>,
-    unchanged: bool,
+    pub(crate) window: Option<SourceWindow>,
+    pub(crate) unchanged: bool,
     digest: ContentDigest,
     bytes: usize,
     statements: Arc<[SourceSpan]>,
@@ -117,15 +118,8 @@ fn source_window(
 
 pub(crate) struct Capture {
     pub snapshot: SanitizedCodeSnapshotV1,
-    pub captured_files: Vec<CodeIndexCapturedFileV1>,
     pub source_windows: Vec<SourceWindow>,
-    pub presentation: Vec<FilePresentation>,
     pub prepared: BTreeMap<String, PreparedFile>,
-}
-
-pub(crate) struct FilePresentation {
-    pub rank: u32,
-    pub unchanged: bool,
 }
 
 pub(crate) fn owned_string(value: JsString<'_>, limit: usize) -> Result<String> {
@@ -214,9 +208,7 @@ pub(crate) fn capture(
         ComponentVersion::new(CODE_SOURCE_SANITIZER_VERSION_V1).map_err(native_error)?;
     let _scan = code_source_scan_batch();
     let mut roster = Vec::with_capacity(files.len());
-    let mut captured = Vec::with_capacity(files.len());
     let mut source_windows = Vec::new();
-    let mut presentation = Vec::with_capacity(files.len());
     let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
     let mut prepared = BTreeMap::new();
     let mut total = 0;
@@ -230,33 +222,37 @@ pub(crate) fn capture(
     ) in files.into_iter().enumerate()
     {
         control.checkpoint()?;
+        let rank = path_rank.unwrap_or(index as u32);
         let row = match input {
-            SourceInput::Read(source) => {
-                prepare(&path, &source, &repository, &registry, &sanitizer_revision)?
-            }
-            SourceInput::Retained(digest) => previous
-                .and_then(|files| files.get(&path))
-                .filter(|file| file.digest == digest)
-                .cloned()
-                .ok_or_else(|| {
-                    invalid_input("retained path and digest do not match the active generation")
-                })?,
+            SourceInput::Read(source) => prepare(
+                &path,
+                &source,
+                rank,
+                &repository,
+                &registry,
+                &sanitizer_revision,
+            )?,
+            SourceInput::Retained(digest) => PreparedFile {
+                rank,
+                ..previous
+                    .and_then(|files| files.get(&path))
+                    .filter(|file| file.digest == digest)
+                    .cloned()
+                    .ok_or_else(|| {
+                        invalid_input("retained path and digest do not match the active generation")
+                    })?
+            },
         };
         total += row.bytes;
         if total > MAX_SOURCE_BYTES {
             return Err(invalid_input("source exceeds the 8 MiB roster limit"));
         }
         roster.push(row.file.clone());
-        captured.extend(row.captured.clone());
         receipts.extend(row.receipt.clone());
         source_windows.extend(row.window.clone());
-        presentation.push(FilePresentation {
-            rank: path_rank.unwrap_or(index as u32),
-            unchanged: row.unchanged,
-        });
         prepared.insert(path, row);
     }
-    if captured.is_empty() {
+    if !prepared.values().any(|row| row.captured.is_some()) {
         return Err(invalid_input("the source roster has no admissible files"));
     }
     let receipts = receipts.into_iter().collect::<Vec<_>>();
@@ -276,9 +272,7 @@ pub(crate) fn capture(
             files: roster,
             omitted_sources: Vec::new(),
         },
-        captured_files: captured,
         source_windows,
-        presentation,
         prepared,
     })
 }
@@ -286,6 +280,7 @@ pub(crate) fn capture(
 fn prepare(
     path: &str,
     source: &str,
+    rank: u32,
     repository: &RepositoryId,
     registry: &StaticLanguageRegistry,
     sanitizer_revision: &ComponentVersion,
@@ -360,6 +355,7 @@ fn prepare(
         };
         Ok(PreparedFile {
             file,
+            rank,
             statements,
             captured: Some(captured),
             receipt: Some(receipt_id),
@@ -391,6 +387,7 @@ fn prepare(
         };
         Ok(PreparedFile {
             file,
+            rank,
             statements: Arc::default(),
             captured: None,
             receipt: None,
