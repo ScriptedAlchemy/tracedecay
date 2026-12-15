@@ -280,21 +280,9 @@ impl CompactFileResolutionV1 {
         file: &FileGenerationArtifactsV1,
         retain: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let owners = file
-            .artifacts
-            .chunks
-            .chunks
-            .iter()
-            .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
-            .chain(
-                file.artifacts
-                    .symbols
-                    .iter()
-                    .map(|symbol| &symbol.occurrence),
-            );
         let mut owner_count = 0_usize;
         let mut owner_heaps = 0_usize;
-        for owner in owners {
+        for owner in file.symbol_occurrences() {
             owner_count = owner_count.checked_add(1).ok_or_else(|| {
                 CodeIndexProductionErrorV1::Contract("resolution owner count overflowed".to_owned())
             })?;
@@ -320,17 +308,21 @@ impl CompactFileResolutionV1 {
             .ok_or_else(|| {
                 CodeIndexProductionErrorV1::Contract("resolution clone bytes overflowed".to_owned())
             })?;
-        let workspace = super::resident_bytes::btree_bytes(
-            owner_count,
-            size_of::<&tracedecay_domain::SymbolOccurrenceId>(),
-        );
-        let bound = copy_bytes.checked_add(workspace).ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract("resolution clone workspace overflowed".to_owned())
-        })?;
+        let bound = owner_count
+            .checked_mul(size_of::<&tracedecay_domain::SymbolOccurrenceId>())
+            .and_then(|workspace| copy_bytes.checked_add(workspace))
+            .ok_or_else(|| {
+                CodeIndexProductionErrorV1::Contract(
+                    "resolution clone workspace overflowed".to_owned(),
+                )
+            })?;
         retain(u64::try_from(bound).map_err(|_| {
             CodeIndexProductionErrorV1::Contract("resolution clone bytes exceed u64".to_owned())
         })?)?;
-        let owners = super::graph_pages::owned_occurrences(file);
+        let mut owners = Vec::<&_>::with_capacity(owner_count);
+        owners.extend(file.symbol_occurrences());
+        owners.sort_unstable();
+        owners.dedup();
         let mut graph_owners = Vec::with_capacity(owners.len());
         graph_owners.extend(owners.into_iter().cloned());
         let facts = Self {
