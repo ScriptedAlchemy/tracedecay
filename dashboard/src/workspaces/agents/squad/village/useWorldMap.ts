@@ -37,8 +37,8 @@ export function useWorldMap(
   }, [graphRequest]);
   const graph = graphRequest && graphReading?.request === graphRequest ? graphReading.graph : undefined;
   const traffic = useMemo(() => observedTravel(people, entries, {
-    scope, checkoutId: value?.checkoutId ?? null,
-  }), [people, entries, scope, value?.checkoutId]);
+    scope, checkoutId: value?.checkoutId ?? null, branch: value?.branch ?? null,
+  }), [people, entries, scope, value?.checkoutId, value?.branch]);
   const world = useMemo(() => worldMap(entries, value, graph, traffic, scope), [entries, value, graph, traffic, scope]);
   const graphPending = !!graphRequest && finishedGraph !== graphRequest;
   const rechecking = graphPending && graphReading?.request.identity === graphRequest.identity;

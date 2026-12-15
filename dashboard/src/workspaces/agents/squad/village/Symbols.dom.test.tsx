@@ -144,6 +144,62 @@ it('removes the previous file when its refresh fails', async () => {
   expect(screen.queryByLabelText('Open local index')).toBeNull();
 });
 
+it('withdraws the room, working-file actions and checkout evidence when the reader disappears', async () => {
+  const show = vi.fn();
+  const props = { path: file.path, checkoutId: 'fixture', revision: 'rev', inspect: vi.fn(), show };
+  const readPlaces = vi.fn(async () => placePage(program));
+  const view = render(<Symbols {...props} readPlaces={readPlaces} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  expect(button('Inspect impact')).toBeTruthy();
+  expect(show.mock.lastCall?.[0]?.definition.id).toBe('main');
+  view.rerender(<Symbols {...props} />);
+  expect(screen.queryByText('Inspect impact')).toBeNull();
+  expect(screen.queryByText('nested()')).toBeNull();
+  expect(screen.queryByText(/Checkout snapshot/)).toBeNull();
+  expect(screen.getByText(/Source analysis is unavailable/)).toBeTruthy();
+  expect(show.mock.lastCall?.[0]).toBeUndefined();
+  view.rerender(<Symbols {...props} readPlaces={readPlaces} />);
+  expect(await screen.findByRole('button', { name: /^main src/ })).toBeTruthy();
+  expect(readPlaces).toHaveBeenCalledTimes(2);
+});
+
+it('discards local playback when a names-only workspace replaces the indexed survey', async () => {
+  const show = vi.fn();
+  const view = render(<Symbols allowLocalIndex path={file.path} revision={null} show={show} />);
+  fireEvent.click(button('Symbols'));
+  select('Open local index', program);
+  await screen.findByRole('searchbox');
+  select('Open recording', trace);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next event' }));
+  expect(screen.getByText('Recorded execution')).toBeTruthy();
+  view.rerender(<Symbols workspace path={file.path} revision={null} show={show} />);
+  expect(screen.queryByText('Recorded execution')).toBeNull();
+  expect(screen.queryByLabelText('Open recording')).toBeNull();
+  expect(screen.queryByLabelText('Open local index')).toBeNull();
+  expect(screen.getByText(/lists names only/)).toBeTruthy();
+  expect(show.mock.lastCall?.[0]).toBeUndefined();
+});
+
+it('clears an interrupted search when the reader is revoked without a change of address', async () => {
+  let finish!: (result: PlaceResult) => void;
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(() => new Promise(resolve => { finish = resolve; }));
+  const props = { checkoutId: 'fixture', revision: 'rev', show: vi.fn() };
+  const view = render(<Symbols {...props} readPlaces={readPlaces} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'nested' } });
+  fireEvent.click(button('Find'));
+  view.rerender(<Symbols {...props} />);
+  expect(readPlaces.mock.calls[0]![1].aborted).toBe(true);
+  expect(screen.queryByRole('status')).toBeNull();
+  await act(async () => finish({ ...address, state: 'search', hits: [], next: null, limitations: [] }));
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.queryByText(/Partial search/)).toBeNull();
+  view.rerender(<Symbols {...props} readPlaces={readPlaces} />);
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'main' } });
+  expect(button('Find').hasAttribute('disabled')).toBe(false);
+});
+
 it('binds each sign to its visible floor, keeps the floor on return and removes it on exit', async () => {
   const source = program.files[0]!;
   const definitions = Array.from({ length: 8 }, (_, i) => ({

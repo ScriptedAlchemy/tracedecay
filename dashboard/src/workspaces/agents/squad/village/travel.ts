@@ -1,4 +1,5 @@
 import type { RepositoryEntry } from '../model.ts';
+import { outcomeOf } from './activity.ts';
 import type { Resident } from './residents.ts';
 
 export type TravelAction = 'read' | 'search' | 'edit';
@@ -49,7 +50,7 @@ function plotAt(path: string, entries: readonly Entry[]) {
  * There is no incremental counter: refresh, replay and repeated snapshots give
  * the same result. A journey is evidence of movement, not a dependency edge. */
 export function observedTravel(people: readonly Pick<Resident, 'actor'>[], entries: readonly Entry[],
-  context: { scope: string; checkoutId: string | null }): TravelSummary {
+  context: { scope: string; checkoutId: string | null; branch: string | null }): TravelSummary {
   const visits = new Map<string, number>();
   const routes = new Map<string, { from: string; to: string; count: number; actions: ReturnType<typeof actions> }>();
   const totals = actions();
@@ -67,7 +68,7 @@ export function observedTravel(people: readonly Pick<Resident, 'actor'>[], entri
     // timeline. Keep the known visits, but do not join any endpoints across it.
     let unsafeOrder = copies.some((actor) => actor.historyIncomplete === true);
     const owned = !!actorId.trim() && !!context.scope && !!context.checkoutId
-      && copies.every((actor) => actor.checkout?.id === context.checkoutId);
+      && copies.every((actor) => actor.checkout?.id === context.checkoutId && actor.checkout.branch === context.branch);
     function add(id: string, at: string, checkout: string | null, action: TravelAction | undefined,
       paths: readonly string[], completed: boolean, source: 'file' | 'tool') {
       const time = Date.parse(at);
@@ -100,7 +101,7 @@ export function observedTravel(people: readonly Pick<Resident, 'actor'>[], entri
         const access = tool.fileAccess;
         // A missing target, failed operation or non-file tool still interrupts
         // continuity: the next known target cannot be joined across that gap.
-        add(tool.id, tool.at, tool.checkoutId, access?.kind, access?.paths ?? [], tool.status === 'completed', 'tool');
+        add(tool.id, tool.at, tool.checkoutId, access?.kind, access?.paths ?? [], outcomeOf(tool) === 'completed', 'tool');
       }
     }
     const ordered = [...events.values()].sort((a, b) => a.at - b.at);

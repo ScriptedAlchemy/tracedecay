@@ -36,8 +36,8 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   const [term, setTerm] = useState('');
   const [searched, submitted] = useState('');
   const live = source !== undefined;
-  const connected = !!readPlaces && !!checkoutId && revision !== undefined;
-  const offline = allowLocalIndex && !readPlaces && !workspace;
+  const connected = !!readPlaces && !!checkoutId && revision !== undefined && !workspace;
+  const offline = !!allowLocalIndex && !readPlaces && !workspace;
   const filePath = source ?? path;
   const [error, fail] = useState('');
   const [busy, reading] = useState(false);
@@ -218,24 +218,21 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     if (!open || !live || !journey || !checkoutId || revision === undefined || !file || !definition) return;
     journey.place({ path: file.path, checkoutId, head: revision, digest: file.digest, definition: definition.id });
   }, [open, live, journey, checkoutId, revision, file, definition]);
-  useEffect(() => {
-    if (!open) return;
-    if (connected) {
+  useLayoutEffect(() => {
+    // A reader or survey can be withdrawn without a change of path or HEAD.
+    // Keep only a local index while moving between its own file doors.
+    cancelRequest();
+    if (!offline || live) {
       clearDirectory();
       found(undefined);
       setTerm('');
-      if (path) void openFile(path, undefined, returning.current);
     }
+    if (open && connected && path) void openFile(path, undefined, returning.current);
     return () => pending.current?.abort();
-  }, [open, path, checkoutId, revision, readPlaces]);
+  }, [open, path, checkoutId, revision, readPlaces, connected, offline]);
   function close() {
     returning.current = undefined;
     journey?.place(undefined);
-    cancelRequest();
-    if (connected) {
-      clearDirectory();
-      found(undefined);
-    }
     toggle(false);
     button.current?.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
   }

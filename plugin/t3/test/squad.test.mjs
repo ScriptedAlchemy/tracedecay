@@ -1578,7 +1578,9 @@ test('a project root update leaves a later journey intact across change pages an
     ]);
     assert.match(gaps.join(' '), /checkout/i);
     const plots = ['old', 'src', 'test'].map(path => ({ path, folder: true }));
-    const journey = observedTravel([{ actor }], plots, { scope: 'project', checkoutId: actor.checkout.id });
+    const journey = observedTravel([{ actor }], plots, {
+      scope: 'project', checkoutId: actor.checkout.id, branch: actor.checkout.branch,
+    });
     assert.equal(journey.unqualified, 1);
     assert.deepEqual(journey.routes.map(({ from, to }) => [from, to]), [['src', 'test']]);
   }
