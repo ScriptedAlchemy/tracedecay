@@ -22,6 +22,7 @@ export type DistrictSite = {
   home?: HomeGate;
   facade?: HomeStyle;
   warning?: boolean;
+  linkedPlots?: number;
 };
 
 export function streetStyle({ entry, home, facade, region }: DistrictSite) {
@@ -98,9 +99,13 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
 }
 
 export function regionStreet(project: TravelPlace, checkoutId: string, entries: readonly RepositoryEntry[],
-  row: number): DistrictSite[] {
-  return entries.map((entry, slot) => {
-    const lane = firstLane + laneSpacing * (2 * (row + Math.floor(slot / surveySize)) + 1);
+  firstRow: number, projectCount: number, occupied: number): DistrictSite[] {
+  // Survey pages are a transport boundary. Fill the next vacant doorstep
+  // in this project's lane before continuing on its next reserved terrace.
+  return entries.map((entry, index) => {
+    const slot = occupied + index;
+    const row = firstRow + Math.floor(slot / surveySize) * projectCount;
+    const lane = firstLane + laneSpacing * (2 * row + 1);
     const side = slot % 2 ? 1 : -1;
     return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
       label: project.label + ' · ' + entry.path, region: { project, entry },

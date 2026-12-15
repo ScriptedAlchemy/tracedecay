@@ -580,8 +580,14 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         const opened = visits.length;
         const walker = await street$.elementHandle();
         const departure = await renderedGate();
-        await button('Walk into ' + second.label, gate).click();
-        await street$.locator('[aria-label="Project street"]').waitFor();
+        await street$.focus();
+        await page.keyboard.down('ArrowUp');
+        try {
+          await street$.locator('[aria-label="Project street"]').waitFor();
+        } finally {
+          await page.keyboard.up('ArrowUp');
+        }
+        assert.equal(visits.length, opened, 'holding forward enters the street without switching workspaces');
         const across = await renderedGate();
         assert.equal(across.scene, departure.scene);
         assert.equal(across.actor, departure.actor);
