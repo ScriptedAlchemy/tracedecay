@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { expect, it } from 'vitest';
 import type { Actor, PullRequest } from '../model.ts';
-import { harbor, harborFleet, type Berth } from './harbor.ts';
+import { harbor, harborFleet, harborManifest, type Berth } from './harbor.ts';
 import { dispose } from './models.ts';
 import type { Resident } from './residents.ts';
 
@@ -54,6 +54,14 @@ it('keeps established vessels in place when a lower-ranked neighbor arrives or a
   const gone = show([resident('a', [pr('c')])]);
   expect(gone).toEqual({ c: inserted.c });
   dispose(root);
+});
+
+it('lists all eligible choices and distinguishes same-number PRs from different repositories', () => {
+  const people = [resident('a', [pr('1'), pr('2'), pr('3'), { ...pr('4'), key: '#1', scope: 'example/two' }])];
+  expect(harborManifest(people, checkout).map(item => item.label)).toEqual([
+    'PR #1 · example/one', 'PR #2', 'PR #3', 'PR #1 · example/two',
+  ]);
+  expect(harborFleet(people, checkout, '4').map(item => item.id)).toEqual(['4', '1', '2']);
 });
 
 it('brings a visited overflow PR into only the berth it displaces', () => {

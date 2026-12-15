@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
-import { departingLane, frameWalk, districtPlaces, districtRoute, streetCamera } from './coastalDistrict.ts';
+import { departingLane, frameWalk, districtPlaces, districtRoute, regionStreet, streetCamera, surveySize } from './coastalDistrict.ts';
 import { walkCourse } from './threadTravel.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
@@ -80,6 +80,17 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
   street.update(sites, []);
   street.focus(center, '');
   expect(scene.getObjectByName('changed-file-flag')).toBeUndefined();
+  // A changing graph sample must not move the file or leave stale lamps.
+  const first = sites[0]!;
+  const mounted = () => scene.getObjectByName(first.key)!;
+  const originalPosition = mounted().position.clone();
+  for (const links of [1, 7, 0]) {
+    street.update([{ ...first, linkedPlots: links }, ...sites.slice(1)], []);
+    street.focus(center, first.key);
+    expect(mounted().getObjectsByProperty('name', 'linked-doorstep')).toHaveLength(Math.min(4, links));
+    expect(mounted().position).toEqual(originalPosition);
+    expect(mounted().getObjectByName('mill')).toBeDefined();
+  }
   const freed = vi.fn();
   for (const g of geometry) g.addEventListener('dispose', freed);
   street.focus(new T.Vector3(0, 0, 100), '');
@@ -227,6 +238,60 @@ it('pans along the street with the player visible while a departing address lose
         if (done) break;
       }
     }
+  } finally {
+    street.release();
+    kit.close();
+    dispose(scene);
+  }
+});
+
+it('fills neighboring doors across folder reads while keeping each visiting checkout on its own streets', async () => {
+  const project = { id: 'east', label: 'Same', group: 'Team' };
+  const west = { ...project, id: 'west' };
+  const folders = ['packages', 'packages/api', 'packages/api/src'].map(path => ({
+    path, folder: true, files: 24, changed: 0, extension: '',
+  }));
+  const files = Array.from({ length: surveySize }, (_, i) => ({
+    path: 'packages/api/src/' + i + '.ts', folder: false, files: 1, changed: 0, extension: '.ts',
+  }));
+  const doors = folders.flatMap((entry, i) => regionStreet(project, 'tree', [entry], 1, 2, i));
+  const more = regionStreet(project, 'tree', files, 1, 2, doors.length);
+  const other = regionStreet(west, 'other', files, 2, 2, 0);
+  const sites = [...doors, ...more, ...other];
+  expect(new Set(sites.map(site => [site.x, site.z].join())).size).toBe(sites.length);
+  expect(new Set(sites.slice(0, surveySize).map(site => site.lane)).size).toBe(1);
+  expect(sites[surveySize]!.lane).toBeGreaterThan(other[0]!.lane);
+  expect(sites.slice(0, surveySize)).toEqual(regionStreet(project, 'tree',
+    [...folders, ...files].slice(0, surveySize), 1, 2, 0));
+
+  const bytes = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const kit = streetKit();
+  await kit.load();
+  const scene = new T.Scene();
+  const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
+  try {
+    const first = doors[0]!;
+    const at = new T.Vector3(first.x, first.y, first.z);
+    street.update([first], []);
+    street.focus(at, first.key);
+    const house = scene.getObjectByName(first.key);
+    expect(house).toBeDefined();
+    street.update(sites, []);
+    street.focus(at, first.key);
+    expect(scene.getObjectByName(first.key)).toBe(house);
+    scene.updateMatrixWorld(true);
+    for (const site of [...doors, more[0]!]) {
+      const road = districtRoute(site);
+      const { at } = road.position({ path: site.key, side: 0, facing: 1, distance: road.length });
+      expect(at.toArray()).toEqual([site.x, site.y, site.z]);
+      const ray = new T.Raycaster(at.add(new T.Vector3(0, .5, 0)), new T.Vector3(0, 0, site.side));
+      const hit = ray.intersectObject(scene.getObjectByName(site.key)!)[0];
+      expect(hit?.distance).toBeGreaterThan(.6);
+      expect(hit?.distance).toBeLessThan(1.4);
+    }
+    street.update(other, []);
+    expect(scene.getObjectByName(first.key)).toBeUndefined();
   } finally {
     street.release();
     kit.close();

@@ -1,22 +1,35 @@
 import { CatmullRomCurve3, MathUtils, Vector3 } from 'three';
 import type { WalkPose } from './walkRoad.ts';
 import { pierHeight } from './springPier.ts';
-import { bank, river, plunge, landing as dock, stairs, upper, plaza, hallLanding, deck, parapet, stairHeight, type Look } from './springRoutes.ts';
+import { millLane, bank, river, plunge, landing as dock, stairs, upper, plaza, hallLanding, deck, parapet, stairHeight, type Look } from './springRoutes.ts';
+
+function orbit(x: number, y: number, z: number, angle: number, pitch: number, radius: number, fov: number) {
+  const reach = Math.cos(pitch) * radius;
+  return {
+    x: x - Math.sin(angle) * reach,
+    y: y - Math.sin(pitch) * radius,
+    z: z + Math.cos(angle) * reach,
+    angle, pitch, fov,
+  };
+}
+
+export function districtOverlook(at: Vector3, offset: number, aspect: number, look: Look) {
+  // Look along the open lane. At either doorstep swing back toward its center
+  // so dragging the view cannot put the nearest sign between us and the walker.
+  const angle = -Math.PI / 2 - offset * .22 + look.yaw * .4;
+  const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
+  return orbit(at.x, at.y + .8, at.z, angle, -.87 + look.pitch * .7, 16 + 2 * portrait, 50 + 16 * portrait);
+}
 
 export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: Look, arrival = 0) {
   const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
   if (look?.view) {
-    const above = look.view === 'overlook';
-    const angle = (above ? 0.32 : 0.08) + look.yaw;
-    const pitch = Math.min(above ? -0.16 : -0.075, (above ? -0.55 : -0.285) + look.pitch);
-    const radius = above ? 32 + 4 * portrait : 12.5 + 8 * portrait;
-    const reach = Math.cos(pitch) * radius;
-    return {
-      x: (above ? 3 : 6.25) - Math.sin(angle) * reach,
-      y: (above ? 2.45 : 0.74) - Math.sin(pitch) * radius,
-      z: (above ? -7.4 : -4.75) + Math.cos(angle) * reach,
-      angle, pitch, fov: (above ? 45 : 49) + 22 * portrait,
-    };
+    if (look.view === 'overlook') {
+      return orbit(-1 + 4 * portrait, 2.3, -4.5, -.55 + look.yaw,
+        Math.min(-.16, -.49 + look.pitch), 37 + 3 * portrait, 46 + 21 * portrait);
+    }
+    return orbit(6.25, .74, -4.75, .08 + look.yaw, Math.min(-.075, -.285 + look.pitch),
+      12.5 + 8 * portrait, 49 + 22 * portrait);
   }
   // Along the east quay the tower is immediately behind the traveller.
   // Slide over the channel to frame both the spring and the water below it.
@@ -35,7 +48,7 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
   const limit = Math.asin(MathUtils.clamp((at.x + clearance) / back, -1, 1));
   const constrained = Math.min(bearing, limit);
   const blend = MathUtils.smoothstep(-at.z, 1, 2.6) * (1 - MathUtils.smoothstep(-at.z, 8, 9.4));
-  const free = MathUtils.lerp(bearing, constrained, blend * (1 - MathUtils.smoothstep(at.x, 2, 3)));
+  const free = MathUtils.lerp(bearing, constrained, blend * MathUtils.smoothstep(at.x, -8, -5) * (1 - MathUtils.smoothstep(at.x, 2, 3)));
   const angle = MathUtils.lerp(free, yaw + (look?.yaw ?? 0) * 0.45, crossing);
   const tilt = (look?.pitch ?? 0) * (1 - 0.67 * crossing);
   const height = 1.68 + 0.33 * portrait - tilt * 3.8;
@@ -81,7 +94,7 @@ const paths = {
   pier: [[0, 0], [0, -3.3], [0.35, -4.95], [1.32, -5.7], [2.25, -5.7], [3.96, -5.7]],
   cottage: [...crossing, [12.1, -7.7], [12.84, -7.7]],
   forge: [...upperLane, [upper.x, -24.5]],
-  mill: [...upperLane, [-6.93, -23.86], [-9.75, -24], [-10.9, -24.5]],
+  mill: millLane,
   dock: [...crossing, [11.59, -7.41], [12.12, -6.21], [12.37, -3.2], [12.64, 1.1],
     [12.36, 2.86], [11.39, dock.center], [river.right, dock.center], [9.38, 3.25], [9.23, 2.34]],
   falls: [...crossing, [11.32, -8.11], [11.42, -9.6], [11.42, -13.6], [11.48, -17.3],
@@ -92,7 +105,8 @@ export type Address = keyof typeof paths;
 export const addresses = Object.keys(paths) as Address[];
 
 export function coastalRoute(path: Address) {
-  const curve = new CatmullRomCurve3(paths[path].map(([x, z]) => new Vector3(x, 0, z)));
+  const points = paths[path];
+  const curve = points instanceof CatmullRomCurve3 ? points : new CatmullRomCurve3(points.map(([x, z]) => new Vector3(x, 0, z)));
   const span = curve.getLength();
   const length = span / 16;
   const crosses = path === 'observatory' || path === 'cottage' || path === 'falls' || path === 'dock';
@@ -135,7 +149,8 @@ export function coastalRoute(path: Address) {
     if (path === 'pier') at.y = floor(at.x, at.z);
     const ahead = curve.getPointAt(Math.min(1, t + 1.4 / span));
     const behind = curve.getPointAt(Math.max(0, t - 1.3 / span));
-    const yaw = path === 'workshop' ? -0.23 * MathUtils.smoothstep(t, 0, 1)
+    const yaw = path === 'mill' ? Math.atan2(ahead.x - behind.x, behind.z - ahead.z) * MathUtils.smoothstep(t, 0, .12)
+      : path === 'workshop' ? -0.23 * MathUtils.smoothstep(t, 0, 1)
       : Math.atan2(ahead.x - behind.x, behind.z - ahead.z) * MathUtils.smoothstep(t, 0, 0.45);
     // Turn toward the pool as the lane ends, keeping the way back on the same street.
     const turn = path === 'falls' ? MathUtils.smoothstep(t, 0.84, 1) : 0;

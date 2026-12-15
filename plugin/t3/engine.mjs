@@ -323,6 +323,16 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     relevant: { matched, omitted: relevantOmitted, prefix } };
 }
 
+function qualifyDefinitions(path, entries, facts) {
+  const declarations = Map.groupBy(facts.symbols.filter(row => row.path === path), row => row.name);
+  for (const entry of entries) {
+    const matches = declarations.get(entry.name);
+    if (!matches || matches.length < 2) continue;
+    const onLine = matches.filter(row => row.startLine === entry.line);
+    if (onLine.length === 1) entry.qualifiedName = onLine[0].qualifiedName;
+  }
+}
+
 function bounded(value) {
   for (const list of [value.symbols, value.callers, value.tests, value.importers ?? []]) {
     let bytes = 0;
@@ -1158,7 +1168,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
     for (const rows of [impact.symbols, impact.callers, impact.tests]) {
       for (const row of rows) row.sha256 = current.roster.get(row.path);
     }
-    // A static import alone is neither a call nor proof of test coverage.
+    if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
     const importers = moduleFacts && importingModules(input.path, moduleFacts, checked, current.indexed.sourceWindows);
     return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree, digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });

@@ -80,13 +80,16 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     invoke: (identity, operation, input, options) =>
       window.villageRead(identity, operation.localId, input, options.scope),
   };
+  const sourceDialog = () => h(WorkspaceSourceDialog, {
+    threadRef, projectId, cwd: window.owner.thread.worktreePath ?? workspaceRoot,
+  });
   function Conversation() {
     const { approvals } = derivePendingThreadRequests(window.owner);
     return h('section', { 'data-workspace-area': 'conversation' },
       h('div', { 'data-chat-thread-key': scopedThreadKey(threadRef) },
         h(TimelineRowCtx, { value: { respondingRequestIds: [], canOperateThread: false } },
           approvals.map(approval => h(TimelinePendingApprovalRow, { key: approval.requestId, approval })))),
-      h(WorkspaceSourceDialog, { threadRef, projectId, cwd: window.owner.thread.worktreePath ?? workspaceRoot }));
+      sourceDialog());
   }
   if (projectRelease) {
     const { usePageActions } = await import('~/components/plugins/usePluginPageRequestActions');
@@ -180,7 +183,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
       enabled ? workspaceRuntimeRequestGeneration(config, scope, entry) : null);
     return h(Fragment, null,
       h(FeatureClientProvider, { client }, h(Component, { ...props, operatorActivity: signals.activity })),
-      h(WorkspaceSourceDialog, { threadRef, projectId, cwd: workspaceRoot }));
+      sourceDialog());
   }
   // This two-view fixture uses browser history and T3 request focus without mounting the app router.
   function renderRoute() {

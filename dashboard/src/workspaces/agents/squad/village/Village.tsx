@@ -24,10 +24,11 @@ import './Village.css';
 const CoastalWalk = lazy(() => import('./CoastalWalk.tsx'));
 
 interface VillageProps {
+  hidden?: boolean;
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onShowRequests?: (trigger: HTMLButtonElement) => void;
+  onShowRequests?: (trigger: HTMLButtonElement, actorId?: string) => void;
   requestTriggerRef?: RefCallback<HTMLButtonElement>;
   controls?: ReactNode;
   drawerOpen?: boolean;
@@ -121,6 +122,7 @@ function Icon({ name }: { name: keyof typeof icons }) {
 }
 
 export function Village({
+  hidden = false,
   streets,
   selectedId,
   onSelect,
@@ -558,6 +560,7 @@ export function Village({
     <>
       <div
         ref={town}
+        hidden={hidden}
         className="td-town"
         data-ready={ready}
         data-world="true"
@@ -646,7 +649,7 @@ export function Village({
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
               visit={id => { leaveStreet(); if (selectedId !== id) follow(id); }}
               visitBoat={id => { leaveStreet(); visit(id); }} inspect={inspect}
-              requests={onShowRequests ? event => onShowRequests(event.currentTarget) : undefined} discriminators={discriminators} />
+              requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
           {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
           {!onFoot && <>
@@ -657,6 +660,7 @@ export function Village({
           )}
           <div className="td-town-title">
             <strong>Bramblewick</strong>
+            {live && !replay && <span>Village overview</span>}
             {hostActor && targetActor && action && (
               <span className="td-town-operator">
                 {atWork && operatorScope

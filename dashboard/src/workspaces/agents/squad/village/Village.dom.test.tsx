@@ -3,10 +3,13 @@ import userEvent from '@testing-library/user-event';
 import { type ComponentProps, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Actor, OpenIssues, ToolObservation } from '../model.ts';
+import { SquadView } from '../SquadView.tsx';
+import { addresses, coastalRoute } from './coastalRoutes.ts';
 import { Village } from './Village.tsx';
 import { mountWorld } from './world.ts';
 
 const scene = vi.hoisted(() => ({
+  streets: vi.fn(() => ({ seed: 12, renderer: {}, wake() {}, release() {} })),
   visit: vi.fn(),
   presence: vi.fn(),
   update: vi.fn(),
@@ -17,6 +20,13 @@ const scene = vi.hoisted(() => ({
   close: vi.fn(),
 }));
 vi.mock('./world.ts', () => ({ mountWorld: vi.fn(() => scene) }));
+
+vi.mock('./coastalScene.ts', () => ({
+  coastalScene: () => ({
+    updateDistrict: () => addresses.map(coastalRoute),
+    room() {}, position() {}, cast() {}, moor() {}, close() {},
+  }),
+}));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -245,6 +255,38 @@ function villageFixture() {
 
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+it('keeps the same Overlook and walker when checking the squad map and roster', async () => {
+  const props = villageFixture();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+  const model = {
+    scope: 'garden', actors: props.streets.flat().map(row => row.actor), requests: [], operations: [],
+    coverage: { actors: 'complete', operations: 'complete', requests: 'complete', stale: false, reasons: [] } as const,
+  };
+  const { container } = render(<SquadView model={model} selectedId={null} onSelect={props.onSelect}
+    projectWork={{ startOnFoot: true }} />);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const canvas = container.querySelector('canvas');
+  const overlook = within(walk).getByRole('button', { name: 'Overlook' });
+  fireEvent.click(overlook);
+  expect(overlook.getAttribute('aria-pressed')).toBe('true');
+  const deployment = within(screen.getByRole('toolbar', { name: 'Squad display' })).getByRole('button', { name: 'Map' });
+  expect(deployment.textContent).toBe('Squad Map');
+  fireEvent.click(deployment);
+  expect(screen.queryByRole('group', { name: 'Walk Bramblewick' })).toBeNull();
+  click('Agents');
+  expect(screen.getByRole('region', { name: 'Agent roster' })).toBeTruthy();
+  click('Close details');
+  click('Village');
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(overlook.getAttribute('aria-pressed')).toBe('true');
+  click('Map overview');
+  expect(screen.getByText('Village overview')).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Walk Bramblewick' }));
+  click('Residents');
+  expect(screen.getByRole('region', { name: 'Agent roster' })).toBeTruthy();
+  expect(container.querySelector('canvas')).toBe(canvas);
+});
 
 async function openReplay() {
   const button = screen.getByRole('button', { name: 'Replay' });

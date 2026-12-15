@@ -132,6 +132,24 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   assert.deepEqual(legacy.tests.map(item => item.name), ['checks']);
 });
 
+test('file impact identifies colliding methods only at unique source lines', async t => {
+  const { root, reader } = await fixture(t);
+  const path = 'src/library.ts';
+  await writeFile(join(root, path), [
+    'export class Writer { run() {} }',
+    'export class Reader { run() {} }',
+    'class A { stop() {} } class B { stop() {} }',
+  ].join('\n'));
+  const whole = await reader.query(null, { path });
+  assert.equal(whole.selection, 'file');
+  const methods = whole.symbols.filter(row => row.name === 'run').sort((a, b) => a.line - b.line);
+  assert.deepEqual(methods.map(row => [row.line, row.qualifiedName]), [
+    [1, path + '::Writer::run'], [2, path + '::Reader::run'],
+  ]);
+  const shared = whole.symbols.filter(row => row.name === 'stop');
+  assert.deepEqual(shared.map(row => [row.line, row.qualifiedName]), [[3, undefined]]);
+});
+
 test('a TypeScript import by emitted .js name is evidence without a reaching call', async t => {
   const { root, run } = await fixture(t);
   const source = 'import { greet as alias } from "./defs.js";\nexport function caller() {}\n';
