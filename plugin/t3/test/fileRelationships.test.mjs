@@ -140,7 +140,9 @@ test('an edit outside the preview invalidates native callers and reaching tests 
     const focused = await query(queries[1]);
     assert.ok(focused.index.generation > outline.index.generation);
     assert.equal(focused.index.headCommit, outline.index.headCommit);
-    assert.equal(focused.selection.candidates[0].id, outline.nodes[0].id);
+    const declaration = outline.nodes.find(node => node.name === symbol.name && node.startLine === symbol.line);
+    assert.ok(declaration);
+    assert.equal(focused.selection.candidates[0].id, declaration.id);
     const page = await openPanel(t);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));

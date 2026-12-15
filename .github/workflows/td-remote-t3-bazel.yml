@@ -129,7 +129,7 @@ jobs:
         working-directory: dashboard
         run: |
           node_modules/.bin/tsc --noEmit
-          node_modules/.bin/vitest run src/workspaces/agents/squad --maxWorkers=2
+          node_modules/.bin/vitest run src/workspaces/agents/squad src/workspaces/agents/standaloneWorld.test.ts --maxWorkers=2
 
       - name: Verify graph, checkout lifetime and source ownership
         run: |
@@ -162,7 +162,7 @@ jobs:
       - name: Exercise the emitted web panels, selection and decision results in a browser
         run: |
           bash .github/tools/remote-canary/node-test.sh dashboard/scripts/bramblewick-blender/catalog.test.mjs \
-            plugin/t3/test/panel*.test.mjs \
+            plugin/t3/test/panel*.test.mjs plugin/t3/test/fileRelationships*.test.mjs \
             plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs \
             plugin/t3/test/adoptedConsumerPanel.test.mjs
 
