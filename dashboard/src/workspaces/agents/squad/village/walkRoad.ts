@@ -1,29 +1,15 @@
-import type { Plot } from './Repository.tsx';
-import type { WorldMap } from './worldmap.ts';
-
 export type WalkPose = { path: string; distance: number; side: number; facing: 1 | -1 };
 export type RoadBounds = { path: string; near: number; far: number; length: number };
 export type Road = RoadBounds & {
-  id?: string;
   constrainSide?: (distance: number, side: number) => number;
-  position?: (pose: WalkPose) => { yaw: number } | undefined;
 };
-
-export function walkOrigin(world: WorldMap, plots: readonly Plot[], slots: ReadonlyMap<string, number>) {
-  const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);
-  if (!origin || !plots.some(plot => plot.key === origin && plot.entry?.path === origin && plot.entry.files > 0)) return;
-  const slot = slots.get(origin);
-  if (slot !== undefined && Number.isSafeInteger(slot) && slot >= 0 && slot < 6) return origin;
-}
-
-export function roadBearing(road: Road) {
-  return road.position?.({ path: road.path, distance: 0, side: 0, facing: 1 })?.yaw;
-}
 
 const gateDepth = 0.014;
 
-export function walkZone(road: Road, distance: number) {
-  if (!distance) return 'Graph junction';
+export const square = 'Market square';
+
+export function walkZone(road: RoadBounds, distance: number) {
+  if (!distance) return square;
   if (distance >= road.length - gateDepth) return 'Gate';
   if (distance < road.near) return 'Approach';
   return distance <= road.far ? 'Bridge' : 'Courtyard';

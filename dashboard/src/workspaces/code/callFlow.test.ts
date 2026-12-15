@@ -39,3 +39,15 @@ it('preserves every destination and both directions on compact pages', () => {
     expect(new Set(pages.flat(2))).toEqual(new Set([...routes.incoming,...routes.outgoing]));
   }
 });
+
+it('keeps the same source locations under the pointer when edge order changes', () => {
+  const nodes = [{ id: 'pin' }, { id: 'junction' },
+    { id: 'a', file_path: 'src/queue.rs', start_line: 20 },
+    { id: 'b', file_path: 'src/queue.rs', start_line: 10 },
+  ].map(node => ({ ...node, name: node.id } as GraphNodeV1));
+  const edges = [edge('junction','a'), edge('junction','b')];
+  for (const order of [edges, [...edges].reverse()]) {
+    const junctions = callJunctions(denseGraph({ nodes, edges: order }, 'pin'));
+    expect(junctions.byId.get('junction')?.outgoing.map(beam => beam.to.id)).toEqual(['b','a']);
+  }
+});

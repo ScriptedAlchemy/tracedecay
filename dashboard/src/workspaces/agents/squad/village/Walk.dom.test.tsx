@@ -1,25 +1,19 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Walk, type WalkBookmark } from './Walk.tsx';
-import type { Plot } from './Repository.tsx';
-import { worldMap } from './worldmap.ts';
+import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
+import type { Plot } from './useSurvey.ts';
+import { districtPlaces, districtRoute, surveySize } from './coastalDistrict.ts';
+import { warningsByPlot, worldMap } from './worldmap.ts';
 
-const plots: Plot[] = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map((path) => ({
-  key: path,
-  label: path,
-  level: 0,
-  entry: { path, folder: false, extension: '.ts', files: 1, changed: 0 },
+const entries = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map(path => ({
+  path, folder: false, extension: '.ts', files: 1, changed: 0,
 }));
-const snapshot = { checkoutId: 'fixture', head: null };
-const graph = (origin: Plot) => worldMap(plots.map(plot => plot.entry!), snapshot, {
-  ...snapshot, state: 'partial', generation: 'fixture', observedAt: 1,
-  nodes: plots.map(plot => ({ id: plot.key, path: plot.key, kind: 'file' })),
-  edges: plots.filter(plot => plot !== origin).map(plot => ({ id: plot.key, source: origin.key,
-    target: plot.key, kind: 'imports', authority: 'module_resolved' })),
-  coverage: { filesListed: 3, filesIndexed: 3, unresolved: 0, truncated: false, limitations: [] },
-});
-const world = graph(plots[1]!);
-function mount(walkable = true) {
+const census = { entries, checkoutId: 'fixture', total: entries.length, largest: [] };
+const sites = districtPlaces([], census);
+const plots: Plot[] = sites.map(({ key, label, entry }) => ({ key, label, entry }));
+const streets = () => sites.map(districtRoute);
+
+function mount(start = streets) {
   const frames = new Map<number, FrameRequestCallback>();
   let id = 0;
   const view = document.defaultView!;
@@ -36,52 +30,42 @@ function mount(walkable = true) {
       frames.clear();
       callbacks.forEach((fn) => fn(time));
     });
-  const graphics = {
-    walk: () =>
-      plots.filter(p => walkable && p.key !== plots[1]!.key).map((p) => ({
-        path: p.key,
-        near: 0.25,
-        far: 0.75,
-        length: 1,
-        position: () => ({ yaw: Math.PI }),
-      })),
-    overview: vi.fn(),
-    step: vi.fn(),
-    paint: vi.fn(),
-    focus: vi.fn(),
-    turn: vi.fn(),
-    cast: vi.fn(),
-    close: vi.fn(),
-  };
+  const graphics = { overview: vi.fn(), step: vi.fn(() => 0), cast: vi.fn() };
   const bookmark: WalkBookmark = {};
   const visit = vi.fn();
   const props = {
-    graphics,
-    plots,
-    world,
-    bookmark,
-    visit,
+    graphics, plots, start, bookmark, visit,
     exit: vi.fn(),
     inspectable: true,
     residents: () => [],
     visitResident: vi.fn(),
+    boats: [],
+    review: {
+      enabled: false, available: false, pending: false, graph: undefined,
+      plots: warningsByPlot(entries, undefined), toggle: vi.fn(),
+    },
+    village: {
+      workspace: false, projects: false, shop: [], harbor: null,
+      graph: worldMap(entries, undefined, undefined),
+      symbols: () => null, gate: () => null, guide: () => undefined, arrive: vi.fn(),
+    },
   };
   const ui = render(
     <>
-      <Walk {...props} />
+      <GuidedWalk {...props} />
       <input />
     </>,
   );
-  const region = screen.getByRole('group', { name: 'Walk the repository' });
+  const region = screen.getByRole('group', { name: 'Walk Bramblewick' });
   return { ...ui, graphics, region, frames, bookmark, step, visit, props };
 }
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('releases the guided scene when every physical graph approach is withheld', () => {
-  const { region, bookmark, graphics, frames, unmount } = mount(false);
-  expect(region.dataset.zone).toBe('No walkable graph routes');
+it('releases the scene on unmount even when no footpaths were available', () => {
+  const { region, bookmark, graphics, frames, unmount } = mount(() => []);
+  expect(region.dataset.zone).toBe('No footpaths available');
   expect(bookmark.pose).toBeUndefined();
   fireEvent.keyDown(region, { key: 'ArrowUp' });
   expect(frames.size).toBe(0);
@@ -90,19 +74,21 @@ it('releases the guided scene when every physical graph approach is withheld', (
   expect(graphics.overview).toHaveBeenCalledOnce();
 });
 
-it('withdraws guided travel when the origin plot or its address disappears', () => {
-  const { props, bookmark, rerender, region, frames } = mount();
-  fireEvent.keyDown(region, { key: 'ArrowUp' });
-  for (const change of [
-    { plots: plots.filter(plot => plot !== plots[1]) },
-    { places: () => new Map([[plots[0]!.key, 0]]) },
-    { plots: plots.map(plot => plot !== plots[1] ? plot : { ...plot, entry: { ...plot.entry!, files: 0 } }) },
-  ]) {
-    rerender(<><Walk {...props} {...change} /><input /></>);
-    expect(region.dataset.zone).toBe('No walkable graph routes');
-    expect(bookmark.pose).toBeUndefined();
-    expect(frames.size).toBe(0);
-  }
+it('shows code warnings for the entry at the footpath and gate, then clears them on refresh', () => {
+  const { props, rerender } = mount();
+  const path = entries[0]!.path;
+  const review = { ...props.review, enabled: true, plots: warningsByPlot(entries, {
+    candidates: [{ id: 'fn', path, name: 'helper', startLine: 3 }],
+    unmounted: [{ path, manifest: 'package.json', ecosystem: 'npm', package: 'app' }],
+    limited: false,
+  }) };
+  rerender(<GuidedWalk {...props} review={review} />);
+  const label = '⚠ ' + path + ' · 1 unused candidate · 1 unmounted file';
+  expect(screen.getByRole('option', { name: label })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  expect(screen.getByRole('status').textContent).toContain(label);
+  rerender(<GuidedWalk {...props} />);
+  expect(screen.getByRole('status').textContent).not.toContain('⚠');
 });
 
 it('switches between the harbor and overlook without moving and returns to the street on arrow input', () => {
@@ -124,18 +110,18 @@ it('switches between the harbor and overlook without moving and returns to the s
   expect(harbor.getAttribute('aria-pressed')).toBe('false');
   expect(bookmark.pose!.distance).toBeGreaterThan(0);
   fireEvent.keyDown(region, { key: 'Escape' });
-  expect(props.exit).toHaveBeenCalledWith(start!.path);
+  expect(props.exit).toHaveBeenCalledOnce();
 });
 
-it('clears the viewpoint handler when refreshed graph routes become unavailable', () => {
+it('clears the viewpoint handler when refreshed streets become unavailable', () => {
   const { region, bookmark, graphics, frames, props, rerender } = mount();
   fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
   expect(bookmark.look?.view).toBe('harbor');
-  rerender(<Walk {...props} graphics={{ ...graphics, walk: () => [] }} />);
+  rerender(<GuidedWalk {...props} start={() => []} />);
   const rendered = graphics.step.mock.calls.length;
   fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
   fireEvent.keyDown(region, { key: 'ArrowUp' });
-  expect(region.dataset.zone).toBe('No walkable graph routes');
+  expect(region.dataset.zone).toBe('No footpaths available');
   expect(bookmark.look).toBeUndefined();
   expect(bookmark.pose).toBeUndefined();
   expect(graphics.step).toHaveBeenCalledTimes(rendered);
@@ -178,12 +164,12 @@ it('uses arrow keys to choose a road, walks to its gate and preserves the step t
   const saved = bookmark.pose;
   rerender(
     <>
-      <Walk {...props} plots={[...plots].reverse()} />
+      <GuidedWalk {...props} plots={[...plots].reverse()} start={() => streets().reverse()} />
       <input />
     </>,
   );
   expect(bookmark.pose).toEqual(saved);
-  rerender(<><Walk {...props} inspectable={false} /><input /></>);
+  rerender(<><GuidedWalk {...props} inspectable={false} /><input /></>);
   expect(screen.getByRole('status').textContent).toContain('Inspect files in a thread workspace');
   expect(screen.queryByRole('button', { name: 'Inspect file' })).toBeNull();
   fireEvent.keyDown(region, { key: 'Enter' });
@@ -194,48 +180,25 @@ it('uses arrow keys to choose a road, walks to its gate and preserves the step t
   expect(frames.size).toBe(0);
 });
 
-it('keeps the same fraction of the bridge crossed when both ends move', () => {
-  const { props, bookmark, step, region, rerender } = mount();
-  fireEvent.keyDown(region, { key: 'ArrowUp' });
-  const now = performance.now();
-  for (let i = 1; i <= 18; i++) step(now + i * 80);
-  fireEvent.keyUp(region, { key: 'ArrowUp' });
-  expect(region.dataset.zone).toBe('Bridge');
-  const fraction = (bookmark.pose!.distance - 0.25) / 0.5;
-  const walk = () => props.graphics.walk().map(r => ({ ...r, near: 0.5, far: 0.8 }));
-  rerender(<><Walk {...props} graphics={{ ...props.graphics, walk }} /><input /></>);
-  expect(region.dataset.zone).toBe('Bridge');
-  expect(bookmark.pose!.distance).toBeCloseTo(0.5 + fraction * 0.3);
+it('restores the same gate on a resized street without automatically opening the file', () => {
+  const { props, bookmark, region, rerender, visit } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  const longer = districtPlaces([], { ...census, total: entries.length + surveySize }, surveySize).map(districtRoute);
+  expect(longer[0]!.length).toBeGreaterThan(bookmark.pose!.distance);
+  rerender(<GuidedWalk {...props} start={() => longer} />);
+  expect(region.dataset.zone).toBe('Gate');
+  expect(bookmark.pose).toMatchObject({ path: plots[0]!.key, distance: longer[0]!.length });
+  expect(visit).not.toHaveBeenCalled();
 });
 
-it('discards travel and viewpoint when a different origin leads to the same destination', () => {
-  const { props, bookmark, region, rerender } = mount();
-  fireEvent.keyDown(region, { key: 'ArrowUp' });
-  fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
-  const path = bookmark.pose!.path;
-  expect(bookmark.pose!.distance).toBeGreaterThan(0);
-  const other = plots.find(plot => plot !== plots[1] && plot.key !== path)!;
-  rerender(<><Walk {...props} world={graph(other)} /><input /></>);
-  expect(bookmark.pose).toEqual({ path, distance: 0, side: 0, facing: 1 });
-  expect(bookmark.look).toBeUndefined();
-});
-
-it('keeps position but releases input on a new generation, and resets on a replacement edge', () => {
+it('stops and returns to the square when a refreshed street loses the chosen address', () => {
   const { props, bookmark, region, frames, rerender } = mount();
   fireEvent.keyDown(region, { key: 'ArrowUp' });
-  const start = bookmark.pose;
-  const next = { ...world, generation: 'next', routes: world.routes.map(route => ({
-    ...route, edges: route.edges.map(edge => ({ ...edge, id: 'new-' + edge.id })),
-  })) };
-  rerender(<><Walk {...props} world={next} /><input /></>);
-  expect(bookmark.pose).toEqual(start);
-  expect(frames.size).toBe(0);
-  fireEvent.keyUp(region, { key: 'ArrowUp' });
-  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(bookmark.pose!.distance).toBeGreaterThan(0);
   expect(frames.size).toBe(1);
-  const routes = next.routes.map(route => ({ ...route, edges: route.edges.map(edge => ({ ...edge, kind: 'calls' })) }));
-  rerender(<><Walk {...props} world={{ ...next, routes }} /><input /></>);
-  expect(bookmark.pose!.distance).toBe(0);
+  rerender(<GuidedWalk {...props} plots={plots.slice(1)} start={() => streets().slice(1)} />);
+  expect(bookmark.pose).toEqual({ path: plots[1]!.key, distance: 0, facing: 1, side: 0 });
+  expect(region.dataset.zone).toBe('Market square');
   expect(frames.size).toBe(0);
 });
 
@@ -243,25 +206,29 @@ it('keeps a held arrow moving on a refreshed road without switching to the overv
   const { region, graphics, bookmark, step, props, rerender } = mount();
   fireEvent.keyDown(region, { key: 'ArrowUp' });
   const start = bookmark.pose!.distance;
-  rerender(<><Walk {...props} plots={[...plots].reverse()} /><input /></>);
+  rerender(<><GuidedWalk {...props} plots={[...plots].reverse()} start={() => streets().reverse()} /><input /></>);
   step(performance.now() + 60);
   expect(bookmark.pose!.distance).toBeGreaterThan(start);
   expect(graphics.overview).not.toHaveBeenCalled();
   fireEvent.keyUp(region, { key: 'ArrowUp' });
 });
 
-it('returns to the selected map address from the guided street', () => {
-  const { bookmark, region, props } = mount();
-  expect(screen.queryByRole('button', { name: /^(Islands|Street)$/ })).toBeNull();
+it('remembers only an anonymous lane for the journey and leaves the map shortcut local to play', () => {
+  const { bookmark, region, props, rerender } = mount();
+  const journey = { switched: false, projectChanged: false, remember: vi.fn(), place: vi.fn() };
+  rerender(<GuidedWalk {...props} village={{ ...props.village, journey }} />);
   fireEvent.keyDown(region, { key: 'ArrowRight' });
   fireEvent.keyDown(region, { key: 'ArrowUp' });
   fireEvent.keyUp(region, { key: 'ArrowUp' });
   expect(bookmark.pose!.distance).toBeGreaterThan(0);
-  const path = bookmark.pose!.path;
+  const last = journey.remember.mock.lastCall![0];
+  expect(last.pose).toEqual({ ...bookmark.pose, path: 'departure' });
+  expect(last.lane).toMatchObject({ key: 'departure', x: sites[1]!.x, z: sites[1]!.z });
+  expect(last.lane.entry).toBeUndefined();
   fireEvent.keyDown(region, { key: 'm', metaKey: true });
   expect(props.exit).not.toHaveBeenCalled();
   fireEvent.keyDown(region, { key: 'm' });
-  expect(props.exit).toHaveBeenCalledWith(path);
+  expect(props.exit).toHaveBeenCalledOnce();
 });
 
 it('orbits only with a captured drag and recentres at a new destination', () => {
@@ -281,10 +248,10 @@ it('orbits only with a captured drag and recentres at a new destination', () => 
   const look = bookmark.look;
   expect(look?.yaw).toBeGreaterThan(0);
   pointer('pointermove', 90);
-  rerender(<Walk {...props} plots={[...plots].reverse()} />);
+  rerender(<GuidedWalk {...props} plots={[...plots].reverse()} start={() => streets().reverse()} />);
   expect(bookmark.pose).toEqual(pose);
   expect(bookmark.look).toEqual(look);
-  fireEvent.keyDown(screen.getByRole('group', { name: 'Walk the repository' }), { key: 'ArrowLeft' });
+  fireEvent.keyDown(screen.getByRole('group', { name: 'Walk Bramblewick' }), { key: 'ArrowLeft' });
   expect(bookmark.look).toBeUndefined();
 });
 
@@ -301,16 +268,16 @@ it('opens the character’s own agent details and retires the label when the thr
   const current = resident('current');
   const shop = resident('shop');
   const gate = resident('gate');
-  const residents = (plot: Plot) => plot === plots[1] ? [shop] : [gate];
-  rerender(<Walk {...props} traveller={current} residents={residents} visitResident={visitResident} />);
+  const village = { ...props.village, shop: [shop] };
+  rerender(<GuidedWalk {...props} village={village} traveller={current} residents={() => [gate]} visitResident={visitResident} />);
   for (const [role, person] of [['traveller', current], ['fox', shop], ['gate', gate]] as const) {
     fireEvent.click(screen.getByRole('button', { name: new RegExp(role + ' · ' + person.actor.threadId) }));
     expect(visitResident).toHaveBeenLastCalledWith(person.actor.id);
   }
   expect(screen.queryByRole('button', { name: /rabbit/ })).toBeNull();
-  rerender(<Walk {...props} />);
+  rerender(<GuidedWalk {...props} />);
   expect(screen.queryByRole('button', { name: /Visit Scout/ })).toBeNull();
-  expect(graphics.cast).toHaveBeenLastCalledWith([], undefined);
+  expect(graphics.cast).toHaveBeenLastCalledWith([], []);
 });
 
 function holdControl(name: string) {
@@ -323,7 +290,7 @@ function holdControl(name: string) {
   };
 }
 
-it('keeps the keyboard hold when a pointer releases during verification of the chosen road', () => {
+it('keeps the keyboard hold when a pointer releases after a street refresh', () => {
   const { region, bookmark, props, rerender, step, frames } = mount();
   const pointer = holdControl('Walk forward');
   fireEvent.keyDown(region, { key: 'ArrowRight' });
@@ -336,13 +303,12 @@ it('keeps the keyboard hold when a pointer releases during verification of the c
   expect(bookmark.pose!.distance).toBe(distance);
   expect(frames.size).toBe(1);
   const [previousFrame] = frames.values();
-  rerender(<><Walk {...props} checking /><input /></>);
+  rerender(<><GuidedWalk {...props} start={() => streets()} /><input /></>);
   act(() => previousFrame!(performance.now() + 50));
   expect(bookmark.pose!.distance).toBe(distance);
-  expect(frames.size).toBe(0);
+  expect(frames.size).toBe(1);
   pointer('pointerup', 1);
   pointer('lostpointercapture', 1);
-  rerender(<><Walk {...props} plots={[...plots]} /><input /></>);
   expect(document.activeElement).toBe(region);
   expect(frames.size).toBe(1);
   step(performance.now() + 50);
@@ -371,19 +337,18 @@ it('releases only the matching pointer and ignores duplicate releases after canc
   expect(graphics.step).not.toHaveBeenCalled();
 });
 
-it('does not resume a pointer released during verification or restart on an unrelated release', () => {
+it('does not resume a released pointer after refreshing the street or an unrelated release', () => {
   const { region, props, rerender, frames, step } = mount();
   const pointer = holdControl('Walk forward');
   pointer('pointerdown', 7);
-  rerender(<><Walk {...props} checking /><input /></>);
   pointer('pointerup', 7);
-  rerender(<><Walk {...props} /><input /></>);
+  rerender(<><GuidedWalk {...props} start={() => streets()} /><input /></>);
   expect(frames.size).toBe(0);
   fireEvent.keyDown(region, { key: 'ArrowDown' });
   const now = performance.now();
   step(now + 50);
   step(now + 100);
-  expect(region.dataset.zone).toBe('Graph junction');
+  expect(region.dataset.zone).toBe('Market square');
   expect(frames.size).toBe(0);
   pointer('lostpointercapture', 7);
   expect(frames.size).toBe(0);

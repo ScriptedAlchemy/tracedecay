@@ -2,6 +2,7 @@
 ///
 /// Parses TypeScript (.ts, .tsx) and JavaScript (.js, .jsx) source files and
 /// emits nodes and edges for the code graph.
+use std::collections::HashSet;
 use std::time::Instant;
 
 use tree_sitter::{Node as TsNode, Tree};
@@ -42,6 +43,8 @@ struct ExtractionState<'s> {
     nodes: Vec<Node>,
     edges: Vec<Edge>,
     unresolved_refs: Vec<UnresolvedRef>,
+    // Resolve after visiting the file so a declaration below its use works.
+    value_uses: Vec<ValueUse<'s>>,
     errors: Vec<String>,
     imports: Vec<ExtractedImportEvidenceV1>,
     typescript_types: Vec<ExtractedTypeScriptTypeRowV1>,
@@ -54,6 +57,13 @@ struct ExtractionState<'s> {
     in_export: bool,
 }
 
+struct ValueUse<'s> {
+    owner: String,
+    name: &'s str,
+    line: u32,
+    column: u32,
+}
+
 impl<'s> ExtractionState<'s> {
     fn new(file_path: &str, source: &'s str) -> Self {
         let timestamp = crate::common::unix_timestamp_secs();
@@ -61,6 +71,7 @@ impl<'s> ExtractionState<'s> {
             nodes: Vec::new(),
             edges: Vec::new(),
             unresolved_refs: Vec::new(),
+            value_uses: Vec::new(),
             errors: Vec::new(),
             imports: Vec::new(),
             typescript_types: Vec::new(),
@@ -69,6 +80,52 @@ impl<'s> ExtractionState<'s> {
             source: source.as_bytes(),
             timestamp,
             in_export: false,
+        }
+    }
+
+    /// Only admit known module bindings. A callback value is evidence of
+    /// use, but cannot establish that the receiver ever invoked it.
+    fn resolve_value_uses(&mut self, file_id: &str) {
+        if self.value_uses.is_empty() {
+            return;
+        }
+        let top_level = self
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::Contains && edge.source == file_id)
+            .map(|edge| edge.target.as_str())
+            .collect::<HashSet<_>>();
+        let mut names = self
+            .nodes
+            .iter()
+            .filter(|node| {
+                matches!(node.kind, NodeKind::Function | NodeKind::ArrowFunction)
+                    && top_level.contains(node.id.as_str())
+            })
+            .map(|node| node.name.as_str())
+            .collect::<HashSet<_>>();
+        names.extend(
+            self.imports
+                .iter()
+                .filter(|binding| {
+                    !binding.is_public
+                        && binding.namespace == crate::extraction_artifact::ImportNamespaceV1::Value
+                })
+                .filter_map(|binding| binding.local_name.as_deref()),
+        );
+        for site in self.value_uses.drain(..) {
+            if names.contains(site.name) {
+                self.unresolved_refs.push(UnresolvedRef {
+                    from_node_id: site.owner,
+                    reference_name: site.name.to_owned(),
+                    reference_kind: EdgeKind::Uses,
+                    line: site.line,
+                    column: site.column,
+                    file_path: self.file_path.clone(),
+                    unmodeled_import: None,
+                    argument_count: None,
+                });
+            }
         }
     }
 
@@ -157,6 +214,7 @@ impl TypeScriptExtractor {
         });
 
         state.node_stack.pop();
+        state.resolve_value_uses(&file_node_id);
 
         crate::parsed_extraction::ParsedExtractionArtifactV1::complete(
             Self::build_artifact(state, start),
@@ -312,8 +370,9 @@ impl TypeScriptExtractor {
             state.timestamp,
         );
         let before = state.unresolved_refs.len();
+        let before_values = state.value_uses.len();
         Self::extract_owned_call_sites(state, statement, &owner.id);
-        if state.unresolved_refs.len() > before {
+        if state.unresolved_refs.len() > before || state.value_uses.len() > before_values {
             state.nodes.push(owner);
             state.edges.push(contains);
         }
@@ -1721,6 +1780,25 @@ impl TypeScriptExtractor {
         if cursor.goto_first_child() {
             loop {
                 let child = cursor.node();
+                if child.kind() == "shorthand_property_identifier"
+                    || child.kind() == "identifier"
+                        && match node.kind() {
+                            "arguments" | "jsx_expression" => true,
+                            "pair" => node.child_by_field_name("value") == Some(child),
+                            "binary_expression" => node
+                                .child_by_field_name("operator")
+                                .is_some_and(|op| matches!(op.kind(), "??" | "||" | "&&")),
+                            _ => false,
+                        }
+                {
+                    let position = child.start_position();
+                    state.value_uses.push(ValueUse {
+                        owner: fn_node_id.to_owned(),
+                        name: state.node_text(child),
+                        line: position.row as u32,
+                        column: position.column as u32,
+                    });
+                }
                 let callee = match child.kind() {
                     "call_expression" => child.named_child(0).map(|callee| (callee, child)),
                     // `new Foo()` is a constructor call site of `Foo`. Omitting
@@ -1791,6 +1869,9 @@ impl TypeScriptExtractor {
         let mut shadows = ShadowedCallNames::default();
         Self::collect_shadowed_names(state, function, function, &mut shadows);
         shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
+        state
+            .value_uses
+            .retain(|site| site.owner != fn_node_id || !shadows.contains(site.name));
     }
 
     fn collect_shadowed_names(
@@ -2093,5 +2174,52 @@ impl crate::LanguageExtractor for TypeScriptExtractor {
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtractionArtifactV1 {
         TypeScriptExtractor::extract_tree_artifact(file_path, source, tree, scope)
+    }
+}
+
+#[cfg(test)]
+mod value_use_tests {
+    use super::*;
+    use crate::LanguageExtractor;
+
+    #[test]
+    fn callbacks_and_dispatch_tables_are_uses_without_call_claims() {
+        let source = r#"
+import { compare as byId } from './order';
+import type { Absent } from './types';
+const handlers = { render, layout: arrange, renderKey: 'render' };
+function draw(rows, override) {
+    rows.sort(byId).map(render);
+    const layout = override ?? arrange;
+    return <Button onClick={render} />;
+}
+function render() {}
+const arrange = () => {};
+function shadow(render, rows) { rows.map(render); }
+function other(rows) { rows.map(unknown); rows.map(Absent); }
+"#;
+        let result = TypeScriptExtractor
+            .extract_artifact("view.tsx", source)
+            .result;
+        let mut values: Vec<_> = result
+            .unresolved_refs
+            .iter()
+            .filter(|r| r.reference_kind == EdgeKind::Uses)
+            .map(|r| r.reference_name.as_str())
+            .collect();
+        values.sort_unstable();
+        assert_eq!(
+            values,
+            [
+                "./order", "./types", "arrange", "arrange", "byId", "render", "render", "render"
+            ]
+        );
+        assert!(
+            !result
+                .unresolved_refs
+                .iter()
+                .any(|r| r.reference_kind == EdgeKind::Calls
+                    && matches!(r.reference_name.as_str(), "render" | "arrange" | "byId"))
+        );
     }
 }

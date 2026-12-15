@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RepositoryEntry, RepositoryGraph } from '../model.ts';
-import { containingPlot, worldMap as projectWorld, worldSlots } from './worldmap.ts';
+import { containingPlot, warningsByPlot, worldMap as projectWorld } from './worldmap.ts';
 import type { TravelSummary } from './travel.ts';
 
 const entry = (path: string, files = 1, folder = true): RepositoryEntry => ({ path, files, folder, changed: 0, extension: '.ts' });
@@ -31,7 +31,6 @@ describe('codebase world evidence', () => {
       const world = worldMap(entries, survey, reading, activity);
       expect(world.routes).toEqual([]);
       expect(world.unassigned).toBe(30);
-      expect(world.land.size).toBe(4);
     }
   });
 
@@ -42,8 +41,6 @@ describe('codebase world evidence', () => {
     expect(busy.edges).toEqual(source.edges.slice(0, 2));
     expect([busy.grade, busy.direct, busy.inferred]).toEqual(['avenue', 25, 0]);
     expect(world.routes.find(route => route.to === 'c')?.grade).toBe('rural');
-    expect(world.land.get('b')?.degree).toBe(2);
-    expect(world.land.get('d')?.degree).toBe(0);
     expect(worldMap(entries, survey, source, travel([['a', 'b', 25]]))).toEqual(world);
   });
 
@@ -84,17 +81,17 @@ describe('codebase world evidence', () => {
       expect(containingPlot(path, places)).toBeUndefined();
   });
 
-  it('derives size and elevation from separate code facts, and retains district addresses', () => {
-    const source = graph(['a', 'b', 'c'], [['a', 'b'], ['b', 'c']]);
-    const before = worldMap([entry('a', 2), entry('b', 3), entry('c', 4)], survey, source);
-    const after = worldMap([entry('c', 4), entry('a', 4000), entry('b', 3), entry('pkg/deep/src', 1)], survey, source);
-    expect(after.land.get('a')!.mass).toBeGreaterThan(before.land.get('a')!.mass);
-    expect(after.land.get('a')!.elevation).toBe(before.land.get('a')!.elevation);
-    expect(after.land.get('pkg/deep/src')!.elevation).toBeGreaterThan(after.land.get('a')!.elevation);
-    const positions = worldSlots(before, 6);
-    const next = worldSlots(after, 6, positions);
-    for (const [path, position] of positions) expect(next.get(path)).toBe(position);
-    expect(new Set(next.values()).size).toBe(next.size);
-    expect(worldMap([...entries].reverse(), survey, source).order).toEqual(worldMap(entries, survey, source).order);
-  });
+});
+
+it('places warnings at the deepest surveyed owner and rejects unrelated or invalid evidence', () => {
+  const entries = [entry('src'), entry('src/core'), entry('src/core/app.ts', 1, false)];
+  const candidate = { id: 'helper', name: 'helper', startLine: 7, path: 'src/core/app.ts' };
+  const file = { path: 'src/core/other.rs', package: 'core', manifest: 'Cargo.toml', ecosystem: 'cargo' };
+  const plots = warningsByPlot(entries, { limited: false, candidates: [candidate,
+    { ...candidate, path: 'src/core', id: 'folder' }, { ...candidate, path: 'src/../other.ts', id: 'escape' },
+    { ...candidate, path: 'src/zero.ts', startLine: 0, id: 'zero' }, { ...candidate, path: 'src2/test.ts', id: 'other' }],
+    unmounted: [file, { ...file, manifest: '../foreign.toml' }] });
+  expect(plots.size).toBe(2);
+  expect(plots.get('src/core/app.ts')).toEqual([candidate]);
+  expect(plots.get('src/core')).toEqual([file]);
 });

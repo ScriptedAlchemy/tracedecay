@@ -604,3 +604,66 @@ it('keeps the connecting road out of the manual route picker and arrow cycle', a
   fireEvent.keyDown(walk, { key: 'ArrowLeft' });
   expect((within(walk).getByRole('combobox') as HTMLSelectElement).selectedIndex).toBe(paths.length - 1);
 });
+
+it('distinguishes standalone build reachability from incoming references on the owning gate', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head, reviewUnused }) => ({
+    checkoutId, head, generation: 'checked', observedAt: 2, state: 'partial', nodes: [], edges: [],
+    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0, limitations: ['Only the selected build roots were checked.'] },
+    ...(reviewUnused && { unused: { limited: false,
+      candidates: [{ id: 'fn', path: 'docs/helper.rs', name: 'draft', startLine: 3 }],
+      unmounted: [{ path: 'docs/manual.rs', manifest: 'Cargo.toml', ecosystem: 'cargo', package: 'manual' }],
+    } }),
+  }));
+  const inspectPath = vi.fn();
+  render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath }));
+  const walk = await openWalk();
+  fireEvent.click(await within(walk).findByRole('button', { name: 'Code warnings' }));
+  const sign = '⚠ docs · 1 unused candidate · 1 unmounted file';
+  await within(walk).findByRole('option', { name: sign });
+  expect(within(walk).getByRole('option', { name: 'tests' })).toBeTruthy();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Find warning' }));
+  expect(walk.dataset.zone).toBe('Gate');
+  const gate = within(walk).getByRole('region', { name: 'Doorstep' });
+  fireEvent.click(within(gate).getByText(/1 unused candidate · 1 unmounted file/));
+  expect(gate.textContent).toContain('No indexed incoming references. External or dynamic callers may be missing.');
+  expect(gate.textContent).toContain('No static path from a declared build root · cargo · manual · Cargo.toml');
+  expect(gate.textContent).toContain('Only the selected build roots were checked.');
+  expect(gate.textContent).not.toContain('Git-visible');
+  fireEvent.click(within(gate).getByRole('button', { name: 'Inspect docs/manual.rs' }));
+  fireEvent.click(within(gate).getByRole('button', { name: 'Inspect draft · docs/helper.rs:3' }));
+  expect(inspectPath.mock.calls).toEqual([['docs/manual.rs'], ['docs/helper.rs']]);
+  walkTo(walk, 'ArrowDown');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Code warnings' }));
+  expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
+});
+
+it('walks to an exact file in the same world with no residents and refuses changed checkouts', async () => {
+  const inspectPath = vi.fn();
+  const readMap = vi.fn(async ({ locate }: MapQuery) => locate
+    ? { ...projectMap([{ ...entry(locate), ordinal: 12 }]), total: 13,
+      checkoutId: locate.startsWith('foreign/') ? 'other' : 'project' }
+    : projectMap([entry('src', true)]));
+  render(squad({ readMap, inspectPath, startOnFoot: true }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const go = async (path: string) => {
+    fireEvent.click(await within(walk).findByText('Find file'));
+    const field = within(walk).getByRole('textbox', { name: 'Project file path' });
+    fireEvent.keyDown(field, { key: 'm' });
+    fireEvent.change(field, { target: { value: path } });
+    fireEvent.click(within(walk).getByRole('button', { name: 'Walk to file' }));
+  };
+  await go('foreign/index.ts');
+  await within(walk).findByText('Route unavailable');
+  expect(walk.dataset.zone).toBe('Market square');
+  await go('src/main.ts');
+  await within(walk).findByRole('option', { name: 'src/main.ts' });
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(within(walk).getByText('Selected file')).toBeTruthy();
+  expect(within(walk).getByText('src/main.ts')).toBeTruthy();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Inspect file' }));
+  expect(inspectPath.mock.calls).toEqual([['src/main.ts']]);
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
+});

@@ -76,7 +76,7 @@ async function fixture(t, contents = files) {
       constructor() { this.rows = new Map(); exports.owners.push(this); }
       selectProjectCodeV1() { throw new Error('Graph reads use canonical facts'); }
       async index(changed) { this.rows = new Map(changed.map(row => [row.path, row]));
-        exports.indexes++; return { sourceWindows: exports.windows ?? [] }; }
+        exports.indexes++; return { sourceWindows: exports.windows ?? [], coverage: exports.coverage ?? {}, partialPaths: exports.partialPaths }; }
       async indexRetained(changed, unchanged) {
         const rows = [...changed, ...unchanged.map(row => this.rows.get(row.path))];
         return this.index(rows);
@@ -274,15 +274,25 @@ test('graph schemas reject path escapes, unbounded requests and edges without ad
   for (const paths of [[], Array(13).fill('src'), ['../escape'], ['/absolute'], ['src\\file.ts']]) {
     assert.throws(() => Schema.decodeUnknownSync(graphInput)({ ...request, paths }));
   }
+  assert.throws(() => Schema.decodeUnknownSync(graphInput)({ ...request, reviewUnused: 'yes' }));
   const graph = { ...request, generation: 'b'.repeat(64), observedAt: 1, state: 'partial', nodes: [], edges: [],
     coverage: { filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: false, limitations: [] } };
+  const row = { id: 'fn', name: 'helper', path: 'src/a.ts', startLine: 2 };
+  const reviewed = { ...graph, coverage: { ...graph.coverage, filesIndexed: 1, filesListed: 1 },
+    unused: { limited: false, candidates: [row] } };
+  assert.deepEqual(decode(reviewed).unused, reviewed.unused);
+  assert.throws(() => decode({ ...reviewed, state: 'stale', generation: null }));
+  assert.throws(() => decode({ ...reviewed, nodes: [{ id: 'fn', kind: 'function', path: 'other.ts' }] }));
+  for (const candidates of [[row, row], [{ ...row, path: '../foreign' }], [{ ...row, startLine: 0 }]]) {
+    assert.throws(() => decode({ ...reviewed, unused: { limited: false, candidates } }));
+  }
   assert.throws(() => decode({ ...graph, edges: [{ id: 'edge', source: 'foreign', target: 'missing', kind: 'calls', authority: 'syntax_exact' }] }));
   assert.throws(() => decode({ ...graph, state: 'unavailable', nodes: [{ id: 'node', path: 'src/a.ts', kind: 'function' }] }));
 });
 
 test('project and checkout graph handlers route scoped requests and refuse malformed or foreign replies', async () => {
   const handlers = await Effect.runPromise(featurePlugin.activate);
-  const input = { paths: ['src'], checkoutId: 'a'.repeat(64), head: null };
+  const input = { paths: ['src'], checkoutId: 'a'.repeat(64), head: null, reviewUnused: true };
   const value = { ...input, generation: 'b'.repeat(64), observedAt: 1, state: 'partial', nodes: [], edges: [],
     coverage: { filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: false, limitations: [] } };
   const release = traceDecayRelease('node.js', 'web.js');
@@ -307,4 +317,41 @@ test('project and checkout graph handlers route scoped requests and refuse malfo
     }
     if (type === 'project') assert.equal((await call(value, 'thread')).state, 'unavailable');
   }
+});
+
+test('review withholds unverifiable declarations and excludes incoming and pending uses before projection', async t => {
+  const { api, query, root } = await fixture(t, {
+    'src/a.ts': files['src/a.ts'] + 'function orphan() {}\nfunction unknown() {}\nfunction called() {}\n',
+    'src/b.ts': files['src/b.ts'] + 'function damaged() {}\n',
+  });
+  let invalidDigest = false;
+  api.coverage = { filesPartial: 1 };
+  api.partialPaths = ['src/b.ts'];
+  api.readFacts = rows => {
+    const facts = canonicalFacts(rows);
+    const file = rows.find(row => row.path === 'src/a.ts');
+    const other = rows.find(row => row.path === 'src/b.ts');
+    const called = symbol(file, 'called', 5);
+    facts.symbols.push(...[symbol(file, 'orphan', 3), symbol(file, 'unknown', 4), called, symbol(other, 'damaged', 2)]
+      .map(row => ({ ...row, visibility: 'private' })));
+    facts.relations.push({ ...facts.relations[0], target: called.id, authority: 'heuristic_candidate' });
+    if (invalidDigest) facts.files.find(row => row.path === file.path).digest = 'sha256:' + '0'.repeat(64);
+    return facts;
+  };
+  const read = async () => decode(await query({ reviewUnused: true }));
+  const graph = await read();
+  assert.equal(graph.unused.limited, true);
+  assert.deepEqual(graph.unused.candidates, [{ id: 'native:orphan', path: 'src/a.ts', name: 'orphan', startLine: 3 }]);
+  invalidDigest = true;
+  assert.deepEqual((await read()).unused.candidates, []);
+  invalidDigest = false;
+  api.coverage.resultLimitReached = true;
+  const incomplete = await read();
+  assert.equal(incomplete.unused, undefined);
+  assert.deepEqual(incomplete.edges, graph.edges);
+  api.coverage.resultLimitReached = false;
+  api.beforeFacts = () => writeFile(join(root, 'src/a.ts'), 'function replaced() {}');
+  const stale = await read();
+  assert.equal(stale.state, 'stale');
+  assert.equal(stale.unused, undefined);
 });

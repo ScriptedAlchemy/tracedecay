@@ -21,7 +21,7 @@ import { openPanel } from './openPanel.mjs';
 // useProjectNavigation. Its places are the host project store's rows, a visit is refused unless the page ID is
 // this release's navigation page and the destination is in that store, and an accepted visit renders the page
 // with the scope that T3's own pluginPageLink and validatePluginPageSearch produce. T3's router, session and
-// lease checks are not run. T3 covers those in ProjectNavigation.browser.test.tsx.
+// lease checks are not run. T3 covers those in HostWorkspacePanel.browser.test.tsx.
 
 // Optional JSON with other worlds, each a project ID, a label and a list of repository paths. Only the paths
 // are planted, as empty files. Without it the three small worlds below are used.
@@ -387,9 +387,15 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
         assert.ok(!(await remembered()).some(([, projectId, threadId]) => projectId === project.id && threadId === null),
           'this project page had no remembered resident before the visit');
         assert.deepEqual(visits.at(-1).scope, { environmentId, projectId: project.id });
+        // The click starts navigation. The source can still refresh until the host switches scope.
+        const from = visits.at(-1).from;
         await t.waitFor(() => assert.ok(calls.slice(since).some(call =>
-          call.operationId === 'squad' && call.result?.ok && call.result.value.state === 'ready')), { timeout: 20_000 });
-        const roster = calls.slice(since).find(call => call.operationId === 'squad');
+          call.operationId === 'squad' && call.scope.projectId === project.id &&
+          call.result?.ok && call.result.value.state === 'ready')), { timeout: 20_000 });
+        const first = calls.findIndex((call, index) => index >= since && call.scope.projectId !== from);
+        assert.ok(first >= since);
+        onlyReads(first, project);
+        const roster = calls.slice(first).find(call => call.operationId === 'squad');
         assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
@@ -536,6 +542,10 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
         await walkTo(projectRoad(origin));
         onlyReads(settled, third);
         since = calls.length;
+        // A roster refresh can start while the old page is still on screen.
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+        await t.waitFor(() => assert.ok(calls.slice(since).some(call =>
+          call.operationId === 'squad' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
         await button('Visit ' + origin.label, gate).click();
         await arrived(origin, since);
         settled = calls.length;

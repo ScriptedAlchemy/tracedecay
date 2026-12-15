@@ -40,6 +40,25 @@ test('standalone reads and saves cited evidence across an edit and deletion', op
   assert.equal(deleted.decisions[0].source, 'unavailable');
 });
 
+test('a competing history writer refuses decisions and adoption without advancing the revision', options, async t => {
+  const root = await repository(t);
+  const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
+  const saved = await standalone({ ...query, note: 'Original decision' });
+  const writer = new DatabaseSync(query.history);
+  const conflict = { _tag: 'FeatureProjectStorageError', reason: 'conflict' };
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    assert.deepEqual((await standalone(query)).decisions, saved.decisions);
+    await assert.rejects(standalone({ ...query, note: 'Refused decision' }), conflict);
+    await assert.rejects(adoptHistory(query), conflict);
+  } finally {
+    writer.close();
+  }
+  const next = await standalone({ ...query, note: 'Retry after release' });
+  assert.equal(next.projectRevision, saved.projectRevision + 1);
+  assert.deepEqual(next.decisions.map(item => item.note), ['Retry after release', 'Original decision']);
+});
+
 test('shared SQLite history isolates projects and rejects misfiled citations', options, async t => {
   const root = await repository(t);
   const other = await repository(t);

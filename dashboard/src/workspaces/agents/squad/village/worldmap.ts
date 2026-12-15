@@ -1,4 +1,4 @@
-import type { RepositoryEntry, RepositoryGraph, RepositorySurvey } from '../model.ts';
+import type { RepositoryEntry, RepositoryGraph, RepositorySurvey, UnmountedFile, UnusedCandidate } from '../model.ts';
 import type { TravelSummary } from './travel.ts';
 
 /** Coverage belongs to the whole sample, never to an individual doorstep. */
@@ -22,19 +22,9 @@ export interface WorldRoute {
   readonly traversals: number;
   readonly grade: RoadGrade;
 }
-export interface LandFact {
-  readonly path: string;
-  readonly files: number;
-  readonly depth: number;
-  readonly degree: number;
-  readonly mass: number;
-  readonly elevation: number;
-}
 export interface WorldMap {
   readonly state: 'partial' | 'unavailable' | 'stale';
   readonly generation: string | null;
-  readonly land: ReadonlyMap<string, LandFact>;
-  readonly order: readonly string[];
   readonly routes: readonly WorldRoute[];
   readonly unresolvedByPlot: ReadonlyMap<string, ReadonlyMap<string, number>>;
   readonly unassigned: number;
@@ -57,6 +47,21 @@ export function containingPlot(path: string, entries: readonly Pick<RepositoryEn
   if (!validPath(path)) return undefined;
   return entries.filter(entry => path === entry.path || (entry.folder && path.startsWith(entry.path + '/')))
     .sort((a, b) => b.path.length - a.path.length || pathOrder(a.path, b.path))[0]?.path;
+}
+
+export function warningsByPlot(entries: readonly RepositoryEntry[], review: RepositoryGraph['unused']) {
+  const plots = new Map<string, (UnusedCandidate | UnmountedFile)[]>();
+  if (!review) return plots;
+  for (const row of [...(review.unmounted ?? []), ...review.candidates]) {
+    const plot = containingPlot(row.path, entries);
+    if (!plot || entries.some(entry => entry.folder && entry.path === row.path)) continue;
+    if ('startLine' in row && (!Number.isSafeInteger(row.startLine) || row.startLine < 1 || !row.name)) continue;
+    if ('manifest' in row && !validPath(row.manifest)) continue;
+    const rows = plots.get(plot) ?? [];
+    rows.push(row);
+    plots.set(plot, rows);
+  }
+  return plots;
 }
 
 function uniquePath(from: string, to: string, adjacency: ReadonlyMap<string, readonly string[]>) {
@@ -150,48 +155,10 @@ export function worldMap(
     // Only endpoints were observed. Intermediate crossings remain explicitly inferred.
     for (let index = 1; index < path.length; index++) routes.get(pair(path[index - 1]!, path[index]!))!.inferred += journey.count;
   }
-  const land = new Map(sorted.map(entry => [entry.path, {
-    path: entry.path, files: entry.files, depth: entry.path.split('/').length - Number(!entry.folder),
-    degree: adjacency.get(entry.path)?.length ?? 0,
-    mass: Math.min(1, Math.log2(1 + Math.max(0, entry.files)) / 13),
-    elevation: 0.061 + 0.016 * Math.min(8, Math.max(0, entry.path.split('/').length - Number(!entry.folder))),
-  }] as const));
-  // Place connected districts together. Directory order breaks ties, and isolates
-  // retain their directory order. There is no random relationship or layout seed.
-  const remaining = new Set(keys), order: string[] = [];
-  while (remaining.size) {
-    const start = [...remaining].sort((a, b) => (adjacency.get(b)?.length ?? 0) - (adjacency.get(a)?.length ?? 0) || pathOrder(a, b))[0]!;
-    const queue = [start];
-    remaining.delete(start);
-    for (let index = 0; index < queue.length; index++) {
-      const key = queue[index]!;
-      order.push(key);
-      for (const neighbor of adjacency.get(key) ?? []) if (remaining.delete(neighbor)) queue.push(neighbor);
-    }
-  }
-  return { state, generation: usable ? graph.generation : null, land, order, unresolvedByPlot, unassigned, omissions,
+  return { state, generation: usable ? graph.generation : null, unresolvedByPlot, unassigned, omissions,
     routes: [...routes].sort(([a], [b]) => pathOrder(a, b)).map(([id, route]) => {
       const traversals = route.direct + route.inferred;
       return { id, ...route, traversals, grade: roadGrade(traversals) };
     }),
   };
-}
-
-/** Preserve existing addresses across refreshes; place new neighbors in free slots. */
-export function worldSlots(world: WorldMap, capacity: number, previous: ReadonlyMap<string, number> = new Map()) {
-  const result = new Map<string, number>(), used = new Set<number>();
-  capacity = Math.max(capacity, world.order.length);
-  for (const path of world.order) {
-    const slot = previous.get(path);
-    if (slot !== undefined && Number.isSafeInteger(slot) && slot >= 0 && slot < capacity && !used.has(slot)) {
-      result.set(path, slot); used.add(slot);
-    }
-  }
-  for (const path of world.order) {
-    if (result.has(path)) continue;
-    let slot = 0;
-    while (used.has(slot)) slot++;
-    result.set(path, slot); used.add(slot);
-  }
-  return result;
 }

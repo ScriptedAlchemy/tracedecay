@@ -1,0 +1,210 @@
+.td-walk {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  color: #fff3d6;
+  font: 600 clamp(14px, 1.25cqi, 18px)/1.2 Georgia, serif;
+  text-shadow: 0 1px 3px #200f21, 0 1px 7px #1a1025;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+  background: linear-gradient(#110f2285, transparent 13%, transparent 86%, #0f0b208a);
+}
+.td-walk:active { cursor: grabbing; }
+.td-walk:focus-visible { outline: 1px solid #ffe1a465; outline-offset: -1px; }
+.td-walk-sign, .td-walk-compass, .td-walk-actions, .td-walk-dock, .td-walk-enter { position: absolute; }
+.td-walk-sign {
+  top: 1.8%;
+  left: 1.75%;
+  max-width: 34%;
+  font-size: clamp(21px, 2.4cqi, 42px);
+  letter-spacing: -0.025em;
+  pointer-events: none;
+}
+.td-walk-sign strong {
+  font: italic 0.73em/1.2 Georgia, serif;
+  letter-spacing: 0;
+  color: #ffe5aa;
+}
+.td-walk-sign small { font: 600 14px/1.6 Georgia, serif; letter-spacing: 0; }
+.td-walk-compass {
+  top: 1.6%;
+  left: 35%;
+  width: 30%;
+  text-align: center;
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: linear-gradient(90deg, transparent, black 10% 90%, transparent);
+}
+.td-walk-compass > div {
+  position: relative;
+  left: 50%;
+  width: 39%;
+  height: 2em;
+  font-size: 1.1em;
+}
+.td-walk-compass b { position: absolute; translate: -50% 0; }
+.td-walk-compass > div::after {
+  content: '';
+  position: absolute;
+  top: 1.35em;
+  left: -300%;
+  width: 600%;
+  height: 6px;
+  background: radial-gradient(circle at 2px center, currentColor 1.6px, transparent 2px) -2px 0 / 4.16667% 100%,
+    linear-gradient(currentColor, currentColor) 0 50% / 100% 1px no-repeat;
+}
+.td-walk-compass::after {
+  content: '';
+  position: absolute;
+  top: calc(1.49em - 1px);
+  left: calc(50% - 4px);
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: #fff1d0;
+}
+.td-walk-actions { display: flex; top: 2%; right: 1.5%; gap: 6px; max-width: 32%; }
+.td-town-viewport .td-walk button {
+  display: block;
+  min-height: 38px;
+  padding: 5px 13px;
+  background: #151324bb;
+  border-radius: 15px;
+  color: inherit;
+  font: inherit;
+  text-shadow: inherit;
+  touch-action: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  cursor: pointer;
+}
+.td-town-viewport .td-walk button[data-character] {
+  position: absolute;
+  translate: -50% -100%;
+  max-width: min(26cqi, 180px);
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 1px solid #ffe1a486;
+  border-radius: 8px;
+  font: 600 clamp(12px, 1.1cqi, 15px)/1.1 Georgia, serif;
+}
+.td-town-viewport .td-walk button[data-character][hidden] { display: none; }
+.td-walk-actions b {
+  display: inline-grid;
+  place-items: center;
+  margin-left: 4px;
+  min-width: 1.4em;
+  height: 1.4em;
+  border-radius: 50%;
+  background: #ffbe5c;
+  color: #311e1e;
+  text-shadow: none;
+}
+.td-walk-dock {
+  bottom: 1.5%;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  border-radius: 15px;
+  background: linear-gradient(90deg, transparent, #17132985 12% 88%, transparent);
+}
+.td-walk-controls, .td-walk-look { display: flex; gap: 3px; align-items: center; }
+.td-walk-look, .td-walk-hint { padding-inline: 12px; }
+.td-walk-look { border-inline: 1px solid #ffe2b59e; gap: 8px; }
+.td-walk-look i {
+  width: 15px;
+  height: 23px;
+  border: 1.5px solid;
+  border-radius: 9px;
+  background: linear-gradient(currentColor,currentColor) 50% 0 / 1px 9px no-repeat,
+    linear-gradient(currentColor,currentColor) 50% 8px / 100% 1px no-repeat;
+}
+.td-town-viewport .td-walk-dock button { background: transparent; border-radius: 8px; }
+.td-town-viewport .td-walk-controls button, .td-walk-dock kbd {
+  background: #171427b8;
+  border: 1px solid #ffdfabcc;
+  border-radius: 7px;
+  padding: 2px 7px;
+  min-height: 32px;
+  font: 600 17px/1.2 Georgia, serif;
+}
+.td-walk-dock kbd { margin-right: 4px; font-size: 0.95em; }
+.td-town-viewport .td-walk .td-walk-enter {
+  top: 3%;
+  left: 50%;
+  translate: -50% 0;
+  padding: 10px 18px;
+  background: #ffdc93;
+  color: #36211d;
+  text-shadow: none;
+  box-shadow: 0 3px 15px #26192855;
+}
+.td-walk[data-zone='Gate'] .td-walk-compass { visibility: hidden; }
+.td-town-viewport .td-walk button:is(:hover, :active, :focus-visible) {
+  background: #ffe1a4;
+  color: #281c25;
+  text-shadow: none;
+}
+.td-walk-views { display: flex; gap: 2px; }
+.td-town-viewport .td-walk-views button[aria-pressed='true'] {
+  background: #ffdc93;
+  color: #36211d;
+  text-shadow: none;
+}
+@container street (max-width: 875px) {
+  .td-walk-hint, .td-walk-look { display: none; }
+}
+@container street (max-width: 545px) {
+  .td-walk-views {
+    position: absolute;
+    bottom: calc(100% + 5px);
+    left: 0;
+    background: #171329ad;
+    border-radius: 12px;
+  }
+}
+.td-walk-dock button:hover kbd { background: transparent; }
+@media (pointer: coarse) {
+  .td-town-viewport .td-walk-controls button { min-width: 44px; min-height: 44px; }
+}
+@container street (max-width: 675px) {
+  .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
+  .td-walk-actions { flex-direction: column; align-items: flex-end; max-width: 42%; }
+  .td-walk-actions button { max-width: 100%; }
+  .td-walk-sign { max-width: 52%; left: 3%; }
+  .td-walk-dock { bottom: 10px; background: #171329ad; padding: 3px; }
+  .td-town-viewport .td-walk-dock button { min-width: 42px; min-height: 44px; padding-inline: 8px; }
+  .td-town-viewport .td-walk .td-walk-enter {
+    top: 10rem;
+    left: auto;
+    right: 2%;
+    translate: none;
+    padding-inline: .65rem;
+    max-width: 7.5rem;
+  }
+  .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter) .td-walk-sign {
+    max-width: calc(94% - 7.5rem);
+  }
+}
+.td-code-review {
+  padding: .5rem .8rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}
+.td-code-review summary {
+  cursor: pointer;
+  color: #ffcd79;
+  font-weight: 600;
+}
+.td-code-review small, .td-code-review > div {
+  display: block;
+  white-space: normal;
+  margin-top: .4rem;
+}
+.td-code-review button { max-width: 100%; overflow-wrap: anywhere; }

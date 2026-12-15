@@ -101,7 +101,7 @@ export type RepositorySurvey = {
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
 } & (
   | { readonly source?: 'workspace' }
-  | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string }
+  | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string; readonly omitted?: number }
 );
 export interface MapQuery {
   locate?: string;
@@ -111,6 +111,19 @@ export interface MapQuery {
   offset: number;
   branches: boolean;
 }
+export interface UnmountedFile {
+  readonly path: string;
+  readonly manifest: string;
+  readonly ecosystem: string;
+  readonly package: string;
+}
+export interface UnusedCandidate {
+  readonly id: string;
+  readonly path: string;
+  readonly name: string;
+  readonly startLine: number;
+}
+
 /** A bounded view of TraceDecay's native graph, bound to the surveyed checkout. */
 export interface RepositoryGraph {
   readonly checkoutId: string;
@@ -118,6 +131,11 @@ export interface RepositoryGraph {
   readonly generation: string | null;
   readonly observedAt: number;
   readonly state: 'partial' | 'unavailable' | 'stale';
+  readonly unused?: {
+    readonly candidates: readonly UnusedCandidate[];
+    readonly limited: boolean;
+    readonly unmounted?: readonly UnmountedFile[];
+  };
   readonly nodes: readonly { readonly id: string; readonly path: string; readonly kind: string; readonly unresolved?: number }[];
   readonly edges: readonly {
     readonly id: string;
@@ -135,6 +153,7 @@ export interface RepositoryGraph {
   };
 }
 export interface GraphQuery {
+  readonly reviewUnused?: boolean;
   readonly paths: readonly string[];
   readonly checkoutId: string;
   readonly head: string | null;

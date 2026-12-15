@@ -20616,6 +20616,65 @@
       ],
       "type": "object"
     },
+    "ReachabilityCandidateV1": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "name",
+        "line"
+      ],
+      "type": "object"
+    },
+    "ReachabilityMeasurementV1": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/ReachabilityCandidateV1"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        },
+        "graph_generation": {
+          "type": "string"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unmounted": {
+          "items": {
+            "$ref": "#/$defs/UnmountedFileV1"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "graph_generation",
+        "candidates",
+        "unmounted",
+        "limitations"
+      ],
+      "type": "object"
+    },
     "ReconciliationState": {
       "description": "Reconciliation state retained after an admitted effect.",
       "enum": [
@@ -24378,6 +24437,70 @@
         }
       ]
     },
+    "StructureReadV16": {
+      "oneOf": [
+        {
+          "properties": {
+            "measurement": {
+              "$ref": "#/$defs/ReachabilityMeasurementV1"
+            },
+            "status": {
+              "const": "measured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "measurement"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "unmeasured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "code",
+            "detail",
+            "retryable"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "SymbolOccurrenceId": {
       "description": "Strongly typed canonical identity: `SymbolOccurrenceId`.",
       "type": "string"
@@ -24885,6 +25008,29 @@
       ],
       "type": "object"
     },
+    "UnmountedFileV1": {
+      "properties": {
+        "ecosystem": {
+          "type": "string"
+        },
+        "manifest": {
+          "type": "string"
+        },
+        "package": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "package",
+        "manifest",
+        "ecosystem"
+      ],
+      "type": "object"
+    },
     "UseCaseId": {
       "description": "Stable, canonical catalog identity for `UseCaseId`.",
       "type": "string"
@@ -25130,6 +25276,9 @@
     "graph_path": {
       "$ref": "#/$defs/DashboardEnvelopeV111"
     },
+    "graph_reachability": {
+      "$ref": "#/$defs/StructureReadV16"
+    },
     "graph_search": {
       "$ref": "#/$defs/DashboardEnvelopeV17"
     },
@@ -25310,6 +25459,7 @@
     "graph_fact_matches",
     "graph_test_map",
     "graph_node_sessions",
+    "graph_reachability",
     "multi_root_capability",
     "multi_root_scope_set_read_request",
     "multi_root_scope_set",

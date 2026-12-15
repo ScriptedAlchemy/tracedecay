@@ -2,11 +2,10 @@ import * as T from 'three';
 import { expect, it } from 'vitest';
 import { squadHash } from '../layout.ts';
 import { boatDesign, riverboat } from './crafts.ts';
-import { harbor, harborPlaces, type Berth, type Vessel } from './harbor.ts';
+import { harbor, type Berth, type Vessel } from './harbor.ts';
 import { dispose, v } from './models.ts';
 import { journeys } from './journeys.ts';
 import type { Destination } from './work.ts';
-import { rectangularGround } from './walking.ts';
 
 const vessel: Vessel = { id: 'repo:pr:52', state: 'open', label: 'PR #52', scale: 0.92 };
 const berth: Berth = { position: new T.Vector3(17, -3, -11), yaw: Math.PI / 2, scale: 0.6 };
@@ -51,24 +50,7 @@ it('uses the supplied berth pose and waterline for actual batched vessel geometr
   dispose(reference);
 });
 
-it('keeps measured berths over existing water and withholds them when no shore or water clearance exists', () => {
-  const cap = [new T.Vector3(11, 2, 21), new T.Vector3(19, 2, 21),
-    new T.Vector3(19, 2, 29), new T.Vector3(11, 2, 29)];
-  const ground = rectangularGround(15, 25, 8, 8, 2);
-  const water = { height: -4, bounds: new T.Box3(new T.Vector3(-30, -4, -30), new T.Vector3(60, -4, 60)) };
-  const places = harborPlaces([cap], ground, water, 0.8);
-  expect(places.berths).toHaveLength(3);
-  expect(places.shores).toEqual([cap[3]]);
-  for (const pose of places.berths) {
-    expect(pose.position.y).toBe(water.height);
-    expect(pose.position.z - 2.5 * pose.scale).toBeGreaterThan(29);
-    expect(water.bounds.containsPoint(pose.position)).toBe(true);
-  }
-  expect(harborPlaces([], ground, water, 0.8).berths).toHaveLength(0);
-  expect(harborPlaces([cap], ground, {
-    height: water.height,
-    bounds: new T.Box3(new T.Vector3(10, -4, 20), new T.Vector3(20, -4, 30)),
-  }, 0.8).berths).toHaveLength(0);
+it('withholds boats when the current street has no berths', () => {
   const root = new T.Group();
   expect(harbor(root, [])([vessel])).toBe(false);
   expect(root.children).toHaveLength(0);

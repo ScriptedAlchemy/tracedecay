@@ -1089,8 +1089,19 @@ function boundReader({ workspaceRoot, projectId }, api) {
     if (graph) {
       const facts = await current.engine.facts(true);
       signal.throwIfAborted();
+      // Review the full native sample once, before the renderer drops nodes or edges.
+      let unused;
+      if (graph.reviewUnused) {
+        try {
+          unused = await unusedFunctions(checkout.root, snapshot.files.map(file => file.path), facts, current.indexed, signal);
+        } catch {
+          signal.throwIfAborted();
+          // A failed text scan must withhold hints without taking down the roads.
+          unused = { withheld: true };
+        }
+      }
       const checked = await verifySnapshot();
-      return checked ? repositoryGraph(graph, facts, checked, current.indexed.sourceWindows) : unavailableGraph(graph, 'stale');
+      return checked ? repositoryGraph(graph, facts, checked, current.indexed.sourceWindows, unused) : unavailableGraph(graph, 'stale');
     }
     if (code) {
       if (code.operation === 'status') {
@@ -1134,7 +1145,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
       const facts = await current.engine.facts(importEvidence.has(code.operation));
       signal.throwIfAborted();
       const unused = code.operation === 'dead-code'
-        ? await unusedFunctions(checkout.root, code.filePath, facts, current.indexed, signal)
+        ? await unusedFunctions(checkout.root, [code.filePath], facts, current.indexed, signal)
         : undefined;
       const checked = await verifySnapshot();
       if (!checked) return unavailable;
@@ -1426,7 +1437,8 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
 }
 
 function validWorldGraph(query) {
-  return validWorldCheckout(query) && Array.isArray(query.paths) && query.paths.length > 0 && query.paths.length <= 12 && query.paths.every(logicalPath);
+  return validWorldCheckout(query) && (query.reviewUnused === undefined || typeof query.reviewUnused === 'boolean') &&
+    Array.isArray(query.paths) && query.paths.length > 0 && query.paths.length <= 12 && query.paths.every(logicalPath);
 }
 
 function unavailableGraph(query, state = 'unavailable', filesListed = 0) {
@@ -1664,12 +1676,12 @@ function importingModules(path, facts, snapshot, sourceWindows) {
   return [...imports.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function repositoryGraph(query, facts, snapshot, sourceWindows) {
+function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
   const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
   if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
   const nodes = new Map(), candidates = new Map();
-  const identities = new Map(), conflicts = new Set();
+  const identities = new Map(), conflicts = new Set(), ambiguous = new Set();
   const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 2048;
   const kind = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
   const within = (row, path) => Number.isSafeInteger(row.startByte) && Number.isSafeInteger(row.endByte) &&
@@ -1679,17 +1691,25 @@ function repositoryGraph(query, facts, snapshot, sourceWindows) {
   // its valid peer appear unambiguous, or overwrite a canonical file node.
   for (const row of facts.symbols) {
     const identity = JSON.stringify([row.path, row.kind]);
-    if (identities.has(row.id) && identities.get(row.id) !== identity) conflicts.add(row.id);
+    if (identities.has(row.id)) {
+      if (identities.get(row.id) !== identity) conflicts.add(row.id);
+      if (unused?.ids?.has(row.id)) ambiguous.add(row.id);
+    }
     identities.set(row.id, identity);
   }
   for (const path of indexed.keys()) {
     const id = 'file:' + path;
     if (identities.has(id) && identities.get(id) !== JSON.stringify([path, 'file'])) conflicts.add(id);
   }
+  const review = [];
   for (const row of facts.symbols) {
     const file = indexed.get(row.path);
     if (!conflicts.has(row.id) && file && identifier(row.id) && kind(row.kind) && within(row, row.path) && displaySymbol(row, file)) {
       nodes.set(row.id, { id: row.id, path: row.path, kind: row.kind });
+      if (unused?.ids?.has(row.id) && !ambiguous.has(row.id)) {
+        const { id, path, name, startLine } = row;
+        review.push({ id, path, name, startLine });
+      }
     }
   }
   const pending = unresolvedBySymbol(facts.unresolved, nodes, within);
@@ -1760,6 +1780,33 @@ function repositoryGraph(query, facts, snapshot, sourceWindows) {
     if (edges.length) edges.pop();
     else if (result.nodes.length) result.nodes.pop();
     else return unavailableGraph(query, 'unavailable', snapshot.listed);
+  }
+  if (unused && !unused.withheld) {
+    result.unused = { candidates: review, limited: unused.limited || review.length !== unused.ids.size };
+    // Cross-file relations come first. Keep every road in the ordinary view,
+    // dropping same-file detail and isolated nodes before dropping warnings.
+    let excess = Buffer.byteLength(JSON.stringify(result)) - resultBytes;
+    const trim = rows => {
+      excess -= Buffer.byteLength(JSON.stringify(rows.pop())) + Number(rows.length > 0);
+    };
+    while (excess > 0 && edges.length) {
+      const last = edges.at(-1);
+      if (nodes.get(last.source).path !== nodes.get(last.target).path) break;
+      trim(edges);
+      result.coverage.truncated = true;
+    }
+    if (excess > 0) {
+      const endpoints = new Set(edges.flatMap(edge => [edge.source, edge.target]));
+      while (excess > 0 && result.nodes.length && !endpoints.has(result.nodes.at(-1).id)) {
+        trim(result.nodes);
+        result.coverage.truncated = true;
+      }
+      while (excess > 0 && review.length) {
+        trim(review);
+        result.unused.limited = true;
+      }
+      if (excess > 0) delete result.unused;
+    }
   }
   return result;
 }
@@ -1849,23 +1896,27 @@ function reviewableJavaMethod(row) {
 // query only, veto candidates mentioned anywhere else in Git-visible text.
 // This includes untracked sources outside the sample and deliberately lets
 // comments suppress suggestions. A failed or over-budget scan fails closed.
-async function unusedFunctions(root, filePath, facts, { coverage, sourceWindows, partialPaths }, signal) {
-  const window = sourceWindows?.find(row => row.path === filePath);
+async function unusedFunctions(root, paths, facts, { coverage, sourceWindows, partialPaths }, signal) {
   if (coverage.resultLimitReached) throw new Error('Incomplete extraction');
+  const eligible = new Set(paths);
+  const windows = new Map(sourceWindows?.map(row => [row.path, row]));
   // A test reachability budget limits the transitive join. Native roots
   // still identify every potential test without traversing any calls.
-  if (coverage.testAttributionLimited && facts.symbols.some(row =>
-    row.path === filePath && typeof row.potentialTest !== 'boolean'))
-    return { ids: new Set(), withheld: true };
+  if (coverage.testAttributionLimited) for (const row of facts.symbols) {
+    if (typeof row.potentialTest !== 'boolean') eligible.delete(row.path);
+  }
   // Earlier engines only report a total. Never guess which path was damaged.
-  if (coverage.filesPartial && (partialPaths?.length !== coverage.filesPartial || partialPaths.includes(filePath)))
-    return { ids: new Set(), withheld: true };
+  if (coverage.filesPartial) {
+    if (partialPaths?.length !== coverage.filesPartial) eligible.clear();
+    else for (const path of partialPaths) eligible.delete(path);
+  }
+  if (!eligible.size) return { ids: new Set(), withheld: true };
   const used = new Set(facts.relations.filter(edge => edge.kind !== 'contains').map(edge => edge.target));
   for (const row of facts.imports) if (row.targetSymbol) used.add(row.targetSymbol);
   const pending = new Set(facts.unresolved.map(row => row.name.split(/::|\./).at(-1)));
-  const java = facts.files.find(file => file.path === filePath)?.language === 'java';
-  const candidates = facts.symbols.filter(row => row.path === filePath && visibleSpan(row, window) &&
-    (row.kind === 'function' || (java && reviewableJavaMethod(row))) &&
+  const java = new Set(facts.files.filter(file => file.language === 'java').map(file => file.path));
+  const candidates = facts.symbols.filter(row => eligible.has(row.path) && visibleSpan(row, windows.get(row.path)) &&
+    (row.kind === 'function' || (java.has(row.path) && reviewableJavaMethod(row))) &&
     row.visibility === 'private' && !row.test && !row.potentialTest && !used.has(row.id) && !pending.has(row.name) &&
     /^[a-zA-Z_]\w{0,127}$/.test(row.name) && !/^(main|init|__.*__|test_.*)$/.test(row.name))
     .sort((a, b) => a.startByte - b.startByte);
@@ -1877,7 +1928,7 @@ async function unusedFunctions(root, filePath, facts, { coverage, sourceWindows,
     for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name) + 1);
   }
   return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
-    limited: candidates.length > batch.length };
+    limited: eligible.size < paths.length || candidates.length > batch.length };
 }
 
 function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {

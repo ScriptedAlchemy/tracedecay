@@ -92,7 +92,7 @@ impl ShadowedCallNames {
         self.names.push(name);
     }
 
-    fn contains(&self, name: &str) -> bool {
+    pub(crate) fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|bound| bound == name)
     }
 

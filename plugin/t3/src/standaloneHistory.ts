@@ -8,11 +8,17 @@ import {
 
 const stale = () => new ConversationError({ reason: 'stale' });
 const invalidRecord = () => new ConversationError({ reason: 'invalid-record' });
+
+export function historyBusy(error: unknown) {
+  // SQLite extended result codes retain the primary code in the low byte.
+  const code = (error as { errcode?: number } | null)?.errcode;
+  const primary = typeof code === 'number' ? code & 0xff : undefined;
+  return primary === 5 || primary === 6; // SQLITE_BUSY or SQLITE_LOCKED
+}
+
 const database = <A>(work: () => A) => Effect.try({
   try: work,
-  catch: error => new ConversationError({
-    reason: (error as { errcode?: number }).errcode === 5 ? 'conflict' : 'unavailable',
-  }),
+  catch: error => new ConversationError({ reason: historyBusy(error) ? 'conflict' : 'unavailable' }),
 });
 
 const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (

@@ -5,10 +5,12 @@ import { useEnvelope } from '../../data/query/useEnvelope.ts';
 import { scopeKey, useScope } from '../../data/scope/store.ts';
 import { envelopeReadState } from '../../ui/ReadSection.tsx';
 import { displayName } from './hubs.ts';
+import type { Findings } from '../../viz/scene/reachability';
 import './FileSymbols.css';
 
 type Props = {
   path: string;
+  evidence?: Findings | undefined;
   onPin: (node: GraphNodeV1) => void;
   onClose: () => void;
 };
@@ -20,7 +22,7 @@ export function FileSymbols(props: Props) {
 
 const PAGE = 200;
 
-function SymbolDialog({ path, onPin, onClose }: Props) {
+function SymbolDialog({ path, onPin, onClose, evidence }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const [offset, setOffset] = useState(0);
@@ -58,6 +60,14 @@ function SymbolDialog({ path, onPin, onClose }: Props) {
         <h2 id={heading}>{path}</h2>
         <button type="button" aria-label="Close file symbols" onClick={onClose}><X size={19} /></button>
       </header>
+      {evidence && (evidence.candidates.length > 0 || evidence.unmounted.length > 0) &&
+        <div className="file-findings">
+          {evidence.unmounted.map((row, i) => <p key={i}>▲ No static path from a declared {row.ecosystem} entry · {row.package} · {row.manifest}</p>)}
+          {evidence.candidates.length > 0 && <>
+            <p>● No indexed incoming references · Check external and dynamic calls</p>
+            {evidence.candidates.map(row => <p key={row.id}>L{row.line} · {row.name}</p>)}
+          </>}
+        </div>}
       <p role="status">
         {result.kind === 'blocked' ? [result.state, result.detail].filter(Boolean).join(' · ') : (
           <>

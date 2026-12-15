@@ -41,7 +41,7 @@ import { fitDelegationTopology, markId, type FittedTopology } from './delegation
 import { LocalReplay } from './squad/LocalReplay.tsx';
 import { useStandaloneProjectWork } from './standaloneWorld.ts';
 import type { Squad } from './squad/model.ts';
-import { SquadView } from './squad/SquadView.tsx';
+import { IndexedVillage } from './IndexedVillage';
 import { standaloneActorId, standaloneSquad } from './squad/standalone.ts';
 import {
   AgentsViewSwitcher,
@@ -263,7 +263,7 @@ function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreePr
           </button>
         </section>
       ) : null}
-      <SquadView
+      <IndexedVillage scope={scope}
         key={scope.kind === 'project' ? scope.activation : scope.kind}
         model={model}
         projectTravel={projectTravel}

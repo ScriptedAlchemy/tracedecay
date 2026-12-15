@@ -4,7 +4,7 @@ import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
 import { actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
-import { Repository, useSurvey } from './village/Repository.tsx';
+import { useSurvey } from './village/useSurvey.ts';
 import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
 import { assignDistricts, streets, type Districts, type Resident } from './village/residents.ts';
@@ -542,8 +542,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }, [requestTarget, drawer]);
   const [drilldown, setDrilldown] = useState<{ sector: number; page: number } | null>(null);
   const [villageAvailable, setVillageAvailable] = useState(supportsVillage);
-  const [departure, depart] = useState<string>();
-  const [mode, setMode] = useState<'village' | 'map' | 'repository'>(villageAvailable ? 'village' : 'map');
+  const [mode, setMode] = useState<'village' | 'map'>(villageAvailable ? 'village' : 'map');
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
   const requestsBlocked = coverage.stale || coverage.requests === 'unavailable';
@@ -574,7 +573,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const fileKey = useMemo(() => JSON.stringify(model.actors.map(({ id, checkout, files }) =>
     [id, checkout?.id, checkout?.branch, files?.length, files?.at(-1)?.id, files?.at(-1)?.at])), [model.actors]);
   const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
-  const modes = (['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || readMap);
+  const modes = ['village', 'map'] as const;
   const [displayFocus, setDisplayFocus] = useState<typeof mode>();
   const focusedMode = displayFocus ?? mode;
   const tabStop = modes.includes(focusedMode) ? focusedMode : 'map';
@@ -707,12 +706,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                     }
                     setVillageAvailable(true);
                   }
-                  depart(undefined);
-                  if (next !== 'repository') survey.reset();
+                  if (next !== mode) survey.reset();
                   setMode(next);
                 }}
               >
-                {next === 'village' ? 'Village' : next === 'repository' ? 'Repository' : 'Map'}
+                {next === 'village' ? 'Village' : 'Map'}
               </button>
             ))}
           </div>
@@ -734,18 +732,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       <div className="td-squad-panels">
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
-            {mode === 'repository' && readMap && projectWork ? (
-              <Repository survey={survey} departure={departure} source={projectWork.source}
-                operator={projectWork.operator} travellerId={selectedId ?? projectWork.currentActorId}
-                inspect={projectWork.inspectPath} readGraph={projectWork.readGraph} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
-                deliveryFocus.current = id;
-                depart(undefined);
-                survey.reset();
-                setMode(villageAvailable ? 'village' : 'map');
-                if(selectedId!==id) selectActor(id);
-                else setDrawer('agent');
-              }} />
-            ) : showVillage ? (
+            {showVillage ? (
               <Village
                 streets={neighborhoods}
                 projectTravel={projectTravel}
@@ -755,18 +742,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 renderEvidence={drawer ? undefined : renderEvidence}
                 scope={model.scope}
                 survey={readMap ? survey : undefined}
-                walkToRepository={survey.value && readMap ? () => {
-                  depart(survey.value!.checkoutId);
-                  setMode('repository');
-                } : undefined}
                 partialRoster={coverage.actors !== 'complete'}
                 projectWork={projectWork}
                 inspect={onInspectFile}
-                visitFile={snapshot && selected?.actor.checkout?.id === snapshot.checkoutId &&
-                  selected.actor.checkout.branch === snapshot.branch ? (path) => {
-                    survey.go({ directory: '', offset: 0, branches: false, search: path });
-                    setMode('repository');
-                  } : undefined}
                 selectedId={selectedId}
                 onSelect={id => { onSelect(id); setDrawer(null); }}
                 requestTriggerRef={requestTriggerRef}

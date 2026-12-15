@@ -1,3 +1,4 @@
+import { standaloneReview } from './standaloneReview.ts';
 import { useMemo } from 'react';
 import {
   CodeIndexFreshnessPayloadV1Schema,
@@ -87,6 +88,7 @@ function pageOffset(matching: readonly RepositoryEntry[], query: MapQuery) {
 export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps['projectWork'] {
   // Only the dashboard's active state mounts verified graph admission and projection.
   if (scope.kind !== 'project' || scope.activation !== 'active' || !scope.projectId) return undefined;
+  const review = standaloneReview(scope);
   const strataUrl = scopedUrl(scope, STRATA);
   const freshnessUrl = scopedUrl(scope, FRESHNESS);
   let current: { survey: IndexedSurvey; entries: ReadonlyMap<string, RepositoryEntry> } | undefined;
@@ -113,9 +115,12 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
         const index = currentReading(scope, indexResult);
         const [worktree] = index.payload.worktrees;
         const generation = graph.version.graph_version;
+        // Match CodeIndexFreshnessCoverageV1::covers_indexable_sources. A
+        // sealed graph may explicitly omit sources it cannot represent.
+        const omitted = worktree?.coverage === 'partial_omitted_sources' ? (worktree.omitted_sources?.count ?? 0) : 0;
         if (!worktree || index.payload.worktrees.length !== 1 || index.payload.refusal || index.payload.mount_failure ||
             graph.scope.store_root !== index.scope.store_root || graph.scope.storage_mode !== index.scope.storage_mode ||
-            worktree.coverage !== 'complete' ||
+            (worktree.coverage !== 'complete' && omitted <= 0) ||
             worktree.staleness_state !== 'fresh' || worktree.code_graph_serving?.state !== 'ready' ||
             !worktree.worktree_id || !generation || measured.graph_generation !== generation ||
             worktree.latest_generation_id !== generation || measured.granularity !== 'file' ||
@@ -136,6 +141,7 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
           baseline: null,
           shallow: false,
           partial: true,
+          ...(omitted > 0 && { omitted }),
           count,
           total: matching.length,
           entries: matching.slice(offset, offset + surveySize)
@@ -160,17 +166,22 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
       if (query.paths.some(path => !reading.entries.has(path))) {
         throw new Error('A graph address is absent from the indexed survey.');
       }
+      const findings = await review(!!query.reviewUnused, reading.survey.generation, signal);
+      signal.throwIfAborted();
+      if (reading !== current) throw new Error('Directory changed while checking code warnings.');
       return {
         checkoutId: reading.survey.checkoutId,
         head: reading.survey.head,
         observedAt: reading.survey.observedAt,
-        generation: null,
-        state: 'unavailable',
+        generation: findings?.generation ?? null,
+        state: findings ? 'partial' : 'unavailable',
+        ...(findings && { unused: findings.unused }),
         nodes: [],
         edges: [],
         coverage: {
           filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: true,
-          limitations: reading.survey.head ? [ROAD_LIMITATION] : [ROAD_LIMITATION, 'Source revision unavailable.'],
+          limitations: [ROAD_LIMITATION, ...(findings?.limitations ?? []),
+            ...(!reading.survey.head ? ['Source revision unavailable.'] : [])],
         },
       };
     },

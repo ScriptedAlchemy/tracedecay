@@ -707,12 +707,13 @@ fn collect_module_declarations(
                 let Some(name) = child
                     .child_by_field_name("name")
                     .and_then(|name| name.utf8_text(source.as_bytes()).ok())
-                    .map(str::to_owned)
                 else {
                     continue;
                 };
                 let declaration = ModuleDeclaration {
-                    name,
+                    // Rust escapes keywords in source only. For example,
+                    // Rspack's `pub mod r#dyn;` resolves to dyn/mod.rs.
+                    name: name.strip_prefix("r#").unwrap_or(name).to_owned(),
                     explicit_path,
                     conditional_paths,
                     module_directory: directory.to_path_buf(),
@@ -1016,6 +1017,26 @@ mod tests {
         assert_eq!(
             finding.suggested_declaration.as_deref(),
             Some("mod orphan;")
+        );
+    }
+
+    #[test]
+    fn raw_module_names_resolve_to_unescaped_source_paths() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path();
+        package_manifest(root, "fixture");
+        write(
+            root,
+            "src/lib.rs",
+            "pub mod r#dyn; mod r#type { mod r#async; }",
+        );
+        write(root, "src/dyn/mod.rs", "mod inner;");
+        write(root, "src/dyn/inner.rs", "");
+        write(root, "src/type/async.rs", "");
+        write(root, "src/dyn/orphan.rs", "");
+        assert_eq!(
+            unmounted_paths(&audit_rust(root)),
+            vec!["src/dyn/orphan.rs"]
         );
     }
 

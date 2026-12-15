@@ -99,10 +99,8 @@ test('installed village verifies a definition and restores request focus on brow
         assert.deepEqual(requestedScope, operation.scope === 'project'
           ? { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId } : scope);
         const reread = id === 'checkout-graph' && rosters.length > 1 && !refreshed;
-        if (reread) {
-          await page.locator('.td-walk[aria-busy="true"]').waitFor();
+        if (reread)
           assert.ok(await page.locator('.td-walk').evaluate(walk => walk.contains(document.activeElement)));
-        }
         const pending = host.read(id, input);
         reads.push(pending);
         const value = await pending;

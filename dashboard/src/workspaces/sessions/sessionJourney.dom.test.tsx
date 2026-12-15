@@ -19,7 +19,7 @@ beforeEach(() => {
     ),
   );
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-  useScope.getState().selectProject('proj-1', 'Project one', 'active');
+  useScope.getState().selectProject('tracedecay', 'Project one', 'active');
 });
 afterEach(() => {
   cleanup();
@@ -55,7 +55,7 @@ function renderJourney(entry: string) {
 
 function expectScoped() {
   const params = new URLSearchParams(address.search);
-  expect(params.get('scope')).toBe('proj-1');
+  expect(params.get('scope')).toBe('tracedecay');
   expect(params.get('scopeLabel')).toBe('Project one');
 }
 
@@ -63,7 +63,7 @@ const pivots = () => screen.getByRole('navigation', { name: 'Open this session i
 
 describe('session investigation journey', () => {
   it('follows one session from Sessions to Agents to Loom and back, in scope', async () => {
-    renderJourney('/sessions?scope=proj-1&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
+    renderJourney('/sessions?scope=tracedecay&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
     const sessionsInspector = await screen.findByRole('complementary', { name: 'Inspector' });
     expect(within(sessionsInspector).getByText('session.codex.child')).toBeTruthy();
 

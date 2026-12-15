@@ -647,7 +647,7 @@
 .td-town-routes > div { display: flex; flex-wrap: wrap; gap: 5px; }
 .td-town-routes button[aria-current='step'] { background: #ffdc91; color: #362933; }
 
-.td-town-viewport:has(.td-walk) { container: estate / inline-size; }
+.td-town-viewport:has(.td-walk) { container: street / inline-size; }
 .td-town-viewport .td-walk { z-index: 3; }
 .td-town-viewport .td-walk-sign :is(strong, small) { display: block; }
 .td-walk-sign strong { overflow-wrap: anywhere; }
@@ -692,8 +692,35 @@
   align-items: center;
   gap: .25rem;
   pointer-events: auto;
+  overflow-wrap: anywhere;
 }
 .td-town-viewport .td-walk .td-coast-pages button { font-size: .82rem; padding: .3rem .5rem; }
+.td-street-search {
+  font: 600 .82rem/1.4 system-ui, sans-serif;
+  background: #241722db;
+  padding: .3rem .5rem;
+  border-radius: .5rem;
+  letter-spacing: normal;
+}
+.td-street-search summary { cursor: pointer; }
+.td-street-coverage > div {
+  max-block-size: 22vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.td-street-coverage small { margin-block: .4rem; }
+.td-street-search form { display: flex; flex-wrap: wrap; gap: .4rem; padding-block: .4rem; }
+.td-street-search input {
+  min-width: 0;
+  width: 100%;
+  padding: .35rem;
+  border: 1px solid #f1cf966b;
+  border-radius: .35rem;
+  background: #201820;
+  color: #fff3d6;
+  user-select: text;
+}
 .td-coast-card {
   max-height: 50%;
   overflow: auto;
@@ -715,7 +742,7 @@
 .td-coast-card [aria-disabled="true"] { opacity: .66; cursor: default; }
 .td-coast-card > div { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .3rem; }
 .td-town-viewport .td-walk .td-coast-card button { touch-action: pan-y; font-size: .82rem; padding: .42rem .65rem; }
-@container estate (width < 546px) {
+@container street (width < 546px) {
   .td-town-viewport .td-walk-sign { top: 3.8rem; max-width: 63%; }
   .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter):not(:has(.td-coast-card)) .td-walk-sign {
     top: auto;

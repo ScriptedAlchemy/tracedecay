@@ -27,7 +27,6 @@ interface VillageProps {
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  walkToRepository?: (() => void) | undefined;
   onShowRequests?: (trigger: HTMLButtonElement) => void;
   requestTriggerRef?: RefCallback<HTMLButtonElement>;
   controls?: ReactNode;
@@ -41,7 +40,6 @@ interface VillageProps {
   subtitle?: string;
   scope?: string;
   projectWork?: ProjectWork | undefined;
-  visitFile?: ((path: string) => void) | undefined;
   inspect?: SquadViewProps['onInspectFile'];
   discriminators: ReadonlyMap<string, string>;
   omissions: string;
@@ -135,11 +133,9 @@ export function Village({
   stale,
   subtitle,
   scope,
-  walkToRepository,
   projectTravel,
   survey,
   inspect,
-  visitFile,
   projectWork,
   discriminators,
   omissions,
@@ -152,7 +148,7 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined } | null>(() =>
+  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined; file?: string | undefined } | null>(() =>
     live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
       ? { scope, owner: projectWork.currentActorId } : null);
   const [exploring, setExploring] = useState(false);
@@ -268,7 +264,7 @@ export function Village({
     setOuting(null);
     survey?.reset();
   }
-  function enterStreet() {
+  function enterStreet(file?: string) {
     const rows = people.filter(r => r.actor.threadId);
     const checkout = survey?.projectCheckout;
     const local = checkout ? rows.filter(({ actor }) =>
@@ -280,7 +276,7 @@ export function Village({
     onDismissDrawer?.();
     rewind(null);
     survey?.reset();
-    setOuting({ scope, owner: owner?.actor.id });
+    setOuting({ scope, owner: owner?.actor.id, file });
   }
   const focus = streets.findIndex((rows) => rows.some((r) => r.actor.id === selectedId));
   const page = streets.findIndex((rows) => rows.some((r) => r.actor.id === anchor));
@@ -629,7 +625,7 @@ export function Village({
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {walking && <Suspense fallback={<button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} ownerId={outing.owner}
+            <CoastalWalk world={loaded} people={people} ownerId={outing.owner} destination={outing.file}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
@@ -674,7 +670,7 @@ export function Village({
           </div>
           <div className="td-town-tools">
             {!replay && live && ready && !stale && <button type="button" ref={walkButton}
-              onClick={enterStreet} aria-label="Walk Bramblewick">Walk</button>}
+              onClick={() => enterStreet()} aria-label="Walk Bramblewick">Walk</button>}
             {!replay && (
               <button
                 type="button"
@@ -803,7 +799,6 @@ export function Village({
         {!replay && exploring && !drawerOpen && (
           <section id={exploreId} className="td-town-explore" aria-label="Explore">
             <button type="button" onClick={closeExplore}>Close Explore</button>
-            {walkToRepository && <button type="button" onClick={walkToRepository}>Walk the repository</button>}
             {view && <p className="td-town-map-counts">
               {view.detailed} visible · {view.residents - view.detailed}{' '}
               {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
@@ -965,7 +960,8 @@ export function Village({
               }}
               inspect={inspect && ((actor, path) => inspect(actor, path, graphics.current?.viewpoint()))}
               returnButton={projectWork?.sourceReturn && { path: projectWork.sourceReturn.path, ref: sourceButton }}
-              visitFile={replay ? undefined : visitFile}
+              visitFile={!replay && !stale && survey?.projectCheckout && chosen.actor.checkout?.id === survey.projectCheckout.id &&
+                chosen.actor.checkout.branch === survey.projectCheckout.branch ? enterStreet : undefined}
             />
             {!stale && !scrubbing && !replay && renderEvidence?.(chosen.actor)}
           </div>

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -51,14 +52,16 @@ test('the installed world travels between projects and preserves owning approval
   const { host, scope: root, projectId, workspaceRoot: base, git, scratch } = await installedHostCode(t);
   const otherProject = 'other-host-code';
   const otherCheckout = join(scratch, 'other-project');
-  await mkdir(otherCheckout);
+  const path = symbol.filePath;
+  const otherBytes = 'export function greet() { return "other project"; }\n';
+  await mkdir(join(otherCheckout, dirname(path)), { recursive: true });
+  await writeFile(join(otherCheckout, path), otherBytes);
   await writeFile(join(otherCheckout, 'README.md'), 'A different registered project.\n');
   git(otherCheckout, 'init', '-qb', 'main');
   git(otherCheckout, 'add', '.');
   git(otherCheckout, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
   await host.run(host.createProjectAt(otherProject, otherCheckout), host.infrastructure);
   const checkout = join(scratch, 'child');
-  const path = symbol.filePath;
   git(base, 'worktree', 'add', '-qb', 'child', checkout);
   const childBytes = 'export function greet() { return "child bytes"; }\n';
   await writeFile(join(checkout, path), childBytes);
@@ -213,9 +216,22 @@ test('the installed world travels between projects and preserves owning approval
       await button('Visit project').click();
       await page.waitForFunction(id => document.querySelector('.td-project-navigation-controls select')?.value === id, otherProject);
       await page.locator('.td-project-world > .td-squad').waitFor();
-      assert.deepEqual(await page.evaluate(() => window.projectRoute()), { environmentId: host.environmentId, projectId: otherProject });
+      const destination = await page.evaluate(() => window.projectRoute());
+      assert.deepEqual(destination, { environmentId: host.environmentId, projectId: otherProject });
       assert.doesNotMatch(await page.locator('body').innerText(), /World Child|precise-approval|decoy-approval/);
       assert.ok(reads.some(read => read.op === 'squad' && read.scope.projectId === otherProject && read.scope.type === 'project'));
+      // The same path and symbol exist in both projects and in the child worktree.
+      const scope = { type: 'project', ...destination };
+      const map = await invoke(scope, 'project-map', '1', { directory: 'src', offset: 0, branches: false }, 20_000);
+      assert.equal(map.ok, true);
+      assert.ok(map.value.entries.some(entry => entry.path === path));
+      const { checkoutId, head } = map.value;
+      const search = await invoke(scope, 'project-places', '1', { checkoutId, head, search: symbol.name }, 20_000);
+      assert.equal(search.ok, true);
+      assert.equal(search.value.state, 'search');
+      const hit = search.value.hits.find(row => row.path === path && row.name === symbol.name);
+      assert.equal(hit?.digest, createHash('sha256').update(otherBytes).digest('hex'));
+      assert.notEqual(hit.digest, initial.sourceIdentity.sha256);
       await travel.selectOption(projectId);
       await button('Visit project').click();
       await page.waitForFunction(id => document.querySelector('.td-project-navigation-controls select')?.value === id, projectId);
@@ -223,6 +239,9 @@ test('the installed world travels between projects and preserves owning approval
       assert.deepEqual(await page.evaluate(() => window.projectRoute()), projectScope);
       assert.deepEqual(approvals, []);
       assert.deepEqual(opened, []);
+      // Current-project tools must still work when the host withdraws project travel.
+      await page.evaluate(() => window.projectNavigationCapability(false));
+      await travel.waitFor({ state: 'detached' });
       const attention = page.getByRole('region', { name: 'Attention' });
       const selected = page.getByRole('region', { name: 'Selected agent' });
       const showAttention = async () => {
@@ -230,6 +249,12 @@ test('the installed world travels between projects and preserves owning approval
         if (!await attention.isVisible()) await button('Requests').click();
         await attention.waitFor();
       };
+      // Header utilities and observation details must leave the walking controls reachable.
+      for (const width of [1280, 1024, 600, 546, 320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await button('Loom').click({ trial: true });
+        await button('Requests').click({ trial: true });
+      }
       await showAttention();
       const target = attention.getByRole('listitem').filter({ hasText: 'precise-approval' });
       await target.getByRole('button', { name: 'World Child', exact: true }).click();
