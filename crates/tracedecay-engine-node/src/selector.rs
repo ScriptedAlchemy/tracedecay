@@ -487,8 +487,6 @@ impl Render<'_> {
     }
 
     fn callers(&mut self, id: usize, depth: u32, control: &Control) -> Result<()> {
-        // References into the sealed edge array only. Preserve the edge order
-        // within each frontier, including call sites to an already visited node.
         let index = self.index;
         let sealed = &index.sealed;
         let mut incoming = HashMap::<usize, Vec<(usize, &CanonicalRelationEdgeV1)>>::new();
@@ -513,7 +511,25 @@ impl Render<'_> {
         'walk: for _ in 0..depth {
             let mut following = Vec::new();
             for target in frontier {
-                for &(source, edge) in incoming.get(&target).into_iter().flatten() {
+                let Some(mut edges) = incoming.remove(&target) else {
+                    continue;
+                };
+                control.checkpoint()?;
+                edges.sort_unstable_by_key(|&(source, edge)| {
+                    self.index.anchors[source].as_ref().map(|anchor| {
+                        let symbol = &sealed.symbols().symbols[source];
+                        (
+                            self.index.files[anchor.file].0,
+                            sealed.snapshot().files[anchor.file].logical_path.as_str(),
+                            edge.evidence_span,
+                            anchor.span,
+                            symbol.qualified_name.as_str(),
+                            symbol.kind.as_str(),
+                            edge.authority,
+                        )
+                    })
+                });
+                for (source, edge) in edges {
                     control.checkpoint()?;
                     if self.result.relations.len() == self.limit {
                         self.result.truncated = true;

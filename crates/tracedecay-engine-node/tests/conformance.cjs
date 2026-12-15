@@ -140,6 +140,29 @@ test('admission rejects invalid and oversized source rosters', async t => {
   assert.equal((await engine.impact('src/lib.rs')).selection, 'file');
 });
 
+test('bounded callers follow source order across project identities', async t => {
+  const path = 'src/lib.rs';
+  const source = [
+    'pub fn target() {}',
+    'fn first() { target(); target(); }',
+    'fn second() { target(); }',
+    'fn third() { target(); }',
+    'fn fourth() { target(); }',
+  ].join('\n');
+  for (const project of ['hosted', 'standalone']) {
+    const engine = new CodeEngine(project, 'checkout');
+    t.after(() => engine.close());
+    await engine.index([{ path, source }]);
+    const result = await engine.selectProjectCodeV1('callers', 3, 1, path, 'target');
+    assert.equal(result.truncated, true);
+    assert.deepEqual(result.symbols.map(row => row.name), ['target', 'first', 'second']);
+    const names = new Map(result.symbols.map(row => [row.id, row.name]));
+    assert.deepEqual(result.relations.map(edge => names.get(edge.source)), ['first', 'first', 'second']);
+    const sites = result.relations.map(edge => edge.startByte);
+    assert.ok(sites[0] < sites[1] && sites[1] < sites[2]);
+  }
+});
+
 test('impact keeps symbol evidence when attribution exceeds the work budget', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
