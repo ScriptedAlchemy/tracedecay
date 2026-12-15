@@ -28,6 +28,7 @@ pub(crate) fn optional_text(value: Option<impl Into<String>>) -> ExactSqlValue {
     })
 }
 
+#[cfg(any(feature = "remote-brain", test))]
 pub(crate) fn text_at(values: &[ExactSqlValue], index: usize) -> Result<&str, ExactSqlColumnError> {
     match values.get(index) {
         Some(ExactSqlValue::Text(value)) => Ok(value),

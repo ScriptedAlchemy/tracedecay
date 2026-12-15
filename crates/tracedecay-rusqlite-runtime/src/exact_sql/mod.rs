@@ -48,8 +48,10 @@ mod guard;
 mod json;
 mod types;
 
+#[cfg(feature = "remote-brain")]
+pub(crate) use column::text_at;
 pub(crate) use column::{
-    ExactSqlColumnError, integer_at, optional_text, take_optional_text, take_text, text, text_at,
+    ExactSqlColumnError, integer_at, optional_text, take_optional_text, take_text, text,
 };
 pub(crate) use json::{decode as decode_json, encode as encode_json};
 pub use types::*;
