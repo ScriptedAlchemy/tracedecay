@@ -146,6 +146,7 @@ test('installed rooms follow a verified call, return to the same operation and r
         assert.equal(await street.getByText(/Building model unavailable/).count(), 0);
         for (const name of expected) assert.ok(models.has(name), 'Expected the installed ' + name + ' model');
       }
+      const operationCode = street.locator('.td-symbols ol + code');
       async function enter(path) {
         const roads = street.getByRole('combobox', { name: 'Village footpath' });
         await roads.selectOption({ label: path });
@@ -166,10 +167,11 @@ test('installed rooms follow a verified call, return to the same operation and r
         await street.getByText('bump.mjs · L1–1').waitFor();
         await ready('workshop');
         await button('return · L1').click();
-        assert.equal(await street.locator('.td-symbols code').innerText(), 'return amount * 2;');
+        await street.getByText('bump.mjs::fold', { exact: true }).waitFor();
+        assert.equal(await operationCode.innerText(), 'return amount * 2;');
         await button('Back').click();
         assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
-        assert.equal(await street.locator('.td-symbols code').innerText(), 'fold(amount)');
+        assert.equal(await operationCode.innerText(), 'fold(amount)');
         await street.getByText('Static structure · Possible paths', { exact: true }).waitFor();
         assert.equal(await street.getByLabel('Open local index').count(), 0);
         assert.equal(await street.getByLabel('Open recording').count(), 0);
@@ -204,7 +206,7 @@ test('installed rooms follow a verified call, return to the same operation and r
         await button('branch · L11').click();
         await button(/^false → block/).click();
         await button('await · L15').click();
-        assert.equal(await street.locator('.td-symbols code').innerText(), 'await ticket.ready');
+        assert.equal(await operationCode.innerText(), 'await ticket.ready');
         await button('Back').click();
         await street.getByLabel('Search this checkout').fill('fold');
         await button('Find').click();
@@ -219,7 +221,7 @@ test('installed rooms follow a verified call, return to the same operation and r
         await button('Find').click();
         await hit.click();
         await button('return · L1').click();
-        assert.equal(await street.locator('.td-symbols code').innerText(), 'return amount * 3;');
+        assert.equal(await operationCode.innerText(), 'return amount * 3;');
         const edited = await received('bump.mjs');
         assert.equal(edited.program.revision, revision);
         assert.equal(edited.program.dirty, true);
