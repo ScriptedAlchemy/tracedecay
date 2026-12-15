@@ -162,9 +162,11 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
       }
       try {
         await page.getByRole('button', { name: 'Walk Bramblewick' }).click();
-        const house = Promise.withResolvers();
-        await page.route(/\/house\.glb/, async route => {
-          await house.promise;
+        // The street can preload the furnished house before entering.
+        // Delay the garden, which is first requested by the cutaway.
+        const garden = Promise.withResolvers();
+        await page.route(/\/garden\.glb/, async route => {
+          await garden.promise;
           await route.fallback();
         }, { times: 1 });
         try {
@@ -174,10 +176,10 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
           await directorySearch.fill('Ledger.entries');
           await button(/^Ledger.entries tally/).waitFor();
           assert.equal(await button(/^measure tally/).count(), 0);
-          assert.equal(models.has('house'), false);
+          assert.equal(models.has('garden'), false);
           await directorySearch.clear();
         } finally {
-          house.resolve();
+          garden.resolve();
         }
         await ready('house', 'garden');
         await button(/^measure tally/).click();
