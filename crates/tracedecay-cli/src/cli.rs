@@ -290,14 +290,15 @@ pub enum Commands {
         /// Useful for profiling index work vs. JSON-RPC / stdio overhead.
         #[arg(long)]
         timings: bool,
-        /// List every tool with its full schema instead of stubbing the tools
+        /// List every selected tool with its full schema instead of stubbing tools
         /// outside the always-loaded set. For hosts that defer tool schemas
         /// themselves, such as Claude Code.
         #[arg(long)]
         full_tool_list: bool,
         /// List only the tools in this catalog profile (`default`, `compact`,
-        /// `administrative`, `host-limited`). Unlisted tools stay callable by
-        /// name and join the list once called.
+        /// `administrative`, `host-limited`). Hosts that allow calls to unlisted
+        /// tools can call them by name to add them to the next list. Keep
+        /// the default profile if the host requires a listed name.
         #[arg(long, value_name = "NAME", value_parser = crate::serve_cmd::parse_catalog_profile)]
         catalog_profile: Option<tracedecay_contracts::catalog_composition::CatalogProfileName>,
     },

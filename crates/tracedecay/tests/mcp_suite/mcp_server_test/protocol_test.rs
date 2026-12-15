@@ -224,7 +224,7 @@ async fn test_tools_list() {
                     "type": "string",
                     "enum": ["markdown", "json"],
                     "default": "markdown",
-                    "description": "Output format. Default 'markdown' (compact, LLM-optimized; no tables). 'json' for machine-readable output."
+                    "description": "Compact, table-free Markdown or machine-readable JSON."
                 },
                 "project_selector": {
                     "type": "object",
