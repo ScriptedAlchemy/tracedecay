@@ -1,0 +1,24 @@
+name: Restore the inventory generator for embedded-dashboard releases
+description: Use the last embedded-dashboard inventory contract for immutable historical tags.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: hashFiles('scripts/generate-release-inventory.py') == ''
+      with:
+        # Some historical releases predate the introduction of SPDX inventories.
+        ref: 509647a17284774341e352718dd9835bf487fb29
+        path: .embedded-dashboard-inventory
+        sparse-checkout: scripts/generate-release-inventory.py
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+
+    - shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m pip install pyyaml==6.0.3
+        generator=scripts/generate-release-inventory.py
+        if [[ ! -f "$generator" ]]; then
+          generator=".embedded-dashboard-inventory/$generator"
+        fi
+        cp "$generator" .release-automation/scripts/

@@ -5,6 +5,12 @@ the same operation against separate stores. The portable path must run without
 T3 packages. Starting the hosted remote must require no TraceDecay daemon,
 provider discovery, profile database or hook installation.
 
+The [hosted client](src/client.tsx) imports the shared Squad view from the
+TraceDecay workspace. T3 supplies the plugin API and the scoped Effect services.
+The [standalone dashboard](../../docs/dashboard.md) uses the daemon's HTTP
+listener. Only standalone CLI, MCP and Hermes dashboard users install
+`@tracedecay/dashboard` in the serving profile.
+
 ## Shared behavior and remaining Rust callers
 
 Crate names below omit the `tracedecay-` prefix. A row describes the current

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { contributions, exactReading, scaleLimit } from './contributions.ts';
 import type {
   SavingsProviderDayPointV1,
   SavingsProviderSpendV1,
@@ -157,6 +158,24 @@ describe('summarizeProviderLedger', () => {
   });
 });
 
+describe('cost instrument', () => {
+  it('keeps absent, zero and sub-cent readings distinct on the same scale', () => {
+    const usage = attribution([
+      provider({ provider: 'unpriced', pricing: 'unpriced', priced_events: 0, unpriced_events: 10,
+        priced_cost_usd: null, total_cost_usd: null, total_tokens: null }),
+      provider({ provider: 'zero', priced_cost_usd: 0, total_cost_usd: 0, total_tokens: 0 }),
+      provider({ provider: 'small', priced_cost_usd: 0.0012, total_cost_usd: 0.0012 }),
+    ]);
+    const rows = contributions(summarizeProviderLedger(usage)!, usage, 'provider', null);
+    expect(scaleLimit(rows, 'usd')).toBe(0.002);
+    expect(scaleLimit(rows.slice(1), 'usd')).toBe(0);
+    expect(scaleLimit(rows.slice(2), 'usd')).toBeNull();
+    expect(exactReading(rows[0]!)).toContain('0.0012 USD estimate');
+    expect(exactReading(rows[1]!)).toContain('0 USD estimate · 0 tokens');
+    expect(exactReading(rows[2]!)).toContain('Unpriced · Tokens unknown');
+  });
+});
+
 describe('sumReportedTokens', () => {
   it('leaves an unreported provider out and counts it', () => {
     const ledger = summarizeProviderLedger(
@@ -255,6 +274,9 @@ describe('formatting', () => {
   it('never prints a manufactured figure for an absent value', () => {
     expect(formatUsd(null)).toBe('—');
     expect(formatUsd(Number.NaN)).toBe('—');
+    expect(formatUsd(0.0012)).toBe('$0.0012');
+    expect(formatUsd(0)).toBe('$0.00');
+    expect(formatShare(0.99999)).toBe('>99.9%');
     expect(formatUsd(1234.5)).toBe('$1,234.50');
     expect(formatShare(null)).toBe('—');
     expect(formatShare(0.4791)).toBe('47.9%');

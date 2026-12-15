@@ -13,7 +13,10 @@ import tempfile
 SCRIPT = Path(__file__).with_name("check-release-artifacts.py")
 
 
-def run(root: Path, profile: str = "stable") -> subprocess.CompletedProcess[str]:
+def run(
+    root: Path, profile: str = "stable", *, dashboard: bool = False
+) -> subprocess.CompletedProcess[str]:
+    dashboard_args = ["--dashboard", str(root / "dashboard")] if dashboard else []
     return subprocess.run(
         [
             sys.executable,
@@ -30,6 +33,7 @@ def run(root: Path, profile: str = "stable") -> subprocess.CompletedProcess[str]
             str(root / "mcpbs"),
             "--inventories",
             str(root / "inventories"),
+            *dashboard_args,
         ],
         capture_output=True,
         text=True,
@@ -41,9 +45,11 @@ def expect(
     status: int,
     message: str,
     profile: str = "stable",
+    *,
+    dashboard: bool = False,
 ) -> None:
     """Success reports on stdout and a refusal on stderr, each as one line."""
-    completed = run(root, profile)
+    completed = run(root, profile, dashboard=dashboard)
     output = completed.stdout if status == 0 else completed.stderr
     if completed.returncode != status or output != f"{message}\n":
         raise AssertionError(completed.stdout + completed.stderr)
@@ -89,6 +95,22 @@ def main() -> int:
             for name in names:
                 (root / child / name).write_bytes(b"artifact")
         expect(root, 0, "release artifact coverage matches target manifest")
+        dashboard = root / "dashboard"
+        dashboard.mkdir()
+        archive = dashboard / "tracedecay-dashboard.tgz"
+        checksum = dashboard / "tracedecay-dashboard.tgz.sha256"
+        inventory = dashboard / "tracedecay-dashboard.spdx.json"
+        for path in (archive, checksum):
+            path.write_bytes(b"artifact")
+        expect(
+            root, 1, f"dashboard coverage mismatch: missing {inventory.name}", dashboard=True
+        )
+        inventory.touch()
+        expect(root, 1, f"empty release artifacts: {inventory.name}", dashboard=True)
+        inventory.write_bytes(b"artifact")
+        expect(root, 0, "release artifact coverage matches target manifest", dashboard=True)
+        (dashboard / "extra.tgz").write_bytes(b"artifact")
+        expect(root, 1, "dashboard coverage mismatch: unexpected extra.tgz", dashboard=True)
         (root / "inventories" / expected["inventories"][0]).unlink()
         expect(
             root,

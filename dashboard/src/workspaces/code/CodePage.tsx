@@ -10,6 +10,9 @@ import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
 import { usePublishStatusRegisters } from '../../data/shell/statusRegisters.ts';
 import { scopeKey, useScope } from '../../data/scope/store.ts';
 import { useActivationField } from '../../viz/graph/useActivationField.ts';
+import { ProjectMap, useProjectMap } from '../../viz/scene/ProjectMap';
+import { useSymbolNeighbors } from './traceNeighborhood';
+import { CodeInstrument } from './CodeInstrument.tsx';
 import { CodeDiagnostics } from './CodeDiagnostics.tsx';
 import { CortexRelief } from './CortexRelief.tsx';
 import {
@@ -90,6 +93,17 @@ export function CodePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = readCodeLocation(searchParams);
   const renderer = readCortexRenderer(searchParams);
+  const [canvasAvailable] = useState(() => {
+    if (typeof document === 'undefined' || typeof ResizeObserver === 'undefined') return false;
+    try {
+      return !!document.createElement('canvas').getContext('2d');
+    } catch {
+      return false;
+    }
+  });
+  const instrument = canvasAvailable && !searchParams.has('render');
+  const scene = instrument && location.view === 'cortex';
+  const [showMatches, setShowMatches] = useState(false);
   const scope = useScope((state) => state.scope);
   const overview = useEnvelope(
     ['graph', 'overview'],
@@ -130,8 +144,36 @@ export function CodePage() {
   );
   const subgraphPayload = envelopePayload(subgraph.data);
   const scopeToken = scopeKey(scope);
+  const totals = envelopePayload(overview.data)?.totals;
+  const [mode, setMode] = useState<{ scope: string; files: boolean }>();
+  const map = useProjectMap(scene && !focusId);
+  const files = mode?.scope === scopeToken ? mode.files : (map?.files.length ?? 0) > 80;
+  const showMap = scene && !focusId && files && map && !(showMatches && submitted);
+  const neighborhood = useSymbolNeighbors(focusId ?? '', { enabled: scene && !!focusId });
+  const links = neighborhood.data?.outcome === 'envelope' ? neighborhood.data.envelope : undefined;
+  const slice = subgraph.data?.outcome === 'envelope' ? subgraph.data.envelope : undefined;
+  const incident = links && links.payload.node_id === focusId && links.version.graph_version &&
+    links.version.graph_version === slice?.version.graph_version && links.scope.project_id === slice.scope.project_id
+    ? links.payload.edges : undefined;
   const authoritativeFocus =
     subgraphPayload?.nodes.find((node) => node.id === focusId) ?? null;
+  const memberFile = authoritativeFocus?.file_path ?? '';
+  const members = useEnvelope(
+    ['graph', 'file-symbols', memberFile, 0],
+    `${BASE}/search?q=${encodeURIComponent(memberFile)}&limit=200&offset=0`,
+    GraphSearchPayloadV1Schema,
+    { enabled: Boolean(memberFile && subgraphPayload?.capped.nodes && incident?.some(edge =>
+      edge.source === focusId && edge.kind === 'contains')) },
+  );
+  const extraMembers = useMemo(() => {
+    const page = members.data?.outcome === 'envelope' ? members.data.envelope : undefined;
+    if (!incident || !slice || !page || page.version.graph_version !== slice.version.graph_version ||
+        page.scope.project_id !== slice.scope.project_id) return undefined;
+    const ids = new Set(incident.filter(edge => edge.source === focusId && edge.kind === 'contains')
+      .map(edge => edge.target));
+    for (const node of slice.payload.nodes) ids.delete(node.id);
+    return page.payload.results.filter(node => node.file_path === memberFile && ids.has(node.id));
+  }, [focusId, incident, memberFile, members.data, slice]);
   // The scoped subgraph row is authoritative. The local pin is only an
   // immediate-click bridge for the same request scope and URL identity; a
   // same-ID switch into another project must never borrow the prior row.
@@ -183,6 +225,7 @@ export function CodePage() {
   const pin = useCallback(
     (node: GraphNodeV1, view: CodeView = location.view) => {
       setSelected({ scopeKey: scopeToken, focus: node });
+      setShowMatches(false);
       setInspection(null);
       setSearchParams(writeCodeLocation(searchParams, { view, focusId: node.id }), {
         replace: true,
@@ -238,6 +281,8 @@ export function CodePage() {
   );
   const submitSearch = useCallback(() => {
     setSubmitted(query.trim());
+    setShowMatches(true);
+    setLedgerTab('symbols');
     // Matches are listed in the Cortex ledger, so a search from another lens
     // opens the lens that can show its answer.
     if (location.view !== 'cortex') navigateView('cortex');
@@ -298,6 +343,17 @@ export function CodePage() {
     selectionRegister(resolvedFocus),
   ]);
 
+  const matches = submitted !== '' ? (
+    <SymbolMatches
+      pending={search.isPending}
+      result={search.data}
+      submitted={submitted}
+      selectedId={resolvedFocus?.id ?? null}
+      inspectedId={inspection?.id ?? null}
+      handlers={rowHandlers}
+    />
+  ) : null;
+
   const inspector =
     resolvedFocus !== null || preview !== null ? (
       <CortexInspector
@@ -315,13 +371,13 @@ export function CodePage() {
     ) : null;
 
   return (
-    <div className="flex flex-col lg:h-full lg:min-h-0">
-      <WorkspaceHeader
+    <div className={scene ? 'code-optics-page' : 'flex flex-col lg:h-full lg:min-h-0'}>
+      {scene ? <h1 className="sr-only">Code</h1> : <WorkspaceHeader
         path="code"
         title="Code"
         note={`${location.view === 'cortex' ? 'cortex' : location.view} · ${codeViewNote(location.view)}`}
-      />
-      <div className="flex flex-wrap items-center gap-2 border-b border-edge-subtle bg-surface-1 pr-2">
+      />}
+      <div className="code-view-bar flex flex-wrap items-center gap-2 border-b border-edge-subtle bg-surface-1 pr-2">
         <CodeViewSwitcher
           active={location.view}
           focusAvailable={focusState === 'available'}
@@ -329,22 +385,33 @@ export function CodePage() {
         />
         {location.view === 'cortex' ? (
           <label className="flex items-center gap-2 px-2 text-2xs text-text-secondary">
-            Canvas
+            <span className="sr-only">Canvas</span>
             <select
               aria-label="Cortex canvas view"
               className="min-h-11 border border-edge-subtle bg-surface-0 px-2 text-xs text-text-primary"
-              value={renderer}
+              value={instrument ? 'instrument' : renderer}
               onChange={(event) => {
+                if (event.target.value === 'instrument') {
+                  const next = new URLSearchParams(searchParams);
+                  next.delete('render');
+                  setSearchParams(next);
+                  return;
+                }
                 const selected = CORTEX_RENDERERS.find((mode) => mode === event.target.value);
                 if (selected) setSearchParams(writeCortexRenderer(searchParams, selected));
               }}
             >
+              {canvasAvailable && <option value="instrument">Instrument</option>}
               {CORTEX_RENDERERS.map((mode) => (
                 <option key={mode} value={mode}>{CORTEX_RENDERER_DETAILS[mode].label}</option>
               ))}
             </select>
           </label>
         ) : null}
+        {scene && !focusId && map && <button type="button" className="td-hit px-2 text-xs text-accent"
+          onClick={() => { setShowMatches(false); setMode({scope: scopeToken, files: !files}); }}>
+          {files ? 'Symbol slice' : 'File map'}
+        </button>}
         <div className="ml-auto flex min-w-56 max-w-xl flex-1 items-center py-1">
           <SearchField
             value={query}
@@ -353,9 +420,10 @@ export function CodePage() {
             onClear={() => {
               setQuery('');
               setSubmitted('');
+              setShowMatches(false);
             }}
             label="Symbol search"
-            placeholder="Search symbols, paths, qualified names"
+            placeholder={scene ? 'Search symbols or paths' : 'Search symbols, paths, qualified names'}
             submitted={submitted}
           />
         </div>
@@ -366,11 +434,32 @@ export function CodePage() {
         aria-labelledby={codeViewControlId(location.view)}
         className="flex min-h-0 flex-1 flex-col"
       >
+        {map && scene && files && <div hidden={!showMap} className={showMap ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+          <ProjectMap key={scopeToken} measurement={map} totals={totals} onPin={node => pin(node, 'cortex')} />
+        </div>}
         {viewBlocker !== null ? (
           <CenteredState
             title={viewBlocker.title}
             detail={viewBlocker.detail}
             kind={viewBlocker.kind}
+          />
+        ) : showMap ? null : scene ? (
+          <CodeInstrument
+            incident={incident}
+            key={scopeToken}
+            focus={focusId}
+            pending={subgraph.isPending}
+            result={subgraph.data}
+            extraMembers={extraMembers}
+            onPin={(node) => pin(node, 'cortex')}
+            onBack={(id) => id === null ? clearSelection() : focusOccurrence('cortex', id)}
+            inspector={inspector}
+            matches={showMatches ? matches : null}
+            onDismiss={() => {
+              setShowMatches(false);
+              setInspection(null);
+              setHighlight(null);
+            }}
           />
         ) : location.view === 'cortex' ? (
           <CortexLens
@@ -403,14 +492,7 @@ export function CodePage() {
                   handlers={rowHandlers}
                 />
               ) : (
-                <SymbolMatches
-                  pending={search.isPending}
-                  result={search.data}
-                  submitted={submitted}
-                  selectedId={resolvedFocus?.id ?? null}
-                  inspectedId={inspection?.id ?? null}
-                  handlers={rowHandlers}
-                />
+                matches
               )
             }
             inspector={inspector}

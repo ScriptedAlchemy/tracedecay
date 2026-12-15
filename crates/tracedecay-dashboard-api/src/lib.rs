@@ -1,6 +1,6 @@
 //! `tracedecay dashboard`, local HTTP server for the dashboard UIs.
 //!
-//! Serves TraceDecay's embedded dashboard and its project-scoped JSON APIs:
+//! Serves TraceDecay's standalone dashboard and its project-scoped JSON APIs:
 //!
 //! - `/api/plugins/holographic/*`  → canonical project facts, verified Grafeo
 //!   topology, and deterministic MAP-C projections derived on read

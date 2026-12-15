@@ -1,9 +1,12 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import { launchBindingCaption, useScope } from '../../data/scope/store.ts';
 import { useCallback, useSyncExternalStore, type ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { FolderTree, HardDrive, Link2, Rss, Search } from 'lucide-react';
+import { FolderTree, ChevronDown, HardDrive, Link2, Rss, Search, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ProjectsPayloadV1 } from '../../contracts/generated.ts';
 import {
+  projectRegistryPayload,
   type ProjectRegistryResult,
   useProjectRegistry,
 } from '../../data/query/projectRegistry.ts';
@@ -62,13 +65,78 @@ function feedReading(sync: ProjectionSync): {
   }
 }
 
-/**
- * The bottom status strip (NAVIGATION.md "Persistent regions" 6): a 32px
- * strip separating Link, Feed, Source, Query and Registry authority. Each is
- * its own labelled cell with its own reading; none vouches for another.
- * `Link live` says the `/api/events` socket is open, not that data is
- * synced, not that any activity was accepted, not that anything is healthy.
- */
+/** The monitor holds independent readings. A live socket cannot vouch for
+ * freshness, registry access or the mounted workspace's own authorities. */
+export function SourceMonitor({
+  annotation,
+  open,
+  onOpenChange,
+  onCloseAutoFocus,
+}: {
+  annotation: string | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus: (event: Event) => void;
+}) {
+  const scope = useScope((s) => s.scope);
+  const registry = useProjectRegistry();
+  const listing = projectRegistryPayload(registry.data);
+  const authority = registryAuthorityReading(registry.data);
+  const feed = useProjectionSync();
+  const registers = useStatusRegisters();
+  const active = useActiveQueryActivities();
+  const refusal = registers.find(({ state }) => state === 'denied' || state === 'unauthorized');
+  const warning = refusal?.state ??
+    (authority.value !== 'ready' ? authority.value :
+      feed.kind === 'failed' || feed.kind === 'stale' ? feedReading(feed).value : null);
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Trigger className="td-shell-monitor" title="Source, scope and system status">
+        <span>
+          <SourceProvenance />
+          <span className="sr-only">Source, scope and system status</span>
+          {warning && <span role="status" className="td-shell-warning">{warning}</span>}
+        </span>
+        {active.length > 0 && <Search aria-label="Query in progress" size={14} />}
+        <ChevronDown aria-hidden size={12} />
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="td-shell-curtain" />
+        <Dialog.Content
+          className="td-shell-panel td-shell-readings"
+          aria-describedby={undefined}
+          onCloseAutoFocus={onCloseAutoFocus}
+        >
+          <div className="td-shell-panel-head">
+            <Dialog.Title>Source &amp; scope</Dialog.Title>
+            <Dialog.Close className="td-shell-key" aria-label="Close status"><X size={16} /></Dialog.Close>
+          </div>
+          <div className="td-shell-identity">
+            {scope.kind === 'project' ? (
+              <>
+                <strong>{scope.label}</strong>
+                {annotation && <span className="text-alert">{annotation}</span>}
+                <code>{scope.projectId}</code>
+              </>
+            ) : (
+              <>
+                <strong>All projects</strong>
+                <span>{launchBindingCaption(listing)}</span>
+                {listing?.active_project_id && <code>{listing.active_project_id}</code>}
+              </>
+            )}
+          </div>
+          <StatusStrip queryActivity={<>
+            <SourceProvenance />
+            <QueryActivityStatus />
+            <RegistryAuthorityStatus />
+          </>} />
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 export function StatusStrip({ queryActivity }: { queryActivity?: ReactNode } = {}) {
   const { state } = useEventStreamState();
   const feed = feedReading(useProjectionSync());
@@ -80,7 +148,7 @@ export function StatusStrip({ queryActivity }: { queryActivity?: ReactNode } = {
         : { value: 'down', tone: 'bg-state-offline', ink: 'text-text-muted', live: false };
   return (
     <footer
-      className="flex min-h-[var(--shell-status)] shrink-0 items-stretch border-t border-edge-frame bg-surface-1"
+      className="td-shell-registers"
       aria-label="Status"
     >
       <Cell icon={Link2} label="Link">
@@ -121,7 +189,6 @@ export function StatusStrip({ queryActivity }: { queryActivity?: ReactNode } = {
       </Cell>
       {queryActivity}
       <WorkspaceRegisters />
-      <span aria-hidden className="flex-1 border-r border-edge-subtle" />
     </footer>
   );
 }
@@ -154,13 +221,9 @@ function WorkspaceRegisters() {
             className="flex min-w-0 items-center gap-1.5"
           >
             <span className="td-value max-w-56 truncate text-xs">{register.value}</span>
-            {/* The qualifier yields first: with the shell's own four cells and
-              * three workspace registers, a 1440px strip has room for every
-              * state word or every detail, not both. The word carries the
-              * state; the detail returns from `2xl` and stays on the title. */}
             {register.detail ? (
               <span
-                className="td-value min-w-0 max-w-64 truncate text-xs text-text-muted max-2xl:hidden"
+                className="td-value text-xs text-text-muted"
                 title={register.detail}
               >
                 {register.detail}
@@ -178,23 +241,21 @@ function WorkspaceRegisters() {
  * omission: a healthy plate over a dead link is a CAPTURED read, not a live
  * one.
  *
- *   LIVE      the event stream is up; plates follow the daemon.
- *   CAPTURED  the stream is down but resolved reads are still on screen,
- *             fixtures, or the last answers before the link dropped. Stamped
- *             in the alert register because it is exactly the state a reader
- *             must not mistake for live.
- *   NO SOURCE the stream is down and nothing has answered; the plates are
- *             empty frames, which is its own honest state.
+ *   LIVE      the event stream is up and the projection is synced.
+ *   CAPTURED  observed reads remain available while the connection or
+ *             projection is behind.
+ *   NO SOURCE the projection is not live and no observed read has landed.
  */
 export function SourceProvenance() {
   const { state } = useEventStreamState();
+  const sync = useProjectionSync();
   const hasData = useAnyResolvedRead();
   // Only a LIVE stream earns the live stamp. A connecting stream is a stream
   // that is not delivering: whatever the plates show meanwhile is a captured
   // read, and stamping it anything softer would be the strip vouching for
   // freshness it cannot see.
   const source =
-    state === 'live'
+    state === 'live' && sync.kind === 'synced'
       ? { value: 'live', tone: 'bg-state-ready', ink: 'text-text-primary' }
       : hasData
         ? { value: 'captured', tone: 'bg-alert', ink: 'text-alert' }
@@ -225,7 +286,13 @@ function useAnyResolvedRead(): boolean {
     client
       .getQueryCache()
       .getAll()
-      .some((query) => query.state.data !== undefined),
+      .some((query) => {
+        // Transport failures also resolve queries. Only an observed, decoded
+        // read can establish captured data for the currently mounted view.
+        const result = query.state.data;
+        return query.isActive() && typeof result === 'object' && result !== null &&
+          'outcome' in result && (result.outcome === 'envelope' || result.outcome === 'ok');
+      }),
   );
 }
 
@@ -409,10 +476,10 @@ function Cell({
   children: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-2 border-r border-edge-subtle px-3">
+    <span className="td-shell-cell">
       <Icon aria-hidden size={14} strokeWidth={1.5} className="shrink-0 text-text-muted" />
       <span className="td-legend">{label}</span>
       <span className="flex min-w-0 items-center gap-1.5">{children}</span>
-    </div>
+    </span>
   );
 }

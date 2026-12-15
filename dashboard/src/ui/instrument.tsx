@@ -129,7 +129,7 @@ export function Panel({
     <section
       aria-label={legend}
       className={cn(
-        'relative flex min-w-0 flex-col border border-edge-subtle bg-surface-1',
+        'td-panel relative flex min-w-0 flex-col border border-edge-subtle bg-surface-1',
         className,
       )}
     >

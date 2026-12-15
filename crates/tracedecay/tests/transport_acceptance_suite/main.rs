@@ -11,6 +11,8 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/dashboard_package.rs"]
+mod dashboard_package;
 
 mod daemon_fault_harness_test;
 #[cfg(all(unix, feature = "test-transport"))]

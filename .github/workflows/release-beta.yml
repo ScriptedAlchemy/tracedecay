@@ -34,6 +34,8 @@ jobs:
       contents: read
       attestations: read
     outputs:
+      dashboard_package: ${{ steps.source.outputs.dashboard_package }}
+      dashboard_build_required: ${{ steps.source.outputs.dashboard_build_required }}
       source_sha: ${{ steps.source.outputs.source_sha }}
       source_epoch: ${{ steps.source.outputs.source_epoch }}
       matrix: ${{ steps.source.outputs.matrix }}
@@ -87,6 +89,11 @@ jobs:
           git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
           echo "source_sha=${source_sha}" >> "$GITHUB_OUTPUT"
           echo "source_epoch=${source_epoch}" >> "$GITHUB_OUTPUT"
+          dashboard_package=false
+          if [[ -f scripts/package-dashboard.py ]]; then
+            dashboard_package=true
+          fi
+          echo "dashboard_package=${dashboard_package}" >> "$GITHUB_OUTPUT"
           gh api "repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}" \
             --jq '.assets[].name' > remote-asset-names
           # Keep the tag's artifact roster; use this workflow's current runners.
@@ -95,6 +102,7 @@ jobs:
             --execution-manifest .release-automation/.github/release-targets.json \
             --tag "$RELEASE_TAG" \
             --profile beta \
+            --dashboard-package "$dashboard_package" \
             --asset-names remote-asset-names \
             --retained-output retained-asset-names \
             --github-output "$GITHUB_OUTPUT"
@@ -108,6 +116,28 @@ jobs:
             --signer-ref "refs/heads/master" \
             --asset-names retained-asset-names \
             --download-dir retained-assets
+
+  build-dashboard:
+    name: Package standalone dashboard
+    needs: validate
+    if: needs.validate.outputs.dashboard_build_required == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.source_sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          release-download-token: ${{ github.token }}
+          remote-download-outputs: toplevel
+          cache-key: release-dashboard
+
+      - uses: ./.github/actions/package-dashboard
+        with:
+          tag: ${{ env.RELEASE_TAG }}
 
   build:
     permissions:
@@ -145,9 +175,6 @@ jobs:
         with:
           python-version: "3.15.3"
 
-      - name: Install the locked-inventory YAML reader
-        run: python3 -m pip install pyyaml==6.0.2
-
       # Recovery automation is pinned to this workflow revision, not the release
       # source being inventoried.
       - name: Checkout release packaging helpers
@@ -161,8 +188,12 @@ jobs:
             .github/actions/build-cli
             .github/actions/build-sdk-addon
             .github/actions/setup-bazel
+            .github/actions/recover-embedded-dashboard-inventory
             scripts/generate-release-inventory.py
           sparse-checkout-cone-mode: false
+
+      - uses: ./.release-automation/.github/actions/recover-embedded-dashboard-inventory
+        if: needs.validate.outputs.dashboard_package == 'false'
 
       - name: Set up Bazel for release builds
         id: bazel
@@ -177,11 +208,6 @@ jobs:
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
           cache-save: ${{ matrix.inventory_only != true }}
 
-      - name: Build dashboard bundle for inventory-only recovery
-        if: matrix.inventory_only == true
-        run: bazel build --config=dist --config=ci //dashboard:app_dist
-
-      # Bazel builds the dashboard bundle the binary embeds (//dashboard:app_dist).
       - name: Build release binary for packaging
         if: matrix.inventory_only != true
         id: cli
@@ -221,14 +247,20 @@ jobs:
         env:
           PLATFORM: ${{ matrix.name }}
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          DASHBOARD_PACKAGE: ${{ needs.validate.outputs.dashboard_package }}
         run: |
           set -euo pipefail
-          python3 .release-automation/scripts/generate-release-inventory.py scope \
-            --source-root . \
-            --platform "$PLATFORM" \
-            --source-sha "$SOURCE_SHA" \
-            --dashboard-dist "$(bazel info --config=dist --config=ci bazel-bin)/dashboard/app-dist" \
+          scope_args=(
+            --source-root .
+            --platform "$PLATFORM"
+            --source-sha "$SOURCE_SHA"
             --output "inventory-scope-${PLATFORM}.json"
+          )
+          if [[ "$DASHBOARD_PACKAGE" == false ]]; then
+            bazel build --config=dist --config=ci //dashboard:app_dist
+            scope_args+=(--dashboard-dist "$(bazel info --config=dist --config=ci bazel-bin)/dashboard/app-dist")
+          fi
+          python3 .release-automation/scripts/generate-release-inventory.py scope "${scope_args[@]}"
 
       - name: Upload component scope
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -276,7 +308,7 @@ jobs:
         run: bash .release-automation/.github/actions/setup-bazel/report_disk.sh
 
   publish:
-    needs: [validate, build]
+    needs: [validate, build, build-dashboard]
     # Publish only a whole release. beta.86 shipped without macOS because a
     # failed target still published the rest (#3756), and `tracedecay upgrade`
     # then told Mac users the previous beta was current. Re-dispatching the tag
@@ -285,7 +317,8 @@ jobs:
     if: >-
       always() &&
       needs.validate.result == 'success' &&
-      (needs.build.result == 'success' || needs.build.result == 'skipped')
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      (needs.build-dashboard.result == 'success' || needs.validate.outputs.dashboard_build_required == 'false')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -315,6 +348,12 @@ jobs:
           pattern: inventory-scope-*
           path: new-inventory-scopes
           merge-multiple: true
+      - name: Download newly built dashboard package
+        if: needs.validate.outputs.dashboard_build_required == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tracedecay-dashboard
+          path: dashboard-build
 
       # Use the helpers from the running workflow revision for older-tag recovery.
       - name: Checkout release recovery helpers
@@ -326,6 +365,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             .github/release-targets.json
+            .github/actions/recover-embedded-dashboard-inventory
             scripts/assemble-release-artifacts.sh
             scripts/check-release-artifacts.py
             scripts/generate-release-inventory.py
@@ -334,13 +374,15 @@ jobs:
             scripts/verify-retained-release-assets.sh
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: needs.validate.outputs.build_required == 'true'
         with:
           python-version: "3.15.3"
 
-      - name: Install the locked-inventory YAML reader
-        if: needs.validate.outputs.build_required == 'true'
-        run: python3 -m pip install pyyaml==6.0.2
+      - uses: ./.release-automation/.github/actions/recover-embedded-dashboard-inventory
+        if: needs.validate.outputs.dashboard_package == 'false' && needs.validate.outputs.build_required == 'true'
+
+      - name: Read the locked npm component graph
+        if: needs.validate.outputs.dashboard_package == 'true'
+        run: python3 -m pip install pyyaml==6.0.3
 
       - name: Assemble retained and newly built prerelease assets
         env:
@@ -348,6 +390,7 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           TAG: ${{ env.RELEASE_TAG }}
           BUILD_REQUIRED: ${{ needs.validate.outputs.build_required }}
+          DASHBOARD_PACKAGE: ${{ needs.validate.outputs.dashboard_package }}
         shell: bash
         run: |
           set -euo pipefail
@@ -356,7 +399,7 @@ jobs:
           test "$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft,isPrerelease --jq '[.isPrerelease, .isDraft] | @tsv')" = $'true\tfalse'
           bash .release-automation/scripts/assemble-release-artifacts.sh \
             "$TAG" "$SOURCE_SHA" "${{ github.repository }}" beta \
-            "${{ github.repository }}/.github/workflows/release-beta.yml" "$BUILD_REQUIRED"
+            "${{ github.repository }}/.github/workflows/release-beta.yml" "$BUILD_REQUIRED" "$DASHBOARD_PACKAGE"
 
       - name: Count newly built artifacts
         id: built
@@ -365,10 +408,12 @@ jobs:
           archives=(new-binaries/tracedecay-beta-*)
           bundles=(new-mcpbs/*.mcpb)
           inventories=(new-inventories/*.spdx.json)
+          dashboard_assets=(new-dashboard/*)
           {
             echo "archives=${#archives[@]}"
             echo "bundles=${#bundles[@]}"
             echo "inventories=${#inventories[@]}"
+            echo "dashboard_assets=${#dashboard_assets[@]}"
           } >>"$GITHUB_OUTPUT"
 
       - name: Attest newly built prerelease archives
@@ -389,35 +434,34 @@ jobs:
         with:
           subject-path: new-inventories/*.spdx.json
 
+      - name: Attest new dashboard release assets
+        if: steps.built.outputs.dashboard_assets != '0'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: new-dashboard/*
+
       - name: Upload missing prerelease assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
         run: |
           set -euo pipefail
-          (
-            cd binaries
-            sha256sum tracedecay-beta-* > ../SHA256SUMS
-          )
-          (
-            cd mcpbs
-            sha256sum -- *.mcpb
-          ) >> SHA256SUMS
-          (
-            cd inventories
-            sha256sum -- *.spdx.json
-          ) >> SHA256SUMS
+          shopt -s nullglob
           mapfile -t archives < <(find binaries -maxdepth 1 -type f -name 'tracedecay-beta-*' -print | sort)
           test "${#archives[@]}" -gt 0
           mapfile -t bundles < <(find mcpbs -maxdepth 1 -type f -name '*.mcpb' -print | sort)
           test "${#bundles[@]}" -gt 0
           mapfile -t inventories < <(find inventories -maxdepth 1 -type f -name '*.spdx.json' -print | sort)
           test "${#inventories[@]}" -gt 0
+          dashboard_assets=(release-dashboard/*)
           # `install.sh` ships with the prerelease as it does with a stable
           # release. README tells users to curl the installer from a release,
           # and only release.yml published one, so the hardened script on
           # master reached nobody following the beta line. The checkout is
           # pinned to the tag's source sha, so this is that tag's installer.
-          release_assets=("${archives[@]}" "${bundles[@]}" "${inventories[@]}" SHA256SUMS install.sh)
+          release_assets=("${archives[@]}" "${bundles[@]}" "${inventories[@]}" "${dashboard_assets[@]}" SHA256SUMS install.sh)
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$SOURCE_SHA"
           gh api "repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}" \
             --jq '.assets[].name' > remote-asset-names
           for release_asset in "${release_assets[@]}"; do
@@ -435,11 +479,14 @@ jobs:
           # Verify by name, not by glob: a partial publish may have no .zip
           # (Windows) or no .tar.gz yet, and `gh release download --pattern`
           # fails on an empty match.
-          mkdir verified-binaries verified-mcpbs verified-inventories
+          mkdir verified-binaries verified-mcpbs verified-inventories verified-dashboard
           gh api "repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}" \
             --jq '.assets[].name' > remote-asset-names
           while IFS= read -r name; do
             case "$name" in
+              tracedecay-dashboard.tgz | tracedecay-dashboard.tgz.sha256 | tracedecay-dashboard.spdx.json)
+                gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" \
+                  --pattern "$name" --dir verified-dashboard ;;
               tracedecay-beta-"${RELEASE_TAG}"-*.mcpb)
                 gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" \
                   --pattern "$name" --dir verified-mcpbs ;;
@@ -451,6 +498,7 @@ jobs:
                   --pattern "$name" --dir verified-binaries ;;
             esac
           done < remote-asset-names
+          diff -qr release-dashboard verified-dashboard
           python3 .release-automation/scripts/check-release-artifacts.py \
             --manifest .github/release-targets.json \
             --profile beta \
@@ -472,7 +520,7 @@ jobs:
             --tag "$RELEASE_TAG" \
             --repo "${{ github.repository }}" \
             --signer-workflow "${{ github.repository }}/.github/workflows/release-beta.yml" \
-            --source-digest "${{ needs.validate.outputs.source_sha }}" \
+            --source-digest "$SOURCE_SHA" \
             --signer-ref "refs/tags/${RELEASE_TAG}" \
             --signer-ref "refs/heads/master" \
-            --files verified-binaries/* verified-mcpbs/* verified-inventories/*
+            --files verified-binaries/* verified-mcpbs/* verified-inventories/* verified-dashboard/*

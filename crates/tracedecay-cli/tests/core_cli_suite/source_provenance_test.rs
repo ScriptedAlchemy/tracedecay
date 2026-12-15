@@ -323,37 +323,21 @@ fn probing_identity_does_not_rewrite_the_index_it_watches() {
 }
 
 #[test]
-fn supplied_input_files_emit_environment_and_content_rerun_edges() {
-    for (env_name, path) in [
-        (
-            "TRACEDECAY_RELEASE_GIT_SHA_FILE",
-            "/generated/product-git-sha",
-        ),
-        (
-            "TRACEDECAY_DASHBOARD_BUNDLE_SHA256_FILE",
-            "/generated/dashboard-sha256",
-        ),
-    ] {
-        let watched = watched_input_file::WatchedInputFile::from_value(
-            env_name,
-            Some(std::ffi::OsString::from(path)),
-        );
-        assert_eq!(
-            watched.cargo_directives(),
-            [
-                format!("cargo::rerun-if-env-changed={env_name}"),
-                format!("cargo::rerun-if-changed={path}"),
-            ]
-        );
-    }
-
-    let absent = watched_input_file::WatchedInputFile::from_value(
-        "TRACEDECAY_DASHBOARD_BUNDLE_SHA256_FILE",
-        None,
+fn release_sha_file_emits_environment_and_content_rerun_edges() {
+    let name = "TRACEDECAY_RELEASE_GIT_SHA_FILE";
+    let path = "/generated/product-git-sha";
+    let watched = watched_input_file::WatchedInputFile::from_value(name, Some(path.into()));
+    assert_eq!(
+        watched.cargo_directives(),
+        [
+            format!("cargo::rerun-if-env-changed={name}"),
+            format!("cargo::rerun-if-changed={path}"),
+        ]
     );
+    let absent = watched_input_file::WatchedInputFile::from_value(name, None);
     assert_eq!(
         absent.cargo_directives(),
-        ["cargo::rerun-if-env-changed=TRACEDECAY_DASHBOARD_BUNDLE_SHA256_FILE"]
+        [format!("cargo::rerun-if-env-changed={name}")]
     );
 }
 

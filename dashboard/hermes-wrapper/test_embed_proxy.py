@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import http.server
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -82,11 +86,12 @@ class HtmlRewriteTests(unittest.TestCase):
         self.assertIn('src="//cdn.example/app.js"', rewritten)
         self.assertIn('href="https://example.test/app.css"', rewritten)
 
+
 @unittest.skipIf(
     importlib.util.find_spec("fastapi") is None,
     "fastapi is not installed in this environment",
 )
-class PluginApiContractTests(unittest.TestCase):
+class DeployedPluginTests(unittest.TestCase):
     def setUp(self) -> None:
         """Load a deployed copy the way Hermes does: by file path under its
         plugin module name, with the plugin directory off ``sys.path``."""
@@ -105,6 +110,8 @@ class PluginApiContractTests(unittest.TestCase):
         self.addCleanup(sys.modules.pop, module_name, None)
         spec.loader.exec_module(self.plugin)
 
+
+class PluginApiContractTests(DeployedPluginTests):
     def test_embed_helpers_come_from_the_deployed_sibling(self) -> None:
         self.assertEqual(
             self.plugin.dashboard_upstream.__code__.co_filename,
@@ -118,6 +125,18 @@ class PluginApiContractTests(unittest.TestCase):
             ),
         )
 
+    def test_launcher_lookup_ignores_checkout_builds(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            plugin = Path(root) / "dashboard" / "plugin_api.py"
+            candidate = Path(root) / "tracedecay_engine/target/release/tracedecay"
+            candidate.parent.mkdir(parents=True)
+            candidate.touch(mode=0o755)
+            with (
+                unittest.mock.patch.object(self.plugin, "__file__", str(plugin)),
+                unittest.mock.patch.dict(os.environ, {"TRACEDECAY_BIN": "", "PATH": ""}),
+            ):
+                self.assertIsNone(self.plugin._find_tracedecay_bin())
+
     def test_get_dashboard_url_never_returns_loopback(self) -> None:
         external = {"TRACEDECAY_DASHBOARD_URL": "http://127.0.0.1:59999/?token=t"}
         with unittest.mock.patch.dict(os.environ, external):
@@ -125,6 +144,174 @@ class PluginApiContractTests(unittest.TestCase):
         payload = json.loads(bytes(response.body).decode("utf-8"))
         self.assertEqual(payload["url"], DASHBOARD_EMBED_PATH)
         self.assertNotIn("127.0.0.1", payload["url"])
+
+
+class DashboardLifecycleTests(DeployedPluginTests):
+    def setUp(self) -> None:
+        super().setUp()
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.include_router(self.plugin.router, prefix="/api/plugins/tracedecay")
+        self.client = self.enterContext(TestClient(app))
+        self.launcher = self.dashboard_dir / "tracedecay"
+        self.launch_log = self.dashboard_dir / "launches"
+        self.enterContext(
+            unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "TRACEDECAY_BIN": str(self.launcher),
+                    "TRACEDECAY_DASHBOARD_PROJECT": str(self.dashboard_dir),
+                    "TRACEDECAY_DASHBOARD_URL": "",
+                    "no_proxy": "127.0.0.1",
+                },
+            )
+        )
+
+    def _write_launcher(self, url: str, *, exit_code: int = 0, stderr: str = "") -> None:
+        announcement = f"tracedecay dashboard already listening on {url}"
+        self.launcher.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> {shlex.quote(str(self.launch_log))}\n"
+            f"printf '%s\\n' {shlex.quote(announcement)}\n"
+            f"printf '%s\\n' {shlex.quote(stderr)} >&2\n"
+            f"exit {exit_code}\n",
+            encoding="utf-8",
+        )
+        self.launcher.chmod(0o700)
+
+    def _serve_dashboard(
+        self, token: str, *, warmup: bool = False
+    ) -> tuple[http.server.ThreadingHTTPServer, str, list[str], list[bytes]]:
+        credential = "Basic " + base64.b64encode(f"tracedecay:{token}".encode()).decode()
+        reads: list[str] = []
+        writes: list[bytes] = []
+
+        class DashboardHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                pass
+
+            def _authorized(self) -> bool:
+                if self.headers.get("Authorization") == credential:
+                    return True
+                self.send_error(401)
+                return False
+
+            def do_GET(self) -> None:
+                if self._authorized():
+                    reads.append(self.path)
+                    if warmup and reads == ["/api/capabilities"]:
+                        self.send_error(503)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(token.encode())
+
+            def do_POST(self) -> None:
+                if self._authorized():
+                    writes.append(self.rfile.read(int(self.headers["Content-Length"])))
+                    self.close_connection = True
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/?token={token}"
+        return server, url, reads, writes
+
+    def test_reuses_ready_daemon_after_launcher_exits(self) -> None:
+        _, url, reads, _ = self._serve_dashboard("original", warmup=True)
+        self._write_launcher(url)
+
+        discovery = self.client.get("/api/plugins/tracedecay/dashboard-url")
+        self.assertEqual(discovery.status_code, 200, discovery.text)
+        self.assertEqual(discovery.json(), {"url": DASHBOARD_EMBED_PATH})
+        for path in ("api/view?filter=open", "api/view"):
+            response = self.client.get(
+                f"{DASHBOARD_EMBED_PATH}{path}", headers={"Authorization": "Basic other"}
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.text, "original")
+        self.assertEqual(
+            reads,
+            ["/api/capabilities", "/api/capabilities", "/api/view?filter=open", "/api/view"],
+        )
+        self.assertEqual(
+            self.launch_log.read_text().splitlines(),
+            [f"dashboard --host 127.0.0.1 --port 0 --path {self.dashboard_dir}"],
+        )
+
+    def test_read_refreshes_a_stale_daemon_url(self) -> None:
+        old, url, _, _ = self._serve_dashboard("original")
+        self._write_launcher(url)
+        self.assertEqual(self.client.get(DASHBOARD_EMBED_PATH).text, "original")
+        _, replacement, reads, _ = self._serve_dashboard("replacement")
+        self._write_launcher(replacement)
+        old.shutdown()
+        old.server_close()
+
+        for _ in range(2):
+            response = self.client.get(DASHBOARD_EMBED_PATH)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.text, "replacement")
+        self.assertEqual(reads, ["/api/capabilities", "/", "/"])
+        self.assertEqual(len(self.launch_log.read_text().splitlines()), 2)
+
+    def test_lost_mutation_response_is_never_replayed(self) -> None:
+        _, url, _, writes = self._serve_dashboard("original")
+        self._write_launcher(url)
+        self.assertEqual(self.client.get(DASHBOARD_EMBED_PATH).text, "original")
+        _, replacement, _, replacement_writes = self._serve_dashboard("replacement")
+        self._write_launcher(replacement)
+
+        failed = self.client.post(f"{DASHBOARD_EMBED_PATH}api/write", content=b"mutation")
+        self.assertEqual(failed.status_code, 502, failed.text)
+        self.assertEqual(writes, [b"mutation"])
+        self.assertEqual(len(self.launch_log.read_text().splitlines()), 1)
+
+        self.assertEqual(self.client.get(DASHBOARD_EMBED_PATH).text, "replacement")
+        self.assertEqual(replacement_writes, [])
+        self.assertEqual(len(self.launch_log.read_text().splitlines()), 2)
+
+    def test_configured_url_is_authoritative_even_when_unreachable(self) -> None:
+        _, url, _, _ = self._serve_dashboard("original")
+        self._write_launcher(url)
+        self.assertEqual(self.client.get(DASHBOARD_EMBED_PATH).text, "original")
+        configured, configured_url, reads, _ = self._serve_dashboard("configured")
+        with unittest.mock.patch.dict(os.environ, {"TRACEDECAY_DASHBOARD_URL": configured_url}):
+            self.assertEqual(self.client.get(DASHBOARD_EMBED_PATH).text, "configured")
+            self.assertEqual(reads, ["/"])
+            configured.shutdown()
+            configured.server_close()
+            failed = self.client.get(DASHBOARD_EMBED_PATH)
+            self.assertEqual(failed.status_code, 502, failed.text)
+        self.assertEqual(self.client.get(DASHBOARD_EMBED_PATH).text, "original")
+        self.assertEqual(len(self.launch_log.read_text().splitlines()), 1)
+
+    def test_failed_launcher_preserves_diagnostics_and_backoff(self) -> None:
+        _, url, reads, _ = self._serve_dashboard("original")
+        self._write_launcher(url, exit_code=7, stderr="dashboard package is missing")
+
+        first = self.client.get("/api/plugins/tracedecay/dashboard-url")
+        self.assertEqual(first.status_code, 503, first.text)
+        self.assertEqual(first.headers["Retry-After"], "5")
+        self.assertIn("exit status 7: dashboard package is missing", first.json()["detail"])
+        self.assertEqual(reads, [])
+
+        self._write_launcher(url)
+        cached = self.client.get(DASHBOARD_EMBED_PATH)
+        self.assertEqual(cached.status_code, 503, cached.text)
+        self.assertIn("failed recently", cached.json()["detail"])
+        self.assertIn("dashboard package is missing", cached.json()["detail"])
+        self.assertEqual(len(self.launch_log.read_text().splitlines()), 1)
+
+        with unittest.mock.patch.object(self.plugin, "_LAUNCH_RETRY_BACKOFF_SECONDS", 0):
+            self.assertEqual(self.client.get(DASHBOARD_EMBED_PATH).text, "original")
+        self.assertEqual(len(self.launch_log.read_text().splitlines()), 2)
 
 
 class ContentTypeTests(unittest.TestCase):

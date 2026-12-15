@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 
 
-def load_targets(path: Path) -> list[dict[str, str]]:
-    # Planning and final artifact coverage use the same manifest validator.
+def load_validator():
+    # Planning and final artifact coverage share the target and dashboard rosters.
     spec = importlib.util.spec_from_file_location(
         "release_artifacts", Path(__file__).with_name("check-release-artifacts.py")
     )
@@ -18,7 +18,7 @@ def load_targets(path: Path) -> list[dict[str, str]]:
         raise SystemExit("release target validator is unavailable")
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
-    return validator.target_matrix(path)
+    return validator
 
 
 def execution_matrix(
@@ -60,12 +60,13 @@ def plan(
     tag: str,
     profile: str,
     existing: set[str],
+    dashboard_assets: set[str],
 ) -> tuple[list[dict[str, str]], list[str]]:
     expected_mutable = {
         asset
         for target in targets
         for asset in target_assets(target, tag, profile)
-    }
+    } | dashboard_assets
     # Both profiles publish the installer beside the archives, so `install.sh`
     # is immutable release metadata on a prerelease exactly as it is on a
     # stable release. While it counted as unexpected under `beta`, uploading
@@ -99,6 +100,8 @@ def plan(
         or target_assets(target, tag, profile)[2] not in existing
     ]
     finalized = sorted(existing & fixed)
+    # Dashboard additions and repairs are checked against the published manifest
+    # during assembly, before either workflow uploads any assets.
     if finalized and any(missing_packages[target["name"]] for target in missing_targets):
         raise SystemExit(
             "final release metadata exists before all immutable artifacts "
@@ -119,19 +122,22 @@ def main() -> None:
     )
     parser.add_argument("--tag", required=True)
     parser.add_argument("--profile", choices=("stable", "beta"), default="stable")
+    parser.add_argument("--dashboard-package", choices=("true", "false"), default="false")
     parser.add_argument("--asset-names", type=Path, required=True)
     parser.add_argument("--retained-output", type=Path, required=True)
     parser.add_argument("--github-output", type=Path, required=True)
     arguments = parser.parse_args()
 
-    targets = load_targets(arguments.manifest)
-    execution_targets = load_targets(arguments.execution_manifest)
+    validator = load_validator()
+    targets = validator.target_matrix(arguments.manifest)
+    execution_targets = validator.target_matrix(arguments.execution_manifest)
     existing = {
         line
         for line in arguments.asset_names.read_text(encoding="utf-8").splitlines()
         if line
     }
-    missing, retained = plan(targets, arguments.tag, arguments.profile, existing)
+    dashboard_assets = validator.DASHBOARD_ASSETS if arguments.dashboard_package == "true" else set()
+    missing, retained = plan(targets, arguments.tag, arguments.profile, existing, dashboard_assets)
     missing = execution_matrix(missing, execution_targets)
     arguments.retained_output.write_text(
         "".join(f"{asset}\n" for asset in retained),
@@ -163,6 +169,8 @@ def main() -> None:
         output.write(
             f"package_build_required={'true' if package_build_required else 'false'}\n"
         )
+        dashboard_build_required = validator.DASHBOARD_ARCHIVE in dashboard_assets - existing
+        output.write(f"dashboard_build_required={'true' if dashboard_build_required else 'false'}\n")
 
 
 if __name__ == "__main__":

@@ -80,9 +80,6 @@ BUILD_SCRIPT_DATA = {
     ],
     "tracedecay-sdk": ["//:Cargo.toml"],
     "tracedecay-cli": [
-        "//dashboard:dashboard_sources",
-        "//dashboard:app_dist",
-        "//dashboard:bundle_sha256",
         "//:version.txt",
         "//:product_git_sha",
     ],
@@ -166,9 +163,6 @@ BUILD_SCRIPT_SRCS_EXTRA = {
 # build_script_env values keyed per member.
 BUILD_SCRIPT_ENV = {
     "tracedecay-cli": {
-        "TRACEDECAY_SKIP_DASHBOARD_BUILD": "1",
-        "TRACEDECAY_DASHBOARD_DIST_DIR": "$(location //dashboard:app_dist)",
-        "TRACEDECAY_DASHBOARD_BUNDLE_SHA256_FILE": "$(location //dashboard:bundle_sha256)",
         "TRACEDECAY_RELEASE_GIT_SHA_FILE": "$(location //:product_git_sha)",
     },
 }
@@ -868,6 +862,13 @@ def spawning_helpers(pattern, shared):
         helpers |= reached
 
 
+def includes_dashboard_package(entry, sources):
+    """Sibling crates under tests/ and benches/ share a glob but have separate roots."""
+    if entry.parent.name in {"tests", "benches"}:
+        sources = ((path, text) for path, text in sources if path == entry)
+    return any("mod dashboard_package;" in text for _, text in sources)
+
+
 def reaches_runtime_binary(pattern, own, shared):
     """True when a target's own sources locate a runtime binary: they match
     `pattern`, or mention a shared helper that does."""
@@ -1264,11 +1265,14 @@ def main():
         shared = tuple(
             item for item in target_sources(t, tuple(extra_dirs)) if item not in own
         )
-        return {
+        runfiles = {
             variable: label
             for variable, label, pattern in RUNTIME_BINARIES
             if reaches_runtime_binary(pattern, own, shared)
         }
+        if includes_dashboard_package(Path(t["src_path"]).resolve(), own):
+            runfiles["TRACEDECAY_DASHBOARD_PACKAGE_DIR"] = "//dashboard:workspace_package"
+        return runfiles
 
     def needs_env_tmpdir(p, t, extra_dirs=()):
         """True when a target's sources compile env!("CARGO_TARGET_TMPDIR"),

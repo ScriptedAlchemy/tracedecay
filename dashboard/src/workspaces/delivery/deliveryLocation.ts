@@ -23,7 +23,7 @@ type DeliveryLayout = (typeof DELIVERY_LAYOUTS)[number];
 
 export interface DeliveryLocation {
   readonly mode: DeliveryMode;
-  /** Exact list/tree/table fallback instead of the SVG field. */
+  /** Exact list/tree/table fallback instead of the field. */
   readonly layout: DeliveryLayout;
   readonly project: string | null;
   readonly pullRequest: string | null;
@@ -95,6 +95,11 @@ export function readDeliveryLocation(params: URLSearchParams): DeliveryLocation 
 }
 
 export type DeliveryLocationPatch = Partial<DeliveryLocation>;
+
+/** Detail anchors belong to the previous PR. Keep the inbox scope and filters. */
+export function inboxSelection(pullRequest: string | null): DeliveryLocationPatch {
+  return { pullRequest, evidence: null, thread: null, check: null, episode: null };
+}
 
 /**
  * Writes a patch over the current params. Defaults are written as absence so

@@ -1192,6 +1192,7 @@ fn dashboard_started_while_the_project_opens_mounts_sessions_on_publication() {
     let project_root = canonical_temp_path(project.path());
     write_git_fixture(&project_root);
     init_project_fixture(home.path(), &project_root);
+    crate::dashboard_package::install_dashboard_package(&profile_root(home.path()));
 
     let hold = canonical_temp_path(home.path()).join("hold-after-core-publish");
     std::fs::write(&hold, b"hold").unwrap();

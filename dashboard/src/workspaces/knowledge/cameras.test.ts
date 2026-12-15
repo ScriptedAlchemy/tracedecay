@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { MemoryFactRowV1, MemoryGraphPayloadV1 } from '../../contracts/generated.ts';
+import { archiveCategories, canDrawRead, evidenceLayers } from './archive.ts';
 import { layoutCameras } from './cameras.ts';
 import {
   composeFactScene,
@@ -306,5 +307,46 @@ describe('layoutCameras', () => {
     const opened = layoutCameras(composeFactScene(bulk(10), []), { width: 960, height: 100 }, { key: 'bulk' });
     expect(opened.frames[0]!.rows.map((entry) => entry.fact.factId)).toEqual(['b9', 'b8', 'b7', 'b6', 'b5', 'b4', 'b3', 'b2']);
     expect([opened.frames[0]!.overflow, opened.frames[0]!.overflowAt]).toEqual([2, { x: 668, y: 82 }]);
+  });
+});
+
+describe('fact archive', () => {
+  it('counts the loaded slice and keeps redactions opaque even with a stale value', () => {
+    const withheld = { ...row(WITHHELD, null), payload_access: 'redacted' as const, content: 'withheld value' };
+    expect(archiveCategories([], graph())).toEqual([]);
+    const groups = archiveCategories([ROWS[0]!, withheld], graph());
+    expect(groups[0]?.layer.note).toBe('2 facts · 1 disputed');
+    expect(groups[0]?.claims.map(claim => claim.target)).toEqual(['fact-one', WITHHELD]);
+    expect(groups[0]?.claims[1]?.title).toMatch(/redacted/);
+    expect(evidenceLayers(withheld, graph())[0]?.title).not.toContain('withheld value');
+  });
+
+  it('keeps a partial graph directional and ignores missing relation endpoints', () => {
+    expect(canDrawRead({ state: 'partial' })).toBe(true);
+    expect(canDrawRead({ state: 'denied' })).toBe(false);
+    const scene = graph();
+    scene.edges.push({ kind: 'contradicts', source: 'fact:fact-two', target: 'missing' });
+    expect(archiveCategories([ROWS[1]!], scene)[0]?.layer.tone).toBe('glass');
+    expect(evidenceLayers(ROWS[1]!, scene).filter(layer => layer.target)).toMatchObject([
+      { note: 'Supported by', target: 'fact-one' },
+    ]);
+    expect(evidenceLayers(ROWS[0]!, scene)[2]).toMatchObject({
+      note: 'contradicts', target: 'fact-three', tone: 'violet',
+    });
+    const unavailable = evidenceLayers(ROWS[0]!, null);
+    expect(unavailable.map(layer => layer.id)).toEqual(['content', 'source']);
+    expect(unavailable[1]?.note).toBe('Creation date unavailable');
+  });
+
+  it('only reaches source anchors through the selected active assertion', () => {
+    const scene = graph();
+    scene.nodes.push({ id: 'anchor', kind: 'retrieval_anchor', anchor_id: 'source', label: 'source' });
+    scene.edges.unshift({ kind: 'evidence_anchor', source: 'assertion:x', target: 'anchor' });
+    const anchors = (fact: MemoryFactRowV1) =>
+      evidenceLayers(fact, scene).filter(layer => layer.note === 'evidence anchor');
+    expect(anchors(ROWS[0]!)).toMatchObject([{ title: 'source' }]);
+    expect(anchors(ROWS[1]!)).toEqual([]);
+    scene.edges = scene.edges.filter(edge => edge.kind !== 'active_assertion');
+    expect(anchors(ROWS[0]!)).toEqual([]);
   });
 });

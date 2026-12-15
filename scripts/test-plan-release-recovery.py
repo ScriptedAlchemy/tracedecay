@@ -34,6 +34,7 @@ def invoke(
     profile: str,
     *,
     with_execution_manifest: bool = True,
+    dashboard_package: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     (root / "assets").write_text("\n".join(assets), encoding="utf-8")
     for output in ("github-output", "retained"):
@@ -54,6 +55,8 @@ def invoke(
             "v1.2.3",
             "--profile",
             profile,
+            "--dashboard-package",
+            str(dashboard_package).lower(),
             "--asset-names",
             str(root / "assets"),
             "--retained-output",
@@ -95,6 +98,44 @@ def premature_metadata(asset: str) -> str:
         f"final release metadata exists before all immutable artifacts ({asset}); "
         "refusing destructive recovery"
     )
+
+
+def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str, ...]) -> None:
+    tarball = "tracedecay-dashboard.tgz"
+    inventory = "tracedecay-dashboard.spdx.json"
+    checksum = "tracedecay-dashboard.tgz.sha256"
+    for dashboard_assets, needs_build in (
+        ((), "true"),
+        ((inventory, checksum), "true"),
+        ((tarball,), "false"),
+        ((tarball, inventory, checksum), "false"),
+    ):
+        # A dashboard addition to a release with finalized native assets does
+        # not require another native build.
+        completed = invoke(root, (*native_assets, *dashboard_assets), profile, dashboard_package=True)
+        assert completed.returncode == 0, completed.stderr
+        outputs = dict(
+            line.split("=", 1)
+            for line in (root / "github-output").read_text(encoding="utf-8").splitlines()
+        )
+        assert outputs["dashboard_build_required"] == needs_build
+        assert outputs["build_required"] == "false"
+        assert outputs["package_build_required"] == "false"
+        assert json.loads(outputs["matrix"]) == {"include": []}
+        assert (root / "retained").read_text(encoding="utf-8").splitlines() == sorted(
+            set(native_assets + dashboard_assets) - {"SHA256SUMS", "install.sh"}
+        )
+    completed = invoke(root, (*native_assets, tarball, "other.tgz"), profile, dashboard_package=True)
+    assert completed.returncode == 1
+    assert completed.stderr == "unexpected existing release assets: other.tgz\n"
+
+    completed = invoke(root, (tarball, "SHA256SUMS"), profile, dashboard_package=True)
+    assert completed.returncode == 1
+    assert completed.stderr == premature_metadata("SHA256SUMS") + "\n"
+
+    refuses(root, (*native_assets, tarball), f"unexpected existing release assets: {tarball}", profile)
+    run(root, native_assets, profile)
+    assert "dashboard_build_required=false\n" in (root / "github-output").read_text(encoding="utf-8")
 
 
 def runner_authority_cases(root: Path) -> None:
@@ -325,6 +366,8 @@ def main() -> None:
         )
 
         refuses(root, (beta_linux, "install.sh"), premature_metadata("install.sh"), profile="beta")
+        dashboard_recovery_cases(root, "stable", stable_assets)
+        dashboard_recovery_cases(root, "beta", beta_assets)
         runner_authority_cases(root)
 
     print("release recovery planner tests passed")

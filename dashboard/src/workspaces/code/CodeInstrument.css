@@ -1,0 +1,179 @@
+.code-optics-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  container-type: size;
+}
+.code-optics-page .code-view-bar {
+  flex: none;
+  gap: 4px;
+}
+.code-optics-page [data-code-view] button {
+  min-width: 0;
+  font-size: 12px;
+  letter-spacing: .025em;
+  text-transform: none;
+  padding-inline: 10px;
+  border: 0;
+}
+.code-optics-page .code-view-bar label { padding: 0 4px }
+.code-optics-page .code-view-bar select { font-size: 13px }
+.code-optics-page .code-view-bar > div { min-width: min(175px, 100%) }
+.code-optics {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  color: #dcf0f5;
+  background: #060d14;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.code-optics-strip {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 3px 14px;
+  border-bottom: 1px solid #7492a22e;
+  background: #0b1722;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #bdd3de;
+}
+.code-optics-strip strong,
+.code-optics-strip > span:first-child {
+  flex: 1 1 85px;
+  min-width: 0;
+}
+.code-optics-strip strong {
+  font-size: 15px;
+  color: #92f1e6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.code-optics-strip button,
+.code-optics-evidence button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  gap: 6px;
+  padding-inline: 9px;
+  border-radius: 5px;
+  font-weight: 550;
+  color: #e1f7fa;
+}
+.code-optics-strip button:disabled { opacity: .36; cursor: default }
+.code-optics-strip button:hover:enabled,
+.code-optics-evidence button:hover,
+.code-optics-evidence button[aria-expanded="true"] { background: #234050; color: #a2fff1 }
+.code-optics-strip button:focus-visible,
+.code-optics-field [role="listbox"]:focus-visible,
+.code-optics-evidence :focus-visible {
+  outline: 2px solid #69efdf;
+  outline-offset: -2px;
+}
+.code-optics-alert { color: #ffd18f }
+.code-optics-field {
+  position: relative;
+  flex: 1 0 280px;
+  min-width: 0;
+}
+.code-optics-field > [role="listbox"] { position: absolute; inset: 0 }
+.code-optics-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  overflow: auto;
+  background: var(--color-surface-0);
+  color: var(--color-text-primary);
+}
+.code-optics-controls {
+  justify-content: center;
+  border-block: 1px solid #7492a22e;
+  background: #070f17;
+}
+.code-optics-controls output { font-variant-numeric: tabular-nums }
+.code-optics-controls span { margin-inline: auto }
+.code-optics-reader {
+  margin: auto;
+  padding: 0;
+  width: min(41rem, 94%);
+  max-height: 88%;
+  overflow: hidden;
+  border: 1px solid #7894a1;
+  border-radius: 10px;
+  background: var(--color-surface-1);
+  color: var(--color-text-primary);
+  box-shadow: 0 0 0 3px #10212c, 0 0 0 4px #a47949, 0 0 0 8px #0c1925, 0 24px 70px #000c;
+}
+.code-optics-reader[open] { display: flex; flex-direction: column }
+.code-optics-reader::backdrop { background: #01070f87 }
+.code-optics-scroll { overflow: auto; overscroll-behavior: contain; min-height: 0 }
+.code-optics-evidence {
+  display: grid;
+  gap: 12px;
+  background: linear-gradient(115deg, #102a36, #08141f);
+  color: #dcf0f5;
+  font-size: 14px;
+  padding: 18px;
+  overflow-wrap: anywhere;
+}
+.code-optics-evidence section { display: grid; gap: 8px; padding-block: 10px }
+.code-optics-evidence h3 { color: #fff; font-weight: 600; font-size: 17px }
+.code-optics-evidence p { color: #b6cedb }
+.code-optics-evidence pre {
+  border-left: 2px solid #fab167;
+  background: #030d15;
+  color: #9eefe5;
+  font: 14px/1.6 ui-monospace, monospace;
+  white-space: pre-wrap;
+  padding: 14px;
+}
+.code-optics-evidence button {
+  display: block;
+  text-align: left;
+  border: 1px solid #3d5869;
+  width: 100%;
+  padding-block: 8px;
+}
+.code-optics-evidence section:has(> [aria-expanded]) { padding: 0 }
+.code-optics-evidence small,
+.code-optics-evidence code { display: block; color: #a5c4d3; font-size: 13px }
+@container (max-width: 620px) {
+  .code-optics-page .code-view-bar { padding: 0 6px 3px; gap: 0 }
+  .code-optics-page .code-view-bar label { padding-left: 0 }
+  .code-optics-page .code-view-bar select { max-width: 110px }
+  .code-optics-page [data-code-view] { flex: 1 0 100%; padding: 0 }
+  .code-optics-page [data-code-view] ol { width: 100%; justify-content: space-between; gap: 0 }
+  .code-optics-page [data-code-view] button { padding: 0 5px }
+  .code-optics-strip { padding-inline: 6px; gap: 0 4px; justify-content: center }
+  .code-optics-strip > span:first-child { flex-basis: 100%; text-align: center; padding-top: 4px }
+  .code-optics-strip button { padding-inline: 5px }
+  .code-optics-controls span { order: 1; flex-basis: 100%; text-align: center; padding-block: 4px }
+  .code-optics-field { flex-basis: 330px }
+}
+@container (max-height: 560px) {
+  .code-optics-field { flex-basis: 225px }
+  .code-optics-controls span { display: none }
+}
+.code-density {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.code-density b { font-weight: 500 }
+@container (max-width: 850px) {
+  .code-density { order: 2; flex-basis: 100%; padding-bottom: 4px }
+  .code-optics-controls:has(.code-density) > span { display: none }
+  .code-optics-controls .code-density span { display: inline; flex-basis: auto; padding: 0; margin: 0 }
+}

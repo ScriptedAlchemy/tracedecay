@@ -282,6 +282,9 @@ struct DashboardProbe {
 
 impl DashboardProbe {
     fn start(fixture: &MountFixture) -> Self {
+        crate::dashboard_package::install_dashboard_package(
+            common::isolated_profile_under_home(&fixture.home).data_dir(),
+        );
         let stdout = run_ok(
             isolated_command(&fixture.home)
                 .args(["dashboard", "--port", "0", "--path"])

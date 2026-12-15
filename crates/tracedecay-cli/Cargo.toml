@@ -242,6 +242,4 @@ xattr.workspace = true
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tracedecay_observation_fault_harness)"] }
 
 [build-dependencies]
-flate2.workspace = true
 serde_json.workspace = true
-sha2.workspace = true

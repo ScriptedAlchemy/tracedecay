@@ -9,11 +9,12 @@
  * independent and the feed reading is the only thing standing between a reader
  * and a dashboard that looks current while knowingly being behind.
  */
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SseReducerStats } from '../../data/sse/types.ts';
 import { projectionSyncFrom, type ProjectionSync } from '../../data/sse/useEvents.tsx';
-import { StatusStrip } from './StatusStrip.tsx';
+import { SourceProvenance, StatusStrip } from './StatusStrip.tsx';
 
 const sync = vi.hoisted(() => ({ value: { kind: 'synced' } as ProjectionSync }));
 
@@ -170,4 +171,29 @@ describe('the StatusStrip feed announcement', () => {
 
     expect(feedRegion().textContent).toBe('synced');
   });
+});
+
+it('only reports a captured read while its view is mounted and a live link is behind', async () => {
+  const client = new QueryClient();
+  function ObservedRead() {
+    useQuery({ queryKey: ['observed'], queryFn: async () => ({ outcome: 'ok', data: [] }) });
+    return null;
+  }
+  function view(mounted: boolean) {
+    return (
+      <QueryClientProvider client={client}>
+        {mounted && <ObservedRead />}
+        <SourceProvenance />
+      </QueryClientProvider>
+    );
+  }
+
+  sync.value = { kind: 'stale', reason: 'overflow' };
+  const { rerender } = render(view(true));
+  expect(await screen.findByText('captured')).toBeTruthy();
+  rerender(view(false));
+  expect(await screen.findByText('no source')).toBeTruthy();
+  sync.value = { kind: 'synced' };
+  rerender(view(false));
+  expect(screen.getByText('live')).toBeTruthy();
 });

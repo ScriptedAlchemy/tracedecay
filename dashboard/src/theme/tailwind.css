@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import './fonts.css';
 @import './tokens.css';
+@import './workbench.css';
 
 /* Non-inline @theme: semantic tokens reference the runtime CSS variables so
  * data-theme / data-contrast switching works without a rebuild. Components
@@ -149,9 +150,9 @@
   .td-legend {
     font-family: var(--font-display);
     font-stretch: var(--display-width);
-    font-size: var(--text-3xs);
-    line-height: 1;
-    letter-spacing: 0.16em;
+    font-size: var(--text-2xs);
+    line-height: 1.15;
+    letter-spacing: 0.09em;
     text-transform: uppercase;
     font-weight: 500;
     /* Legends carry digits (nav channel numbers, `SAVED 7D` versus `SAVED 30D`),
@@ -225,7 +226,7 @@
     font-stretch: var(--display-width);
     font-size: var(--text-xs);
     line-height: 1;
-    letter-spacing: 0.13em;
+    letter-spacing: 0.075em;
     text-transform: uppercase;
     font-weight: 600;
     font-variant-numeric: tabular-nums;

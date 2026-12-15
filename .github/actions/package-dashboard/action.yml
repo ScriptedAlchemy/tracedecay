@@ -1,0 +1,57 @@
+name: Package the standalone dashboard
+description: Stage the npm tarball, checksum, and component inventory for CI or release assembly.
+inputs:
+  tag:
+    description: Release tag for the exact version in the tarball.
+    required: true
+  verify-install:
+    description: Compare the tarball to the production bundle and exercise an offline npm install.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.15.3"
+
+    - name: Read the locked npm component graph
+      shell: bash
+      run: python3 -m pip install pyyaml==6.0.3
+
+    - name: Build and inventory the dashboard npm tarball
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        VERIFY_INSTALL: ${{ inputs.verify-install }}
+      run: |
+        set -euo pipefail
+        targets=(//dashboard:npm_package)
+        if [[ "$VERIFY_INSTALL" == true ]]; then
+          targets+=(//dashboard:app_dist //dashboard:workspace_package)
+        fi
+        bazel build --config=ci --remote_download_outputs=toplevel "${targets[@]}"
+        dashboard_dir="$(bazel info --config=ci bazel-bin)/dashboard"
+        mkdir dashboard-package
+        cp "$dashboard_dir/tracedecay-dashboard.tgz" dashboard-package/
+        if [[ "$VERIFY_INSTALL" == true ]]; then
+          python3 scripts/test-dashboard-package.py . "$dashboard_dir/app-dist" \
+            "$dashboard_dir/workspace-package" dashboard-package/tracedecay-dashboard.tgz
+        fi
+        python3 scripts/generate-release-inventory.py dashboard \
+          --archive dashboard-package/tracedecay-dashboard.tgz \
+          --tag "$TAG" \
+          --source-sha "$(git rev-parse HEAD)" \
+          --source-epoch "$(git show -s --format=%ct HEAD)" \
+          --output dashboard-package/tracedecay-dashboard.spdx.json
+        (
+          cd dashboard-package
+          sha256sum tracedecay-dashboard.tgz > tracedecay-dashboard.tgz.sha256
+        )
+
+    - name: Upload the dashboard tarball, checksum, and inventory
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: tracedecay-dashboard
+        path: dashboard-package/
+        if-no-files-found: error
+        retention-days: 7

@@ -1,0 +1,160 @@
+.td-knowledge-page,
+.td-knowledge-panel,
+.td-knowledge-facts,
+.td-knowledge-camera,
+.td-archive-layout,
+.td-fact-archive,
+.td-knowledge-exact {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 0 auto;
+}
+
+.td-knowledge-page {
+  height: 100%;
+  container-type: inline-size;
+}
+
+.td-knowledge-page > *,
+.td-knowledge-facts > * {
+  flex-shrink: 0;
+}
+
+.td-knowledge-search,
+.td-archive-nav,
+.td-archive-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  padding: 0 14px;
+}
+
+.td-knowledge-search {
+  gap: 6px;
+  padding-block: 8px;
+}
+
+.td-archive-mode,
+.td-archive-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.td-archive-mode {
+  border: 1px solid var(--color-edge-strong);
+  border-radius: var(--radius-panel);
+}
+
+.td-archive-mode:hover,
+.td-archive-nav button:enabled:hover {
+  background-color: var(--color-surface-2);
+  color: var(--color-accent);
+}
+
+.td-archive-nav button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.td-archive-nav {
+  min-height: 44px;
+  border-block: 1px solid var(--color-edge-subtle);
+  background-color: var(--color-surface-1);
+}
+
+.td-archive-nav strong {
+  font-family: Georgia, serif;
+  font-size: 20px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.td-archive-pages {
+  display: flex;
+  align-items: center;
+  margin-inline-start: auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.td-archive-field {
+  position: relative;
+  flex: 1 0 340px;
+  min-height: 340px;
+}
+
+.td-archive-field > [role=listbox] {
+  position: absolute;
+  inset: 0;
+}
+
+.td-archive-field > [role=listbox]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -3px;
+}
+
+.td-archive-caption {
+  justify-content: space-between;
+  padding-block: 8px;
+  color: var(--color-text-secondary);
+  background-color: var(--color-surface-1);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.td-archive-inspector {
+  margin: auto;
+  width: min(92%, 44rem);
+  height: 84%;
+  border: 1px solid var(--color-edge-strong);
+  background: var(--color-surface-1);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.td-archive-inspector::backdrop {
+  background: #01090ebd;
+}
+
+.td-ledger-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+/* Keep the reason a search returned no rows above the independent graph. */
+.td-knowledge-exact[data-empty="true"] > section {
+  order: -1;
+  height: auto;
+}
+
+.td-knowledge-side {
+  min-width: 0;
+  border-top-width: 1px;
+  overflow-wrap: anywhere;
+}
+
+@container (min-width: 1000px) {
+  .td-ledger-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(350px, 31%);
+  }
+
+  .td-knowledge-side[data-inspecting="true"] {
+    position: sticky;
+    top: 0;
+    height: 44rem;
+    align-self: start;
+    border-inline-start-width: 1px;
+  }
+}

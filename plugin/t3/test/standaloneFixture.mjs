@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -70,7 +70,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     HOME: home, CODEX_HOME: home, XDG_CONFIG_HOME: home, TMPDIR: tmpdir(),
     NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  return { cli, env, root };
+  return { cli, env, root: await realpath(root) };
 }
 
 export function runCli({ cli, env, root }, scratch, label, args, { input, status = 0 } = {}) {

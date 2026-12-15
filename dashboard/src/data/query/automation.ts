@@ -257,11 +257,12 @@ export function useAutomationJobs() {
   );
 }
 
-export function useAutomationSkills() {
+export function useAutomationSkills(enabled: boolean) {
   return usePayload(
     ["automation", "skills"],
     "/api/automation/skills",
     AutomationSkillsPayloadV1Schema,
+    { enabled },
   );
 }
 

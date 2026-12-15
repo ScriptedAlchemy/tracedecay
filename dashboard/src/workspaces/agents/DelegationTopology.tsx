@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useId, useMemo, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
-import { subagentElapsedSeconds } from './subagentTree.ts';
+import { markHandlers } from './agentsView.tsx';
+import { useDelegationField } from './useDelegationField.ts';
 import { RingGlyph, RingHoverCard, ringCountLine, ringRadius } from './delegationRings.tsx';
 import { UsageCoverageLegend, UsageLabel } from './sessionUsage.tsx';
 import {
@@ -13,7 +14,6 @@ import {
   subtree,
   type DelegationTopologyModel,
   type FittedTopology,
-  type TopologyBundleMark,
   type TopologyGeometry,
   type TopologyMark,
   type TopologySessionMark,
@@ -42,7 +42,7 @@ import {
  * selected mark keeps a ring that survives a monochrome print.
  */
 
-const HEADER_HEIGHT = 44;
+const HEADER_HEIGHT = 66;
 const HIT = 44;
 
 export interface TopologyInteraction {
@@ -52,22 +52,6 @@ export interface TopologyInteraction {
   readonly onSelect: (id: string) => void;
   readonly expanded: ReadonlySet<string>;
   readonly onToggleExpanded: (id: string) => void;
-}
-
-/** The aperture's own width, so columns can stretch to fill it. `null` until
- * measured, which under jsdom is forever, the default pitch then holds. */
-export function useApertureWidth(ref: React.RefObject<HTMLDivElement | null>): number | null {
-  const [width, setWidth] = useState<number | null>(null);
-  useEffect(() => {
-    const node = ref.current;
-    if (node === null || typeof ResizeObserver === 'undefined') return;
-    const measure = () => setWidth(node.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [ref]);
-  return width;
 }
 
 export function DelegationTopology({
@@ -80,8 +64,7 @@ export function DelegationTopology({
   const { model } = fit;
   const radiusOf = (mark: TopologyMark) => ringRadius(mark, model.maxDescendants);
   const { inspectedId, selectedId } = interaction;
-  const apertureRef = useRef<HTMLDivElement | null>(null);
-  const apertureWidth = useApertureWidth(apertureRef);
+  const { ref, width: apertureWidth, handlers } = useDelegationField(model, selectedId);
   const geometry = columnPitchFor(apertureWidth, model.columns);
   const size = fieldSize(model, geometry);
   const hatchId = useId();
@@ -102,16 +85,17 @@ export function DelegationTopology({
   const isDim = (id: string) => (keep !== null ? !keep.has(id) : lifted !== null && !lifted.has(id));
 
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-delegation-topology={model.drawnSessions}>
+    <div className="td-agents-plot" data-delegation-topology={model.drawnSessions}>
       <div
-        ref={apertureRef}
+        ref={ref}
+        {...handlers}
         role="group"
         aria-label="Delegation topology field"
         // The field scrolls when a reading outgrows the aperture; a named
         // scroll container needs its own tab stop when no mark is drawn in
         // view, and the marks themselves take over as soon as they are.
         tabIndex={0}
-        className="td-optic td-grain td-scanlines td-graticule relative max-h-[34rem] min-h-[16rem] overflow-auto"
+        className="td-agents-field td-optic"
         onMouseLeave={() => interaction.onInspect(null)}
         // Keyboard parity with the pointer: focus leaving the field ends
         // inspection the way the pointer leaving it does.
@@ -123,8 +107,8 @@ export function DelegationTopology({
         }}
       >
         <div
-          className="relative"
-          style={{ width: size.width, height: size.height + HEADER_HEIGHT, minWidth: '100%' }}
+          className="td-agents-circuit"
+          style={{ width: size.width, height: size.height + HEADER_HEIGHT + 54 }}
         >
           <GenerationHeaders model={model} fit={fit} geometry={geometry} />
           <svg
@@ -132,9 +116,30 @@ export function DelegationTopology({
             width={size.width}
             height={size.height}
             className="absolute left-0"
-            style={{ top: HEADER_HEIGHT, minWidth: '100%' }}
+            style={{ top: HEADER_HEIGHT }}
           >
             <defs>
+              <linearGradient id={hatchId + '-rim'} x2="30%" y2="100%">
+                <stop stopColor="#fff2c7" />
+                <stop offset=".24" stopColor="#b97c45" />
+                <stop offset=".43" stopColor="#563827" />
+                <stop offset=".67" stopColor="#8d694b" />
+                <stop offset=".88" stopColor="#fbdb91" />
+                <stop offset="1" stopColor="#685744" />
+              </linearGradient>
+              <radialGradient id={hatchId + '-glass'} cx=".4" cy=".26" r=".8">
+                <stop stopColor="#a9eaff" />
+                <stop offset=".24" stopColor="#276583" />
+                <stop offset=".64" stopColor="#0a253a" />
+                <stop offset=".9" stopColor="#050e16" />
+                <stop offset="1" stopColor="#56808c" />
+              </radialGradient>
+              <linearGradient id={hatchId + '-wire'}>
+                <stop stopColor="#bb874b" />
+                <stop offset=".45" stopColor="#ffdda8" />
+                <stop offset=".65" stopColor="#b0875d" />
+                <stop offset="1" stopColor="#548da0" />
+              </linearGradient>
               <pattern
                 id={hatchId}
                 width="5"
@@ -168,25 +173,21 @@ export function DelegationTopology({
               const inLift = lifted !== null && lifted.has(edge.from) && lifted.has(edge.to);
               const lit = isolated || inLift;
               const dim = (keep !== null || lifted !== null) && !lit;
+              const d = edgePath(markPosition(from, geometry), markPosition(to, geometry), radiusOf(from), radiusOf(to));
               return (
-                <path
+                <g
                   key={edge.id}
-                  d={edgePath(
-                    markPosition(from, geometry),
-                    markPosition(to, geometry),
-                    radiusOf(from),
-                    radiusOf(to),
-                  )}
                   fill="none"
-                  stroke={lit ? 'var(--raw-graph-accent)' : 'var(--raw-graph-edge)'}
-                  strokeWidth={lit ? 1.4 : 0.9}
-                  strokeOpacity={dim ? 0.18 : isolated ? 1 : inLift ? 0.7 : 0.6}
-                  strokeDasharray={edge.kind === 'bundle' ? '3 3' : undefined}
-                  className="transition-[stroke-opacity] duration-[var(--dur-state)]"
+                  opacity={dim ? 0.2 : 1}
+                  strokeDasharray={edge.kind === 'bundle' ? '5 4' : undefined}
                   data-topology-edge={edge.kind}
                   data-topology-lit={isolated ? 'true' : undefined}
                   data-topology-lifted={inLift ? 'true' : undefined}
-                />
+                >
+                  <path d={d} stroke="#02090e" strokeWidth={7} transform="translate(0 2)" />
+                  <path d={d} stroke={lit ? 'var(--raw-graph-accent)' : `url(#${hatchId}-wire)`} strokeWidth={lit ? 4 : 3} />
+                  <path d={d} stroke="#fff" strokeOpacity={lit ? .85 : .4} strokeWidth={.8} transform="translate(0 -1)" />
+                </g>
               );
             })}
             {model.stubs.map((stub) => {
@@ -256,7 +257,6 @@ export function DelegationTopology({
               <li key={mark.id} className="contents">
                 <MarkControl
                   mark={mark}
-                  radius={radiusOf(mark)}
                   geometry={geometry}
                   interaction={interaction}
                   dim={isDim(mark.id)}
@@ -265,19 +265,14 @@ export function DelegationTopology({
               </li>
             ))}
           </ul>
-          {inspectedId !== null && byId.has(inspectedId) ? (
-            <div className="absolute left-0" style={{ top: HEADER_HEIGHT }}>
-              <RingHoverCard
-                mark={byId.get(inspectedId)!}
-                at={markPosition(byId.get(inspectedId)!, geometry)}
-                radius={radiusOf(byId.get(inspectedId)!)}
-              />
-            </div>
-          ) : null}
         </div>
       </div>
-      <RingLegend model={model} fit={fit} />
+      {inspectedId !== null && byId.has(inspectedId) && <RingHoverCard mark={byId.get(inspectedId)!} />}
       <OpenedStrip model={model} onToggleExpanded={interaction.onToggleExpanded} />
+      <details className="td-agents-key">
+        <summary><TopologyPopulation model={model} fit={fit} /> · Key</summary>
+        <RingLegend model={model} />
+      </details>
     </div>
   );
 }
@@ -390,7 +385,7 @@ function GenerationHeaders({
           <li
             key={generation.generation}
             className="absolute top-2 flex w-40 flex-col gap-0.5"
-            style={{ left: x - 8, color: 'var(--raw-graph-text)' }}
+            style={{ left: x - 80, textAlign: 'center', color: 'var(--raw-graph-text)' }}
             data-topology-generation={generation.generation}
           >
             <span className="td-legend" style={{ color: 'var(--raw-graph-accent)' }}>
@@ -407,146 +402,54 @@ function GenerationHeaders({
   );
 }
 
-/** The operable mark: a 44px hit area over the disc, the label to its right,
- * and, for a folded session, the tail control that opens the generation
- * beneath. Hover and focus inspect; click and Enter select or open. */
+/** The disc and caption form one target. A depth control occupies its own
+ * 44px square beside the disc so it never intercepts a session press. */
 function MarkControl({
-  mark,
-  radius,
-  geometry,
-  interaction,
-  dim,
-  countLine,
+  mark, geometry, interaction, dim, countLine,
 }: {
   mark: TopologyMark;
-  radius: number;
   geometry: TopologyGeometry;
   interaction: TopologyInteraction;
   dim: boolean;
-  /** The exact count the ring is sized by. */
   countLine: string;
 }) {
   const at = markPosition(mark, geometry);
-  const selected = mark.id === interaction.selectedId;
-  const inspect = () => interaction.onInspect(mark.id);
-  const release = () => interaction.onInspect(null);
-  const commonStyle = { top: at.y - HIT / 2, left: at.x - HIT / 2 } as const;
-  const labelOffset = Math.max(0, radius - HIT / 2) + 8;
-
-  if (mark.kind === 'bundle') {
-    // A drawn bundle is by construction a closed one: once opened, its
-    // members are drawn in its place and the fold control lives on the
-    // parent's inspector section.
-    return (
-      <button
-        type="button"
-        className={cn(
-          'absolute flex min-h-[44px] items-center gap-0 text-left transition-opacity duration-[var(--dur-state)]',
-          dim && 'opacity-40',
-        )}
-        style={{ ...commonStyle, color: 'var(--raw-graph-text)' }}
-        aria-expanded={false}
-        aria-label={`${bundleTitle(mark)}: ${mark.sessions} sessions in generation ${mark.generation}${mark.descendants > 0 ? `, ${mark.descendants} beneath them` : ''}. Open this bundle.`}
-        onMouseEnter={inspect}
-        onMouseLeave={release}
-        onFocus={inspect}
-        onClick={() => interaction.onToggleExpanded(mark.id)}
-        data-topology-control="bundle"
-        data-topology-id={mark.id}
-      >
-        <span aria-hidden className="block shrink-0" style={{ width: HIT, height: HIT }} />
-        <span
-          className="flex min-w-0 flex-col"
-          style={{ marginLeft: labelOffset, maxWidth: geometry.columnPitch - HIT - 12 }}
-        >
-          <span className="truncate font-mono text-2xs tabular-nums">{bundleTitle(mark)}</span>
-          <span className="td-legend" style={{ color: 'var(--raw-graph-text)', opacity: 0.75 }}>
-            {countLine} · open
-          </span>
-          <span className="truncate text-3xs opacity-80">
-            <UsageLabel mark={mark} />
-          </span>
-        </span>
-      </button>
-    );
-  }
-
-  const elapsed = subagentElapsedSeconds(mark.node);
-  const detail = [
-    countLine,
-    mark.foldedDescendants > 0 ? `${mark.foldedDescendants} folded` : null,
-    mark.node.provider,
-    elapsed != null ? `${elapsed.toLocaleString()}s` : 'span unrecorded',
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  const linkWord =
-    mark.node.link === 'missing_parent'
-      ? ', parent not in this reading'
-      : mark.node.link === 'cycle'
-        ? ', on a parent cycle'
-        : '';
+  const folded = mark.kind === 'session' && mark.foldedDescendants > 0;
+  const label = mark.kind === 'bundle' && mark.basis !== 'remainder'
+    ? `${mark.sessions} × ${mark.label}` : mark.label;
   return (
     <>
       <button
         type="button"
-        className={cn(
-          'absolute flex min-h-[44px] items-center text-left transition-opacity duration-[var(--dur-state)]',
-          dim && 'opacity-40',
-        )}
-        style={{ ...commonStyle, color: 'var(--raw-graph-text)' }}
-        aria-pressed={selected}
-        aria-label={`${mark.label}, ${mark.node.provider} session ${mark.node.session_id}, generation ${mark.generation}${linkWord}. ${selected ? 'Selected.' : 'Select to inspect this session.'}`}
-        onMouseEnter={inspect}
-        onMouseLeave={release}
-        onFocus={inspect}
-        onClick={() => interaction.onSelect(mark.id)}
-        data-topology-control="session"
-        data-topology-id={mark.id}
-        data-topology-link={mark.node.link}
+        className={cn('td-agents-station', dim && 'opacity-40')}
+        style={{ top: at.y - HIT / 2, left: at.x - HIT / 2 }}
+        {...markHandlers(mark, interaction)}
       >
-        <span aria-hidden className="block shrink-0" style={{ width: HIT, height: HIT }} />
-        <span
-          className="flex min-w-0 flex-col"
-          style={{ marginLeft: labelOffset, maxWidth: geometry.columnPitch - HIT - 12 }}
-        >
-          <span className="truncate font-mono text-2xs tabular-nums" title={mark.node.session_id}>
-            {mark.label}
-          </span>
-          <span className="flex min-w-0 items-center gap-1 text-3xs opacity-80">
-            <UsageLabel mark={mark} />
-            <span className="truncate font-mono tabular-nums opacity-90">· {detail}</span>
-          </span>
+        <span className="td-agents-name" title={mark.kind === 'session' ? mark.node.session_id : label}>
+          <strong>{label}</strong>
+          <span>{countLine}{mark.kind === 'bundle' && ' · open'}</span>
+          <UsageLabel mark={mark} />
         </span>
       </button>
-      {mark.foldedDescendants > 0 ? (
+      {folded && (
         <button
           type="button"
-          className={cn(
-            'absolute flex min-h-[44px] min-w-[44px] items-center justify-center transition-opacity duration-[var(--dur-state)]',
-            dim && 'opacity-40',
-          )}
-          style={{ top: at.y - HIT / 2, left: at.x + radius + 18 - HIT / 2, color: 'var(--raw-graph-text)' }}
+          className={cn('td-agents-fold', dim && 'opacity-40')}
+          style={{ top: at.y - HIT / 2, left: at.x + HIT / 2 + 6 }}
           aria-expanded={false}
           aria-label={`Open the ${mark.foldedDescendants} ${mark.foldedDescendants === 1 ? 'session' : 'sessions'} beneath ${mark.label}`}
-          onMouseEnter={inspect}
-          onMouseLeave={release}
-          onFocus={inspect}
+          onMouseEnter={() => interaction.onInspect(mark.id)}
+          onMouseLeave={() => interaction.onInspect(null)}
+          onFocus={() => interaction.onInspect(mark.id)}
           onClick={() => interaction.onToggleExpanded(mark.id)}
           data-topology-control="fold"
           data-topology-id={mark.id}
         >
-          <span className="td-legend" style={{ color: 'var(--raw-graph-accent)' }}>
-            +{mark.foldedDescendants}
-          </span>
+          +{mark.foldedDescendants}
         </button>
-      ) : null}
+      )}
     </>
   );
-}
-
-function bundleTitle(mark: TopologyBundleMark): string {
-  return mark.basis === 'remainder' ? mark.label : `${mark.sessions} × ${mark.label}`;
 }
 
 /** The field's key and its population, reconciled: drawn plus folded equals
@@ -564,10 +467,9 @@ export function TopologyPopulation({ model, fit }: { model: DelegationTopologyMo
 }
 
 /** Legend for the ring marks: what the ring, core and inner glyph mean. */
-function RingLegend({ model, fit }: { model: DelegationTopologyModel; fit: FittedTopology }) {
+function RingLegend({ model }: { model: DelegationTopologyModel }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 px-1 text-3xs text-text-muted">
-      <TopologyPopulation model={model} fit={fit} />
       <Swatch label="ring · sessions beneath, log band">
         <circle cx={12} cy={8} r={6} fill="var(--raw-graph-accent)" fillOpacity={0.12} stroke="var(--raw-graph-accent)" strokeWidth={1.2} />
         <circle cx={12} cy={8} r={2} fill="var(--raw-graph-accent)" />
@@ -587,7 +489,7 @@ function RingLegend({ model, fit }: { model: DelegationTopologyModel; fit: Fitte
         <circle cx={12} cy={8} r={7} fill="none" stroke="var(--raw-graph-text)" strokeOpacity={0.5} strokeWidth={0.8} strokeDasharray="3 2" />
       </Swatch>
       <UsageCoverageLegend coverage={model.usageCoverage} />
-      <span>hover shows exact counts · click selects</span>
+      <span>↑ ↓ move · ← parent · → first delegate · Enter selects</span>
     </div>
   );
 }

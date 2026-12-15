@@ -1,0 +1,14 @@
+{
+  "Metal063_2K-JPG.zip": {
+    "url": "https://ambientcg.com/get?file=Metal063_2K-JPG.zip",
+    "asset": "https://ambientcg.com/a/Metal063",
+    "license": "https://docs.ambientcg.com/license/",
+    "sha256": "4c4a995457002ff5288c337254893d3bd42bdd13cecba3e3dadf84e71ebae4a6"
+  },
+  "blue_metal_plate_diff_4k.jpg": {
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/4k/blue_metal_plate/blue_metal_plate_diff_4k.jpg",
+    "asset": "https://polyhaven.com/a/blue_metal_plate",
+    "license": "https://polyhaven.com/license",
+    "sha256": "297bf7902e3b808bfa75629066cd7010a54e0c5c8f8389e1c2cf3b61444d8e76"
+  }
+}

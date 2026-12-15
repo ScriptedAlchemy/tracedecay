@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { X } from 'lucide-react';
+import './AgentsPage.css';
 import { OverviewCard, OverviewGrid } from '../../ui/archetypes/OverviewGrid';
 import { ReadFailure } from '../../ui/ReadFailure.tsx';
 import { ReadSection, envelopeReadState } from '../../ui/ReadSection.tsx';
 import { StateChip, type DomainStateKind } from '../../ui/StateChip.tsx';
-import { MeterRow, Panel, WorkspaceHeader } from '../../ui/instrument.tsx';
+import { MeterRow } from '../../ui/instrument.tsx';
 import {
   AnalyticsAgentsPayloadV1Schema,
   AnalyticsDiagnosticsPayloadV1Schema,
@@ -42,7 +44,6 @@ import { SquadView } from './squad/SquadView.tsx';
 import { standaloneActorId, standaloneSquad } from './squad/standalone.ts';
 import {
   AgentsViewSwitcher,
-  agentsViewNote,
   useAgentsSelection,
   useAgentsView,
   type AgentsSelection,
@@ -71,7 +72,7 @@ function ScopedAgents({ scope }: { scope: DashboardScope }) {
 
   return (
     <div
-      className="flex h-full flex-col overflow-auto"
+      className="td-agents"
       tabIndex={0}
       role="region"
       aria-label="Agents content"
@@ -79,8 +80,7 @@ function ScopedAgents({ scope }: { scope: DashboardScope }) {
         if (event.key === 'Escape') setInspectedId(null);
       }}
     >
-      <WorkspaceHeader path="agents" title="Agents" note={agentsViewNote(view)} />
-      <div className="flex flex-wrap items-center gap-2 border-b border-edge-subtle bg-surface-1 pr-2">
+      <div className="td-agents-deck" data-view={view}>
         <AgentsViewSwitcher
           active={view}
           onSelect={(next) => {
@@ -88,29 +88,31 @@ function ScopedAgents({ scope }: { scope: DashboardScope }) {
             setView(next);
           }}
         />
+        <LocalReplay enabled={view === 'squad'}>
+          <div className="td-agents-reading">
+            {selection.kind === 'unresolved' ? (
+              <UnresolvedLink
+                selection={selection.selection}
+                reason={selection.reason}
+                truncated={available?.truncated ?? false}
+              />
+            ) : null}
+            {view === 'squad' ? (
+              <StandaloneSquad scope={scope} tree={tree} selectedNode={selectedNode} selectNode={selectNode} />
+            ) : (
+              <ClassicAgents
+                tree={tree}
+                treeAvailable={available}
+                view={view}
+                selectedNode={selectedNode}
+                selectNode={selectNode}
+                inspectedId={inspectedId}
+                onInspect={setInspectedId}
+              />
+            )}
+          </div>
+        </LocalReplay>
       </div>
-      <LocalReplay enabled={view === 'squad'}>
-        {selection.kind === 'unresolved' ? (
-          <UnresolvedLink
-            selection={selection.selection}
-            reason={selection.reason}
-            truncated={available?.truncated ?? false}
-          />
-        ) : null}
-        {view === 'squad' ? (
-          <StandaloneSquad scope={scope} tree={tree} selectedNode={selectedNode} selectNode={selectNode} />
-        ) : (
-          <ClassicAgents
-            tree={tree}
-            treeAvailable={available}
-            view={view}
-            selectedNode={selectedNode}
-            selectNode={selectNode}
-            inspectedId={inspectedId}
-            onInspect={setInspectedId}
-          />
-        )}
-      </LocalReplay>
     </div>
   );
 }
@@ -244,10 +246,18 @@ function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreePr
   return (
     <>
       {selectedNode !== null ? (
-        <section className="flex flex-wrap items-center gap-2 px-2 py-1" aria-label="Selected session">
+        <section className="td-agents-pivots" aria-label="Selected session">
           <SessionPivots session={{ provider: selectedNode.provider, sessionId: selectedNode.session_id }} from="agents" />
-          <button type="button" className="td-hit px-2 text-sm" onClick={() => selectNode(null)}>
-            Clear selection
+          <button
+            type="button"
+            aria-label="Clear selection"
+            title="Clear selection"
+            onClick={event => {
+              event.currentTarget.closest('.td-agents')?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+              selectNode(null);
+            }}
+          >
+            <X aria-hidden size={16} />
           </button>
         </section>
       ) : null}
@@ -263,7 +273,12 @@ function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreePr
         }}
       />
       {payload.available
-        ? <ExactTree payload={payload} selectedNode={selectedNode} onSelect={selectNode} />
+        ? <ExactTree
+            payload={payload}
+            incomplete={model.coverage.actors !== 'complete' || model.coverage.stale}
+            selectedNode={selectedNode}
+            onSelect={selectNode}
+          />
         : <ReadFailure label="Subagent tree unavailable" detail={payload.error ?? coverage.omission_reasons[0]} />}
     </>
   );
@@ -312,14 +327,9 @@ function ClassicAgents({
     AnalyticsAgentsPayloadV1Schema,
   );
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleExpanded = useCallback((id: string) => {
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const field = useRef<HTMLElement>(null);
+  const inspector = useRef<HTMLDetailsElement>(null);
+  const restore = useRef<string | null>(null);
 
   const treePayload = envelopePayload(subagentTree.data) ?? null;
   // With no hover or selection the inspector defaults to the newest root of
@@ -336,6 +346,36 @@ function ClassicAgents({
     [fit, treeAvailable, selectedNode],
   );
   const selectedId = selectedNode === null ? null : markId(selectedNode);
+  // Expanding replaces the bundle button with session buttons. Restore only
+  // when the action actually owned focus, never on a background tree update.
+  function toggleExpanded(id: string) {
+    const active = field.current?.ownerDocument.activeElement;
+    if (active instanceof HTMLButtonElement &&
+        (field.current?.contains(active) || inspector.current?.contains(active))) {
+      const mark = fit?.model.marks.find(item => item.id === id);
+      restore.current = mark?.kind === 'bundle' && mark.members[0] ? markId(mark.members[0]) : id;
+    }
+    const next = new Set(expanded);
+    if (!next.delete(id)) next.add(id);
+    setExpanded(next);
+  }
+
+  function focusMark(id: string) {
+    const buttons = field.current?.querySelectorAll<HTMLButtonElement>('[data-topology-control]');
+    const mark = buttons && Array.from(buttons).find(button => button.dataset.topologyId === id);
+    const fallback = field.current?.querySelector<HTMLElement>('[role="group"]') ?? inspector.current?.querySelector('summary');
+    (mark ?? fallback)?.focus();
+  }
+
+  useLayoutEffect(() => {
+    if (restore.current !== null) focusMark(restore.current);
+    restore.current = null;
+  }, [expanded]);
+
+  useLayoutEffect(() => {
+    if (inspector.current) inspector.current.open = selectedId !== null;
+  }, [selectedId]);
+
   const select = (id: string) => {
     const node = treeAvailable?.nodes.find((candidate) => markId(candidate) === id);
     if (node) selectNode(node);
@@ -383,175 +423,176 @@ function ClassicAgents({
 
   return (
     <>
-      <AgentAuthorityRegister authorities={authorities} />
-
-      {/* The hero is the topology: who delegated to whom, by generation. The
-        * inspector beside it is workspace-owned and shows only what a hover,
-        * focus or selection in the field asked for. */}
-      <section aria-label="Delegation topology" className="flex shrink-0 flex-col lg:flex-row">
-        <div className="flex min-w-0 flex-1 flex-col gap-2 p-2">
-          <Panel
-            legend={view === 'timeline' ? 'Delegation timeline · read-only' : 'Delegation topology · read-only'}
-            // Withdrawn below `sm`: the register above already prints this
-            // reading, and in a fixed-height header the detail wraps over the
-            // legend at 320px.
-            actions={
-              <StateChip kind={hierarchy.kind} detail={hierarchy.detail} className="max-sm:hidden" />
-            }
-            elevation="well"
-            bodyClassName="p-2"
-          >
-            <ReadSection
-              title="Delegation edges"
-              chrome="centered"
-              state={envelopeReadState(subagentTree.isPending, subagentTree.data, TREE_READ_DETAILS)}
-            >
-              {(envelope) => {
-                const payload = envelope.payload;
-                if (payload.available === false) {
-                  return (
-                    <ReadFailure
-                      label="Subagent tree unavailable"
-                      detail={payload.error ?? envelope.coverage.omission_reasons[0]}
-                    />
-                  );
-                }
-                return (
-                  <div className="flex min-w-0 flex-col gap-3">
-                    {fit !== null && fit.model.marks.length > 0 ? (
-                      <>
-                        <TopologyRenderer
-                          view={view}
-                          fit={fit}
-                          interaction={{
-                            inspectedId,
-                            selectedId,
-                            onInspect,
-                            onSelect: select,
-                            expanded,
-                            onToggleExpanded: toggleExpanded,
-                          }}
-                        />
-                      </>
-                    ) : null}
-                    <ExactTree payload={payload} selectedNode={selectedNode} onSelect={selectNode} />
-                  </div>
-                );
-              }}
-            </ReadSection>
-          </Panel>
+      <section ref={field} aria-label="Delegation topology" className="td-agents-delegation">
+        <div className="td-agents-caption">
+          <h2>{view === 'timeline' ? 'Delegation timeline · read-only' : 'Delegation topology · read-only'}</h2>
+          <StateChip kind={hierarchy.kind} detail={hierarchy.detail} />
         </div>
-        <aside
-          aria-label="Inspector"
-          className="flex w-full shrink-0 flex-col border-t border-edge-subtle bg-surface-1 lg:w-[22rem] lg:border-l lg:border-t-0 xl:w-[24rem]"
+        <ReadSection
+          title="Delegation edges"
+          chrome="centered"
+          state={envelopeReadState(subagentTree.isPending, subagentTree.data, TREE_READ_DETAILS)}
         >
-          <div className="flex h-8 shrink-0 items-center gap-2.5 border-b border-edge-subtle px-2.5">
-            <span className="td-title">Inspector</span>
-            <span aria-hidden className="td-rule" />
-            <span className="td-legend">
-              {subject.kind === 'session'
-                ? subject.mode === 'inspecting'
-                  ? 'hover · focus'
-                  : subject.mode === 'selected'
-                    ? 'selection'
-                    : 'default'
-                : subject.kind === 'bundle'
-                  ? 'bundle'
-                  : 'idle'}
-            </span>
-          </div>
+          {(envelope) => {
+            const payload = envelope.payload;
+            if (payload.available === false) {
+              return (
+                <ReadFailure
+                  label="Subagent tree unavailable"
+                  detail={payload.error ?? envelope.coverage.omission_reasons[0]}
+                />
+              );
+            }
+            if (!fit || fit.model.marks.length === 0) return null;
+            return (
+              <TopologyRenderer
+                view={view}
+                fit={fit}
+                interaction={{
+                  inspectedId,
+                  selectedId,
+                  onInspect,
+                  onSelect: select,
+                  expanded,
+                  onToggleExpanded: toggleExpanded,
+                }}
+              />
+            );
+          }}
+        </ReadSection>
+      </section>
+
+      <details
+        ref={inspector}
+        className="td-agents-inspector"
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || !event.currentTarget.open) return;
+          event.currentTarget.open = false;
+          if (selectedId !== null) focusMark(selectedId);
+          else event.currentTarget.querySelector('summary')?.focus();
+        }}
+      >
+        <summary>
+          Inspector
+          {subject.kind !== 'none' && <strong>{subject.mark.label}</strong>}
+          {subject.kind === 'session' && <span>{subject.mark.node.provider} · {subject.mode}</span>}
+        </summary>
+        <aside aria-label="Inspector">
           <AgentInspector
             subject={subject}
             model={inspectorModel}
             source={treeAvailable?.source ?? 'session store'}
             diagnostics={diagnosticsForInspector}
-            onClearSelection={() => selectNode(null)}
+            onClearSelection={() => {
+              if (selectedId !== null && inspector.current?.contains(document.activeElement)) {
+                focusMark(selectedId);
+                onInspect(null);
+              }
+              selectNode(null);
+            }}
             onToggleExpanded={toggleExpanded}
           />
         </aside>
-      </section>
+      </details>
 
-      {/* The exact ledgers the field summarizes, each behind its own read. */}
-      <section aria-label="Delegation ledgers" className="shrink-0 border-t border-edge-subtle">
-        <OverviewGrid>
-          <OverviewCard title="Agent groups">
-            <ReadSection
-              title="Subagents"
-              chrome="centered"
-              state={envelopeReadState(agents.isPending, agents.data, {
-                loading: 'reading subagent sessions',
-                transport: 'subagent sessions could not be read',
-              })}
-            >
-              {(envelope) => {
-                const payload = envelope.payload;
-                return payload == null || payload.available === false ? (
-                  <ReadFailure
-                    label="Subagent sessions unavailable"
-                    detail={envelope.coverage.omission_reasons[0]}
-                  />
-                ) : (
-                  <SubagentSessions rows={payload.by_agent} source={payload.source} />
-                );
-              }}
-            </ReadSection>
-          </OverviewCard>
+      {treeAvailable !== null && (
+        <ExactTree
+          payload={treeAvailable}
+          incomplete={hierarchy.kind === 'partial' || hierarchy.kind === 'stale'}
+          selectedNode={selectedNode}
+          onSelect={selectNode}
+        />
+      )}
 
-          <OverviewCard title="Failure context">
-            <ReadSection
-              title="Failures"
-              chrome="centered"
-              state={envelopeReadState(diagnostics.isPending, diagnostics.data, {
-                loading: 'reading analytics diagnostics',
-                transport: 'analytics diagnostics could not be read',
-              })}
-            >
-              {(envelope) => {
-                const payload = envelope.payload;
-                return payload.available === false ? (
-                  <ReadFailure label="Analytics diagnostics unavailable" />
-                ) : (
-                  <AgentFailureContext
-                    outcomes={payload.by_outcome}
-                    recentEvents={payload.recent_events}
-                  />
-                );
-              }}
-            </ReadSection>
-          </OverviewCard>
-        </OverviewGrid>
-      </section>
+      <details className="td-agents-analytics">
+        <summary>Sources, agent groups &amp; telemetry</summary>
+        <AgentAuthorityRegister authorities={authorities} />
+        <section aria-label="Delegation ledgers" className="shrink-0 border-t border-edge-subtle">
+          <OverviewGrid>
+            <OverviewCard title="Agent groups">
+              <ReadSection
+                title="Subagents"
+                chrome="centered"
+                state={envelopeReadState(agents.isPending, agents.data, {
+                  loading: 'reading subagent sessions',
+                  transport: 'subagent sessions could not be read',
+                })}
+              >
+                {(envelope) => {
+                  const payload = envelope.payload;
+                  return payload == null || payload.available === false ? (
+                    <ReadFailure
+                      label="Subagent sessions unavailable"
+                      detail={envelope.coverage.omission_reasons[0]}
+                    />
+                  ) : (
+                    <SubagentSessions rows={payload.by_agent} source={payload.source} />
+                  );
+                }}
+              </ReadSection>
+            </OverviewCard>
 
-      <AgentTelemetryRegister
-        usagePending={usage.isPending}
-        usageResult={usage.data}
-        diagnostics={diagnostics}
-        underused={underused}
-      />
+            <OverviewCard title="Failure context">
+              <ReadSection
+                title="Failures"
+                chrome="centered"
+                state={envelopeReadState(diagnostics.isPending, diagnostics.data, {
+                  loading: 'reading analytics diagnostics',
+                  transport: 'analytics diagnostics could not be read',
+                })}
+              >
+                {(envelope) => {
+                  const payload = envelope.payload;
+                  return payload.available === false ? (
+                    <ReadFailure label="Analytics diagnostics unavailable" />
+                  ) : (
+                    <AgentFailureContext
+                      outcomes={payload.by_outcome}
+                      recentEvents={payload.recent_events}
+                    />
+                  );
+                }}
+              </ReadSection>
+            </OverviewCard>
+          </OverviewGrid>
+        </section>
+
+        <AgentTelemetryRegister
+          usagePending={usage.isPending}
+          usageResult={usage.data}
+          diagnostics={diagnostics}
+          underused={underused}
+        />
+      </details>
     </>
   );
 }
 
-function ExactTree({ payload, selectedNode, onSelect }: {
+function ExactTree({ payload, incomplete, selectedNode, onSelect }: {
+  incomplete: boolean;
   payload: AnalyticsSubagentTreePayloadV1;
   selectedNode: AnalyticsSubagentNodeV1 | null;
   onSelect: (node: AnalyticsSubagentNodeV1) => void;
 }) {
   return (
     <details
-      className="border-t border-edge-subtle pt-2"
+      className="td-agents-tree"
       open={payload.nodes.length === 0}
       data-agent-exact-tree={payload.nodes.length}
     >
-      <summary className="td-legend min-h-[var(--touch-target-min)] cursor-pointer content-center text-text-secondary hover:text-text-primary">
-        exact tree · {payload.sessions_read.toLocaleString()} sessions · keyboard fallback
+      <summary className="td-legend">
+        <span>exact tree · {payload.sessions_read.toLocaleString()} sessions</span>
       </summary>
       <div className="pt-2">
-        <SubagentTree
-          payload={payload}
-          selectedId={selectedNode === null ? null : markId(selectedNode)}
-          onSelect={onSelect}
-        />
+        {incomplete && payload.nodes.length === 0 ? (
+          <p className="text-sm">No sessions were returned. Current session coverage is incomplete.</p>
+        ) : (
+          <SubagentTree
+            payload={payload}
+            selectedId={selectedNode === null ? null : markId(selectedNode)}
+            onSelect={onSelect}
+          />
+        )}
       </div>
     </details>
   );

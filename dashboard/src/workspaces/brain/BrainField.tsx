@@ -9,6 +9,7 @@ import type { GraphCanvasEdge, GraphCanvasNode } from '../../viz/graph/types.ts'
 import { useActivationField } from '../../viz/graph/useActivationField.ts';
 import { useReducedMotion } from '../../viz/trace/reducedMotion.ts';
 import { FIELD_HALF_LIFE_MS, buildGraphScene, strikeFor, traversalOrder } from './registryScene.ts';
+import { OpticalField } from './OpticalField';
 import type { BrainFieldView } from './fieldView.tsx';
 
 const RENDERERS: Record<BrainFieldView, FieldRendererFactory> = {
@@ -277,23 +278,34 @@ export function ScopedField({
   edges,
   inspectedId,
   onInspect,
+  pinned,
+  onSelect,
   label,
   caption,
 }: {
   variant?: BrainFieldView;
-  nodes: readonly GraphCanvasNode[];
+  nodes: readonly (GraphCanvasNode & { file?: string | null; line?: number | null })[];
   edges: readonly GraphCanvasEdge[];
   inspectedId: string | null;
   onInspect: (id: string | null) => void;
+  pinned: string | null;
+  onSelect: (id: string | null) => void;
   label: string;
   /** What the returned slice is, including any daemon cap. */
   caption: ReactNode;
 }) {
-  const layout = useEmergentPositions(variant === 'atlas' ? null : nodes, edges);
+  const positioned = variant === 'neural' || variant === 'atlas';
+  const focus = useMemo(() => pinned ? new Set([pinned]) : null, [pinned]);
+  const locations = useMemo(() => new Map(nodes.flatMap(({ id, file, line }) => {
+    if (!file) return [];
+    const name = file.split(/[\\/]/).at(-1);
+    return [[id, line == null ? file : `${name} · L${line}`] as const];
+  })), [nodes]);
+  const layout = useEmergentPositions(positioned ? null : nodes, edges);
   const scene = useMemo(() => {
     // Atlas positions rows by kind and connectedness; force coordinates are
     // unused in that projection, so a worker is not needed to open it.
-    if (variant === 'atlas') return buildGraphScene(nodes.map((node) => ({ ...node, x: 0, y: 0 })), edges);
+    if (positioned) return buildGraphScene(nodes.map((node) => ({ ...node, x: 0, y: 0 })), edges);
     if (layout.state !== 'ready') return null;
     return buildGraphScene(
       nodes.map((node) => {
@@ -302,8 +314,8 @@ export function ScopedField({
       }),
       edges,
     );
-  }, [variant, nodes, edges, layout]);
-  if (layout.state === 'failed' && variant !== 'atlas') {
+  }, [positioned, nodes, edges, layout]);
+  if (layout.state === 'failed' && !positioned) {
     return (
       <CenteredState
         title="The force layout could not be completed"
@@ -315,17 +327,27 @@ export function ScopedField({
   if (!scene) {
     return <p role="status" data-state="loading" className="p-3 text-2xs text-text-secondary">Calculating graph positions. The symbol list remains available.</p>;
   }
+  if (variant === 'neural') {
+    return (
+      <>
+        <OpticalField scene={scene} locations={locations} label={`${label} code graph · ${nodes.length} symbols, ${edges.length} relations`}
+          inspectedId={inspectedId} focus={focus} onInspect={onInspect} onSelect={onSelect}
+          onBack={() => onSelect(null)} />
+        <p className="px-4 text-2xs text-text-secondary">{caption}</p>
+      </>
+    );
+  }
   return (
     <BrainField
       variant={variant}
       scene={scene}
       inspectedId={inspectedId}
       onInspect={onInspect}
-      onSelect={onInspect}
+      onSelect={(id) => { onInspect(id); onSelect(id); }}
       focus={null}
       activity={false}
-      className="flex h-full min-h-[58vh] flex-col gap-2 lg:min-h-0"
-      ariaLabel={`${label} code graph: ${nodes.length} returned symbols, ${edges.length} returned relations. The returned symbol list alongside is the exact equivalent.`}
+      className="flex min-h-0 flex-1 flex-col gap-2"
+      ariaLabel={`${label} code graph: ${nodes.length} returned symbols, ${edges.length} returned relations. Open Evidence for the returned symbol list.`}
       legend={
         <span className="flex flex-col gap-1">
           <FieldLegend scene={scene} variant={variant} />

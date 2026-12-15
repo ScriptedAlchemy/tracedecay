@@ -51,12 +51,14 @@ export function ProviderSpendField({
         data: series.days.map(formatUtcDay),
         boundaryGap: false,
         axisTick: { show: false },
-        axisLabel: { hideOverlap: true },
+        axisLabel: { hideOverlap: true, color: '#bdcfdb', fontSize: 12 },
       },
       yAxis: {
         type: 'value',
         axisLabel: {
-          formatter: (value: number) => `$${value.toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
+          color: '#bdcfdb',
+          fontSize: 12,
+          formatter: (value: number) => `$${value}`,
         },
       },
       tooltip: {
@@ -178,7 +180,7 @@ function SeriesDisclosure({
       {notes.length > 0 ? <p>{notes.join(' · ')}</p> : null}
       {series ? (
         <details className="group">
-          <summary className="td-hit -ml-2 cursor-pointer select-none px-2 text-text-secondary underline-offset-2 hover:underline">
+          <summary className="cursor-pointer list-inside py-2 text-text-primary underline underline-offset-4">
             series as table
           </summary>
           <div

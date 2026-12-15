@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Command as CommandIcon, CornerDownLeft, Search } from 'lucide-react';
+import { Command as CommandIcon, CornerDownLeft, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
@@ -45,14 +45,15 @@ function optionId(index: number): string {
 }
 
 /** Command palette: scope-aware search across workspaces, registered
- * projects. Lazy-loaded from Shell after first open so @radix-ui/react-dialog
- * stays out of the initial shell chunk. */
+ * projects. Loaded on first use. */
 export function CommandPalette({
   open,
   onOpenChange,
+  onReturnFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onReturnFocus?: () => void;
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -201,15 +202,21 @@ export function CommandPalette({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-black/55" />
+        <Dialog.Overlay className="td-shell-curtain" />
         {/* An overlay, not channel 15 (NAVIGATION.md): the same framed
           * night-glass panel as the shell, set over it. */}
         <Dialog.Content
           className={cn(
-            'fixed left-1/2 top-24 w-[min(560px,90vw)] -translate-x-1/2',
+            'td-shell-palette flex flex-col text-text-primary',
             'overflow-hidden rounded-[var(--radius-panel)] border border-edge-frame bg-surface-1 shadow-2xl',
           )}
           onKeyDown={onKeyDown}
+          aria-describedby={undefined}
+          onCloseAutoFocus={(event) => {
+            if (!onReturnFocus) return;
+            event.preventDefault();
+            onReturnFocus();
+          }}
           aria-label="Command palette"
         >
           <span aria-hidden className="td-corners pointer-events-none absolute inset-[4px] z-10" />
@@ -227,8 +234,9 @@ export function CommandPalette({
                 setQuery(nextQuery);
               }}
               placeholder="Go to workspace or project…"
-              className="min-h-[var(--touch-target-min)] w-full bg-transparent text-body outline-none placeholder:text-text-muted"
+              className="min-h-[var(--touch-target-min)] min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-text-muted"
               role="combobox"
+              aria-label="Go to workspace or project"
               aria-expanded="true"
               aria-controls="td-palette-list"
               aria-activedescendant={activeEntry ? optionId(activeIndex) : undefined}
@@ -236,12 +244,15 @@ export function CommandPalette({
             <kbd className="flex items-center gap-0.5 text-2xs text-text-muted">
               <CommandIcon aria-hidden size={10} />K
             </kbd>
+            <Dialog.Close className="td-shell-key" aria-label="Close command palette">
+              <X aria-hidden size={16} />
+            </Dialog.Close>
           </div>
           <ul
             ref={listRef}
             id="td-palette-list"
             role="listbox"
-            className="td-well max-h-72 overflow-auto"
+            className="td-well min-h-0 max-h-72 overflow-auto"
           >
             {filtered.length === 0 ? (
               <li className="px-3 py-6 text-center text-body text-text-muted">No matches</li>
