@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { loadBuilding } from './loadBuilding.testHelper.ts';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { functionRoom, operationBench, operationNames } from './functionRoom.ts';
+import { functionRoom, operationBench, operationNames, pickWorkshop } from './functionRoom.ts';
 import { dispose } from './models.ts';
 import type { Block, Definition, Operation } from './program.ts';
 import { sharedSurface } from './surfaces.ts';
@@ -84,6 +84,68 @@ function watchPlaques() {
 }
 
 describe('function workshop', () => {
+  it('picks the turned side benches, center mechanism and exit plaques through the mounted workshop', async () => {
+    const shell = await loadBuilding('workshop');
+    watchPlaques();
+    const room = makeRoom([operation('branch', 7), operation('write', 16), operation('call', 9)], branches, undefined, 1);
+    room.position.y = shell.position.y = 180;
+    for (const [width, height] of [[1440, 1000], [460, 900]] as const) {
+      const aspect = width / height;
+      const camera = new T.PerspectiveCamera(aspect < .8 ? 78 : 54, aspect, .055, 145);
+      camera.position.set(0, 181.76, 4.55);
+      camera.lookAt(0, 181.05, -1.5);
+      const stacked = width <= 750;
+      camera.setViewOffset(width, height, stacked ? 0 : Math.min(width * .16, 204), stacked ? height * .18 : 0, width, height);
+      camera.updateMatrixWorld();
+      const click = (x: number, y: number, z: number) => {
+        const point = new T.Vector3(x, room.position.y + y, z).project(camera);
+        expect(Math.max(Math.abs(point.x), Math.abs(point.y))).toBeLessThan(1);
+        const caster = new T.Raycaster();
+        caster.setFromCamera(new T.Vector2(point.x, point.y), camera);
+        return pickWorkshop(room, caster, shell);
+      };
+      expect(click(-1.56, .46, -1.29)).toEqual({ operationId: 'step-7' });
+      expect(click(0, 1.32, -1.12)).toEqual({ operationId: 'step-16' });
+      expect(click(1.56, .46, -1.29)).toEqual({ operationId: 'step-9' });
+      expect(click(-1.51, 2.145, -2.76)).toEqual(branches[0]);
+      expect(click(1.51, 2.145, -2.76)).toEqual(branches[1]);
+    }
+    dispose(room);
+    dispose(shell);
+  });
+
+  it('stops at a connecting pipe in front of a gate and skips hidden geometry', () => {
+    const room = makeRoom([operation('write', 0), operation('branch', 1)], branches);
+    // Sight along the right edge of the center bench, through the
+    // connecting sleeve and onto the inner jamb of the raised right gate.
+    const throughPipe = ray(.68, .78, 1.5, new T.Vector3(.072, 0, -1).normalize());
+    expect(pickWorkshop(room, throughPipe)).toBeUndefined();
+    const pipe = room.getObjectByName('function-sequence')!;
+    pipe.visible = false;
+    expect(pickWorkshop(room, throughPipe)).toEqual(branches[1]);
+    const actor = new T.Mesh(new T.BoxGeometry(.5, 1, .5), new T.MeshBasicMaterial());
+    actor.position.set(.716, .78, 1);
+    actor.updateMatrixWorld();
+    expect(pickWorkshop(room, throughPipe, actor)).toBeUndefined();
+    actor.visible = false;
+    expect(pickWorkshop(room, throughPipe, actor)).toEqual(branches[1]);
+    actor.geometry.dispose();
+    actor.material.dispose();
+    room.visible = false;
+    expect(pickWorkshop(room, throughPipe)).toBeUndefined();
+    dispose(room);
+  });
+
+  it('keeps the overflow count, title and empty space inert even in blocks with no benches', () => {
+    const room = makeRoom([], Array.from({ length: 5 }, (_, i) => ({ kind: 'next', to: 'block-' + i })));
+    const cast = (x: number, y: number) => pickWorkshop(room, ray(x, y, 3, new T.Vector3(0, 0, -1)));
+    expect(cast(-1.845, 1.9)).toEqual({ kind: 'next', to: 'block-0' });
+    expect(cast(1.845, 1.9)).toBeUndefined();
+    expect(cast(0, 2.66)).toBeUndefined();
+    expect(cast(0, 3.6)).toBeUndefined();
+    dispose(room);
+  });
+
   it('paints the selected block, source names, line numbers and the real exit destinations', () => {
     const labels = watchPlaques();
     const room = makeRoom([

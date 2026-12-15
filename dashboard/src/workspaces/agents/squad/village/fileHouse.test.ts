@@ -70,7 +70,7 @@ describe('file house', () => {
     const labels = captureLabels();
     const page = [1, 0, 7, 3, 5, 8].map(i => file.definitions[i]!);
     const root = build(page);
-    expect(labels()).toEqual(['台帳.ts', ...page.map(d => d.name)]);
+    expect(labels()).toEqual(['台帳.ts', 'Ledger1.追加', 'Ledger0.追加', ...page.slice(2).map(d => d.name)]);
     const bays = new Set<T.Object3D>();
     root.traverse(part => { if (part.userData.definitionId) bays.add(part); });
     expect(bays.size).toBe(page.length);
@@ -83,6 +83,48 @@ describe('file house', () => {
       for (const dx of [-0.7, 0, 0.7]) expect(pick(root, x + dx, y + 0.38).bay).toBe(bay);
     }
     expect(pick(root, 0, 3.71).bay).toBeNull();
+    dispose(root);
+  });
+
+  it('uses owners on the current floor and adds lines only for overloads that need them', () => {
+    const labels = captureLabels();
+    const page = ['Reader', 'Writer', 'Reader', 'Cache'].map((owner, i) =>
+      ({ ...file.definitions[i]!, owner, name: i === 3 ? 'save' : 'run', line: i + 10 }));
+    const root = build(page);
+    expect(labels()).toEqual(['台帳.ts', 'Reader.run · L10', 'Writer.run', 'Reader.run · L12', 'save']);
+    const single = build([page[0]!]);
+    expect(labels().at(-1)).toBe('run');
+    dispose(single);
+    dispose(root);
+  });
+
+  it('distinguishes same-line symbols without owners and keeps their exact clickable IDs', () => {
+    const labels = captureLabels();
+    const symbols = ['run', 'run', 'run · L9 #1'].map((name, i) =>
+      ({ id: 'occurrence-' + i, name, line: 9, kind: 'function' }));
+    const root = new T.Group();
+    fileHouse(root, file, symbols);
+    root.updateMatrixWorld(true);
+    expect(labels()).toEqual(['台帳.ts', 'run · L9 #2', 'run · L9 #3', 'run · L9 #1']);
+    for (const [i, symbol] of symbols.entries()) {
+      expect(pick(root, (i - 1) * 2.16, .249 + 1.39).bay?.userData.definitionId).toBe(symbol.id);
+    }
+    dispose(root);
+  });
+
+  it('checks the final abbreviated text and keeps same-line callback locations on the sign', () => {
+    const labels = captureLabels();
+    const long = '👩‍💻'.repeat(16);
+    const page = ['alpha', 'beta', 'callback', 'callback'].map((name, i) => ({
+      ...file.definitions[i]!, owner: '', line: 41,
+      kind: i < 2 ? 'function' : 'callback',
+      name: i < 2 ? long + name + 'Declaration' : '<callback map #1>',
+    }));
+    const root = build(page);
+    const titles = labels().slice(1);
+    expect(new Set(titles).size).toBe(4);
+    for (const title of titles.slice(0, 2)) expect(title).toMatch(/^(?:👩‍💻)+….* · L41 #[12]$/u);
+    expect(titles.slice(2)).toEqual(['map #1 · L41 #1', 'map #1 · L41 #2']);
     dispose(root);
   });
 
@@ -195,7 +237,8 @@ const classFile: SourceFile = {
     run,
     member('#helper', 20, [op('throw', 'throw failure'), op('read', 'this.count', { reference: 'member' })],
       { visibility: 'private' }),
-    member('#peek', 40, [helperCall], { visibility: 'private', limitations: ['Unsupported syntax.'] }),
+    member('#peek', 40, [helperCall, op('write', 'this.total = 0', { reference: 'member' })],
+      { visibility: 'private', limitations: ['Unsupported syntax.'] }),
     callback,
     member('hidden', 60, []),
   ],
@@ -234,8 +277,9 @@ describe('file house evidence', () => {
     expect(evidence.ports).toEqual([{ label: './native', rooms: [0] }, { label: 'other files', rooms: [0] }]);
     // Methods, deeper paths, other receivers and an unowned callback are not drawers.
     expect(evidence.state).toEqual([
-      { owner: 'Owner', name: 'count', written: true, rooms: [0, 1] },
-      { owner: 'Owner', name: '#cache', written: false, rooms: [0] },
+      { owner: 'Owner', name: 'count', written: true, read: true, rooms: [0, 1] },
+      { owner: 'Owner', name: '#cache', written: false, read: true, rooms: [0] },
+      { owner: 'Owner', name: 'total', written: true, read: false, rooms: [2] },
     ]);
   });
 
@@ -255,7 +299,7 @@ describe('file house cutaway', () => {
     const root = build(classPage, classFile);
     expect(plates()).toEqual(expect.arrayContaining([
       'method · L10', 'private method · L20', 'callback · in run',
-      'Instance state', 'written · read', 'count', 'read only', '#cache',
+      'Instance state', 'written · read', 'count', 'read', '#cache', 'written', 'total',
       'Calls out', 'module', './native', 'resolved calls', 'other files',
       'declared in', 'Owner', 'declarations shown', '4 of 5',
     ]));

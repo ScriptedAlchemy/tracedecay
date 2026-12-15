@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { directoryFor, readPlace, readProgram, type Definition, type InteriorView, type SourceFile } from './program.ts';
 import type { Journey, RoomAddress } from './threadTravel.ts';
+import type { pickWorkshop } from './functionRoom.ts';
 import type { Loading } from './interiors.ts';
 import type { FileObservation, PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
+import { bays, FileFront, RoomFloors } from './FileFront.tsx';
 import './Symbols.css';
 
 type Address = { id: string; block: number; operation: number; frame?: number };
@@ -15,14 +17,13 @@ type Props = {
   allowLocalIndex?: boolean;
   revision?: string | null | undefined;
   show: (room?: InteriorView, status?: (value: Loading) => void) => void;
+  pickStation?: (x: number, y: number) => ReturnType<typeof pickWorkshop>;
   pickDefinition?: (x: number, y: number) => string | undefined;
   inspect?: ProjectWork['inspectPath'];
   checkoutId?: string | undefined;
   observations?: readonly FileObservation[] | undefined;
   readPlaces?: ProjectWork['readPlaces'];
 };
-
-const bays = 6;
 
 function qualifiedName(file: SourceFile, definition: Definition) {
   return [file.path, definition.owner, definition.name].filter(Boolean).join('::');
@@ -34,7 +35,7 @@ function impactSymbol(file: SourceFile, definition: Definition) {
   return qualifiedName(file, definition);
 }
 
-export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, inspect, checkoutId, observations, readPlaces }: Props) {
+export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, pickStation, inspect, checkoutId, observations, readPlaces }: Props) {
   const [model, setModel] = useState<Loading>('ready');
   const [open, toggle] = useState(false);
   const returning = useRef<RoomAddress | undefined>(undefined);
@@ -48,6 +49,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   const [searched, submitted] = useState('');
   const live = source !== undefined;
   const connected = !!readPlaces && !!checkoutId && revision !== undefined && !workspace;
+  const door = connected && !!path;
   const offline = !!allowLocalIndex && !readPlaces && !workspace;
   const filePath = source ?? path;
   const [error, fail] = useState('');
@@ -321,6 +323,23 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     walk(1);
     remember(items => [...(replace ? items.slice(0, -1) : items), { id, block, operation }]);
   }
+  function chooseStation(x: number, y: number) {
+    if (!block || !current || !definition || frame !== undefined) return;
+    const hit = pickStation?.(x, y);
+    if (!hit) return;
+    if ('operationId' in hit) {
+      const i = block.operations.findIndex(op => op.id === hit.operationId);
+      if (i < 0 || Math.abs(current.operation - i) > 1) return;
+      enter(current.id, current.block, i, true);
+    } else {
+      if (!block.exits.some(exit => exit.kind === hit.kind && exit.to === hit.to)) return;
+      const i = definition.blocks.findIndex(b => b.id === hit.to);
+      if (i < 0) return;
+      enter(current.id, i, 0, true);
+    }
+    controls.current?.focus({ preventScroll: true });
+    controls.current?.querySelector<HTMLElement>('.td-operation-text')?.scrollIntoView?.({ block: 'nearest' });
+  }
   function seek(index: number) {
     const entry = recording?.events[index];
     const target = entry && directory?.definitions.get(entry.definition);
@@ -358,21 +377,22 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     </>}
   </div>;
   return <>
-    <button ref={button} type="button" className="td-symbol-open" aria-expanded={open}
-      aria-keyshortcuts={connected && path ? 'Enter' : undefined} onClick={() => {
+    <button ref={button} type="button" className="td-symbol-open" data-building-door={door ? true : undefined} aria-expanded={open}
+      aria-keyshortcuts={door ? 'Enter' : undefined} onClick={() => {
       returning.current = undefined;
       here(!!path && !!fileHere);
       setFloor(0);
       search('');
       remember([]);
       toggle(true);
-    }}>{connected && path ? 'Enter building' : 'Symbols'}</button>
-    {house && !current && pickDefinition && house.definitions.length > 0 &&
-      <div className="td-file-front" aria-hidden="true" onClick={event => {
-        const id = pickDefinition(event.clientX, event.clientY);
-        if (id && house.definitions.some(item => item.id === id)) enter(id);
-      }} />}
+    }}>{door ? 'Enter building' : 'Symbols'}</button>
+    {house && !current && model === 'ready' && <FileFront house={house} pickDefinition={pickDefinition} choose={enter} />}
+    {open && block && pickStation && model === 'ready' && frame === undefined &&
+      <div className="td-file-front td-workshop-floor" aria-hidden="true"
+        onClick={event => chooseStation(event.clientX, event.clientY)} />}
     {open && <section className="td-symbols" aria-label="Symbol directory" tabIndex={-1} ref={controls}
+      data-interior={block ? 'function' : house ? 'file' : undefined}
+      data-model={block || house ? model : undefined}
       onPointerDown={e => { returning.current = undefined; e.stopPropagation(); }} onKeyUp={e => e.stopPropagation()}
       onKeyDown={e => {
         e.stopPropagation();
@@ -393,6 +413,46 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status">{connected ? 'Reading source index…' : 'Reading local file…'}</p>}
       {!current && <>
+        {offline && <label>Open local index<input aria-label="Open local index" disabled={busy} type="file" accept=".json" onChange={e => void readIndex(e)} /></label>}
+        {!program && workspace && <p>This workspace lists names only. Visit a Git checkout to explore declarations.</p>}
+        {!program && !offline && !workspace && !connected && <p>Source analysis is unavailable for this checkout.</p>}
+        {!program && offline && <p>From the TraceDecay dashboard directory, generate a local index for your checkout.
+          <code>node scripts/bramblewick-index/index.mjs /path/to/repo world.json</code>
+          Choose world.json here. Source expressions stay in this window.</p>}
+        {program && directory && !results && <section aria-label="Indexed symbols" className="td-place-file">
+          {live && fileHere && <>
+            <strong>{fileHere.path}</strong>
+            <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · Verified on read</small>
+            {!fileHere.definitions.length && <p>{fileHere.limitations.join(' ') || 'No declarations found in this file.'}</p>}
+          </>}
+          {house && !!matches.length && <RoomFloors count={matches.length} start={start} setFloor={setFloor} />}
+          <ul>{(house ? matches.slice(start, start + bays) : matches.slice(0, limit)).map(item => <li key={item.id}>
+            <button type="button" aria-label={item.name + ' ' + item.detail} onClick={() => enter(item.id)}>
+              {item.name} <small>{local ? item.detail.slice(filePath!.length + 3) : item.detail}</small>
+            </button>
+          </li>)}</ul>
+          {!house && matches.length > limit && <button type="button" onClick={() => more(limit + 30)}>More symbols</button>}
+          <label>Search definitions<input type="search" value={query} onChange={e => { search(e.target.value); setFloor(0); more(30); }}
+            placeholder="Name, owner or file" /></label>
+          {filePath && (fileHere ? <label><input type="checkbox" checked={local} onChange={e => here(e.target.checked)} /> Only {filePath} · {fileHere.status}</label>
+            : <p>{filePath} is absent from this index.</p>)}
+          <small>{matches.length} {matches.length === 1 ? 'match' : 'matches'}</small>
+          {live && fileHere && <button type="button" disabled={busy}
+            onClick={() => void openFile(fileHere.path)}>Refresh file</button>}
+          <details><summary>Coverage and boundaries</summary>
+            <p>{directory.files.size} {directory.files.size === 1 ? 'file' : 'files'} · {directory.definitions.size} {directory.definitions.size === 1 ? 'definition' : 'definitions'} · {program.analyzer}</p>
+            <p>{program.configuration}</p>
+            {program.limitations.map((reason, i) => <p key={i}>{reason}</p>)}
+            {(['unsupported', 'partial', 'failed'] as const).map(status => {
+              const omitted = program.files.filter(file => file.status === status);
+              return <details key={status}><summary>{omitted.length} {status}</summary>
+                {omitted.slice(0, limit).map(file => <p key={file.path}>{file.path} · {file.limitations.join(' ')}
+                  {file.diagnostics.map((d, i) => <small key={i}>{d.source} · L{d.line} · {d.message}</small>)}</p>)}
+                {omitted.length > limit && <button type="button" onClick={() => more(limit + 30)}>Show more files</button>}
+              </details>;
+            })}
+          </details>
+        </section>}
         {connected && <>
           <form className="td-place-search" onSubmit={e => { e.preventDefault(); void find(); }}>
             <label>Search this checkout<input type="search" placeholder="Function, method or symbol"
@@ -419,53 +479,6 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
             <button type="button" onClick={() => void openFile(path)}>Retry {path}</button>}
           {!path && !results && !program && !busy && <p>Find a declaration here, or walk to a file and open its directory.</p>}
         </>}
-        {offline && <label>Open local index<input aria-label="Open local index" disabled={busy} type="file" accept=".json" onChange={e => void readIndex(e)} /></label>}
-        {!program && workspace && <p>This workspace lists names only. Visit a Git checkout to explore declarations.</p>}
-        {!program && !offline && !workspace && !connected && <p>Source analysis is unavailable for this checkout.</p>}
-        {!program && offline && <p>From the TraceDecay dashboard directory, generate a local index for your checkout.
-          <code>node scripts/bramblewick-index/index.mjs /path/to/repo world.json</code>
-          Choose world.json here. Source expressions stay in this window.</p>}
-        {program && directory && !results && <section aria-label="Indexed symbols" className="td-place-file">
-          {live && fileHere && <>
-            <strong>{fileHere.path}</strong>
-            <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · Verified on read</small>
-            {!fileHere.definitions.length && <p>{fileHere.limitations.join(' ') || 'No declarations found in this file.'}</p>}
-            <button type="button" disabled={busy} onClick={() => void openFile(fileHere.path)}>Refresh file</button>
-          </>}
-          <details><summary>Coverage and boundaries</summary>
-            <p>{directory.files.size} {directory.files.size === 1 ? 'file' : 'files'} · {directory.definitions.size} {directory.definitions.size === 1 ? 'definition' : 'definitions'} · {program.analyzer}</p>
-            <p>{program.configuration}</p>
-            {program.limitations.map((reason, i) => <p key={i}>{reason}</p>)}
-            {(['unsupported', 'partial', 'failed'] as const).map(status => {
-              const omitted = program.files.filter(file => file.status === status);
-              return <details key={status}><summary>{omitted.length} {status}</summary>
-                {omitted.slice(0, limit).map(file => <p key={file.path}>{file.path} · {file.limitations.join(' ')}
-                  {file.diagnostics.map((d, i) => <small key={i}>{d.source} · L{d.line} · {d.message}</small>)}</p>)}
-                {omitted.length > limit && <button type="button" onClick={() => more(limit + 30)}>Show more files</button>}
-              </details>;
-            })}
-          </details>
-          <label>Search definitions<input type="search" value={query} onChange={e => { search(e.target.value); setFloor(0); more(30); }}
-            placeholder="Name, owner or file" /></label>
-          {filePath && (fileHere ? <label><input type="checkbox" checked={local} onChange={e => here(e.target.checked)} /> Only {filePath} · {fileHere.status}</label>
-            : <p>{filePath} is absent from this index.</p>)}
-          <small>{matches.length} {matches.length === 1 ? 'match' : 'matches'}</small>
-          {house && !!matches.length && <div className="td-file-floors">
-            <small>Choose a sign on the building or a name below.</small>
-            {matches.length > bays && <>
-              <button type="button" disabled={!start} onClick={() => setFloor(start / bays - 1)}>Previous rooms</button>
-              <span>{start + 1}–{Math.min(start + bays, matches.length)}</span>
-              <button type="button" disabled={start + bays >= matches.length}
-                onClick={() => setFloor(start / bays + 1)}>Next rooms</button>
-            </>}
-          </div>}
-          <ul>{(house ? matches.slice(start, start + bays) : matches.slice(0, limit)).map(item => <li key={item.id}>
-            <button type="button" aria-label={item.name + ' ' + item.detail} onClick={() => enter(item.id)}>
-              {item.name} <small>{local ? item.detail.slice(filePath!.length + 3) : item.detail}</small>
-            </button>
-          </li>)}</ul>
-          {!house && matches.length > limit && <button type="button" onClick={() => more(limit + 30)}>More symbols</button>}
-        </section>}
       </>}
       {current && definition && file && <>
         <small>{definition.owner && definition.owner + ' · '}{definition.kind}{definition.exported ? ' · Exported' : ''}</small>
@@ -495,12 +508,14 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         </select></label>
         <small>{event ? 'Recorded execution' : 'Static structure · Possible paths'}</small>
           {event && playback}
+          {pickStation && model === 'ready' && frame === undefined &&
+            <small>Select a workbench to inspect its operation or a marked door to follow a path.</small>}
+          {operation && <code className="td-operation-text" aria-live="polite">{operation.text}</code>}
           <ol>{block.operations.map((op, i) => <li key={op.id}>
             <button type="button" aria-pressed={current.operation === i}
               onClick={() => enter(current.id, current.block, i, true)}>{op.kind} · L{op.line}{event && (observed?.has(op.id)
                 ? ' · Observed' : probes?.has(op.id) ? ' · No event yet' : ' · No probe')}</button>
           </li>)}</ol>
-          {operation && <code>{operation.text}</code>}
           {operation?.reference && <small>Reference · {operation.reference}</small>}
           {operation?.binding && <small>Binding · {operation.binding}
             {operation.binding === 'candidate' && ' · Overrides not enumerated'}

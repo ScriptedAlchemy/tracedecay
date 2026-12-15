@@ -54,7 +54,7 @@ function planner() {
     const start = bayAt(from);
     const x0 = nextStub(from);
     const end = 'slot' in to ? bayAt(to.slot) : undefined;
-    const x9 = 'slot' in to ? nextStub(to.slot, to.slot === from ? 1 : 0) : to.side * (wingInner + 0.2);
+    const x9 = 'slot' in to ? nextStub(to.slot, to.slot === from ? 1 : 0) : to.side * (wingInner + 0.02);
     if (x0 === undefined || x9 === undefined) return undefined;
     const claim = (claims: (() => void)[], path: T.Vector3[]) => {
       for (const take of claims) take();
@@ -69,7 +69,8 @@ function planner() {
       return claim([() => bands[start.row]![l]!.push(run)],
         [v(x0, start.y + 0.14, front), v(x0, y, front), v(x9, y, front), v(x9, end.y + 0.14, front)]);
     }
-    const columns = 'side' in to ? [to.side * (wingInner + 0.08)] :
+    // Wing risers climb the house corner so they never cross an entry's label.
+    const columns = 'side' in to ? [to.side * (wingInner - 0.03)] :
       [...gaps].sort((g, h) => Math.abs(x0 - g) + Math.abs(x9 - g) - Math.abs(x0 - h) - Math.abs(x9 - h));
     for (const g of columns) {
       const l0 = freeLane(start.row, span(x0, g));
@@ -78,7 +79,7 @@ function planner() {
       const l1 = end ? freeLane(end.row, span(g, x9)) : -1;
       if (end && l1 < 0) continue;
       const y1 = end ? bandY(end.row, l1) : 'y' in to ? to.y : y0;
-      const x1 = freeRiser(g, span(y0, y1), Math.sign(g) || 1);
+      const x1 = freeRiser(g, span(y0, y1), 'side' in to ? -to.side : Math.sign(g) || 1);
       if (x1 === undefined) continue;
       const path = [v(x0, start.y + 0.14, front), v(x0, y0, front), v(x1, y0, front), v(x1, y1, front), v(x9, y1, front)];
       if (end) path.push(v(x9, end.y + 0.14, front));
@@ -160,7 +161,8 @@ export function conduits(parent: T.Group, evidence: HouseEvidence, slots: readon
       bevelBox(cabinet, walnut, 0, y, 0.66, 0.78, 0.32, 0.08);
       ball(cabinet, brassLight, 0.33, y - 0.09, 0.71, 0.018);
       plate(cabinet, owners > 1 ? drawer.owner + '.' + drawer.name : drawer.name, 0, y, 0.71, 0.66, 0.24,
-        drawer.written ? '#4a1f1a' : '#2c3a34', '#ffe8b8', drawer.written ? 'written · read' : 'read only');
+        drawer.written ? '#4a1f1a' : '#2c3a34', '#ffe8b8',
+        [drawer.written && 'written', drawer.read && 'read'].filter(Boolean).join(' · '));
     });
     if (evidence.state.length > entryLimit) {
       plate(cabinet, '+' + (evidence.state.length - entryLimit) + ' more', 0, entryTop - entryLimit * entryStep + 0.05,

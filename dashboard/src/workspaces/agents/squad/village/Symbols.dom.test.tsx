@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { Symbols } from './Symbols.tsx';
-import type { Program, InteriorView } from './program.ts';
+import type { Block, Program, InteriorView } from './program.ts';
 import { createHash } from 'node:crypto';
 import type { PlaceResult, ProjectWork } from '../model.ts';
 
@@ -363,4 +363,40 @@ it('binds each sign to its visible floor, keeps the floor on return and removes 
   fireEvent.click(button('Street'));
   expect(view.container.querySelector('.td-file-front')).toBeNull();
   expect(readPlaces).toHaveBeenCalledTimes(1);
+});
+
+it('acts only on visible stations and outgoing gates in the current block', async () => {
+  const definition = program.files[0]!.definitions[0]!;
+  const first = definition.blocks[0]!;
+  const blocks: Block[] = [
+    { ...first, operations: [...first.operations, { ...first.operations[1]!, id: 'far' }],
+      exits: [{ kind: 'true', to: 'then' }] },
+    { id: 'then', operations: [{ ...first.operations[1]!, id: 'other', text: 'return fallback' }], exits: [] },
+  ];
+  const page = placePage({ ...program, files: [{ ...program.files[0]!, definitions: [{ ...definition, blocks }] }] });
+  const pickStation = vi.fn(), show = vi.fn();
+  const { container } = render(<Symbols path={file.path} checkoutId="fixture" revision="rev"
+    readPlaces={async () => page} show={show} pickStation={pickStation} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  function pick(hit: object | undefined) {
+    pickStation.mockReturnValueOnce(hit);
+    fireEvent.click(container.querySelector('.td-workshop-floor')!, { clientX: 210, clientY: 85 });
+    expect(pickStation).toHaveBeenLastCalledWith(210, 85);
+  }
+  pick(undefined);
+  pick({ operationId: 'far' });
+  pick({ operationId: 'other' });
+  pick({ to: 'then', kind: 'false' });
+  expect(show.mock.lastCall?.[0]).toMatchObject({ block: 0, operation: 0 });
+  pick({ operationId: 'finish' });
+  expect(show.mock.lastCall?.[0]).toMatchObject({ block: 0, operation: 1 });
+  expect(screen.getByText('return value')).toBeTruthy();
+  pick({ to: 'then', kind: 'true' });
+  expect(show.mock.lastCall?.[0]).toMatchObject({ block: 1, operation: 0 });
+  expect(screen.getByText('return fallback')).toBeTruthy();
+  expect(screen.getByText('Static structure · Possible paths')).toBeTruthy();
+  fireEvent.click(button('Back'));
+  expect(container.querySelector('.td-workshop-floor')).toBeNull();
+  expect(show.mock.lastCall?.[0].file.path).toBe(file.path);
 });

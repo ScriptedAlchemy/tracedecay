@@ -1,5 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SourceVerificationError, type ProjectWork, type IndexedSurvey, type VerifiedSource } from '../model.ts';
+import { bays, FileFront, RoomFloors } from './FileFront.tsx';
+import type { FileView } from './program.ts';
+import type { Loading } from './interiors.ts';
 import './Symbols.css';
 
 export type SourceVisit = {
@@ -33,18 +36,36 @@ function directory(file: VerifiedSource, { path, survey }: SourceVisit): Reading
   return { file, lines };
 }
 
-export function SourceDirectory({ visit, close }: { visit: SourceVisit; close: () => void }) {
+export function SourceDirectory({ visit, close, show, pickDefinition }: {
+  visit: SourceVisit;
+  close: () => void;
+  show: (view?: FileView, status?: (value: Loading) => void) => void;
+  pickDefinition: (x: number, y: number) => string | undefined;
+}) {
   const panel = useRef<HTMLElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
   const sourceGroup = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState<Reading>();
   const [attempt, retry] = useState(0);
   const [symbolId, select] = useState('');
+  const [model, setModel] = useState<Loading>('loading');
+  const [floor, setFloor] = useState(0);
+  const [expanded, expand] = useState(false);
   const [offset, page] = useState(0);
   const { survey, path } = visit;
   const { checkoutId, head } = survey;
   const source = reading && 'file' in reading ? reading : undefined;
   const symbol = source?.file.symbols.find(item => item.id === symbolId);
+  const start = floor * bays;
+  const house = useMemo(() => source && ({
+    file: source.file,
+    definitions: source.file.symbols.slice(start, start + bays),
+  }), [source, start]);
+  useLayoutEffect(() => {
+    if (!house) return;
+    show(house, setModel);
+    return () => show();
+  }, [house, show]);
   const first = (symbol?.line ?? 1) + offset;
   const last = symbol?.endLine ?? source?.lines.length ?? 0;
   const end = Math.min(first - 1 + pageSize, last);
@@ -81,6 +102,10 @@ export function SourceDirectory({ visit, close }: { visit: SourceVisit; close: (
 
   function choose(id: string) {
     select(id);
+    if (source && id) {
+      const i = source.file.symbols.findIndex(item => item.id === id);
+      if (i >= 0) setFloor(Math.floor(i / bays));
+    }
     page(0);
     picker.current?.focus();
   }
@@ -91,63 +116,81 @@ export function SourceDirectory({ visit, close }: { visit: SourceVisit; close: (
   function refresh() {
     panel.current?.focus({ preventScroll: true });
     setReading(undefined);
+    setFloor(0);
+    setModel('loading');
     select('');
     page(0);
     retry(count => count + 1);
   }
 
-  return <section ref={panel} className="td-symbols td-source-directory" aria-label="Symbol directory" tabIndex={-1}
-    onPointerDown={e => e.stopPropagation()} onKeyUp={e => e.stopPropagation()}
-    onKeyDown={e => {
-      e.stopPropagation();
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (symbol) choose('');
-        else close();
-      }
-    }}>
-    <header>
-      <strong>{path}</strong>
-      {symbol && <button type="button" onClick={() => choose('')}>Back</button>}
-      <button type="button" onClick={close}>Street</button>
-    </header>
-    {!reading && <p role="status">Verifying source…</p>}
-    {reading && 'error' in reading && <>
-      <p role="alert">Source unavailable. {reading.error}</p>
-      {!reading.withdrawn && <button type="button" onClick={refresh}>Retry {path}</button>}
-    </>}
-    {source && <>
-      <details>
-        <summary>Verified on read · Source details</summary>
-        <small>Checkout {checkoutId}</small>
-        <small>{head ? 'Revision ' + head : 'Revision unavailable'}</small>
-        <small>Generation {source.file.generation}</small>
-        <small>Digest {source.file.digest}</small>
-        {symbol && <small>Symbol ID {symbol.id}</small>}
-      </details>
-      {source.file.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
-      {source.file.symbols.length ? <label>Go to symbol
-        <select ref={picker} value={symbolId} onChange={e => choose(e.currentTarget.value)}>
-          <option value="">Entire file</option>
-          {source.file.symbols.map(({ id, name, kind, line, endLine }) =>
-            <option key={id} value={id}>{name} · {kind} · L{line}–{endLine}</option>)}
-        </select>
-      </label> : <p>No verified declarations in this file.</p>}
-      <div className="td-symbol-steps">
-        {symbol && visit.pinSymbol && (
-          <button type="button" onClick={() => visit.pinSymbol?.(symbol.occurrence)}>Pin to Code</button>
-        )}
-        <button type="button" onClick={refresh}>Refresh file</button>
-        {offset > 0 && <button type="button" onClick={() => turnPage(-pageSize)}>Previous lines</button>}
-        {end < last && <button type="button" onClick={() => turnPage(pageSize)}>Next lines</button>}
-        {last > 0 && <small aria-live="polite">Lines {first}–{end}</small>}
-      </div>
-      {last ? <div ref={sourceGroup} role="group" aria-label="Source" tabIndex={0}>
-        <code>
-          {source.lines.slice(first - 1, end).map((line, i) =>
-            <span key={first + i} data-line={first + i}>{line}{first + i < source.lines.length && '\n'}</span>)}
-        </code>
-      </div> : <p>Empty file.</p>}
-    </>}
-  </section>;
+  return <>
+    {house && !expanded && model === 'ready' &&
+      <FileFront house={house} pickDefinition={pickDefinition} choose={choose} />}
+    <section ref={panel} className="td-symbols td-source-directory" aria-label="Symbol directory" tabIndex={-1}
+      data-interior={house && 'file'} data-model={house && model} data-expanded={expanded}
+      onPointerDown={e => e.stopPropagation()} onKeyUp={e => e.stopPropagation()}
+      onKeyDown={e => {
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (symbol) choose('');
+          else close();
+        }
+      }}>
+      <header>
+        <strong>{path}</strong>
+        {symbol && <button type="button" onClick={() => choose('')}>Back</button>}
+        <button type="button" onClick={close}>Street</button>
+      </header>
+      {!reading && <p role="status">Verifying source…</p>}
+      {reading && 'error' in reading && <>
+        <p role="alert">Source unavailable. {reading.error}</p>
+        {!reading.withdrawn && <button type="button" onClick={refresh}>Retry {path}</button>}
+      </>}
+      {source && <>
+        {model === 'loading' && <small role="status">Opening the building…</small>}
+        {model === 'unavailable' && <small role="alert">Building model unavailable. You can still use the directory.</small>}
+        <small>Verified source only · Operation flow unavailable</small>
+        <button type="button" aria-pressed={expanded} onClick={() => expand(!expanded)}>
+          {expanded ? 'Show building' : 'Expand source'}
+        </button>
+        <details>
+          <summary>Verified on read · Source details</summary>
+          <small>Checkout {checkoutId}</small>
+          <small>{head ? 'Revision ' + head : 'Revision unavailable'}</small>
+          <small>Generation {source.file.generation}</small>
+          <small>Digest {source.file.digest}</small>
+          {symbol && <small>Symbol ID {symbol.id}</small>}
+        </details>
+        {source.file.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
+        {!expanded && model === 'ready' && !!source.file.symbols.length &&
+          <RoomFloors count={source.file.symbols.length} start={start} setFloor={next => {
+            choose('');
+            setFloor(next);
+          }} />}
+        {source.file.symbols.length ? <label>Go to symbol
+          <select ref={picker} value={symbolId} onChange={e => choose(e.currentTarget.value)}>
+            <option value="">Entire file</option>
+            {source.file.symbols.map(({ id, name, kind, line, endLine }) =>
+              <option key={id} value={id}>{name} · {kind} · L{line}–{endLine}</option>)}
+          </select>
+        </label> : <p>No verified declarations in this file.</p>}
+        <div className="td-symbol-steps">
+          {symbol && visit.pinSymbol && (
+            <button type="button" onClick={() => visit.pinSymbol?.(symbol.occurrence)}>Pin to Code</button>
+          )}
+          <button type="button" onClick={refresh}>Refresh file</button>
+          {offset > 0 && <button type="button" onClick={() => turnPage(-pageSize)}>Previous lines</button>}
+          {end < last && <button type="button" onClick={() => turnPage(pageSize)}>Next lines</button>}
+          {last > 0 && <small aria-live="polite">Lines {first}–{end}</small>}
+        </div>
+        {last ? <div ref={sourceGroup} role="group" aria-label="Source" tabIndex={0}>
+          <code>
+            {source.lines.slice(first - 1, end).map((line, i) =>
+              <span key={first + i} data-line={first + i}>{line}{first + i < source.lines.length && '\n'}</span>)}
+          </code>
+        </div> : <p>Empty file.</p>}
+      </>}
+    </section>
+  </>;
 }

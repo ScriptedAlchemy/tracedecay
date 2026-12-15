@@ -37,7 +37,7 @@ export type RoomLink = { from: number; to: number; binding: 'resolved' | 'candid
 export type Port = { label: string; rooms: number[] };
 
 /** A `this` member a page room reads or writes, excluding the owner's own declarations. */
-export type StateDrawer = { owner: string; name: string; written: boolean; rooms: number[] };
+export type StateDrawer = { owner: string; name: string; written: boolean; read: boolean; rooms: number[] };
 
 export type HouseEvidence = {
   rooms: RoomFacts[];
@@ -115,8 +115,9 @@ export function houseEvidence(file: HouseSource, shown: readonly RoomSource[]): 
       if (!name || methods.has(name)) continue;
       const owner = definition.owner ?? '';
       const key = owner + '\0' + name;
-      const drawer = state.get(key) ?? { owner, name, written: false, rooms: [] };
+      const drawer = state.get(key) ?? { owner, name, written: false, read: false, rooms: [] };
       drawer.written ||= operation.kind === 'write';
+      drawer.read ||= operation.kind === 'read';
       if (!drawer.rooms.includes(i)) drawer.rooms.push(i);
       state.set(key, drawer);
     }
