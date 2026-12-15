@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { directoryFor, readPlace, readProgram, type InteriorView } from './program.ts';
+import { directoryFor, readPlace, readProgram, type Definition, type InteriorView, type SourceFile } from './program.ts';
 import type { Journey, RoomAddress } from './threadTravel.ts';
 import type { Loading } from './interiors.ts';
 import type { PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
@@ -22,6 +22,12 @@ type Props = {
 };
 
 const bays = 6;
+
+function impactSymbol(file: SourceFile, definition: Definition) {
+  const { id, name, owner } = definition;
+  if (!owner || !file.definitions.some(other => other.id !== id && other.name === name)) return name;
+  return [file.path, owner, name].join('::');
+}
 
 export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, inspect, checkoutId, readPlaces }: Props) {
   const [model, setModel] = useState<Loading>('ready');
@@ -53,6 +59,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   const location = current && directory?.definitions.get(current.id);
   const definition = location?.definition;
   const file = location?.file;
+  const symbol = useMemo(() => location && impactSymbol(location.file, location.definition), [location]);
   const program = directory?.program;
   const block = current && definition?.blocks[current.block];
   const operation = current && block?.operations[current.operation];
@@ -421,7 +428,9 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         {definition.ownerExported && <small>Exported owner · {definition.visibility ?? 'Member visibility unknown'}</small>}
         <p>{file.path} · L{definition.line}–{definition.endLine}</p>
         {inspect && live && <>
-          <button type="button" onClick={() => inspect(file.path, definition.name)}>Inspect impact</button>
+          {symbol && symbol.length <= 256
+            ? <button type="button" onClick={() => inspect(file.path, symbol)}>Inspect impact</button>
+            : <small>This symbol is too long for impact analysis.</small>}
           <button type="button" onClick={() => inspect(file.path)}>Inspect working file</button>
         </>}
         {inspect && !live && sameHead && file.path === path && <>

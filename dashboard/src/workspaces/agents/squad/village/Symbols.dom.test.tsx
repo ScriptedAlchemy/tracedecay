@@ -101,6 +101,42 @@ it('opens a checkout room on demand, ignores late replies and returns to its fil
   expect(screen.queryByRole('alert')).toBeNull();
   expect(readPlaces).toHaveBeenCalledTimes(2);
 });
+async function openMethod(path: string, owner: string) {
+  const definitions = ['Reader', 'Writer'].map((name, index) => ({
+    id: name, owner: name, kind: 'method', name: 'run', line: index + 1, endLine: index + 1,
+    exported: false, blocks: [], limitations: [],
+  }));
+  const page = placePage({ ...program, files: [{ ...program.files[0]!, path, definitions }] });
+  const inspect = vi.fn();
+  render(<Symbols path={path} checkoutId={address.checkoutId} revision="rev"
+    readPlaces={async () => page} show={vi.fn()} inspect={inspect} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp('^' + owner + '[.]run ') }));
+  return inspect;
+}
+
+it.each(['Reader', 'Writer'])('inspects the selected %s method when names collide', async owner => {
+  const inspect = await openMethod(file.path, owner);
+  fireEvent.click(button('Inspect impact'));
+  expect(inspect).toHaveBeenCalledWith(file.path, file.path + '::' + owner + '::run');
+});
+
+it('keeps the entire qualified name at the impact limit', async () => {
+  const path = 'a'.repeat(240) + '.ts';
+  const inspect = await openMethod(path, 'Reader');
+  fireEvent.click(button('Inspect impact'));
+  expect(inspect).toHaveBeenCalledWith(path, path + '::Reader::run');
+});
+
+it('keeps the file available when a qualified impact query is too long', async () => {
+  const path = 'a'.repeat(241) + '.ts';
+  const inspect = await openMethod(path, 'Reader');
+  expect(screen.queryByText('Inspect impact')).toBeNull();
+  expect(screen.getByText(/too long for impact/)).toBeTruthy();
+  fireEvent.click(button('Inspect working file'));
+  expect(inspect).toHaveBeenCalledWith(path);
+});
+
 it('searches on submit, rechecks the selected hit digest and rejects stale results', async () => {
   const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input => 'path' in input
     ? { state: 'stale' } : { ...address, state: 'search', hits: [{ ...file, name: 'nested', line: 3,
