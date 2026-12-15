@@ -425,10 +425,7 @@ fn transcript_summary_skips_malformed_and_oversized_jsonl_frames() {
     let summary = summarize_transcript_file(&path);
     assert_eq!(summary.session_id.as_deref(), Some("survivor"));
     assert_eq!(summary.tokens, 7);
-    assert_eq!(
-        summary.first_ts,
-        parse_timestamp("2026-07-04T05:18:00.000Z").map(|value| value as i64)
-    );
+    assert_eq!(summary.first_ts, Some(1_783_142_280));
     assert_eq!(summary.first_ts, summary.last_ts);
 }
 

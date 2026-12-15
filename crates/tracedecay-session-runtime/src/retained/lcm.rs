@@ -13,7 +13,7 @@ use tracedecay_contracts::retained_surfaces::{
     LcmStoreTokenCoverageV1, LcmSummaryConvergenceReasonV1, LcmSummaryConvergenceStateV1,
     LcmSummaryConvergenceStatusV1, MessageRelationshipScopeV1, MessageTypeFilterV1,
     RetainedOutcomeStatusV1, RetainedSurfaceOperation, RetainedSurfaceResultV1,
-    RetainedTimeFilterV1, RetrievalWorkerStatusV1,
+    RetrievalWorkerStatusV1,
 };
 use tracedecay_contracts::{
     ApplicationOutcome, CancellationSignal, RequestContext, RetainedLcmExecutionPortV1,
@@ -48,7 +48,6 @@ use crate::session_retrieval::{
     SessionApplicationRetrievalPortV1, SessionRetrievalStoreScope,
 };
 use tracedecay_contracts::retained_receipts::evidence_outcome;
-use tracedecay_runtime_core::timeutil::SearchTimeBound;
 use tracedecay_session_memory::context::ResolvedSessionIdentity;
 use tracedecay_session_memory::session::{SessionCursorRequest, SessionTemporalQuery};
 
@@ -1035,35 +1034,6 @@ pub(super) fn cursor_request(
 ) -> Result<SessionCursorRequest, RetainedSurfaceExecutionErrorV1> {
     bind(SessionCursorRequest::new(operation))
         .map_err(|_| RetainedSurfaceExecutionErrorV1::InvalidRequest)
-}
-
-pub(super) fn time_filter(
-    value: Option<&RetainedTimeFilterV1>,
-    bound: SearchTimeBound,
-) -> Result<Option<i64>, RetainedSurfaceExecutionErrorV1> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let parsed = match value {
-        RetainedTimeFilterV1::Micros(value) => i64::try_from(*value).ok(),
-        RetainedTimeFilterV1::Expression(value) => {
-            let value = value.trim();
-            value
-                .parse::<i64>()
-                .ok()
-                .filter(|value| *value >= 0)
-                .or_else(|| {
-                    tracedecay_runtime_core::timeutil::parse_search_time_filter_bound(
-                        value,
-                        tracedecay_runtime_core::tracedecay::current_timestamp(),
-                        bound,
-                    )
-                })
-        }
-    };
-    parsed
-        .map(Some)
-        .ok_or(RetainedSurfaceExecutionErrorV1::InvalidRequest)
 }
 
 #[cfg(test)]

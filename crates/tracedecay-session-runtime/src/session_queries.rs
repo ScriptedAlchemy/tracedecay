@@ -18,10 +18,9 @@ use tracedecay_sessions::{
     WorkflowRunListRequest, WorkflowRunScope, WorkflowStatus,
 };
 
+use crate::time_filter::TimeBound;
 use tracedecay_global_db::GlobalDbGitCorrelationStore;
 use tracedecay_global_db::RegisteredGlobalDb;
-use tracedecay_runtime_core::timeutil::{SearchTimeBound, parse_search_time_filter_bound};
-use tracedecay_runtime_core::tracedecay::current_timestamp;
 
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
@@ -47,8 +46,8 @@ pub async fn sessions_for(
         SessionGitRefV1::Commit => "commit",
     };
     let git_ref = GitRefFilter::parse(kind, &request.value).map_err(map_git_error)?;
-    let since = time_filter(request.since.as_ref(), SearchTimeBound::Start)?;
-    let until = time_filter(request.until.as_ref(), SearchTimeBound::End)?;
+    let since = TimeBound::Start.resolve(request.since.as_ref())?;
+    let until = TimeBound::End.resolve(request.until.as_ref())?;
     if since.zip(until).is_some_and(|(since, until)| since > until) {
         return Err(RetainedSurfaceExecutionErrorV1::InvalidRequest);
     }
@@ -304,29 +303,6 @@ fn limit(value: Option<u64>) -> Result<usize, RetainedSurfaceExecutionErrorV1> {
         .contains(&value)
         .then_some(value)
         .ok_or(RetainedSurfaceExecutionErrorV1::InvalidRequest)
-}
-
-fn time_filter(
-    value: Option<&tracedecay_contracts::retained_surfaces::RetainedTimeFilterV1>,
-    bound: SearchTimeBound,
-) -> Result<Option<i64>, RetainedSurfaceExecutionErrorV1> {
-    match value {
-        None => Ok(None),
-        Some(tracedecay_contracts::retained_surfaces::RetainedTimeFilterV1::Micros(value)) => {
-            i64::try_from(*value)
-                .map(Some)
-                .map_err(|_| RetainedSurfaceExecutionErrorV1::InvalidRequest)
-        }
-        Some(tracedecay_contracts::retained_surfaces::RetainedTimeFilterV1::Expression(value)) => {
-            value
-                .parse::<i64>()
-                .ok()
-                .filter(|value| *value >= 0)
-                .or_else(|| parse_search_time_filter_bound(value, current_timestamp(), bound))
-                .map(Some)
-                .ok_or(RetainedSurfaceExecutionErrorV1::InvalidRequest)
-        }
-    }
 }
 
 fn correlation_hit(hit: SessionGitCorrelationHit) -> SessionCorrelationHitV1 {

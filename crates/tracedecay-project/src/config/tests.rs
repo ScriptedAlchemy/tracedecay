@@ -243,20 +243,22 @@ mod runtime_configuration_cutover {
     };
     use tracedecay_domain::{AccessPolicyDigest, ActorId, LocatorDigest, ProjectId, UtcMicros};
 
-    use crate::config::registry::ConfigurationRegistry;
-    use crate::config::resolver::{ConfigurationLayerV1, resolve_configuration};
     use crate::config::{
-        RuntimeConfigurationCache, RuntimeConfigurationTarget, cached_runtime_configuration,
-        cached_sync_config, cached_telemetry_config, install_pinned_runtime_configuration,
-        runtime_configuration_for_layout,
+        RuntimeConfigurationCache, cached_runtime_configuration, cached_sync_config,
+        cached_telemetry_config, runtime_configuration_cache, runtime_configuration_for_layout,
     };
     use crate::test_support::host_admission::HostAdmissionTestRuntimeV1;
-    use tracedecay_configuration::ProjectConfigurationRuntime;
-    use tracedecay_configuration::SyncConfig;
-    use tracedecay_configuration::config::PinnedRuntimeConfiguration;
+    use tracedecay_configuration::{
+        PinnedRuntimeConfiguration, PinnedRuntimeConfigurationCachePort,
+        ProjectConfigurationRuntime, RuntimeConfigurationTarget, SyncConfig,
+    };
     use tracedecay_global_db::configuration::GlobalDbConfigurationControlStore;
     use tracedecay_global_db::configuration::contracts::{
         ConfigurationControlStore, ConfigurationMutationAuthority, DirectConfigurationMutation,
+    };
+    use tracedecay_global_db::configuration::registry::ConfigurationRegistry;
+    use tracedecay_global_db::configuration::resolver::{
+        ConfigurationLayerV1, resolve_configuration,
     };
 
     fn project_id(value: &str) -> ProjectId {
@@ -599,7 +601,9 @@ mod runtime_configuration_cutover {
             snapshot,
         )
         .expect("default snapshot materializes");
-        install_pinned_runtime_configuration(pinned);
+        runtime_configuration_cache()
+            .publish(pinned)
+            .expect("publish pin");
 
         let legacy_dir = root.path().join(".tracedecay");
         std::fs::create_dir_all(&legacy_dir).expect("create legacy fixture directory");
@@ -649,25 +653,27 @@ mod runtime_configuration_cutover {
         let revision_id = revision_id("revision.runtime-cache-retarget");
         let cache = RuntimeConfigurationCache::default();
         for project_root in [&first_root, &second_root] {
-            cache.insert(
-                PinnedRuntimeConfiguration::new(
-                    RuntimeConfigurationTarget {
-                        profile_root: profile.path().to_path_buf(),
-                        project_id: project_id.clone(),
-                        project_root: project_root.clone(),
-                    },
-                    revision_id.clone(),
-                    snapshot.clone(),
+            cache
+                .publish(
+                    PinnedRuntimeConfiguration::new(
+                        RuntimeConfigurationTarget {
+                            profile_root: profile.path().to_path_buf(),
+                            project_id: project_id.clone(),
+                            project_root: project_root.clone(),
+                        },
+                        revision_id.clone(),
+                        snapshot.clone(),
+                    )
+                    .expect("snapshot materializes"),
                 )
-                .expect("snapshot materializes"),
-            );
+                .expect("publish worktree pin");
         }
 
         let first = cache
-            .for_root(profile.path(), &first_root)
+            .cached_for_root(profile.path(), &first_root)
             .expect("first root lookup");
         let second = cache
-            .for_root(profile.path(), &second_root)
+            .cached_for_root(profile.path(), &second_root)
             .expect("second root lookup");
         assert_eq!(first.target().project_id, project_id);
         assert_eq!(second.target().project_id, project_id);
@@ -695,23 +701,25 @@ mod runtime_configuration_cutover {
             (&first_profile, "revision.shared-id.first"),
             (&second_profile, "revision.shared-id.second"),
         ] {
-            cache.insert(
-                PinnedRuntimeConfiguration::new(
-                    RuntimeConfigurationTarget {
-                        profile_root: profile.path().to_path_buf(),
-                        project_id: project_id.clone(),
-                        project_root: root.path().to_path_buf(),
-                    },
-                    revision_id(revision),
-                    snapshot.clone(),
+            cache
+                .publish(
+                    PinnedRuntimeConfiguration::new(
+                        RuntimeConfigurationTarget {
+                            profile_root: profile.path().to_path_buf(),
+                            project_id: project_id.clone(),
+                            project_root: root.path().to_path_buf(),
+                        },
+                        revision_id(revision),
+                        snapshot.clone(),
+                    )
+                    .expect("snapshot materializes"),
                 )
-                .expect("snapshot materializes"),
-            );
+                .expect("publish profile pin");
         }
 
         let revision = |profile: &TempDir| {
             cache
-                .for_root(profile.path(), root.path())
+                .cached_for_root(profile.path(), root.path())
                 .map(|pin| pin.revision_id().as_str().to_owned())
         };
         assert_eq!(
@@ -724,7 +732,7 @@ mod runtime_configuration_cutover {
         );
         assert_eq!(
             cache
-                .for_project(second_profile.path(), &project_id)
+                .cached_for_project(second_profile.path(), &project_id)
                 .expect("second profile project lookup")
                 .revision_id()
                 .as_str(),
@@ -814,13 +822,8 @@ mod runtime_configuration_cutover {
         assert_eq!(runtime.configuration_target(), current.target());
     }
 
-    /// One real journey over the production read surfaces: open (as the
-    /// lifecycle does), cached reads through the root cache, the lower cache
-    /// port, and the dashboard read port, a committed configuration change
-    /// published the way daemon settlement publishes it, and the same cached
-    /// reads afterwards. The three surfaces must hand out the same revision
-    /// and the same shared settings, while the daemon-only settings keep
-    /// their exact values.
+    /// Project reads and the shared configuration port used by the dashboard
+    /// must see the same pin both before and after a committed settings change.
     #[tokio::test]
     async fn open_cached_read_and_configuration_change_share_one_runtime_pin() {
         let profile = TempDir::new().expect("temporary profile root");
@@ -857,23 +860,29 @@ mod runtime_configuration_cutover {
         assert!(config.telemetry.timings);
         assert_eq!(config.max_file_size, startup.config().max_file_size);
 
-        let cached_reads = || {
+        let cached_read = || {
             let root_pin = cached_runtime_configuration(profile.path(), root.path())
                 .expect("root cached read");
-            let dashboard_pin = tracedecay_dashboard_api::config::cached_runtime_configuration(
+            let shared_pin = tracedecay_configuration::config::cached_runtime_configuration(
                 profile.path(),
                 root.path(),
             )
-            .expect("dashboard cached read");
-            (root_pin, dashboard_pin)
+            .expect("shared configuration read");
+            assert_eq!(shared_pin.target(), root_pin.target());
+            assert_eq!(shared_pin.revision_id(), root_pin.revision_id());
+            assert_eq!(
+                shared_pin.snapshot().snapshot_id,
+                root_pin.snapshot().snapshot_id
+            );
+            assert_eq!(shared_pin.config(), root_pin.config());
+            root_pin
         };
-        let (root_pin, dashboard_pin) = cached_reads();
-        assert_eq!(dashboard_pin.revision_id(), startup.revision_id());
+        let root_pin = cached_read();
         assert_eq!(
-            dashboard_pin.snapshot().snapshot_id,
+            root_pin.snapshot().snapshot_id,
             startup.snapshot().snapshot_id
         );
-        assert_eq!(dashboard_pin.config(), startup.config());
+        assert_eq!(root_pin.config(), startup.config());
         assert_eq!(root_pin.revision_id(), startup.revision_id());
         assert!(root_pin.config().telemetry.timings);
         assert_eq!(
@@ -926,12 +935,15 @@ mod runtime_configuration_cutover {
             .expect("read the committed revision");
         assert_eq!(current.revision_id(), &receipt.result_revision_id);
         assert!(!current.config().telemetry.timings);
-        tracedecay_configuration::config::publish_pinned_runtime_configuration(current)
+        assert_eq!(
+            cached_read().revision_id(),
+            startup.revision_id(),
+            "committing a revision must not change the pin before publication"
+        );
+        tracedecay_configuration::publish_pinned_runtime_configuration(current)
             .expect("publish the committed revision to the runtime cache");
 
-        let (root_pin, dashboard_pin) = cached_reads();
-        assert_eq!(dashboard_pin.revision_id(), &receipt.result_revision_id);
-        assert!(!dashboard_pin.config().telemetry.timings);
+        let root_pin = cached_read();
         assert_eq!(root_pin.revision_id(), &receipt.result_revision_id);
         assert!(!root_pin.config().telemetry.timings);
         assert_eq!(

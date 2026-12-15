@@ -34,6 +34,7 @@ use axum::Json;
 use axum::extract::State;
 use schemars::JsonSchema;
 use serde::Serialize;
+use tracedecay_contracts::request_identity::{GlobalRequestSurface, mint_global_request_id};
 use tracedecay_contracts::storage::identity::StoreKeyV1;
 use tracedecay_contracts::storage::telemetry::{
     StorageTelemetryReadV1, StoreBudgetEvaluationV1, StoreSizeBudgetV1, StoreSizeSampleV1,
@@ -55,7 +56,6 @@ use super::read_model::{
     DashboardCoverageV1, DashboardEnvelopeV1, DashboardLegalActionKindV1,
     DashboardLegalActionRefV1, now_micros, scope_from_state,
 };
-use crate::request_identity::{GlobalRequestSurface, mint_global_request_id};
 
 pub use self::table_growth::{TableGrowthDimensionV1, TableGrowthThresholdV1};
 

@@ -16,6 +16,7 @@ use tracedecay_api::configuration::{
     DashboardConfigurationRouteErrorV1, configuration_authority_unavailable_error,
     configuration_revision_conflict_error, settings_validation_error,
 };
+use tracedecay_contracts::request_identity::{GlobalRequestSurface, mint_global_request_id};
 use tracedecay_contracts::{ApplicationOutcome, SettingsValidationIssueV1};
 use tracedecay_domain::ProjectId;
 use tracedecay_domain::configuration::{
@@ -24,7 +25,6 @@ use tracedecay_domain::configuration::{
 };
 
 use super::DashboardState;
-use crate::request_identity::{GlobalRequestSurface, mint_global_request_id};
 use tracedecay_automation_runtime::automation::backend;
 use tracedecay_automation_runtime::automation::config::{
     AdmittedAutomationConfig, AutomationConfigPatch, AutomationSettingsV1, effective_config,

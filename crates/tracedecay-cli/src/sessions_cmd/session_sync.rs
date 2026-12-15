@@ -1,4 +1,5 @@
 use std::path::Path;
+use tracedecay_capture::parse_rfc3339_timestamp;
 use tracedecay_contracts::retrieval::{AdminCliSessionSyncV1, AdminCliSurfaceRequestV1};
 use tracedecay_contracts::session_sync::{
     SessionSyncCoverageV1, SessionSyncSourceCoverageV1, SessionSyncSourceV1,
@@ -414,12 +415,10 @@ fn resolve_git_sync_since(since: Option<&str>) -> tracedecay_domain::errors::Res
             message: "--since must be >= 0".to_string(),
         });
     }
-    tracedecay_runtime_core::timeutil::parse_rfc3339_timestamp(raw).ok_or_else(|| {
-        tracedecay_domain::errors::TraceDecayError::Config {
-            message: format!(
-                "--since must be a non-negative Unix timestamp or ISO/RFC3339 string (got `{raw}`)"
-            ),
-        }
+    parse_rfc3339_timestamp(raw).ok_or_else(|| tracedecay_domain::errors::TraceDecayError::Config {
+        message: format!(
+            "--since must be a non-negative Unix timestamp or ISO/RFC3339 string (got `{raw}`)"
+        ),
     })
 }
 
