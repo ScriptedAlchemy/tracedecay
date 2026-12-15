@@ -70,11 +70,74 @@ it('returns from a nested call, keeps focus at the last step, and separates a pr
 });
 
 const address = { checkoutId: 'fixture', head: 'rev' };
-function placePage(source: Program): PlaceResult {
+function placePage(source: Program): Extract<PlaceResult, { state: 'page' }> {
   const bytes = Buffer.from(JSON.stringify(source));
   return { ...address, state: 'page', gzip: false, data: bytes.toString('base64'), offset: 0, next: null,
     generation: createHash('sha256').update(bytes).digest('hex') };
 }
+it('rechecks the checkout for local probes, then clears playback when a replacement is invalid', async () => {
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async () => placePage(program));
+  const show = vi.fn();
+  render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={show} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button('return · L3'));
+  select('Open recording', trace);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next event' }));
+  expect(readPlaces.mock.calls.map(([input]) => input)).toEqual([
+    { ...address, path: file.path }, { ...address, path: file.path, digest: file.digest },
+  ]);
+  expect(screen.queryByLabelText('Open local index')).toBeNull();
+  expect(show.mock.lastCall?.[0].observed).toEqual(new Set(['dispatch']));
+  expect(button(/call · L3 · Observed/).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(button('Back'));
+  expect(button('return · L3').getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(button('Next event'));
+  select('Open recording', { ...trace, configuration: 'other' });
+  expect((await screen.findByRole('alert')).textContent).toContain('Recording rejected');
+  expect(screen.queryByText('Next event')).toBeNull();
+  expect(show.mock.lastCall?.[0].observed).toBeUndefined();
+  expect(readPlaces).toHaveBeenCalledTimes(2);
+});
+
+it.each(['generation', 'checkout', 'denied', 'failed'])('withdraws the directory after an unsuccessful recording check (%s)', async mismatch => {
+  const page = placePage(program);
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>().mockResolvedValueOnce(page);
+  if (mismatch === 'failed') readPlaces.mockRejectedValueOnce(new Error('reader failed'));
+  else if (mismatch === 'denied') readPlaces.mockResolvedValueOnce({ state: 'unavailable' });
+  else readPlaces.mockResolvedValueOnce(mismatch === 'generation'
+    ? { ...page, generation: 'b'.repeat(64) } : { ...page, checkoutId: 'other' });
+  const show = vi.fn();
+  render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={show} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  select('Open recording', trace);
+  expect((await screen.findByRole('alert')).textContent).toContain('recheck');
+  expect(screen.queryByText('Next event')).toBeNull();
+  expect(screen.queryByLabelText('Open recording')).toBeNull();
+  expect(screen.queryByText(/Checkout snapshot/)).toBeNull();
+  expect(show.mock.lastCall?.[0]).toBeUndefined();
+  expect(button('Retry src/shared.ts')).toBeTruthy();
+});
+
+it('drops a late recording check when the reader disappears', async () => {
+  let finish!: (value: PlaceResult) => void;
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>().mockResolvedValueOnce(placePage(program))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const props = { path: file.path, checkoutId: 'fixture', revision: 'rev', show: vi.fn() };
+  const view = render(<Symbols {...props} readPlaces={readPlaces} />);
+  fireEvent.click(button('Symbols'));
+  await screen.findByRole('button', { name: /^main src/ });
+  await act(async () => select('Open recording', trace));
+  view.rerender(<Symbols {...props} />);
+  expect(readPlaces.mock.calls[1]![1].aborted).toBe(true);
+  await act(async () => finish(placePage(program)));
+  expect(screen.queryByText('Next event')).toBeNull();
+  expect(screen.queryByLabelText('Open recording')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
+});
+
 it('opens module operations without treating the file scope as a named impact target', async () => {
   const source = program.files[0]!;
   const scope = { ...source.definitions[0]!, name: '<module>', kind: 'module', exported: false };
@@ -155,7 +218,7 @@ it.each(['Reader', 'Writer'])('inspects the selected %s method when names collid
   const room = screen.getByRole('region', { name: 'Symbol directory' });
   expect(within(room).getByText(file.path + '::' + owner + '::run')).toBeTruthy();
   expect(room.textContent).toContain('Checkout ' + address.checkoutId.slice(0, 6));
-  expect(room.textContent).toContain('File update · running');
+  expect(room.textContent).toContain('Agent activity · File update · running');
   expect(room.textContent).not.toMatch(/failed|cancelled/);
   fireEvent.click(button('Inspect impact'));
   expect(inspect).toHaveBeenCalledWith(file.path, file.path + '::' + owner + '::run');

@@ -9,6 +9,62 @@ import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
 import { streetTerrain } from './streetTerrain.ts';
 
+const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
+function letters(text: string) {
+  const name = text.normalize().replace(/\s+/gu, ' ').trim() || '…';
+  return graphemes ? Array.from(graphemes.segment(name), part => part.segment) : Array.from(name);
+}
+
+function fit(text: string[], site: DistrictSite, suffix = '') {
+  const limit = (site.warning ? 15 : 18) - suffix.length;
+  if (text.length <= limit) return text.join('') + suffix;
+  const head = Math.floor(limit / 2);
+  const tail = limit - head - 1;
+  return text.slice(0, head).join('') + '…' + text.slice(-tail).join('') + suffix;
+}
+
+// Resolve signs against the whole survey, before distance culling. The HUD and
+// navigation keep the unabridged address even when two paths look identical.
+export function streetSigns(sites: Iterable<DistrictSite>) {
+  const groups = new Map<string, DistrictSite[]>();
+  const signs = new Map<string, string>();
+  for (const site of sites) {
+    if (site.facade) continue;
+    const name = site.project?.label ?? site.label.split('/').at(-1)!;
+    const title = fit(letters(name), site);
+    const group = groups.get(title) ?? [];
+    group.push(site);
+    groups.set(title, group);
+    signs.set(site.key, title);
+  }
+  const taken = new Set(groups.keys());
+  // Different basename groups can compete for the same shortened path.
+  for (const basename of [...groups.keys()].sort()) {
+    const group = groups.get(basename)!;
+    if (group.length < 2) continue;
+    // Move the differing part of a shared prefix into view. Repeated basenames
+    // can then show their parent folder, or the project when it differs.
+    const paths = group.map(site => site.region?.entry.path ?? site.label);
+    const qualify = new Set(paths).size !== paths.length;
+    const rows = group.map((site, i) => ({ site, text: letters(qualify ? site.label : paths[i]!) }))
+      .sort((a, b) => a.site.key < b.site.key ? -1 : a.site.key > b.site.key ? 1 : 0);
+    const first = rows[0]!.text;
+    let shared = 0;
+    while (shared < first.length && rows.every(row => row.text[shared] === first[shared])) shared++;
+    const identical = rows.every(row => row.text.length === shared);
+    const start = first[shared - 1] === '/' ? shared : shared - 2;
+    let number = 1;
+    for (const { site, text } of rows) {
+      const visible = !identical && start > 1 ? ['…', ...text.slice(start)] : text;
+      let title = fit(visible, site);
+      while (taken.has(title)) title = fit(visible, site, ' · ' + number++);
+      taken.add(title);
+      signs.set(site.key, title);
+    }
+  }
+  return signs;
+}
+
 function parcelSign(parent: T.Group, site: string, label: string, warning: boolean) {
   const plaque = group(parent, 0, 1.88, 1.85);
   plaque.name = 'directory-sign-' + site;
@@ -28,8 +84,6 @@ function parcelSign(parent: T.Group, site: string, label: string, warning: boole
   ink.fillStyle = '#ffedc8';
   ink.textAlign = 'center';
   ink.textBaseline = 'middle';
-  const letters = Array.from(label);
-  const name = letters.length > 30 ? letters.slice(0, 29).join('') + '…' : label;
   ink.font = 'bold 76px Georgia, serif';
   if (warning) {
     ink.fillStyle = '#ffc156';
@@ -42,9 +96,13 @@ function parcelSign(parent: T.Group, site: string, label: string, warning: boole
     ink.fillText('!', 78, 85);
     ink.fillStyle = '#ffedc8';
   }
-  ink.fillText(name, warning ? 376 : 320, 75, warning ? 464 : 580);
+  const width = warning ? 464 : 580;
+  const size = Math.max(54, Math.min(76, Math.floor(76 * width / ink.measureText(label).width)));
+  ink.font = 'bold ' + size + 'px Georgia, serif';
+  ink.fillText(label, warning ? 376 : 320, 75, width);
   const paint = new T.CanvasTexture(canvas);
   paint.colorSpace = T.SRGBColorSpace;
+  paint.anisotropy = 4;
   panel(plaque, new T.MeshBasicMaterial({ map: paint }), 0, 0, 0.03, 1.68, 0.378);
 }
 
@@ -101,14 +159,14 @@ function frontage(house: T.Group, site: DistrictSite) {
   }
 }
 
-function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
-  const { project, key, x, y, lane, side } = site;
+function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: string) {
+  const { key, x, y, lane, side } = site;
   const stamp = seed ^ squadHash(key);
   const house = group(parent, x, y, lane + laneBend(x) + side * 3.74);
   house.name = key;
   if (side > 0) house.rotation.y = Math.PI;
   const style = streetStyle(site);
-  if (!site.facade) parcelSign(house, key, project?.label ?? site.label.split('/').at(-1)!, !!site.warning);
+  if (title !== undefined) parcelSign(house, key, title, !!site.warning);
   const random = brush(stamp);
   const timber = random() < .48;
   for (const sign of [-1, 1]) {
@@ -132,7 +190,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
   if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
   let building: T.Object3D | undefined;
   return {
-    site,
+    site, title,
     furnish(facades: Facades) {
       building = facades(style);
       house.add(building);
@@ -196,6 +254,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     homes.clear();
   }
   const plots = new Map<string, DistrictSite>();
+  let signs = new Map<string, string>();
   const ground = streetTerrain(scene, seed, paving);
   let pipes: T.Group | undefined;
   let routes: readonly WorldRoute[] = [];
@@ -223,11 +282,13 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
             plots.set(site.key, site);
           lanes.set(site.lane, Math.min(lanes.get(site.lane) ?? 0, site.x));
         }
+        signs = streetSigns(plots.values());
         // Opening a folder appends real doors to the same street. Keep the
         // mounted neighbors, but retire withdrawn or changed signs immediately.
         for (const [key, home] of homes) {
           const nextSite = plots.get(key);
-          if (nextSite === home.site || JSON.stringify(nextSite) === JSON.stringify(home.site)) continue;
+          if (signs.get(key) === home.title &&
+            (nextSite === home.site || JSON.stringify(nextSite) === JSON.stringify(home.site))) continue;
           home.close();
           homes.delete(key);
         }
@@ -247,7 +308,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           const model = homes.get(site.key);
           const range = Math.hypot(at.x - site.x, at.z - site.z);
           if (range < 23 && !model) {
-            const home = parcel(scene, site, seed);
+            const home = parcel(scene, site, seed, signs.get(site.key));
             homes.set(site.key, home);
             if (facades) home.furnish(facades);
             else if (!loading) void load();

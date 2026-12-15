@@ -6,7 +6,7 @@ import type { FileObservation, PlaceHit, PlaceResult, ProjectWork } from '../mod
 import { indexRecording } from './recording.ts';
 import './Symbols.css';
 
-type Address = { id: string; block: number; operation: number };
+type Address = { id: string; block: number; operation: number; frame?: number };
 type Props = {
   journey?: Journey | undefined;
   resume?: RoomAddress | undefined;
@@ -59,8 +59,8 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   const [floor, setFloor] = useState(0);
   const [history, remember] = useState<Address[]>([]);
   const [distance, walk] = useState(1);
-  const [frame, replay] = useState<number>();
   const current = history.at(-1);
+  const frame = current?.frame;
   const location = current && directory?.definitions.get(current.id);
   const definition = location?.definition;
   const file = location?.file;
@@ -73,6 +73,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     }
   }
   const program = directory?.program;
+  const canOpenRecording = !!program?.revision && (offline || (connected && live));
   const moduleBody = definition?.kind === 'module' && definition.name === '<module>' && definition.blocks.length > 0;
   const block = current && definition?.blocks[current.block];
   const operation = current && block?.operations[current.operation];
@@ -174,7 +175,6 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     remember([]);
     load(undefined);
     record(undefined);
-    replay(undefined);
     selectSource(undefined);
   }
   async function openFile(name: string, hit?: PlaceHit, address?: RoomAddress) {
@@ -256,44 +256,68 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     toggle(false);
     button.current?.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
   }
-  async function read(change: ChangeEvent<HTMLInputElement>, trace = false) {
-    const source = change.currentTarget.files?.[0];
+  async function readIndex(change: ChangeEvent<HTMLInputElement>) {
+    const input = change.currentTarget.files?.[0];
     change.currentTarget.value = '';
-    if (!source || (!trace && !offline)) return;
+    if (!input || !offline) return;
     const controller = startRequest();
     try {
-      if (trace && program) {
-        const text = await source.text();
-        controller.signal.throwIfAborted();
-        const run = indexRecording(JSON.parse(text), program);
-        record(run);
-        replay(undefined);
-      } else {
-        const snapshot = await readProgram(source, controller.signal);
-        controller.signal.throwIfAborted();
-        const index = directoryFor(snapshot);
-        selectSource(undefined);
-        found(undefined);
-        load(index);
-        record(undefined);
-        replay(undefined);
-        remember([]);
-        search('');
-        more(30);
-        setFloor(0);
-        here(!!path && index.files.has(path));
-      }
+      const snapshot = await readProgram(input, controller.signal);
+      controller.signal.throwIfAborted();
+      const index = directoryFor(snapshot);
+      clearDirectory();
+      found(undefined);
+      load(index);
+      search('');
+      more(30);
+      setFloor(0);
+      here(!!path && index.files.has(path));
     } catch {
-      if (controller.signal.aborted) return;
-      fail(trace ? 'Recording rejected. Check the source digests, revision, analyzer and event identities.'
-        : 'Could not read this index. Choose a Bramblewick program file with unique addresses.');
+      if (!controller.signal.aborted)
+        fail('Could not read this index. Choose a Bramblewick program file with unique addresses.');
+    } finally {
+      finishRequest(controller);
+    }
+  }
+  async function recheckDirectory(signal: AbortSignal) {
+    if (!connected || !fileHere || !directory?.generation) return false;
+    try {
+      const page = await readPlaces({ checkoutId, head: revision, path: fileHere.path, digest: fileHere.digest }, signal);
+      return page.state === 'page' && page.checkoutId === checkoutId && page.head === revision &&
+        page.offset === 0 && page.generation === directory.generation;
+    } catch {
+      return false;
+    }
+  }
+  async function readRecording(change: ChangeEvent<HTMLInputElement>) {
+    const input = change.currentTarget.files?.[0];
+    change.currentTarget.value = '';
+    if (!input || !directory || !canOpenRecording) return;
+    const controller = startRequest();
+    const { signal } = controller;
+    record(undefined);
+    remember(items => items.filter(item => item.frame === undefined));
+    try {
+      const text = await input.text();
+      signal.throwIfAborted();
+      const run = indexRecording(JSON.parse(text), directory.program);
+      const valid = !live || await recheckDirectory(signal);
+      signal.throwIfAborted();
+      if (!valid) {
+        clearDirectory();
+        journey?.place(undefined);
+        fail('Could not recheck this checkout. Reopen the file before loading a recording.');
+        return;
+      }
+      record(run);
+    } catch {
+      if (!signal.aborted) fail('Recording rejected. Check the source digests, revision, analyzer and event identities.');
     } finally {
       finishRequest(controller);
     }
   }
   function enter(id: string, block = 0, operation = 0, replace = false) {
     if (!directory?.definitions.has(id)) return;
-    replay(undefined);
     walk(1);
     remember(items => [...(replace ? items.slice(0, -1) : items), { id, block, operation }]);
   }
@@ -303,27 +327,34 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     if (!target || !entry) return;
     const block = target.definition.blocks.findIndex(b => b.operations.some(op => op.id === entry.operation));
     const operation = target.definition.blocks[block]!.operations.findIndex(op => op.id === entry.operation);
-    remember(items => [...(frame === undefined ? items : items.slice(0, -1)), { id: entry.definition, block, operation }]);
-    replay(index);
+    const address = { id: entry.definition, block, operation, frame: index };
+    remember(items => [...(frame === undefined ? items : items.slice(0, -1)), address]);
   }
   function back() {
     if (!current) return close();
     if (history.length === 1) journey?.place(undefined);
-    replay(undefined);
     remember(items => items.slice(0, -1));
   }
   const target = operation?.target && directory?.definitions.get(operation.target);
   const callers = definition && directory?.callers.get(definition.id);
   const sameHead = !!revision && program?.revision === revision;
   const playback = recording && <div className="td-symbol-playback">
-    <small title={recording.id}>{recording.events.length} recorded events · {recording.probes.length} manual probes</small>
+    <small title={recording.id}>Local recording · {recording.events.length} {recording.events.length === 1 ? 'event' : 'events'} ·
+      {' '}{recording.probes.length} manual {recording.probes.length === 1 ? 'probe' : 'probes'}</small>
     <button type="button" disabled={!frame} onClick={() => seek(frame! - 1)}>Previous event</button>
     <button type="button" disabled={(frame ?? -1) + 1 >= recording.events.length}
       onClick={() => seek((frame ?? -1) + 1)}>Next event</button>
-    {event && <>
-      <button type="button" onClick={() => replay(undefined)}>Structure</button>
+    {event && current && <>
+      <button type="button" onClick={() => enter(current.id, current.block, current.operation, true)}>Structure</button>
       <p>{event.host} · {event.invocation} · {Number(event.at.toFixed(2))} ms {event.outcome}
         {event.state && ' · State ' + event.state}{event.asyncId && ' · Async ' + event.asyncId}</p>
+      {definition && probes && observed && probes.size > observed.size && <details>
+        <summary>{probes.size - observed.size} {probes.size - observed.size === 1 ? 'probe' : 'probes'} without an event in this invocation so far</summary>
+        <small>Missing events do not establish that a path is unreachable.</small>
+        {definition.blocks.map((b, i) => b.operations.map((op, j) =>
+          probes.has(op.id) && !observed.has(op.id) && <button type="button" key={op.id}
+            onClick={() => enter(definition.id, i, j)}>Inspect {op.kind} · L{op.line}</button>))}
+      </details>}
     </>}
   </div>;
   return <>
@@ -333,7 +364,6 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       setFloor(0);
       search('');
       remember([]);
-      replay(undefined);
       toggle(true);
     }}>Symbols</button>
     {house && !current && pickDefinition && house.definitions.length > 0 &&
@@ -388,7 +418,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
             <button type="button" onClick={() => void openFile(path)}>Retry {path}</button>}
           {!path && !results && !program && !busy && <p>Find a declaration here, or walk to a file and open its directory.</p>}
         </>}
-        {offline && <label>Open local index<input aria-label="Open local index" disabled={busy} type="file" accept=".json" onChange={e => void read(e)} /></label>}
+        {offline && <label>Open local index<input aria-label="Open local index" disabled={busy} type="file" accept=".json" onChange={e => void readIndex(e)} /></label>}
         {!program && workspace && <p>This workspace lists names only. Visit a Git checkout to explore declarations.</p>}
         {!program && !offline && !workspace && !connected && <p>Source analysis is unavailable for this checkout.</p>}
         {!program && offline && <p>From the TraceDecay dashboard directory, generate a local index for your checkout.
@@ -443,7 +473,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         {live && checkoutId && <>
           <code>{qualifiedName(file, definition)}</code>
           <small>Checkout {checkoutId.slice(0, 6)}</small>
-          {update && <small>File {update.action ?? 'change'} · {update.status} · <time>{update.at}</time></small>}
+          {update && <small>Agent activity · File {update.action ?? 'change'} · {update.status} · <time>{update.at}</time></small>}
         </>}
         {inspect && live && <>
           {!moduleBody && (symbol && symbol.length <= 256
@@ -497,7 +527,9 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         <small>{live ? 'Checkout snapshot' : 'Local snapshot'} · {program.revision?.slice(0, 12) ?? 'No revision'} · {sameHead ? 'Matching HEAD' : 'Unverified checkout'}
           {program.dirty === true ? ' · Modified files' : program.dirty === null ? ' · Working changes unknown' : ''}
         </small>
-        {!live && <label>Open recording<input aria-label="Open recording" type="file" disabled={busy} accept=".json" onChange={e => void read(e, true)} /></label>}
+        {canOpenRecording && <label>Open recording
+          <input aria-label="Open recording" type="file" disabled={busy} accept=".json" onChange={e => void readRecording(e)} />
+        </label>}
         {!event && playback}
       </>}
     </section>}

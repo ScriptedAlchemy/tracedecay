@@ -54,6 +54,15 @@ A survey can include up to twelve worktrees for matching homes. Branch wear uses
 
 The highest threshold reached by either measure applies. The base branch and detached checkouts are exempt from ordinary aging. Git marking a worktree prunable puts it in disrepair. An open PR’s boat ages from its saved update to its last sync. CI and review warnings have separate indicators. Missing times, quiet agents and settled threads alone never age a structure. No branch, worktree or PR is modified.
 
+## Replay a function call
+
+1. [Record a JavaScript or TypeScript test with manual probes](../../dashboard/scripts/bramblewick-record/README.md).
+2. In the same checkout, open **Symbols** at the file gate. Search for the function or method.
+3. Select **Open recording** and choose the recorder’s JSON file. The recording stays in the browser. T3 rechecks the working files when you open it.
+4. Select **Next event** to see the operation and its invocation. Expand the list of probes without events to inspect another path. **Back** returns to the event.
+
+The recording must match the revision, analyzer, configuration, and every analyzed source digest. A whole-repository recording can differ from T3’s bounded sample. If the source sets differ, open the matching local index in the standalone dashboard. Agent activity and proposed changes do not count as execution.
+
 ## Visit the orchard and harbor
 
 **Explore open issues** reads up to 24 recently updated open issues from the current project's configured trackers. The project operation requires the host's version 3 open issue capability. It runs on demand and returns a timestamp and a partial-list indicator. The orchard displays up to three spirits at once. Choose any other issue in the menu to bring it into view. A thread link moves the same spirit to a shared garden with routes to the linked homes. A link establishes an association. An issue missing from the snapshot has unknown status and may still be open.
