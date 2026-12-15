@@ -21,9 +21,11 @@ The original Blender files are [CC0](https://creativecommons.org/publicdomain/ze
 
 The garden is original Blender geometry. Its game export culls hidden faces for the cutaway camera. Use the editable volumes when changing the viewpoint. The street generators adapt the buildings to the two alley orientations and rebuild trim, materials and doors in the shared footprint.
 
+The final street pass in `porches.py` fits original vertex-painted meshes to the six exported shells. They share a tiled porch and a flowering trellis with a blue pennant. The roof gets either a spire or twin chimney pots. The game still supplies the nameplate at (0, 1.88, 1.85), change markers and link lamps. Keep the lower left bay clear for the waterwheel and anvil. The generator reimports the finished kit, compares each shell's triangle count and embedded texture digests with the input, then checks that the new geometry is shared.
+
 ## Rebuild
 
-Run from the dashboard directory with Blender 5.2.3 and Python 3.13. Set MODELS to the downloaded source directory and BUILD to an empty directory outside the checkout. Set BLENDER_BIN if Blender is outside PATH. The generators save packed editable scenes, game GLBs and inspection renders.
+Run from the dashboard directory with Blender 5.2.3 for the source scenes, Blender 4.3.2 for the final street pass and Python 3.13 for packaging. Set MODELS to the downloaded source directory and BUILD to an empty directory outside the checkout. Set BLENDER_BIN and PORCH_BLENDER_BIN to the respective Blender executables. The source generators save packed editable scenes, game GLBs and inspection renders.
 
 ```sh
 set -eu
@@ -33,12 +35,15 @@ author_bramblewick_model() {
     --python "scripts/bramblewick-blender/$1.py" -- "$2" "$3"
 }
 author_bramblewick_model streets "$MODELS" "$BUILD/streets"
+BLENDER_BIN="${PORCH_BLENDER_BIN:-/usr/bin/blender}" author_bramblewick_model porches \
+  "$BUILD/streets/streets.glb" "$BUILD/porches"
 author_bramblewick_model house "$MODELS" "$BUILD/house"
 author_bramblewick_model workshop "$MODELS" "$BUILD/workshop"
 author_bramblewick_model garden "$BUILD/garden" "$BUILD/house/house.glb"
-python3 scripts/bramblewick-blender/pack.py "$BUILD/streets/streets.glb" \
+python3 scripts/bramblewick-blender/pack.py "$BUILD/porches/streets.glb" \
   "$BUILD/house/house.glb" "$BUILD/workshop/workshop.glb" "$BUILD/garden/garden.glb"
-node_modules/.bin/vitest run coastalStreets.test.ts world.dom.test.ts fileHouse.test.ts \
+node_modules/.bin/vitest run coastalStreets.test.ts streetClearance.test.ts coastalOverlook.test.ts \
+  world.dom.test.ts fileHouse.test.ts \
   functionRoom.test.ts CoastalDistrict.dom.test.tsx
 ```
 
