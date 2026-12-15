@@ -74,6 +74,19 @@ function chooseFootpath(walk: HTMLElement, path: string, address?: string) {
   return option.value;
 }
 
+it('shows recent changes on the chosen road without renaming the gate', async () => {
+  const entries = [{ ...entry('src', true), changed: 2 }, { ...entry('price.ts'), changed: 1 }, entry('other.ts')];
+  render(squad({ readMap: async () => projectMap(entries) }));
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'price.ts' });
+  chooseFootpath(walk, 'src');
+  expect(within(walk).getByText(/2 files changed/)).toBeTruthy();
+  chooseFootpath(walk, 'price.ts');
+  expect(within(walk).getByText(/1 file changed/)).toBeTruthy();
+  chooseFootpath(walk, 'other.ts');
+  expect(within(walk).queryByText(/files? changed/)).toBeNull();
+});
+
 function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
   walk.focus();
   const now = window.performance.now();

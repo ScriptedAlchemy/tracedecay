@@ -7,7 +7,7 @@ import './SquadView.css';
 import { useSurvey } from './village/useSurvey.ts';
 import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
-import { assignDistricts, streets, type Districts, type Resident } from './village/residents.ts';
+import { assignDistricts, matchLabel, streets, type Districts, type Resident } from './village/residents.ts';
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
 const SLOT_SCOPES = 8;
@@ -148,7 +148,8 @@ function DelegationLine({ from, to }: { from: Point; to: Point }) {
   );
 }
 
-function AgentMarker({ agent, selected, onSelect, label }: {
+function AgentMarker({ agent, selected, onSelect, label, rosterMatch }: {
+  rosterMatch: boolean;
   agent: AgentOnBoard;
   selected: boolean;
   onSelect: SquadViewProps['onSelect'];
@@ -160,6 +161,8 @@ function AgentMarker({ agent, selected, onSelect, label }: {
       <button
         type="button"
         className="td-squad-marker-button"
+        data-roster-match={rosterMatch || undefined}
+        aria-description={rosterMatch ? 'Roster match' : undefined}
         aria-label={`${label}, ${actorStatus(actor)}${active.length ? `, ${active.length} active operations` : ''}`}
         aria-pressed={selected}
         title={label}
@@ -280,14 +283,34 @@ function Paging({ index, count, label, onChange }: {
   if (count <= 1) return null;
   return (
     <nav className="td-squad-paging" aria-label={label}>
-      <button type="button" className="td-squad-control" disabled={index === 0} onClick={() => onChange(index - 1)}>Previous</button>
+      <button type="button" className="td-squad-control" aria-disabled={index === 0} onClick={() => { if (index > 0) onChange(index - 1); }}>Previous</button>
       <span>{index + 1} / {count}</span>
-      <button type="button" className="td-squad-control" disabled={index + 1 === count} onClick={() => onChange(index + 1)}>Next</button>
+      <button type="button" className="td-squad-control" aria-disabled={index + 1 === count} onClick={() => { if (index + 1 < count) onChange(index + 1); }}>Next</button>
     </nav>
   );
 }
 
-function Roster({ agents, selectedId, onSelect, coverage, omissions, discriminators, hidden }: {
+function useRoster(agents: readonly AgentOnBoard[], discriminators: ReadonlyMap<string, string>) {
+  const [search, setSearch] = useState('');
+  const [exceptionsOnly, setExceptionsOnly] = useState(false);
+  const [page, setPage] = useState(0);
+  const filter = search.trim().toLowerCase();
+  const exceptions = useMemo(() => agents.filter(({ actor, requests }) =>
+    requests > 0 || actor.status === 'failed' || hasDelegationIssue(actor)), [agents]);
+  const candidates = exceptionsOnly ? exceptions : agents;
+  const matches = useMemo(() => !filter ? candidates : candidates.filter(({ actor }) => {
+    const work = actor.work?.flatMap(item => [item.scope, workName(item), item.title]) ?? [];
+    return [actorLabel(actor, discriminators), actor.provider, checkoutLabel(actor), ...work]
+      .join(' ').toLowerCase().includes(filter);
+  }), [candidates, discriminators, filter]);
+  const filtering = exceptionsOnly || filter !== '';
+  const matchIds = useMemo(() => filtering ? new Set(matches.map(row => row.actor.id)) : undefined,
+    [filtering, matches]);
+  return { search, setSearch, exceptionsOnly, setExceptionsOnly, page, setPage, exceptions, matches, matchIds };
+}
+
+function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, discriminators, hidden }: {
+  roster: ReturnType<typeof useRoster>;
   agents: readonly AgentOnBoard[];
   selectedId: string | null;
   onSelect: (id: string, trigger: HTMLButtonElement) => void;
@@ -296,23 +319,13 @@ function Roster({ agents, selectedId, onSelect, coverage, omissions, discriminat
   omissions: string;
   discriminators: ReadonlyMap<string, string>;
 }) {
-  const [search, setSearch] = useState('');
-  const [exceptionsOnly, setExceptionsOnly] = useState(false);
-  const [page, setPage] = useState(0);
-  const filter = search.trim().toLowerCase();
-  const exceptions = agents.filter(({ actor, requests }) => requests > 0 || actor.status === 'failed' || hasDelegationIssue(actor));
-  const matches = (exceptionsOnly ? exceptions : agents).filter(({ actor }) => {
-    if (!filter) return true;
-    const work = actor.work?.flatMap(item => [item.scope, workName(item), item.title]) ?? [];
-    return [actorLabel(actor, discriminators), actor.provider, checkoutLabel(actor), ...work]
-      .join(' ').toLowerCase().includes(filter);
-  });
+  const { search, setSearch, exceptionsOnly, setExceptionsOnly, page, setPage, exceptions, matches, matchIds } = roster;
   const pageCount = Math.ceil(matches.length / ROSTER_PAGE_SIZE);
   const index = Math.min(page, Math.max(0, pageCount - 1));
   const first = index * ROSTER_PAGE_SIZE + 1;
   const last = Math.min((index + 1) * ROSTER_PAGE_SIZE, matches.length);
   const shown = matches.length === 0 ? '0' : first === last ? `${first}` : `${first}–${last}`;
-  const filtering = filter !== '' || exceptionsOnly;
+  const filtering = matchIds !== undefined;
   const counts = [
     `Showing ${shown} of ${filtering ? `${matches.length} matching` : `${agents.length} observed`}`,
     ...filtering ? [`${agents.length - matches.length} filtered out`, `${agents.length} observed`] : [],
@@ -341,7 +354,7 @@ function Roster({ agents, selectedId, onSelect, coverage, omissions, discriminat
       {agents.length > 0 && <p className="td-squad-muted">{counts}</p>}
       {matches.length === 0 && (
         <p className="td-squad-muted">
-          {filter || exceptionsOnly ? 'No matching agents.' : coverage === 'unavailable' ? 'Agent observations are unavailable.' : 'No agents observed.'}
+          {filtering ? 'No matching agents.' : coverage === 'unavailable' ? 'Agent observations are unavailable.' : 'No agents observed.'}
         </p>
       )}
       <ul>
@@ -611,6 +624,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     };
   }, [model, slots, planned, homes, snapshot]);
 
+  const roster = useRoster(agents, discriminators);
+  const { matchIds } = roster;
+  const residentCount = matchIds
+    ? `${roster.matches.length}/${agents.length}${coverage.actors === 'complete' ? '' : '+'}`
+    : agents.length;
+  const requestCount = coverage.requests === 'unavailable' ? '—'
+    : model.requests.length + (coverage.requests === 'partial' ? '+' : '');
   const showVillage = mode === 'village' && (neighborhoods.length > 0 || !!projectWork || !!projectTravel);
   const folded = agents.some(({ position }) => position.page > 0);
   const sectors = SECTORS.map((sector, index) => ({
@@ -659,6 +679,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       {(['agents', 'requests'] as const).map(kind => (
         <button key={kind} type="button" className="td-squad-control" aria-label={kind === 'agents' ? (showVillage ? 'Residents' : 'Agents') : 'Requests'}
           ref={kind === 'requests' ? requestsControl : null}
+          aria-description={kind === 'agents' && matchIds
+            ? `${roster.matches.length} matching of ${agents.length} loaded · ${omissions}` : undefined}
           aria-expanded={drawer === kind} aria-controls={drawer ? drawerId : undefined}
           data-attention={kind === 'requests' && coverage.requests !== 'unavailable' && model.requests.length > 0}
           onClick={event => {
@@ -666,7 +688,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             drawerControl.current = event.currentTarget;
             setDrawer(drawer === kind ? null : kind);
           }}>
-          {kind === 'agents' ? (showVillage ? 'Residents' : 'Agents') : 'Requests'} <span aria-hidden="true">{kind === 'agents' ? agents.length : coverage.requests === 'unavailable' ? '—' : model.requests.length + (coverage.requests === 'partial' ? '+' : '')}</span>
+          {kind === 'agents' ? (showVillage ? 'Residents' : 'Agents') : 'Requests'} <span aria-hidden="true">{kind === 'agents' ? residentCount : requestCount}</span>
         </button>
       ))}
       {selectedId !== null && <button ref={detailsControl} type="button" className="td-squad-control" aria-expanded={drawer === 'agent'} aria-controls={drawer ? drawerId : undefined}
@@ -735,6 +757,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             {showVillage ? (
               <Village
                 streets={neighborhoods}
+                rosterMatches={matchIds}
                 projectTravel={projectTravel}
                 controls={drawerActions}
                 drawerOpen={drawer !== null}
@@ -789,7 +812,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                     const active = sector.agents.filter((agent) => isActive(agent.actor.status) || agent.active.length > 0).length;
                     const exceptions = sector.agents.filter(({ actor }) => actor.status === 'failed' || hasDelegationIssue(actor)).length;
                     const count = `${sector.agents.length} agents`;
+                    const matches = matchIds && sector.agents.filter(row => matchIds.has(row.actor.id)).length;
                     const details = [
+                      matches && matchLabel(matches),
                       active && `${active} active`,
                       attention && `${attention} ${attention === 1 ? 'request' : 'requests'}`,
                       exceptions && `${exceptions} unresolved or failed`,
@@ -799,6 +824,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                         type="button"
                         key={sector.name}
                         className="td-squad-sector"
+                        data-roster-match={matches ? true : undefined}
                         aria-label={`${sector.name}, ${count}${details ? `, ${details}` : ''}`}
                         data-selected={sector.agents.some(({ actor }) => actor.id === selectedId)}
                         data-tone={attention ? 'attention' : exceptions ? 'failure' : active ? 'active' : 'quiet'}
@@ -819,6 +845,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                     <AgentMarker
                       key={agent.actor.id}
                       agent={agent}
+                      rosterMatch={matchIds?.has(agent.actor.id) ?? false}
                       selected={agent.actor.id === selectedId}
                       onSelect={selectActor}
                       label={actorLabel(agent.actor, discriminators)}
@@ -901,6 +928,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             )}
           </section>}
           {(drawer === 'agents' || rosterOrigin) && <Roster
+            roster={roster}
             hidden={drawer !== 'agents'}
             agents={agents}
             selectedId={selectedId}

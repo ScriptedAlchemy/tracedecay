@@ -317,6 +317,60 @@ describe('SquadView', () => {
     }
   });
 
+  it('keeps all loaded roster matches on their streets through paging and zoom', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      const actors = Array.from({ length: 10 }, (_, i) => {
+        const id = i < 7 ? 'orchard' : 'harbor';
+        return actor(i === 0 ? 'agent-50' : 'Scout ' + i, { checkout: { id, name: id, branch: 'main' } });
+      });
+      const model = squad({ actors, requests: [approval], coverage: { ...squad().coverage, actors: 'partial' } });
+      const mounted = vi.mocked(mountWorld).mock.calls.length;
+      render(<ControlledSquad model={model} />);
+      await waitFor(() => expect(vi.mocked(mountWorld).mock.calls.length).toBeGreaterThan(mounted));
+      const show = vi.mocked(mountWorld).mock.calls.at(-1)![1];
+      function project(level: 'district' | 'street' | 'home', ...keys: string[]) {
+        act(() => show({ level, detailed: 0, residents: actors.length, tags: keys.map(key => ({ key, x: 0, y: 0 })) }));
+      }
+      project('district', 'street:0', 'street:2');
+      const orchard = screen.getByRole('button', { name: /Neighborhood of 7 residents, 1 pending request/ });
+      await user.click(screen.getByRole('button', { name: 'Residents' }));
+      const search = screen.getByRole('searchbox', { name: 'Find an agent' });
+      await user.type(search, 'scout');
+      expect(screen.getByText(/Showing 1–8 of 9 matching/).textContent).toContain('Omitted: unknown');
+      expect(orchard.getAttribute('aria-label')).toContain('6 matches');
+      expect(screen.getByRole('button', { name: /Neighborhood of 3 residents, 3 matches/ })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByText(/Showing 9 of 9 matching/)).toBeTruthy();
+      const next = screen.getByRole('button', { name: 'Next' });
+      expect(document.activeElement).toBe(next);
+      expect(next.getAttribute('aria-disabled')).toBe('true');
+      await user.keyboard('{Enter}');
+      expect(screen.getByText(/Showing 9 of 9 matching/)).toBeTruthy();
+      expect(orchard.getAttribute('aria-label')).toContain('6 matches');
+      project('street', 'street:0', 'street:1', 'street:2');
+      expect(screen.getByRole('button', { name: /Visit street 1, 1 pending request, 3 matches/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Visit street 2, 3 matches/ })).toBeTruthy();
+      project('home', 'agent-50', 'Scout 1');
+      expect(screen.getByRole('button', { name: /Scout 1, idle, roster match/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'agent-50, idle, 1 pending request' })).toBeTruthy();
+      project('district', 'street:0', 'street:2');
+      expect(screen.getByRole('button', { name: /Neighborhood of 7 residents, 1 pending request, 6 matches/ })).toBeTruthy();
+      await user.keyboard('{Escape}');
+      const residents = screen.getByRole('button', { name: 'Residents' });
+      expect(document.activeElement).toBe(residents);
+      await user.keyboard('{Enter}');
+      expect(screen.getByText(/Showing 9 of 9 matching/)).toBeTruthy();
+      await user.clear(screen.getByRole('searchbox', { name: 'Find an agent' }));
+      expect(screen.queryByRole('button', { name: /matches/ })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Neighborhood of 7 residents, 1 pending request' })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('reaches the exact pending request by keyboard with 200 residents and keeps the selection', async () => {
     vi.stubGlobal('IntersectionObserver', class {});
     vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));

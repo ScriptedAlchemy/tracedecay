@@ -146,10 +146,14 @@ export function working(resident: Resident) {
   );
 }
 
-export function neighborhoods(streets: readonly (readonly Resident[])[]) {
+export function matchLabel(count: number) {
+  return count === 1 ? '1 match' : count + ' matches';
+}
+
+export function neighborhoods(streets: readonly (readonly Resident[])[], matchIds?: ReadonlySet<string>) {
   const areas = new Map<
     string | null,
-    { first: number; size: number; active: number; requests: number; area?: string | undefined }
+    { first: number; size: number; active: number; requests: number; matches: number; area?: string | undefined }
   >();
   return streets.map((rows, index) => {
     const key = rows[0]?.district ?? null;
@@ -158,14 +162,17 @@ export function neighborhoods(streets: readonly (readonly Resident[])[]) {
       size: 0,
       active: 0,
       requests: 0,
+      matches: 0,
       area: (rows[0]!.home ?? homeFor(rows[0]!.actor)).area,
     };
     areas.set(key, area);
     const active = rows.filter(working).length;
     const requests = rows.reduce((n, r) => n + r.requests, 0);
+    const matches = matchIds ? rows.filter(row => matchIds.has(row.actor.id)).length : 0;
+    area.matches += matches;
     area.size += rows.length;
     area.active += active;
     area.requests += requests;
-    return { rows, area, index, active, requests };
+    return { rows, area, index, active, requests, matches };
   });
 }

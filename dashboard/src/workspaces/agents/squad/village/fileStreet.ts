@@ -9,16 +9,16 @@ import { paper } from './paint.ts';
 import { finishSurface } from './surfaces.ts';
 import { clothFlag, ironRing, turned } from './craftedProps.ts';
 
-export function flag(parent: T.Group, changed = 1) {
-  const poleX = 2.61, poleZ = 2;
+export function flag(lot: T.Group, changed = 1, at = { x: 2.61, z: 2, scale: 1 }) {
+  const parent = group(lot, at.x, 0, at.z);
+  parent.scale.setScalar(at.scale);
   const width = 0.97 + Math.min(0.45, 0.13 * Math.log2(Math.max(1, changed)));
   const pole = turned(parent, '#714331', [[0, 0], [0.045, 0], [0.045, 0.05],
     [0.032, 0.07], [0.032, 0.91], [0.045, 0.94], [0.045, 1], [0, 1]], 12);
-  pole.position.set(poleX, 0, poleZ);
   pole.scale.y = 3.48;
   finishSurface(pole, 'timber');
-  ball(parent, '#fbab35', poleX, 3.57, poleZ, 0.13);
-  const banner = group(parent, poleX, 3.06, poleZ);
+  ball(parent, '#fbab35', 0, 3.57, 0, 0.13);
+  const banner = group(parent, 0, 3.06, 0);
   banner.rotation.y = Math.PI / 4;
   banner.name = 'changed-file-flag';
   const fittings = group(banner);
@@ -43,6 +43,7 @@ export function flag(parent: T.Group, changed = 1) {
   }
   box(banner, '#a64830', width * 0.31, 0.036, 0.14, 0.245, 0.245, 0.04).rotation.z = Math.PI / 4;
   box(banner, '!#ffcd47', width * 0.31, 0.036, 0.165, 0.13, 0.13, 0.022).rotation.z = Math.PI / 4;
+  return parent;
 }
 
 // A small wooden trade sign hangs beside the gate. The exact path remains on

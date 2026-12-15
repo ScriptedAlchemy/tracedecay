@@ -4,6 +4,7 @@ import { avenue, laneSpacing, streetHeight, streetStyle, type DistrictSite } fro
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, beam, box, dispose, group, panel, shape, v } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
+import { flag } from './fileStreet.ts';
 import { glowPost } from './springRiver.ts';
 
 function parcelSign(parent: T.Group, site: string, label: string, warning: boolean) {
@@ -62,6 +63,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
     }
   }
   batch(house);
+  if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
   let building: T.Object3D | undefined;
   return {
     furnish(facades: Facades) {
