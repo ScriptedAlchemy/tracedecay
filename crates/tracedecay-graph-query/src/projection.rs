@@ -15,7 +15,9 @@ use tracedecay_contracts::{
     RequestId, ResolvedScope,
 };
 use tracedecay_domain::errors::TraceDecayError;
-use tracedecay_domain::{ApplicationProblemDetailV1, CodeGenerationId, UtcMicros};
+use tracedecay_domain::{
+    ApplicationProblemDetailV1, CodeGenerationId, SanitizedCodeFileV1, UtcMicros,
+};
 use tracedecay_graph_db::GraphCancellation;
 
 const CODE_GRAPH_PARKED_REASON: &str = "code-graph-parked";
@@ -167,6 +169,11 @@ impl<'a> CodeGraphReadRequest<'a> {
 pub type CodeGraphReadFuture<'a> =
     Pin<Box<dyn Future<Output = Result<VerifiedCodeGraphRead, CodeGraphReadError>> + Send + 'a>>;
 
+pub type SanitizedGraphSourceFuture =
+    Pin<Box<dyn Future<Output = Result<String, CodeGraphReadError>> + Send>>;
+pub type SanitizedGraphSourceReader =
+    Arc<dyn Fn(SanitizedCodeFileV1) -> SanitizedGraphSourceFuture + Send + Sync>;
+
 pub trait CodeGraphProjectionReadPort: Send + Sync {
     fn open<'a>(&'a self, request: CodeGraphReadRequest<'a>) -> CodeGraphReadFuture<'a>;
 }
@@ -232,12 +239,23 @@ where
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct VerifiedCodeGraphRead {
     scope: ResolvedScope,
     store: Arc<CodeGraphProjectionStore>,
     freshness: CodeGraphReadFreshnessV1,
+    pub(crate) sanitized_source: Option<SanitizedGraphSourceReader>,
     _catalog_retain: Option<Arc<InteractiveCatalogReaderLeaseV1>>,
+}
+
+impl std::fmt::Debug for VerifiedCodeGraphRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifiedCodeGraphRead")
+            .field("scope", &self.scope)
+            .field("generation", self.generation())
+            .field("freshness", &self.freshness)
+            .finish_non_exhaustive()
+    }
 }
 
 impl VerifiedCodeGraphRead {
@@ -256,8 +274,14 @@ impl VerifiedCodeGraphRead {
             scope,
             store,
             freshness,
+            sanitized_source: None,
             _catalog_retain: catalog_retain,
         })
+    }
+
+    pub fn with_sanitized_source(mut self, reader: SanitizedGraphSourceReader) -> Self {
+        self.sanitized_source = Some(reader);
+        self
     }
 
     pub fn scope(&self) -> &ResolvedScope {

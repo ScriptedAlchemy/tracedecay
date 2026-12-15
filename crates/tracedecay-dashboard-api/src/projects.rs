@@ -16,6 +16,7 @@ use super::{
     DashboardSessionAuthorityStateV1, DashboardSessionResolutionV1, DashboardState,
     build_selected_project_state, config_error,
 };
+use crate::project_graph::retained_route_is_live;
 use crate::project_registry::{
     PublicCodeProject, align_public_checkout_branches, build_project_registry_view,
     public_code_project_for_checkout, public_code_project_from_record,
@@ -124,6 +125,7 @@ impl DashboardRuntime {
             .ok_or_else(|| config_error(format!("registered project not found: {project_id}")))?;
         if let Some(cached) = self.project_states.read().await.get(project_id).cloned()
             && cached.registry_context == context
+            && retained_route_is_live(cached.state.project_route_live.as_ref())
         {
             return Ok(SelectedProjectState {
                 state: cached.state,
@@ -139,22 +141,29 @@ impl DashboardRuntime {
             context.clone(),
             project_root.clone(),
         );
-        let cg = resolver(request).await?.ok_or_else(|| {
+        let graph = resolver(request).await?.ok_or_else(|| {
             config_error(format!(
                 "registered project graph is not mounted: {project_id}"
             ))
         })?;
-        if cg.store_layout.identity.project_id.as_deref() != Some(project_id) {
+        if !matches_registered_checkout(
+            project_id,
+            &project_root,
+            graph.context.store_layout.identity.project_id.as_deref(),
+            &graph.context.store_layout.project_root,
+        ) || !retained_route_is_live(graph.route_live.as_ref())
+        {
             return Err(config_error(format!(
-                "registered project id mismatch for {project_id}: {}",
+                "registered project checkout is mismatched or retired for {project_id}: {}",
                 project_root.display()
             ))
             .into());
         }
-        let state = build_selected_project_state(cg, &active).await?;
+        let state = build_selected_project_state(graph, &active).await?;
         let mut project_states = self.project_states.write().await;
         if let Some(cached) = project_states.get(project_id).cloned()
             && cached.registry_context == context
+            && retained_route_is_live(cached.state.project_route_live.as_ref())
         {
             return Ok(SelectedProjectState {
                 state: cached.state,
@@ -173,6 +182,15 @@ impl DashboardRuntime {
 
 pub struct SelectedProjectState {
     pub state: DashboardState,
+}
+
+fn matches_registered_checkout(
+    project_id: &str,
+    root: &std::path::Path,
+    mounted_id: Option<&str>,
+    mounted_root: &std::path::Path,
+) -> bool {
+    mounted_id == Some(project_id) && mounted_root == root
 }
 
 /// Why a non-active project's dashboard state could not be selected.

@@ -1118,6 +1118,7 @@ pub(super) async fn compute_dashboard(
                 DashboardStateCompositionV1 {
                     build_version: product_runtime.build_version(),
                     project_graph_resolver: dashboard_project_graph_resolver,
+                    project_route_live: retained_server.project_route_liveness(),
                     code_graph_read_admission,
                     code_graph_projection_read_port,
                     code_read_authority,

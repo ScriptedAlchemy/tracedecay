@@ -152,11 +152,13 @@ export interface RepositoryGraph {
     readonly limitations: readonly string[];
   };
 }
-export interface GraphQuery {
+export type IndexedSurvey = Extract<RepositorySurvey, { source: 'indexed' }>;
+export type IndexedAddress = Pick<IndexedSurvey, 'checkoutId' | 'head' | 'projectId' | 'generation'>;
+export interface GraphQuery extends CheckoutAddress {
   readonly reviewUnused?: boolean;
   readonly paths: readonly string[];
-  readonly checkoutId: string;
-  readonly head: string | null;
+  readonly projectId?: string;
+  readonly generation?: string;
 }
 export interface OperatorVisit {
   readonly actorId: string;
@@ -173,6 +175,25 @@ export interface VillageViewpoint {
 }
 
 export type CheckoutAddress = Pick<RepositorySurvey, 'checkoutId' | 'head'>;
+/** The survey's authorization or freshness can no longer be established. */
+export class SourceVerificationError extends Error {
+  override name = 'SourceVerificationError';
+}
+export interface VerifiedSource {
+  readonly path: string;
+  readonly digest: string;
+  readonly generation: string;
+  readonly source: string;
+  readonly symbols: readonly {
+    readonly id: string;
+    readonly occurrence: string;
+    readonly name: string;
+    readonly kind: string;
+    readonly line: number;
+    readonly endLine: number;
+  }[];
+  readonly limitations: readonly string[];
+}
 export type PlaceQuery = CheckoutAddress & (
   | { path: string; digest?: string; generation?: string; offset?: number }
   | { search: string; offset?: number }
@@ -204,6 +225,8 @@ export interface ProjectWork {
   readonly currentActorId?: string;
   readonly operator?: OperatorVisit;
   inspectPath?: (path: string, symbol?: string) => void;
+  pinSymbol?: (occurrence: string) => void;
+  readSource?: (query: IndexedAddress & { path: string }, signal: AbortSignal) => Promise<VerifiedSource>;
   readPlaces?: (query: PlaceQuery, signal: AbortSignal) => Promise<PlaceResult>;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;

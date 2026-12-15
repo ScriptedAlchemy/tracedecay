@@ -996,18 +996,22 @@ fn filter_mismatches_in_repository<'a>(
 /// ending points elsewhere in the disk bytes. The file is tried as it is on
 /// disk first, then through the repository's own filter pipeline, the same
 /// two readings [`clean_filter_mismatches`] accepts as current.
-pub fn sealed_source_bytes(
+/// A byte limit applies to the disk, filtered and sanitized representations.
+/// Graph analysis passes no limit so its offsets cover the full sealed file.
+pub fn read_sealed_source_bytes(
     boundaries: &tracedecay_code_index::source_walk::submodules::LiveSourceBoundaries,
     logical_path: &str,
     language: &LanguageId,
     sealed: &ContentDigest,
+    max_bytes: Option<usize>,
 ) -> Result<Option<Vec<u8>>, CodeIndexSchedulerErrorV1> {
     let Some((root, relative)) = boundaries.resolve(Path::new(logical_path))? else {
         return Ok(None);
     };
-    let raw = ignored_dependencies::read_bounded_snapshot_source(&root.join(&relative), None)?;
+    let raw = read_source_input(std::fs::File::open(root.join(&relative))?, max_bytes)?;
     let (sanitized, _, _) = privacy::sanitize_code_file(language, &raw)?;
     if content_digest(&sanitized) == *sealed {
+        check_display_size(sanitized.len(), max_bytes)?;
         return Ok(Some(sanitized));
     }
     let repository = tracedecay_runtime_core::git_open::open(root)
@@ -1021,13 +1025,30 @@ pub fn sealed_source_bytes(
     {
         return Ok(None);
     }
-    let mut filtered = Vec::new();
-    pipeline
+    let filtered = pipeline
         .convert_to_git(raw.as_slice(), relative.as_ref(), &index)
-        .map_err(|error| CodeIndexSchedulerErrorV1::Git(error.to_string()))?
-        .read_to_end(&mut filtered)?;
+        .map_err(|error| CodeIndexSchedulerErrorV1::Git(error.to_string()))?;
+    let filtered = read_source_input(filtered, max_bytes)?;
     let (sanitized, _, _) = privacy::sanitize_code_file(language, &filtered)?;
+    check_display_size(sanitized.len(), max_bytes)?;
     Ok((content_digest(&sanitized) == *sealed).then_some(sanitized))
+}
+
+fn read_source_input(source: impl Read, max_bytes: Option<usize>) -> std::io::Result<Vec<u8>> {
+    let limit = max_bytes.map_or(u64::MAX, |max| (max as u64).saturating_add(1));
+    let mut bytes = Vec::new();
+    source.take(limit).read_to_end(&mut bytes)?;
+    check_display_size(bytes.len(), max_bytes)?;
+    Ok(bytes)
+}
+
+fn check_display_size(bytes: usize, max_bytes: Option<usize>) -> std::io::Result<()> {
+    if max_bytes.is_some_and(|max| bytes > max) {
+        return Err(std::io::Error::other(
+            "source exceeds the verified display byte limit",
+        ));
+    }
+    Ok(())
 }
 
 /// What the last completed reconcile proved the worktree's source to be, in

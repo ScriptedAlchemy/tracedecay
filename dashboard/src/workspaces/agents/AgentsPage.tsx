@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import './AgentsPage.css';
@@ -18,7 +19,7 @@ import {
 } from '../../contracts/generated.ts';
 import { fetchProjectEntry, projectRegistryEntryKey, registryReading, useProjectRegistry } from '../../data/query/projectRegistry.ts';
 import { useSubagentTree } from '../../data/query/sessionReads.ts';
-import { activationFor, scopedQueryKey, scopeKey, useScope, type DashboardScope } from '../../data/scope/store.ts';
+import { activationFor, scopedQueryKey, scopedWorkspacePath, scopeKey, useScope, type DashboardScope } from '../../data/scope/store.ts';
 import type { SessionSelection } from '../sessions/model.ts';
 import { useSessionRefresh } from '../sessions/useSessionRefresh.ts';
 import { SessionPivots } from '../sessions/SessionPivots.tsx';
@@ -39,9 +40,10 @@ import {
 } from './authorityRegister.ts';
 import { fitDelegationTopology, markId, type FittedTopology } from './delegationTopology.ts';
 import { LocalReplay } from './squad/LocalReplay.tsx';
-import { useStandaloneProjectWork } from './standaloneWorld.ts';
+import { makeStandaloneProjectWork } from './standaloneWorld.ts';
 import type { Squad } from './squad/model.ts';
-import { IndexedVillage } from './IndexedVillage';
+import { SquadView } from './squad/SquadView.tsx';
+import { writeCodeLocation } from '../code/codeView.ts';
 import { standaloneActorId, standaloneSquad } from './squad/standalone.ts';
 import {
   AgentsViewSwitcher,
@@ -212,7 +214,18 @@ function useProjectTravel(scope: DashboardScope, enabled: boolean, leaveSession:
 function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreeProps & {
   scope: DashboardScope;
 }) {
-  const projectWork = useStandaloneProjectWork(scope);
+  const navigate = useNavigate();
+  const projectWork = useMemo(() => {
+    const work = makeStandaloneProjectWork(scope);
+    if (!work) return;
+    return {
+      ...work,
+      pinSymbol(focusId: string) {
+        const [path, query] = scopedWorkspacePath(scope, 'code').split('?');
+        void navigate(path + '?' + writeCodeLocation(new URLSearchParams(query), { view: 'cortex', focusId }));
+      },
+    };
+  }, [scope, navigate]);
   const reading = tree.data?.outcome === 'envelope' ? tree.data.envelope : null;
   const admitted = reading?.authorization.outcome === 'authorized' &&
     (scope.kind !== 'project' || (scope.activation !== 'absent' && reading.scope.project_id === scope.projectId));
@@ -263,7 +276,7 @@ function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreePr
           </button>
         </section>
       ) : null}
-      <IndexedVillage scope={scope}
+      <SquadView
         key={scope.kind === 'project' ? scope.activation : scope.kind}
         model={model}
         projectTravel={projectTravel}

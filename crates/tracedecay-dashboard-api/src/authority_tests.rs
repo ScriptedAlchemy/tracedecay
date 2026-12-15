@@ -472,6 +472,7 @@ impl DashboardStateFixture {
             code_read_authority: None,
             project_graph: None,
             project_graph_resolver: None,
+            project_route_live: None,
             memory_owner,
             graph_conn: database.read_connection(),
             _database_guards: vec![Arc::clone(&database)],

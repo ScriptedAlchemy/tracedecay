@@ -1,0 +1,151 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { SourceVerificationError, type ProjectWork, type IndexedSurvey, type VerifiedSource } from '../model.ts';
+import './Symbols.css';
+
+export type SourceVisit = {
+  scope: string;
+  survey: IndexedSurvey;
+  readSource: NonNullable<ProjectWork['readSource']>;
+  pinSymbol: ProjectWork['pinSymbol'];
+  path: string;
+  invalidate: () => void;
+};
+
+const pageSize = 100;
+type Reading = { file: VerifiedSource; lines: string[] } | { error: string; withdrawn?: boolean };
+
+function directory(file: VerifiedSource, { path, survey }: SourceVisit): Reading {
+  if (file.path !== path || !file.digest || !file.generation || file.generation !== survey.generation) {
+    throw new SourceVerificationError('The file no longer matches this survey.');
+  }
+  const lines = file.source ? file.source.split(/\r?\n/) : [];
+  const ids = new Set<string>();
+  const occurrences = new Set<string>();
+  for (const { id, occurrence, line, endLine } of file.symbols) {
+    if (!id || ids.has(id) || !occurrence || occurrences.has(occurrence) ||
+        !Number.isSafeInteger(line) || !Number.isSafeInteger(endLine) ||
+        line < 1 || line > endLine || endLine > lines.length) {
+      return { error: 'The symbol directory does not match this source. Refresh the directory.' };
+    }
+    ids.add(id);
+    occurrences.add(occurrence);
+  }
+  return { file, lines };
+}
+
+export function SourceDirectory({ visit, close }: { visit: SourceVisit; close: () => void }) {
+  const panel = useRef<HTMLElement>(null);
+  const picker = useRef<HTMLSelectElement>(null);
+  const code = useRef<HTMLElement>(null);
+  const [reading, setReading] = useState<Reading>();
+  const [attempt, retry] = useState(0);
+  const [symbolId, select] = useState('');
+  const [offset, page] = useState(0);
+  const { survey, path } = visit;
+  const { checkoutId, head } = survey;
+  const source = reading && 'file' in reading ? reading : undefined;
+  const symbol = source?.file.symbols.find(item => item.id === symbolId);
+  const first = (symbol?.line ?? 1) + offset;
+  const last = symbol?.endLine ?? source?.lines.length ?? 0;
+  const end = Math.min(first - 1 + pageSize, last);
+
+  useLayoutEffect(() => {
+    const target = panel.current!;
+    const walk = target.closest<HTMLElement>('.td-walk');
+    target.focus({ preventScroll: true });
+    return () => {
+      const { activeElement, body } = target.ownerDocument;
+      if (activeElement === body || target.contains(activeElement)) walk?.focus({ preventScroll: true });
+    };
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function open() {
+      try {
+        const file = await visit.readSource({
+          checkoutId, head, path, projectId: survey.projectId, generation: survey.generation,
+        }, signal);
+        if (!signal.aborted) setReading(directory(file, visit));
+      } catch (error) {
+        if (signal.aborted) return;
+        const withdrawn = error instanceof SourceVerificationError;
+        if (withdrawn) visit.invalidate();
+        setReading({ withdrawn, error: error instanceof Error && error.message
+          ? error.message : 'This checkout could not verify the file.' });
+      }
+    }
+    void open();
+    return () => controller.abort();
+  }, [visit, attempt]);
+
+  function choose(id: string) {
+    select(id);
+    page(0);
+    picker.current?.focus();
+  }
+  function turnPage(delta: number) {
+    code.current?.focus({ preventScroll: true });
+    page(offset + delta);
+  }
+  function refresh() {
+    panel.current?.focus({ preventScroll: true });
+    setReading(undefined);
+    select('');
+    page(0);
+    retry(count => count + 1);
+  }
+
+  return <section ref={panel} className="td-symbols td-source-directory" aria-label="Symbol directory" tabIndex={-1}
+    onPointerDown={e => e.stopPropagation()} onKeyUp={e => e.stopPropagation()}
+    onKeyDown={e => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (symbol) choose('');
+        else close();
+      }
+    }}>
+    <header>
+      <strong>{path}</strong>
+      {symbol && <button type="button" onClick={() => choose('')}>Back</button>}
+      <button type="button" onClick={close}>Street</button>
+    </header>
+    {!reading && <p role="status">Verifying source…</p>}
+    {reading && 'error' in reading && <>
+      <p role="alert">Source unavailable. {reading.error}</p>
+      {!reading.withdrawn && <button type="button" onClick={refresh}>Retry {path}</button>}
+    </>}
+    {source && <>
+      <details>
+        <summary>Verified on read · Source details</summary>
+        <small>Checkout {checkoutId}</small>
+        <small>{head ? 'Revision ' + head : 'Revision unavailable'}</small>
+        <small>Generation {source.file.generation}</small>
+        <small>Digest {source.file.digest}</small>
+        {symbol && <small>Symbol ID {symbol.id}</small>}
+      </details>
+      {source.file.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
+      {source.file.symbols.length ? <label>Go to symbol
+        <select ref={picker} value={symbolId} onChange={e => choose(e.currentTarget.value)}>
+          <option value="">Entire file</option>
+          {source.file.symbols.map(({ id, name, kind, line, endLine }) =>
+            <option key={id} value={id}>{name} · {kind} · L{line}–{endLine}</option>)}
+        </select>
+      </label> : <p>No verified declarations in this file.</p>}
+      <div className="td-symbol-steps">
+        {symbol && visit.pinSymbol && (
+          <button type="button" onClick={() => visit.pinSymbol?.(symbol.occurrence)}>Pin to Code</button>
+        )}
+        <button type="button" onClick={refresh}>Refresh file</button>
+        {offset > 0 && <button type="button" onClick={() => turnPage(-pageSize)}>Previous lines</button>}
+        {end < last && <button type="button" onClick={() => turnPage(pageSize)}>Next lines</button>}
+        {last > 0 && <small aria-live="polite">Lines {first}–{end}</small>}
+      </div>
+      {last ? <code ref={code} aria-label="Source" tabIndex={0}>
+        {source.lines.slice(first - 1, end).map((line, i) =>
+          <span key={first + i} data-line={first + i}>{line}{first + i < source.lines.length && '\n'}</span>)}
+      </code> : <p>Empty file.</p>}
+    </>}
+  </section>;
+}
