@@ -8,6 +8,8 @@ import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { AdoptedPanel } from './AdoptedPanel.tsx';
 import { FileRelationships } from './FileRelationships.tsx';
+import { ThreadLoom } from './loom/ThreadLoom.tsx';
+import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
 import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
@@ -84,7 +86,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const tools = useRef<HTMLDetailsElement | null>(null);
   const inspectionOrigin = useRef<HTMLElement | null>(null);
   const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
-  const [model, setModel] = useState<Squad | null>(null);
+  const [snapshot, setSnapshot] = useState<ProjectSnapshot | null>(null);
+  const model: Squad | undefined = snapshot?.squad;
+  const [loomOpen, setLoomOpen] = useState(false);
+  const loomButton = useRef<HTMLButtonElement>(null);
   const [warning, setWarning] = useState<string | null>('Reading project evidence…');
   const [paging, setPaging] = useState(false);
   const notice = warning ?? (paging ? 'Refreshing project evidence…' : null);
@@ -217,7 +222,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
         if (outcome.status === 'failed') {
           if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
             revision = undefined;
-            setModel(null);
+            setSnapshot(null);
+            setLoomOpen(false);
             setCanInspect(false);
             select(null);
             setReturning(undefined);
@@ -235,7 +241,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
         }
         if (outcome.status === 'complete') {
           setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
-          setModel(squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated, outcome.actorCount));
+          setSnapshot({
+            squad: squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated, outcome.actorCount),
+            threads: outcome.threads,
+          });
         }
         revision = outcome.revision;
         setWarning(null);
@@ -314,7 +323,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
     inspect.current(path, symbol);
   }
 
-  const utilities = workspace && <details className="td-world-tools" ref={tools}
+  const toolsDrawer = workspace && <details className="td-world-tools" ref={tools}
     onToggle={event => {
       const drawer = event.currentTarget;
       if (event.target !== drawer || drawer.open) return;
@@ -336,6 +345,13 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       </p>}
     </div>
   </details>;
+  const utilities = <>
+    {model && <button ref={loomButton} type="button" className="td-squad-control" onClick={() => {
+      if (tools.current) tools.current.open = false;
+      setLoomOpen(true);
+    }}>Loom</button>}
+    {toolsDrawer}
+  </>;
 
   return <div className={`td-project-world${model ? '' : ' td-project-world-loading'}`}
     onClickCapture={event => {
@@ -409,6 +425,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       }}
       {...((workspace || pageActions?.openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
     />}
+    {snapshot && loomOpen && <ThreadLoom snapshot={snapshot} notice={notice} currentId={current?.id}
+      onClose={() => {
+        setLoomOpen(false);
+        requestAnimationFrame(() => loomButton.current?.focus({ preventScroll: true }));
+      }} />}
   </div>;
 }
 

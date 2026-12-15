@@ -3,6 +3,7 @@ import { region } from './region.ts';
 import { batch, bevelBox as box, disc, group, panel, point, shape, tau, type Paint } from './models.ts';
 import { brush, leaves, paper } from './paint.ts';
 import { foliage, post } from './town.ts';
+import { streetTree } from './streetTrees.ts';
 import { stream } from './geography.ts';
 import { planting, valley, type LandscapeUse, type Plant, type Planting, type Valley } from './valley.ts';
 import type { HomeStyle } from './architecture.ts';
@@ -183,9 +184,16 @@ export function landscape(centers: T.Vector3[], seed: number, use: LandscapeUse 
     0,
   );
   const land = region(seed);
-  const bushes = land.crowns
-    .map((i) => foliage[i]!)
-    .map((colors) => new T.MeshBasicMaterial({ map: leaves(colors), side: T.DoubleSide, alphaTest: 0.48 }));
+  const bushes = new Map<number, T.MeshBasicMaterial>();
+  function bush(tone: number) {
+    const palette = land.crowns[tone]!;
+    let material = bushes.get(palette);
+    if (!material) {
+      material = new T.MeshBasicMaterial({ map: leaves(foliage[palette]!), side: T.DoubleSide, alphaTest: 0.48 });
+      bushes.set(palette, material);
+    }
+    return material;
+  }
   const r = brush(seed);
   const distance = (plant: Plant) => Math.min(...centers.map(center =>
     (plant.x - center.x) ** 2 + (plant.z - center.z) ** 2));
@@ -263,7 +271,7 @@ export function landscape(centers: T.Vector3[], seed: number, use: LandscapeUse 
       for (let j = 0; j < 4; j++) {
         const tuft = panel(
           scenery,
-          bushes[tone]!,
+          bush(tone),
           x + (j === 3 ? 0 : Math.cos(j * 2.09) * 0.64 * scale),
           foot + (j === 3 ? 2.16 : 1.41 + r() * 0.3) * scale,
           z + (j === 3 ? 0 : Math.sin(j * 2.09) * 0.63 * scale),
@@ -279,10 +287,16 @@ export function landscape(centers: T.Vector3[], seed: number, use: LandscapeUse 
       tree(plant);
       continue;
     }
-    const canopy = canopyTree(scenery, seed ^ Math.floor(plant.x * 971 + plant.z * 577),
-      plant.tone % 3 === 1 ? 'blossom' : 'green');
+    const treeSeed = seed ^ Math.floor(plant.x * 971 + plant.z * 577);
+    const flowering = plant.tone % 3 === 1;
+    // Use the hub's high-detail blossom slots for the valley's native species.
+    // Their tallest crown is 3.72 units, inside the existing three-unit planting at 0.8 scale.
+    const native = use === 'agent-hub' && flowering && plant.form === 'native';
+    const canopy = native
+      ? streetTree(scenery, land.tree, treeSeed, foliage[land.crowns[plant.tone]!]!)
+      : canopyTree(scenery, treeSeed, flowering ? 'blossom' : 'green');
     canopy.position.set(plant.x, plant.y - 0.1 * plant.scale, plant.z);
-    canopy.scale.setScalar(plant.scale * 3);
+    canopy.scale.setScalar(plant.scale * (native ? 0.8 : 3));
   }
   for (const k of plan.rocks) {
     const stone = shape(scenery, k.standing ? menhir : boulder, stones[k.shade]!, k.x, k.y, k.z, k.w, k.h, k.d);

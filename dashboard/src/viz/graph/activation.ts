@@ -125,17 +125,7 @@ export function cssColorToRgb(color: string): [number, number, number] {
   return resolved;
 }
 
-function lerpRgb(
-  from: [number, number, number],
-  to: [number, number, number],
-  t: number,
-): string {
-  const [r, g, b] = lerpRgbTuple(from, to, t);
-  return `rgb(${r}, ${g}, ${b})`;
-}
-
-/** The same mix as {@link lerpRgb} but left as components, for callers that
- * need to apply their own alpha rather than a solid `rgb()` string. */
+/** Interpolate RGB channels so each caller can apply its own opacity. */
 export function lerpRgbTuple(
   from: [number, number, number],
   to: [number, number, number],

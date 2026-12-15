@@ -23,7 +23,7 @@ export function datedStops(page: JourneyProjection) {
 
 export interface Thread {
   lane: JourneyLane;
-  fork?: JourneyRelation;
+  fork: JourneyRelation | undefined;
   rank: number;
   home: number;
 }

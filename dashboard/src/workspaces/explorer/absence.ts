@@ -74,14 +74,10 @@ function coverageBlocker(source: ExplorerSourceProgressV1): string | null {
       unit,
     )}`;
   }
-  // Nothing to examine is legitimately complete; refusing this would make an
-  // empty index permanently unable to report itself as empty.
-  if (denominator === 0) return null;
-
-  if (coverage.examined === 0) {
+  if (denominator > 0 && coverage.examined === 0) {
     return `${label} examined none of its ${units(denominator, unit)}`;
   }
-  if (coverage.unknown >= denominator) {
+  if (denominator > 0 && coverage.unknown >= denominator) {
     return `${label} could not determine the status of any of its ${units(denominator, unit)}`;
   }
   const unaccounted = coverage.unknown + coverage.omitted;
@@ -90,6 +86,14 @@ function coverageBlocker(source: ExplorerSourceProgressV1): string | null {
     if (coverage.unknown > 0) parts.push(`${coverage.unknown} unknown`);
     if (coverage.omitted > 0) parts.push(`${coverage.omitted} omitted`);
     return `${label} left ${parts.join(' and ')} of its ${units(denominator, unit)}`;
+  }
+  if (coverage.examined !== denominator) {
+    return `${label} examined ${coverage.examined} of its ${units(denominator, unit)}`;
+  }
+  const { page } = source;
+  if (coverage.matched !== 0 || !page || page.rows.length || page.next_offset !== null ||
+      (page.total !== null && page.total !== 0)) {
+    return `${label} did not confirm zero matches`;
   }
   return null;
 }

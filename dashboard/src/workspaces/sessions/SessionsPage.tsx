@@ -36,6 +36,7 @@ import { SearchField } from '../../ui/search/SearchField.tsx';
 import { scopeKey, useScope } from '../../data/scope/store.ts';
 import { Recording, messageKey, reveal, sessionCue } from './Recording.tsx';
 import { LcmOverviewPanel } from './LcmOverviewPanel.tsx';
+import { SESSION_PAGE_STALE_TIME, sessionReadStatus, useSessionRefresh } from './useSessionRefresh.ts';
 import { SessionIndex } from './SessionIndex.tsx';
 import { SessionInspector } from './SessionInspector.tsx';
 import { TranscriptSearchResults } from './TranscriptSearch.tsx';
@@ -64,7 +65,11 @@ export function SessionsPage() {
     ['sessions', 'index', view.rows, view.page],
     `/api/loom/temporal?limit=${view.rows}&offset=${pageOffset(view.page, view.rows)}`,
     LoomTemporalPayloadV1Schema,
+    { staleTime: SESSION_PAGE_STALE_TIME },
   );
+  useSessionRefresh(index);
+  useSessionRefresh(timeline);
+  useSessionRefresh(overview, view.selection == null);
 
   const [query, setQuery] = useState('');
   const [submitted, setSubmitted] = useState('');
@@ -74,6 +79,7 @@ export function SessionsPage() {
     LcmSearchPayloadV1Schema,
     { enabled: submitted !== '' },
   );
+  useSessionRefresh(search);
 
   // Two inspect channels, one in each direction; neither is selection.
   const [inspectedBucket, setInspectedBucket] = useState<string | null>(null);
@@ -106,13 +112,16 @@ export function SessionsPage() {
   const workspace = useRef<HTMLDivElement>(null);
   const deckButton = () => workspace.current?.querySelector<HTMLButtonElement>('.session-tape__open');
   const returnTo = useRef<HTMLElement | null>(null);
-  const [lastCue, setLastCue] = useState<{ scope: string; key: string } | null>(null);
+  const deck = JSON.stringify([scope, view.page, view.rows]);
+  const [lastCue, setLastCue] = useState<{ deck: string; key: string } | null>(null);
   const [hit, setHit] = useState<{ scope: string; key: string; sessionId: string } | null>(null);
   const sessions = indexRead.kind === 'ready' && indexRead.value.payload.available
     ? indexRead.value.payload.sessions : [];
   const select = (next: SessionSelection | null, key?: string) => {
     if (next) {
-      setLastCue({ scope, key: JSON.stringify([next.provider, next.sessionId]) });
+      if (sessions.some(row => row.provider === next.provider && row.session_id === next.sessionId)) {
+        setLastCue({ deck, key: JSON.stringify([next.provider, next.sessionId]) });
+      }
       setHit(key ? { scope, key, sessionId: next.sessionId } : null);
     }
     update({ selection: next });
@@ -161,12 +170,13 @@ export function SessionsPage() {
         </aside>
       ) : sessions.length > 0 && (
         <Recording
-          key={JSON.stringify([scope, view.page, view.rows])}
+          key={deck}
           mode="session"
           cues={sessions.map(sessionCue)}
-          initialKey={lastCue?.scope === scope ? lastCue.key : null}
+          cueKey={lastCue?.deck === deck ? lastCue.key : null}
+          onCueChange={key => setLastCue({ deck, key })}
           page={view.page}
-          status={indexRead.kind === 'ready' ? indexRead.value.domain_state : ''}
+          status={indexRead.kind === 'ready' ? sessionReadStatus(indexRead.value) : ''}
           onOpen={position => {
             const row = sessions[position]!;
             returnTo.current = null;
@@ -220,7 +230,7 @@ export function SessionsPage() {
             read={searchRead}
             submitted={submitted}
             selection={selection}
-            onSelect={(next, message) => select(next, messageKey(message))}
+            onSelect={(next, message) => select(next, message && messageKey(message))}
           />
         ) : (
           <SessionIndex

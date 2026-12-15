@@ -2,23 +2,10 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { scopeKey, useScope } from '../../data/scope/store.ts';
 import type { ExplorerController } from './controller.ts';
-import { LANES, type Hit, type LaneId } from './model.ts';
+import { hitAddress, LANES, type Hit, type LaneId } from './model.ts';
 
 export function asLaneId(value: string | null): LaneId | null {
   return LANES.find((lane) => lane.id === value)?.id ?? null;
-}
-
-// A row number belongs to one response. Only reopen an inspector when the
-// same record comes back, even if a different record now occupies its rank.
-function address(hit: Hit): string | null {
-  const row = hit.raw;
-  const field = hit.lane === 'code' ? 'id' : hit.lane === 'knowledge' ? 'fact_id'
-    : row.message_id != null ? 'message_id' : 'node_id';
-  const id = row[field];
-  if (typeof id !== 'string' || !id.trim()) return null;
-  return JSON.stringify(hit.lane === 'sessions'
-    ? [hit.lane, field, id, row.session_id, row.source ?? row.provider]
-    : [hit.lane, id]);
 }
 
 type ReturnPoint = {
@@ -63,7 +50,7 @@ export function useExplorerAddress(explorer: ExplorerController, list: boolean) 
     if (!saved || saved.query !== submitted || saved.scope !== scope) return;
     const lane = asLaneId(saved.lane);
     if (!lane || (laneFilter && lane !== laneFilter)) return;
-    const matches = laneRows.get(lane)?.filter((hit) => address(hit) === saved.id);
+    const matches = laneRows.get(lane)?.filter((hit) => hitAddress(hit) === saved.id);
     if (!matches || matches.length !== 1) return;
     pending.current = null;
     select(matches[0]!);
@@ -78,7 +65,7 @@ export function useExplorerAddress(explorer: ExplorerController, list: boolean) 
     pending.current = null;
     select(hit);
     peek(null);
-    const id = hit && address(hit);
+    const id = hit && hitAddress(hit);
     if (!id && !state?.explorer) return;
     const saved: ReturnPoint | null = id && hit ? { scope, query: submitted, lane: hit.lane, id, facet, list } : null;
     setParams(params, { replace: true, state: { ...state, explorer: saved } });

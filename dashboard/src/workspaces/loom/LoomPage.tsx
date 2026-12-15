@@ -7,6 +7,7 @@ import { useLcmTimeline, useSubagentTree } from '../../data/query/sessionReads.t
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
 import type { DashboardEnvelopeV1 } from '../../contracts/generated.ts';
 import { DEFAULT_TIMELINE_WINDOW } from '../sessions/model.ts';
+import { SESSION_PAGE_STALE_TIME, sessionReadStatus, useSessionRefresh } from '../sessions/useSessionRefresh.ts';
 import { SessionPivots } from '../sessions/SessionPivots.tsx';
 import { StateChip, type DomainStateKind } from '../../ui/StateChip';
 import { Legend, Panel, ReadoutBar } from '../../ui/instrument.tsx';
@@ -79,9 +80,13 @@ export function LoomPage() {
     ['loom', 'temporal'],
     '/api/loom/temporal?limit=200',
     LoomTemporalPayloadV1Schema,
+    { staleTime: SESSION_PAGE_STALE_TIME },
   );
   const timeline = useLcmTimeline('day', DEFAULT_TIMELINE_WINDOW);
   const hierarchy = useSubagentTree();
+  useSessionRefresh(temporal);
+  useSessionRefresh(timeline);
+  useSessionRefresh(hierarchy);
   const proximity = useLoomProximity();
   const [params, setParams] = useSearchParams();
   const selectedId = params.get(LOOM_PARAMS.session);
@@ -99,7 +104,8 @@ export function LoomPage() {
   };
 
   const busiestDay = useMemo(() => {
-    const buckets = envelopePayload(timeline.data)?.buckets ?? [];
+    const payload = envelopePayload(timeline.data);
+    const buckets = payload?.exists ? payload.buckets : [];
     return buckets.reduce<{ bucket: string; count: number } | null>(
       (max, bucket) => (max == null || bucket.count > max.count ? bucket : max),
       null,
@@ -117,7 +123,7 @@ export function LoomPage() {
             hierarchyPending={hierarchy.isPending}
             busiestDay={busiestDay}
             timelinePending={timeline.isPending}
-            timelineServed={timeline.data?.outcome === 'envelope'}
+            timelineServed={envelopePayload(timeline.data)?.exists === true}
             selectedId={selectedId}
             selectedBareId={selectedBareId}
             selectedEncounterId={proximity.selectedEncounterId}
@@ -177,7 +183,9 @@ function TemporalBody({
     [rows, selectedId, selectedBareId],
   );
   const selectedLane = useMemo(
-    () => (selection.kind === 'lane' ? { id: selection.laneId, sessionId: selection.row.session_id } : null),
+    () => selection.kind === 'lane' && Number(selection.row.started_at) > 0
+      ? { id: selection.laneId, sessionId: selection.row.session_id }
+      : null,
     [selection],
   );
 
@@ -185,8 +193,9 @@ function TemporalBody({
     ['loom', 'chain', selectedLane?.id ?? 'none'],
     `/api/plugins/hermes-lcm/session/${encodeURIComponent(selectedLane?.sessionId ?? '')}?limit=200`,
     LcmSessionPayloadV1Schema,
-    { enabled: selectedLane != null },
+    { enabled: selectedLane != null, staleTime: SESSION_PAGE_STALE_TIME },
   );
+  useSessionRefresh(chain);
   const chainPayload = envelopePayload(chain.data);
   const chainMessages = chainPayload?.exists === false ? undefined : chainPayload?.messages;
   const playback = useLoomPlayback(selectedLane?.id ?? null, chainMessages);
@@ -243,8 +252,8 @@ function TemporalBody({
   const canDraw = useMemo(() =>
     typeof CanvasRenderingContext2D !== 'undefined' && typeof ResizeObserver !== 'undefined'
     && !!document.createElement('canvas').getContext('2d'), []);
-  const hasScene = canDraw && projection.lanes.length > 0 && selection.kind !== 'outside_page'
-    && selection.kind !== 'ambiguous' && !selectedEncounterId;
+  const hasScene = canDraw && projection.lanes.length > 0 && !selectedEncounterId
+    && (selection.kind === 'none' || selectedLane != null);
   const showingWeave = hasScene && renderer === 'weave' && !pane;
   useLayoutEffect(() => {
     if (showingWeave && returnTo.current) {
@@ -385,14 +394,11 @@ function TemporalBody({
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center p-8">
         <div className="flex max-w-sm flex-col items-center gap-3 text-center">
-          <StateChip kind="unknown" detail="session store not readable" />
-          <p className="text-xs leading-relaxed text-text-muted">
-            The daemon answered but reported its session store unavailable, so
-            there is no session to place on the axis.{' '}
-            <span className="text-text-secondary">
-              This is the store saying so, not an empty result.
-            </span>
-          </p>
+          {envelope.domain_state === 'loading' ? (
+            <StateChip kind="loading" detail="session store opening" />
+          ) : (
+            <StateChip kind="unknown" detail="The daemon reported its session store unavailable." />
+          )}
         </div>
       </div>
     );
@@ -409,7 +415,7 @@ function TemporalBody({
 
   const threadEvidence = (
     <>
-      {selection.kind === 'lane' ? (
+      {selection.kind === 'lane' && selectedLane ? (
         <SessionPivots
           session={{ provider: selection.row.provider, sessionId: selection.row.session_id }}
           from="loom"
@@ -460,10 +466,13 @@ function TemporalBody({
     />
   );
   if (showingWeave) {
-    const chainStatus = chain.isPending ? 'Reading transcript'
+    const chainStatus = !selectedLane ? null : chain.isPending ? 'Reading transcript'
+      : chain.data?.outcome === 'transport' ? `Transcript · ${chain.data.state}`
       : !chainPayload ? 'Transcript unavailable'
       : chainPayload.exists === false ? 'No transcript recorded'
-      : playback.frames.length === 0 ? 'No turns on this loaded page' : null;
+      : playback.eventMissing ? 'This turn is outside the loaded page.'
+      : playback.frames.length === 0 ? 'No turns on this loaded page'
+      : chain.data?.outcome === 'envelope' ? `Transcript · ${sessionReadStatus(chain.data.envelope)}` : null;
     return (
       <div ref={sceneRoot} className="flex min-h-full flex-col flex-1">
         <LoomWeave
@@ -476,7 +485,7 @@ function TemporalBody({
           reduced={reduced}
           full={fullWindow}
           window={requestedWindow ? window : null}
-          coverage={`${projection.stats.lanes} sessions loaded${data.total ? ' of ' + formatCount(data.total) : ''} · ${envelope.freshness.state}`}
+          coverage={`${projection.stats.lanes} sessions loaded${data.total ? ' of ' + formatCount(data.total) : ''} · ${sessionReadStatus(envelope)}`}
           chainStatus={chainStatus}
           onSelect={onSelect}
           onWindow={setWindow}
@@ -548,7 +557,7 @@ function TemporalBody({
                 : timelinePending
                   ? 'timeline loading'
                   : timelineServed
-                    ? 'no timeline activity recorded'
+                    ? 'no dated activity in the loaded window'
                     : 'timeline read failed',
             },
           ]}
@@ -561,6 +570,12 @@ function TemporalBody({
         tabIndex={0}
         className={cn('flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-3 py-1 [scrollbar-gutter:stable]')}
       >
+        {selection.kind === 'lane' && !selectedLane && (
+          <div className="flex flex-wrap items-center gap-2">
+            <StateChip kind="partial" detail="The selected session has no usable start time. Open it in Sessions to inspect its transcript." />
+            <SessionPivots session={{ provider: selection.row.provider, sessionId: selection.row.session_id }} from="loom" />
+          </div>
+        )}
         {selection.kind === 'outside_page' || selection.kind === 'ambiguous' ? (
           <div className="flex flex-wrap items-center gap-2">
             {selection.kind === 'outside_page' ? (
@@ -579,7 +594,7 @@ function TemporalBody({
         ) : null}
 
         {projection.lanes.length === 0 ? (
-          <EmptyField undated={projection.stats.undated} rows={rows.length} />
+          <EmptyField undated={projection.stats.undated} rows={rows.length} total={data.total} />
         ) : (
           <>
             <FieldControls
@@ -957,7 +972,10 @@ function fieldDescription(projection: JourneyProjection, model: TemporalSceneMod
   return `Temporal execution field: ${projection.stats.lanes} sessions as ${model.spindle ? 'curved filaments, one per recorded session including collapsed members; color groups recorded parent families and the fan is presentation geometry' : 'horizontal lanes, hierarchy down by provider rail and recorded parent'}, time running left to right; providers ${providers || 'none'}. ${projection.stats.openEnded} have no recorded extent and are drawn open. ${projection.relations.filter((relation) => relation.kind === 'spawn').length} recorded forks are drawn on the spawning tool call when the parent recorded it, otherwise at the child's start, and no returns are inferred; handoff and result remain unavailable. ${model.counts.lanesCollapsed} branches are collapsed into bundles. The branch navigator table below is the accessible equivalent.`;
 }
 
-function EmptyField({ undated, rows }: { undated: number; rows: number }) {
+function EmptyField({ undated, rows, total }: { undated: number; rows: number; total: number }) {
+  if (rows === 0 && total > 0) {
+    return <StateChip kind="partial" detail={`No sessions on this page of ${formatCount(total)} recorded sessions`} />;
+  }
   return (
     <IdleInstrument station="loom" title="No thread to weave">
       {rows === 0

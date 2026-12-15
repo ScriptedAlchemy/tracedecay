@@ -451,6 +451,8 @@ export function useAutomaticCurator() {
         return;
       }
       void client.invalidateQueries({ queryKey: ["automation", "runs"] });
+      // Admission only changes the ledger. Accepted effects follow at settlement.
+      if (result.outcome === "started") return;
       void client.invalidateQueries({ queryKey: ["automation", "outcomes"] });
       void client.invalidateQueries({
         queryKey: ["automation", "automatic-fact-receipts"],
@@ -472,6 +474,7 @@ export function useAutomaticCurator() {
 }
 
 export function useAutomationRuns(options?: {
+  enabled?: boolean;
   refetchInterval?: (latest: PayloadResult<AutomationRunsPayloadV1> | undefined) => number | false;
 }) {
   return usePayload(
@@ -482,11 +485,12 @@ export function useAutomationRuns(options?: {
   );
 }
 
-export function useAutomationOutcomes() {
+export function useAutomationOutcomes(enabled = true) {
   return usePayload(
     ["automation", "outcomes"],
     "/api/automation/outcomes",
     AutomationOutcomesPayloadSchema,
+    { enabled },
   );
 }
 

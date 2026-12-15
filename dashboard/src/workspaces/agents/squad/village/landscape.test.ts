@@ -5,7 +5,7 @@ import { lots, stream } from './geography.ts';
 import { landmark, landscape } from './landscape.ts';
 import { batch, dispose, v } from './models.ts';
 import * as paint from './paint.ts';
-import { bridges } from './valley.ts';
+import { bridges, planting, valley } from './valley.ts';
 
 // The canvas only colours the ground. Geometry and placement need no pixels.
 vi.mock('./paint.ts', async (importOriginal) => {
@@ -185,6 +185,34 @@ describe('landscape', () => {
     expect(centers.map(center => center.toArray())).toEqual(before);
     dispose(scenery);
   });
+
+  it.each([[2, 'oak'], [4, 'fir'], [3, 'willow']] as const)(
+    'places the project’s native trees on existing hub plantings for seed %i (%s)', (seed, species) => {
+      vi.stubGlobal('Path2D', class {
+        moveTo() {}
+        lineTo() {}
+        bezierCurveTo() {}
+        quadraticCurveTo() {}
+      });
+      const centers = lots(4);
+      const vale = valley(centers, seed, 'agent-hub');
+      const { plants } = planting(vale, centers, seed);
+      const scenery = landscape(centers, seed);
+      const trees = scenery.getObjectsByProperty('name', species);
+      expect(trees.length).toBeGreaterThan(0);
+      for (const tree of trees) {
+        const plant = plants.find(p => p.x === tree.position.x && p.z === tree.position.z);
+        expect(plant?.form).toBe('native');
+        expect(tree.position.y).toBeCloseTo(plant!.y - 0.1 * plant!.scale);
+        expect(tree.scale.y * 3.72).toBeLessThanOrEqual(3 * plant!.scale);
+      }
+      const draws = scenery.children.filter(child => child instanceof T.InstancedMesh);
+      expect(draws.length).toBeLessThanOrEqual(18);
+      expect(draws.reduce((sum, draw) => sum + draw.count, 0)).toBeLessThan(9000);
+      dispose(scenery);
+      vale.surface.dispose();
+    },
+  );
 
   it('builds the valley once, in a few batched draws, and schedules nothing', () => {
     const timers = {

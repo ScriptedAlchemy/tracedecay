@@ -9,7 +9,6 @@ import { surface } from './surfaces.ts';
 vi.mock('./paint.ts', async (original) => ({
   ...(await original<typeof import('./paint.ts')>()),
   leaves: () => new T.Texture(),
-  shingles: () => new T.Texture(),
   paper: () => ({
     c: {
       beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {},

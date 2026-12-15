@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -143,6 +143,42 @@ describe('Session transcript drill-down', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Read turn' }));
     expect(document.activeElement?.getAttribute('data-message')).toBe('second turn');
     expect(document.activeElement?.textContent).toContain('body not held by the store (offloaded)');
+  });
+
+  it('keeps a paused turn through a refused read and only refreshes the current transcript head', async () => {
+    vi.useFakeTimers();
+    try {
+      const turn = message('paused turn');
+      const first = fixtureEnvelope(sessionPage({ messages: [message('earlier'), turn] }));
+      const resumed = fixtureEnvelope(sessionPage({ messages: [turn, message('later')], next_cursor: 'page-two' }), 'partial');
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(Response.json(first))
+        .mockResolvedValueOnce(Response.json(fixtureEnvelope(null, 'locked')))
+        .mockResolvedValueOnce(Response.json(resumed))
+        .mockResolvedValueOnce(Response.json(fixtureEnvelope(sessionPage())));
+      vi.stubGlobal('fetch', fetchMock);
+      renderWith(<SessionTranscript sessionId="claude:035c8f3c" />);
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      await advance(50);
+      fireEvent.click(screen.getByRole('button', { name: 'Next turn' }));
+      await advance(30_000);
+      expect(screen.getByText('Locked')).toBeTruthy();
+      expect(screen.queryByText('paused turn')).toBeNull();
+      await advance(30_000);
+      const slider = screen.getByRole('slider', { name: 'Scrub transcript' });
+      expect(slider.getAttribute('aria-valuetext')).toContain('paused turn');
+      expect(slider.getAttribute('aria-valuetext')).toContain('Turn 1 / 2');
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+      await advance(50);
+      expect(screen.getByText('first cursor page')).toBeTruthy();
+      await advance(65_000);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('follows opaque cursors forward and its cursor stack backward', async () => {

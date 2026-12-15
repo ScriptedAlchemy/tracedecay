@@ -100,6 +100,19 @@ export interface Hit {
   readonly raw: Record<string, unknown>;
 }
 
+// A row number belongs to one response. Only reopen an inspector when the
+// same record comes back, even if a different record now occupies its rank.
+export function hitAddress(hit: Hit): string | null {
+  const row = hit.raw;
+  const field = hit.lane === 'code' ? 'id' : hit.lane === 'knowledge' ? 'fact_id'
+    : row.message_id != null ? 'message_id' : 'node_id';
+  const id = row[field];
+  if (typeof id !== 'string' || !id.trim()) return null;
+  return JSON.stringify(hit.lane === 'sessions'
+    ? [hit.lane, field, id, row.session_id, row.source ?? row.provider]
+    : [hit.lane, id]);
+}
+
 function str(row: Record<string, unknown>, key: string): string | undefined {
   const value = row[key];
   if (value == null) return undefined;
@@ -154,7 +167,7 @@ function symbolHits(
       orderLabel,
       title: name,
       titleField,
-      ...(file ? { context: line == null ? file : `${file}:${line}` } : {}),
+      ...(file ? { context: line == null ? file : `${file}:${line + 1}` } : {}),
       contextFields: file ? (line == null ? ['file_path'] : ['file_path', 'start_line']) : [],
       ...(body && bodyField ? { body, bodyField } : {}),
       ...(kind ? { facet: kind } : {}),

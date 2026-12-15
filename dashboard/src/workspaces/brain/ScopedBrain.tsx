@@ -98,7 +98,9 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
   );
   const doctor = useDoctorFindings({ refetchInterval: false, staleTime: 60_000 });
 
-  const graph = envelopePayload(subgraph.data);
+  const graphEnvelope = subgraph.data?.outcome === 'envelope' ? subgraph.data.envelope : undefined;
+  const graphStale = graphEnvelope?.freshness.state === 'stale' || graphEnvelope?.domain_state === 'stale';
+  const graph = graphStale ? undefined : graphEnvelope?.payload;
   const nodes = useMemo(
     () =>
       (graph?.nodes ?? []).map((node) => ({
@@ -107,7 +109,7 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
         kind: node.kind,
         degree: node.degree ?? undefined,
         file: node.file_path,
-        line: node.start_line,
+        line: node.start_line == null ? null : node.start_line + 1,
       })),
     [graph],
   );
@@ -157,6 +159,8 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
         ? `${name}: the read failed${read.data.detail ? ` (${read.data.detail})` : ''}.`
         : null;
   const unmeasured = [
+    readAbsence('Symbol slice', subgraph),
+    graphStale ? 'The symbol slice is stale. Refresh the graph before selecting a symbol.' : null,
     readAbsence('Graph totals and symbol kinds', overview),
     readAbsence('Memory', memoryStatus),
     readAbsence('Analytics', analytics),
@@ -200,6 +204,7 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
       >
         {(envelope) => {
           const slice = envelope.payload;
+          if (graphStale) return <CenteredState title="The symbol slice is stale" kind="stale" />;
           return nodes.length > 0 ? (
             <ScopedField
               variant={fieldView}
@@ -307,7 +312,7 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
         <div className="min-w-0">
           <h2 className="break-all text-sm">{selection.name ?? selection.qualified_name ?? selection.id}</h2>
           <p className="break-all font-mono text-xs text-text-secondary">{selection.file_path}
-            {selection.file_path && selection.start_line != null ? ` · L${selection.start_line}` : null}
+            {selection.file_path && selection.start_line != null ? ` · L${selection.start_line + 1}` : null}
           </p>
         </div>
         <button type="button" className="td-hit shrink-0" aria-label="Clear symbol focus" onClick={() => setPinned(null)}>×</button>

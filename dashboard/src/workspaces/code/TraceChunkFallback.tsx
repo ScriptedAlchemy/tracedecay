@@ -7,8 +7,7 @@ import type { TraceFocus } from './TraceView.tsx';
  * What stands in the list slot while the trace chunk is being fetched.
  *
  * Its geometry matches `TraceView`, but it never sketches a field or a numeric
- * reading: no neighbour request has been issued yet. The chosen focus is the
- * only domain fact already in hand.
+ * reading. The inspector may already have requested the first hop.
  */
 export function TraceChunkFallback({
   focus,
@@ -39,9 +38,7 @@ export function TraceChunkFallback({
           role="status"
           className="px-2.5 py-2 text-2xs leading-relaxed text-state-loading"
         >
-          loading the trace view, the code for this surface is still arriving. No
-          call edge has been requested yet, so nothing here is an empty
-          neighbourhood, a zero or a settled field.
+          Loading the trace view. The neighbourhood is not displayed yet.
         </p>
       </div>
     </div>

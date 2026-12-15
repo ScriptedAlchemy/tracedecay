@@ -5,6 +5,7 @@ import { seriesLineStyle, seriesSwatchClass } from '../../viz/chart/series.ts';
 import { cn } from '../../ui/cn.ts';
 import { Corners } from '../../ui/instrument.tsx';
 import {
+  dailyCoverageNote,
   formatShare,
   formatUsd,
   formatUtcDay,
@@ -133,7 +134,7 @@ export function ProviderSpendField({
             >
               {ledger.usageEvents === 0
                 ? 'no usage observations in this range, an empty series, not a zero bill'
-                : 'usage was observed but none of it carries a timestamp, so there is no dated series to draw'}
+                : 'No daily buckets were returned for this range.'}
             </div>
           )}
           <SeriesDisclosure ledger={ledger} series={series} />
@@ -159,6 +160,8 @@ function SeriesDisclosure({
   series: SpendSeries | null;
 }) {
   const notes: string[] = [];
+  const coverage = dailyCoverageNote(ledger, series?.usageEvents ?? 0);
+  if (coverage) notes.push(coverage);
   if (series) {
     notes.push(`${series.days.length.toLocaleString()} UTC day buckets, aggregated by the daemon`);
     if (series.unpricedBuckets > 0) {

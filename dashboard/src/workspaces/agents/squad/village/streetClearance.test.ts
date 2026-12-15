@@ -16,7 +16,6 @@ vi.mock('./paint.ts', async (importOriginal) => ({
     dab() {}, wash: () => '#ffffff', finish: () => new T.Texture(),
   }),
   leaves: () => new T.Texture(),
-  shingles: () => new T.Texture(),
 }));
 
 type Part = { mesh: T.Mesh; shape: OBB; bounds: T.Box3 };

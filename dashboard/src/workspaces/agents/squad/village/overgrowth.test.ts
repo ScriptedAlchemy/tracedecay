@@ -12,7 +12,6 @@ import type { Wear } from './wear.ts';
 vi.mock('./paint.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof paint>()),
   leaves: vi.fn(() => new T.Texture()),
-  shingles: vi.fn(() => new T.Texture()),
 }));
 
 const styles: HomeStyle[] = ['glasshouse', 'mill', 'observatory', 'library', 'forge', 'cottage'];

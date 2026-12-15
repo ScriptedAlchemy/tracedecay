@@ -19,7 +19,7 @@ const CAPACITY = 10;
 
 // Graph metadata preserves zero-based parser rows. The instrument shows
 // editor line numbers without changing the indexed evidence or its IDs.
-export function editorLocation(node: Pick<GraphNodeV1, 'file_path' | 'start_line' | 'end_line'>) {
+export function editorLocation(node: Partial<Pick<GraphNodeV1, 'file_path' | 'start_line' | 'end_line'>>) {
   return locationLabel({
     file_path: node.file_path,
     start_line: node.start_line == null ? null : node.start_line + 1,

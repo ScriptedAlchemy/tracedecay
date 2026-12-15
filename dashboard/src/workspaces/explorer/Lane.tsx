@@ -252,12 +252,15 @@ function LaneBody({
             : `Loading ${spec.browseLabel}.`,
         };
       case 'ready':
+        if (!read.hits.length && (read.unreadableRows || read.coverageNote || (read.reportedTotal ?? 0) > 0)) {
+          return { title: 'No readable rows on this page', body: read.coverageNote ?? 'The response did not provide any rows this view could show.' };
+        }
         return laneHits(read).length === 0
           ? {
               title: 'Served empty',
               body: searching
                 ? `${spec.label} answered and found no rows for "${query}". This is the source's own answer, not a gap.`
-                : `The overview answered with no rows: nothing is indexed here yet.`,
+                : `The overview returned no rows.`,
             }
           : {
               title: 'Nothing under this pivot',

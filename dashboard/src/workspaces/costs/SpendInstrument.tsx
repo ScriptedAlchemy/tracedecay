@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { SavingsProviderUsageAttributionV1 } from '../../contracts/generated.ts';
 import { Stage } from '../../viz/scene/Stage.tsx';
-import { formatUsd, type ProviderLedger } from './attribution.ts';
+import { dailyCoverageNote, formatUsd, type ProviderLedger } from './attribution.ts';
 import { contributions, exactReading, scaleLimit, type Measure, type Pivot } from './contributions.ts';
 import { drawGauges } from './gauges.ts';
 import './instrument.css';
@@ -27,8 +27,7 @@ export function SpendInstrument({
   const rows = useMemo(() => contributions(ledger, usage, pivot, scope), [ledger, usage, pivot, scope]);
   const limit = useMemo(() => scaleLimit(rows, measure), [rows, measure]);
   const id = pivot === 'provider' ? selected : detail;
-  const match = id === null ? 0 : rows.findIndex((row) => row.id === id);
-  const position = pivot === 'provider' ? match : Math.max(0, match);
+  const position = id === null ? 0 : rows.findIndex((row) => row.id === id);
   const current = rows[position];
   const pick = (key: string) => {
     if (pivot === 'provider') onSelect(key);
@@ -44,7 +43,11 @@ export function SpendInstrument({
     else onSelect(null);
   };
   const scopeRow = ledger.rows.find((row) => row.provider === scope);
-  const undated = scope === null ? ledger.undatedEvents : scopeRow?.undatedEvents;
+  const population = scope === null ? ledger : scopeRow;
+  const undated = population?.undatedEvents;
+  const dayNote = pivot === 'day' && population
+    ? dailyCoverageNote(population, rows.reduce((sum, row) => sum + row.events, 0))
+    : null;
   const name = (row: (typeof rows)[number]) =>
     pivot === 'provider' ? row.provider : `${row.provider} · ${row.name}`;
   if (ledger.usageEvents === 0) {
@@ -128,12 +131,14 @@ export function SpendInstrument({
               </button>
             </div>
             <div aria-live="polite" aria-atomic="true" className="costs-reading">
+              {!current && <strong>Selection outside the current reading</strong>}
               {current && (
                 <>
                   <strong>{name(current)}</strong>
                   {exactReading(current)}
                 </>
               )}
+              {dayNote && <> · {dayNote}</>}
               {pivot === 'day' && !!undated && <> · {undated.toLocaleString()} undated events omitted</>}
             </div>
             {current && selected !== current.provider && (
@@ -145,7 +150,7 @@ export function SpendInstrument({
         </>
       ) : (
         <div className="costs-quiet" role="status">
-          {pivot === 'day' ? 'No dated usage in this scope.' : 'No model rows in this scope.'}
+          {dayNote ?? (pivot === 'day' ? 'No daily buckets in this scope.' : 'No model rows in this scope.')}
         </div>
       )}
     </section>

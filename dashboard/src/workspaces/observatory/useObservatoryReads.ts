@@ -23,6 +23,7 @@ import {
   adoptionSummary,
   analyticsSummary,
   budgetsSummary,
+  disclosedResult,
   doctorSummary,
   findingsSummary,
   hooksSummary,
@@ -68,7 +69,7 @@ function evidenceRead<T>(query: {
   data: EnvelopeResult<T> | undefined;
   dataUpdatedAt: number;
 }): EvidenceRead<T> {
-  return { pending: query.isPending, result: query.data, updatedAtMs: query.dataUpdatedAt };
+  return { pending: query.isPending, result: disclosedResult(query.data), updatedAtMs: query.dataUpdatedAt };
 }
 
 type RawReads = Pick<
@@ -189,13 +190,13 @@ export function useObservatoryReads(): ObservatoryReads {
     ...reads,
     accounting: {
       observatory: {
-        result: observatory.data,
+        result: reads.observatory.result,
         pending: observatory.isPending,
         refreshing: observatory.isFetching,
         refresh: () => void observatory.refetch(),
       },
       diagnostics: {
-        result: diagnostics.data,
+        result: reads.diagnostics.result,
         pending: diagnostics.isPending,
         refreshing: diagnostics.isFetching,
         refresh: () => void diagnostics.refetch(),
