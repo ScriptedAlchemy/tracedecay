@@ -6,7 +6,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import { McpSchema } from 'effect/ai';
 import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/feature-server';
-import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { comparePeerActivity, peerActivity } from '../src/peerActivity.ts';
 import { decode, peerFixture, target } from './peerActivityFixture.mjs';
 
@@ -128,20 +128,54 @@ acrossHosts('fails stale local evidence before querying the peer', fixture => Ef
   assert.deepEqual(fixture.requests, []);
 }), { staleEvidence: true });
 
-test('refuses a malformed payload even when the invocation API supplies it directly', async () => {
+function compare({ workspace = {}, page = () => ({}), reply = () => peer } = {}) {
+  const scope = { environmentId: 'local', projectId: 'project', threadId: target.threadId };
   const input = Schema.decodeUnknownSync(comparePeerActivity.input)(target);
-  const failure = await Effect.runPromise(peerActivity.handle(input).pipe(
+  return Effect.runPromise(peerActivity.handle(input).pipe(
     Effect.provideService(FeatureInvocation, {
-      scope: { environmentId: 'local' },
+      scope,
       listPeers: () => Effect.succeed([{ environmentId: target.environmentId, label: 'Fixture' }]),
-      readPeer: () => Effect.succeed({ ...peer, revision: '' }),
+      readPeer: () => Effect.sync(reply),
     }),
     Effect.provideService(FeatureEvidence, {
-      readWorkspace: Effect.succeed({ revision: local.revision }),
-      query: () => Effect.succeed({ items: [], completeness: 'complete' }),
+      readWorkspace: Effect.sync(() => ({ scope, revision: local.revision, ...workspace })),
+      query: ({ kind, revision }) => Effect.succeed({
+        items: Array.from({ length: local.counts[kind + 's'] }, (_, n) => ({ id: String(n) })),
+        revision, completeness: 'complete', nextCursor: null, ...page(kind),
+      }),
     }),
-    Effect.flip,
   ));
-  assert.ok(failure instanceof FeatureDomainReadError);
-  assert.equal(failure.reason, 'incompatible');
+}
+
+test('refuses a malformed payload even when the invocation API supplies it directly', async () => {
+  await assert.rejects(compare({ reply: () => ({ ...peer, revision: '' }) }),
+    error => error instanceof FeatureDomainReadError && error.reason === 'incompatible');
+});
+
+test('rejects mixed local revisions and inconsistent counts before querying the peer', async () => {
+  for (const kind of ['message', 'run']) {
+    for (const [change, reason] of [
+      [{ revision: 'other' }, 'stale'],
+      [{ nextCursor: 'more' }, 'internal'],
+      [{ items: [{ id: 'one' }, { id: 'one' }] }, 'internal'],
+    ]) {
+      await assert.rejects(compare({
+        page: current => current === kind ? change : {},
+        reply: () => assert.fail('Invalid local evidence must stop before forwarding'),
+      }), error => error instanceof FeatureEvidenceError && error.reason === reason);
+    }
+  }
+});
+
+test('discards peer comparisons if the local scope or revision changes while waiting', async () => {
+  assert.deepEqual(await compare(), { local, peer });
+  for (const [change, reason] of [
+    [{ revision: 'new' }, 'stale'],
+    [{ scope: { environmentId: 'local', projectId: 'other', threadId: target.threadId } }, 'invalid-scope'],
+    [{ projectArchived: true }, 'invalid-scope'],
+  ]) {
+    const workspace = {};
+    await assert.rejects(compare({ workspace, reply: () => { Object.assign(workspace, change); return peer; } }),
+      error => error instanceof FeatureEvidenceError && error.reason === reason);
+  }
 });

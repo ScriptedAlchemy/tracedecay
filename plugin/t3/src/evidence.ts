@@ -2,7 +2,7 @@ import { toolActivity } from './toolActivity.ts';
 import {
   OrchestrationV2AppThreadJson, OrchestrationV2ExecutionNodeJson,
   OrchestrationV2ProviderThreadJson, OrchestrationV2RuntimeRequestJson,
-  OrchestrationV2SubagentJson, type ThreadId,
+  OrchestrationV2SubagentJson, RunId, ThreadId, TurnItemId,
 } from '@t3tools/contracts';
 import {
   FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind,
@@ -20,16 +20,20 @@ import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
 import { checkoutHistory, threadCheckout, threadLinkedWork } from './threadWork.ts';
 
+const itemIdentity = { id: TurnItemId, threadId: ThreadId, runId: Schema.NullOr(RunId) };
 const itemInfo = Schema.Union([Schema.Struct({
+  ...itemIdentity,
   type: Schema.Literal('approval_request'),
   requestId: Schema.String,
   reason: Schema.optionalKey(Schema.String),
   prompt: Schema.optionalKey(Schema.String),
 }), Schema.Struct({
+  ...itemIdentity,
   type: Schema.Literal('user_input_request'),
   requestId: Schema.String,
   questions: Schema.Array(Schema.Struct({ question: Schema.String })),
 }), Schema.Struct({
+  ...itemIdentity,
   type: Schema.String,
 })]);
 const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.formatIso(date);
@@ -177,7 +181,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
 ) {
   const workspace = yield* source.readWorkspace;
   const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } = workspace;
-  if (threadDeleted || projectDeleted || threadArchived || scope.threadId !== threadId ||
+  if (threadDeleted || projectDeleted || threadArchived || workspace.projectArchived || scope.threadId !== threadId ||
     (project && (scope.environmentId !== project.environmentId || scope.projectId !== project.projectId))) {
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
@@ -219,35 +223,52 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return json;
   });
   let truncatedChildren = false;
-  const read = Effect.fn('TraceDecay.read')(function* <S extends Schema.ConstraintDecoder<unknown, never>>(
+  const read = Effect.fn('TraceDecay.read')(function* <S extends Schema.ConstraintDecoder<{ readonly id: string }, never>>(
     kind: FeatureEvidenceKind, schema: S, activeOnly: boolean,
   ) {
     const decode = Schema.decodeEffect(Schema.fromJsonString(schema));
-    const records: Array<S['Type']> = [];
+    const records = new Map<string, S['Type']>();
+    const cursors = new Set<string>();
     let cursor: string | null = null;
     let remaining = 200;
     do {
+      const limit = Math.min(100, remaining);
       const page: FeatureEvidencePage = yield* source.query({
-        kind, revision, limit: 100, ...(activeOnly ? { activeOnly: true } : {}),
+        kind, revision, limit, ...(activeOnly ? { activeOnly: true } : {}),
         ...(cursor === null ? {} : { cursor }),
       });
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      if (page.items.length > limit) return yield* new FeatureEvidenceError({ reason: 'internal' });
       for (const item of page.items) {
         if (item.characters > maxRecordCharacters) {
           gaps.add('An oversized source record was omitted.');
           continue;
         }
         const json = yield* jsonFor(kind, item.id, kind === 'turn-item' ? requestItemType : undefined);
-        if (json !== null) records.push(yield* decode(json));
+        if (json === null) continue;
+        const record = yield* decode(json);
+        if (record.id !== item.id || ('threadId' in record && record.threadId !== threadId) ||
+            ('runId' in record && record.runId !== item.runId)) {
+          gaps.add(`Some ${kind} records did not match their source identity.`);
+          continue;
+        }
+        records.set(item.id, record);
       }
       cursor = page.nextCursor;
+      if ((page.completeness === 'complete') !== (cursor === null) ||
+          (cursor !== null && (!page.items.length || cursors.has(cursor)))) {
+        gaps.add(`Some ${kind} records lacked a valid continuation.`);
+        if (kind === 'subagent' && !activeOnly) truncatedChildren = true;
+        return [...records.values()];
+      }
+      if (cursor !== null) cursors.add(cursor);
       remaining -= page.items.length;
     } while (cursor !== null && remaining > 0);
     if (cursor !== null) {
       gaps.add('A thread has additional records beyond the display limit.');
       if (kind === 'subagent' && !activeOnly) truncatedChildren = true;
     }
-    return records;
+    return [...records.values()];
   });
   const readHistory = Effect.fn('TraceDecay.readHistory')(function* <Item extends FileItem | ToolItem>(
     filter: 'file-changes' | 'finished-tools', label: 'file' | 'tool',
@@ -590,7 +611,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (operations.some((operation) => operation.actorId === null)) gaps.add('Some operations have no known actor.');
   const deliveries = yield* readDeliveries(source, threadId, revision, gaps);
   const latest = yield* source.readWorkspace;
-  if (latest.revision !== revision || latest.threadArchived || latest.threadDeleted || latest.projectDeleted ||
+  if (latest.revision !== revision || latest.threadArchived || latest.projectArchived || latest.threadDeleted || latest.projectDeleted ||
     latest.scope.threadId !== threadId || latest.scope.environmentId !== scope.environmentId ||
     latest.scope.projectId !== scope.projectId || latest.cwd !== workspace.cwd ||
     latest.workspaceRoot !== workspace.workspaceRoot || latest.worktreePath !== workspace.worktreePath)

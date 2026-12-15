@@ -114,7 +114,7 @@ export async function peerFixture(options = {}) {
               const total = input.kind === 'message' ? (remote ? 101 : 3) : (remote ? 2 : 1);
               const count = Math.min(input.limit, total);
               return {
-                revision, completeness: count < total ? 'more' : 'complete',
+                revision, completeness: count < total ? 'more' : 'complete', nextCursor: count < total ? 'next' : null,
                 items: Array.from({ length: count }, (_, id) => ({ id, text: 'synthetic private text' })),
               };
             }),

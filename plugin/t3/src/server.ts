@@ -195,6 +195,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   }) as const;
   const readWindow = Effect.fn('TraceDecay.readWindow')(function* (start: string | null) {
     const members = new Map<ThreadId, 'present' | 'removed'>();
+    const visited = new Set<string>();
     let next = start;
     while (true) {
       const page = yield* evidence.readChanges({ limit: 100, ...(next ? { cursor: next } : {}) });
@@ -203,6 +204,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       }
       if (members.size || page.completeness === 'resync-required') progress.state = 'updating';
       if (page.completeness !== 'more') return { page, members };
+      if (!page.cursor || page.cursor === start || visited.has(page.cursor))
+        return yield* new FeatureEvidenceError({ reason: 'stale' });
+      visited.add(page.cursor);
       next = page.cursor;
     }
   });
@@ -221,7 +225,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
       }
     }
-    if (rebuild || members.size > 0) {
+    // An empty window can advance past other projects' events. Persist that
+    // progress so a restart does not replay the window or hit a pruned cursor.
+    if (rebuild || members.size > 0 || cursor !== page.cursor) {
       let changes: Change[] = [];
       let reset = rebuild;
       let bytes = 0;
