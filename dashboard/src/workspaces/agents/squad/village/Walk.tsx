@@ -254,7 +254,12 @@ export function GuidedWalk({
       }
       const forward = Number(pressed.has('ArrowUp')) - Number(pressed.has('ArrowDown'));
       const right = Number(pressed.has('ArrowRight')) - Number(pressed.has('ArrowLeft'));
-      const next = advance(road, pose, forward, right, (now - last) / 1000);
+      // Walk a slow frame in short steps so each one observes the railings.
+      // Drop older time after a stall and paint only the resulting pose.
+      let next = pose;
+      for (let ms = Math.min(320, now - last); ms > 0; ms -= 80) {
+        next = advance(road, next, forward, right, ms / 1000);
+      }
       last = now;
       if (next === pose) return;
       phase += Math.hypot(next.distance - pose.distance, next.side - pose.side) * 135;

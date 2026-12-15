@@ -147,6 +147,24 @@ it('leaves letter keys and shortcuts alone and stops immediately when the walker
   expect(bookmark.pose).toEqual(last);
 });
 
+it('keeps a held key moving through slow paints without replaying a long stall', () => {
+  const { region, step, bookmark, graphics } = mount();
+  vi.spyOn(window.performance, 'now').mockReturnValue(1000);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const first = bookmark.pose!.distance;
+  graphics.step.mockClear();
+  step(1240);
+  expect(bookmark.pose!.distance - first).toBeCloseTo(0.235 * 0.24, 6);
+  expect(graphics.step).toHaveBeenCalledOnce();
+  const beforeStall = bookmark.pose!.distance;
+  step(6240);
+  expect(bookmark.pose!.distance - beforeStall).toBeCloseTo(0.235 * 0.32, 6);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  const stopped = bookmark.pose;
+  step(7000);
+  expect(bookmark.pose).toBe(stopped);
+});
+
 it('uses arrow keys to choose a road, walks to its gate and preserves the step through refresh', () => {
   const { region, bookmark, step, visit, props, rerender, unmount, frames } = mount();
   const first = bookmark.pose!.path;

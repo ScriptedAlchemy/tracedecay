@@ -90,14 +90,17 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
   return { at, facing, angle: ground.angle };
 }
 
-export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage, wake?: () => void,
-  streetReady?: (available: boolean) => void, kit?: StreetKit) {
+export function coastalScene(
+  surface: { renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean },
+  front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
+) {
+  const { renderer, seed, kit, singlePass } = surface;
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
   light.target.position.set(2, 0, -7);
   light.position.set(15, 11, 2);
-  light.castShadow = true;
+  light.castShadow = !singlePass;
   light.shadow.mapSize.set(2048, 2048);
   light.shadow.bias = -0.00019;
   light.shadow.normalBias = 0.008;
@@ -110,10 +113,10 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   scene.background = sky;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
-    wake?.();
+    wake();
   }
   const { shop, flow, streets } = district(scene, front, seed, available => {
-    streetReady?.(available);
+    streetReady(available);
     redraw();
   }, kit);
   const channel = new T.Box3(
@@ -123,7 +126,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   const frustum = new T.Frustum();
   const projection = new T.Matrix4();
   const town = group(scene);
-  const water = canal();
+  const water = canal(!singlePass);
   scene.add(water);
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
@@ -187,7 +190,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
     interior = { view, group: workshop };
   }
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-  if (wake) reduced.addEventListener('change', wake);
+  reduced.addEventListener('change', wake);
   renderer.shadowMap.needsUpdate = true;
   return {
     updateDistrict(sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
@@ -347,7 +350,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       return port.sailing;
     },
     close() {
-      if (wake) reduced.removeEventListener('change', wake);
+      reduced.removeEventListener('change', wake);
       water.removeFromParent();
       water.geometry.dispose();
       water.dispose();

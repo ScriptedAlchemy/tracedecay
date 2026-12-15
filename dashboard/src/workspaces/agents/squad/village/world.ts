@@ -54,10 +54,16 @@ export function mountWorld(
   let neutral = false;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
-  renderer.shadowMap.enabled = true;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  // On software WebGL, the shadow and reflection passes can block input for
+  // seconds. Keep the same geometry and camera, and draw the town once.
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  const singlePass = !!info && /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(
+    gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
+  );
+  renderer.shadowMap.enabled = !singlePass;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
-  const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
   const kit = transfer?.kit ?? streetKit();
   kit.onReady(wake);
@@ -333,7 +339,7 @@ export function mountWorld(
       far: bound + 80,
     });
     sun.shadow.camera.updateProjectionMatrix();
-    renderer.shadowMap.enabled = !!streetView || level === 'home';
+    renderer.shadowMap.enabled = !singlePass && (!!streetView || level === 'home');
     renderer.shadowMap.needsUpdate = true;
   }
   function liveGoal(c: Citizen, travel: boolean): Stance {
@@ -424,6 +430,17 @@ export function mountWorld(
     schedule();
   }
   let streetView: (() => void) | undefined;
+  // Let the controls mount and paint before submitting a software frame.
+  const initialPaints = singlePass ? 2 : 0;
+  let warmup = initialPaints;
+  function yieldForInput(now: number, elapsedMs: number) {
+    // On software renderers a draw can occupy several seconds. Reserve a
+    // quarter of that time for input, bounded so the view still advances.
+    // The frame timestamp predates layout and asset work in this same paint.
+    yieldUntil = singlePass
+      ? performance.now() + T.MathUtils.clamp(elapsedMs / 4, overviewInterval, 600)
+      : now + overviewInterval;
+  }
   function schedule() {
     if (!closed && !frame && w && h && visible && !doc.hidden) frame = requestAnimationFrame(draw);
   }
@@ -455,17 +472,26 @@ export function mountWorld(
       gl.deleteSync(fence);
       fence = null;
       // An overloaded GPU can consume every paint with back-to-back draws.
-      // Leave one overview interval for input before submitting the next frame.
-      if (!streetView && elapsedMs > 2 * overviewInterval) yieldUntil = now + overviewInterval;
+      // Keep the controls responsive while walking as well as on the map.
+      if (elapsedMs > 2 * overviewInterval) yieldForInput(now, elapsedMs);
     }
-    if (!streetView && now < yieldUntil) {
+    if (streetView && !changed) return;
+    if (warmup) {
+      warmup--;
+      yieldForInput(now, elapsedMs);
+    }
+    if (now < yieldUntil) {
       schedule();
       return;
     }
     neutral = false;
     if (streetView) {
+      last = now;
+      changed = false;
       streetView();
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      // Check completion promptly so time spent idle isn't counted as GPU work.
+      if (fence) schedule();
       return;
     }
     const moving = aim.distanceTo(target) + Math.abs(span - width) > 0.003;
@@ -818,7 +844,9 @@ export function mountWorld(
     w = canvas.clientWidth;
     h = canvas.clientHeight;
     if (!w || !h) return;
-    const ratio = Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h));
+    const ratio = singlePass
+      ? Math.min(window.devicePixelRatio, 1, 720 / Math.max(w, h))
+      : Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h));
     // Even assigning the same canvas dimensions discards the last WebGL frame.
     if (!transfer || canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
         renderer.getPixelRatio() !== ratio) {
@@ -844,13 +872,16 @@ export function mountWorld(
     // Keep one WebGL context and the map camera while the street owns the canvas.
     streets(redraw: () => void) {
       streetView = redraw;
-      renderer.shadowMap.enabled = true;
+      warmup = initialPaints;
+      renderer.shadowMap.enabled = !singlePass;
       return {
-        renderer, seed, wake, kit,
+        renderer, seed, wake, kit, singlePass,
         release(outdoors = false) {
           neutral = outdoors;
           streetView = undefined;
-          renderer.shadowMap.enabled = level === 'home';
+          warmup = 0;
+          yieldUntil = 0;
+          renderer.shadowMap.enabled = !singlePass && level === 'home';
           renderer.shadowMap.needsUpdate = true;
           wake();
         },

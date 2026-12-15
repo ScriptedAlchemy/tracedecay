@@ -69,7 +69,7 @@ function streetGraphics(world: World, front: Frontage, ready: (available: boolea
         if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 85);
       });
       // An asynchronously completed room can change the camera without a step.
-      scene = coastalScene(surface.renderer, surface.seed, front, position, ready, surface.kit);
+      scene = coastalScene(surface, front, position, ready);
       if (interior) scene.room(interior, feedback);
       return scene.updateDistrict(sites, links);
     },
