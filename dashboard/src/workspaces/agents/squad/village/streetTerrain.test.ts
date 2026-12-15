@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { avenue, departingLane, districtPlaces, districtRoute, streetHeight, surveySize } from './coastalDistrict.ts';
+import { avenue, departingLane, districtPlaces, districtRoute, laneSpacing, streetHeight, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v } from './models.ts';
 import { river } from './springRoutes.ts';
@@ -94,15 +94,30 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
     }
     expect(down(site.x, site.z)?.point.y).toBeCloseTo(site.y);
     const roots: T.Vector3[] = [];
+    const orchardRoots: T.Vector3[] = [];
+    const turf: T.Object3D[] = [];
     scene.traverse(part => {
-      if (!(part instanceof T.InstancedMesh) || part.material.name !== 'bramblewick-timber') return;
+      if (!(part instanceof T.InstancedMesh)) return;
+      if (part.material.name === 'bramblewick-earth') turf.push(part);
+      if (part.material.name !== 'bramblewick-timber') return;
       for (let i = 0; i < part.count; i++) {
         const matrix = new T.Matrix4();
         part.getMatrixAt(i, matrix);
-        if (new T.Vector3().setFromMatrixScale(matrix).x < 0.1) continue;
+        const radius = new T.Vector3().setFromMatrixScale(matrix).x;
+        if (part.parent?.name === 'orchard-terraces') {
+          // Orchard beams are centered, while meadow trunks start at their base.
+          if (radius > .13) orchardRoots.push(v(0, -.5, 0).applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
+          continue;
+        }
+        if (radius < 0.1) continue;
         roots.push(v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
       }
     });
+    expect(orchardRoots.length).toBeGreaterThan(0);
+    for (const root of orchardRoots) {
+      const soil = down(root.x, root.z, turf)!;
+      expect(soil.point.y - root.y).toBeCloseTo(.03, 3);
+    }
     expect(roots.length).toBeGreaterThan(0);
     for (const root of roots) {
       const soil = down(root.x, root.z, slopes)!;
@@ -111,6 +126,32 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
     }
     streets.update([], []);
     expect(hills()).toHaveLength(0);
+  } finally {
+    close();
+  }
+});
+
+it('replaces a vacant orchard across a section boundary with the newly surveyed street', () => {
+  const { scene, streets, site, paving, focus, down, close } = walk(2);
+  try {
+    // Lane 56 starts a section. The vacant strip at 45 belongs to its neighbor.
+    const lane = site.lane - laneSpacing;
+    focus(lane);
+    const soil = scene.getObjectsByProperty('name', 'street-hillside');
+    const beds = () => scene.getObjectsByProperty('name', 'orchard-bed')
+      .filter(bed => Math.abs(bed.getWorldPosition(v()).z - lane) < laneSpacing / 2 &&
+        bed.getWorldPosition(v()).x < avenue);
+    expect(beds().length).toBeGreaterThan(0);
+    const first = beds()[0]!;
+    streets.update([{ ...departingLane(site), label: 'Renamed' }], []);
+    focus(lane);
+    expect(beds()[0]).toBe(first);
+    const next = { ...site, lane, y: streetHeight(lane), z: site.z - laneSpacing };
+    streets.update([departingLane(site), { ...departingLane(next), key: 'neighbor' }], []);
+    focus(lane);
+    expect(beds()).toHaveLength(0);
+    expect((down(site.x, lane)?.object as T.Mesh).material).toBe(paving);
+    expect(scene.getObjectsByProperty('name', 'street-hillside')).toContain(soil.at(-1));
   } finally {
     close();
   }

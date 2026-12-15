@@ -147,7 +147,8 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   const doorstep = MathUtils.smoothstep(site.x + 1 - at.x, 0, .5)
     * MathUtils.smoothstep((at.z - site.lane) * site.side, 0, turn);
   const narrow = MathUtils.smoothstep(1.22 - aspect, 0, .76);
-  const angle = yaw + (look?.yaw ?? 0) * .55;
+  // Approach the sign at a slight angle so the walker leaves the door visible.
+  const angle = yaw + site.side * (.44 - narrow * .22) * doorstep + (look?.yaw ?? 0) * .55;
   const back = 3.26;
   const camera = {
     x: MathUtils.lerp(view.x, at.x - Math.sin(angle) * back, doorstep),

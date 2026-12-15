@@ -4,6 +4,8 @@ import { avenue, laneSpacing, streetHeight, streetStyle, type DistrictSite } fro
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, beam, box, dispose, group, panel, v } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
+import { brush } from './paint.ts';
+import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
 import { streetTerrain } from './streetTerrain.ts';
 
@@ -54,12 +56,22 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
   if (side > 0) house.rotation.y = Math.PI;
   const style = streetStyle(site);
   if (!site.facade) parcelSign(house, key, project?.label ?? site.label.split('/').at(-1)!, !!site.warning);
+  const random = brush(stamp);
+  const timber = random() < .48;
   for (const sign of [-1, 1]) {
-    box(house, '#a18c70', sign * 1.46, 0.13, 1.73, 0.74, 0.26, 0.48);
-    for (let i = 0; i < 7; i++) {
-      const x = sign * 1.46 + (i - 3) * 0.094;
-      ball(house, i % 2 ? '#669244' : '#49714a', x, 0.31, 1.73, 0.14, 0.12, 0.17);
-      ball(house, (stamp + i) % 2 ? '#ffd47a' : '#f98586', x, 0.4 + Math.sin(i) * 0.04, 1.79, 0.055);
+    const tub = group(house, sign * 1.46, 0, 1.73);
+    const height = .2 + random() * .1;
+    box(tub, timber ? '#875035' : '#ad9076', 0, height / 2, 0, .76, height, .42);
+    box(tub, timber ? '#b27449' : '#d6b998', 0, height, 0, .81, .065, .47);
+    box(tub, '#57372a', 0, height + .034, 0, .69, .025, .36);
+    for (const x of [-.28, .28]) {
+      box(tub, timber ? '#453b39' : '#927361', x, height / 2, .212, .045, height, .025);
+    }
+    for (let i = -1; i <= 1; i++) {
+      const plant = meadowClump(tub, Math.floor(random() * 0x100000000));
+      plant.position.set(i * .216, height + .025, (random() - .5) * .11);
+      plant.scale.setScalar(.72 + random() * .54);
+      plant.rotation.y = random() * Math.PI;
     }
   }
   batch(house);

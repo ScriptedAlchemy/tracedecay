@@ -5,6 +5,7 @@ import { brush } from './paint.ts';
 import { region } from './region.ts';
 import { glowPost } from './springRiver.ts';
 import { river } from './springRoutes.ts';
+import { streetOrchard } from './streetOrchard.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
 import { foliage } from './town.ts';
@@ -57,7 +58,7 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, paving: T
 
 // Keep the soil below the entire flat foundation, even on the uphill side.
 // Outside the reserved street corridor the same contour rises in grassy steps.
-function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: number, start: number) {
+function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: number, start: number, nearby: (lane: number) => boolean) {
   const land = region(seed);
   const positions: number[] = [], colors: number[] = [], uv: number[] = [], faces: number[] = [];
   const color = new T.Color(), shade = new T.Color(land.grass[1]!), light = new T.Color(land.grass[2]!);
@@ -98,12 +99,19 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
 
   // Plant at mesh vertices so a sloping or terraced field cannot leave roots in midair.
   const garden = group(parent);
-  const random = brush(seed ^ Math.imul(start, 2654435761));
+  const orchards = group(parent);
+  orchards.name = 'orchard-terraces';
   for (let offset = 0; offset < span; offset += laneSpacing) {
     const middle = offset + Math.ceil(laneSpacing / 2);
-    const left = lanes.get(start + middle);
+    const lane = start + middle;
+    const left = lanes.get(lane);
+    const orchard = lane >= mouth + 6 && (left !== undefined || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
+    if (orchard) streetOrchard(orchards, seed, lane, start, left !== undefined);
     for (const side of [-1, 1]) {
-      if (side > 0 && start + middle < mouth + 6) continue;
+      if (side > 0 && lane < mouth + 6) continue;
+      const plantedSide = left === undefined ? -1 : 1;
+      if (orchard && side === plantedSide) continue;
+      const random = brush(seed ^ Math.imul(lane * side, 2654435761));
       const edge = side < 0 && left !== undefined ? Math.floor((left - margin - eastEdge) / 2) : 0;
       const row = middle + Math.floor(random() * 5) - 2;
       const col = edge + side * (3 + Math.floor(random() * 4));
@@ -128,10 +136,11 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
     }
   }
   batch(garden);
+  batch(orchards);
 }
 
 export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) {
-  const streets = new Map<number, Map<number, number>>();
+  let streets = new Map<number, Map<number, number>>();
   const mounted = new Map<number, T.Group>();
   const section = (z: number) => Math.floor((z - quay) / span);
   let last = quay, current: number | undefined;
@@ -145,13 +154,34 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
   return {
     clear,
     update(lanes: ReadonlyMap<number, number>) {
-      clear();
+      if (!lanes.size) return clear();
+      const previous = streets;
+      const oldEnd = last;
+      streets = new Map();
+      last = quay;
       for (const [lane, left] of lanes) {
         const index = section(lane);
         const rows = streets.get(index) ?? new Map<number, number>();
         rows.set(lane, left);
         streets.set(index, rows);
         last = Math.max(last, lane + 1.5);
+      }
+      // Changing a sign, entering another folder or surveying a remote lane
+      // need not replant the whole valley. Only footprints and road extent
+      // affect these anonymous meshes, including orchards across a tile seam.
+      for (const [index, ground] of mounted) {
+        const start = quay + index * span;
+        const extent = (z: number) => T.MathUtils.clamp(z - start, 0, span);
+        let changed = extent(oldEnd) !== extent(last);
+        const first = start + Math.ceil(laneSpacing / 2);
+        for (let lane = first - laneSpacing; lane <= first + span; lane += laneSpacing) {
+          if (previous.get(section(lane))?.get(lane) !== lanes.get(lane)) changed = true;
+        }
+        if (changed) {
+          dispose(ground);
+          mounted.delete(index);
+          current = undefined;
+        }
       }
     },
     focus(z: number) {
@@ -171,7 +201,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const lanes = streets.get(i) ?? new Map<number, number>();
         terraces(ground, lanes, paving, start, Math.min(last, start + span));
         batch(ground);
-        hillside(ground, lanes, seed, start);
+        hillside(ground, lanes, seed, start, lane => streets.get(section(lane))?.has(lane) ?? false);
         mounted.set(i, ground);
       }
       return true;
