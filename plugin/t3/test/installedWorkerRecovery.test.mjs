@@ -3,7 +3,7 @@ import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
+import { openPanel } from './openPanel.mjs';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
@@ -170,6 +171,57 @@ async function child(root, mode) {
     }, error => error ? reject(error) : resolve())));
     if (mode === 'interrupt') yield* Effect.never;
   }));
+}
+
+async function openRecoveryPanel(t, host, release) {
+  const remote = dirname(join(store, '..', 'public', release.artifacts.web.entry));
+  const page = await openPanel(t, { remote });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let request = 0;
+  let readRosterPage;
+  await page.exposeFunction('readRosterPage', (input, scope) => readRosterPage(input, scope));
+  return async interval => {
+    // Reopen the same profile. Only the installed worker supplies the roster and coverage.
+    await host.run(Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const execute = Effect.runPromiseWith(yield* Effect.context());
+      yield* Effect.promise(async () => {
+        readRosterPage = (input, scope) => {
+          assert.deepEqual(scope, { type: 'project', environmentId: host.environmentId, projectId: b });
+          return execute(runtime.invoke({
+            pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
+            generation: runtime.catalog[0].generation, scope, operationId: 'squad', operationVersion: '1',
+            requestId: 'recovery-panel-' + ++request, input, deadlineMs: 30_000,
+          }, host.principal).pipe(Effect.map(result => ({ ok: true, value: result.value }))));
+        };
+        try {
+          await page.evaluate(scope => window.mount({
+            commandAvailability: () => ({ available: false }),
+            invoke: (_identity, operation, input, options) => operation.localId === 'squad'
+              ? window.readRosterPage(input, options.scope)
+              : { ok: false, code: 'unavailable', retryable: false },
+          }, { scope, actions: {} }), scope(host, b, adoptee));
+          const observations = page.locator('.td-squad-coverage');
+          await observations.locator('summary').click();
+          await observations.getByRole('definition').first().waitFor();
+          const notice = observations.getByText(/without replaying events/);
+          if (interval) {
+            await notice.waitFor({ state: 'visible' });
+            assert.equal(await notice.innerText(),
+              `The last recovery rebuilt current state without replaying events ${interval}. Some earlier activity may be missing.`);
+          } else {
+            assert.equal(await notice.count(), 0);
+          }
+          assert.deepEqual(errors, []);
+          t.diagnostic(interval ? 'Installed panel reports missing events ' + interval : 'Clean panel has no replay gap');
+        } finally {
+          await page.reload();
+          readRosterPage = undefined;
+        }
+      });
+    }));
+  };
 }
 
 async function runChild(root, mode, signal, onInterrupt) {
@@ -416,6 +468,9 @@ if (process.send) {
     assert.deepEqual(roster[1][oldOwner].requests, []);
     assert.notEqual(roster[1][edited].revision, saved[edited].revision);
 
+    const checkNotice = await openRecoveryPanel(t, host, release);
+    await checkNotice(`${boundary + 1}–${watermark}`);
+
     // Rebuild only the derived execution records. Leaving old rows here could
     // hide a missed update or removal when comparing the two projections.
     fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution'", pluginId);
@@ -428,6 +483,8 @@ if (process.send) {
       assert.ok(checkpoint.cursor);
       assert.deepEqual(rows, roster[index]);
     }
+
+    await checkNotice(null);
 
     // Persist the row and advanced cursor that the legacy pruner and reader could leave behind.
     const legacy = { ...saved.checkpoint, cursor: JSON.stringify({
