@@ -57,6 +57,7 @@ export function interiors(parent: Object3D, height: number, wake: () => void) {
     return job;
   }
   return {
+    stage,
     hide,
     show(assets: Exclude<Asset, 'streets'>[], status?: (value: Loading) => void) {
       const visit = ++generation;

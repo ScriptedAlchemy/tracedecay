@@ -146,7 +146,7 @@ test('installed rooms follow a verified call, return to the same operation and r
         assert.equal(await street.getByText(/Building model unavailable/).count(), 0);
         for (const name of expected) assert.ok(models.has(name), 'Expected the installed ' + name + ' model');
       }
-      const operationCode = street.locator('.td-symbols ol + code');
+      const operationCode = street.locator('.td-symbols .td-operation-text');
       async function enter(path) {
         const roads = street.getByRole('combobox', { name: 'Village footpath' });
         await roads.selectOption({ label: path });

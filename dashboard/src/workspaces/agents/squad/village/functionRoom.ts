@@ -416,6 +416,26 @@ function gates(p: T.Group, exits: Block['exits'], blocks: Block[]) {
   }
 }
 
+export function pickWorkshop(root: T.Group, ray: T.Raycaster, ...occluders: T.Object3D[]):
+  { operationId: string } | { to: string; kind: string } | undefined {
+  root.updateWorldMatrix(true, true);
+  // Three's raycaster also visits hidden objects. Find the first visible surface
+  // before resolving ownership so a pipe or overflow sign can block a gate.
+  const hit = ray.intersectObjects([root, ...occluders]).find(({ object, face }) => {
+    if (!(object instanceof T.Mesh)) return false;
+    for (let node: T.Object3D | null = object; node; node = node.parent) if (!node.visible) return false;
+    const material = Array.isArray(object.material) ? object.material[face?.materialIndex ?? 0] : object.material;
+    return material?.visible && !(material.transparent && material.opacity === 0);
+  });
+  if (!hit) return;
+  let station = hit.object;
+  while (station.parent && station.parent !== root) station = station.parent;
+  if (station.parent !== root) return;
+  const { operationId, to, kind } = station.userData;
+  if (station.name === 'function-operation' && typeof operationId === 'string') return { operationId };
+  if (station.name === 'function-exit' && typeof to === 'string' && typeof kind === 'string') return { to, kind };
+}
+
 export function functionRoom(parent: T.Group, definition: Definition, blockIndex: number,
   observed?: ReadonlySet<string>, selectedOperationIndex = 0, probes = observed): void {
   const block = definition.blocks[blockIndex];

@@ -82,6 +82,9 @@ function streetGraphics(world: World, front: Frontage, ready: (available: boolea
     pickDefinition(x: number, y: number) {
       return scene?.pickDefinition(x, y);
     },
+    pickStation(x: number, y: number) {
+      return scene?.pickStation(x, y);
+    },
     sail(id: string, onArrival: () => void) {
       if (!scene?.sail(id, performance.now())) return false;
       dock = onArrival;
@@ -486,7 +489,7 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
     if (away) {
       const entry = away.site.region!.entry;
       return away.read && <Symbols key={away.site.key} path={atGate && !entry.folder ? entry.path : undefined}
-        checkoutId={away.survey.checkoutId} revision={away.survey.head} readPlaces={away.read}
+        checkoutId={away.survey.checkoutId} revision={away.survey.head} readPlaces={away.read} pickStation={graphics.pickStation}
         show={graphics.room} pickDefinition={graphics.pickDefinition} />;
     }
     if (visiting) return <SourceDirectory key={source.path} visit={source} close={() => setSource(undefined)}
@@ -498,7 +501,7 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
     return <Symbols key={JSON.stringify([scope, expected?.id, expected?.branch, value?.head])}
       journey={journey} resume={follow?.room} path={path} workspace={workspace}
       allowLocalIndex={value?.source === 'indexed'} revision={value?.head} inspect={inspectPath}
-      show={graphics.room} pickDefinition={graphics.pickDefinition}
+      show={graphics.room} pickDefinition={graphics.pickDefinition} pickStation={graphics.pickStation}
       observations={owner?.actor.files} checkoutId={value?.checkoutId}
       readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
   }
