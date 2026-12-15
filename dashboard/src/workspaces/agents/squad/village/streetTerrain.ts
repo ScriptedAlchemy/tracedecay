@@ -56,9 +56,26 @@ function terraceBend(x: number, lane: number, dz: number) {
   return T.MathUtils.lerp(laneBend(x, lane), laneBend(x, other), Math.abs(dz) / laneSpacing);
 }
 
+// Carry the same meadow colour through the outer stones of the parcel.
+// Separate draw batches must not turn the bounds of a lane into a lawn grid.
+function meadowTint(seed: number) {
+  const land = region(seed);
+  const shade = new T.Color(land.grass[1]!), light = new T.Color(land.grass[2]!);
+  const grass = new T.Color('#65934d');
+  const phase = brush(seed)() * Math.PI * 2;
+  const color = new T.Color();
+  return (x: number, z: number) => {
+    const fold = Math.sin(x * .13 + z * .09 + phase) + Math.cos(z * .18 - phase);
+    color.lerpColors(shade, light, .5 + fold * .22);
+    color.lerp(grass, .52 + .16 * Math.cos(x * .57 + fold) * Math.sin(z * .43));
+    return color.multiplyScalar(.9 + .1 * Math.sin(x * 7.3 + z * 2.8));
+  };
+}
+
 function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: ReadonlyMap<number, Front[]>,
   seed: number, paving: T.Material, start: number, end: number) {
   avenueRamp(parent, paving, start, end);
+  const meadow = meadowTint(seed);
   for (const [lane, left] of lanes) {
     const y = avenueHeight(lane);
     const junction = westEdge + avenueOffset(lane);
@@ -78,7 +95,9 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
       points.setXYZ(i, px, points.getY(i), pz);
       if (base.getAttribute('normal').getY(i) > 0) {
         earth.lerpColors(grass, light, .4 + .35 * Math.cos(px * .87 + pz * 1.2 + lane));
-        uv.setXY(i, px / 3, pz / 3);
+        const inside = Math.min(px - leftEdge, laneSpacing / 2 - Math.abs(dz));
+        earth.lerp(meadow(px, lane + dz), 1 - T.MathUtils.smoothstep(inside, 0, 4));
+        uv.setXY(i, px / 4, (lane - start + dz) / 4);
       } else earth.set('#8e8058');
       colors.push(earth.r, earth.g, earth.b);
     }
@@ -97,8 +116,8 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
 function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: number, start: number, nearby: (lane: number) => boolean) {
   const land = region(seed);
   const positions: number[] = [], colors: number[] = [], uv: number[] = [], faces: number[] = [];
-  const color = new T.Color(), shade = new T.Color(land.grass[1]!), light = new T.Color(land.grass[2]!);
-  const grass = new T.Color('#65934d');
+  const tint = meadowTint(seed);
+  const promenade = new T.Color('#8a8856');
   const phase = brush(seed)() * Math.PI * 2;
   // Reach beyond the fog from the outermost house in the west and the avenue in the east.
   const west = -60, east = 46;
@@ -137,9 +156,8 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       } else if (col > 0) y = T.MathUtils.lerp(river.water, bank, T.MathUtils.smoothstep(z, mouth, mouth + 6));
       positions.push(x, y, row + bend);
       uv.push(x / 4, row / 4);
-      color.lerpColors(shade, light, 0.5 + fold * 0.22);
-      color.lerp(grass, 0.52 + 0.16 * Math.cos(x * .57 + fold) * Math.sin(z * .43));
-      color.multiplyScalar(0.9 + 0.1 * Math.sin(x * 7.3 + z * 2.8));
+      const color = tint(x, z);
+      if (row < 0) color.lerp(promenade, T.MathUtils.smoothstep(x, -30, -23));
       colors.push(color.r, color.g, color.b);
       if (row === -upstream || col === west || (row <= 0 ? col > bankEdge : col > 0 && z <= mouth)) continue;
       const i = index(row, col), above = index(row - 1, col);

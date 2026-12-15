@@ -48,7 +48,10 @@ it('keeps furnished neighbors, opposite doors and back-to-back terraces clear an
   expect(new Set(sites.map(streetStyle)).size).toBe(6);
   expect(sites[surveySize]!.lane - sites[0]!.lane).toBe(laneSpacing);
   street.update(sites, []);
-  street.focus(v(-15, 0, 12), '');
+  // Frame the actual surveyed extent. A fixed foot-level culling radius
+  // no longer contains both terraces and would leave far houses unmounted.
+  const bounds = new T.Sphere().setFromPoints(sites.map(site => v(site.x, site.y, site.z)));
+  street.focus(bounds.center, '', bounds);
   scene.updateMatrixWorld(true);
   const houses = sites.map(site => {
     const house = scene.getObjectByName(site.key)!;
