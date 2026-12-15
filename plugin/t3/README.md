@@ -64,7 +64,7 @@ A boat represents one linked pull request. Crossed flags on the boat, affected h
 
 See [workflow ownership](OWNERSHIP.md) for the shared Effect services, retained native engine and remaining standalone callers.
 
-For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/2558379b8f3f2b994ad6aec6c7784fe7576ed876) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
+For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/86ffc4cdd46fd5f9f54f6ed9e2f7d5c1775f35e2) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"
