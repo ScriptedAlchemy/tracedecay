@@ -91,6 +91,31 @@ it('supports both sides of every bridge riser at the walking height after batchi
   dispose(town);
 });
 
+it('keeps waterline shading against both quay faces through the bend', () => {
+  const water = canal(false);
+  water.updateMatrixWorld();
+  const banks = water.geometry.getAttribute('banks');
+  const vertices = water.geometry.getAttribute('position');
+  const walls = new Group();
+  quayWalls(walls, () => '#eadac4');
+  walls.updateMatrixWorld();
+  const ray = new Raycaster();
+  for (let i = 0; i < vertices.count; i += 2) {
+    const at = v().fromBufferAttribute(vertices, i).applyMatrix4(water.matrixWorld);
+    if (at.z < plunge.z || at.z > 6) continue;
+    at.x = (bank(at.z) + river.right) / 2;
+    for (const side of [-1, 1]) {
+      ray.set(at, v(side, 0, 0));
+      const face = ray.intersectObject(walls)[0]!;
+      const x = side < 0 ? banks.getX(i) : banks.getY(i);
+      expect(Math.abs(face.point.x - x), 'wall at z=' + at.z).toBeLessThan(.15);
+    }
+  }
+  water.geometry.dispose();
+  water.dispose();
+  dispose(walls);
+});
+
 it('lands every waterfall stream in open canal water and leaves the east quay walkable', () => {
   const water = canal();
   water.updateMatrixWorld();

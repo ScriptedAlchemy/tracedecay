@@ -210,16 +210,19 @@ export function promenade(parent: T.Group, seed: number) {
   return paved;
 }
 
+const quayEnd = 6.16;
+const wallWidth = .39;
+
 export function quayWalls(parent: T.Group, tint: () => string) {
   for (const east of [false, true]) {
-    for (let z = 6.16; z > -26; z -= 0.54) {
+    for (let z = quayEnd; z > -26; z -= 0.54) {
       const x = east ? river.right : bank(z);
       const wall = group(parent, x, 0, z);
       wall.rotation.y = east ? 0 : Math.atan2(bank(z + 0.27) - bank(z - 0.27), 0.54);
       const d = 0.54 / Math.cos(wall.rotation.y);
       for (let i = 0; i < 4; i++) {
         const brick = i > 1 ? box : stone;
-        brick(wall, tint(), 0, -0.13 - i * 0.25, i % 2 ? d / 2 : 0, 0.39, 0.253, d + 0.01);
+        brick(wall, tint(), 0, -0.13 - i * 0.25, i % 2 ? d / 2 : 0, wallWidth, 0.253, d + 0.01);
       }
       if (east && Math.abs(z - landing.center) < landing.opening) {
         // Consume the normal parapet tint so the rest of the stonework stays stable.
@@ -366,31 +369,47 @@ export function springBridge(parent: T.Group, seed: number) {
 }
 
 export function canal(reflections = true) {
-  const water = new Reflector(new T.PlaneGeometry(64, 78), {
+  // Sample the same bank curve as the masonry. Plane +Y points upstream.
+  const centerZ = -19;
+  const surface = new T.PlaneGeometry(64, 78, 1, 156);
+  const positions = surface.getAttribute('position');
+  const banks = new T.BufferAttribute(new Float32Array(positions.count * 2), 2);
+  for (let i = 0; i < positions.count; i++) {
+    const z = centerZ - positions.getY(i);
+    banks.setXY(i, bank(z) + wallWidth / 2, river.right - wallWidth / 2);
+  }
+  surface.setAttribute('banks', banks);
+  const water = new Reflector(surface, {
     textureWidth: 640, textureHeight: 384, multisample: 0,
     shader: {
       name: 'Canal',
       uniforms: {
         color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
+        channel: { value: new T.Vector3(river.crossing, river.width / 2, quayEnd) },
         plunge: { value: new T.Vector2(plunge.x, plunge.z) }, flow: { value: 0 },
       },
       vertexShader: `
+        attribute vec2 banks;
         uniform mat4 textureMatrix;
         varying vec4 projection;
         varying vec3 world;
+        varying vec2 shore;
         varying vec2 plane;
         void main() {
           projection = textureMatrix * vec4(position,1.);
+          shore = banks;
           plane = position.xy;
           world = (modelMatrix * vec4(position,1.)).xyz;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
         }`,
       fragmentShader: `
         uniform sampler2D tDiffuse;
+        uniform vec3 channel;
         uniform vec2 plunge;
         uniform float flow;
         varying vec4 projection;
         varying vec3 world;
+        varying vec2 shore;
         varying vec2 plane;
         vec3 wave(vec2 p, vec2 d, float f, float a, float o, float blur) {
           float k=a*clamp(1.6-blur*f,0.,1.);
@@ -403,8 +422,8 @@ export function canal(reflections = true) {
           q+=vec2(.16*sin(plane.y*2.3+plane.x),.13*sin(plane.x*1.9+plane.y*.71));
           // Plane y points upstream. Integer phase speeds carry crests
           // toward the harbor and match on both sides of the 2π wrap.
-          vec3 w=wave(q,vec2(.08,1.),4.3,.076,2.*flow,blur)
-            +wave(q,vec2(-.35,.94),7.9,.09,1.3+3.*flow,blur)
+          vec3 w=wave(q,vec2(.24,.97),4.3,.047,2.*flow,blur)
+            +wave(q,vec2(-.52,.85),7.9,.078,1.3+3.*flow,blur)
             +wave(q,vec2(.46,.89),12.7,.08,4.1+5.*flow,blur)
             +wave(q,vec2(-.16,.99),19.3,.07,2.2+7.*flow,blur)
             +wave(q,vec2(.7,.71),31.,.05,5.6+9.*flow,blur);
@@ -415,7 +434,7 @@ export function canal(reflections = true) {
           vec3 deep=mix(vec3(.004,.05,.13),vec3(.017,.18,.27),swell);
           vec3 body=mix(deep,vec3(.035,.29,.45),smoothstep(.1,.75,1.-facing));
           float crest=w.z/.04;
-          body=mix(body*.72,body+vec3(.04,.17,.25),smoothstep(-.6,.85,crest+dot(n.xz,v.xz)*2.5));
+          body=mix(body*.78,body+vec3(.03,.115,.17),smoothstep(-.6,.85,crest+dot(n.xz,v.xz)*2.5));
           vec3 rgb=body;
           #ifndef SINGLE_PASS
             float fresnel=mix(.3,.78,pow(1.-facing,3.));
@@ -428,6 +447,20 @@ export function canal(reflections = true) {
           float glint=pow(max(dot(n,normalize(v+sun)),0.),260.)*2.;
           float sparkle=smoothstep(.88,1.,crest)*pow(max(dot(reflect(-v,n),normalize(vec3(sun.x,4.,sun.z))),0.),12.);
           rgb+=vec3(1.,.87,.6)*(glint+sparkle*1.4)*clamp(1.8-blur*9.,0.,1.);
+          // Break the sky into short flecks across the current. Fade before
+          // the flecks shrink below a pixel in the harbor overview.
+          float ripple=sin(23.*q.y+3.*sin(q.x*6.+flow)+8.*flow);
+          float fleck=smoothstep(.75,1.16,abs(w.x)*4.+w.y*2.+.48*ripple);
+          rgb+=vec3(.85,.83,.68)*fleck*(1.-smoothstep(.035,.14,blur));
+
+          // Ground the bridge and both walls even without planar reflections.
+          float edge=min(world.x-shore.x,shore.y-world.x);
+          float reach=(1.-smoothstep(channel.z-.7,channel.z+.3,world.z))*smoothstep(-.3,0.,edge);
+          float shade=1.-smoothstep(.05,1.45,edge+.19*crest);
+          float arch=1.-smoothstep(channel.y-.4,channel.y+.75,abs(world.z-channel.x+.24*crest));
+          rgb*=1.-reach*max(.54*shade,.62*arch);
+          float wash=1.-smoothstep(.035,.24,edge+.08*crest);
+          rgb=mix(rgb,vec3(.47,.81,.77),reach*wash*smoothstep(-.35,.85,crest+.52*ripple));
           // The whitewater fans out downstream on the same surface as the canal.
           vec2 pool=world.xz-plunge;
           if (abs(pool.x)<1.1 && pool.y>=0. && pool.y<5.) {
@@ -449,6 +482,6 @@ export function canal(reflections = true) {
     (water.material as T.ShaderMaterial).defines.SINGLE_PASS = 1;
   }
   water.rotation.x = -Math.PI / 2;
-  water.position.set(3, river.water, -19);
+  water.position.set(3, river.water, centerZ);
   return water;
 }
