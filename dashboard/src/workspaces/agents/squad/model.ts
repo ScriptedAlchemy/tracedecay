@@ -350,6 +350,8 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string };
 export interface ProjectTravel {
+  readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
+  readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readonly title: string;
   readonly picker: ReactNode;
   readonly places?: readonly TravelPlace[];

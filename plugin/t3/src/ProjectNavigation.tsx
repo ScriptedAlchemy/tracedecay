@@ -2,6 +2,9 @@ import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/pl
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
+import { identity, projectPlaces, projectSurvey } from './schema.ts';
+
+declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const projectPage = 'tracedecay/workspace/squad';
 
 const Travel = createContext<ProjectTravel | undefined>(undefined);
@@ -71,10 +74,28 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
         : 'Project navigation changed. Choose a project again.'
     : null;
 
-  const travel = current && places.length > 1 ? {
+  const read = navigation?.readProject;
+  const regionPlaces = useMemo<ProjectTravel['regionPlaces']>(() => read
+    ? id => async (query, signal) => {
+      const result = await read(identity, projectPlaces, query, {
+        scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
+      });
+      return result.ok ? result.value : { state: 'unavailable' };
+    } : undefined, [read, environmentId]);
+  const travel: ProjectTravel | undefined = current && places.length > 1 ? {
     title: current.label,
     currentId: projectId,
     places,
+    ...(read && regionPlaces && __TRACEDECAY_HAS_ENGINE__ && {
+      regionPlaces,
+      async readRegion(id, query, signal) {
+        const result = await read(identity, projectSurvey, query, {
+          scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
+        });
+        if (!result.ok) throw new Error('Project streets unavailable');
+        return result.value;
+      },
+    }),
     visit: (id: string) => { void openProject(id); },
     picker: <button type="button" onClick={() => selector.current?.focus()}>Choose project</button>,
   } : undefined;

@@ -27,6 +27,8 @@ export function coastalHarbor(town: Group) {
   const berths = [-1, 0, 1].map(side => {
     const carrier = group(town);
     const path = fairway(side);
+    // The approaches differ in length but all meet just before the arch.
+    const approach = path.getCurveLengths()[0]! / path.getLength();
     // A common scale preserves relative PR sizes including the largest open PR.
     const build = harbor(carrier, [{ position: v(), yaw: 0, scale: 0.625 }]);
     function position(t: number, rotation: number) {
@@ -35,7 +37,7 @@ export function coastalHarbor(town: Group) {
       carrier.rotation.y = Math.atan2(heading.x, heading.z) + rotation;
     }
     position(0, 0);
-    return { position, build, boat: undefined as Vessel | undefined };
+    return { position, approach, build, boat: undefined as Vessel | undefined };
   });
   let trip: { berth: typeof berths[number]; last: number; elapsed: number; mode?: 'sail' | 'stills' | 'hold' } | undefined;
 
@@ -79,7 +81,7 @@ export function coastalHarbor(town: Group) {
       if (mode === 'hold' && elapsed < 800) return true;
       if (mode === 'stills' && elapsed < 1600) {
         // Show the two sides of the passage without sweeping the boat across the screen.
-        trip.berth.position(elapsed < 800 ? 0.68 : 1, 0);
+        trip.berth.position(elapsed < 800 ? trip.berth.approach : 1, 0);
       } else if (mode !== 'sail' || elapsed >= 2 * (leg + turn)) {
         trip.berth.position(0, 0);
         if (trip.berth.boat) trip.berth.build([trip.berth.boat]);

@@ -590,7 +590,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const [displayFocus, setDisplayFocus] = useState<typeof mode>();
   const focusedMode = displayFocus ?? mode;
   const tabStop = modes.includes(focusedMode) ? focusedMode : 'map';
-  const survey = useSurvey(mode === 'map' && projectWork?.source === 'indexed' ? undefined : readMap, coverage.stale, fileKey);
+  const survey = useSurvey(!villageAvailable && projectWork?.source === 'indexed' ? undefined : readMap, coverage.stale, fileKey);
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
   const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
@@ -631,7 +631,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     : agents.length;
   const requestCount = coverage.requests === 'unavailable' ? '—'
     : model.requests.length + (coverage.requests === 'partial' ? '+' : '');
-  const showVillage = mode === 'village' && (neighborhoods.length > 0 || !!projectWork || !!projectTravel);
+  const mountVillage = villageAvailable && (neighborhoods.length > 0 || !!projectWork || !!projectTravel);
+  const showVillage = mountVillage && mode === 'village';
   const folded = agents.some(({ position }) => position.page > 0);
   const sectors = SECTORS.map((sector, index) => ({
     ...sector,
@@ -718,6 +719,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 tabIndex={tabStop === next ? 0 : -1}
                 onFocus={() => setDisplayFocus(next === mode ? undefined : next)}
                 aria-pressed={mode === next}
+                aria-description={next === 'map' ? 'Agent deployment by sector' : 'Explore Bramblewick on foot or from above'}
+                title={next === 'map' ? 'Agent deployment by sector' : 'Explore Bramblewick on foot or from above'}
                 aria-describedby={next === 'village' && !villageAvailable && mode === 'map' ? unavailableId : undefined}
                 onClick={() => {
                   if (next === 'village') {
@@ -728,11 +731,10 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                     }
                     setVillageAvailable(true);
                   }
-                  if (next !== mode) survey.reset();
                   setMode(next);
                 }}
               >
-                {next === 'village' ? 'Village' : 'Map'}
+                {next === 'village' ? 'Village' : <><span aria-hidden="true">Squad </span>Map</>}
               </button>
             ))}
           </div>
@@ -754,15 +756,16 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       <div className="td-squad-panels">
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
-            {showVillage ? (
+            {mountVillage && (
               <Village
+                hidden={!showVillage}
                 streets={neighborhoods}
                 rosterMatches={matchIds}
                 projectTravel={projectTravel}
-                controls={drawerActions}
+                controls={showVillage && drawerActions}
                 drawerOpen={drawer !== null}
                 onDismissDrawer={() => setDrawer(null)}
-                renderEvidence={drawer ? undefined : renderEvidence}
+                renderEvidence={!showVillage || drawer ? undefined : renderEvidence}
                 scope={model.scope}
                 survey={readMap ? survey : undefined}
                 partialRoster={coverage.actors !== 'complete'}
@@ -771,10 +774,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 selectedId={selectedId}
                 onSelect={id => { onSelect(id); setDrawer(null); }}
                 requestTriggerRef={requestTriggerRef}
-                onShowRequests={(trigger) => {
+                onShowRequests={(trigger, actorId = selectedId ?? undefined) => {
                   drawerControl.current = trigger;
-                  const target = model.requests.find(request => request.implicated?.actorId === selectedId);
+                  const target = model.requests.find(request => request.implicated?.actorId === actorId);
                   if (target) setRequestTarget(requestKey(target.owner));
+                  else focusAttentionOnOpen.current = true;
                   setDrawer('requests');
                 }}
                 onUnavailable={() => { setVillageAvailable(false); setMode('map'); }}
@@ -782,7 +786,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 discriminators={discriminators}
                 omissions={omissions}
               />
-            ) : (
+            )}
+            {!showVillage && (
               <>
                 <div className="td-squad-board-bar">
                   <h3 ref={mapHeading} tabIndex={-1}>{opened ? opened.name : 'Deployment map'}</h3>

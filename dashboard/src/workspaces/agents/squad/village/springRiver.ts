@@ -317,7 +317,7 @@ export function springBridge(parent: T.Group, seed: number) {
     for (const side of [-1, 1]) glowPost(bridge, x, deck(x) + 0.09, side * river.width / 2, 1.04);
 }
 
-export function canal() {
+export function canal(reflections = true) {
   const water = new Reflector(new T.PlaneGeometry(64, 78), {
     textureWidth: 640, textureHeight: 384, multisample: 0,
     shader: {
@@ -363,16 +363,19 @@ export function canal() {
           vec3 n=normalize(vec3(-w.x,1.,w.y));
           vec3 v=normalize(cameraPosition-world);
           float facing=max(dot(v,n),0.);
-          float fresnel=mix(.3,.78,pow(1.-facing,3.));
-          vec2 uv=projection.xy/projection.w+vec2(n.x*.035,n.z*.09);
-          vec3 reflection=texture2D(tDiffuse,uv).rgb*vec3(.58,.82,1.);
           float swell=.5+.5*sin(plane.x*.21+sin(plane.y*.13)*2.)*sin(plane.y*.17+1.1);
           vec3 deep=mix(vec3(.004,.05,.13),vec3(.017,.18,.27),swell);
           vec3 body=mix(deep,vec3(.035,.29,.45),smoothstep(.1,.75,1.-facing));
           float crest=w.z/.04;
           body=mix(body*.72,body+vec3(.04,.17,.25),smoothstep(-.6,.85,crest+dot(n.xz,v.xz)*2.5));
-          float distanceFade=smoothstep(24.,43.,length(cameraPosition-world));
-          vec3 rgb=mix(body,reflection,fresnel*(1.-.73*distanceFade));
+          vec3 rgb=body;
+          #ifndef SINGLE_PASS
+            float fresnel=mix(.3,.78,pow(1.-facing,3.));
+            vec2 uv=projection.xy/projection.w+vec2(n.x*.035,n.z*.09);
+            vec3 reflection=texture2D(tDiffuse,uv).rgb*vec3(.58,.82,1.);
+            float distanceFade=smoothstep(24.,43.,length(cameraPosition-world));
+            rgb=mix(body,reflection,fresnel*(1.-.73*distanceFade));
+          #endif
           vec3 sun=normalize(vec3(15.,11.,2.));
           float glint=pow(max(dot(n,normalize(v+sun)),0.),260.)*2.;
           float sparkle=smoothstep(.88,1.,crest)*pow(max(dot(reflect(-v,n),normalize(vec3(sun.x,4.,sun.z))),0.),12.);
@@ -392,6 +395,11 @@ export function canal() {
         }`,
     },
   });
+  if (!reflections) {
+    // Reflector draws the entire scene again from the mirrored camera.
+    water.onBeforeRender = () => {};
+    (water.material as T.ShaderMaterial).defines.SINGLE_PASS = 1;
+  }
   water.rotation.x = -Math.PI / 2;
   water.position.set(3, river.water, -19);
   return water;
