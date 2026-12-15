@@ -1869,6 +1869,16 @@ fn replayed_observations_are_read_and_exported_without_the_remote_listener() {
 #[test]
 #[ignore = "requires a prebuilt production tracedecay daemon"]
 fn listener_free_export_seals_the_recorded_profile_deletion_and_cleanup_state() {
+    verify_profile_deletion_export(false);
+}
+
+#[test]
+#[ignore = "requires a prebuilt production tracedecay daemon"]
+fn listener_free_export_keeps_the_account_decision_before_shutdown() {
+    verify_profile_deletion_export(true);
+}
+
+fn verify_profile_deletion_export(account: bool) {
     let mut desktop = RemoteDaemonFixture::start("profile_export");
     desktop.restart_without_remote_listener();
     let export = |name: &str| {
@@ -1912,15 +1922,17 @@ fn listener_free_export_seals_the_recorded_profile_deletion_and_cleanup_state() 
         record.clone()
     };
 
-    let before = now_micros().0;
-    let (status, body) = desktop.local_post(
-        "/remote-deletions",
-        &json!({
+    let request = if account {
+        json!({"target": "account", "tombstone_id": "remove.disposable.account"})
+    } else {
+        json!({
             "target": "project",
             "project_id": desktop.project_id,
             "tombstone_id": "remove.disposable.project"
-        }),
-    );
+        })
+    };
+    let before = now_micros().0;
+    let (status, body) = desktop.local_post("/remote-deletions", &request);
     let receipt: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(receipt["tombstone_recorded"], true);
     let cleanup = match (status, receipt["status"].as_str()) {
@@ -1943,10 +1955,10 @@ fn listener_free_export_seals_the_recorded_profile_deletion_and_cleanup_state() 
     assert_eq!(
         archived["tombstones"],
         json!([{
-            "target": "project",
+            "target": request["target"],
             "profile_id": receipt["profile_id"],
-            "project_id": desktop.project_id,
-            "tombstone_id": "remove.disposable.project",
+            "project_id": request.get("project_id"),
+            "tombstone_id": request["tombstone_id"],
             "recorded_at_micros": recorded,
             "cleanup": cleanup
         }])
