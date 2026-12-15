@@ -1039,8 +1039,10 @@ function boundReader({ workspaceRoot, projectId }, api) {
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths });
     signal.throwIfAborted();
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
+    // A map may warm the engine before the first code query. Its visible
+    // paths are not a project code roster to compare against a wider sample.
     if (compare) return snapshot && await confirmSample(snapshot.head, snapshot.files)
-      ? projectReport(checkoutPath, code.operation, languages, snapshot, retained) : unavailable;
+      ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : { state: 'missing' };
     }

@@ -132,6 +132,15 @@ test('an edit outside the preview invalidates native callers and reaching tests 
         `import { ${caller} } from './consumer';\nit('${testName}', () => { ${caller}(); });\n`);
     };
     await edit('beforeEdit', 'old reach');
+    // The outline's nearby context fills before consumer.ts. A focused name
+    // query brings that caller into the sample, even before an edit lands.
+    await Promise.all(Array.from({ length: 64 }, (_, index) =>
+      writeFile(join(root, 'a' + index + '.ts'), 'export const idle' + index + ' = 1;\n')));
+    const outline = await query(queries[0]);
+    const focused = await query(queries[1]);
+    assert.ok(focused.index.generation > outline.index.generation);
+    assert.equal(focused.index.headCommit, outline.index.headCommit);
+    assert.equal(focused.selection.candidates[0].id, outline.nodes[0].id);
     const page = await openPanel(t);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));

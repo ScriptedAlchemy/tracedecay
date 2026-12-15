@@ -14,7 +14,7 @@ function views(generation, callerName) {
   const test = { id: 'test-' + generation, name: 'covers ' + callerName, path: 'src/lib.test.ts', startLine: 3 };
   const base = {
     checkoutPath: '/checkout',
-    index: { state: 'partial', generation, indexedCommit: 'a' },
+    index: { state: 'partial', generation, indexedCommit: 'a', indexedAt: generation * 1000 },
     sourceDigests: [{ verified: true, path, digest }],
     coverage: { state: 'partial', filesIndexed: 2, filesListed: 2, resultLimitReached: false },
     selection: { state: 'matched', candidates: [symbol] },
@@ -63,6 +63,46 @@ const select = page => page.getByRole('combobox', { name: 'Symbol' });
 const entries = page => page.locator('section li').allTextContents();
 const callsFor = (page, client) => page.evaluate(client => window.calls.filter(call => call.client === client), client);
 const choose = page => select(page).selectOption({ label: 'load · src/lib.ts:1' });
+
+test('a wider caller sample supersedes the outline but must agree with tests and later freshness reads',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { page, errors } = await mountRelationships(t);
+    const focused = { ...views(8, 'runNew'), symbols: views(7, 'runOld').symbols };
+    await page.evaluate(table => {
+      window.focused = table;
+      window.clients.focused = window.makeClient('focused', table);
+      return window.show('focused');
+    }, focused);
+    await toggle(page).click();
+    await choose(page);
+    await page.getByText('Tests that may reach this symbol').waitFor();
+    const expected = ['runNew src/lib.ts:2', 'covers runNew src/lib.test.ts:3'];
+    assert.deepEqual(await entries(page), expected);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => window.calls.filter(call => call.operation === 'freshness').length >= 2);
+    assert.deepEqual(await entries(page), expected);
+    await page.evaluate(next => {
+      window.focused.freshness = next;
+      window.dispatchEvent(new Event('focus'));
+    }, views(9, 'later').freshness);
+    await page.getByText(/Relationships are hidden/).waitFor();
+    assert.deepEqual(await entries(page), []);
+
+    for (const changed of [
+      { tests: views(9, 'later').tests },
+      { callers: { ...focused.callers, sourceDigests: [{ verified: true, path, digest: '0'.repeat(64) }] } },
+      { symbols: { ...focused.symbols, checkoutPath: '/another' } },
+      { symbols: views(9, 'later').symbols },
+    ]) {
+      await page.evaluate(table => Object.assign(window.focused, table), { ...focused, ...changed });
+      await page.getByRole('button', { name: 'Refresh relationships' }).click();
+      await choose(page);
+      await page.getByText(/Relationships are hidden/).waitFor();
+      assert.deepEqual(await entries(page), []);
+    }
+    assert.deepEqual(errors, []);
+  });
 
 test('replacing the host client hides relationships read through the old client without touching the file view',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
