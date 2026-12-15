@@ -2,7 +2,6 @@ import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { type SourceActions } from './sourceNavigation.ts';
 import { openImpactSource } from './impactSource.ts';
 import { Review } from './curation/Review.tsx';
 import { Retraction } from './Retraction.tsx';
@@ -23,7 +22,7 @@ const status = {
 };
 type OpenFile = (path: string, line?: number, sha256?: string) => void;
 
-function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
+function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile | undefined }) {
   const { coverage } = analysis;
   const ambiguous = analysis.selection === 'symbol_ambiguous';
   const missing = analysis.selection === 'symbol_not_found';
@@ -41,7 +40,7 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
           ? <p>Test attribution exceeded its work budget.</p>
           : entries.length === 0 ? <p>No candidates in this snapshot.</p>
           : <ul>{entries.map(row => <li key={JSON.stringify(row)}>
-            <button type="button" className="td-impact-entry" onClick={() => open(row.path, row.line, row.sha256)}>
+            <button type="button" className="td-impact-entry" disabled={!open} onClick={() => open?.(row.path, row.line, row.sha256)}>
               {row.name} <code>{row.path}:{row.line}</code>
             </button>
           </li>)}</ul>}
@@ -50,7 +49,7 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
     {!!analysis.importers?.length && <section>
       <strong>Files that import this module</strong>
       <ul>{analysis.importers.map(row => <li key={row.path}>
-        <button type="button" className="td-impact-entry" onClick={() => open(row.path, row.line, row.sha256)}>
+        <button type="button" className="td-impact-entry" disabled={!open} onClick={() => open?.(row.path, row.line, row.sha256)}>
           <code>{row.path}:{row.line}</code>
         </button>
       </li>)}</ul>
@@ -236,16 +235,17 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     {message && <p role="status">{message}</p>}
     {stale && <p role="status">
       The source changed since inspection. Inspect again for current results.{' '}
-      <button type="button" onClick={() => void open(stale.path, undefined, undefined, true)}>
+      <button type="button" disabled={!actions.openSource} onClick={() => void open(stale.path, undefined, undefined, true)}>
         Open current file without a line
       </button>
     </p>}
     {analysis?.state === 'ready' && !stale && <>
-      <button type="button" onClick={() => void open(analysis.path)}>Open inspected file</button>
-      {!(actions as SourceActions).openSource && <p>This version of T3 opens current files without checking the snapshot.</p>}
+      {actions.openSource
+        ? <button type="button" onClick={() => void open(analysis.path)}>Open inspected file</button>
+        : <p>Source navigation is unavailable for this checkout.</p>}
     </>}
     {analysis && (analysis.state === 'ready'
-      ? !stale && <Candidates analysis={analysis} open={open} />
+      ? !stale && <Candidates analysis={analysis} open={actions.openSource && open} />
       : <p>{status[analysis.state]}</p>)}
     {checks && <section>
       <strong>Linked pull request checks</strong>

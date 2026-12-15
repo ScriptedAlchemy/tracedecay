@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
-import { installStandalone, runCli } from './standalonePortable.test.mjs';
+import { installStandalone, runCli } from './standaloneFixture.mjs';
 
 const fixture = resolve(import.meta.dirname,
   '../../../crates/tracedecay-code-extraction/fixtures/typescript-monorepo');
@@ -44,7 +44,7 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
 }, async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-portable-parity-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
-  const standalone = await installStandalone(scratch, { enginePath: process.env.TD_PORTABLE_ENGINE });
+  const standalone = await installStandalone(scratch);
   const checkout = join(scratch, 'checkout');
   await cp(fixture, checkout, { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: checkout, env: standalone.env, encoding: 'utf8' });

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import * as Effect from 'effect/Effect';
+import { engineResourceDirectory } from './engineResources.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';
 
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
@@ -18,10 +19,11 @@ test('installed queries isolate three physical checkouts through eviction, offli
     await installedHostCode(t);
   const measure = process.env.TD_PARITY_BENCH === '1';
   const samples = [];
-  const engine = process.env.TD_PORTABLE_ENGINE;
-  const archive = process.env.TD_PORTABLE_ADDON_GZ;
   let direct;
-  if (measure && engine && archive) {
+  if (measure) {
+    const directory = engineResourceDirectory();
+    const engine = join(directory, 'engine.mjs');
+    const archive = join(directory, 'engine.node.gz');
     const resource = id => host.resources.find(row => row.localId === id);
     const hash = bytes => createHash('sha256').update(bytes).digest('hex');
     assert.equal(hash(await readFile(engine)), resource('engine').sha256);

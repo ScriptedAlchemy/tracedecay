@@ -1,8 +1,7 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
-import type { PluginPageProps, UiPlugin, WorkspaceActionResult, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
+import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { navigationResult, type SourceActions } from './sourceNavigation.ts';
 import { beginVisit } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
@@ -23,16 +22,6 @@ import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const squadPageLocalId = 'squad';
-
-// Older hosts supply only the base page props. Some hosts group these actions.
-type PageActions = SourceActions & {
-  readonly openRuntimeRequest?: (owner: Omit<RequestOwner, 'projectId'> & { kind: 'runtime-request' }) => Promise<WorkspaceActionResult>;
-};
-type SquadPageProps = PluginPageProps & {
-  readonly actions?: PageActions;
-  readonly openSource?: PageActions['openSource'];
-  readonly openRuntimeRequest?: (owner: RequestOwner) => Promise<WorkspaceActionResult>;
-};
 
 type PanelState = { selectedId: string | null; source?: ProjectWork['sourceReturn'] };
 const panelStateKey = 'tracedecay.workspace.selection';
@@ -82,12 +71,11 @@ function savePanelState(panel: string, state: PanelState) {
   }
 }
 
-function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest, openSource }: {
+function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   environmentId: string;
   projectId: string;
   workspace?: WorkspacePanelProps;
-  openRuntimeRequest?: SquadPageProps['openRuntimeRequest'];
-  openSource?: PageActions['openSource'];
+  pageActions?: PluginPageProps['actions'];
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
@@ -271,7 +259,7 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
     };
   }, [activity, client, environmentId, projectId, panel, threadId]);
 
-  const sourceAction = (workspace?.actions as SourceActions | undefined)?.openSource ?? openSource;
+  const sourceAction = (workspace?.actions ?? pageActions)?.openSource;
   const selected = model?.actors.find(actor => actor.id === selectedId);
   const owner = selected && sourceOwner(selected);
   const inspectSelected = selected && selected === current && canInspect
@@ -300,12 +288,11 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
     try {
       if (owner.environmentId !== environmentId || owner.projectId !== projectId)
         throw new Error('This request belongs to a different project.');
+      const resource = { kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId } as const;
       const action = workspace
-        ? workspace.actions.openResource({
-          kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId,
-        })
-        : await openRuntimeRequest?.(owner);
-      const result = action && await navigationResult(action);
+        ? workspace.actions.openResource(resource)
+        : await pageActions?.openRuntimeRequest({ ...resource, projectId });
+      const result = action?.status === 'pending' ? await action.result : action;
       if (!result) throw new Error('T3 request navigation is unavailable.');
       if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
       if (result.status !== 'completed') throw new Error('T3 could not open this request.');
@@ -420,7 +407,7 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
         setSourceReturn(undefined);
         select(next);
       }}
-      {...((workspace || openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
+      {...((workspace || pageActions?.openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
     />}
   </div>;
 }
@@ -433,7 +420,7 @@ function Panel(props: WorkspacePanelProps) {
   </ProjectNavigation>;
 }
 
-function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, openRuntimeRequest, openSource, actions, projectNavigation }: SquadPageProps) {
+function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
   return <ProjectNavigation key={JSON.stringify([environmentId, projectId])}
     environmentId={environmentId} projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
@@ -441,9 +428,7 @@ function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey,
       ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
         scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />
       : <p role="status">Open this decision from a thread.</p>
-      : <ProjectPanel environmentId={environmentId} projectId={projectId} openSource={openSource ?? actions?.openSource}
-        openRuntimeRequest={openRuntimeRequest ?? (actions?.openRuntimeRequest &&
-          (({ environmentId, threadId, requestId }) => actions.openRuntimeRequest!({ kind: 'runtime-request', environmentId, threadId, requestId })))} />}
+      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} />}
   </ProjectNavigation>;
 }
 export const uiPlugin = {

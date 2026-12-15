@@ -10,7 +10,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import { standaloneConversation } from '../standalone.mjs';
 import { conversationHistory } from '../src/standaloneHistory.ts';
-import { installStandalone, runCli } from './standalonePortable.test.mjs';
+import { installStandalone, runCli } from './standaloneFixture.mjs';
 
 const session = { provider: 'local', sessionId: 'design' };
 const run = { ...session, runId: 'exchange-1' };

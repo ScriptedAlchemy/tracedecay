@@ -5,17 +5,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { installStandalone, runCli } from './standalonePortable.test.mjs';
+import { engineResourceDirectory } from './engineResources.mjs';
+import { installStandalone, nativeAddon, runCli } from './standaloneFixture.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 const defaultBinary = join(repoRoot, 'bazel-bin/crates/tracedecay-cli/tracedecay');
-const binary = process.env.TRACEDECAY_BIN || process.env.TD_BIN || (existsSync(defaultBinary) ? defaultBinary : null);
-const addon = join(repoRoot, 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
+const binary = process.env.TRACEDECAY_BIN || (existsSync(defaultBinary) ? defaultBinary : null);
 const lspChecker = join(repoRoot, 'scripts/check-packaged-lsp-bridge.py');
 const hermesChecker = join(repoRoot, 'scripts/hermes_plugin_unit_check.py');
-const resourceDir = process.env.TD_CALLER_MATRIX_RESOURCE_DIR;
-const enginePath = resourceDir ? join(resourceDir, 'engine.mjs') : process.env.TD_PORTABLE_ENGINE;
-const addonGz = resourceDir ? join(resourceDir, 'engine.node.gz') : process.env.TD_PORTABLE_ADDON_GZ;
 
 const source = `pub fn target() -> i32 { 42 }
 pub fn caller() -> i32 { target() }
@@ -184,10 +181,10 @@ test.after(async () => {
 });
 
 test('portable standalone CLI returns callers and reaching tests without a daemon', {
-  skip: !addonGz && !existsSync(addon),
+  skip: !engineResourceDirectory() && !existsSync(nativeAddon),
   timeout: 120_000,
 }, async () => {
-  const installation = await installStandalone(matrixRoot, { enginePath, addonGz });
+  const installation = await installStandalone(matrixRoot);
   const history = join(matrixRoot, 'standalone.sqlite');
   const report = runCli(installation, matrixRoot, 'impact', [
     project, 'lib.rs', 'target', '--history', history,

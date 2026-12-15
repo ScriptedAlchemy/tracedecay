@@ -77,8 +77,10 @@ window.startProjectNavigation = async ({ client, scope, child, release, catalog,
     const enabled = useAtomValue(capability);
     return h(FeatureClientProvider, { client }, h(Suspense, null, h(entry.Component, {
       scope, ...(resultKey && { resultKey }), ...(enabled && navigation && { projectNavigation: navigation }),
-      openRuntimeRequest: owner => window.openExactApproval(owner, router.state.location.search),
-      openSource: location => window.openOwningFile(location, router.state.location.search),
+      actions: {
+        openRuntimeRequest: owner => window.openExactApproval(owner, router.state.location.search),
+        openSource: location => window.openOwningFile(location, router.state.location.search),
+      },
     })));
   }
   const rootRoute = createRootRoute({ component: Outlet });
