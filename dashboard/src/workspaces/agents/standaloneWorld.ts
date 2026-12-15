@@ -326,7 +326,8 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
           symbols: file.symbols.map(symbol => ({
             id: symbol.identity, occurrence: symbol.occurrence_id,
             name: symbol.qualified_name, kind: symbol.kind,
-            line: symbol.start_line, endLine: symbol.start_line + symbol.line_span - 1,
+            // The graph counts rows from zero. SourceDirectory shows one-based, inclusive lines.
+            line: symbol.start_line + 1, endLine: symbol.start_line + symbol.line_span,
           })),
         };
       } catch (error) {

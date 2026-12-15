@@ -52,7 +52,7 @@ function file(path: string, include: boolean, overrides = {}, extra = {}) {
     ...identity, ...indexed,
     symbols: [{
       identity: 'stable-' + path, occurrence_id: path + '#1', kind: 'function',
-      qualified_name: path + '::run', source_span: span, start_line: 2, line_span: 2,
+      qualified_name: path + '::run', source_span: span, start_line: 1, line_span: 2,
     }],
     calls: path === 'build.rs' ? [call] : [],
     unresolved_calls: [], source: include ? '// ' + path + '\nfn run() {\n}\n' : null, ...overrides,
@@ -239,6 +239,20 @@ describe('verified standalone project survey', () => {
       symbols: [{ id: 'stable-src/start.rs', occurrence: 'src/start.rs#1', name: 'src/start.rs::run', line: 2, endLine: 3 }],
     });
     expect(fetch.mock.lastCall?.[0]).toContain('path=src%2Fstart.rs&include_source=true');
+  });
+
+  it('maps row zero of a verified declaration to the first line of the source', async () => {
+    serve(paths, url => url.pathname.endsWith('/verified-file') ? file('build.rs', true, {
+      source: 'fn run() {}\n',
+      symbols: [{
+        identity: 'run', occurrence_id: 'build.rs#1', kind: 'function',
+        qualified_name: 'run', source_span: { start_byte: 0, end_byte: 11 }, start_line: 0, line_span: 1,
+      }],
+    }) : undefined);
+    const { readMap, readSource } = work();
+    const page = await readMap(root, signal());
+    const source = await readSource({ ...page, path: 'build.rs' }, signal());
+    expect(source.symbols).toMatchObject([{ line: 1, endLine: 1 }]);
   });
 
   it.each([
