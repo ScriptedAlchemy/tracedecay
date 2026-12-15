@@ -31,7 +31,6 @@ vi.mock('./paint.ts', async (importOriginal) => {
       };
     },
     leaves: () => new T.Texture(),
-    skyline: () => new T.Texture(),
   };
 });
 

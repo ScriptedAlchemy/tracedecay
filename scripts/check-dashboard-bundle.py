@@ -87,7 +87,12 @@ def validate_bundle(bundle: Path) -> None:
             f"(largest referenced file is {max(javascript_sizes)} bytes)"
         )
     if (bundle / "asset-manifest.json").exists():
-        read_dashboard_manifest(bundle)
+        assets, compressed_paths = read_dashboard_manifest(bundle)
+        # Match the daemon's reserved suffix before publishing a package.
+        payloads = set(compressed_paths.values())
+        for path in assets:
+            if path.suffix == ".gz" and path not in payloads:
+                raise ValueError(f"dashboard bundle: unmapped gzip payload {path}")
 
 
 # The package validator in tracedecay-api hashes this same byte stream.
@@ -161,11 +166,6 @@ def read_dashboard_manifest(
         ):
             raise ValueError(f"dashboard bundle: invalid gzip mapping for {source}")
         compressed_paths[source_path] = encoded_path
-    # Match the daemon's reserved suffix before publishing a package.
-    payloads = set(compressed_paths.values())
-    for path in normalized:
-        if path.suffix == ".gz" and path not in payloads:
-            raise ValueError(f"dashboard bundle: unmapped gzip payload {path}")
     for source, encoded in compressed_paths.items():
         if encoded in compressed_paths:
             raise ValueError(f"dashboard bundle: gzip payload is another source: {encoded}")
