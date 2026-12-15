@@ -498,6 +498,39 @@ it('picks a grouped request and frames its occupied door even when the survey co
   expect(initial - label().y).toBeGreaterThan(5);
 });
 
+it('reveals the waiting resident when one neighborhood and its streets span the map', () => {
+  const { scene, canvas, show } = mount();
+  const rows = Array.from({ length: 15 }, (_, i) => {
+    const row = lead();
+    const id = 'resident-' + i;
+    return { ...row, actor: { ...row.actor, id, threadId: id }, district: i < 4 ? 'shared' : id, requests: i === 3 ? 1 : 0 };
+  });
+  const gates = new Map(rows.map(({ actor }, i) => [actor.id, {
+    at: new T.Vector3(i < 4 ? (i % 2 ? 38 : -38) : i - 10, 0, i < 4 ? 0 : 19), facing: 0,
+  }]));
+  const camera = new T.PerspectiveCamera(50, 4 / 3, .055, 145);
+  const surface = scene.streets(() => surface.map.frame(camera, 'hall', now, true, new Map(), new Map()));
+  surface.map.plan(gates, new Map(rows.map(({ actor }) => [actor.id, actor.id])));
+  surface.map.position(camera, new T.Vector3(), true);
+  const streets = [rows.slice(0, 2), rows.slice(2, 4), ...rows.slice(4).map(row => [row])];
+  scene.update(streets, null, false, true, false, new Map(), null);
+  const keys = () => show.mock.lastCall![0].tags.map((p: { key: string }) => p.key);
+  step();
+  expect(canvas.dataset.level).toBe('district');
+  expect(keys()).toContain('street:0');
+  scene.visit(0, true);
+  step();
+  expect(canvas.dataset.level).toBe('street');
+  expect(keys()).toContain('street:1');
+  scene.visit(1);
+  step();
+  expect(canvas.dataset.level).toBe('home');
+  expect(keys()).toContain('resident-3');
+  scene.reset();
+  step();
+  expect(canvas.dataset.level).toBe('district');
+});
+
 it('pulls the same lens above a surveyed gate and lands at the exact pose without replacing a mesh or boat', async () => {
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);

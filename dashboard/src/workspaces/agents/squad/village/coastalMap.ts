@@ -7,6 +7,9 @@ import type { Moment } from './playback.ts';
 import type { Tag, WorldView } from './world.ts';
 import { v } from './models.ts';
 
+const streetSpan = 68;
+const homeSpan = 40;
+
 type CameraPose = { position: T.Vector3; rotation: T.Quaternion; fov: number };
 function capture(camera: T.PerspectiveCamera): CameraPose {
   return { position: camera.position.clone(), rotation: camera.quaternion.clone(), fov: camera.fov };
@@ -84,6 +87,15 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   function reset() { pending = 'fit'; wake(); }
   function visit(index: number, district = false) { pending = { index, district }; wake(); }
   function resident(id: string) { return cast.get(id) ?? doors.get(id)?.at; }
+  function pinPosition(rows: readonly Resident[]) {
+    let first: T.Vector3 | undefined;
+    for (const row of rows) {
+      const at = resident(row.actor.id);
+      if (at && row.requests) return at;
+      first ??= at;
+    }
+    return first;
+  }
   function workAt(id: string) {
     const place = places.get(id);
     if (!place) return;
@@ -118,26 +130,22 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     } else {
       const page = pages[request.index];
       if (!page) return;
-      function frameRows(rows: readonly Resident[]) {
-        const occupied = new T.Box3();
-        for (const row of rows) {
-          const at = resident(row.actor.id);
-          if (at) occupied.expandByPoint(at);
-        }
-        if (occupied.isEmpty()) return false;
-        occupied.getCenter(target);
-        const size = occupied.getSize(v());
-        width = Math.max(10 + size.x, (size.z + 9) * aspect);
-        return true;
+      const rows = request.district ? pages.filter(p => p.area === page.area).flatMap(p => p.rows) : page.rows;
+      const occupied = new T.Box3();
+      for (const row of rows) {
+        const at = resident(row.actor.id);
+        if (at) occupied.expandByPoint(at);
       }
-      // A neighborhood can span more than the current terrain window.
-      // Its pin must still take us closer to an occupied street.
-      if (request.district) {
-        const rows = pages.filter(p => p.area === page.area).flatMap(p => p.rows);
-        if (!frameRows(rows)) return;
-        if (width >= fit * .8) frameRows(page.rows);
-      } else if (!frameRows(page.rows)) return;
-      width = Math.min(fit, width);
+      if (occupied.isEmpty()) return;
+      occupied.getCenter(target);
+      const size = occupied.getSize(v());
+      const span = request.district ? streetSpan : homeSpan;
+      width = Math.max(10 + size.x, (size.z + 9) * aspect);
+      if (width > span) {
+        const at = pinPosition(rows);
+        if (at) target.copy(at);
+      }
+      width = Math.min(width, span, fit);
     }
     target.y += .9;
   }
@@ -192,7 +200,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;
         for (const page of [...pages].sort((a, b) => requests(b) - requests(a))) {
           if (level === 'district' && page.area.first !== page.index) continue;
-          const at = page.rows.map(row => resident(row.actor.id)).find(Boolean);
+          const at = pinPosition(page.rows);
           if (at) tag('street:' + page.index, at, 47);
         }
       }
@@ -263,7 +271,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     drawn = capture(camera);
-    level = width > 68 && pages.length > 12 ? 'district' : width > 40 && people.length > 12 ? 'street' : 'home';
+    level = width > streetSpan && pages.length > 12 ? 'district' : width > homeSpan && people.length > 12 ? 'street' : 'home';
     const center = active ? target : walker;
     const nearby = people.flatMap(row => {
       const gate = doors.get(row.actor.id);
