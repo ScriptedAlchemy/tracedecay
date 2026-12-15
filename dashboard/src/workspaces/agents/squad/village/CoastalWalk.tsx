@@ -417,6 +417,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           : <details>
               <summary>{connections?.length ? 'Graph coverage' : 'No verified link in this view'}</summary>
               {!!connections?.length && <small>Blue lanterns show linked doorsteps in this sample, up to four.</small>}
+              {connections?.some(route => route.importers.size) && <small>Gold arrows in the paving point toward the imported code. Imports can include types.</small>}
               {unresolved && <div>
                 <strong>Unresolved references here</strong>
                 {[...unresolved].map(([file, count]) => <div key={file}>
@@ -429,6 +430,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
             </details>)}
         {connections?.map(route => {
           const other = route.from === plot?.path ? route.to : route.from;
+          const direction = route.importers.size === 2 ? 'Imports both ways' :
+            route.importers.has(other) ? 'Imported by' : route.importers.size ? 'Imports from' : undefined;
           const pairs = new Map<string, { source: string; target: string; evidence: Map<string, number> }>();
           for (const edge of route.edges) {
             const source = nodePaths.get(edge.source);
@@ -441,7 +444,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
             pairs.set(key, pair);
           }
           return <details key={route.id}>
-            <summary>{other} · Code link</summary>
+            <summary>
+              {direction && <strong className="td-coast-import">{direction} </strong>}
+              <span>{other} · Code link</span>
+            </summary>
             <small>{roadNames[route.grade]} · Partial graph</small>
             <small>{route.direct} agent journeys · {route.inferred} inferred crossings</small>
             <button type="button" onClick={() => guide(other)}>Guide me to {other}</button>

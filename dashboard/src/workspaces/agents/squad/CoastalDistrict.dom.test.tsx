@@ -610,7 +610,9 @@ it('opens one pair of file actions for repeated evidence and guides across both 
   chooseFootpath(walk, 'file-0.ts');
   walkTo(walk, 'ArrowUp');
   for (const [from, to] of [['file-0.ts', 'file-11.ts'], ['file-11.ts', 'file-0.ts']] as const) {
-    fireEvent.click(within(walk).getByText(to + ' · Code link'));
+    const link = within(walk).getByText(to + ' · Code link').closest('summary')!;
+    expect(link.textContent).toContain(from === 'file-0.ts' ? 'Imported by' : 'Imports from');
+    fireEvent.click(link);
     const sourceActions = within(walk).getAllByRole('button', { name: 'Inspect source file-11.ts' });
     const targetActions = within(walk).getAllByRole('button', { name: 'Inspect target file-0.ts' });
     expect([sourceActions.length, targetActions.length]).toEqual([1, 1]);
@@ -677,6 +679,7 @@ it('keeps separate directed file pairs inspectable on a shared folder route', as
   chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   const link = await within(walk).findByText('tests · Code link');
+  expect(link.closest('summary')?.textContent).toContain('Imports both ways');
   fireEvent.click(link);
   const gate = within(walk).getByRole('region', { name: 'Doorstep' });
   expect(within(gate).getAllByRole('button', { name: /^Inspect source / })).toHaveLength(pairs.length);

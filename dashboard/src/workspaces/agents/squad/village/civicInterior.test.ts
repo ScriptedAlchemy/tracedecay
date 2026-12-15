@@ -47,7 +47,8 @@ describe('civic plan', () => {
           checkoutId: 'other-checkout' },
       ],
     });
-    const route: WorldRoute = { id: 'r', from: 'src/core', to: 'src/util', edges: [], direct: 0, inferred: 0, traversals: 0, grade: 'rural' };
+    const route: WorldRoute = { id: 'r', from: 'src/core', to: 'src/util', edges: [], importers: new Set(),
+      direct: 0, inferred: 0, traversals: 0, grade: 'rural' };
     const plan = civicPlan({ kind: 'folder', key: 'folder-key', entry: folder, survey, residents: [worker], routes: [route],
       sites: new Map([['src/util', 'util-key']]), warnings: 0, profile },
     { inspect: 'checkout-a', reachable: new Set(['folder-key', 'util-key']) });

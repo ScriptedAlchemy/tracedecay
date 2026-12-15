@@ -2,7 +2,7 @@ import * as T from 'three';
 import { laneSpacing } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
 import { laneBend, streetHeight, type DistrictSite } from './coastalDistrict.ts';
-import { ball, batch, beam, disc, group, shape, v } from './models.ts';
+import { ball, batch, beam, box, disc, group, shape, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
 import type { WorldRoute } from './worldmap.ts';
 
@@ -51,18 +51,38 @@ function standpipe(parent: T.Group, site: DistrictSite, rail: T.Object3D) {
   return foot.applyMatrix4(mount.matrix);
 }
 
-// The two ends of a WorldRoute are sorted addresses. Direction belongs to
-// the individual graph edges. The shared metalwork carries no arrows.
+// A trunk can carry many different relations. Mark only the last stretch
+// at each gate, where the direction relative to that building is unambiguous.
+function importPlate(parent: T.Group, site: DistrictSite, incoming: boolean, outgoing: boolean) {
+  const plate = group(parent, site.x, site.y, site.z - site.side * 1.08);
+  disc(plate, brass, 0, .019, 0, .35, .037);
+  disc(plate, iron, 0, .034, 0, .306, .018);
+  function arrow(direction: number) {
+    const offset = incoming && outgoing ? .139 : 0;
+    for (const arm of [-1, 1]) {
+      const bar = box(plate, '!#ffda75', arm * .1, .05, direction * offset, .312, .014, .07);
+      bar.rotation.y = direction * arm * .72;
+    }
+  }
+  if (incoming) arrow(site.side);
+  if (outgoing) arrow(-site.side);
+}
+
 export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: readonly WorldRoute[],
   homes: ReadonlyMap<string, { rail: T.Object3D | undefined }>) {
   const byPath = new Map<string, DistrictSite>();
   for (const site of sites) if (site.entry) byPath.set(site.entry.path, site);
   const taps = new Set<DistrictSite>();
+  const incoming = new Set<DistrictSite>(), outgoing = new Set<DistrictSite>();
   for (const link of links) {
     const a = byPath.get(link.from), b = byPath.get(link.to);
     if (!a || !b || a === b || !link.edges.length) continue;
     taps.add(a);
     taps.add(b);
+    for (const source of link.importers) {
+      outgoing.add(source === link.from ? a : b);
+      incoming.add(source === link.from ? b : a);
+    }
     const route = group(parent);
     route.name = link.id;
     const bends = [v(a.x, a.y, a.z)];
@@ -107,6 +127,7 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
   for (const site of taps) {
     const rail = homes.get(site.key)?.rail;
     if (!rail?.parent) continue;
+    if (incoming.has(site) || outgoing.has(site)) importPlate(parent, site, incoming.has(site), outgoing.has(site));
     const foot = standpipe(parent, site, rail);
     const inlet = v(site.x, site.y + .012, site.z);
     foot.y = inlet.y;

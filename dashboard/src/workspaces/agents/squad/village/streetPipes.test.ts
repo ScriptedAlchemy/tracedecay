@@ -25,7 +25,7 @@ async function mount() {
   return { scene, street };
 }
 
-function survey() {
+function survey(imports: number[] = []) {
   const entries = ['lib', 'main.ts', 'tests', 'shared.ts'].map(path => ({
     path, files: path.includes('.') ? 1 : 2048, folder: !path.includes('.'), changed: 1, extension: '',
   }));
@@ -35,7 +35,7 @@ function survey() {
     nodes: entries.map(entry => ({ id: entry.path, path: entry.path, kind: 'file' })),
     edges: [['main.ts', 'lib'], ['lib', 'main.ts'], ['tests', 'lib'], ['tests', 'shared.ts']]
       .map(([source, target], i) => ({ source: source!, target: target!, id: 'edge-' + i,
-        authority: 'name_resolved', kind: 'calls' })),
+        authority: 'name_resolved', kind: imports.includes(i) ? 'imports' : 'calls' })),
     coverage: { filesIndexed: entries.length, filesListed: entries.length, unresolved: 0, truncated: false, limitations: [] },
   });
   const places = (offset: number) => districtPlaces([], { ...identity, entries, total: offset + entries.length, largest: [] }, offset)
@@ -46,6 +46,39 @@ function survey() {
 const standing = (scene: T.Scene) => scene.getObjectsByProperty('name', 'code-standpipe');
 const keys = (scene: T.Scene) => standing(scene).map(fitting => fitting.userData.site).sort();
 const gate = (site: DistrictSite) => v(site.x, site.y, site.z);
+
+it('points the paving at imported code on either bank and withdraws the arrows when only calls remain', async () => {
+  const { scene, street } = await mount();
+  const sites = survey().places(0);
+  const [lib, main, tests] = sites as [DistrictSite, DistrictSite, DistrictSite];
+  function pavement(site: DistrictSite, offset: number) {
+    const z = site.z - site.side * (1.08 - offset);
+    const down = new T.Raycaster(v(site.x + .18, site.y + .2, z), v(0, -1, 0), 0, .2);
+    const hit = down.intersectObject(standing(scene)[0]!.parent!)[0];
+    if (hit) expect(hit.point.y - site.y).toBeLessThan(.06);
+    return hit && (hit.object as T.Mesh).material instanceof T.MeshBasicMaterial;
+  }
+  function focus(imports: number[]) {
+    street.update(sites, survey(imports).routes);
+    street.focus(gate(lib), lib.key);
+    scene.updateMatrixWorld(true);
+  }
+  // At the outer end of a chevron the tail sits opposite its tip.
+  focus([0]); // main imports lib. The reverse edge is only a call.
+  expect(pavement(main, .07)).toBe(true);
+  expect(pavement(main, -.07)).toBe(false);
+  expect(pavement(lib, -.07)).toBe(true);
+  expect(pavement(lib, .07)).toBe(false);
+  expect(pavement(tests, .07)).toBeUndefined();
+  focus([0, 1]);
+  for (const site of [main, lib]) {
+    expect(pavement(site, .07)).toBe(true);
+    expect(pavement(site, -.07)).toBe(true);
+  }
+  focus([]);
+  expect(pavement(main, .07)).toBeUndefined();
+  expect(pavement(lib, -.07)).toBeUndefined();
+});
 
 it('binds one standpipe to each mounted endpoint of the focused graph, including a bidirectional pair', async () => {
   const { scene, street } = await mount();
