@@ -52,6 +52,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
   const load = () => loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
   const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadProjectionJson);
   const { environmentId, projectId, threadId } = scope;
+  const { WorkspaceSourceDialog } = await import('~/components/plugins/WorkspaceSourceDialog');
   const threadRef = scopeThreadRef(environmentId, threadId);
   const config = { environment: { environmentId }, featurePlugins: [entry] };
   window.config = Atom.make(config);
@@ -84,7 +85,8 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     return h('section', { 'data-workspace-area': 'conversation' },
       h('div', { 'data-chat-thread-key': scopedThreadKey(threadRef) },
         h(TimelineRowCtx, { value: { respondingRequestIds: [], canOperateThread: false } },
-          approvals.map(approval => h(TimelinePendingApprovalRow, { key: approval.requestId, approval })))));
+          approvals.map(approval => h(TimelinePendingApprovalRow, { key: approval.requestId, approval })))),
+      h(WorkspaceSourceDialog, { threadRef, projectId, cwd: window.owner.thread.worktreePath ?? workspaceRoot }));
   }
   if (projectRelease) {
     const { usePageActions } = await import('~/components/plugins/usePluginPageRequestActions');
@@ -97,9 +99,9 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     const root = createRootRoute({ component: Outlet });
     const project = createRoute({ getParentRoute: () => root, path: '/extensions/$',
       validateSearch: validatePluginPageSearch, component: Project });
-    // Load the current projection before the timeline subscribes to the requested destination.
+    // A cached route can render the previous checkout while a loader refreshes.
     const conversation = createRoute({ getParentRoute: () => root, path: '/$environmentId/$threadId',
-      loader: async ({ params }) => {
+      beforeLoad: async ({ params }) => {
         window.owner = decode(await window.villageRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection,
           { threadId: params.threadId }));
       }, component: Conversation });
@@ -129,7 +131,6 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     return;
   }
   const { createWorkspaceSourceAction } = await import('~/components/plugins/workspaceSource');
-  const { WorkspaceSourceDialog } = await import('~/components/plugins/WorkspaceSourceDialog');
   const { focusRuntimeRequest, workspaceRuntimeRequestGeneration } = await import('~/components/plugins/workspaceRuntimeRequests');
   const { uiPlugin } = await load();
   const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
