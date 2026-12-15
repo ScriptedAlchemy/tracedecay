@@ -1,12 +1,13 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
-import { avenue, laneBend, laneSpacing, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, laneSpacing, streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
-import { ball, batch, beam, box, dispose, group, panel, point, shape, v } from './models.ts';
+import { ball, batch, box, dispose, group, panel, point, shape } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
+import { conduits } from './streetPipes.ts';
 import { streetTerrain } from './streetTerrain.ts';
 
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
@@ -190,7 +191,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
   if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
   let building: T.Object3D | undefined;
   return {
-    site, title,
+    site, title, rail: house.getObjectByName('code-lanterns'),
     furnish(facades: Facades) {
       building = facades(style);
       house.add(building);
@@ -200,38 +201,6 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
       dispose(house);
     },
   };
-}
-
-export function conduits(parent: T.Group, sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
-  const byPath = new Map(sites.flatMap(site => site.entry ? [[site.entry.path, site] as const] : []));
-  for (const link of links) {
-    const a = byPath.get(link.from), b = byPath.get(link.to);
-    if (!a || !b) continue;
-    const route = group(parent);
-    route.name = link.id;
-    const bends = [v(a.x, a.y, a.z)];
-    function along(site: DistrictSite, from: number, to: number) {
-      const count = Math.max(1, Math.ceil(Math.abs(to - from)));
-      for (let i = 0; i <= count; i++) {
-        const x = T.MathUtils.lerp(from, to, i / count);
-        bends.push(v(x, site.y, site.lane + laneBend(x)));
-      }
-    }
-    if (a.lane !== b.lane) {
-      along(a, a.x, avenue);
-      if (Math.min(a.lane, b.lane) < 106 && Math.max(a.lane, b.lane) > 106)
-        bends.push(v(avenue, streetHeight(106), 106));
-      along(b, avenue, b.x);
-    } else along(a, a.x, b.x);
-    bends.push(v(b.x, b.y, b.z));
-    for (const [i, bend] of bends.entries()) {
-      bend.y += 0.012;
-      const previous = bends[i - 1];
-      if (previous && !previous.equals(bend)) beam(route, '#d39136', previous, bend, 0.028);
-      ball(route, '!#ffe29e', bend.x, bend.y, bend.z, 0.066, 0.032, 0.066);
-    }
-  }
-  batch(parent);
 }
 
 export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material, ready?: (available: boolean) => void,
@@ -320,7 +289,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           }
         }
       }
-      if (focus !== path) {
+      if (focus !== path || (pipes && (changed || !focus))) {
         if (plots.get(focus)?.facade) {
           homes.get(focus)?.close();
           homes.delete(focus);
@@ -330,7 +299,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         const source = plots.get(path)?.entry?.path;
         const links = routes.filter(route => route.from === source || route.to === source);
         pipes = links.length ? group(scene) : undefined;
-        if (pipes) conduits(pipes, [...plots.values()], links);
+        if (pipes) conduits(pipes, plots.values(), links, homes);
         changed = true;
       }
       return changed;
