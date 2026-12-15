@@ -179,7 +179,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     const signals = useOperatorPresenceSnapshot(window, threadRef, projectId,
       enabled ? workspaceRuntimeRequestGeneration(config, scope, entry) : null);
     return h(Fragment, null,
-      h(FeatureClientProvider, { client }, h(Component, { ...props, operatorPresence: signals.value, operatorActivity: signals.activity })),
+      h(FeatureClientProvider, { client }, h(Component, { ...props, operatorActivity: signals.activity })),
       h(WorkspaceSourceDialog, { threadRef, projectId, cwd: workspaceRoot }));
   }
   // This two-view fixture uses browser history and T3 request focus without mounting the app router.

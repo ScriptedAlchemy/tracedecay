@@ -7,11 +7,8 @@ const lead: Actor = {
   status: 'running', startedAt: null, endedAt: null,
 };
 const scout: Actor = { ...lead, id: 'scout', threadId: 'b', parentId: 'lead', link: 'linked' };
-const scope = { threadId: 'a' };
-const resolve = (operatorActivity: unknown, work: LinkedWork[] = []) => {
-  const panel = { scope, operatorActivity };
-  return operatorVisit({ ...lead, work }, [lead, scout], panel);
-};
+const resolve = (activity: unknown, work: LinkedWork[] = []) =>
+  operatorVisit({ ...lead, work }, [lead, scout], 'a', activity);
 
 it('keeps the operator on the owning thread even when inspecting a child or a missing target', () => {
   expect(resolve({ kind: 'subagent', targetThreadId: 'b' })).toEqual({
@@ -20,7 +17,8 @@ it('keeps the operator on the owning thread even when inspecting a child or a mi
   expect(resolve({ kind: 'subagent', targetThreadId: 'elsewhere' })).toEqual({
     actorId: 'lead', state: 'subagent',
   });
-  expect(operatorVisit(scout, [lead, scout], { scope })).toBeUndefined();
+  expect(operatorVisit(scout, [lead, scout], 'a', { kind: 'focused' })).toBeUndefined();
+  expect(operatorVisit({ ...lead, threadId: '' }, [lead], '', { kind: 'composing' })).toBeUndefined();
 });
 
 it('only takes the operator to a unique work item linked to the current thread', () => {
@@ -35,10 +33,7 @@ it('only takes the operator to a unique work item linked to the current thread',
     expect(resolve({ kind: 'pr', number }, work)?.destinationId).toBeUndefined();
 });
 
-it('accepts the legacy presence signal and ignores raw contents and unrecognized actions', () => {
-  const panel = { scope, operatorPresence: 'composing' };
-  expect(operatorVisit(lead, [lead], panel)).toEqual({ actorId: 'lead', state: 'composing' });
-  expect(operatorVisit({ ...lead, threadId: '' }, [lead], panel)).toBeUndefined();
+it('shows only recognized activity and discards raw contents', () => {
   for (const kind of Object.keys(operatorLabels))
     expect(resolve({ kind, text: 'draft', path: '/Users/me/private', output: 'private' }))
       .toEqual({ actorId: 'lead', state: kind });
@@ -47,5 +42,6 @@ it('accepts the legacy presence signal and ignores raw contents and unrecognized
     expect(resolve({ kind: 'file', path })?.path).toBeUndefined();
   for (const kind of ['constructor', '__proto__', 'running', null])
     expect(resolve({ kind })).toBeUndefined();
-  expect(resolve(undefined)).toBeUndefined();
+  for (const activity of [undefined, null, 'composing', {}])
+    expect(resolve(activity)).toBeUndefined();
 });
