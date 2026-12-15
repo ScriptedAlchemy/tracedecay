@@ -8,7 +8,7 @@ import { operatorLabels } from './operatorVisit.ts';
 import type { Plot } from './useSurvey.ts';
 import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
-import { roadPosition, walkCourse, type Journey, type Street } from './threadTravel.ts';
+import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
 import type { useThreadTravel } from './useThreadTravel.ts';
 import { walkPeople, type WalkCharacter } from './walkPeople.ts';
@@ -113,8 +113,19 @@ export function GuidedWalk({
 
   const [paused, pause] = useState(false);
   const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view });
-  const [routeCount, countRoutes] = useState(0);
+  const [{ count: routeCount, doors }, setRoutes] = useState(() => ({ count: 0, doors: streetDoors([]) }));
   const selected = plots.find((p) => p.key === view.path);
+  const atDoor = !overview && region && !course && !view.camera && view.zone === 'Gate' && selected;
+  const neighbors = atDoor ? doors.get(view.path) : undefined;
+  const destinations = atDoor ? plots.filter(p => p.key !== view.path &&
+    (village.projects || (neighbors && doors.has(p.key)))) : [];
+  function walkToDoor(path: string) {
+    interrupt.current();
+    turnAt.current = undefined;
+    setGuide(undefined);
+    root.current?.focus({ preventScroll: true });
+    walking.current?.go(path);
+  }
   const changed = selected?.entry?.changed;
   function sign(plot: Plot) {
     const rows = plot.entry && review.plots.get(plot.entry.path);
@@ -158,7 +169,8 @@ export function GuidedWalk({
     };
     const roads = start();
     const choices = roads.filter(r => r.path !== 'departure');
-    countRoutes(choices.length);
+    const laneDoors = streetDoors(choices);
+    setRoutes({ count: choices.length, doors: laneDoors });
     if (!roads.length) {
       pressed.clear();
       delete bookmark.pose;
@@ -373,7 +385,20 @@ export function GuidedWalk({
         }
         return;
       }
-      if (doc.hidden || !visible.current || !target.contains(doc.activeElement)) return;
+      if (doc.hidden || !visible.current || !target.contains(doc.activeElement) || target.querySelector('.td-symbols')) return;
+      // A fresh tap at a surveyed gate follows the shared road to a real
+      // neighbor. Keep a held diagonal or a step along the approach lateral.
+      if (!pressed.size && !course && !bookmark.look?.view && walking.current && walkZone(road, pose.distance) === 'Gate') {
+        const pair = laneDoors.get(road.path);
+        const to = key === 'ArrowLeft' ? pair?.previous : key === 'ArrowRight' ? pair?.next : undefined;
+        if (to) {
+          // Take the first sidestep immediately. Interrupting the turn before
+          // the next frame must leave the walker where that step landed.
+          pose = advance(road, pose, 0, key === 'ArrowRight' ? 1 : -1, .016);
+          paint();
+          return walkToDoor(to);
+        }
+      }
       interrupt.current();
       const sources = pressed.get(key);
       if (sources) {
@@ -582,17 +607,14 @@ export function GuidedWalk({
         {region?.course && <div className="td-coast-pages">
           <button type="button" onClick={() => interrupt.current()}>Stop walking</button>
         </div>}
-        {region && village.projects && !course && !view.camera && view.zone === 'Gate' && (
+        {destinations.length > 0 && (
           <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
             <select aria-label="Walk to another door" value="" onChange={event => {
               const path = event.currentTarget.value;
-              if (!path) return;
-              interrupt.current();
-              root.current?.focus({ preventScroll: true });
-              region.go(path);
+              if (destinations.some(p => p.key === path)) walkToDoor(path);
             }}>
               <option value="">Choose a door</option>
-              {plots.filter(plot => plot.key !== view.path).map(plot =>
+              {destinations.map(plot =>
                 <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
             </select>
           </label>
@@ -641,7 +663,8 @@ export function GuidedWalk({
             <button
               key={key}
               type="button"
-              aria-label={label}
+              aria-label={key === 'ArrowLeft' && neighbors?.previous ? 'Walk to previous door'
+                : key === 'ArrowRight' && neighbors?.next ? 'Walk to next door' : label}
               onPointerDown={(event) => {
                 event.preventDefault();
                 if (event.button !== 0) return;
@@ -681,7 +704,9 @@ export function GuidedWalk({
           ))}
         </div>
         <div className="td-walk-hint">
-          {destination ? '↓ Take the turning · ↑ Continue' : view.zone === 'Gate' && village.enterRegion?.(view.path)
+          {destination ? '↓ Take the turning · ↑ Continue' : neighbors?.previous || neighbors?.next
+            ? [neighbors.previous && '← Previous door', neighbors.next && '→ Next door', '↓ Back'].filter(Boolean).join(' · ')
+            : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>
         <div className="td-walk-views" role="group" aria-label="Viewpoints">

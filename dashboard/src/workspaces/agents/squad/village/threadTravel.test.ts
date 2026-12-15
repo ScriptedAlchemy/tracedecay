@@ -3,10 +3,10 @@ import type { WebGLRenderer } from 'three';
 import type { FileObservation, RepositorySurvey } from '../model.ts';
 import { streetKit } from './streetKit.ts';
 import { homeGates } from './coast.ts';
-import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { departingLane, districtPlaces, districtRoute, streetFork, surveySize } from './coastalDistrict.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
-import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, walkCourse } from './threadTravel.ts';
+import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
   at: '2026-12-14T00:00:01Z' } as const;
@@ -83,6 +83,40 @@ it('follows a continuous graded route via the project gate and settles at the ta
   expect(maxLift).toBe(1);
   expect(sample(Infinity)).toMatchObject({ done: true, lift: 0, pose: { distance: door!.length, path: door!.path } });
   expect(walkCourse(origin, roads, { to: 'unavailable' })).toBeUndefined();
+});
+
+it('walks both sides of a surveyed lane in physical order without skipping to another terrace', () => {
+  const entries = Array.from({ length: surveySize + 1 }, (_, i) => ({ ...root.entries[0]!, path: i + '.ts' }));
+  const sites = districtPlaces([], { ...root, entries, total: entries.length });
+  const roads = sites.map(districtRoute);
+  const doors = streetDoors([coastalRoute('hall'), districtRoute(departingLane(sites[0]!)), ...roads].reverse());
+  expect([...doors.keys()]).toEqual(roads.map(r => r.path));
+  expect(doors.get(roads[0]!.path)?.previous).toBeUndefined();
+  expect(doors.get(roads[surveySize - 1]!.path)?.next).toBeUndefined();
+  expect(doors.get(roads[surveySize]!.path)).toEqual({});
+  for (let i = 1; i < surveySize; i++) {
+    const a = roads[i - 1]!, b = roads[i]!;
+    expect(doors.get(a.path)?.next).toBe(b.path);
+    expect(doors.get(b.path)?.previous).toBe(a.path);
+    const origin = { path: a.path, distance: a.length, side: 0, facing: 1 as const };
+    const sample = walkCourse(origin, roads, { to: b.path })!;
+    let previous = a.position(origin).at;
+    for (let ms = 0; ms <= 11000; ms += 20) {
+      const { pose, done } = sample(ms);
+      const at = (pose.path === a.path ? a : b).position(pose).at;
+      expect(at.distanceTo(previous)).toBeLessThan(.18);
+      expect(pose.distance).toBeGreaterThanOrEqual(streetFork(a.site, b.site));
+      previous = at;
+      if (done) break;
+    }
+    expect(previous.distanceTo(b.position({ ...origin, path: b.path, distance: b.length }).at)).toBeLessThan(.001);
+  }
+  const duplicate = districtRoute({ ...sites[1]!, key: 'overlapping' });
+  const rejected = streetDoors([...roads, duplicate, roads[2]!]);
+  expect(rejected.has('overlapping')).toBe(false);
+  expect(rejected.has(roads[1]!.path)).toBe(false);
+  expect(rejected.has(roads[2]!.path)).toBe(false);
+  expect(rejected.get(roads[0]!.path)?.next).toBe(roads[3]!.path);
 });
 
 it('carries geography only between threads and binds room addresses to a single view and panel', () => {

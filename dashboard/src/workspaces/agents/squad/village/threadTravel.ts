@@ -154,6 +154,38 @@ export type Course = { via?: string; to: string; arrival?: 'square' | { pose: Wa
 type Leg = { path: string; from: number; to: number; start: number; end: number };
 export type Street = Road & { site?: DistrictSite };
 
+// From the avenue, visit both sides of each pair before continuing inland.
+// Only addresses on this survey count. A departing shell can occupy the same
+// footprint without becoming a second destination.
+export function streetDoors(roads: readonly Street[]) {
+  const seen = new Set<string>(), ambiguous = new Set<string>();
+  const ordered: DistrictSite[] = [];
+  for (const { path, site } of roads) {
+    if (seen.has(path)) ambiguous.add(path);
+    seen.add(path);
+    if (site && site.key === path && !site.facade && path !== 'departure') ordered.push(site);
+  }
+  ordered.sort((a, b) => a.lane - b.lane || b.x - a.x || a.side - b.side);
+  for (const [i, site] of ordered.entries()) {
+    const other = ordered[i + 1];
+    if (other?.lane === site.lane && other.x === site.x && other.side === site.side) {
+      ambiguous.add(site.key);
+      ambiguous.add(other.key);
+    }
+  }
+  const doors = new Map<string, { previous?: string; next?: string }>();
+  let last: DistrictSite | undefined;
+  for (const site of ordered) {
+    if (ambiguous.has(site.key)) continue;
+    if (last?.lane === site.lane) {
+      doors.get(last.key)!.next = site.key;
+      doors.set(site.key, { previous: last.key });
+    } else doors.set(site.key, {});
+    last = site;
+  }
+  return doors;
+}
+
 // Follow the same curves, branch junctions and grades as the arrow keys.
 // Reaching a registered project gate is a waypoint, never a second host visit.
 export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
