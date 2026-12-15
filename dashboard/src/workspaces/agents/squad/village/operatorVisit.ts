@@ -28,15 +28,11 @@ function isAction(value: unknown): value is OperatorAction {
 export function operatorVisit(
   owner: Actor,
   actors: readonly Actor[],
-  workspace: { scope: { threadId: string } },
+  threadId: string,
+  signal: unknown,
 ): OperatorVisit | undefined {
-  if (!owner.threadId || owner.threadId !== workspace.scope.threadId) return;
-  const signal = 'operatorActivity' in workspace ? workspace.operatorActivity : undefined;
-  if (!signal || typeof signal !== 'object' || !('kind' in signal) || !isAction(signal.kind)) {
-    const state = 'operatorPresence' in workspace && workspace.operatorPresence;
-    if (state === 'focused' || state === 'composing') return { actorId: owner.id, state };
-    return;
-  }
+  if (!owner.threadId || owner.threadId !== threadId) return;
+  if (!signal || typeof signal !== 'object' || !('kind' in signal) || !isAction(signal.kind)) return;
 
   const state = signal.kind;
   const visit = { actorId: owner.id, state };

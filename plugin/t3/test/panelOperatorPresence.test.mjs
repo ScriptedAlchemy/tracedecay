@@ -98,7 +98,7 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
 
   await harborComposer.click();
   await marker.waitFor({ state: 'detached' });
-  await page.evaluate(scope => window.presenceShow(scope, 'harbor'), harborScope);
+  await page.evaluate(scope => window.presenceShow([scope], 'harbor'), harborScope);
   await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
   await harborComposer.pressSequentially('hello');
   await page.getByText('You’re composing · Harbor resident', { exact: false }).waitFor();
@@ -132,6 +132,58 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
   await page.evaluate(() => window.presenceEvidence('denied'));
   await page.getByText('Project evidence is unavailable for this project.').waitFor();
   assert.equal(await marker.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('two projects with the same thread ID keep inspection and zoom independent of composing', {
+  timeout: 90_000,
+  skip: !process.env.T3_ROOT && 'Set T3_ROOT for the host presence hook.',
+}, async t => {
+  const remote = await presenceRemote();
+  assert.ok(remote);
+  const page = await openPanel(t, { remote, presence: true });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 2400, height: 960 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await installPresencePage(page);
+  await page.evaluate(scopes => {
+    for (const scope of scopes) window.addPresenceColumn(scope);
+    return window.presenceShow(scopes);
+  }, [presenceScope, harborScope]);
+  const panels = page.locator('.td-town[data-ready=true]');
+  await panels.nth(1).waitFor();
+  const orchard = panels.first();
+  const harbor = panels.nth(1);
+  await page.getByRole('button', { name: 'Residents', exact: true }).first().click();
+  await page.getByRole('region', { name: 'Agent roster' })
+    .getByRole('button', { name: /^Orchard resident 0,/ }).click();
+  const selected = orchard.locator('.td-town-label[aria-pressed=true]');
+  await selected.waitFor();
+  const position = () => selected.evaluate(node => node.getBoundingClientRect().y);
+  const initial = await position();
+  await orchard.getByRole('button', { name: 'Zoom in' }).press('Enter');
+  await t.waitFor(async () => assert.ok(Math.abs(await position() - initial) > 5));
+  const zoomed = await position();
+  for (const [scope, panel, name] of [
+    [presenceScope, orchard, 'Orchard resident 31'],
+    [harborScope, harbor, 'Harbor resident'],
+    [presenceScope, orchard, 'Orchard resident 31'],
+  ]) {
+    const editor = page.getByRole('textbox', { name: scope.projectId });
+    await editor.pressSequentially('quick input');
+    await panel.locator('.td-town-operator').filter({ hasText: 'composing · ' + name }).waitFor();
+    assert.equal(await page.locator('.td-town-operator').count(), 1);
+    assert.equal(await editor.evaluate(node => node === document.activeElement), true);
+    assert.match(await selected.innerText(), /Orchard resident 0/);
+    assert.ok(Math.abs(await position() - zoomed) < 1);
+  }
+  await page.evaluate(() => window.presenceEvidence('missing'));
+  await page.locator('.td-town-operator').waitFor({ state: 'detached' });
+  await page.evaluate(() => window.presenceEvidence('complete'));
+  await orchard.locator('.td-town-operator').filter({ hasText: 'Orchard resident 31' }).waitFor();
+  assert.equal(await harbor.locator('.td-town-operator').count(), 0);
+  assert.match(await selected.innerText(), /Orchard resident 0/);
   assert.deepEqual(errors, []);
 });
 
