@@ -274,7 +274,11 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         window.showPanel = async scope => window.mount(client, {
           scope, actions: {}, projectNavigation: await navigation(scope),
         });
+        // T3 replaces the keyed feature provider for each owner. Only the page
+        // identity survives that remount, including on a return visit.
+        const pageInstance = Object.freeze({});
         window.showPage = async scope => window.mount(client, {
+          key: JSON.stringify([scope.environmentId, scope.projectId, scope.threadId]), pageInstance,
           scope, openPluginView: async () => false, projectNavigation: await navigation(scope),
         }, 'navigation.page');
       });

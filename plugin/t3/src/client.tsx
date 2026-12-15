@@ -462,11 +462,19 @@ function Panel(props: WorkspacePanelProps) {
   </ProjectNavigation>;
 }
 
-function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
-  // The host keeps this page mounted across project navigation. Bind the
-  // public coast to that page and environment, never to a global project id.
+// The host remounts its feature client and all descendants for each owner.
+// A page identity can recover only the cleared renderer and anonymous coast.
+const crossings = new WeakMap<object, ReturnType<typeof pageCrossing>>();
+
+function ProjectPage({ pageInstance, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
   const playable = !!environmentId && !!projectId && !!projectNavigation && !resultKey?.startsWith('decision:');
-  const bridge = useMemo(() => playable ? pageCrossing() : undefined, [environmentId, playable]);
+  const bridge = useMemo(() => {
+    if (!playable) return;
+    return (pageInstance && crossings.get(pageInstance)) ?? pageCrossing();
+  }, [pageInstance, environmentId, playable]);
+  useLayoutEffect(() => {
+    if (pageInstance && bridge) crossings.set(pageInstance, bridge);
+  }, [pageInstance, bridge]);
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
   return <ProjectNavigation key={JSON.stringify([environmentId, projectId])}
     environmentId={environmentId} projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
