@@ -314,8 +314,8 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
   tub(-1.64, -3.7, 0.83, 0);
   for (const [x, y, z, scale, pink] of [
     [-3.69, 0, 1.48, 1.25, 1],
-    [-3.38, 0, -5.42, 1.29, 0], [-4.7, 0, -11.6, 1.76, 1], [-6.8, 0, -9.8, 1.47, 0],
-    [-8.12, terrace, -19.6, 0.87, 0], [5.7, 0, -22.1, 0.94, 0],
+    [-3.38, 0, -5.42, 1.29, 0], [-4.7, 0, -11.6, 1.28, 1], [-6.8, 0, -9.8, 1.47, 0],
+    [-9.5, terrace, -19.6, 0.87, 0], [5.7, 0, -22.1, 0.94, 0],
     [6.52, 0, -20.1, 0.7, 1], [17.38, 0, -12, 1.45, 1],
     [15.76, 0, -19, 1.15, 0], [16.3, 0, -4.8, 1.23, 0], [14.5, 0, -2.34, 0.84, 0],
   ] as const) tree(x, y, z, scale, !!pink);
@@ -399,6 +399,7 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
   for (const side of [-1, 1]) {
     const edge = side < 0 ? bank(6) : river.right;
     for (let j = 0; j < 24; j++) {
+      if (side < 0 && j < 3) continue;
       const x = edge + side * (0.28 + j * 0.79);
       stone(coast, '#bca084', x, -0.28, 6, 0.8, 0.61, 0.46);
       stone(coast, '#ead2a9', x, 0.055, 6, 0.8, 0.11, 0.53);

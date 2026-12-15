@@ -150,18 +150,18 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
   const slots = new Map<Island, number>();
   const sites = new Map<number, Island>();
   const props = group(surface);
+  const occupied = (slot: number) => !filesBySlot || evidence?.land.has(slot) || (filesBySlot[slot] ?? 0) > 0;
   for (const [slot, center] of centers.entries()) {
     const at = center.clone().multiplyScalar(step).add(middle);
     positions.push(at);
     const files = filesBySlot?.[slot] ?? 0;
-    if (filesBySlot && files <= 0) continue;
+    if (!occupied(slot)) continue;
     const local = brush(seed ^ Math.imul(slot + 1, 0x85ebca6b));
     const fact = evidence?.land.get(slot);
     const mass = fact?.mass ?? (filesBySlot ? Math.min(1, Math.log2(1 + files) / 13) : 0.5);
     const neighbours = evidence || filesBySlot ? (evidence?.routes ?? []).flatMap(route => {
       const other = route.from === slot ? route.to : route.to === slot ? route.from : undefined;
-      if (other === undefined || other === slot || !centers[other] ||
-        (filesBySlot && !(filesBySlot[other]! > 0))) return [];
+      if (other === undefined || other === slot || !centers[other] || !occupied(other)) return [];
       return [Math.atan2(centers[other]!.z - center.z, centers[other]!.x - center.x)];
     }) : undefined;
     const site = island(center, mass, local, fact?.elevation, neighbours);

@@ -78,14 +78,14 @@ export interface BranchTip {
   readonly behind: number | null;
 }
 export interface RepositoryEntry {
+  readonly ordinal?: number;
   readonly path: string;
   readonly folder: boolean;
   readonly files: number;
   readonly changed: number;
   readonly extension: string;
 }
-export interface RepositorySurvey {
-  readonly source?: 'index';
+export type RepositorySurvey = {
   readonly checkoutId: string;
   readonly branch: string | null;
   readonly head: string | null;
@@ -99,8 +99,12 @@ export interface RepositorySurvey {
   readonly entries: readonly RepositoryEntry[];
   readonly largest: readonly RepositoryEntry[];
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
-}
+} & (
+  | { readonly source?: 'workspace' }
+  | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string }
+);
 export interface MapQuery {
+  locate?: string;
   filesOnly?: boolean;
   search?: string;
   directory: string;
@@ -158,6 +162,7 @@ export interface OperatorVisit {
   readonly actorId: string;
   readonly state: OperatorAction;
   readonly targetActorId?: string;
+  readonly path?: string;
   readonly destinationId?: string;
 }
 export interface VillageViewpoint {
@@ -167,7 +172,29 @@ export interface VillageViewpoint {
   readonly width: number;
 }
 
+export type CheckoutAddress = Pick<RepositorySurvey, 'checkoutId' | 'head'>;
+export type PlaceQuery = CheckoutAddress & (
+  | { path: string; digest?: string; generation?: string; offset?: number }
+  | { search: string; offset?: number }
+);
+export interface PlaceHit {
+  path: string;
+  digest: string;
+  name: string;
+  kind: string;
+  line: number;
+}
+export type PlaceResult =
+  | { state: 'unavailable' | 'stale' }
+  | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
+  | (CheckoutAddress & { state: 'page'; generation: string; gzip: boolean; data: string; offset: number; next: number | null });
+
 export interface ProjectWork {
+  /** The host is opening the playable village, with its own project or thread checkout. */
+  readonly startOnFoot?: boolean;
+  readonly journey?: import('./village/threadTravel.ts').Journey;
+  readonly followFile?: string;
+  readonly source?: 'indexed';
   readonly sourceReturn?: {
     readonly actorId: string;
     readonly checkoutDigest: string;
@@ -176,7 +203,8 @@ export interface ProjectWork {
   };
   readonly currentActorId?: string;
   readonly operator?: OperatorVisit;
-  inspectPath?: (path: string) => void;
+  inspectPath?: (path: string, symbol?: string) => void;
+  readPlaces?: (query: PlaceQuery, signal: AbortSignal) => Promise<PlaceResult>;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues?(signal: AbortSignal): Promise<OpenIssues>;
@@ -287,6 +315,15 @@ export function actorOmissions(coverage: Squad['coverage']): string {
   return coverage.omittedActors === undefined ? 'Omitted: unknown' : coverage.omittedActors + ' omitted';
 }
 
+export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string };
+export interface ProjectTravel {
+  readonly title: string;
+  readonly picker: ReactNode;
+  readonly places?: readonly TravelPlace[];
+  readonly currentId?: string;
+  readonly visit?: (id: string) => void;
+}
+
 export interface SquadViewProps {
   readonly model: Squad;
   readonly selectedId: string | null;
@@ -297,7 +334,7 @@ export interface SquadViewProps {
   readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
   readonly utilityControls?: ReactNode;
-  readonly projectTravel?: { readonly title: string; readonly picker: ReactNode } | undefined;
+  readonly projectTravel?: ProjectTravel | undefined;
 }
 
 export function actorStatus(actor: Actor): string {

@@ -26,7 +26,10 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
     * (1 - MathUtils.smoothstep(at.x, river.right + 0.3, river.right + 2.25))
     * (1 - MathUtils.smoothstep(Math.abs(at.z - river.crossing), 0.7, 1.9));
   const waterfront = MathUtils.smoothstep(at.x, 7.8, 9) * MathUtils.smoothstep(at.z, -6.6, -4.8);
-  const back = MathUtils.lerp(4.25 - 1.12 * approach - 1.25 * crossing, 2.32, waterfront);
+  const back = MathUtils.lerp(
+    MathUtils.lerp(4.25 - 1.12 * approach - 1.25 * crossing, 2.32, waterfront),
+    2.65, MathUtils.smoothstep(at.z, 5, 9),
+  );
   const bearing = yaw + 0.038 * (1 - approach) + (look?.yaw ?? 0);
   const clearance = 0.58 + 0.64 * MathUtils.smoothstep(-at.z, 4.3, 7.7);
   const limit = Math.asin(MathUtils.clamp((at.x + clearance) / back, -1, 1));
@@ -37,7 +40,7 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
   const tilt = (look?.pitch ?? 0) * (1 - 0.67 * crossing);
   const height = 1.68 + 0.33 * portrait - tilt * 3.8;
   // Leave space below the traveller for a doorstep card on a narrow panel.
-  const pitch = -0.17 * waterfront - 0.067 - 0.09 * approach - portrait * (0.08 + arrival * 0.36) + tilt;
+  const pitch = -0.13 * MathUtils.smoothstep(at.z, 5, 9) - 0.17 * waterfront - 0.067 - 0.09 * approach - portrait * (0.08 + arrival * 0.36) + tilt;
   const x = at.x - Math.sin(angle) * back + 0.15 * (1 - approach);
   const z = at.z + Math.cos(angle) * back;
   const climb = (first: number, count: number) =>

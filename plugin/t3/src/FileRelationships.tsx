@@ -52,10 +52,15 @@ async function sourceDigest(text: string) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function sameGeneration(view: Result, definitions: Result) {
+function sameCheckout(view: Result, baseline: Result) {
   return view.index.state === 'partial' && view.coverage.state === 'partial' &&
-    view.checkoutPath === definitions.checkoutPath && view.index.generation === definitions.index.generation &&
-    view.index.indexedCommit === definitions.index.indexedCommit && view.index.indexedAt === definitions.index.indexedAt;
+    view.checkoutPath === baseline.checkoutPath && view.index.indexedCommit === baseline.index.indexedCommit &&
+    view.index.headCommit === baseline.index.headCommit;
+}
+
+function sameGeneration(view: Result, baseline: Result) {
+  return sameCheckout(view, baseline) && view.index.generation === baseline.index.generation &&
+    view.index.indexedAt === baseline.index.indexedAt;
 }
 
 function failureStatus(reply: Reply): 'denied' | 'unavailable' {
@@ -66,11 +71,11 @@ function request(client: FeatureClient, scope: Scope, input: typeof readCode.inp
   return client.invoke(identity, readCode, input, { scope, signal, deadlineMs: 20000 });
 }
 
-async function validate(client: FeatureClient, scope: Scope, definitions: Result, signal: AbortSignal) {
+async function validate(client: FeatureClient, scope: Scope, baseline: Result, signal: AbortSignal) {
   const reply = await request(client, scope, { operation: 'freshness' }, signal);
   if (!reply.ok) return failureStatus(reply);
   if (reply.value.index.state === 'unindexed') return 'unindexed';
-  return sameGeneration(reply.value, definitions) ? 'ready' : 'stale';
+  return sameGeneration(reply.value, baseline) ? 'ready' : 'stale';
 }
 
 function Relationships({ scope, path, text, workspaceRevision }: {
@@ -121,8 +126,8 @@ function Relationships({ scope, path, text, workspaceRevision }: {
   // The host hints at reported mutations. The retained index must also be checked for edits
   // from outside the active thread or for a generation advanced by another query.
   const { environmentId, projectId, threadId } = scope;
+  const baseline = callers ?? definitions;
   useLayoutEffect(() => {
-    const baseline = definitions;
     const element = details.current;
     const document = element?.ownerDocument;
     const window = document?.defaultView;
@@ -161,7 +166,7 @@ function Relationships({ scope, path, text, workspaceRevision }: {
       window.removeEventListener('focus', onVisibility);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [client, environmentId, projectId, threadId, definitions]);
+  }, [client, environmentId, projectId, threadId, baseline]);
   const relationships = (operation: 'callers' | 'tests', symbol: Symbol, signal: AbortSignal) =>
     request(client, scope, { operation, symbol: { name: symbol.name, filePath: symbol.path, line: symbol.startLine } }, signal);
 
@@ -208,18 +213,25 @@ function Relationships({ scope, path, text, workspaceRevision }: {
       failureStatus(called) === 'denied' || failureStatus(reached) === 'denied' ? 'denied' : 'unavailable',
     );
     if (!definitions) return clearResults('stale');
+    // A name query can admit distant callers beyond the file outline's sample.
+    // The declaration must still identify the same source. Both relationship
+    // answers and every subsequent freshness check must share one generation.
+    const focused = called.value;
+    if (focused.index.state === 'unindexed' || reached.value.index.state === 'unindexed')
+      return clearResults('unindexed');
+    const expanded = sameCheckout(focused, definitions) && focused.index.generation > definitions.index.generation;
+    if ((!expanded && !sameGeneration(focused, definitions)) || !sameGeneration(reached.value, focused))
+      return clearResults('stale');
     const source = definitions.sourceDigests.find(row => row.path === path);
-    for (const view of [called.value, reached.value]) {
-      if (view.index.state === 'unindexed') return clearResults('unindexed');
-      if (!sameGeneration(view, definitions) ||
-          !view.sourceDigests.some(row => row.path === path && row.verified && row.digest === source?.digest))
+    for (const view of [focused, reached.value]) {
+      if (!view.sourceDigests.some(row => row.path === path && row.verified && row.digest === source?.digest))
         return clearResults('stale');
       if (view.selection.state === 'not-found') return setStatus('not-found');
       if (view.selection.state === 'ambiguous') return setStatus('ambiguous');
       if (view.selection.state !== 'matched' || view.selection.candidates[0]?.id !== symbol.id)
         return clearResults('stale');
     }
-    const next = await validate(client, scope, definitions, signal);
+    const next = await validate(client, scope, focused, signal);
     if (signal.aborted) return;
     if (next !== 'ready') return clearResults(next);
     setCallers(called.value);

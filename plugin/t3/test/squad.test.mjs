@@ -203,8 +203,8 @@ test('retains an oversized thread and resolves overlapping calls through its com
       createdAt: timestamp, resolvedAt: null,
     }],
     'turn-item': [
-      { id: 'other', type: 'tool_call', reason: null, questions: null, prompt: ['unrelated'] },
-      { id: 'approval', type: 'approval_request', requestId: '0', reason: 'Needs permission' },
+      { id: 'other', threadId: 'lead', runId: 'run', type: 'tool_call', reason: null, questions: null, prompt: ['unrelated'] },
+      { id: 'approval', threadId: 'lead', runId: 'run', type: 'approval_request', requestId: '0', reason: 'Needs permission' },
     ],
   }, false, true), 'lead'));
   assert.equal(summary.actors.length, 1);
@@ -218,6 +218,64 @@ test('retains an oversized thread and resolves overlapping calls through its com
   assert.equal(summary.requests[0].response.reason, 'Session ended');
   assert.match(summary.gaps.join(' '), /oversized source record/);
   assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
+});
+
+test('an archive before or during roster hydration withholds the project', async () => {
+  for (const [archiveAt, reason] of [[1, 'invalid-scope'], [2, 'stale']]) {
+    const source = sourceFor('lead', { thread: [appThread('lead')] });
+    let reads = 0;
+    const readWorkspace = source.readWorkspace.pipe(Effect.map(row => ({ ...row, projectArchived: ++reads >= archiveAt })));
+    await assert.rejects(Effect.runPromise(readThread({ ...source, readWorkspace }, 'lead')), { reason });
+  }
+});
+
+test('the roster withholds mismatched execution and request evidence', async () => {
+  const records = {
+    thread: [appThread('lead')],
+    subagent: [subagentRecord(1, 'running', null)],
+    node: [executionNode('root', 'root_turn', null), executionNode('call', 'tool_call', 'root')],
+    'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+    'turn-item': [fileItem('reason', 'root', { type: 'approval_request', requestId: 'approval',
+      requestKind: 'command', reason: 'Needs permission' })],
+  };
+  for (const [kind, change, check] of [
+    ['subagent', { threadId: 'other' }, summary => assert.equal(summary.actors.length, 1)],
+    ['node', { runId: 'other' }, summary => assert.ok(!summary.operations.some(row => row.kind === 'tool_call'))],
+    ['runtime-request', { id: 'other' }, summary => assert.deepEqual(summary.requests, [])],
+    ['turn-item', { threadId: 'other' }, summary => assert.equal(summary.requests[0].reason, null)],
+  ]) {
+    const source = sourceFor('lead', records, false, false, {
+      replaceRecord: (type, row) => type === kind ? { ...row, ...change } : row,
+    });
+    const summary = await Effect.runPromise(readThread(source, 'lead'));
+    check(summary);
+    assert.match(summary.gaps.join(' '), /source identity/);
+  }
+});
+
+test('a broken delegation continuation leaves a gap and preserves live work', async () => {
+  const source = sourceFor('lead', {
+    thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    subagent: [subagentRecord(1, 'running', null)],
+  }, false, false, { queryPage: ({ kind }, page) => kind === 'subagent' ? { ...page, completeness: 'more' } : page });
+  const result = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(result.actors.length, 2);
+  assert.match(result.gaps.join(' '), /continuation/);
+});
+
+test('overlapping delegation pages keep one actor and one operation per source', async () => {
+  const source = sourceFor('lead', {
+    thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    subagent: [subagentRecord(1, 'running', null), subagentRecord(2, 'running', null)],
+  }, false, false, {
+    queryPage: ({ kind, cursor }, page) => kind !== 'subagent' || cursor ? page :
+      { ...page, nextCursor: '1', completeness: 'more' },
+  });
+  const result = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(result.actors.length, 3);
+  assert.equal(result.operations.length, 2);
 });
 
 test('joining a delegate and child thread is independent of page order', async () => {
@@ -410,6 +468,7 @@ function workerStore() {
           if (cursor === 'broken') yield* new FeatureEvidenceError({ reason: 'invalid-input' });
           const failure = failures.readChanges?.shift();
           if (failure) yield* new FeatureEvidenceError({ reason: failure });
+          if (options.window) return options.window(cursor);
           return {
             cursor: 'checkpoint-1', completeness: cursor ? 'complete' : 'resync-required',
             items: options.changes ?? [],
@@ -429,6 +488,9 @@ function workerStore() {
   return { records, commits, cursors, run };
 }
 
+const checkpointOf = (store) => store.records.get('checkpoint');
+const threadKeys = (store) => [...store.records.keys()].filter((key) => key.startsWith('thread/')).sort();
+
 test('small refreshes publish a single checkpoint and an idle restart is a no-op', async () => {
   const store = workerStore();
   await store.run(['one', 'two']);
@@ -443,6 +505,36 @@ test('small refreshes publish a single checkpoint and an idle restart is a no-op
   assert.equal(store.records.has('thread/one'), false);
 });
 
+test('an empty project window advances only the checkpoint and resumes from its final cursor', async () => {
+  const store = workerStore();
+  await store.run(['one']);
+  const original = store.records.get('thread/one');
+  const window = cursor => cursor === 'checkpoint-1'
+    ? { cursor: 'intermediate', completeness: 'more', items: [] }
+    : { cursor: 'checkpoint-2', completeness: 'complete', items: [] };
+  await store.run(['one'], undefined, { window });
+  assert.deepEqual(store.commits[1]?.changes.map(change => change.key), ['checkpoint']);
+  assert.equal(store.records.get('thread/one'), original);
+  await store.run(['one'], undefined, { window });
+  assert.deepEqual(store.cursors, [undefined, 'checkpoint-1', 'intermediate', 'checkpoint-2']);
+  assert.equal(store.commits.length, 2);
+});
+
+test('a repeated continuation discards the partial window and resynchronizes membership', async () => {
+  const store = workerStore();
+  await store.run(['one']);
+  let pages = 0;
+  const window = cursor => {
+    assert.ok(++pages <= 3, 'The worker must not loop on a repeated cursor');
+    return cursor === undefined ? { cursor: 'new', completeness: 'resync-required', items: [] } :
+      { cursor: 'stuck', completeness: 'more', items: [{ threadId: 'wrong', membership: 'present' }] };
+  };
+  await store.run(['two'], undefined, { window });
+  assert.deepEqual(store.cursors, [undefined, 'checkpoint-1', 'stuck', undefined]);
+  assert.deepEqual(threadKeys(store), ['thread/two']);
+  assert.equal(checkpointOf(store).cursor, 'new');
+});
+
 test('interrupted multi-page publication withholds the cursor until the whole project is rebuilt', async () => {
   const store = workerStore();
   const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i);
@@ -454,9 +546,6 @@ test('interrupted multi-page publication withholds the cursor until the whole pr
   assert.equal(store.commits.length, 4);
   assert.deepEqual(store.cursors, [undefined, undefined]);
 });
-
-const checkpointOf = (store) => store.records.get('checkpoint');
-const threadKeys = (store) => [...store.records.keys()].filter((key) => key.startsWith('thread/')).sort();
 
 test('a stale awaitChange cursor is caught up from the start instead of failing the worker', async () => {
   const store = workerStore();
@@ -1489,7 +1578,9 @@ test('a project root update leaves a later journey intact across change pages an
     ]);
     assert.match(gaps.join(' '), /checkout/i);
     const plots = ['old', 'src', 'test'].map(path => ({ path, folder: true }));
-    const journey = observedTravel([{ actor }], plots, { scope: 'project', checkoutId: actor.checkout.id });
+    const journey = observedTravel([{ actor }], plots, {
+      scope: 'project', checkoutId: actor.checkout.id, branch: actor.checkout.branch,
+    });
     assert.equal(journey.unqualified, 1);
     assert.deepEqual(journey.routes.map(({ from, to }) => [from, to]), [['src', 'test']]);
   }

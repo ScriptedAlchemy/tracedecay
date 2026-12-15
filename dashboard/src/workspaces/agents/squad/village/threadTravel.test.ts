@@ -1,0 +1,129 @@
+import { expect, it, vi } from 'vitest';
+import type { WebGLRenderer } from 'three';
+import type { FileObservation, RepositorySurvey } from '../model.ts';
+import { streetKit } from './streetKit.ts';
+import { homeGates } from './coast.ts';
+import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { coastalRoute } from './coastalRoutes.ts';
+import type { Resident } from './residents.ts';
+import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, walkCourse } from './threadTravel.ts';
+
+const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
+  at: '2026-12-14T00:00:01Z' } as const;
+function person(id: string, files: FileObservation[] = [file]): Resident {
+  return { place: 0, requests: 0, active: [], actor: {
+    id, name: id, threadId: id, provider: 'test', status: 'idle', parentId: null, link: 'root',
+    startedAt: null, endedAt: null, checkout: { name: 'test', id: 'work', branch: 'main' }, files,
+  } };
+}
+
+it('uses completed scoped reads and changes, excluding ambiguous, failed or deleted paths', () => {
+  const a = person('first');
+  expect(observedDestination(a)).toMatchObject({ path: file.path, reason: 'Last edit' });
+  for (const bad of [{ action: 'delete' }, { checkoutId: 'other' }, { status: 'failed' }, { kind: 'checkpoint' as const }])
+    expect(observedDestination(person('a', [{ ...file, ...bad }]))).toBeUndefined();
+  expect(observedDestination(person('a', [file, { ...file, path: 'pkg/test.ts' }]))).toBeUndefined();
+  const tool = { id: 'read', kind: 'command', status: 'completed', at: '2026-12-14T00:00:02Z', checkoutId: 'work',
+    fileAccess: { kind: 'read', paths: ['lib/a.ts'] } } as const;
+  expect(observedDestination({ ...a, actor: { ...a.actor, tools: [tool] } })).toMatchObject({ path: 'lib/a.ts', reason: 'Last read' });
+  expect(observedDestination({ ...a, actor: { ...a.actor, tools: [{ ...tool, exitCode: 1 }] } })?.path).toBe(file.path);
+  expect(observedDestination({ ...a, actor: { ...a.actor, historyIncomplete: true } })).toBeUndefined();
+});
+
+it('reserves separate doors when several real residents share a house style', () => {
+  const a = person('one'), b = person('two'), c = person('three');
+  const { doors, homes } = homeGates([c, a, b], [a, b, c], new Map());
+  expect(new Set(doors.values()).size).toBe(3);
+  const sites = districtPlaces([{ id: 'project', label: 'Project', group: 'test' }], undefined, 0, homes);
+  expect(new Set(sites.map(s => [s.x, s.z].join(','))).size).toBe(3);
+  const other = homeGates([a, b, c], [b], new Map());
+  expect(other.doors.get('two')).toBe(doors.get('two'));
+  expect(other.homes.some(home => home.label.includes('three'))).toBe(false);
+});
+
+const root: RepositorySurvey = {
+  checkoutId: 'work', head: 'tip', branch: 'main', total: 25, observedAt: 1, count: 25, shallow: false, baseline: null,
+  partial: false, changes: [], tips: [], largest: [],
+  entries: [{ path: file.path, folder: false, ordinal: 24, extension: '.ts', changed: 1, files: 1 }],
+};
+
+it('refuses changed checkout evidence and keeps the actual page coordinate', async () => {
+  const signal = new AbortController().signal;
+  const go = (patch: Partial<Omit<RepositorySurvey, 'source'>>) =>
+    locateStreet(file.path, root, async () => ({ ...root, ...patch }), signal);
+  expect((await go({}))?.query).toEqual({ directory: 'pkg', offset: 24, branches: false });
+  for (const bad of [{ head: 'changed' }, { branch: 'changed' }, { checkoutId: 'changed' }, { entries: [] },
+    ...[9, -12, 0, 2 ** 54].map(ordinal => ({ entries: [{ ...root.entries[0]!, ordinal }] }))]) {
+    expect(await go(bad)).toBeUndefined();
+  }
+  const read = vi.fn();
+  await locateStreet('../foreign', root, read, signal);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('follows a continuous graded route via the project gate and settles at the target', () => {
+  const [door, via] = districtPlaces([{ id: 'other', label: 'Other', group: 'demo' }], root, 24).map(districtRoute);
+  const from = coastalRoute('library');
+  const roads = [from, door!, via!];
+  const origin = { path: from.path, side: 0, facing: 1 as const, distance: from.length };
+  const sample = walkCourse(origin, roads, { via: via!.path, to: door!.path })!;
+  const paths = new Set<string>();
+  let previous = from.position(origin).at;
+  let maxLift = 0;
+  for (let ms = 0; ms <= 11000; ms += 10) {
+    const { pose, lift, done } = sample(ms);
+    const at = roads.find(r => r.path === pose.path)!.position(pose).at;
+    expect(at.distanceTo(previous)).toBeLessThan(.32);
+    paths.add(pose.path);
+    maxLift = Math.max(maxLift, lift);
+    previous = at;
+    if (done) break;
+  }
+  expect([...paths]).toEqual([from.path, via!.path, door!.path]);
+  expect(maxLift).toBe(1);
+  expect(sample(Infinity)).toMatchObject({ done: true, lift: 0, pose: { distance: door!.length, path: door!.path } });
+  expect(walkCourse(origin, roads, { to: 'unavailable' })).toBeUndefined();
+});
+
+it('carries geography only between threads and binds room addresses to a single view and panel', () => {
+  const token = {};
+  const a = beginVisit(token, 'env', 'app', 'first');
+  a.activate();
+  const site = districtPlaces([], root, 24)[0]!;
+  const pose = { path: site.key, side: 0, facing: 1 as const, distance: 2 };
+  a.journey.remember(roadPosition(pose, site));
+  const room = { checkoutId: 'work', head: 'tip', path: file.path, digest: 'version', definition: 'unique' };
+  a.journey.place(room);
+  const b = beginVisit(token, 'env', 'other', 'second');
+  b.activate();
+  expect(b.journey.projectChanged).toBe(true);
+  expect(b.journey.room).toBeUndefined();
+  expect(JSON.stringify(b.journey.origin)).not.toContain(file.path);
+  expect(b.journey.origin?.pose.distance).toBe(2);
+  a.journey.place(undefined);
+  expect(beginVisit(token, 'env', 'app', 'first').journey.room).toEqual(room);
+  expect(beginVisit(token, 'foreign', 'app', 'first').journey.room).toBeUndefined();
+  expect(beginVisit({}, 'env', 'app', 'first').journey.switched).toBe(false);
+});
+
+it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
+  vi.useFakeTimers();
+  try {
+    const renderer = { domElement: {}, renderLists: { dispose: vi.fn() }, dispose: vi.fn(), forceContextLoss: vi.fn(),
+      getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
+    const bridge = crossing();
+    const kit = streetKit();
+    const close = vi.spyOn(kit, 'close');
+    bridge.park(renderer, kit);
+    expect(bridge.take(renderer.domElement)).toEqual({ renderer, kit });
+    expect(bridge.take(renderer.domElement)).toBeUndefined();
+    vi.advanceTimersByTime(21000);
+    expect(renderer.dispose).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    bridge.park(renderer, kit);
+    vi.advanceTimersByTime(21000);
+    expect(renderer.dispose).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(renderer.forceContextLoss).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});

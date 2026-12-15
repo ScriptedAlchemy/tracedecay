@@ -1,6 +1,6 @@
 import { checkoutLabel, workName, workStatus } from './village/work.ts';
 import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode, RefObject } from 'react';
+import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
 import { actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
@@ -464,6 +464,23 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
   );
 }
 
+function moveDisplayFocus(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const buttons = [...event.currentTarget.querySelectorAll('button')];
+  const index = buttons.findIndex(button => button === event.target);
+  if (index < 0) return;
+  let next: number;
+  switch (event.key) {
+    case 'ArrowLeft': next = (index + buttons.length - 1) % buttons.length; break;
+    case 'ArrowRight': next = (index + 1) % buttons.length; break;
+    case 'Home': next = 0; break;
+    case 'End': next = buttons.length - 1; break;
+    default: return;
+  }
+  event.preventDefault();
+  buttons[next]?.focus();
+}
+
 function supportsVillage() {
   return typeof WebGL2RenderingContext === 'function' && typeof IntersectionObserver === 'function'
     && typeof ResizeObserver === 'function';
@@ -557,7 +574,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const fileKey = useMemo(() => JSON.stringify(model.actors.map(({ id, checkout, files }) =>
     [id, checkout?.id, checkout?.branch, files?.length, files?.at(-1)?.id, files?.at(-1)?.at])), [model.actors]);
   const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
-  const survey = useSurvey(readMap, coverage.stale, fileKey);
+  const modes = (['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || readMap);
+  const [displayFocus, setDisplayFocus] = useState<typeof mode>();
+  const focusedMode = displayFocus ?? mode;
+  const tabStop = modes.includes(focusedMode) ? focusedMode : 'map';
+  const survey = useSurvey(mode === 'map' && projectWork?.source === 'indexed' ? undefined : readMap, coverage.stale, fileKey);
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
   const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
@@ -666,11 +687,15 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       <header className="td-squad-header">
         <h2 id={headingId} className="td-squad-sr-only">Bramblewick</h2>
         {(agents.length > 0 || readMap || projectTravel) && (
-          <div role="group" aria-label="Squad display" className="td-squad-display">
-            {(['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || readMap).map((next) => (
+          <div role="toolbar" aria-label="Squad display" className="td-squad-display"
+            aria-description="Use Left and Right Arrow to move between views. Press Enter or Space to switch."
+            onKeyDown={moveDisplayFocus} onBlur={() => setDisplayFocus(undefined)}>
+            {modes.map((next) => (
               <button
                 type="button" key={next}
                 className="td-squad-control"
+                tabIndex={tabStop === next ? 0 : -1}
+                onFocus={() => setDisplayFocus(next === mode ? undefined : next)}
                 aria-pressed={mode === next}
                 aria-describedby={next === 'village' && !villageAvailable && mode === 'map' ? unavailableId : undefined}
                 onClick={() => {
@@ -710,7 +735,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
             {mode === 'repository' && readMap && projectWork ? (
-              <Repository survey={survey} departure={departure}
+              <Repository survey={survey} departure={departure} source={projectWork.source}
                 operator={projectWork.operator} travellerId={selectedId ?? projectWork.currentActorId}
                 inspect={projectWork.inspectPath} readGraph={projectWork.readGraph} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
                 deliveryFocus.current = id;

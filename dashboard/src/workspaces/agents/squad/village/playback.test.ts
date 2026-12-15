@@ -230,6 +230,17 @@ it('keeps retained observations pinned across appends and rejects actor or tool 
   expect(retained(pinned, capture([]))).toBe(false);
 });
 
+it('stops replay when a recorded file target is changed or withdrawn, but tolerates search result reordering', () => {
+  const search = { ...result, kind: 'file_search' as const };
+  const capture = (paths?: string[], kind: 'search' | 'read' = 'search') =>
+    timeline([resident('lead', { tools: [{ ...search, ...(paths && { fileAccess: { kind, paths } }) }] })]);
+  const pinned = capture(['a.ts', 'b.ts']);
+  expect(retained(pinned, capture(['b.ts', 'a.ts']))).toBe(true);
+  expect(retained(pinned, capture(['a.ts', 'c.ts']))).toBe(false);
+  expect(retained(pinned, capture())).toBe(false);
+  expect(retained(capture(['a.ts']), capture(['a.ts'], 'read'))).toBe(false);
+});
+
 it('invalidates a pinned replay when a newly observed correction falls inside it', () => {
   const end = { ...result, id: 'next', at: later };
   const captured = timeline([resident('lead', { tools: [result, end] })]);

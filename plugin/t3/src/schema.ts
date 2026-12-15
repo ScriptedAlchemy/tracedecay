@@ -4,9 +4,9 @@ import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tool
 import * as Schema from 'effect/Schema';
 import * as SchemaGetter from 'effect/SchemaGetter';
 import { ProviderChoice } from './generationModel.ts';
-import { RepositoryGraph, Survey, graphInput, surveyInput } from './core/survey.ts';
+import { Places, RepositoryGraph, Survey, graphInput, placesInput, surveyInput } from './core/survey.ts';
 
-export { RepositoryGraph, Survey };
+export { Places, RepositoryGraph, Survey };
 
 const nullable = Schema.NullOr(Schema.String);
 const checkout = Schema.Struct({
@@ -161,3 +161,9 @@ const graph = {
 } as const;
 export const projectGraph = defineFeatureOperation({ ...graph, localId: 'project-graph', scope: 'project' });
 export const threadGraph = defineFeatureOperation({ ...graph, localId: 'checkout-graph', scope: 'thread' });
+
+const places = {
+  version: '1', access: 'read', input: placesInput, output: Places, error: FeatureProjectStorageError,
+} as const;
+export const projectPlaces = defineFeatureOperation({ ...places, localId: 'project-places', scope: 'project' });
+export const threadPlaces = defineFeatureOperation({ ...places, localId: 'checkout-places', scope: 'thread' });

@@ -108,6 +108,40 @@ function isRegistryUnavailableStatus(status: unknown): boolean {
   return status === 'missing_registry' || status === 'registry_unavailable';
 }
 
+/** Recheck entry authority against the daemon before entering a project. */
+export async function fetchProjectEntry(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<ProjectRegistryResult<ProjectContextPayloadV1>> {
+  signal?.throwIfAborted();
+  const result = await fetchProjectRegistry(
+    `/api/projects/${encodeURIComponent(projectId)}`,
+    ProjectContextPayloadV1Schema,
+    { cache: 'no-store', signal },
+  );
+  signal?.throwIfAborted();
+  if (result.outcome === 'transport') return result;
+  const { authorization, coverage, domain_state, freshness, payload, scope } = result.envelope;
+  if (authorization.outcome !== 'authorized') {
+    return { outcome: 'transport', state: authorization.outcome };
+  }
+  if (isRegistryUnavailableStatus(payload.status)) return result;
+  if (freshness.state !== 'fresh') return { outcome: 'transport', state: 'stale' };
+  if (coverage.completeness !== 'complete') return { outcome: 'transport', state: 'partial' };
+  if (payload.status === PROJECT_NOT_FOUND && domain_state === 'complete_zero_findings'
+      && payload.project === null && payload.is_active == null) {
+    return result;
+  }
+  if (payload.status === 'ok' && domain_state === 'ready'
+      && projectId.length > 0 && payload.project?.project_id === projectId
+      && typeof payload.is_active === 'boolean'
+      && payload.is_active === (scope.project_id === projectId)
+      && payload.project.canonical_root.trim() !== '' && payload.project.project_root.trim() !== '') {
+    return result;
+  }
+  return { outcome: 'transport', state: 'conflicting' };
+}
+
 /**
  * `GET /api/projects`, the listing.
  *
@@ -229,6 +263,12 @@ export function registryAnnotation(
           return 'unsupported registry schema';
         case 'locked':
           return withReason('registry locked', result.detail);
+        case 'stale':
+          return 'registry entry is stale';
+        case 'partial':
+          return 'registry entry is incomplete';
+        case 'conflicting':
+          return 'registry entry does not match the request';
         case 'error':
           return 'unconfirmed · registry error';
         default:

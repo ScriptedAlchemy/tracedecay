@@ -128,7 +128,8 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   const shop = originSite ? group(chart.root, originSite.gate.x, originSite.gate.y, originSite.gate.z) : undefined;
   shop?.scale.setScalar(unit);
   lamplight(chart.buildings, shop, unit);
-  batch(chart.buildings);
+  // Once the walker crosses a bridge, the entire previous lot can leave the view.
+  for (const { lot } of chart.sites.values()) batch(lot);
   batch(garden);
 
   // Only actual graph neighbours with a fully grounded physical route can be
@@ -151,6 +152,24 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   if (harborTarget) harborTarget.y += 1.3 * unit;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  let fence: WebGLSync | null = null;
+  let pending: number | undefined;
+  // A held key or camera drag can produce poses faster than the GPU can
+  // paint. Keep the latest pose, including the final one after input stops.
+  function render() {
+    pending = undefined;
+    if (fence) {
+      if (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+        pending = requestAnimationFrame(render);
+        return;
+      }
+      gl.deleteSync(fence);
+    }
+    renderer.render(scene, camera);
+    actors.labels(renderer.domElement, camera);
+    fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  }
   return {
     roads,
     moor(boats: Parameters<typeof moor>[0]) {
@@ -197,11 +216,12 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
       camera.rotation.set(pitch, -angle, 0, 'YXZ');
       camera.fov = fov;
       camera.updateProjectionMatrix();
-      renderer.render(scene, camera);
-      actors.labels(canvas, camera);
+      if (pending === undefined) render();
       return angle;
     },
     close() {
+      if (pending !== undefined) cancelAnimationFrame(pending);
+      if (fence) gl.deleteSync(fence);
       dispose(scene);
       sky.dispose();
       light.shadow.dispose();

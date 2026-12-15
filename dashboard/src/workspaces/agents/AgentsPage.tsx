@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import './AgentsPage.css';
 import { OverviewCard, OverviewGrid } from '../../ui/archetypes/OverviewGrid';
@@ -15,9 +16,9 @@ import {
   type AnalyticsSubagentNodeV1,
   type AnalyticsSubagentTreePayloadV1,
 } from '../../contracts/generated.ts';
-import { useProjectRegistry } from '../../data/query/projectRegistry.ts';
+import { fetchProjectEntry, projectRegistryEntryKey, registryReading, useProjectRegistry } from '../../data/query/projectRegistry.ts';
 import { useSubagentTree } from '../../data/query/sessionReads.ts';
-import { scopeKey, useScope, type DashboardScope } from '../../data/scope/store.ts';
+import { activationFor, scopedQueryKey, scopeKey, useScope, type DashboardScope } from '../../data/scope/store.ts';
 import type { SessionSelection } from '../sessions/model.ts';
 import { useSessionRefresh } from '../sessions/useSessionRefresh.ts';
 import { SessionPivots } from '../sessions/SessionPivots.tsx';
@@ -38,6 +39,8 @@ import {
 } from './authorityRegister.ts';
 import { fitDelegationTopology, markId, type FittedTopology } from './delegationTopology.ts';
 import { LocalReplay } from './squad/LocalReplay.tsx';
+import { useStandaloneProjectWork } from './standaloneWorld.ts';
+import type { Squad } from './squad/model.ts';
 import { IndexedVillage } from './IndexedVillage';
 import { standaloneActorId, standaloneSquad } from './squad/standalone.ts';
 import {
@@ -129,28 +132,65 @@ const TREE_READ_DETAILS = {
   transport: 'subagent tree could not be read',
 };
 
-function ProjectTravel({ scope, leaveSession }: { scope: DashboardScope; leaveSession: () => void }) {
-  const registry = useProjectRegistry();
+function useProjectTravel(scope: DashboardScope, enabled: boolean, leaveSession: () => void) {
+  const registry = useProjectRegistry({ enabled });
   const envelope = registry.data?.outcome === 'envelope' ? registry.data.envelope : undefined;
   const data = envelope?.payload;
-  const groups = !registry.isError && envelope?.domain_state !== 'stale' && envelope?.freshness.state !== 'stale'
-    && data?.status === 'ok' ? data.project_tree : null;
+  const listed = !registry.isError && envelope?.authorization.outcome === 'authorized'
+    && (envelope.domain_state === 'ready' || envelope.domain_state === 'partial')
+    && envelope.freshness.state === 'fresh' && data?.status === 'ok' ? data.project_tree : null;
   const current = scope.kind === 'project' ? scope.projectId : '';
+  const absent = scope.kind === 'project' && scope.activation === 'absent';
+  const groups = useMemo(() => absent ? listed?.map(group => ({
+    ...group, projects: group.projects.filter(p => p.project_id !== current),
+  })) : listed, [absent, current, listed]);
   const projects = groups?.flatMap(group => group.projects) ?? [];
-  return (
+  const client = useQueryClient();
+  const trip = useRef<AbortController | null>(null);
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    setNotice('');
+    return () => trip.current?.abort();
+  }, [scope, groups]);
+
+  async function visit(id: string) {
+    trip.current?.abort();
+    setNotice('');
+    if (!id) {
+      leaveSession();
+      useScope.getState().selectAllProjects();
+      return;
+    }
+    if (!projects.some(project => project.project_id === id)) return;
+    const controller = new AbortController();
+    trip.current = controller;
+    setNotice('Checking project access…');
+    try {
+      const result = await fetchProjectEntry(id, controller.signal);
+      if (controller.signal.aborted || useScope.getState().scope !== scope) return;
+      const entry = registryReading(result);
+      if (entry.state !== 'measured' || entry.label === null || entry.isActive === null) {
+        setNotice(entry.state === 'absent' ? 'Project no longer registered' : 'Project access unavailable');
+        return;
+      }
+      // The scope bar must see this same checked entry on arrival, even on a return trip.
+      client.setQueryData(scopedQueryKey(scope, projectRegistryEntryKey(id), '/api/projects'), result);
+      leaveSession();
+      useScope.getState().selectProject(id, entry.label, activationFor(entry));
+    } catch (error) {
+      if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : 'Project access unavailable');
+    }
+  }
+  const places = useMemo(() => groups?.flatMap(group => group.projects.map(p => ({
+    id: p.project_id, label: p.label, group: group.label,
+  }))) ?? [], [groups]);
+  const picker = (
     <label>Travel to
       <select aria-label="Travel to project" className="td-squad-control" style={{ maxWidth: '100%' }}
-        value={current} onChange={event => {
-          const id = event.target.value;
-          const destination = projects.find(project => project.project_id === id);
-          if (id && !destination) return;
-          leaveSession();
-          if (destination) useScope.getState().selectProject(destination.project_id, destination.label);
-          else useScope.getState().selectAllProjects();
-        }}>
+        value={current} onChange={event => void visit(event.target.value)}>
         <option value="">All projects</option>
         {scope.kind === 'project' && !projects.some(p => p.project_id === current) &&
-          <option value={current}>{scope.label}</option>}
+          <option value={current} disabled>{scope.label}</option>}
         {groups?.map(group => group.projects.length > 0 && (
           <optgroup key={group.projects[0]!.project_id} label={group.label}>
             {group.projects.map(p => (
@@ -161,65 +201,88 @@ function ProjectTravel({ scope, leaveSession }: { scope: DashboardScope; leaveSe
           </optgroup>
         ))}
       </select>
+      {notice && <small role="status">{notice}</small>}
       {registry.isPending ? <small>Reading projects…</small> : !groups ? <small>Project list unavailable</small>
         : (data?.truncated || data?.summary?.truncated) && <small>Showing part of the project registry</small>}
     </label>
   );
+  return { title: scope.kind === 'project' ? scope.label : 'All projects', picker, places, currentId: current, visit };
 }
 
 function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreeProps & {
   scope: DashboardScope;
 }) {
+  const projectWork = useStandaloneProjectWork(scope);
   const reading = tree.data?.outcome === 'envelope' ? tree.data.envelope : null;
-  const model = useMemo(
-    () => reading === null ? null : standaloneSquad(scope, reading),
-    [scope, reading],
-  );
+  const admitted = reading?.authorization.outcome === 'authorized' &&
+    (scope.kind !== 'project' || (scope.activation !== 'absent' && reading.scope.project_id === scope.projectId));
+  const model = useMemo<Squad | null>(() => {
+    if (!reading || !admitted) return null;
+    if (reading.payload.available) return standaloneSquad(scope, reading);
+    // A missing session store says nothing about the independently admitted directory.
+    if (!projectWork) return null;
+    return {
+      scope: scopeKey(scope), actors: [], operations: [], requests: [],
+      coverage: {
+        actors: 'unavailable', operations: 'unavailable', requests: 'unavailable', stale: false,
+        reasons: reading.coverage.omission_reasons,
+      },
+    };
+  }, [scope, reading, projectWork, admitted]);
+  const projectTravel = useProjectTravel(scope, model !== null || scope.kind === 'project', () => selectNode(null));
   const selectedId = selectedNode === null ? null : standaloneActorId(scope, selectedNode);
 
+  if (!model || !reading) {
+    return (
+      <>
+        {scope.kind === 'project' && projectTravel.picker}
+        <ReadSection title="Squad" chrome="centered" state={envelopeReadState(tree.isPending, tree.data, TREE_READ_DETAILS)}>
+          {({ payload, coverage }) => <ReadFailure label="Subagent tree unavailable"
+            detail={admitted ? payload.error ?? coverage.omission_reasons[0] : undefined} />}
+        </ReadSection>
+      </>
+    );
+  }
+
+  const { payload, coverage } = reading;
   return (
-    <ReadSection title="Squad" chrome="centered" state={envelopeReadState(tree.isPending, tree.data, TREE_READ_DETAILS)}>
-      {({ payload, coverage }) => model === null ? (
-        <ReadFailure label="Subagent tree unavailable" detail={payload.error ?? coverage.omission_reasons[0]} />
-      ) : (
-        <>
-          {selectedNode !== null ? (
-            <section className="td-agents-pivots" aria-label="Selected session">
-              <SessionPivots session={{ provider: selectedNode.provider, sessionId: selectedNode.session_id }} from="agents" />
-              <button
-                type="button"
-                aria-label="Clear selection"
-                title="Clear selection"
-                onClick={event => {
-                  event.currentTarget.closest('.td-agents')?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
-                  selectNode(null);
-                }}
-              >
-                <X aria-hidden size={16} />
-              </button>
-            </section>
-          ) : null}
-          <IndexedVillage key={scopeKey(scope)} scope={scope}
-            model={model}
-            projectTravel={{
-              title: scope.kind === 'project' ? scope.label : 'All projects',
-              picker: <ProjectTravel scope={scope} leaveSession={() => selectNode(null)} />,
+    <>
+      {selectedNode !== null ? (
+        <section className="td-agents-pivots" aria-label="Selected session">
+          <SessionPivots session={{ provider: selectedNode.provider, sessionId: selectedNode.session_id }} from="agents" />
+          <button
+            type="button"
+            aria-label="Clear selection"
+            title="Clear selection"
+            onClick={event => {
+              event.currentTarget.closest('.td-agents')?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus();
+              selectNode(null);
             }}
-            selectedId={selectedId}
-            onSelect={(id) => {
-              const node = payload.nodes.find((candidate) => standaloneActorId(scope, candidate) === id);
-              if (node) selectNode(node);
-            }}
-          />
-          <ExactTree
+          >
+            <X aria-hidden size={16} />
+          </button>
+        </section>
+      ) : null}
+      <IndexedVillage scope={scope}
+        key={scope.kind === 'project' ? scope.activation : scope.kind}
+        model={model}
+        projectTravel={projectTravel}
+        projectWork={projectWork}
+        selectedId={selectedId}
+        onSelect={(id) => {
+          const node = payload.nodes.find((candidate) => standaloneActorId(scope, candidate) === id);
+          if (node) selectNode(node);
+        }}
+      />
+      {payload.available
+        ? <ExactTree
             payload={payload}
             incomplete={model.coverage.actors !== 'complete' || model.coverage.stale}
             selectedNode={selectedNode}
             onSelect={selectNode}
           />
-        </>
-      )}
-    </ReadSection>
+        : <ReadFailure label="Subagent tree unavailable" detail={payload.error ?? coverage.omission_reasons[0]} />}
+    </>
   );
 }
 

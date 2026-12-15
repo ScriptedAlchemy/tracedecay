@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { squadHash } from '../layout.ts';
 import type { RepositoryEntry } from '../model.ts';
-import { estateSlots } from '../../../../../stories/bramblewick/streetPreview.ts';
+import { estateSlots } from '../../../../../scripts/bramblewick-blender/streetPreview.ts';
 import { folderLandmark, folderPlan } from './estateLayout.ts';
 
 const folder = (path: string, extension: string, files = 10, changed = 0): RepositoryEntry => ({

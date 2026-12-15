@@ -240,6 +240,23 @@ class RetirementCheckTest(unittest.TestCase):
             self.assertEqual(self.run_check("--status-file", str(path))[0], 3)
             self.assertEqual(self.run_check("--tracedecay", str(fake), "--data-dir", str(self.root))[0], 3)
 
+    def test_duplicate_fields_cannot_hide_pending_frames_or_partial_coverage(self) -> None:
+        path = self.root / "status.json"
+        fake = self.root / "tracedecay"
+        fake.write_text('#!/bin/sh\ncat "$TRACEDECAY_DATA_DIR/status.json"\n', encoding="utf-8")
+        fake.chmod(0o700)
+        clear = json.dumps(status())
+        for raw in (
+            clear.replace('"pending_count": 0', '"pending_count": 3, "pending_count": 0'),
+            '{"coverage": "partial", ' + clear[1:],
+        ):
+            path.write_text(raw, encoding="utf-8")
+            for args in (("--status-file", str(path)), ("--tracedecay", str(fake), "--data-dir", str(self.root))):
+                code, report = self.run_check(*args)
+                self.assertEqual(code, 3)
+                self.assertEqual(report["profiles"][0]["verdict"], "unknown")
+                self.assertEqual(report["profiles"][0]["steps"], [])
+
     def test_reads_each_profile_through_the_installed_cli(self) -> None:
         fixtures = {"node": OFFLINE_NODE, "authority": status()}
         for name, value in fixtures.items():

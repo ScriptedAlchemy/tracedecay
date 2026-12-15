@@ -2,6 +2,7 @@ import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { beginVisit } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
@@ -11,16 +12,18 @@ import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
+import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph, type ThreadSummary } from './schema.ts';
+import { identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, type ThreadSummary } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
 import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
 import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
+const squadPageLocalId = 'squad';
 
 type PanelState = { selectedId: string | null; source?: ProjectWork['sourceReturn'] };
 const panelStateKey = 'tracedecay.workspace.selection';
@@ -77,8 +80,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   pageActions?: PluginPageProps['actions'];
 }) {
   const client = useFeatureClient();
+  const projectTravel = useProjectTravel();
   const activity = workspace?.activity;
-  const inspect = useRef<((path: string) => void) | null>(null);
+  const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
   const tools = useRef<HTMLDetailsElement | null>(null);
   const inspectionOrigin = useRef<HTMLElement | null>(null);
   const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
@@ -102,8 +106,18 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       : await client.invoke(identity, projectSurvey, query, {
         scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
       });
-    if (!result.ok) throw new Error('Local Git map unavailable');
+    if (!result.ok) throw new Error('Repository map unavailable');
     return result.value;
+  }, [client, environmentId, projectId, threadId]);
+  const readPlaces = useCallback<NonNullable<ProjectWork['readPlaces']>>(async (input, signal) => {
+    const result = threadId
+      ? await client.invoke(identity, threadPlaces, input, {
+        scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000,
+      })
+      : await client.invoke(identity, projectPlaces, input, {
+        scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
+      });
+    return result.ok ? result.value : { state: 'unavailable' };
   }, [client, environmentId, projectId, threadId]);
   const readGraph = useCallback(async (query: GraphQuery, signal: AbortSignal) => {
     const result = threadId
@@ -119,6 +133,18 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
+  const [visit] = useState(() => {
+    const token = workspace?.followSession;
+    if (token && threadId)
+      return beginVisit(token, environmentId, projectId, panel);
+  });
+  useLayoutEffect(() => { visit?.activate(); }, [visit]);
+  const crossing = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const canvas = visit?.journey.bridge?.canvas;
+    if (!model && visit?.journey.switched && canvas && crossing.current)
+      crossing.current.replaceChildren(canvas);
+  }, [model, visit]);
   const [sourceReturn, setSourceReturn] = useState(() => panelStates.get(panel)?.source);
   const [returning, setReturning] = useState<RequestOwner>();
   const [selectedId, select] = useState<string | null>(() => panelStates.get(panel)?.selectedId ?? null);
@@ -246,7 +272,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const selected = model?.actors.find(actor => actor.id === selectedId);
   const owner = selected && sourceOwner(selected);
   const inspectSelected = selected && selected === current && canInspect
-    ? inspectPath
+    ? (path: string) => inspectPath(path)
     : sourceAction && owner && selected ? async (path: string, camera?: VillageViewpoint) => {
       setSourceError(null);
       try {
@@ -287,14 +313,14 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
     }
   }
 
-  function inspectPath(path: string) {
+  function inspectPath(path: string, symbol?: string) {
     const drawer = tools.current;
     if (!drawer || !inspect.current) return;
     const origin = drawer.ownerDocument.activeElement;
     inspectionOrigin.current = origin instanceof HTMLElement && !drawer.contains(origin) &&
       drawer.closest('.td-project-world')?.contains(origin) ? origin : null;
     drawer.open = true;
-    inspect.current(path);
+    inspect.current(path, symbol);
   }
 
   const toolsDrawer = workspace && <details className="td-world-tools" ref={tools}
@@ -328,6 +354,12 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   </>;
 
   return <div className={`td-project-world${model ? '' : ' td-project-world-loading'}`}
+    onClickCapture={event => {
+      if (tools.current?.open && event.target instanceof Element && event.target.closest('.td-symbol-open')) {
+        inspectionOrigin.current = null;
+        tools.current.open = false;
+      }
+    }}
     onKeyDownCapture={event => {
       if (event.key !== 'Escape' || !tools.current?.open) return;
       event.preventDefault();
@@ -335,19 +367,21 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       tools.current.open = false;
       tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
     }}>
+    {!model && visit?.journey.switched && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
     {!model && utilities}
-    {(notice || sourceError) && <p className="td-project-world-notice" role="status">{notice || sourceError}</p>}
+    {(notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || notice}</p>}
     {model && <SquadView
       model={warning ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
       selectedId={selectedId}
       utilityControls={utilities}
+      projectTravel={projectTravel}
       {...(workspace && canInspect && {
         renderEvidence: (actor: Actor) => <ResidentEvidence key={actor.id} scope={workspace.scope}
           actor={actor} stale={!!notice || model.coverage.stale} />,
       })}
       projectWork={{
         ...(sourceReturn && sourceAction && { sourceReturn }),
-        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap, readGraph }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap, readGraph, readPlaces, startOnFoot: !!projectTravel || !!visit }),
         ...(workspace && canInspect && !notice && !model.coverage.stale && {
           inspectPath,
         }),
@@ -360,6 +394,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
         },
         ...(workspace && current && {
           currentActorId: current.id,
+          ...(visit && !notice && !model.coverage.stale && {
+            journey: visit.journey,
+            ...(typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
+          }),
           ...(operator && { operator }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
           async readChecks(item, signal) {
@@ -397,26 +435,29 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
 
 function Panel(props: WorkspacePanelProps) {
   const { environmentId, projectId } = props.scope;
-  return <ProjectPanel key={JSON.stringify([environmentId, projectId, props.scope.threadId])}
-    environmentId={environmentId} projectId={projectId} workspace={props} />;
+  return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId])}
+    environmentId={environmentId} projectId={projectId} {...(props.projectNavigation && { navigation: props.projectNavigation })}>
+    <ProjectPanel environmentId={environmentId} projectId={projectId} workspace={props} />
+  </ProjectNavigation>;
 }
 
-function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions }: PluginPageProps) {
+function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
-  if (resultKey?.startsWith('decision:')) {
-    if (!threadId) return <p role="status">Open this decision from a thread.</p>;
-    return <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
-      scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />;
-  }
-  return <ProjectPanel key={JSON.stringify([environmentId, projectId])}
-    environmentId={environmentId} projectId={projectId} pageActions={actions} />;
+  return <ProjectNavigation key={JSON.stringify([environmentId, projectId])}
+    environmentId={environmentId} projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
+    {resultKey?.startsWith('decision:') ? threadId
+      ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
+        scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />
+      : <p role="status">Open this decision from a thread.</p>
+      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} />}
+  </ProjectNavigation>;
 }
 export const uiPlugin = {
   ...identity, target: 'web',
   contributions: [
-    { kind: 'workspace.panel', localId: 'agents', Component: Panel },
+    { kind: 'workspace.panel', localId: 'agents', Component: Panel, followActiveThread: true },
     { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
-    { kind: 'navigation.page', localId: 'squad', Component: ProjectPage },
+    { kind: 'navigation.page', localId: squadPageLocalId, Component: ProjectPage },
     backgroundConsumerSearchSource,
     { localId: 'background-context', kind: 'composer.context.codec', codec: backgroundComposerCodec },
   ],

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import type { Plot } from './Repository.tsx';
 import { estate } from './estate.ts';
-import { fileStreet } from '../../../../../stories/bramblewick/streetPreview.ts';
+import { fileStreet } from '../../../../../scripts/bramblewick-blender/streetPreview.ts';
 import { FLOOR } from './folderComplex.ts';
 import { dispose } from './models.ts';
 import { sharedSurface } from './surfaces.ts';
@@ -16,6 +16,11 @@ vi.mock('three', async (importOriginal) => ({
   ...(await importOriginal<typeof T>()),
   WebGLRenderer: vi.fn(class {
     domElement: HTMLCanvasElement;
+    gl = {
+      TIMEOUT_EXPIRED: 0x911b, ALREADY_SIGNALED: 0x911a, SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+      clientWaitSync: vi.fn(() => 0x911a), fenceSync: vi.fn(() => ({})), deleteSync: vi.fn(),
+    };
+    getContext() { return this.gl; }
     size = new T.Vector2();
     pixelRatio = 1;
     constructor({ canvas }: { canvas: HTMLCanvasElement }) {
@@ -577,6 +582,60 @@ describe('repository village geometry', () => {
     graphics.look(Math.PI / 0.004, 0);
     expect(signs[0]!.dataset.offscreen).toBe('true');
     graphics.close();
+  });
+
+  it('coalesces guided steps behind an unfinished frame and paints the final pose after movement stops', () => {
+    canvasEnvironment();
+    const frames = new Map<number, FrameRequestCallback>();
+    let serial = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++serial, callback);
+      return serial;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    function tick() {
+      const due = [...frames.values()];
+      frames.clear();
+      for (const callback of due) callback(performance.now());
+    }
+    const canvas = document.createElement('canvas');
+    Object.defineProperties(canvas, { clientWidth: { value: 920 }, clientHeight: { value: 600 } });
+    const graphics = estate(canvas, 42);
+    const renderer: T.WebGLRenderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const plots: Plot[] = districts.slice(0, 2).map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
+    const map = connectedWorld(plots);
+    const [road] = graphics.walk(plots, worldSlots(map, 6), map);
+    const step = (distance: number) => graphics.step({ path: road!.path, distance, side: 0, facing: 1 }, 0);
+    const rendered = vi.mocked(renderer.render);
+    const framesDrawn: T.Vector3[] = [];
+    rendered.mockImplementation((_scene, camera) => framesDrawn.push(camera.position.clone()));
+    step(0);
+    expect(rendered).toHaveBeenCalledOnce();
+    vi.mocked(gl.clientWaitSync).mockReturnValue(gl.TIMEOUT_EXPIRED);
+    step(.1);
+    step(.2);
+    step(road!.length);
+    expect(frames.size).toBe(1);
+    tick();
+    expect(rendered).toHaveBeenCalledOnce();
+    expect(frames.size).toBe(1);
+    vi.mocked(gl.clientWaitSync).mockReturnValue(gl.ALREADY_SIGNALED);
+    tick();
+    expect(rendered).toHaveBeenCalledTimes(2);
+    expect(framesDrawn[1]!.distanceTo(framesDrawn[0]!)).toBeGreaterThan(1);
+    expect(gl.deleteSync).toHaveBeenCalledOnce();
+    expect(frames.size).toBe(0);
+    step(road!.length);
+    expect(framesDrawn[2]).toEqual(framesDrawn[1]);
+    vi.mocked(gl.clientWaitSync).mockReturnValue(gl.TIMEOUT_EXPIRED);
+    step(.3);
+    expect(frames.size).toBe(1);
+    graphics.close();
+    expect(gl.deleteSync).toHaveBeenCalledTimes(3);
+    expect(frames.size).toBe(0);
+    tick();
+    expect(rendered).toHaveBeenCalledTimes(3);
   });
 
   it('hands the renderer between guided Walk and Free roam', () => {

@@ -154,7 +154,7 @@ export function hangingSign(p: T.Object3D, label: string, seed: number, x: numbe
   outline.closePath();
   const oakBlank = new T.ExtrudeGeometry(outline, { depth: 0.064, bevelSize: 0.022, bevelThickness: 0.018, bevelSegments: 2 });
   shape(board, oakBlank.translate(0, 0, -0.032), '#9f6036', 0, 0, 0);
-  panel(board, new T.MeshStandardMaterial({ map: signLabel(label, seed), roughness: 0.82, alphaTest: 0.5 }), 0, 0, 0.051, 1.536, 0.416);
+  panel(board, new T.MeshStandardMaterial({ map: signLabel(label, seed), roughness: 0.82, alphaTest: 0.5 }), 0, 0, 0.051, 1.536, 0.416).material.userData.scopeLabel = true;
   finishSurface(g, 'timber', mesh => mesh.userData.tint === '#9f6036');
   finishSurface(g, 'metal', mesh => [iron, '#cd9148', '#bc7836', '#eda84a', '#e7ab55'].includes(mesh.userData.tint));
   return g;

@@ -840,3 +840,17 @@ it('shows scope on same-number work links until each kind has just one destinati
   expect(link('PR #7 · github.com/crew/mill')).toBe('PR #7');
   expect(link('Issue #7 · crew/yard')).toBe('Issue #7');
 });
+
+it('opens on the current thread’s street and lets the operator move away through roster refreshes', async () => {
+  const props = villageFixture();
+  const streets = props.streets[0]!.map(row => [row]);
+  const projectWork = { currentActorId: 'Basil' };
+  const view = render(<Village {...props} streets={streets} projectWork={projectWork} />);
+  await screen.findByText('Street 2 of 2');
+  await waitFor(() => expect(scene.visit).toHaveBeenCalledWith(1));
+  click('Previous street');
+  view.rerender(<Village {...props} streets={[...streets]} projectWork={{ ...projectWork }} />);
+  expect(screen.getByText('Street 1 of 2')).toBeTruthy();
+  expect(scene.visit).toHaveBeenLastCalledWith(0, false);
+  expect(props.onSelect).not.toHaveBeenCalled();
+});

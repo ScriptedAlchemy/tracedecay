@@ -61,7 +61,7 @@ describe('the canvas field', () => {
   it('asks for the daemon ceiling of 250 symbols and 500 relations', async () => {
     const fetchMock = serve();
     vi.stubGlobal('fetch', fetchMock);
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     renderCode('/code');
     await screen.findByText(/this browser gave no 2D canvas/);
     const reads = fetchMock.mock.calls
@@ -72,7 +72,7 @@ describe('the canvas field', () => {
 
   it('prints a typed state, not a blank field, when the browser gives no 2D canvas', async () => {
     vi.stubGlobal('fetch', serve());
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     renderCode('/code');
     const state = await screen.findByText(/this browser gave no 2D canvas, so the 250-symbol field/);
     expect(state.closest('[data-state]')?.getAttribute('data-state')).toBe('unavailable');
@@ -85,7 +85,7 @@ describe('the canvas field', () => {
 describe('canvas field keyboard', () => {
   it.each(['relief', 'plate'] as const)('walks %s symbols by degree, inspecting without pinning, and Enter pins', async (renderer) => {
     vi.stubGlobal('fetch', serve());
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
       () => fakeContext() as unknown as RenderingContext,
     );
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
@@ -120,7 +120,7 @@ describe('canvas field keyboard', () => {
 describe('Cortex canvas modes', () => {
   it('exposes the complete Plate basis and slice/kind readouts as text even when drawing is unavailable', async () => {
     vi.stubGlobal('fetch', serve());
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     renderCode('/code?render=plate');
     await screen.findByText(/this browser gave no 2D canvas/);
     const basis = screen.getByRole('region', { name: 'Plate layout basis' });
@@ -132,7 +132,7 @@ describe('Cortex canvas modes', () => {
 
   it('defaults to luminous and exposes every mode even without a canvas context', async () => {
     vi.stubGlobal('fetch', serve());
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     renderCode('/code');
     await screen.findByText(/this browser gave no 2D canvas/);
     const selector = screen.getByRole('combobox', { name: 'Cortex canvas view' }) as HTMLSelectElement;
@@ -143,7 +143,7 @@ describe('Cortex canvas modes', () => {
   it('switches and restores modes through browser history without losing the selected symbol or scope', async () => {
     const fetchMock = serve();
     vi.stubGlobal('fetch', fetchMock);
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     renderCode('/code?render=relief&symbol=sym-0&scope=project-code&scopeLabel=Code&extra=keep');
     await screen.findByText(/this browser gave no 2D canvas/);
     const canvas = screen.getByRole('group', { name: /Code cortex/ }).querySelector('canvas');

@@ -1,12 +1,28 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse, type JsonBodyType } from 'msw';
 import { MemoryRouter, useLocation } from 'react-router';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { resolveFixture } from '../../../stories/fixtures/data.ts';
 import { faultHandler, fixtureServer } from '../../../stories/fixtures/handlers.ts';
 import { useScope } from '../../data/scope/store.ts';
 import { AgentsPage } from './AgentsPage.tsx';
+import { districtRoute, type DistrictSite } from './squad/village/coastalDistrict.ts';
+import { addresses, coastalRoute } from './squad/village/coastalRoutes.ts';
+
+vi.mock('./squad/village/world.ts', () => ({
+  mountWorld: () => ({
+    update() {}, reset() {}, presence() {}, visit() {}, close() {},
+    streets: () => ({ seed: 12, renderer: {}, wake() {}, release() {} }),
+    viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
+  }),
+}));
+vi.mock('./squad/village/coastalScene.ts', () => ({
+  coastalScene: () => ({
+    updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
+    room() {}, step() {}, position() {}, cast() {}, moor() {}, close() {},
+  }),
+}));
 
 const server = fixtureServer();
 const analyticsReads: string[] = [];
@@ -21,6 +37,7 @@ afterEach(() => {
   useScope.getState().selectAllProjects();
   analyticsReads.length = 0;
   server.resetHandlers();
+  vi.unstubAllGlobals();
 });
 afterAll(() => server.close());
 
@@ -59,8 +76,105 @@ describe('agents views', () => {
     const option = await screen.findByRole('option', { name: /tracedecay-wt$/ });
     const picker = screen.getByRole('combobox', { name: 'Travel to project' });
     fireEvent.change(picker, { target: { value: option.getAttribute('value') } });
-    expect(useScope.getState().scope).toMatchObject({ kind: 'project', projectId: 'tracedecay-wt' });
+    await waitFor(() => expect(useScope.getState().scope).toMatchObject({
+      kind: 'project', projectId: 'tracedecay-wt', activation: 'selected',
+    }));
     await waitFor(() => expect(address.search).not.toContain('session.cursor.solo'));
+  });
+
+  it('keeps the current session when the destination is refused after listing', async () => {
+    server.use(faultHandler('*/api/projects/tracedecay-wt', 'forbidden'));
+    renderAgents('/agents?sessionId=session.cursor.solo&sessionProvider=cursor');
+    await screen.findByRole('option', { name: /tracedecay-wt$/ });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Travel to project' }), {
+      target: { value: 'tracedecay-wt' },
+    });
+    expect(await screen.findByText('Project access unavailable')).toBeTruthy();
+    expect(useScope.getState().scope).toEqual({ kind: 'all' });
+    expect(address.search).toContain('session.cursor.solo');
+    expect(screen.getByRole('region', { name: 'Selected agent' })).toBeTruthy();
+  });
+
+  it('cancels a pending visit when another project is chosen', async () => {
+    let pending: AbortSignal | undefined;
+    server.use(http.get('*/api/projects/tracedecay-wt', async ({ request }) => {
+      pending = request.signal;
+      await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }));
+      return HttpResponse.json(resolveFixture('/api/projects/tracedecay-wt') as JsonBodyType);
+    }));
+    renderAgents('/agents');
+    await screen.findByRole('option', { name: /tracedecay-wt$/ });
+    const picker = screen.getByRole('combobox', { name: 'Travel to project' });
+    fireEvent.change(picker, { target: { value: 'tracedecay-wt' } });
+    await waitFor(() => expect(pending?.aborted).toBe(false));
+    fireEvent.change(picker, { target: { value: 'tracedecay' } });
+    await waitFor(() => expect(useScope.getState().scope).toMatchObject({
+      kind: 'project', projectId: 'tracedecay', activation: 'active',
+    }));
+    expect(pending?.aborted).toBe(true);
+  });
+
+  it('keeps playable access without session observations and removes it on withdrawal', async () => {
+    const path = '/api/plugins/analytics/subagent-tree';
+    const fixture = resolveFixture(path) as { payload: Record<string, unknown> };
+    server.use(http.get('*/api/projects/tracedecay/plugins/analytics/subagent-tree', () => HttpResponse.json({
+      ...fixture, domain_state: 'unknown',
+      payload: { ...fixture.payload, available: false, nodes: [], source: 'session_store_unavailable' },
+    } as JsonBodyType)));
+    useScope.getState().selectProject('tracedecay', 'Current checkout', 'active');
+    renderAgents('/agents');
+    expect(await screen.findByRole('button', { name: 'Repository' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Village' })).toBeTruthy();
+    expect(screen.getByText(/Subagent tree unavailable/)).toBeTruthy();
+    await screen.findByRole('option', { name: /tracedecay-wt$/ });
+    act(() => useScope.getState().reconcileScope({ state: 'absent', reason: 'Withdrawn' }));
+    expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Village' })).toBeNull();
+    const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Travel to project' });
+    expect(picker.selectedOptions[0]?.disabled).toBe(true);
+    fireEvent.change(picker, { target: { value: 'tracedecay-wt' } });
+    await waitFor(() => expect(useScope.getState().scope).toMatchObject({ projectId: 'tracedecay-wt' }));
+  });
+
+  it('cancels the on-foot survey and clears the chosen road when access is withdrawn', async () => {
+    vi.stubGlobal('WebGL2RenderingContext', class {});
+    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    let survey: AbortSignal | undefined;
+    server.use(
+      faultHandler('*/api/projects/tracedecay/code-index/freshness', 'forbidden'),
+      http.get('*/api/projects/tracedecay/plugins/graph/strata', async ({ request }) => {
+        survey = request.signal;
+        await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }));
+        return HttpResponse.json(resolveFixture('/api/plugins/graph/strata') as JsonBodyType);
+      }),
+    );
+    useScope.getState().selectProject('tracedecay', 'Current checkout', 'active');
+    renderAgents('/agents');
+    const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    const road = within(walk).getByRole<HTMLSelectElement>('combobox', { name: 'Village footpath' });
+    const initial = road.value;
+    const destination = [...road.options].find(option => option.value !== initial)!;
+    fireEvent.change(road, { target: { value: destination.value } });
+    expect(road.value).toBe(destination.value);
+    await waitFor(() => expect(survey?.aborted).toBe(false));
+    act(() => useScope.getState().reconcileScope({ state: 'absent', reason: 'Withdrawn' }));
+    expect(survey?.aborted).toBe(true);
+    expect(walk.isConnected).toBe(false);
+    act(() => useScope.getState().reconcileScope({ state: 'measured', label: 'Current checkout', isActive: true }));
+    const returned = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    expect(returned.dataset.zone).toBe('Market square');
+    expect(within(returned).getByRole<HTMLSelectElement>('combobox', { name: 'Village footpath' }).value).toBe(initial);
+  });
+
+  it('withholds travel destinations when the registry denies a populated response', async () => {
+    const fixture = resolveFixture('/api/projects') as Record<string, unknown>;
+    server.use(http.get('*/api/projects', () => HttpResponse.json({
+      ...fixture, authorization: { outcome: 'denied' },
+    } as JsonBodyType)));
+    renderAgents('/agents');
+    expect(await screen.findByText('Project list unavailable')).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /tracedecay-wt$/ })).toBeNull();
   });
 
   it('opens bare Agents in Squad and reads analytics only when a classic view is chosen', async () => {

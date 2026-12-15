@@ -1,0 +1,601 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import * as DateTime from 'effect/DateTime';
+import * as Effect from 'effect/Effect';
+import { identity as expectedIdentity } from '../src/schema.ts';
+import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { openPanel } from './openPanel.mjs';
+
+// What is real here and what stands in for T3's web shell.
+//
+// Real: the web remote of the installed package, T3's FeatureRuntime, project store and project workers, the
+// packaged Node artifact with its native engine, and Git reading repositories this test plants in a temporary
+// directory. Every roster, directory survey and graph read in the page goes through runtime.invoke.
+//
+// Simulated: the shell around the remote. `projectNavigation` is built here to the contract of T3's
+// useProjectNavigation. Its places are the host project store's rows, a visit is refused unless the page ID is
+// this release's navigation page and the destination is in that store, and an accepted visit renders the page
+// with the scope that T3's own pluginPageLink and validatePluginPageSearch produce. T3's router, session and
+// lease checks are not run. T3 covers those in ProjectNavigation.browser.test.tsx.
+
+// Optional JSON with other worlds, each a project ID, a label and a list of repository paths. Only the paths
+// are planted, as empty files. Without it the three small worlds below are used.
+const worldsFile = process.env.TRACEDECAY_TOUR_WORLDS;
+// Optional directory for screenshots and a log of every runtime read.
+const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
+
+const builtIn = {
+  projects: [
+    { id: 'orchard', label: 'Orchard', resident: 'Gardener', paths: [
+      'README.md', 'package.json', 'docs/guide.md', 'src/index.ts',
+      'src/app/main.ts', 'src/app/routes.ts', 'src/lib/tree.ts',
+    ] },
+    { id: 'harbor', label: 'Harbor', resident: 'Keeper', paths: [
+      'Cargo.toml', 'crates/keel/src/lib.rs', 'crates/sail/Cargo.toml', 'crates/sail/src/lib.rs', 'xtask/main.rs',
+    ] },
+    { id: 'quarry', label: 'Quarry', paths: [
+      'go.mod', 'cmd/quarry/main.go', 'internal/stone/cut.go', 'internal/stone/cut_test.go',
+    ] },
+  ],
+  // Listed to the remote from an older snapshot. The host no longer has this project and refuses the visit.
+  listedOnly: [{ id: 'harbor-retired', label: 'Harbor' }],
+};
+
+const streetSize = 12;
+const dotted = path => path.split('/').at(-1).startsWith('.');
+
+/** The first street of a directory as the map orders it: folders, then files, hidden names last. */
+function street(paths, directory) {
+  const prefix = directory ? directory + '/' : '';
+  const children = new Map();
+  for (const path of paths) {
+    if (!path.startsWith(prefix)) continue;
+    const key = prefix + path.slice(prefix.length).split('/', 1)[0];
+    const child = children.get(key) ?? { path: key, folder: key !== path, files: 0 };
+    child.files++;
+    children.set(key, child);
+  }
+  const all = [...children.values()].sort((a, b) =>
+    Number(b.folder) - Number(a.folder) || Number(dotted(a.path)) - Number(dotted(b.path)) || a.path.localeCompare(b.path));
+  return { all, first: all.slice(0, streetSize) };
+}
+
+/** A folder on the first street whose own first street has a folder, so the walk can go two levels down. */
+function nestedFolders(paths) {
+  for (const outer of street(paths, '').first) {
+    if (!outer.folder) continue;
+    const inner = street(paths, outer.path).first.find(entry => entry.folder);
+    if (inner) return [outer.path, inner.path];
+  }
+  throw new Error('A tour world needs a folder inside a folder on its first streets.');
+}
+
+const firstFolder = paths => {
+  const folder = street(paths, '').first.find(entry => entry.folder);
+  assert.ok(folder, 'A tour world needs a folder on its first street.');
+  return folder.path;
+};
+
+test('a walk leaves one project from inside a folder and arrives at the root of another project’s own map', {
+  timeout: worldsFile ? 1_200_000 : 420_000,
+  skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&
+    'Requires an installed TraceDecay distribution and T3_ROOT.',
+}, async t => {
+  const world = worldsFile ? JSON.parse(await readFile(worldsFile, 'utf8')) : builtIn;
+  assert.ok(world.projects.length >= 3, 'A tour needs three projects.');
+  const [origin, second, third] = world.projects;
+  const refusedPlace = world.listedOnly?.[0];
+  // Holding a key must reach a gate within this time. A larger world may allow a jump after it.
+  const strideMs = world.strideMs ?? 60_000;
+  const jumpAfterMs = world.jumpAfterMs;
+
+  const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+  const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(
+    row => row.enabled && row.release.pluginId === expectedIdentity.pluginId);
+  const { pluginId, releaseId, hostApiVersion } = release;
+  const identity = { pluginId, releaseId, hostApiVersion };
+  const remote = dirname(join(store, '..', 'public', release.artifacts.web.entry));
+
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-project-travel-')));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const git = (cwd, args, input) => execFileSync('git', args, {
+    cwd, input, encoding: 'utf8', maxBuffer: 1 << 28,
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  }).trim();
+  const planted = new Map();
+  for (const project of world.projects) {
+    const root = join(scratch, 'worlds', project.id);
+    await mkdir(root, { recursive: true });
+    git(root, ['init', '-q', '-b', 'main', '--template=']);
+    const blob = git(root, ['hash-object', '-w', '--stdin'], '');
+    git(root, ['update-index', '--add', '-z', '--index-info'],
+      project.paths.map(path => `100644 ${blob}\t${path}\0`).join(''));
+    git(root, ['checkout-index', '-a', '-q']);
+    git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', project.label]);
+    planted.set(project.id, { root, head: git(root, ['rev-parse', 'HEAD']) });
+  }
+
+  const host = await fixtureHost(t, origin.id, release);
+  const { environmentId } = host;
+  const threadOf = project => project.resident && project.id + '-thread';
+  const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
+  const iso = DateTime.formatIso(now);
+  await host.run(Effect.gen(function* () {
+    const sink = yield* host.Sink.EventSinkV2;
+    for (const project of world.projects) {
+      const commandId = 'create-' + project.id;
+      yield* sink.commitProjectCommand({
+        commandId, projectId: project.id, commandType: 'project.create', acceptedAt: now,
+        event: {
+          eventId: 'created-' + project.id, aggregateKind: 'project', aggregateId: project.id, commandId,
+          causationEventId: null, correlationId: null, metadata: {}, occurredAt: iso, type: 'project.created',
+          payload: { projectId: project.id, title: project.label, workspaceRoot: planted.get(project.id).root,
+            trackedFolders: [], defaultModelSelection: null, scripts: [], createdAt: iso, updatedAt: iso },
+        },
+      });
+      if (project.resident) yield* sink.write({ events: [
+        host.threadCreated({ projectId: project.id, threadId: threadOf(project) }, { title: project.resident }),
+      ] });
+    }
+  }), host.infrastructure);
+  assert.ok(origin.resident, 'The first project needs a resident, because the walk starts in its thread panel.');
+
+  const page = await openPanel(t, { remote, pageOptions: { viewport: { width: 460, height: 840 } } });
+  page.setDefaultTimeout(20_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let shots = 0;
+  const shot = async name => {
+    if (!evidence) return;
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: join(evidence, String(++shots).padStart(2, '0') + '-' + name + '.png') });
+  };
+  if (evidence) await mkdir(evidence, { recursive: true });
+
+  const { load } = serverImports();
+  const projectStore = await load('orchestration-v2/ProjectStore');
+  const { pluginPageLink, validatePluginPageSearch } = await import(pathToFileURL(
+    resolve(process.env.T3_ROOT, 'apps/web/src/components/plugins/pluginPageNavigation.ts')));
+  const calls = [];
+  const visits = [];
+  const walks = [];
+  const covered = [];
+
+  await host.run(Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const projects = yield* projectStore.ProjectStoreV2;
+    const [active] = runtime.catalog;
+    assert.equal(active.available, true, 'The installed release must activate in T3’s runtime.');
+    assert.equal(active.releaseId, releaseId);
+    const binding = { ...identity, generation: active.generation };
+    const execute = Effect.runPromiseWith(yield* Effect.context());
+    const stored = () => execute(projects.listShells());
+
+    yield* Effect.promise(async () => {
+      await page.exposeFunction('tourInvoke', async (plugin, operationId, operationVersion, input, scope, deadlineMs) => {
+        assert.deepEqual(plugin, identity);
+        const call = { operationId, input, scope };
+        calls.push(call);
+        try {
+          call.result = await execute(runtime.invoke({
+            ...binding, scope, operationId, operationVersion, input, requestId: 'tour-' + calls.length,
+            ...(deadlineMs !== undefined && { deadlineMs }),
+          }, host.principal).pipe(
+            Effect.map(({ value }) => ({ ok: true, value })),
+            Effect.catch(error => Effect.succeed({ ok: false, code: error.code, retryable: error.retryable,
+              reason: String(error.pluginError?.reason ?? error.reason ?? error._tag ?? error.name) })),
+          ));
+        } catch (error) {
+          // A defect inside the host reaches the page as an unavailable read and fails the tour at its end.
+          call.result = { ok: false, code: 'unavailable', retryable: false };
+          call.defect = String(error?.message ?? error).slice(0, 200);
+        }
+        return call.result;
+      });
+      await page.exposeFunction('tourPlaces', async () => [
+        ...(await stored()).filter(row => row.archivedAt == null).map(({ id, title }) => ({ id, label: title })),
+        ...(world.listedOnly ?? []),
+      ]);
+      await page.exposeFunction('tourVisit', async (from, destination, qualifiedPageId) => {
+        const target = release.contributions.find(row =>
+          row.kind === 'navigation.page' && pluginId + '/' + row.localId === qualifiedPageId);
+        const rows = await stored();
+        const allowed = !!target && [from, destination].every(id => rows.some(row => row.id === id && row.archivedAt == null));
+        const link = allowed && pluginPageLink({ id: qualifiedPageId, kind: target.kind }, { environmentId, projectId: destination });
+        const scope = link ? { ...validatePluginPageSearch(link.search) } : null;
+        visits.push({ from, destination, qualifiedPageId, scope });
+        return scope;
+      });
+      const install = () => page.evaluate(() => {
+        const client = {
+          availability: () => ({ available: true }),
+          commandAvailability: () => ({ available: false }),
+          invoke: (plugin, operation, input, options) => window.tourInvoke(
+            plugin, operation.localId, operation.version, input, options.scope, options.deadlineMs),
+        };
+        let lease = 0;
+        // T3 gives each render its own navigation and refuses one kept from before a route change.
+        const navigation = async scope => {
+          const held = ++lease;
+          const empty = Object.freeze([]);
+          const projects = Object.freeze((await window.tourPlaces()).map(({ id, label }) => ({ projectId: id, label })));
+          return Object.freeze({
+            getSnapshot: () => held === lease ? projects : empty,
+            subscribe: () => () => {},
+            async openProject(projectId, qualifiedPageId) {
+              if (held !== lease) return { status: 'refused', reason: 'inactive' };
+              const next = await window.tourVisit(scope.projectId, projectId, qualifiedPageId);
+              if (!next || held !== lease) return { status: 'refused', reason: 'unavailable' };
+              await window.showPage(next);
+              return { status: 'completed' };
+            },
+          });
+        };
+        window.showPanel = async scope => window.mount(client, {
+          scope, actions: {}, projectNavigation: await navigation(scope),
+        });
+        window.showPage = async scope => window.mount(client, {
+          scope, openPluginView: async () => false, projectNavigation: await navigation(scope),
+        }, 'navigation.page');
+      });
+      await install();
+
+      const street$ = page.getByRole('group', { name: 'Walk Bramblewick' });
+      const footpath = street$.getByRole('combobox', { name: 'Village footpath' });
+      const sign = street$.locator('.td-walk-sign strong');
+      const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
+      const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
+      const town = page.locator('.td-town[data-ready=true]');
+      const selectedAgent = page.getByRole('region', { name: 'Selected agent' }).locator('h3');
+      // The overview offers this control only while a resident is selected, whether or not a drawer is open.
+      const agentDetails = page.getByRole('button', { name: 'Agent details', exact: true });
+      const remembered = () => page.evaluate(() =>
+        JSON.parse(sessionStorage.getItem('tracedecay.workspace.selection') ?? '[]').map(([panel]) => JSON.parse(panel)));
+      const choose = async resident => {
+        await button('Residents').click();
+        await page.getByRole('region', { name: 'Agent roster' })
+          .getByRole('button', { name: new RegExp('^' + resident + ',') }).click();
+        assert.equal(await selectedAgent.textContent(), resident);
+      };
+      const chosen = async resident => {
+        // A project page opens the details of its remembered resident. A thread panel leaves them closed.
+        await agentDetails.waitFor();
+        if (await agentDetails.getAttribute('aria-expanded') !== 'true') await agentDetails.click();
+        assert.equal(await selectedAgent.textContent(), resident);
+      };
+      const projectLabel = project => {
+        const twins = [...world.projects, ...(world.listedOnly ?? [])].filter(other => other.label === project.label);
+        return 'Project · ' + (twins.length > 1 ? [project.label, environmentId, project.id].join(' · ') : project.label);
+      };
+      const projectRoad = project => JSON.stringify(['project', project.id]);
+      const roads = async () => (await footpath.locator('option').evaluateAll(options =>
+        options.map(option => ({ value: option.value, label: option.textContent })))).map(road => {
+        try {
+          const [kind, owner, path] = JSON.parse(road.value);
+          return kind === 'path' ? { ...road, checkoutId: owner, path } : { ...road, projectId: owner };
+        } catch {
+          return { ...road, civic: true };
+        }
+      });
+      const mapReads = (since, project, operationId, directory) => calls.slice(since).filter(call =>
+        call.operationId === operationId && call.scope.projectId === project.id &&
+        call.input.directory === directory && call.input.offset === 0 && call.result?.ok);
+
+      /** Waits until the walk shows the first street of this directory, then checks it against Git’s own list. */
+      async function surveyed(project, directory, operationId, since) {
+        const expected = street(project.paths, directory);
+        await street$.getByRole('navigation', { name: 'Repository streets' }).waitFor({ state: 'attached' });
+        await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
+          .some(option => option.textContent === first), expected.first[0].path);
+        const [read] = mapReads(since, project, operationId, directory);
+        assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
+        const { value } = read.result;
+        assert.equal(value.head, planted.get(project.id).head, 'the survey names the planted commit');
+        assert.equal(value.branch, 'main');
+        assert.equal(value.total, expected.all.length);
+        assert.deepEqual(value.entries.map(({ path, folder, files }) => ({ path, folder, files })), expected.first);
+        const shown = (await roads()).filter(road => road.path !== undefined);
+        assert.deepEqual(shown.slice(0, expected.first.length).map(road => road.label), expected.first.map(entry => entry.path));
+        // A long street also signs its largest folders. Nothing else may appear.
+        const known = new Set(expected.all.map(entry => entry.path));
+        for (const road of shown) {
+          assert.ok(known.has(road.path), `${road.path} is not in ${directory || 'the root'} of ${project.id}`);
+          assert.equal(road.checkoutId, value.checkoutId, 'every address belongs to this checkout');
+        }
+        return value;
+      }
+
+      /** Chooses a road at the square with the left and right arrow keys alone. */
+      async function turnTo(value) {
+        await zone('Market square').waitFor();
+        await street$.focus();
+        const all = await roads();
+        const to = all.findIndex(road => road.value === value);
+        assert.ok(to >= 0, 'no footpath ' + value);
+        const current = await footpath.inputValue();
+        const at = all.findIndex(road => road.value === current);
+        assert.ok(at >= 0);
+        const right = (to - at + all.length) % all.length;
+        const key = right <= all.length - right ? 'ArrowRight' : 'ArrowLeft';
+        for (let presses = Math.min(right, all.length - right); presses > 0; presses--) await page.keyboard.press(key);
+        assert.equal(await footpath.inputValue(), value, 'the arrow keys chose the road');
+        return all[to];
+      }
+
+      /** Walks to a gate by holding the up arrow. */
+      async function walkTo(value) {
+        const road = await turnTo(value);
+        const started = Date.now();
+        let jumped = false;
+        await page.keyboard.down('ArrowUp');
+        try {
+          await page.locator('.td-walk:not([data-zone="Market square"])').waitFor();
+          await zone('Gate').waitFor({ timeout: jumpAfterMs ?? strideMs }).catch(error => {
+            if (!jumpAfterMs) throw error;
+            jumped = true;
+          });
+        } finally {
+          await page.keyboard.up('ArrowUp');
+        }
+        if (jumped) {
+          await button('Go to gate', street$).click();
+          await zone('Gate').waitFor();
+        }
+        assert.equal(await sign.textContent(), road.label);
+        walks.push({ road: road.label, ms: Date.now() - started, jumped });
+        return road;
+      }
+
+      async function enterFolder(project, folder, operationId) {
+        const road = (await roads()).find(candidate => candidate.path === folder);
+        assert.ok(road, folder + ' has an address on this street');
+        await walkTo(road.value);
+        assert.equal(await street$.locator('.td-walk-enter').textContent(), 'Enter folder');
+        const since = calls.length;
+        await street$.focus();
+        await page.keyboard.press('Enter');
+        await zone('Market square').waitFor();
+        return surveyed(project, folder, operationId, since);
+      }
+
+      async function startWalk(project, operationId, since, fromOverview = false) {
+        await town.waitFor();
+        if (fromOverview) await button('Walk Bramblewick').click();
+        await street$.waitFor();
+        await zone('Market square').waitFor();
+        assert.ok(await street$.evaluate(element => element === document.activeElement), 'the walk takes the keyboard');
+        const value = await surveyed(project, '', operationId, since);
+        const strangers = world.projects.filter(other => other !== project && other.resident).map(threadOf);
+        for (const label of await street$.locator('[data-character]').evaluateAll(people =>
+          people.map(person => person.getAttribute('aria-label'))))
+          assert.ok(!strangers.some(thread => label.includes(thread)), label + ' walks in ' + project.id);
+        return value;
+      }
+
+      /** Walking continues in the destination without carrying the old thread or checkout. */
+      async function arrived(project, since) {
+        await zone('Market square').waitFor();
+        await town.waitFor();
+        await street$.getByRole('option', { name: 'Guild hall · Projects' }).waitFor({ state: 'attached' });
+        assert.equal(await agentDetails.count(), 0, 'no resident of the previous project is selected');
+        assert.ok(!(await remembered()).some(([, projectId, threadId]) => projectId === project.id && threadId === null),
+          'this project page had no remembered resident before the visit');
+        assert.deepEqual(visits.at(-1).scope, { environmentId, projectId: project.id });
+        await t.waitFor(() => assert.ok(calls.slice(since).some(call =>
+          call.operationId === 'squad' && call.result?.ok && call.result.value.state === 'ready')), { timeout: 20_000 });
+        const roster = calls.slice(since).find(call => call.operationId === 'squad');
+        assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
+      }
+
+      /** Every read after arriving names the project on screen. */
+      function onlyReads(since, project) {
+        const foreign = calls.slice(since).filter(call => call.scope.projectId !== project.id);
+        assert.deepEqual(foreign.map(call => [call.operationId, call.scope.projectId]), [],
+          'no read for another project after arriving in ' + project.id);
+      }
+
+      /** Notes a control that lies partly under another element. A note, not a failure: the keyboard still works. */
+      async function reachable(place, control) {
+        const by = await control.evaluate(element => {
+          const box = element.getBoundingClientRect();
+          const hidden = [0.1, 0.3, 0.5, 0.7, 0.9].flatMap(across => {
+            const top = document.elementFromPoint(box.x + box.width * across, box.y + box.height / 2);
+            return !top || top === element || element.contains(top) ? [] : [{ across, top }];
+          });
+          const top = hidden[0]?.top;
+          return top ? { share: hidden.length / 5,
+            under: (top.getAttribute('aria-label') ?? top.className) + ': ' + top.textContent.trim().slice(0, 40) } : null;
+        });
+        if (by) covered.push({ place, control: await control.getAttribute('aria-label') ?? await control.textContent(), ...by });
+      }
+
+      const hallGate = street$.getByRole('region', { name: 'Project travel' });
+      async function atRootHall(project) {
+        await button('Projects', street$).click();
+        await zone('Gate').waitFor();
+        assert.equal(await hallGate.locator('strong').textContent(), project.label);
+        await button('Choose project', hallGate).click();
+        const picker = page.getByRole('combobox', { name: 'Project', exact: true });
+        assert.equal(await picker.evaluate(el => el === document.activeElement), true);
+        assert.equal(await picker.inputValue(), project.id);
+        assert.equal(await hallGate.locator('small').count(), 0, 'the hall names no folder at the root');
+        assert.equal(await button('Parent folder', hallGate).count(), 0);
+        await button('Return to square', street$).click();
+        await zone('Market square').waitFor();
+      }
+
+      const tour = async () => {
+        // ---- First world: the thread panel. Walk two folders down with the keyboard alone.
+        const [outer, inner] = nestedFolders(origin.paths);
+        const originScope = { environmentId, projectId: origin.id, threadId: threadOf(origin) };
+        await page.evaluate(scope => window.showPanel(scope), originScope);
+        await town.waitFor();
+        await zone('Market square').waitFor();
+        await button('Map overview', street$).click();
+        await choose(origin.resident);
+        assert.deepEqual(await remembered(), [[environmentId, origin.id, originScope.threadId]]);
+        const originRoot = await startWalk(origin, 'checkout-map', 0, true);
+        const places = await page.evaluate(() => window.tourPlaces());
+        assert.deepEqual((await roads()).filter(road => road.projectId).map(road => road.label).sort(),
+          places.map(projectLabel).sort(), 'every project the host lists has a gate');
+        assert.equal((await roads()).find(road => road.value === 'hall').label, 'Guild hall · Projects');
+        await shot('origin-square');
+        await enterFolder(origin, outer, 'checkout-map');
+        await enterFolder(origin, inner, 'checkout-map');
+        await shot('origin-inner-folder');
+
+        // The gate of the project we stand in offers no visit.
+        await walkTo(projectRoad(origin));
+        const gate = street$.getByRole('region', { name: 'Project gate' });
+        await gate.getByText('Current project', { exact: true }).waitFor();
+        assert.equal(await gate.getByRole('button').count(), 0);
+        await page.keyboard.down('ArrowDown');
+        try {
+          await zone('Market square').waitFor({ timeout: strideMs });
+        } finally {
+          await page.keyboard.up('ArrowDown');
+        }
+        // Still two folders down: the hall names the folder and offers the way back up.
+        await button('Projects', street$).click();
+        await hallGate.getByText(inner, { exact: true }).waitFor();
+        await button('Parent folder', hallGate).waitFor();
+        await button('Return to square', street$).click();
+
+        // ---- Leave from inside the folder through the second project’s gate.
+        await walkTo(projectRoad(second));
+        assert.equal(await gate.locator('strong').textContent(), second.label);
+        assert.equal(await gate.locator('small').first().textContent(), environmentId + ' · ' + second.id);
+        await shot('origin-gate-to-second');
+        await reachable('thread panel, project gate', street$.locator('button.td-symbol-open'));
+        let since = calls.length;
+        const visit = button('Visit ' + second.label, gate);
+        await visit.focus();
+        await page.keyboard.press('Enter');
+        await page.setViewportSize({ width: 1180, height: 820 });
+        await arrived(second, since);
+        assert.deepEqual(visits.at(-1), { from: origin.id, destination: second.id,
+          qualifiedPageId: pluginId + '/squad', scope: { environmentId, projectId: second.id } });
+        await shot('second-arrival');
+        let settled = calls.length;
+        const secondRoot = await startWalk(second, 'project-map', since);
+        assert.notEqual(secondRoot.checkoutId, originRoot.checkoutId);
+        await atRootHall(second);
+        await shot('second-square');
+        if (second.resident) {
+          // A resident chosen here must not follow the walker to the next project either.
+          await button('Map overview', street$).click();
+          await street$.waitFor({ state: 'detached' });
+          await choose(second.resident);
+          await startWalk(second, 'project-map', since, true);
+        }
+
+        // ---- Change scope from inside a folder with the hall’s picker. The page stays mounted and gets new props.
+        const secondFolder = firstFolder(second.paths);
+        await enterFolder(second, secondFolder, 'project-map');
+        await walkTo('hall');
+        await hallGate.getByText(secondFolder, { exact: true }).waitFor();
+        await shot('second-hall-inside-folder');
+        onlyReads(settled, second);
+        since = calls.length;
+        await button('Choose project', hallGate).click();
+        await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption(third.id);
+        await button('Visit project').click();
+        await arrived(third, since);
+        settled = calls.length;
+        const thirdRoot = await startWalk(third, 'project-map', since);
+        assert.notEqual(thirdRoot.checkoutId, secondRoot.checkoutId);
+        await atRootHall(third);
+        await shot('third-square');
+
+        // ---- A refused visit leaves the walker at the gate, inside the folder, in the same project.
+        const thirdFolder = firstFolder(third.paths);
+        await enterFolder(third, thirdFolder, 'project-map');
+        if (refusedPlace) {
+          await walkTo(projectRoad(refusedPlace));
+          const before = visits.length;
+          await button('Visit ' + refusedPlace.label, gate).click();
+          await page.getByText('This project is no longer available.', { exact: true }).waitFor();
+          await reachable('project page, after a refused visit', button('Previous road or step left', street$));
+          assert.equal(visits.length, before + 1);
+          assert.equal(visits.at(-1).scope, null);
+          assert.equal(await street$.getAttribute('data-zone'), 'Gate');
+          await button('Projects', street$).click();
+          await hallGate.getByText(thirdFolder, { exact: true }).waitFor();
+          assert.equal(await hallGate.locator('strong').textContent(), third.label);
+          await shot('third-refused');
+          await button('Return to square', street$).click();
+        }
+
+        // ---- Return to the first project. Its page starts at the root, not in the folder the panel walk left.
+        await walkTo(projectRoad(origin));
+        onlyReads(settled, third);
+        since = calls.length;
+        await button('Visit ' + origin.label, gate).click();
+        await arrived(origin, since);
+        settled = calls.length;
+        const returned = await startWalk(origin, 'project-map', since);
+        assert.equal(returned.checkoutId, originRoot.checkoutId, 'the page and the thread panel read one checkout');
+        await atRootHall(origin);
+        await shot('origin-returned-square');
+        onlyReads(settled, origin);
+
+        // ---- A reload keeps nothing of the walk. Each scope gets back only its own selected resident.
+        await page.reload();
+        await page.waitForFunction(() => typeof window.mount === 'function');
+        await install();
+        since = calls.length;
+        await page.evaluate(scope => window.showPage(scope), { environmentId, projectId: third.id });
+        await town.waitFor();
+        await zone('Market square').waitFor();
+        assert.equal(await agentDetails.count(), 0);
+        await startWalk(third, 'project-map', since);
+        await atRootHall(third);
+        onlyReads(since, third);
+        if (second.resident) {
+          await page.evaluate(scope => window.showPage(scope), { environmentId, projectId: second.id });
+          await street$.waitFor({ state: 'detached' });
+          await chosen(second.resident);
+          await shot('second-page-own-resident');
+        }
+        await page.setViewportSize({ width: 460, height: 840 });
+        since = calls.length;
+        await page.evaluate(scope => window.showPanel(scope), originScope);
+        await chosen(origin.resident);
+        await startWalk(origin, 'checkout-map', since, true);
+        await atRootHall(origin);
+        await shot('origin-panel-after-reload');
+        assert.deepEqual(await remembered(), [
+          [environmentId, origin.id, originScope.threadId],
+          ...(second.resident ? [[environmentId, second.id, null]] : []),
+        ], 'each remembered resident is filed under its own scope');
+
+        // The shared fixture host mocks the issue provider for its first project only.
+        const defects = calls.filter(call => call.defect && call.operationId !== 'open-issues');
+        assert.deepEqual(defects.map(call => [call.operationId, call.defect]), []);
+        assert.deepEqual(errors, []);
+        t.diagnostic('project-travel ' + JSON.stringify({ releaseId, walks, covered, reads: calls.length, visits: visits.length }));
+      };
+      try {
+        await tour();
+      } catch (error) {
+        await shot('failure').catch(() => {});
+        throw error;
+      } finally {
+        if (evidence) await writeFile(join(evidence, 'reads.json'), JSON.stringify({
+          releaseId, walks, visits, covered, errors,
+          reads: calls.map(({ operationId, scope, input, result, defect }) => ({
+            operationId, projectId: scope.projectId, threadId: scope.threadId,
+            directory: input?.directory, offset: input?.offset, pending: !result, ok: result?.ok, code: result?.code, reason: result?.reason,
+            head: result?.value?.head, total: result?.value?.total, state: result?.value?.state, defect,
+          })),
+        }, null, 1));
+      }
+    });
+  }));
+});

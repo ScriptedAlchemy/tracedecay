@@ -1,4 +1,0 @@
-interface:
-  display_name: "View Bramblewick Model"
-  short_description: "Browse the Bramblewick catalog and isolate 3D parts"
-  default_prompt: "Use $view-bramblewick-model to find the model or part I am editing, render it from several angles, and return the preview and interactive viewer."

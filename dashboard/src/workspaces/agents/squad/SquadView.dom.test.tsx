@@ -178,7 +178,7 @@ describe('SquadView', () => {
           model={squad({ actors: [actor('agent-50')], requests: [approval] })}
           onOpenRequest={open}
         />);
-        const display = within(screen.getByRole('group', { name: 'Squad display' }));
+        const display = within(screen.getByRole('toolbar', { name: 'Squad display' }));
         await waitFor(() => expect(display.getByRole('button', { name: 'Map' }).getAttribute('aria-pressed')).toBe('true'));
         const village = display.getByRole<HTMLButtonElement>('button', { name: 'Village' });
         expect(village.disabled).toBe(false);
@@ -317,6 +317,41 @@ describe('SquadView', () => {
     expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Selected agent unavailable' }));
     await user.click(selected().getByRole('button', { name: 'Clear selection' }));
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agents' }));
+  });
+
+  it('keeps one display Tab stop and lets arrow keys explore modes without switching views', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      render(<SquadView model={squad({ actors: [actor('Basil')] })} selectedId={null} onSelect={vi.fn()}
+        projectWork={{ readMap: () => new Promise<RepositorySurvey>(() => {}), readIssues: vi.fn() }}
+        utilityControls={<button>Tools</button>} />);
+      const display = within(screen.getByRole('toolbar', { name: 'Squad display' }));
+      const village = display.getByRole('button', { name: 'Village' });
+      const map = display.getByRole('button', { name: 'Map' });
+      await user.tab();
+      expect(document.activeElement).toBe(village);
+      await user.keyboard('{ArrowLeft}');
+      expect(document.activeElement).toBe(map);
+      await user.keyboard('{Home}{ArrowRight}');
+      expect(document.activeElement).toBe(display.getByRole('button', { name: 'Repository' }));
+      expect(village.getAttribute('aria-pressed')).toBe('true');
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tools' }));
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(village);
+      for (const name of ['Tools', 'Observations', 'Residents', 'Requests']) {
+        await user.tab();
+        expect(document.activeElement).toBe(name === 'Observations' ? screen.getByText(name) : screen.getByRole('button', { name }));
+      }
+      village.focus();
+      await user.keyboard('{End}{Enter}');
+      expect(map.getAttribute('aria-pressed')).toBe('true');
+      expect(map.tabIndex).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reaches the exact pending request by keyboard with 200 residents and keeps the selection', async () => {

@@ -85,7 +85,7 @@
   color: #173028;
 }
 .td-estate-map {
-  height: clamp(372px, 84cqi, 630px);
+  height: clamp(372px, min(84cqi, 62dvh), 630px);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows: repeat(2, 1fr);
@@ -207,13 +207,13 @@
   touch-action: pan-y;
   overflow: hidden;
 }
-.td-estate-map[data-street]:not([data-flat='true']) button:where([data-positioned='true']) {
+.td-estate-map[data-street][data-flat='false'][data-close='false'][data-roaming='false'] > button[data-positioned='true'] {
   position: absolute;
-  top: var(--plot-y);
+  top: calc(var(--plot-y) + 9%);
   left: var(--plot-x);
-  transform: translate(-50%, -58%);
-  width: 48%;
-  height: 45%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 46%;
   padding: 0;
 }
 .td-estate-map[data-flat='false'][data-close='false'][data-roaming='false'] > button[data-positioned='true'] {

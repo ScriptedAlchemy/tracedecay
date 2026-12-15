@@ -3,7 +3,7 @@ import type { Actor, FileObservation, ToolObservation } from '../model.ts';
 import { observedTravel } from './travel.ts';
 
 const at = (n: number) => new Date(Date.UTC(2026, 0, 1) + n * 1000).toISOString();
-const context = { scope: 'environment/project', checkoutId: 'checkout' };
+const context = { scope: 'environment/project', checkoutId: 'checkout', branch: 'main' };
 const plots = ['a', 'b', 'c'].map((path) => ({ path, folder: true }));
 const file = (path: string, n: number, extra: Partial<FileObservation> = {}): FileObservation => ({
   id: 'file-' + n, path, at: at(n), checkoutId: 'checkout', kind: 'file_change', status: 'completed', ...extra,
@@ -77,6 +77,7 @@ describe('observed repository travel', () => {
   it.each([
     ['non-file tool', tool([], 1, 'read', { fileAccess: undefined })],
     ['failed read', tool('b/x.ts', 1, 'read', { status: 'failed' })],
+    ['nonzero exit', tool('b/x.ts', 1, 'read', { exitCode: 1 })],
     ['missing checkout', tool('b/x.ts', 1, 'read', { checkoutId: null })],
     ['other checkout', tool('b/x.ts', 1, 'read', { checkoutId: 'other' })],
     ['unsafe target', tool('../b/x.ts', 1)],
@@ -124,6 +125,18 @@ describe('observed repository travel', () => {
     const member = actor([file('a/x.ts', 0), file('b/x.ts', 1)]);
     expect(observedTravel([{ actor: member }], plots, { ...context, checkoutId: null }).observations).toBe(0);
     expect(observedTravel([{ actor: member }], plots, { ...context, scope: '' }).observations).toBe(0);
+  });
+
+  it('counts only activity from the surveyed branch even when two threads share a checkout ID', () => {
+    const files = [file('a/start.ts', 0), file('b/end.ts', 1)];
+    const residents = ['main', 'feature', null].map(branch => ({
+      actor: actor(files, [], { id: branch ?? 'detached', checkout: { id: 'checkout', name: 'Project', branch } }),
+    }));
+    for (const branch of ['main', 'feature', null]) {
+      const result = observedTravel(residents, plots, { ...context, branch });
+      expect(result.observations).toBe(2);
+      expect(result.routes).toEqual([{ from: 'a', to: 'b', count: 1, actions: { read: 0, search: 0, edit: 1 } }]);
+    }
   });
 
   it('maps to the deepest folder prefix or exact file without matching sibling prefixes', () => {

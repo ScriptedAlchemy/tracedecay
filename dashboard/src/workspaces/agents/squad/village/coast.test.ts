@@ -8,6 +8,9 @@ import { addresses, coastalCamera, coastalRoute } from './coastalRoutes.ts';
 import { currentHomes } from './history.ts';
 import { batch, dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
+import { frameWalk, districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { walkCourse } from './threadTravel.ts';
+import { springGarden } from './springGarden.ts';
 import { springFalls } from './springFalls.ts';
 import { loadingDock, springPier } from './springPier.ts';
 import { canal, hallStairs, quayWalls, springBridge, upperSteps } from './springRiver.ts';
@@ -424,4 +427,40 @@ it('keeps all moored vessels in the default overlook on wide and narrow panels',
     }
   }
   dispose(fleet);
+});
+
+it.each([17, 116, 9041, 13773])('keeps the tracking camera clear of the garden between hilltop doors and distant streets at seed %i', seed => {
+  const garden = new Group();
+  springGarden(garden, seed);
+  batch(garden, 12);
+  garden.updateMatrixWorld(true);
+  const camera = new PerspectiveCamera(55, 1.6, .055, 145);
+  const ray = new Raycaster();
+  const road = districtRoute(districtPlaces([], { checkoutId: 'local', total: 100,
+    entries: [{ path: 'app.ts', folder: false, files: 1, changed: 0, extension: '.ts' }], largest: [] }, 96)[0]!);
+  const obscured = new Map<string, string>();
+  for (const path of ['forge', 'mill', 'library', 'glasshouse', 'observatory', 'cottage'] as const) {
+    const city = coastalRoute(path);
+    for (const returning of [false, true]) {
+      const [from, to] = returning ? [road, city] as const : [city, road] as const;
+      const sample = walkCourse({ path: from.path, distance: from.length, facing: 1, side: 0 },
+        [city, road], { to: to.path })!;
+      for (let t = 0; t <= 10500; t += 25) {
+        const { pose, lift } = sample(t);
+        if (pose.path !== path || !lift) continue;
+        const { at, yaw } = city.position(pose);
+        frameWalk(camera, coastalCamera(at, yaw, camera.aspect), at, lift);
+        camera.updateMatrixWorld();
+        const eye = at.clone().add(v(0, 1, 0));
+        ray.ray.origin.copy(camera.position);
+        ray.far = ray.ray.direction.subVectors(eye, ray.ray.origin).length();
+        ray.ray.direction.normalize();
+        ray.near = camera.near;
+        const hit = ray.intersectObject(garden)[0];
+        if (hit) obscured.set(path + ' ' + Math.round(at.z), hit.point.toArray().map(n => n.toFixed(2)).join(','));
+      }
+    }
+  }
+  dispose(garden);
+  expect([...obscured]).toEqual([]);
 });

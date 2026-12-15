@@ -15,11 +15,12 @@ import { addressOf, lots, orchardCenter, type Street } from './geography.ts';
 import { ball, batch, dispose, group, v } from './models.ts';
 import { working, neighborhoods, type Resident } from './residents.ts';
 import { buildHome } from './architecture.ts';
+import { streetKit } from './streetKit.ts';
+import { doorstep, yard } from './workshops.ts';
 import { homeFor } from './history.ts';
 import { occupations, outcomesAt, setback, stationApproach, stations, walkCycle, type Activity, type RecordedActivity } from './activity.ts';
 import { replayMotion, turnToward } from './replayMotion.ts';
 import type { Moment } from './playback.ts';
-import { yard } from './workshops.ts';
 
 type Citizen = ReturnType<typeof addressOf> & {
   row: Resident;
@@ -46,9 +47,12 @@ export function mountWorld(
   visitWork: (id: string) => void,
   walk: (street: number, district: boolean) => void,
   seed: number,
+  bridge?: import('./threadTravel.ts').Journey['bridge'],
 ) {
   const doc = canvas.ownerDocument;
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  const transfer = bridge?.take(canvas);
+  const renderer = transfer?.renderer ?? new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  let neutral = false;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
   renderer.shadowMap.enabled = true;
@@ -56,6 +60,8 @@ export function mountWorld(
   renderer.shadowMap.autoUpdate = false;
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
+  const kit = transfer?.kit ?? streetKit();
+  kit.onReady(wake);
   const visitor = traveller(scene);
   let here: OperatorVisit | undefined;
   let actionStart = 0;
@@ -91,6 +97,7 @@ export function mountWorld(
 
   let closeUp: T.Vector3 | null = null;
   let scale = 10;
+  let minSpan = 0;
   let frameVisit = false;
 
   const crowd = group(scene);
@@ -115,6 +122,8 @@ export function mountWorld(
     changed = true,
     chosen: string | null = null;
   let fence: WebGLSync | null = null;
+  const overviewInterval = 1000 / 14;
+  let yieldUntil = 0;
   let work = false;
   let animateUntil = 0;
   let replayMoment: Moment | undefined;
@@ -205,6 +214,8 @@ export function mountWorld(
             .sort((a, b) => a.at.distanceToSquared(aim) - b.at.distanceToSquared(aim))
             .slice(0, 16)
         : [];
+    if (visible.length) void kit.load();
+    const facades = kit.current;
     const ids = new Set(visible.map((c) => c.row.actor.id));
     for (const [id, d] of detailed)
       if (!ids.has(id)) {
@@ -227,6 +238,7 @@ export function mountWorld(
         wearOf(row),
         home.style,
         home.stage,
+        !!facades,
         [...home.paths].slice(0, 4),
         c.benches ?? tasks[0],
         ...(row.recorded ? [outcomes] : []),
@@ -234,9 +246,15 @@ export function mountWorld(
       if (current?.key === key) continue;
       if (current) dispose(current.building);
       const building = group(scene, house.x, 0, house.z);
-      const model = buildHome(building, home.style, home.seed, home.stage, false);
+      const model = facades ? group(building) : buildHome(building, home.style, home.seed, home.stage, false);
+      if (facades) {
+        const facade = facades(home.style);
+        facade.scale.multiplyScalar(0.91 + home.stage * 0.03);
+        model.add(facade);
+      }
       weather(model, wearOf(row), 'home');
       model.rotation.y = c.angle;
+      doorstep(building, home.seed, c.angle);
       yard(
         building,
         home.seed,
@@ -448,7 +466,8 @@ export function mountWorld(
   function draw(now: number) {
     frame = 0;
     if (!visible || doc.hidden || closed || !w || !h) return;
-    const dt = T.MathUtils.clamp((now - last) / 1000, 0, 0.1);
+    const elapsedMs = now - last;
+    const dt = T.MathUtils.clamp(elapsedMs / 1000, 0, 0.1);
     if (fence) {
       if (gl.clientWaitSync(fence, 0, 0) === WebGL2RenderingContext.TIMEOUT_EXPIRED) {
         schedule();
@@ -456,7 +475,15 @@ export function mountWorld(
       }
       gl.deleteSync(fence);
       fence = null;
+      // An overloaded GPU can consume every paint with back-to-back draws.
+      // Leave one overview interval for input before submitting the next frame.
+      if (!streetView && elapsedMs > 2 * overviewInterval) yieldUntil = now + overviewInterval;
     }
+    if (!streetView && now < yieldUntil) {
+      schedule();
+      return;
+    }
+    neutral = false;
     if (streetView) {
       streetView();
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -465,7 +492,7 @@ export function mountWorld(
     const moving = aim.distanceTo(target) + Math.abs(span - width) > 0.003;
     const replayWalking =
       replayMoment && !paused && !stale && [...detailed.keys()].some(residentsInReplay.walking);
-    if (!changed && !moving && !replayWalking && !liveWalking && dt < 1 / 14) {
+    if (!changed && !moving && !replayWalking && !liveWalking && elapsedMs < overviewInterval) {
       schedule();
       return;
     }
@@ -525,7 +552,7 @@ export function mountWorld(
     if (whole) {
       width = fit;
       target.copy(middle);
-    } else if (closeUp) focus(closeUp, scale, frameVisit);
+    } else if (closeUp) focus(closeUp, scale, frameVisit, minSpan);
   }
   function reset() {
     whole = true;
@@ -534,15 +561,17 @@ export function mountWorld(
     width = fit;
     wake();
   }
-  function focus(pos: T.Vector3, amount: number, visit = false) {
+  function focus(pos: T.Vector3, amount: number, visit = false, across = 0) {
     frameVisit = visit;
     whole = false;
     closeUp = pos;
     scale = amount;
+    minSpan = across;
     target.copy(pos);
     target.y = 1.16;
     const narrow = visit && w < 700;
-    width = Math.min(fit, amount * Math.max(0.86, (narrow ? 1.9 : 1) * w / Math.max(1, h)));
+    const ratio = (narrow ? 1.9 : 1) * w / Math.max(1, h);
+    width = Math.min(fit, Math.max(across, amount * Math.max(0.86, ratio)));
     // The resident sheet sits below the subject on small screens and on the left elsewhere.
     // Pan the camera itself so picking, projected labels and the visible house agree.
     if (visit && w && h) {
@@ -554,13 +583,22 @@ export function mountWorld(
   function visit(index: number, district = false): void {
     if (!pages[index]) return;
 
-    const group = pages.filter((p) => (district ? p.area === pages[index]!.area : p.index === index));
+    if (!district) {
+      // Frame occupied homes and workstations, not all four potential lots.
+      const plots = citizens.filter(c => c.street === index);
+      if (!plots.length) return;
+      const occupied = new T.Box3().setFromPoints(plots.flatMap(c => [c.at, c.house]));
+      const size = occupied.getSize(v());
+      focus(occupied.getCenter(v()), size.z * 0.8 + 8.6, false, size.x + 8.4);
+      return;
+    }
+    const group = pages.filter(p => p.area === pages[index]!.area);
     const box = new T.Box3().setFromPoints(group.map((p) => centerAt(p.index)));
     const size = box.getSize(v());
     const center = box.getCenter(v());
     center.z -= 0.5;
     const amount = Math.max(size.x + 19.5, size.z * 0.8 + 25.5);
-    if (district && amount * Math.max(0.86, w / Math.max(h, 1)) >= fit * 0.69) return visit(index, false);
+    if (amount * Math.max(0.86, w / Math.max(h, 1)) >= fit * 0.69) return visit(index, false);
     focus(center, amount);
   }
   function update(
@@ -801,8 +839,13 @@ export function mountWorld(
     w = canvas.clientWidth;
     h = canvas.clientHeight;
     if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h)));
-    renderer.setSize(w, h, false);
+    const ratio = Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h));
+    // Even assigning the same canvas dimensions discards the last WebGL frame.
+    if (!transfer || canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
+        renderer.getPixelRatio() !== ratio) {
+      renderer.setPixelRatio(ratio);
+      renderer.setSize(w, h, false);
+    }
     resizeFit();
     if (!last) {
       span = width;
@@ -824,8 +867,9 @@ export function mountWorld(
       streetView = redraw;
       renderer.shadowMap.enabled = true;
       return {
-        renderer, seed, wake,
-        release() {
+        renderer, seed, wake, kit,
+        release(outdoors = false) {
+          neutral = outdoors;
           streetView = undefined;
           renderer.shadowMap.enabled = level === 'home';
           renderer.shadowMap.needsUpdate = true;
@@ -864,10 +908,13 @@ export function mountWorld(
       canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
       if (fence) gl.deleteSync(fence);
       dispose(scene);
-
       sun.shadow.dispose();
-      renderer.dispose();
-      renderer.forceContextLoss();
+      if (bridge && neutral && !gl.isContextLost()) bridge.park(renderer, kit);
+      else {
+        kit.close();
+        renderer.dispose();
+        renderer.forceContextLoss();
+      }
     },
   };
 }

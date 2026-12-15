@@ -3,7 +3,7 @@ import * as T from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import { folderLandmark } from './estateLayout.ts';
-import { fileStreet } from '../../../../../stories/bramblewick/streetPreview.ts';
+import { fileStreet } from '../../../../../scripts/bramblewick-blender/streetPreview.ts';
 import { flag, folderBuilding } from './fileStreet.ts';
 import { FLOOR } from './folderComplex.ts';
 import { batch, dispose } from './models.ts';

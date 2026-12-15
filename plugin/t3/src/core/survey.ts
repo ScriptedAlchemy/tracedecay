@@ -7,11 +7,14 @@ export const surveyInput = Schema.Struct({
   directory: Schema.Union([Schema.Literal(''), relativePath]), offset: nonnegative, branches: Schema.Boolean,
   search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(360))),
   filesOnly: Schema.optionalKey(Schema.Boolean),
+  locate: Schema.optionalKey(relativePath),
 });
 const repositoryEntry = Schema.Struct({
+  ordinal: Schema.optionalKey(nonnegative),
   path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
 });
 export const Survey = Schema.Struct({
+  source: Schema.optionalKey(Schema.Literal('workspace')),
   checkoutId: Schema.String, branch: nullable, head: nullable, baseline: nullable, shallow: Schema.Boolean,
   count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
@@ -68,3 +71,22 @@ export const RepositoryGraph = Schema.Struct({
     graph.edges.every(edge => nodes.has(edge.source) && nodes.has(edge.target)) &&
     (graph.state === 'partial' ? graph.generation !== null : graph.nodes.length === 0 && graph.edges.length === 0);
 }));
+
+const address = { checkoutId, head };
+const offset = Schema.optionalKey(nonnegative);
+export const placesInput = Schema.Union([
+  Schema.Struct({ ...address, path: codePath, digest: Schema.optionalKey(checkoutId),
+    generation: Schema.optionalKey(checkoutId), offset }),
+  Schema.Struct({ ...address, search: Schema.NonEmptyString.check(Schema.isMaxLength(128)), offset }),
+]);
+export const Places = Schema.Union([
+  Schema.Struct({ state: Schema.Literals(['stale', 'unavailable']) }),
+  Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,
+    offset: nonnegative, next: Schema.NullOr(nonnegative), data: Schema.NonEmptyString.check(Schema.isMaxLength(56000)) }),
+  Schema.Struct({ ...address, state: Schema.Literal('search'), next: Schema.NullOr(nonnegative),
+    hits: Schema.Array(Schema.Struct({
+      path: codePath, digest: checkoutId, kind: identifier, name: identifier, line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    })).check(Schema.isMaxLength(40)),
+    limitations: Schema.Array(identifier).check(Schema.isMaxLength(32)),
+  }),
+]);

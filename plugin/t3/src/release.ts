@@ -16,7 +16,7 @@ import { discoverDelegationTool, readDelegationDiscovery } from './delegation/di
 import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearch.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph } from './schema.ts';
+import { generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
@@ -33,7 +33,7 @@ declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
-    localId: 'project', version: 15, evidence: { version: '2' },
+    localId: 'project', version: 16, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
@@ -85,7 +85,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
     }, discoverDelegationTool, { ...hostedSummaryHistoryTool, descendantRead: true }, threadActivityTool, comparePeerActivityTool],
     operations: [
-      projectSurvey, threadSurvey, projectGraph, threadGraph, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
+      projectSurvey, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
       readAdoptedDecisions, readAdoptedSummaries,

@@ -11,6 +11,7 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
+import { ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { graphInput, RepositoryGraph } from '../src/core/survey.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { featurePlugin } from '../src/server.ts';
@@ -70,6 +71,7 @@ async function fixture(t, contents = files) {
   await writeFile(adapter, `
     exports.owners = [];
     exports.indexes = 0;
+    exports.catalog = () => ({ revision: 'test', languages: [{ name: 'typescript', extensions: ['ts'] }] });
     exports.CodeEngine = class {
       constructor() { this.rows = new Map(); exports.owners.push(this); }
       selectProjectCodeV1() { throw new Error('Graph reads use canonical facts'); }
@@ -118,6 +120,21 @@ test('world graph preserves native IDs and verified static/import authority with
   assert.deepEqual((await query()).edges, graph.edges);
   assert.equal(api.indexes, 1);
   assert.ok(!JSON.stringify(graph).includes('export function'));
+});
+
+test('a map-only sample cannot publish a project code generation or fabricate changed paths', async t => {
+  const { api, reader, query, root } = await fixture(t, { ...files, 'outside.ts': 'export const untouched = 1;' });
+  const fresh = async () => Schema.decodeUnknownSync(ProjectCodeQueryResult)(
+    await reader.query(null, { projectCode: { operation: 'freshness' } }));
+  const cold = await fresh();
+  assert.equal(cold.index.state, 'unindexed');
+  const first = decode(await query());
+  assert.equal(first.coverage.filesIndexed, 2);
+  assert.deepEqual(await fresh(), cold);
+  await writeFile(join(root, 'src/b.ts'), files['src/b.ts'] + '// edit\n');
+  assert.deepEqual(await fresh(), cold);
+  assert.equal(api.indexes, 1);
+  assert.notEqual(decode(await query()).generation, first.generation);
 });
 
 test('unverified source ranges and synthetic file identities stay in the sample total only', async t => {

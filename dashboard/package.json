@@ -55,6 +55,7 @@
     "tailwindcss": "^4.0.0",
     "tsx": "^4.19.2",
     "typescript": "^7.0.0",
+    "typescript-compiler": "npm:typescript@5.9.3",
     "vitest": "^5.0.0"
   }
 }

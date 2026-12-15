@@ -1,3 +1,4 @@
+import { PluginOperationScope } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureEvidence, FeatureEvidenceError, FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
@@ -46,14 +47,31 @@ export const comparePeerActivityTool = {
   description: 'Compare message and run counts on your active thread with a linked thread. Pass the destination environmentId and threadId inside input. Each side reports its own revision and coverage. Partial coverage means at least one count is a lower bound.',
 } satisfies FeatureToolDeclaration;
 
-const readThreadActivity = Effect.fn('TraceDecay.threadActivity')(function* () {
+const sameScope = Schema.toEquivalence(PluginOperationScope);
+const activeRevision = Effect.fn('TraceDecay.activityRevision')(function* (expected?: string) {
+  const { scope } = yield* FeatureInvocation;
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;
-  if (workspace.threadArchived || workspace.threadDeleted || workspace.projectArchived || workspace.projectDeleted)
+  if (!sameScope(workspace.scope, scope) || workspace.threadArchived || workspace.threadDeleted ||
+      workspace.projectArchived || workspace.projectDeleted)
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const { revision } = workspace;
+  if (expected !== undefined && workspace.revision !== expected)
+    return yield* new FeatureEvidenceError({ reason: 'stale' });
+  return workspace.revision;
+});
+
+const readThreadActivity = Effect.fn('TraceDecay.threadActivity')(function* () {
+  const evidence = yield* FeatureEvidence;
+  const revision = yield* activeRevision();
   const messages = yield* evidence.query({ kind: 'message', revision, limit: activityLimit });
   const runs = yield* evidence.query({ kind: 'run', revision, limit: activityLimit });
+  for (const page of [messages, runs]) {
+    if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    if ((page.completeness === 'complete') !== (page.nextCursor === null) || page.items.length > activityLimit ||
+        new Set(page.items.map(item => item.id)).size !== page.items.length)
+      return yield* new FeatureEvidenceError({ reason: 'internal' });
+  }
+  yield* activeRevision(revision);
   return {
     revision,
     counts: { messages: messages.items.length, runs: runs.items.length },
@@ -76,5 +94,6 @@ export const peerActivity = implementFeatureOperation(comparePeerActivity, Effec
   const local = yield* readThreadActivity();
   const result = yield* readPeer({ environmentId, threadId, toolId: threadActivityTool.localId, input: {} });
   const peer = yield* decodePeerActivity(result).pipe(Effect.mapError(incompatible));
+  yield* activeRevision(local.revision);
   return { local, peer };
 }));

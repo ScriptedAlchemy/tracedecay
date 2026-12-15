@@ -45,7 +45,7 @@ export function stairHeight(z: number, uphill = false) {
   return flight(stairs.first, stairs.count) + (uphill ? flight(upper.first, upper.count) : 0);
 }
 
-export type Look = { yaw: number; pitch: number; view?: 'harbor' | 'overlook' };
+export type Look = { yaw: number; pitch: number; lift?: number; view?: 'harbor' | 'overlook' };
 export type Viewpoint = { readonly target: Vector3; readonly distance: number; readonly elevation: number; readonly yaw: number };
 
 type Surface = ReturnType<typeof walkSurface>;

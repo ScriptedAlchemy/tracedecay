@@ -214,7 +214,14 @@ test('a consumer on another OS cannot install the server package and receives on
           assert.equal(reply.digest, sha256(await readFile(resolve(import.meta.dirname, '../../../dashboard/src', source))), file.path);
           continue;
         }
-        assert.match(file.path, /\.(js|css|json|txt)$|\/(LICENSE|NOTICE|LICENSE-APACHE-2\.0)$/);
+        const model = /^web\/static\/assets\/([a-z0-9-]+)\.glb\.[a-f0-9]+\.gz$/.exec(file.path);
+        if (model) {
+          const source = resolve(import.meta.dirname, '../../../dashboard/src/workspaces/agents/squad/village/interiors',
+            model[1] + '.glb.gz');
+          assert.equal(reply.digest, sha256(await readFile(source)), file.path);
+        } else {
+          assert.match(file.path, /\.(js|css|json|txt)$|\/(LICENSE|NOTICE|LICENSE-APACHE-2\.0)$/);
+        }
       }
       for (const path of serverOnly) assert.equal(fetched.get(path).status, 404, path);
       const manifest = JSON.parse(await readFile(join(publicRoot, entry)));

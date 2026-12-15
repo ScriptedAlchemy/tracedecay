@@ -2,7 +2,7 @@ import * as T from 'three';
 import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
-import { batch, box, dispose, group, panel } from './models.ts';
+import { batch, dispose, group } from './models.ts';
 import { footShadow, lamplight, shopkeeper } from './streetDetails.ts';
 import { addresses, coastalRoute, coastalCamera, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
@@ -15,9 +15,14 @@ import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
-import { districtAddresses, type CoastalDistrict, type DistrictAddress } from './coastalDistrict.ts';
-import { folderLandmark } from './estateLayout.ts';
-import { fileWorkshop } from './history.ts';
+import { frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
+import type { StreetKit } from './streetKit.ts';
+import { coastalStreets } from './coastalStreets.ts';
+import { functionRoom } from './functionRoom.ts';
+import { interiors, type Loading } from './interiors.ts';
+import { fileHouse } from './fileHouse.ts';
+import type { InteriorView } from './program.ts';
+import type { WorldRoute } from './worldmap.ts';
 
 // Standing room beside each doorway, independent of the traveller's sidestep.
 const visitors: Partial<Record<Address, [number, number, number, number]>> = {
@@ -36,58 +41,7 @@ export interface Frontage {
   growth: 0 | 1 | 2 | 3;
 }
 
-const districtSites = {
-  forge: { home: [-12, -7.2, 'forge'], sign: [-6.32, summit + 1.93, -24.94, 0] },
-  mill: { home: [-12, -15.4, 'cottage'], sign: [-10.9, summit + 1.96, -24.98, 0] },
-  library: { home: [-9.25, 1.2, 'mill'], sign: [-3.89, 1.88, -8.05, Math.PI / 2] },
-  cottage: { home: [20, -2, 'cottage'], sign: [13.36, 1.91, -7.7, -Math.PI / 2] },
-  observatory: { home: [18.35, -18.3, 'library'], sign: [13.84, 1.91, -11.57, 0] },
-  glasshouse: { home: [21.7, -10.45, 'mill'], sign: [5.7, 1.75, -14.71, 0] },
-} as const;
-
-function parcelSign(parent: T.Group, site: DistrictAddress, label: string, warning: boolean) {
-  const [x, y, z, yaw] = districtSites[site].sign;
-  const plaque = group(parent, x, y, z);
-  plaque.rotation.y = yaw;
-  const canvas = document.createElement('canvas');
-  canvas.width = 640;
-  canvas.height = 144;
-  const ink = canvas.getContext('2d');
-  if (!ink) return;
-  ink.fillStyle = '#402923';
-  ink.fillRect(0, 0, canvas.width, canvas.height);
-  ink.strokeStyle = warning ? '#ffc156' : '#d6aa6e';
-  ink.lineWidth = 6;
-  ink.strokeRect(12, 12, 616, 120);
-  ink.fillStyle = '#ffedc8';
-  ink.textAlign = 'center';
-  ink.textBaseline = 'middle';
-  const letters = Array.from(label);
-  const name = letters.length > 30 ? letters.slice(0, 29).join('') + '…' : label;
-  ink.font = 'bold 76px Georgia, serif';
-  if (warning) {
-    ink.fillStyle = '#ffc156';
-    ink.beginPath();
-    ink.moveTo(78, 24);
-    ink.lineTo(130, 115);
-    ink.lineTo(26, 115);
-    ink.fill();
-    ink.fillStyle = '#402923';
-    ink.fillText('!', 78, 85);
-    ink.fillStyle = '#ffedc8';
-  }
-  ink.fillText(name, warning ? 376 : 320, 75, warning ? 464 : 580);
-  const paint = new T.CanvasTexture(canvas);
-  paint.colorSpace = T.SRGBColorSpace;
-  plaque.name = 'directory-sign-' + site;
-  // The board projects beyond the lintel and proof lamp. Anchor it
-  // back into the facade on either side of the doorway.
-  for (const side of [-1, 1]) box(plaque, '#70412b', side * 0.73, 0.1, -0.32, 0.075, 0.08, 0.68);
-  box(plaque, '#6f4935', 0, 0, 0, 1.72, 0.40, 0.055);
-  panel(plaque, new T.MeshBasicMaterial({ map: paint }), 0, 0, 0.03, 1.68, 0.378);
-}
-
-function district(scene: T.Scene, front: Frontage, seed: number) {
+function district(scene: T.Scene, front: Frontage, seed: number, ready: (available: boolean) => void, kit?: StreetKit) {
   const town = group(scene);
   const paving = promenade(town, seed);
   upperSteps(town, seed, paving);
@@ -115,38 +69,12 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   cottage.rotation.y = -Math.PI / 2;
   buildHome(cottage, 'cottage', seed, 0, false);
   lamplight(town, shop, 1);
-  batch(town);
-  const plots = new Map<DistrictAddress, { key: string; model: T.Group }>();
-  function updateDistrict(entries: CoastalDistrict, warnings?: ReadonlyMap<string, unknown>) {
-    let changed = false;
-    for (const site of districtAddresses) {
-      const entry = entries[site];
-      const [x, z, original] = districtSites[site].home;
-      const folder = entry?.folder ? folderLandmark(entry) : undefined;
-      const style = folder?.style ?? (entry ? fileWorkshop(entry.path) : original);
-      const growth = folder?.stage ?? (entry ? 0 : front.growth);
-      const label = entry?.path.split('/').at(-1);
-      const warning = !!entry && !!warnings?.has(entry.path);
-      const key = JSON.stringify([style, growth, label, warning]);
-      const previous = plots.get(site);
-      if (previous?.key === key) continue;
-      if (previous) dispose(previous.model);
-      const model = group(scene);
-      const home = group(model, x, 0, z);
-      home.rotation.y = x < 0 ? 1.07 : -0.83;
-      home.scale.setScalar(1.44);
-      buildHome(home, style, seed, growth, false);
-      if (label) parcelSign(model, site, label, warning);
-      batch(model);
-      plots.set(site, { key, model });
-      changed = true;
-    }
-    return changed;
-  }
-  return { shop, flow, updateDistrict };
+  batch(town, 12);
+  return { shop, flow, streets: coastalStreets(scene, seed, paving, ready, kit) };
 }
 
-export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage, wake?: () => void) {
+export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage, wake?: () => void,
+  streetReady?: (available: boolean) => void, kit?: StreetKit) {
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
@@ -163,7 +91,14 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   scene.fog = haze;
   const sky = springSky();
   scene.background = sky;
-  const { shop, flow, updateDistrict } = district(scene, front, seed);
+  function redraw() {
+    renderer.shadowMap.needsUpdate = true;
+    wake?.();
+  }
+  const { shop, flow, streets } = district(scene, front, seed, available => {
+    streetReady?.(available);
+    redraw();
+  }, kit);
   const channel = new T.Box3(
     new T.Vector3(river.left, river.water, plunge.z),
     new T.Vector3(river.right, river.water, 7),
@@ -173,22 +108,101 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   const town = group(scene);
   const water = canal();
   scene.add(water);
-  const roads = addresses.map(coastalRoute);
+  const civic = addresses.map(coastalRoute);
+  let roads: (ReturnType<typeof coastalRoute> | ReturnType<typeof districtRoute>)[] = civic;
   const port = coastalHarbor(town);
   const actors = walkCharacters(scene, () => ({ ...springTraveller(town), height: 1.04 }),
     0.55, kind => shopkeeper(shop, kind, true));
   // An unstaffed checkout still has a player, without assigning an actor
   // identity, activity, request count or clickable name to the visitor.
   let visitor: ReturnType<typeof springTraveller> | undefined;
+  let interior: { view: InteriorView; group: T.Group } | undefined;
+  const roomLevel = 180;
+  const buildings = interiors(scene, roomLevel, redraw);
+  const daylight = new T.Color(0x91cdeb);
+  const frontCamera = new T.OrthographicCamera(-4, 4, 2.65, -2.65, 0.1, 90);
+  frontCamera.position.set(0, roomLevel + 3.8, 12);
+  frontCamera.lookAt(0, roomLevel + 2.32, 0);
+  frontCamera.updateMatrixWorld();
+  function frameHouse(width: number, height: number) {
+    const stacked = width <= 750;
+    const viewWidth = stacked ? width : width - Math.min(width * .34, 400) - width * .015;
+    const viewHeight = stacked ? height * .46 : height * .9;
+    const scale = Math.min(viewWidth / (stacked ? 8.56 : 9.32), viewHeight / 6.3);
+    const centerY = stacked ? height * 0.31 : height * 0.52;
+    frontCamera.left = -viewWidth * 0.5 / scale;
+    frontCamera.right = frontCamera.left + width / scale;
+    frontCamera.top = centerY / scale;
+    frontCamera.bottom = frontCamera.top - height / scale;
+    frontCamera.updateProjectionMatrix();
+  }
+  function furnish(view?: InteriorView) {
+    const before = interior?.view;
+    if (before === view) return;
+    if (interior && view && 'definition' in view && before && 'definition' in before &&
+      before.definition === view.definition && before.block === view.block &&
+      before.operation === view.operation && before.observed === view.observed && before.probes === view.probes) {
+      interior.view = view;
+      return;
+    }
+    if (interior) dispose(interior.group);
+    interior = undefined;
+    const house = view && 'file' in view;
+    scene.background = house ? daylight : sky;
+    if (house) {
+      light.position.set(5, roomLevel + 7, 7);
+      light.target.position.set(0, roomLevel + 2, 0);
+    } else {
+      light.position.set(15, 11, 2);
+      light.target.position.set(2, 0, -7);
+    }
+    const radius = house ? 6 : 15;
+    Object.assign(light.shadow.camera, { left: -radius, right: radius, top: radius, bottom: -radius });
+    light.shadow.camera.updateProjectionMatrix();
+    renderer.shadowMap.needsUpdate = true;
+    if (!view) return;
+    const workshop = group(scene, 0, roomLevel, 0);
+    if ('file' in view) {
+      fileHouse(workshop, view.file, view.definitions);
+    } else {
+      functionRoom(workshop, view.definition, view.block, view.observed, view.operation, view.probes);
+    }
+    interior = { view, group: workshop };
+  }
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   if (wake) reduced.addEventListener('change', wake);
   renderer.shadowMap.needsUpdate = true;
   return {
-    roads,
-    updateDistrict(entries: CoastalDistrict, warnings?: ReadonlyMap<string, unknown>) {
-      if (!updateDistrict(entries, warnings)) return false;
+    updateDistrict(sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
+      streets.update(sites, links);
+      roads = [...civic, ...sites.map(districtRoute)];
       renderer.shadowMap.needsUpdate = true;
-      return true;
+      return roads;
+    },
+    room(view?: InteriorView, status?: (value: Loading) => void) {
+      if (!view) {
+        buildings.hide();
+        furnish();
+        return;
+      }
+      buildings.show('file' in view ? ['garden', 'house'] : ['workshop'], state => {
+        if (state === 'ready') furnish(view);
+        else if (state === 'unavailable') furnish();
+        status?.(state);
+      });
+    },
+    pickDefinition(clientX: number, clientY: number): string | undefined {
+      if (!interior || !('file' in interior.view)) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const ray = new T.Raycaster();
+      ray.setFromCamera(new T.Vector2((clientX - rect.left) / rect.width * 2 - 1,
+        1 - (clientY - rect.top) / rect.height * 2), frontCamera);
+      for (const { object } of ray.intersectObject(interior.group)) {
+        for (let node: T.Object3D | null = object; node && node !== interior.group; node = node.parent) {
+          if (typeof node.userData.definitionId === 'string') return node.userData.definitionId;
+        }
+      }
     },
     sail: port.sail,
     moor(boats: Parameters<typeof port.moor>[0]) {
@@ -211,15 +225,43 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       if (actors.traveller && actors.traveller !== previous) footShadow(actors.traveller.actor, 1);
       return changed || previous !== (actors.traveller ?? visitor);
     },
-    position(pose: WalkPose, phase: number, look?: Look) {
-      const road = roads.find((r) => r.path === pose.path)!;
+    position(pose: WalkPose, phase: number, look?: Look, departing = false) {
+      const canvas = renderer.domElement;
+      camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+      const player = actors.traveller ?? visitor;
+      if (interior) {
+        if ('file' in interior.view) {
+          if (player) player.actor.position.y = 0;
+          frameHouse(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight));
+          return;
+        }
+        const distance = interior.view.distance;
+        const z = 3 - distance;
+        if (player) {
+          player.actor.position.set(-0.42, roomLevel, z);
+          player.actor.rotation.y = Math.PI;
+          player.step?.(reduced.matches ? 0 : distance * 5, () => roomLevel);
+        }
+        camera.position.set(0, roomLevel + 1.76, z + 2.55);
+        camera.lookAt(0, roomLevel + 1.05, -1.5);
+        const width = Math.max(1, canvas.clientWidth), height = Math.max(1, canvas.clientHeight);
+        const stacked = width <= 750;
+        camera.fov = camera.aspect < 0.8 ? 78 : 54;
+        camera.setViewOffset(width, height, stacked ? 0 : Math.min(width * 0.16, 204),
+          stacked ? height * 0.18 : 0, width, height);
+        return;
+      }
+      if (camera.view?.enabled) camera.clearViewOffset();
+      const road = roads.find(r => r.path === pose.path);
+      if (!road) return;
       const { at, yaw, facing } = road.position(pose);
+      if (streets.focus(at, departing ? 'departure' : road.path)) renderer.shadowMap.needsUpdate = true;
       // Overlook pulls the camera back past the near fog boundary.
       // Keep the upper terraces as legible as they are from the square.
-      const retreat = look?.view === 'overlook' ? 19 : 0;
+      const lift = look?.lift ?? 0;
+      const retreat = look?.view === 'overlook' ? 19 : 16 * lift;
       haze.near = 19 + retreat;
       haze.far = 67 + retreat;
-      const player = actors.traveller ?? visitor;
       if (player) {
         player.actor.position.copy(at);
         player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
@@ -227,7 +269,9 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       }
       const resident = actors.gate;
       if (resident) {
-        const spot = visitors[road.path];
+        const spot = 'site' in road
+          ? [road.site.x - road.site.side * 0.84, road.site.y, road.site.z, road.site.side > 0 ? 2.1 : -0.9] as const
+          : visitors[road.path];
         resident.visible = !!spot;
         if (spot) {
           const [x, y, z, angle] = spot;
@@ -235,22 +279,33 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
           resident.rotation.y = angle;
         }
       }
-      const canvas = renderer.domElement;
-      camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-      const { x, y, z, angle, pitch, fov } = coastalCamera(at, yaw, camera.aspect, look,
-        T.MathUtils.smoothstep(pose.distance / road.length, 0.74, 1));
-      camera.position.set(x, y, z);
-      camera.rotation.set(pitch, -angle, 0, 'YXZ');
-      camera.fov = fov;
-      camera.updateProjectionMatrix();
-      return angle;
+      const ground = 'site' in road && !look?.view
+        ? streetCamera(road.site, at, yaw, camera.aspect, look)
+        : coastalCamera(at, yaw, camera.aspect, look, T.MathUtils.smoothstep(pose.distance / road.length, 0.74, 1));
+      frameWalk(camera, ground, at, lift);
+      return ground.angle;
+    },
+    // Only public scenery and the anonymous operator remain during admission.
+    depart(pose: WalkPose) {
+      this.room();
+      this.cast([]);
+      this.moor([]);
+      const road = roads.find(r => r.path === pose.path);
+      if (!road) return false;
+      streets.update('site' in road ? [departingLane(road.site)] : [], []);
+      scene.traverse(part => {
+        if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
+      });
+      this.position(pose, 0, undefined, true);
+      this.render();
+      return true;
     },
     resized() {
       const canvas = renderer.domElement;
       return camera.aspect !== canvas.clientWidth / Math.max(1, canvas.clientHeight);
     },
     get flowing() {
-      if (reduced.matches) return false;
+      if (interior || reduced.matches) return false;
       // Read the matrices updated by the last render, including a dragged camera.
       frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       return frustum.intersectsBox(channel);
@@ -262,8 +317,9 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       const time = reduced.matches ? 0 : (now / 1000) % (Math.PI * 2);
       flow(time);
       (water.material as T.ShaderMaterial).uniforms.flow!.value = time;
-      renderer.render(scene, camera);
-      actors.labels(canvas, camera);
+      const active = interior && 'file' in interior.view ? frontCamera : camera;
+      renderer.render(scene, active);
+      actors.labels(canvas, active);
       return port.sailing;
     },
     close() {
@@ -271,6 +327,8 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       water.removeFromParent();
       water.geometry.dispose();
       water.dispose();
+      buildings.close();
+      streets.release();
       dispose(scene);
       sky.dispose();
       light.shadow.dispose();

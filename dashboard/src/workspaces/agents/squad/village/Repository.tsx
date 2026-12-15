@@ -142,6 +142,7 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
 }
 export function Repository({
   survey,
+  source,
   departure,
   travellerId,
   operator,
@@ -153,6 +154,7 @@ export function Repository({
   visit,
   stale,
 }: {
+  source?: ProjectWork['source'];
   survey: Omit<ReturnType<typeof useSurvey>, 'nearby' | 'projectCheckout'> & { nearby?: ReturnType<typeof useSurvey>['nearby'] };
   departure?: string | undefined;
   travellerId?: string | undefined;
@@ -166,6 +168,9 @@ export function Repository({
   stale: boolean;
 }) {
   const { query, value, go, busy, error } = survey;
+  const indexed = source === 'indexed' || value?.source === 'indexed';
+  const workspace = (value ?? survey.rootData)?.source === 'workspace';
+  const git = !indexed && !workspace;
   const [first, start] = useState(0);
   const [selected, choose] = useState<string | null>(query.search ?? null);
   const [roadLayout, setRoadLayout] = useState<{
@@ -285,7 +290,7 @@ export function Repository({
   const address = JSON.stringify([scope, value?.checkoutId, value?.branch, value?.head, query.directory,
     query.branches, query.filesOnly, query.search, offset, overview]);
   const { graph, world, traffic, readingGraph, graphPending, rechecking, sameReader, review } = useWorldMap(
-    scope, address, value, entries, people, query.branches || stale || snapshot ? undefined : readGraph,
+    scope, address, value, entries, people, query.branches || stale || snapshot || workspace ? undefined : readGraph,
   );
   const provisional = graphPending && !roaming;
   const places = useMemo(() => {
@@ -639,7 +644,7 @@ export function Repository({
         >
           File street
         </button>
-        {value?.source !== 'index' && snapshot !== 'historical' && (
+        {git && snapshot !== 'historical' && (
           <button type="button" aria-pressed={query.branches} onClick={() => travel('', true)}>
             Branches
           </button>
@@ -678,14 +683,14 @@ export function Repository({
         aria-label="Repository"
         onSubmit={(event) => {
           event.preventDefault();
-          travel('', query.branches, 0, draft.trim());
+          travel(workspace ? query.directory : '', query.branches, 0, draft.trim());
         }}
       >
         <input
           type="search"
           maxLength={360}
           aria-label={query.branches ? 'Branch or worktree name' : 'File path'}
-          placeholder={query.branches ? 'Find a branch or worktree' : 'Find a file or its old path'}
+          placeholder={query.branches ? 'Find a branch or worktree' : workspace ? 'Find in this folder' : indexed ? 'Find an indexed file' : 'Find a file or its old path'}
           value={draft}
           onChange={(event) => setDraft(event.currentTarget.value)}
         />
@@ -693,7 +698,7 @@ export function Repository({
           Find
         </button>
         {query.search && (
-          <button type="button" onClick={() => travel('', query.branches)}>
+          <button type="button" onClick={() => travel(workspace ? query.directory : '', query.branches)}>
             Clear
           </button>
         )}
@@ -704,13 +709,14 @@ export function Repository({
           {stale
             ? 'Project is offline'
             : error
-              ? 'Repository map unavailable'
+              ? indexed ? 'Code index unavailable' : 'Repository map unavailable'
               : !value
-                ? 'Reading repository…'
+                ? indexed ? 'Reading code index…' : 'Reading repository…'
                 : [
-                    value.source === 'index' ? 'Indexed files' : value.branch ?? 'Detached HEAD',
+                    workspace ? (query.filesOnly ? 'Workspace files' : 'Workspace folders') : indexed ? 'Indexed files' : value.branch ?? 'Detached HEAD',
                     query.branches
                       ? value.total + ' local entries'
+                      : workspace ? value.total + (value.total === 1 ? ' visible entry' : ' visible entries')
                       : value.count.toLocaleString() + (value.count === 1 ? ' file' : ' files'),
                     value.partial && 'Partial',
                     fallback && '3D view unavailable. Using flat view.',
@@ -867,10 +873,10 @@ export function Repository({
           traveller={people.find(({ actor }) => actor.id === (operator?.actorId ?? travellerId) &&
             actor.checkout?.id === value.checkoutId && actor.checkout.branch === value.branch)}
           bookmark={walking.bookmark} initial={spot?.key} exit={endWalk}
-          back={query.directory ? up : undefined} inspectable={!!inspect} residents={visitorsAt} visitResident={visit}
+          back={query.directory ? up : undefined} inspectable={!workspace && !!inspect} residents={visitorsAt} visitResident={visit}
           visit={(plot) => {
             if (plot.entry?.folder) enter(plot);
-            else if (plot.key.trim() === plot.key) inspect?.(plot.key);
+            else if (!workspace && plot.key.trim() === plot.key) inspect?.(plot.key);
           }} />}
         {!onFoot && plots.map((plot, index) => (
           <button
@@ -901,7 +907,7 @@ export function Repository({
               <small>
                 {plot.entry
                   ? (plot.entry.folder
-                      ? plot.entry.files.toLocaleString() + (plot.entry.files === 1 ? ' file' : ' files')
+                      ? workspace ? 'Folder' : plot.entry.files.toLocaleString() + (plot.entry.files === 1 ? ' file' : ' files')
                       : houseNames[fileWorkshop(plot.key)]) +
                     (plot.entry.changed
                       ? plot.entry.folder
@@ -1036,8 +1042,10 @@ export function Repository({
             <details className="td-estate-evidence">
               <summary>World key · {readingGraph ? 'Reading TraceDecay graph…' : world.state === 'partial'
                 ? world.routes.length + ' graph connections' : world.state === 'stale' ? 'Graph changed' : 'Graph unavailable'}</summary>
-              <p>District area and building size follow file count. Higher ground represents deeper directories.
-                Folder names and extensions suggest the architecture. Connections come from the TraceDecay graph.</p>
+              {workspace ? <p>Workspace doors show names in this folder only. Hidden entries, links and node_modules are omitted.
+                Large folders may be incomplete. File contents and Git history are unavailable.</p>
+                : <p>District area and building size follow file count. Higher ground represents deeper directories.
+                  Folder names and extensions suggest the architecture. Connections come from the TraceDecay graph.</p>}
               <p>{world.generation && graph ? `Partial graph · ${graphCoverage(graph.coverage)}. ` :
                 'No current graph connections are available for this view. '}
                 Only visible, verified relationships become roads. Empty space does not prove that no relationship exists.
@@ -1085,7 +1093,7 @@ export function Repository({
                 {spot.entry?.path ??
                   [...new Set([spot.tip?.worktree, spot.label].filter(Boolean))].join(' · ')}
               </strong>
-              {landmark && spot.entry && (
+              {!workspace && landmark && spot.entry && (
                 <span>
                   {landmark.role} · {landmark.plan.tier} · {spot.entry.files.toLocaleString()} {spot.entry.files === 1 ? 'file' : 'files'}
                   {landmark.plan.floors.length > 0 && ' · tallest tower ' + landmark.plan.floors[0] + ' floors'}
@@ -1096,10 +1104,10 @@ export function Repository({
                   Enter folder
                 </button>
               )}
-              {landmark && <small>Folder names and file extensions suggest the role. File count sets the size.</small>}
+              {!workspace && landmark && <small>Folder names and file extensions suggest the role. File count sets the size.</small>}
               {spot.tip && <span>{tipLabel(spot.tip, value.observedAt, value.baseline)}</span>}
               {spot.entry && !spot.entry.folder && !snapshot && !stale && spot.key.trim() === spot.key && (
-                inspect ? (
+                workspace ? <small>Workspace file · No Git source view</small> : inspect ? (
                   <button type="button" onClick={() => inspect(spot.key)}>Inspect file</button>
                 ) : (
                   <small>Open this checkout in a thread workspace to inspect the file.</small>
@@ -1158,15 +1166,15 @@ export function Repository({
               ) : (
                 <>
                   {query.filesOnly
-                    ? 'One workshop per file, starting with this folder and continuing into subfolders. '
+                    ? workspace ? 'Files directly in this folder. ' : 'One workshop per file, starting with this folder and continuing into subfolders. '
                     : 'Choose a folder to enter it or a workshop to see its file. '}
-                  {value.source === 'index' ? 'Git history and working tree changes are unavailable.' : !snapshot &&
+                  {git && !snapshot &&
                     'Gold flags mark changes in the last commit or tracked working files. Find searches paths and moves across the working tree and up to 16 first-parent commits.'}
                 </>
               )}
             </span>
             <small>
-              {value.source === 'index' ? 'Index read' : snapshot ? 'Saved Git snapshot' : 'Local Git'} · {new Date(value.observedAt).toLocaleString()}
+              {workspace ? 'Visible workspace entries' : indexed ? 'TraceDecay code index' : snapshot ? 'Saved Git snapshot' : 'Local Git'} · {new Date(value.observedAt).toLocaleString()}
               {value.shallow ? ' · Shallow history' : ''}
               {value.partial ? ' · Some evidence omitted' : ''}
             </small>

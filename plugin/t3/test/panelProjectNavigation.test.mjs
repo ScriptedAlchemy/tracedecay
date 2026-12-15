@@ -1,0 +1,279 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire, registerHooks } from 'node:module';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = process.env.T3_ROOT;
+const skip = !root && 'T3_ROOT is not set';
+const pageId = 'tracedecay/workspace/squad';
+const origin = { environmentId: 'environment', projectId: 'alpha', threadId: 'origin-thread' };
+const projects = [
+  { projectId: 'alpha', label: 'Shared name' },
+  { projectId: 'beta', label: 'Shared name' },
+];
+const forbidden = { ok: false, code: 'forbidden', retryable: false };
+let loaded;
+
+async function load() {
+  if (loaded) return loaded;
+  loaded = (async () => {
+    const web = createRequire(join(root, 'apps/web/package.json'));
+    const ts = createRequire(join(root, 'package.json'))(join(root, 'node_modules/.pnpm/node_modules/typescript'));
+    const { JSDOM } = createRequire(resolve(import.meta.dirname, '../../../dashboard/package.json'))('jsdom');
+    const react = new Map(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client']
+      .map(specifier => [specifier, pathToFileURL(web.resolve(specifier)).href]));
+    registerHooks({
+      resolve(specifier, context, next) {
+        const url = react.get(specifier);
+        if (url) return { url, shortCircuit: true, format: 'commonjs' };
+        return next(specifier, context);
+      },
+      load(url, context, next) {
+        if (url.endsWith('.css')) return { format: 'module', source: '', shortCircuit: true };
+        // The browser bundler imports Three's typeface JSON without Node import attributes.
+        if (url.endsWith('.typeface.json')) return {
+          format: 'module', source: `export default ${readFileSync(fileURLToPath(url), 'utf8')};`, shortCircuit: true,
+        };
+        if (!url.endsWith('.tsx')) return next(url, context);
+        const { outputText } = ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), {
+          fileName: fileURLToPath(url),
+          compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023,
+            verbatimModuleSyntax: true, allowImportingTsExtensions: true, rewriteRelativeImportExtensions: false },
+        });
+        return { format: 'module', source: outputText, shortCircuit: true };
+      },
+    });
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
+    for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
+      Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey }] = await Promise.all([
+      import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'),
+      import('../src/client.tsx'), import('../src/backgroundConsumerSearch.ts'),
+    ]);
+    return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom };
+  })();
+  return loaded;
+}
+
+function destinations(initial = projects, open = async () => ({ status: 'completed' })) {
+  let snapshot = initial;
+  const listeners = new Set();
+  const calls = [];
+  return {
+    calls, listeners,
+    navigation: {
+      getSnapshot: () => snapshot,
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async openProject(...args) { calls.push(args); return open(...args); },
+    },
+    update(next, notify = true) {
+      snapshot = next;
+      if (notify) for (const listener of listeners) listener();
+    },
+  };
+}
+
+async function mount(t, kind, props, read = async () => forbidden) {
+  const { act, createElement, createRoot, FeatureClientProvider, uiPlugin, dom } = await load();
+  const calls = [];
+  const client = {
+    availability: () => ({ available: false }),
+    commandAvailability: () => ({ available: false }),
+    command() { throw new Error('Project travel must not issue a feature command'); },
+    async invoke(_identity, operation, input, options) {
+      calls.push({ operation: operation.localId, input, scope: options.scope, signal: options.signal });
+      return read(operation, input, options);
+    },
+  };
+  const activity = { subscribe: () => () => {} };
+  const actions = {
+    openResource() { throw new Error('Project travel must not reopen the originating request'); },
+    openSource() { throw new Error('Project travel must not reopen the originating source'); },
+  };
+  const container = document.createElement('div');
+  document.body.append(container);
+  const view = createRoot(container);
+  let mounted = true;
+  const settle = () => act(() => new Promise(done => setTimeout(done, 0)));
+  const render = async (next, destination = kind) => {
+    const { Component } = uiPlugin.contributions.find(contribution => contribution.kind === destination);
+    await act(() => view.render(createElement(FeatureClientProvider, { client }, createElement(Component, {
+      ...(destination === 'workspace.panel' && { activity, actions }), ...next,
+    }))));
+    await settle();
+  };
+  const unmount = async () => {
+    if (mounted) { mounted = false; await act(() => view.unmount()); }
+  };
+  t.after(async () => { await unmount(); container.remove(); });
+  const selector = () => container.querySelector('.td-project-navigation-controls select');
+  const button = () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Visit project');
+  const select = async projectId => {
+    await act(() => {
+      selector().value = projectId;
+      selector().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    });
+  };
+  const click = async () => { await act(() => button().click()); await settle(); };
+  await render(props);
+  return { act, container, calls, selector, button, select, click, render, settle, unmount };
+}
+
+for (const kind of ['navigation.page', 'workspace.panel']) {
+  test(`${kind} uses project IDs for duplicate names and keeps the current scope until the host remounts`,
+    { skip, timeout: 30000 }, async t => {
+      const host = destinations();
+      const panel = await mount(t, kind, { scope: origin, projectNavigation: host.navigation });
+      assert.deepEqual([...panel.selector().options].map(option => [option.value, option.textContent]), [
+        ['alpha', 'Shared name · alpha (current)'], ['beta', 'Shared name · beta'],
+      ]);
+      assert.equal(panel.selector().value, 'alpha');
+      assert.equal(panel.button().disabled, true);
+      assert.equal(panel.calls.length, 1);
+      const first = panel.calls[0];
+      assert.deepEqual(first.scope, { type: 'project', environmentId: origin.environmentId, projectId: 'alpha' });
+      await panel.select('beta');
+      await panel.click();
+      assert.deepEqual(host.calls, [['beta', pageId]], 'Only the target ID and this plugin page cross the boundary');
+      assert.equal(first.signal.aborted, false, 'A callback completion does not rewrite the mounted project');
+      assert.equal(panel.calls.length, 1);
+
+      const next = { environmentId: origin.environmentId, projectId: 'beta' };
+      await panel.render({ scope: next, projectNavigation: host.navigation }, 'navigation.page');
+      assert.equal(first.signal.aborted, true, 'The departing project read is cancelled');
+      assert.equal(panel.selector().value, 'beta');
+      assert.equal(panel.button().disabled, true);
+      assert.deepEqual(panel.calls.at(-1).scope, { type: 'project', environmentId: origin.environmentId, projectId: 'beta' });
+      assert.equal(panel.calls.length, 2);
+    });
+
+  test(`${kind} keeps the current project view when project navigation is absent or removed`,
+    { skip, timeout: 30000 }, async t => {
+      const panel = await mount(t, kind, { scope: origin });
+      assert.equal(panel.selector(), null);
+      assert.match(panel.container.textContent, /Project evidence is unavailable for this project/);
+      const world = panel.container.querySelector('.td-project-world');
+      const first = panel.calls[0];
+      const host = destinations();
+      await panel.render({ scope: origin, projectNavigation: host.navigation });
+      assert.ok(panel.selector());
+      await panel.render({ scope: origin });
+      assert.equal(panel.selector(), null);
+      assert.equal(panel.container.querySelector('.td-project-world'), world);
+      assert.equal(first.signal.aborted, false);
+      assert.equal(panel.calls.length, 1, 'Capability changes do not restart current-project evidence');
+      assert.equal(host.listeners.size, 0);
+    });
+}
+
+test('live destination withdrawal clears selection, blocks a stale click, and shows host refusals',
+  { skip, timeout: 30000 }, async t => {
+    let complete;
+    const host = destinations(projects, () => new Promise(resolve => { complete = resolve; }));
+    const panel = await mount(t, 'workspace.panel', { scope: origin, projectNavigation: host.navigation });
+    await panel.select('beta');
+    host.update([projects[0]], false);
+    await panel.click();
+    assert.equal(host.calls.length, 0, 'The click rechecks a list withdrawn before notification');
+    assert.equal(panel.selector().value, 'alpha');
+    assert.match(panel.container.textContent, /This project is no longer available/);
+    await panel.act(() => host.update(projects));
+    assert.equal(panel.selector().value, 'alpha', 'Restored access does not restore the old destination choice');
+    await panel.select('beta');
+    await panel.click();
+    assert.equal(panel.button().disabled, true);
+    assert.equal(panel.selector().disabled, true);
+    await panel.act(() => host.update([{ projectId: 'alpha', label: 'Renamed project' }]));
+    await panel.act(() => complete({ status: 'refused', reason: 'permission-denied' }));
+    assert.deepEqual(host.calls, [['beta', pageId]]);
+    assert.equal(panel.selector().value, 'alpha');
+    assert.match(panel.container.textContent, /Access to this project was withdrawn/);
+    assert.match(panel.selector().textContent, /Renamed project \(current\)/);
+    assert.doesNotMatch(panel.selector().textContent, /Shared name|beta/);
+    await panel.act(() => host.update([]));
+    assert.equal(panel.selector().disabled, true);
+    assert.equal(panel.button().disabled, true);
+    assert.match(panel.container.textContent, /Project navigation is unavailable/);
+    assert.equal(panel.calls.length, 1, 'Travel refusal never reads another project');
+  });
+
+test('controller replacement and unmount ignore late project-navigation completions',
+  { skip, timeout: 30000 }, async t => {
+    let finishOld;
+    let finishCurrent;
+    const old = destinations(projects, () => new Promise(resolve => { finishOld = resolve; }));
+    const current = destinations(projects, () => new Promise(resolve => { finishCurrent = resolve; }));
+    const panel = await mount(t, 'navigation.page', { scope: origin, projectNavigation: old.navigation });
+    await panel.select('beta');
+    await panel.click();
+    assert.match(panel.container.textContent, /Opening project/);
+    await panel.render({ scope: origin, projectNavigation: current.navigation });
+    assert.equal(old.listeners.size, 0);
+    assert.equal(current.listeners.size, 1);
+    assert.equal(panel.selector().value, 'alpha');
+    assert.doesNotMatch(panel.container.textContent, /Opening project/);
+    await panel.act(() => finishOld({ status: 'refused', reason: 'permission-denied' }));
+    assert.doesNotMatch(panel.container.textContent, /Access to this project was withdrawn/);
+    await panel.select('beta');
+    await panel.click();
+    await panel.unmount();
+    assert.equal(current.listeners.size, 0);
+    assert.equal(panel.calls[0].signal.aborted, true);
+    await panel.act(() => finishCurrent({ status: 'completed' }));
+    assert.equal(panel.container.childElementCount, 0);
+    assert.deepEqual(old.calls, [['beta', pageId]]);
+    assert.deepEqual(current.calls, [['beta', pageId]]);
+  });
+
+test('restoring the same controller after removal permits a fresh visit and ignores the old result',
+  { skip, timeout: 30000 }, async t => {
+    const pending = [];
+    const host = destinations(projects, () => new Promise(resolve => pending.push(resolve)));
+    const props = { scope: origin, projectNavigation: host.navigation };
+    const panel = await mount(t, 'navigation.page', props);
+    await panel.select('beta');
+    await panel.click();
+    await panel.render({ scope: origin });
+    await panel.render(props);
+    assert.equal(panel.selector().value, 'alpha');
+    assert.equal(panel.selector().disabled, false);
+    await panel.select('beta');
+    await panel.click();
+    assert.deepEqual(host.calls, [['beta', pageId], ['beta', pageId]]);
+    await panel.act(() => pending[0]({ status: 'failed' }));
+    assert.match(panel.container.textContent, /Opening project/);
+    await panel.act(() => pending[1]({ status: 'completed' }));
+    assert.equal(panel.selector().disabled, false);
+    assert.doesNotMatch(panel.container.textContent, /Opening project|could not open/);
+    assert.equal(panel.calls.length, 1, 'Restoring navigation does not restart the current project read');
+  });
+
+test('a selected decision can travel without forwarding its thread, result or source actions',
+  { skip, timeout: 30000 }, async t => {
+    const { decisionResultKey } = await load();
+    const host = destinations();
+    const panel = await mount(t, 'navigation.page', {
+      scope: origin, projectNavigation: host.navigation, resultKey: decisionResultKey('src/account.ts', 7),
+      actions: {
+        openSource() { throw new Error('A project change must not carry the source action'); },
+        openRuntimeRequest() { throw new Error('A project change must not carry the runtime request'); },
+      },
+    }, async operation => operation.localId === 'decision-search' ? { ok: true, value: { state: 'ready', decisions: [
+      { path: 'src/account.ts', revision: 7, note: 'Origin-only decision' },
+    ] } } : forbidden);
+    assert.match(panel.container.textContent, /Origin-only decision/);
+    const decision = panel.calls[0];
+    assert.deepEqual(decision.scope, origin);
+    await panel.select('beta');
+    await panel.click();
+    assert.deepEqual(host.calls, [['beta', pageId]]);
+    await panel.render({ scope: { environmentId: origin.environmentId, projectId: 'beta' }, projectNavigation: host.navigation });
+    assert.equal(decision.signal.aborted, true);
+    assert.doesNotMatch(panel.container.textContent, /Origin-only decision|src\/account.ts/);
+    assert.equal(panel.calls.length, 2);
+    assert.deepEqual(panel.calls.at(-1).scope, { type: 'project', environmentId: origin.environmentId, projectId: 'beta' });
+    assert.equal(panel.selector().value, 'beta');
+  });

@@ -9,17 +9,12 @@ import { useReachability } from './useReachability';
 import { silicon } from './silicon';
 import './projectMap.css';
 
-export function useProjectMapRead(enabled: boolean) {
+export function useProjectMap(enabled: boolean) {
   const read = useStructure<StrataMeasurementV1>(
     ['graph', 'strata'], '/api/plugins/graph/strata', StructureReadV12Schema, { enabled },
   );
-  const map = !read.isError && read.data?.outcome === 'measured' && read.data.measurement.files.length
+  return !read.isError && read.data?.outcome === 'measured' && read.data.measurement.files.length
     ? read.data.measurement : undefined;
-  return { map, observedAt: read.dataUpdatedAt };
-}
-
-export function useProjectMap(enabled: boolean) {
-  return useProjectMapRead(enabled).map;
 }
 
 type Props = {

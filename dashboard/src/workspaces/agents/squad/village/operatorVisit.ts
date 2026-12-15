@@ -1,4 +1,5 @@
 import type { Actor, OperatorVisit } from '../model.ts';
+import { validPath } from './worldmap.ts';
 import type { OperatorAction } from './operator.ts';
 
 export const operatorLabels: Record<OperatorAction, string> = {
@@ -39,6 +40,9 @@ export function operatorVisit(
 
   const state = signal.kind;
   const visit = { actorId: owner.id, state };
+  if (state === 'file' && 'path' in signal && typeof signal.path === 'string' &&
+      signal.path.length <= 360 && validPath(signal.path))
+    return { ...visit, path: signal.path };
   if (state === 'subagent' && 'targetThreadId' in signal && typeof signal.targetThreadId === 'string') {
     const targets = actors.filter(a => a.threadId && a.threadId === signal.targetThreadId && a.id !== owner.id);
     if (targets.length === 1) return { ...visit, targetActorId: targets[0]!.id };

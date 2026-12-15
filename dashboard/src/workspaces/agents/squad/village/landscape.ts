@@ -104,8 +104,8 @@ function ground(centers: T.Vector3[], seed: number, vale: Valley, plan: Planting
     lanes.moveTo(ax, az);
     lanes.bezierCurveTo(bx, bz, cx, cz, dx, dz);
   }
-  for (const { x, z } of centers) {
-    for (const side of vale.use === 'preview' ? [-1, 1] : []) {
+  if (vale.use === 'preview') for (const { x, z } of centers) {
+    for (const side of [-1, 1]) {
       lanes.moveTo(x, z);
       lanes.quadraticCurveTo(x + side * 1.8, z - 4, x + side * 4.25, z - 6.9);
       lanes.moveTo(x, z);
@@ -131,7 +131,7 @@ function ground(centers: T.Vector3[], seed: number, vale: Valley, plan: Planting
     [1.24, land.road],
   ] as const)
     stroke(lanes, width, color);
-  for (const { x, z } of centers) {
+  if (vale.use === 'preview') for (const { x, z } of centers) {
     dab(land.road, x, z, 1.7, 1.5);
     for (let j = 0; j < 100; j++)
       dab(

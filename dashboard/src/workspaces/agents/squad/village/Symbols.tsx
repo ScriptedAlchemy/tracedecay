@@ -1,0 +1,478 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { directoryFor, readPlace, readProgram, type InteriorView } from './program.ts';
+import type { Journey, RoomAddress } from './threadTravel.ts';
+import type { Loading } from './interiors.ts';
+import type { PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
+import { indexRecording } from './recording.ts';
+import './Symbols.css';
+
+type Address = { id: string; block: number; operation: number };
+type Props = {
+  journey?: Journey | undefined;
+  resume?: RoomAddress | undefined;
+  path?: string | undefined;
+  workspace?: boolean;
+  allowLocalIndex?: boolean;
+  revision?: string | null | undefined;
+  show: (room?: InteriorView, status?: (value: Loading) => void) => void;
+  pickDefinition?: (x: number, y: number) => string | undefined;
+  inspect?: ProjectWork['inspectPath'];
+  checkoutId?: string | undefined;
+  readPlaces?: ProjectWork['readPlaces'];
+};
+
+const bays = 6;
+
+export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, inspect, checkoutId, readPlaces }: Props) {
+  const [model, setModel] = useState<Loading>('ready');
+  const [open, toggle] = useState(false);
+  const returning = useRef<RoomAddress | undefined>(undefined);
+  const restored = useRef<RoomAddress | undefined>(undefined);
+  const [directory, load] = useState<ReturnType<typeof directoryFor>>();
+  const [trace, record] = useState<ReturnType<typeof indexRecording>>();
+  const recording = trace?.recording;
+  const [source, selectSource] = useState<string>();
+  const [results, found] = useState<Extract<PlaceResult, { state: 'search' }>>();
+  const [term, setTerm] = useState('');
+  const [searched, submitted] = useState('');
+  const live = source !== undefined;
+  const connected = !!readPlaces && !!checkoutId && revision !== undefined && !workspace;
+  const offline = !!allowLocalIndex && !readPlaces && !workspace;
+  const filePath = source ?? path;
+  const [error, fail] = useState('');
+  const [busy, reading] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  const [query, search] = useState('');
+  const [local, here] = useState(false);
+  const [limit, more] = useState(30);
+  const [floor, setFloor] = useState(0);
+  const [history, remember] = useState<Address[]>([]);
+  const [distance, walk] = useState(1);
+  const [frame, replay] = useState<number>();
+  const current = history.at(-1);
+  const location = current && directory?.definitions.get(current.id);
+  const definition = location?.definition;
+  const file = location?.file;
+  const program = directory?.program;
+  const block = current && definition?.blocks[current.block];
+  const operation = current && block?.operations[current.operation];
+  const event = frame !== undefined ? recording?.events[frame] : undefined;
+  const probes = event && definition ? trace?.probes.get(definition.id) : undefined;
+  const observed = useMemo(() => {
+    if (!recording || !event || frame === undefined || event.definition !== definition?.id) return;
+    const seen = new Set<string>();
+    for (let i = 0; i <= frame; i++) {
+      const entry = recording.events[i]!;
+      if (entry.invocation === event.invocation && entry.host === event.host) seen.add(entry.operation);
+    }
+    return seen;
+  }, [recording, frame, event, definition]);
+  const controls = useRef<HTMLElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const fileHere = filePath ? directory?.files.get(filePath) : undefined;
+  const matches = useMemo(() => {
+    const needle = query.toLowerCase().trim();
+    const results: { id: string; name: string; detail: string }[] = [];
+    if (directory) for (const { file, definition: item } of directory.definitions.values()) {
+      if (local && file.path !== filePath) continue;
+      const name = [item.owner, item.name].filter(Boolean).join('.');
+      if (needle && !name.toLowerCase().includes(needle) && !file.path.toLowerCase().includes(needle)) continue;
+      results.push({ id: item.id, name, detail: file.path + ' · ' + item.kind + ' · L' + item.line });
+    }
+    return results;
+  }, [directory, local, query, filePath]);
+  const start = Math.min(floor, Math.max(0, Math.floor((matches.length - 1) / bays))) * bays;
+  const house = useMemo(() => {
+    if (!open || !local || !fileHere || !directory || results || (definition && block)) return;
+    const definitions = definition ? [definition] : matches.slice(start, start + bays)
+      .map(item => directory.definitions.get(item.id)!.definition);
+    if (!definitions.length && fileHere.definitions.length) return;
+    return { file: fileHere, definitions };
+  }, [open, local, fileHere, directory, results, definition, block, matches, start]);
+
+  useLayoutEffect(() => {
+    const panel = controls.current;
+    if (!open || !panel) return;
+    if (!returning.current) panel.focus({ preventScroll: true });
+    if (!current) { panel.scrollTop = 0; return; }
+    if (frame !== undefined) {
+      const player = panel.querySelector<HTMLElement>('.td-symbol-playback');
+      const selected = panel.querySelector<HTMLElement>('ol button[aria-pressed="true"]');
+      if (selected && player) {
+        const list = selected.closest('ol')!;
+        const row = selected.getBoundingClientRect();
+        const rect = list.getBoundingClientRect();
+        if (row.top < rect.top || row.bottom > rect.bottom)
+          list.scrollTop += row.top - rect.top;
+        const top = panel.querySelector('header')!.getBoundingClientRect().bottom;
+        panel.scrollTop += player.getBoundingClientRect().top - top - 6;
+      }
+      return;
+    }
+    const action = panel.querySelector<HTMLElement>('[data-follow]');
+    if (action) {
+      const delta = action.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom;
+      if (delta > 0) panel.scrollTop += delta + 12;
+    } else if (!panel.querySelector('ol button[aria-pressed="true"]')) panel.scrollTop = 0;
+  }, [open, current, frame]);
+  function step(next: number) {
+    const clamped = Math.min(3, Math.max(0, next));
+    if (clamped === 3 || clamped === 0) controls.current?.focus({ preventScroll: true });
+    walk(clamped);
+  }
+  useLayoutEffect(() => {
+    if (open && current && definition && block)
+      show({ definition, block: current.block, operation: current.operation, observed, probes, distance }, setModel);
+    else if (house) show(house, setModel);
+    else {
+      setModel('ready');
+      show();
+    }
+  }, [open, current, definition, block, show, observed, probes, distance, house]);
+  useLayoutEffect(() => () => show(), [show]);
+
+  function startRequest() {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    reading(true);
+    fail('');
+    return controller;
+  }
+  function finishRequest(controller: AbortController) {
+    if (pending.current !== controller) return;
+    pending.current = null;
+    reading(false);
+  }
+  function cancelRequest() {
+    pending.current?.abort();
+    pending.current = null;
+    reading(false);
+    fail('');
+  }
+  function clearDirectory() {
+    remember([]);
+    load(undefined);
+    record(undefined);
+    replay(undefined);
+    selectSource(undefined);
+  }
+  async function openFile(name: string, hit?: PlaceHit, address?: RoomAddress) {
+    if (!readPlaces || !checkoutId || revision === undefined) return;
+    const controller = startRequest();
+    clearDirectory();
+    try {
+      const index = await readPlace(readPlaces, {
+        checkoutId, head: revision, path: name, ...(hit && { digest: hit.digest }), ...(address && { digest: address.digest }),
+      }, controller.signal);
+      controller.signal.throwIfAborted();
+      selectSource(name);
+      load(index);
+      here(true);
+      setFloor(0);
+      more(30);
+      search('');
+      const definitions = index.files.get(name)?.definitions;
+      const choices = address ? definitions?.filter(d => d.id === address.definition)
+        : hit && definitions?.filter(d => d.name === hit.name && d.line === hit.line && d.kind === hit.kind);
+      if (hit && choices?.length !== 1) found(undefined);
+      remember(choices?.length === 1 ? [{ id: choices[0]!.id, block: 0, operation: 0 }] : []);
+      if (hit && choices?.length !== 1) search(hit.name);
+      walk(1);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        fail(error instanceof Error && !(error instanceof SyntaxError) ? error.message.slice(0, 200) : 'File index unavailable.');
+    } finally {
+      finishRequest(controller);
+    }
+  }
+  async function find(offset = 0) {
+    const text = term.trim();
+    if (!readPlaces || !checkoutId || revision === undefined || !text) return;
+    const controller = startRequest();
+    if (!offset) found(undefined);
+    submitted(text);
+    try {
+      const page = await readPlaces({ checkoutId, head: revision, search: text, offset }, controller.signal);
+      controller.signal.throwIfAborted();
+      if (page.state !== 'search' || page.checkoutId !== checkoutId || page.head !== revision) {
+        fail(page.state === 'stale' ? 'Checkout changed. Refresh the directory.' : 'Search unavailable for this checkout.');
+        return;
+      }
+      found({ ...page, hits: offset && results ? [...results.hits, ...page.hits] : page.hits });
+    } catch {
+      if (!controller.signal.aborted) fail('Could not search the checkout.');
+    } finally {
+      finishRequest(controller);
+    }
+  }
+  // Only a room the operator actually left open can be resumed. Re-read its
+  // revision and content digest through this thread's newly authorized worker.
+  useEffect(() => {
+    if (open || !connected || !resume || restored.current === resume || resume.checkoutId !== checkoutId ||
+        resume.head !== revision || resume.path !== path) return;
+    returning.current = restored.current = resume;
+    toggle(true);
+  }, [open, connected, resume, checkoutId, revision, path]);
+  useEffect(() => {
+    if (!open || !live || !journey || !checkoutId || revision === undefined || !file || !definition) return;
+    journey.place({ path: file.path, checkoutId, head: revision, digest: file.digest, definition: definition.id });
+  }, [open, live, journey, checkoutId, revision, file, definition]);
+  useLayoutEffect(() => {
+    // A reader or survey can be withdrawn without a change of path or HEAD.
+    // Keep only a local index while moving between its own file doors.
+    cancelRequest();
+    if (!offline || live) {
+      clearDirectory();
+      found(undefined);
+      setTerm('');
+    }
+    if (open && connected && path) void openFile(path, undefined, returning.current);
+    return () => pending.current?.abort();
+  }, [open, path, checkoutId, revision, readPlaces, connected, offline]);
+  function close() {
+    returning.current = undefined;
+    journey?.place(undefined);
+    toggle(false);
+    button.current?.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+  }
+  async function read(change: ChangeEvent<HTMLInputElement>, trace = false) {
+    const source = change.currentTarget.files?.[0];
+    change.currentTarget.value = '';
+    if (!source || (!trace && !offline)) return;
+    const controller = startRequest();
+    try {
+      if (trace && program) {
+        const text = await source.text();
+        controller.signal.throwIfAborted();
+        const run = indexRecording(JSON.parse(text), program);
+        record(run);
+        replay(undefined);
+      } else {
+        const snapshot = await readProgram(source, controller.signal);
+        controller.signal.throwIfAborted();
+        const index = directoryFor(snapshot);
+        selectSource(undefined);
+        found(undefined);
+        load(index);
+        record(undefined);
+        replay(undefined);
+        remember([]);
+        search('');
+        more(30);
+        setFloor(0);
+        here(!!path && index.files.has(path));
+      }
+    } catch {
+      if (controller.signal.aborted) return;
+      fail(trace ? 'Recording rejected. Check the source digests, revision, analyzer and event identities.'
+        : 'Could not read this index. Choose a Bramblewick program file with unique addresses.');
+    } finally {
+      finishRequest(controller);
+    }
+  }
+  function enter(id: string, block = 0, operation = 0, replace = false) {
+    if (!directory?.definitions.has(id)) return;
+    replay(undefined);
+    walk(1);
+    remember(items => [...(replace ? items.slice(0, -1) : items), { id, block, operation }]);
+  }
+  function seek(index: number) {
+    const entry = recording?.events[index];
+    const target = entry && directory?.definitions.get(entry.definition);
+    if (!target || !entry) return;
+    const block = target.definition.blocks.findIndex(b => b.operations.some(op => op.id === entry.operation));
+    const operation = target.definition.blocks[block]!.operations.findIndex(op => op.id === entry.operation);
+    remember(items => [...(frame === undefined ? items : items.slice(0, -1)), { id: entry.definition, block, operation }]);
+    replay(index);
+  }
+  function back() {
+    if (!current) return close();
+    if (history.length === 1) journey?.place(undefined);
+    replay(undefined);
+    remember(items => items.slice(0, -1));
+  }
+  const target = operation?.target && directory?.definitions.get(operation.target);
+  const callers = definition && directory?.callers.get(definition.id);
+  const sameHead = !!revision && program?.revision === revision;
+  const playback = recording && <div className="td-symbol-playback">
+    <small title={recording.id}>{recording.events.length} recorded events · {recording.probes.length} manual probes</small>
+    <button type="button" disabled={!frame} onClick={() => seek(frame! - 1)}>Previous event</button>
+    <button type="button" disabled={(frame ?? -1) + 1 >= recording.events.length}
+      onClick={() => seek((frame ?? -1) + 1)}>Next event</button>
+    {event && <>
+      <button type="button" onClick={() => replay(undefined)}>Structure</button>
+      <p>{event.host} · {event.invocation} · {Number(event.at.toFixed(2))} ms {event.outcome}
+        {event.state && ' · State ' + event.state}{event.asyncId && ' · Async ' + event.asyncId}</p>
+    </>}
+  </div>;
+  return <>
+    <button ref={button} type="button" className="td-symbol-open" aria-expanded={open} onClick={() => {
+      returning.current = undefined;
+      here(!!path && !!fileHere);
+      setFloor(0);
+      search('');
+      remember([]);
+      replay(undefined);
+      toggle(true);
+    }}>Symbols</button>
+    {house && !current && pickDefinition && house.definitions.length > 0 &&
+      <div className="td-file-front" aria-hidden="true" onClick={event => {
+        const id = pickDefinition(event.clientX, event.clientY);
+        if (id && house.definitions.some(item => item.id === id)) enter(id);
+      }} />}
+    {open && <section className="td-symbols" aria-label="Symbol directory" tabIndex={-1} ref={controls}
+      onPointerDown={e => { returning.current = undefined; e.stopPropagation(); }} onKeyUp={e => e.stopPropagation()}
+      onKeyDown={e => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { e.preventDefault(); back(); }
+        if (!current || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          step(distance + (e.key === 'ArrowUp' ? 0.25 : -0.25));
+        }
+      }}>
+      <header>
+        <strong>{definition?.name ?? 'Symbol directory'}</strong>
+        {current && <button type="button" onClick={back}>Back</button>}
+        <button type="button" onClick={close}>Street</button>
+      </header>
+      {model === 'loading' && <small role="status">Opening the building…</small>}
+      {model === 'unavailable' && <small role="alert">Building model unavailable. You can still use the directory.</small>}
+      {error && <p role="alert">{error}</p>}
+      {busy && <p role="status">{connected ? 'Reading source index…' : 'Reading local file…'}</p>}
+      {!current && <>
+        {connected && <>
+          <form className="td-place-search" onSubmit={e => { e.preventDefault(); void find(); }}>
+            <label>Search this checkout<input type="search" placeholder="Function, method or symbol"
+              value={term} maxLength={128} onChange={e => {
+                cancelRequest();
+                setTerm(e.target.value);
+                found(undefined);
+              }} /></label>
+            <button type="submit" disabled={busy || !term.trim()}>Find</button>
+          </form>
+          {results && <section aria-label="Checkout matches">
+            <small>{results.hits.length} {results.hits.length === 1 ? 'match' : 'matches'} for “{searched}” · Partial search</small>
+            {results.limitations.map(reason => <small key={reason}>{reason}</small>)}
+            <ul>{results.hits.map((hit, i) => <li key={i}>
+              <button type="button" disabled={busy} onClick={() => void openFile(hit.path, hit)}>
+                {hit.name} <small>{hit.path} · {hit.kind} · L{hit.line}</small>
+              </button>
+            </li>)}</ul>
+            {results.next !== null && <button type="button" disabled={busy}
+              onClick={() => void find(results.next!)}>More results</button>}
+            <button type="button" onClick={() => { cancelRequest(); found(undefined); }}>Clear results</button>
+          </section>}
+          {!results && !program && path && !busy &&
+            <button type="button" onClick={() => void openFile(path)}>Retry {path}</button>}
+          {!path && !results && !program && !busy && <p>Find a declaration here, or walk to a file and open its directory.</p>}
+        </>}
+        {offline && <label>Open local index<input aria-label="Open local index" disabled={busy} type="file" accept=".json" onChange={e => void read(e)} /></label>}
+        {!program && workspace && <p>This workspace lists names only. Visit a Git checkout to explore declarations.</p>}
+        {!program && !offline && !workspace && !connected && <p>Source analysis is unavailable for this checkout.</p>}
+        {!program && offline && <p>From the TraceDecay dashboard directory, generate a local index for your checkout.
+          <code>node scripts/bramblewick-index/index.mjs /path/to/repo world.json</code>
+          Choose world.json here. Source expressions stay in this window.</p>}
+        {program && directory && !results && <section aria-label="Indexed symbols" className="td-place-file">
+          {live && fileHere && <>
+            <strong>{fileHere.path}</strong>
+            <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · Verified on read</small>
+            {!fileHere.definitions.length && <p>{fileHere.limitations.join(' ') || 'No declarations found in this file.'}</p>}
+            <button type="button" disabled={busy} onClick={() => void openFile(fileHere.path)}>Refresh file</button>
+          </>}
+          <details><summary>Coverage and boundaries</summary>
+            <p>{directory.files.size} {directory.files.size === 1 ? 'file' : 'files'} · {directory.definitions.size} {directory.definitions.size === 1 ? 'definition' : 'definitions'} · {program.analyzer}</p>
+            <p>{program.configuration}</p>
+            {program.limitations.map((reason, i) => <p key={i}>{reason}</p>)}
+            {(['unsupported', 'partial', 'failed'] as const).map(status => {
+              const omitted = program.files.filter(file => file.status === status);
+              return <details key={status}><summary>{omitted.length} {status}</summary>
+                {omitted.slice(0, limit).map(file => <p key={file.path}>{file.path} · {file.limitations.join(' ')}
+                  {file.diagnostics.map((d, i) => <small key={i}>{d.source} · L{d.line} · {d.message}</small>)}</p>)}
+                {omitted.length > limit && <button type="button" onClick={() => more(limit + 30)}>Show more files</button>}
+              </details>;
+            })}
+          </details>
+          <label>Search definitions<input type="search" value={query} onChange={e => { search(e.target.value); setFloor(0); more(30); }}
+            placeholder="Name, owner or file" /></label>
+          {filePath && (fileHere ? <label><input type="checkbox" checked={local} onChange={e => here(e.target.checked)} /> Only {filePath} · {fileHere.status}</label>
+            : <p>{filePath} is absent from this index.</p>)}
+          <small>{matches.length} {matches.length === 1 ? 'match' : 'matches'}</small>
+          {house && !!matches.length && <div className="td-file-floors">
+            <small>Choose a sign on the building or a name below.</small>
+            {matches.length > bays && <>
+              <button type="button" disabled={!start} onClick={() => setFloor(start / bays - 1)}>Previous rooms</button>
+              <span>{start + 1}–{Math.min(start + bays, matches.length)}</span>
+              <button type="button" disabled={start + bays >= matches.length}
+                onClick={() => setFloor(start / bays + 1)}>Next rooms</button>
+            </>}
+          </div>}
+          <ul>{(house ? matches.slice(start, start + bays) : matches.slice(0, limit)).map(item => <li key={item.id}>
+            <button type="button" aria-label={item.name + ' ' + item.detail} onClick={() => enter(item.id)}>
+              {item.name} <small>{local ? item.detail.slice(filePath!.length + 3) : item.detail}</small>
+            </button>
+          </li>)}</ul>
+          {!house && matches.length > limit && <button type="button" onClick={() => more(limit + 30)}>More symbols</button>}
+        </section>}
+      </>}
+      {current && definition && file && <>
+        <small>{definition.owner && definition.owner + ' · '}{definition.kind}{definition.exported ? ' · Exported' : ''}</small>
+        {definition.ownerExported && <small>Exported owner · {definition.visibility ?? 'Member visibility unknown'}</small>}
+        <p>{file.path} · L{definition.line}–{definition.endLine}</p>
+        {inspect && live && <>
+          <button type="button" onClick={() => inspect(file.path, definition.name)}>Inspect impact</button>
+          <button type="button" onClick={() => inspect(file.path)}>Inspect working file</button>
+        </>}
+        {inspect && !live && sameHead && file.path === path && <>
+          <button type="button" onClick={() => inspect(file.path)}>Inspect working file</button>
+          <small>Working file contents are unverified.</small>
+        </>}
+        {file.diagnostics.map((d, i) => <p key={i}>{d.source} · L{d.line} · {d.message}</p>)}
+        {definition.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
+        {!block && <p>Declaration only · No operation interior is available.</p>}
+        {block && <>
+        <label>Block<select value={current.block} onChange={e => enter(current.id, Number(e.target.value), 0, true)}>
+          {definition.blocks.map((b, i) => <option key={b.id} value={i}>{i + 1} · {b.operations[0]?.kind ?? 'Exit'}</option>)}
+        </select></label>
+        <small>{event ? 'Recorded execution' : 'Static structure · Possible paths'}</small>
+          {event && playback}
+          <ol>{block.operations.map((op, i) => <li key={op.id}>
+            <button type="button" aria-pressed={current.operation === i}
+              onClick={() => enter(current.id, current.block, i, true)}>{op.kind} · L{op.line}{event && (observed?.has(op.id)
+                ? ' · Observed' : probes?.has(op.id) ? ' · No event yet' : ' · No probe')}</button>
+          </li>)}</ol>
+          {operation && <code>{operation.text}</code>}
+          {operation?.reference && <small>Reference · {operation.reference}</small>}
+          {operation?.binding && <small>Binding · {operation.binding}
+            {operation.binding === 'candidate' && ' · Overrides not enumerated'}
+            {operation.externalModule && ' · External module ' + operation.externalModule}</small>}
+          {target && <button type="button" data-follow="" onClick={() => enter(target.definition.id)}>
+            {operation?.binding === 'candidate' ? 'Inspect candidate' : 'Follow'} {target.definition.name}
+          </button>}
+          {block.exits.map((exit, i) => {
+            const next = definition.blocks.findIndex(b => b.id === exit.to);
+            return <button type="button" key={i} onClick={() => enter(current.id, next, 0, true)}>{exit.kind} → block {next + 1}</button>;
+          })}
+          {block.exits.length === 0 && <p>End of this path</p>}
+        </>}
+        {callers && <details><summary>{callers.length} resolved {callers.length === 1 ? 'call site' : 'call sites'}</summary>
+          {callers.slice(0, limit).map(site => <button type="button" key={JSON.stringify(site)}
+            onClick={() => enter(site.id, site.block, site.operation)}>{directory?.definitions.get(site.id)?.definition.name}</button>)}
+          {callers.length > limit && <button type="button" onClick={() => more(limit + 30)}>More callers</button>}
+        </details>}
+        {block && <div className="td-symbol-steps">
+          <button type="button" disabled={distance >= 3} onClick={() => step(distance + 0.5)}>Step closer ↑</button>
+          <button type="button" disabled={!distance} onClick={() => step(distance - 0.5)}>Step back ↓</button>
+        </div>}
+      </>}
+      {program && <>
+        <small>{live ? 'Checkout snapshot' : 'Local snapshot'} · {program.revision?.slice(0, 12) ?? 'No revision'} · {sameHead ? 'Matching HEAD' : 'Unverified checkout'}
+          {program.dirty === true ? ' · Modified files' : program.dirty === null ? ' · Working changes unknown' : ''}
+        </small>
+        {!live && <label>Open recording<input aria-label="Open recording" type="file" disabled={busy} accept=".json" onChange={e => void read(e, true)} /></label>}
+        {!event && playback}
+      </>}
+    </section>}
+  </>;
+}

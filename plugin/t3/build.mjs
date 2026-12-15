@@ -78,6 +78,33 @@ async function prepare() {
   }
 }
 
+async function bundleWorker() {
+  const dashboard = path.resolve(packageRoot, "../../dashboard");
+  const { rspack } = createRequire(path.join(dashboard, "package.json"))("@rsbuild/core");
+  const output = await mkdtemp(path.join(tmpdir(), "tracedecay-worker-"));
+  try {
+    await new Promise((done, fail) => {
+      rspack.rspack({
+        context: packageRoot,
+        entry: "./engine.mjs",
+        mode: "none",
+        target: "node",
+        devtool: false,
+        experiments: { outputModule: true },
+        module: { parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } } },
+        output: { path: output, filename: "engine.mjs", module: true, library: { type: "module" } },
+      }, (error, stats) => {
+        if (error) fail(error);
+        else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
+        else done();
+      });
+    });
+    return await readFile(path.join(output, "engine.mjs"));
+  } finally {
+    await rm(output, { recursive: true, force: true });
+  }
+}
+
 async function stageEngine() {
   const { featureResourceDirectory } = await import("@t3tools/plugin-api/feature-resources");
   const { identity } = await import("./src/schema.ts");
@@ -115,7 +142,7 @@ async function stageEngine() {
   const resources = [];
   await mkdir(directory, { recursive: true });
   for (const [localId, kind, name, bytes] of [
-    ["engine", "node-worker", "engine.mjs", await readFile(path.join(packageRoot, "engine.mjs"))],
+    ["engine", "node-worker", "engine.mjs", await bundleWorker()],
     ["addon", "data", "engine.node.gz", gzipSync(binary, { level: 4 })],
   ]) {
     if (bytes.length > 64 * 1024 * 1024) throw new Error("The addon exceeds the host resource limit.");
