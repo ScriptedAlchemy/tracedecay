@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler } from 'react';
 import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
+import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { useWorldMap } from './useWorldMap.ts';
 import { graphCoverage, roadNames } from './worldmap.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
@@ -58,8 +59,8 @@ function streetGraphics(world: World, front: Frontage) {
       scene = coastalScene(surface.renderer, surface.seed, front, surface.wake);
       return scene.roads;
     },
-    district(district: CoastalDistrict) {
-      if (scene?.updateDistrict(district)) position();
+    district(district: CoastalDistrict, warnings: ReadonlyMap<string, unknown>) {
+      if (scene?.updateDistrict(district, warnings)) position();
     },
     sail(id: string, onArrival: () => void) {
       if (!scene?.sail(id, performance.now())) return false;
@@ -120,7 +121,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
   const parcels: Readonly<Partial<Record<Address, RepositoryEntry>>> = district;
   const entries = useMemo(() => showingOverview ? Object.values(district) : value?.entries ?? [],
     [showingOverview, district, value]);
-  const { world: map, graph, graphPending } = useWorldMap(scope, directory, value, entries, people, projectWork?.readGraph);
+  const { world: map, graph, graphPending, review } = useWorldMap(scope, directory, value, entries, people, projectWork?.readGraph);
   const nodePaths = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node.path])), [graph]);
   const inspectPath = projectWork?.inspectPath;
   const stops: Plot[] = addresses.map(key => ({
@@ -177,7 +178,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
   const underway = sailing?.world === world ? sailing.id : undefined;
   // Delay rebuilding the scenery for a frontage refresh until the boat docks.
   const graphics = sailing?.world === world ? sailing.graphics : nextGraphics;
-  useLayoutEffect(() => { graphics.district(district); }, [graphics, district]);
+  useLayoutEffect(() => { graphics.district(district, review.plots); }, [graphics, district, review.plots]);
   const boats = checkout ? harborFleet(people, checkout, underway) : [];
   function residents(key: Address) {
     if (key === 'hall' && (value || directory || projectTravel)) return [];
@@ -224,6 +225,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
         </>}
+        {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
         {showGraph && (graphPending ? <small>Checking connections…</small>
           : map.state === 'stale' ? <small>Graph changed. Links hidden until refreshed.</small>
           : !map.generation || !graph ? <small>Graph unavailable. You can still explore.</small>
@@ -292,6 +294,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
   const pages = Math.ceil((value?.total ?? 0) / districtAddresses.length);
   const navigation = value ? (
     <nav className="td-coast-pages" aria-label="Repository pages">
+      <ReviewToggle review={review} />
       {showingOverview
         ? pages > 0 && <button type="button" onClick={() => travel({ directory, page: 0, overview: false })}>All entries</button>
         : <>
@@ -304,7 +307,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
     </nav>
   ) : expected && survey?.busy ? <small>Reading directory…</small>
     : expected && survey?.error ? <small>Directory unavailable</small> : undefined;
-  return <GuidedWalk plots={stops} graphics={graphics} start={graphics.start}
+  return <GuidedWalk plots={stops} review={review} graphics={graphics} start={graphics.start}
     bookmark={location.bookmark} exit={exit} traveller={traveller} boats={boats}
     village={{ graph: map, shop: owner ? [owner, ...team] : [], harbor, gate, arrive, approach, navigation }}
     residents={plot => residents(plot.key as Address)} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;

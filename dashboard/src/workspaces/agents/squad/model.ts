@@ -85,6 +85,7 @@ export interface RepositoryEntry {
   readonly extension: string;
 }
 export interface RepositorySurvey {
+  readonly source?: 'index';
   readonly checkoutId: string;
   readonly branch: string | null;
   readonly head: string | null;
@@ -106,6 +107,19 @@ export interface MapQuery {
   offset: number;
   branches: boolean;
 }
+export interface UnmountedFile {
+  readonly path: string;
+  readonly manifest: string;
+  readonly ecosystem: string;
+  readonly package: string;
+}
+export interface UnusedCandidate {
+  readonly id: string;
+  readonly path: string;
+  readonly name: string;
+  readonly startLine: number;
+}
+
 /** A bounded view of TraceDecay's native graph, bound to the surveyed checkout. */
 export interface RepositoryGraph {
   readonly checkoutId: string;
@@ -113,6 +127,11 @@ export interface RepositoryGraph {
   readonly generation: string | null;
   readonly observedAt: number;
   readonly state: 'partial' | 'unavailable' | 'stale';
+  readonly unused?: {
+    readonly candidates: readonly UnusedCandidate[];
+    readonly limited: boolean;
+    readonly unmounted?: readonly UnmountedFile[];
+  };
   readonly nodes: readonly { readonly id: string; readonly path: string; readonly kind: string; readonly unresolved?: number }[];
   readonly edges: readonly {
     readonly id: string;
@@ -130,6 +149,7 @@ export interface RepositoryGraph {
   };
 }
 export interface GraphQuery {
+  readonly reviewUnused?: boolean;
   readonly paths: readonly string[];
   readonly checkoutId: string;
   readonly head: string | null;
@@ -159,7 +179,7 @@ export interface ProjectWork {
   inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
-  readIssues(signal: AbortSignal): Promise<OpenIssues>;
+  readIssues?(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
   linkedHere?: readonly string[];
 }

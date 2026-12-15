@@ -662,3 +662,29 @@
 .td-estate-connections { padding-left: 1rem; }
 .td-estate-connections > li { margin: 0.4rem 0; overflow-wrap: anywhere; }
 .td-estate-connections button { margin: 0.25rem 0.4rem 0.25rem 0; }
+
+.td-estate-map [data-plot] mark {
+  margin-inline-end: .4em;
+  padding: .1em .35em;
+  border-radius: .35em;
+  background: #ffc156;
+  color: #402923;
+  font: bold .9em/1.4 system-ui, sans-serif;
+}
+.td-code-review {
+  padding: .5rem .8rem;
+  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+}
+.td-code-review summary {
+  cursor: pointer;
+  color: #ffcd79;
+  font-weight: 600;
+}
+.td-code-review small, .td-code-review > div {
+  display: block;
+  white-space: normal;
+  margin-top: .4rem;
+}
+.td-code-review button { max-width: 100%; overflow-wrap: anywhere; }

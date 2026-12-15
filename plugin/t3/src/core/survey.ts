@@ -30,11 +30,19 @@ const checkoutId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const head = Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)));
 export const graphInput = Schema.Struct({
   paths: Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(12)), checkoutId, head,
+  reviewUnused: Schema.optionalKey(Schema.Boolean),
 });
 const identifier = Schema.NonEmptyString.check(Schema.isMaxLength(2048));
 export const RepositoryGraph = Schema.Struct({
   checkoutId, head, generation: Schema.NullOr(checkoutId), observedAt: nonnegative,
   state: Schema.Literals(['partial', 'unavailable', 'stale']),
+  unused: Schema.optionalKey(Schema.Struct({
+    candidates: Schema.Array(Schema.Struct({
+      id: identifier, path: codePath, name: Schema.String.check(Schema.isPattern(/^[a-zA-Z_]\w{0,127}$/)),
+      startLine: Schema.Int.check(Schema.isGreaterThan(0)),
+    })).check(Schema.isMaxLength(200)),
+    limited: Schema.Boolean,
+  })),
   nodes: Schema.Array(Schema.Struct({
     id: identifier, path: codePath, unresolved: Schema.optionalKey(nonnegative), kind: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
   })).check(Schema.isMaxLength(200)),
@@ -48,7 +56,13 @@ export const RepositoryGraph = Schema.Struct({
     limitations: Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(16)),
   }),
 }).check(Schema.makeFilter(graph => {
-  const nodes = new Set(graph.nodes.map(node => node.id));
+  const nodes = new Map(graph.nodes.map(node => [node.id, node.path]));
+  if (graph.unused) {
+    const { candidates } = graph.unused;
+    if (graph.state !== 'partial' || !graph.coverage.filesIndexed ||
+      new Set(candidates.map(row => row.id)).size !== candidates.length ||
+      candidates.some(row => nodes.has(row.id) && nodes.get(row.id) !== row.path)) return false;
+  }
   return nodes.size === graph.nodes.length && new Set(graph.edges.map(edge => edge.id)).size === graph.edges.length &&
     graph.nodes.reduce((sum, node) => sum + (node.unresolved ?? 0), 0) <= graph.coverage.unresolved &&
     graph.edges.every(edge => nodes.has(edge.source) && nodes.has(edge.target)) &&

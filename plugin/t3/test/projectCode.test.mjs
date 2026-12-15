@@ -667,3 +667,35 @@ test('redacted lines cannot supply declarations or shift verified call sites on 
   assert.deepEqual(names(refs), ['lookup', 'invoke']);
   assert.ok(!JSON.stringify([outline, calls, refs]).includes(credential));
 });
+
+test('world review checks private declarations across files before display limits and rechecks Git-visible text', async t => {
+  const { root, reader } = await fixture(t);
+  const environmentId = 'world-review';
+  const request = { paths: ['src'], environmentId, head: null,
+    checkoutId: createHash('sha256').update(JSON.stringify([environmentId, root])).digest('hex') };
+  const read = async (change = {}) => Schema.decodeUnknownSync(RepositoryGraph)(
+    await reader.query(null, { worldGraph: { ...request, ...change } }));
+  const padding = Array.from({ length: 220 }, (_, i) => `export function public${i}() { public${(i + 1) % 220}(); }`).join('\n');
+  await writeFile(join(root, 'src/a.ts'), padding + '\nfunction lateHelper() {}\nfunction externallyMentioned() {}\n');
+  await writeFile(join(root, 'src/b.ts'), 'function active() {}\nactive();\nfunction reviewMe() {}\n');
+  await writeFile(join(root, 'unrelated.ts'), 'function unrelated() {}\n');
+  await writeFile(join(root, 'notes.txt'), 'externallyMentioned');
+  const ordinary = await read();
+  assert.equal(ordinary.unused, undefined);
+  const graph = await read({ reviewUnused: true });
+  assert.equal(graph.coverage.truncated, true);
+  assert.equal(graph.generation, ordinary.generation);
+  const paths = new Map(ordinary.nodes.map(row => [row.id, row.path]));
+  const roads = ordinary.edges.filter(edge => paths.get(edge.source) !== paths.get(edge.target));
+  assert.ok(roads.length);
+  for (const road of roads) assert.ok(graph.edges.some(edge => edge.id === road.id));
+  assert.ok(Buffer.byteLength(JSON.stringify(graph)) <= 65_472);
+  assert.deepEqual(graph.unused.candidates.map(row => [row.path, row.name, row.startLine]).sort(), [
+    ['src/a.ts', 'lateHelper', 221], ['src/b.ts', 'reviewMe', 3],
+  ]);
+  const late = graph.unused.candidates.find(row => row.name === 'lateHelper');
+  assert.ok(!graph.nodes.some(row => row.id === late.id));
+  await writeFile(join(root, 'notes.txt'), 'externallyMentioned reviewMe lateHelper');
+  assert.deepEqual((await read({ reviewUnused: true })).unused.candidates, []);
+  assert.equal((await read({ head: '0'.repeat(40), reviewUnused: true })).unused, undefined);
+});

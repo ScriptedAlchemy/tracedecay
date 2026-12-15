@@ -59,7 +59,7 @@ export function Excursions({
   partialRoster: boolean;
   stale: boolean;
 }) {
-  if (!places.size && !source) return null;
+  if (!places.size && !source?.readIssues) return null;
   const list = [...places.values()];
   const failed = list.filter((d) => failedCI(d.item));
   const next = failed.length
@@ -114,7 +114,7 @@ export function Excursions({
           )}
         </select>
       )}
-      {source && (
+      {source?.readIssues && (
         <button type="button" disabled={orchard.busy || stale} onClick={explore}>
           {orchard.busy ? 'Reading issues…' : page ? 'Refresh issues' : 'Explore open issues'}
         </button>
