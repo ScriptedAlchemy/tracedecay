@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { avenue, departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, streetHeight, surveySize } from './coastalDistrict.ts';
+import { firstLane, quay } from './avenue.ts';
+import { avenueDistance, avenueX } from './streetDistance.ts';
+import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, setback, streetHeight, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v } from './models.ts';
 import { river } from './springRoutes.ts';
@@ -10,6 +12,13 @@ function distantSite(page: number) {
   const offset = page * surveySize + surveySize - 1;
   const entries = [{ path: 'inland.ts', folder: false, files: 1, extension: '.ts', changed: 0 }];
   return districtPlaces([], { checkoutId: 'local', entries, total: offset + 1, largest: [] }, offset)[0]!;
+}
+
+function neighbor(site: ReturnType<typeof distantSite>, lane: number) {
+  const x = site.x + avenueX(lane) - avenueX(site.lane);
+  const next = { ...site, x, lane, y: streetHeight(lane) };
+  next.z = lane + laneBend(x, lane) + next.side * setback(next);
+  return next;
 }
 
 function walk(page: number) {
@@ -23,8 +32,7 @@ function walk(page: number) {
   return {
     scene, site, streets, paving,
     focus(z: number) {
-      streets.focus(v(avenue, streetHeight(z), z), '');
-      scene.updateMatrixWorld(true);
+      if (streets.focus(v(avenueX(z), streetHeight(z), z), '')) scene.updateMatrixWorld(true);
     },
     down(x: number, z: number, objects = scene.children) {
       ray.ray.origin.set(x, 48, z);
@@ -38,14 +46,59 @@ function walk(page: number) {
   };
 }
 
+it.each([1, 3])('curves before the first parcels (count %i) and joins their lane without gaps or double paving', count => {
+  const { streets, scene, paving, focus, down, close } = walk(0);
+  const entries = Array.from({ length: count }, (_, i) => ({
+    path: 'parcel' + i + '.ts', folder: false, files: 1, extension: '.ts', changed: 0,
+  }));
+  try {
+    const sites = districtPlaces([], { checkoutId: 'local', entries, total: count, largest: [] });
+    streets.update(sites, []);
+    focus(firstLane);
+    const route = districtRoute(sites[0]!);
+    const avenue: T.Mesh[] = [], lane: T.Mesh[] = [], grass: T.Mesh[] = [];
+    scene.traverse(node => {
+      if (!(node instanceof T.Mesh)) return;
+      if (node.material === paving) (node.geometry instanceof T.PlaneGeometry ? avenue : lane).push(node);
+      if (node.geometry instanceof T.BoxGeometry && node.geometry.parameters.depth === laneSpacing) grass.push(node);
+    });
+    const at = (z: number) => route.position({
+      path: route.path, distance: avenueDistance(z) / 16, side: 0, facing: 1,
+    }).at;
+    expect(Math.abs(at(firstLane).x - at(quay).x)).toBeGreaterThan(1);
+    for (let z = quay + .5; z <= firstLane; z += .5) {
+      const walker = at(z);
+      expect(walker.z).toBeCloseTo(z, 5);
+      const lip = walker.x - .8;
+      expect(down(lip + .005, z, avenue)?.point.y).toBeCloseTo(walker.y, 4);
+      expect(down(lip - .005, z, avenue)).toBeUndefined();
+      expect(down(lip - .005, z, grass)?.point.y).toBeCloseTo(sites[0]!.y - .02, 4);
+      expect(down(lip + .005, z, grass)).toBeUndefined();
+    }
+    const lip = at(firstLane).x - .8;
+    for (const z of [firstLane - .8, firstLane, firstLane + .8]) {
+      expect(down(lip - .005, z, lane)?.point.y).toBeCloseTo(sites[0]!.y, 4);
+      expect(down(lip + .005, z, lane)).toBeUndefined();
+      expect(down(lip + .005, z, avenue)?.point.y).toBeCloseTo(sites[0]!.y, 4);
+      expect(down(lip - .005, z, avenue)).toBeUndefined();
+    }
+  } finally {
+    close();
+  }
+});
+
 it('supports both sides of the avenue through every streamed join, the crest and the turn to a file', () => {
   const { site, focus, down, paving, close } = walk(12);
   try {
     const route = districtRoute(site);
-    const samples = [6.25, 105.99, 106.01];
-    for (let d = 8; d < site.lane - 1; d += 2) samples.push(d);
-    for (let d = site.lane - 1; d < route.length * 16; d += 0.5) samples.push(d);
-    for (const distance of [...samples, route.length * 16]) {
+    const samples = [avenueDistance(quay + .25)];
+    for (let lane = firstLane; lane < site.lane; lane += laneSpacing) {
+      for (const dz of [-2.01, -1.99, 1.99, 2.01]) samples.push(avenueDistance(lane + dz));
+    }
+    for (let z = quay + 2; z < site.lane - 1; z += 2) samples.push(avenueDistance(z));
+    for (let d = avenueDistance(site.lane) - 1; d < route.length * 16; d += 0.5) samples.push(d);
+    samples.push(route.length * 16);
+    for (const distance of samples.sort((a, b) => a - b)) {
       for (const side of [-0.012, 0.012]) {
         const { at } = route.position({ path: site.key, side, distance: distance / 16, facing: 1 });
         focus(at.z);
@@ -77,19 +130,19 @@ it('keeps the whole walk on cobbles and the gaps between all twelve thresholds u
     for (const door of doors) {
       const route = districtRoute(door);
       for (const side of [-1, 1]) {
-        for (let distance = route.length; distance >= (door.lane - 1) / 16; distance -= .015) {
+        for (let distance = route.length; distance >= (avenueDistance(door.lane) - 1) / 16; distance -= .015) {
           const pose = advance(route, { path: door.key, side, distance, facing: 1 }, 0, 0, 0);
           const { at } = route.position(pose);
           expect(down(at.x, at.z, cobbles)?.point.y, door.label + ' ' + at.toArray()).toBeCloseTo(at.y, 4);
         }
       }
       const x = door.x + 2;
-      expect(paved(x, door.lane + laneBend(x) + door.side * 2.3)).toBe(false);
+      expect(paved(x, door.lane + laneBend(x, door.lane) + door.side * 2.3)).toBe(false);
       expect((down(door.x, door.z + door.side * .5)?.object as T.Mesh).material).toBe(paving);
       // Leave the gate resident off the edging stones.
       expect((down(door.x - door.side * .84, door.z)?.object as T.Mesh).material).toBe(paving);
     }
-    expect(paved(site.x - 2, site.lane + laneBend(site.x))).toBe(false);
+    expect(paved(site.x - 2, site.lane + laneBend(site.x, site.lane))).toBe(false);
   } finally {
     close();
   }
@@ -98,8 +151,8 @@ it('keeps the whole walk on cobbles and the gaps between all twelve thresholds u
 it('adds and withdraws a doorstep across the lane without paving a vacant plot or reshuffling the terrain', () => {
   const { streets, focus, site, down, paving, close } = walk(2);
   try {
-    const opposite = { ...departingLane(site), key: 'opposite', side: -site.side,
-      z: 2 * (site.lane + laneBend(site.x)) - site.z };
+    const opposite = { ...departingLane(site), key: 'opposite', side: -site.side };
+    opposite.z = site.lane + laneBend(site.x, site.lane) + opposite.side * setback(opposite);
     const road = () => down(site.x, site.z)!.object as T.Mesh;
     const across = () => (down(opposite.x, opposite.z)!.object as T.Mesh).material;
     focus(site.lane);
@@ -130,6 +183,14 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
     }
     const hills = () => scene.getObjectsByProperty('name', 'street-hillside') as T.Mesh[];
     const shore = hills()[0]!;
+    // The canal plane ends at x = -29. Probe both sides of its old exposed
+    // edge and the join with the western promenade backing at x = -23.
+    for (const x of [-46, -34, -29.05, -28.95, -24, -23]) {
+      for (const z of [-8, -4, 0, 4, 6, 8]) {
+        expect(down(x, z, [shore])?.point.y, [x, z].join(', ')).toBeGreaterThan(river.water);
+      }
+    }
+    expect(down(-15, 0, [shore])).toBeUndefined();
     const released = vi.fn();
     shore.geometry.addEventListener('dispose', released);
     focus(60);
@@ -137,8 +198,8 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
     expect(released).not.toHaveBeenCalled();
     focus(site.lane / 2);
     expect(released).toHaveBeenCalledOnce();
-    expect(down(avenue, site.lane / 2)?.point.y).toBeCloseTo(streetHeight(site.lane / 2));
-    expect(down(avenue, site.lane)).toBeUndefined();
+    expect(down(avenueX(site.lane / 2), site.lane / 2)?.point.y).toBeCloseTo(streetHeight(site.lane / 2));
+    expect(down(avenueX(site.lane), site.lane)).toBeUndefined();
     focus(site.lane);
     const slopes = hills();
     const extent = new T.Box3().setFromObject(scene);
@@ -146,10 +207,10 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
     const ridge = [-56, -48, -42, 20, 28, 36].map(x => down(x, site.lane, slopes)!.point.y);
     expect(Math.max(...ridge)).toBeGreaterThan(site.y + 2);
     for (const dz of [-72, -30, -8, 0, 8, 30, 72]) {
-      for (const x of [site.x - 8, site.x, -12, avenue, 4, 22]) {
+      for (const x of [site.x - 8, site.x, -12, avenueX(site.lane + dz), 4, 22]) {
         const soil = down(x, site.lane + dz, slopes);
         expect(soil, [x, dz].join(', ')).toBeDefined();
-        if (x >= site.x && x <= avenue) {
+        if (x >= site.x && x <= avenueX(site.lane + dz)) {
           expect(soil!.point.y).toBeLessThan(site.y);
           expect(soil!.point.y).toBeGreaterThan(site.y - 1);
         }
@@ -172,7 +233,7 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
           if (radius > .13) orchardRoots.push(v(0, -.5, 0).applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
           continue;
         }
-        if (radius < 0.1) continue;
+        if (part.parent?.name !== 'street-meadow' || radius < 0.1) continue;
         roots.push(v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
       }
     });
@@ -197,23 +258,23 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
 it('replaces a vacant orchard across a section boundary with the newly surveyed street', () => {
   const { scene, streets, site, paving, focus, down, close } = walk(2);
   try {
-    // Lane 56 starts a section. The vacant strip at 45 belongs to its neighbor.
+    // The vacant strip immediately before this lane belongs to the previous section.
     const lane = site.lane - laneSpacing;
     focus(lane);
     const soil = scene.getObjectsByProperty('name', 'street-hillside');
     const beds = () => scene.getObjectsByProperty('name', 'orchard-bed')
       .filter(bed => Math.abs(bed.getWorldPosition(v()).z - lane) < laneSpacing / 2 &&
-        bed.getWorldPosition(v()).x < avenue);
+        bed.getWorldPosition(v()).x < avenueX(lane));
     expect(beds().length).toBeGreaterThan(0);
     const first = beds()[0]!;
     streets.update([{ ...departingLane(site), label: 'Renamed' }], []);
     focus(lane);
     expect(beds()[0]).toBe(first);
-    const next = { ...site, lane, y: streetHeight(lane), z: site.z - laneSpacing };
+    const next = neighbor(site, lane);
     streets.update([departingLane(site), { ...departingLane(next), key: 'neighbor' }], []);
     focus(lane);
     expect(beds()).toHaveLength(0);
-    expect((down(site.x, lane)?.object as T.Mesh).material).toBe(paving);
+    expect((down(next.x, lane + laneBend(next.x, lane))?.object as T.Mesh).material).toBe(paving);
     expect(scene.getObjectsByProperty('name', 'street-hillside')).toContain(soil.at(-1));
   } finally {
     close();
@@ -223,21 +284,21 @@ it('replaces a vacant orchard across a section boundary with the newly surveyed 
 it('grows low flower terraces beside the avenue and yields the land to a surveyed street', () => {
   const { scene, streets, site, focus, down, paving, close } = walk(12);
   try {
-    const lane = 78;
+    const lane = firstLane + laneSpacing * 4;
     focus(lane);
     const gardens = () => scene.getObjectsByProperty('name', 'avenue-garden')
       .filter(garden => garden.getWorldPosition(v()).z === lane);
     expect(gardens()).toHaveLength(1);
     for (const side of [-1, 1]) {
-      const flowers = down(avenue + side * 4, lane - 1);
+      const flowers = down(avenueX(lane - 1) + side * 4, lane - 1);
       expect(flowers!.point.y).toBeGreaterThan(streetHeight(lane) - .1);
-      expect((down(avenue + side * .55, lane)?.object as T.Mesh).material).toBe(paving);
+      expect((down(avenueX(lane) + side * .55, lane)?.object as T.Mesh).material).toBe(paving);
     }
-    const next = { ...site, lane, y: streetHeight(lane), z: site.z + lane - site.lane };
+    const next = neighbor(site, lane);
     streets.update([departingLane(site), { ...departingLane(next), key: 'survey' }], []);
     focus(lane);
     expect(gardens()).toHaveLength(0);
-    expect((down(site.x, lane)?.object as T.Mesh).material).toBe(paving);
+    expect((down(next.x, lane + laneBend(next.x, lane))?.object as T.Mesh).material).toBe(paving);
   } finally {
     close();
   }
@@ -246,21 +307,21 @@ it('grows low flower terraces beside the avenue and yields the land to a surveye
 it('streams distant map terrain alongside the retained walk without filling the gap', () => {
   const { scene, site, streets, down, close } = walk(1_000_000);
   try {
-    const at = v(avenue, streetHeight(12), 12);
+    const at = v(avenueX(firstLane), streetHeight(firstLane), firstLane);
     streets.focus(at, '');
     scene.updateMatrixWorld(true);
-    const shore = down(avenue, 12)?.object;
+    const shore = down(avenueX(firstLane), firstLane)?.object;
     expect(shore).toBeDefined();
     const overview = { center: v(site.x, site.y, site.lane), radius: 42 };
     streets.focus(at, '', overview);
     scene.updateMatrixWorld(true);
-    expect(down(avenue, 12)?.object).toBe(shore);
-    expect(down(avenue, site.lane)?.point.y).toBeCloseTo(site.y);
-    expect(down(avenue, site.lane / 2)).toBeUndefined();
+    expect(down(avenueX(firstLane), firstLane)?.object).toBe(shore);
+    expect(down(avenueX(site.lane), site.lane)?.point.y).toBeCloseTo(site.y);
+    expect(down(avenueX(site.lane / 2), site.lane / 2)).toBeUndefined();
     expect(streets.focus(at, '', overview)).toBe(false);
     streets.focus(at, '');
-    expect(down(avenue, site.lane)).toBeUndefined();
-    expect(down(avenue, 12)?.object).toBe(shore);
+    expect(down(avenueX(site.lane), site.lane)).toBeUndefined();
+    expect(down(avenueX(firstLane), firstLane)?.object).toBe(shore);
   } finally {
     close();
   }

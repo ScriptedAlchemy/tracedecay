@@ -1,5 +1,6 @@
 import { BoxGeometry, IcosahedronGeometry, type Group } from 'three';
-import { avenue, laneSpacing, streetHeight } from './coastalDistrict.ts';
+import { avenue } from './coastalDistrict.ts';
+import { avenueHeight, avenueOffset, laneSpacing } from './avenue.ts';
 import { box, disc, group, shape, tau } from './models.ts';
 import { surface } from './surfaces.ts';
 import { brush } from './paint.ts';
@@ -14,7 +15,7 @@ function bed(parent: Group, seed: number, width: number, depth: number, lift: nu
   const base = group(parent);
   base.name = 'orchard-bed';
   const rx = width / 2, rz = depth / 2;
-  const height = lift + 1;
+  const height = lift + 1.36;
   disc(base, '#857263', 0, lift - height / 2, 0, rx, height).scale.z = rz;
   const turf = disc(base, surface('earth'), 0, lift + .03, 0, rx, .12);
   turf.scale.z = rz;
@@ -52,13 +53,16 @@ function bed(parent: Group, seed: number, width: number, depth: number, lift: nu
 }
 
 export function streetOrchard(parent: Group, seed: number, lane: number, start: number, occupied: boolean) {
-  const garden = group(parent, 0, streetHeight(lane), lane - start);
+  const garden = group(parent, avenueOffset(lane), avenueHeight(lane), lane - start);
   garden.name = 'street-orchard';
   const random = brush(seed ^ Math.imul(lane, 0x45d9f3b));
   if (occupied) {
-    // Leave the centerline clear for a view back down the lane from Overlook.
+    // Keep tall crowns outside the camera sweep back down the avenue.
+    // The verge at the fork can still carry low flower beds.
+    flowerFields(parent, seed, lane, start, true);
     for (const side of [-1, 1]) {
-      const bank = group(garden, avenue + 4.4, 0, side * laneSpacing * .32);
+      const z = side * laneSpacing * .32;
+      const bank = group(garden, avenue + 8.3 + avenueOffset(lane + z) - avenueOffset(lane), 0, z);
       bank.rotation.y = -Math.PI / 2;
       bed(bank, seed ^ lane * side, 3.7, 3.8, .34 + random() * .46, side < 0);
     }
@@ -67,10 +71,10 @@ export function streetOrchard(parent: Group, seed: number, lane: number, start: 
   // Only the vacant strip between surveyed rows can carry an orchard.
   // Stagger the retaining walls and leave a verge between them and the avenue.
   for (let i = 0; i < 5; i++) {
-    const terrace = group(garden, -5.2 - i * 5, 0, (random() - .5) * 2);
+    const terrace = group(garden, -5.6 - i * 5.4, 0, (random() - .5) * 2);
     const lift = .46 + Math.sin(i * .8) * .86;
     bed(terrace, Math.floor(random() * 0x100000000), 4.92, 4.4, lift, i % 3 === 0);
-    const upper = group(terrace, 0, 0, -2.92);
+    const upper = group(terrace, 0, 0, -3.26);
     bed(upper, Math.floor(random() * 0x100000000), 4.92, 1.46, lift + .64, i % 3 === 1);
   }
 }
@@ -80,21 +84,21 @@ export function streetOrchard(parent: Group, seed: number, lane: number, start: 
 const block = new BoxGeometry();
 const sprig = new IcosahedronGeometry(1);
 block.userData.shared = sprig.userData.shared = true;
-export function flowerFields(parent: Group, seed: number, lane: number, start: number) {
+export function flowerFields(parent: Group, seed: number, lane: number, start: number, eastOnly = false) {
   const random = brush(seed ^ Math.imul(lane, 0x71c3));
   const flowers = ['#f28cab', '#ffbb52', '#efe3bc', '#c498ee'];
   const petal = flowers[Math.floor(random() * flowers.length)]!;
-  const bank = group(parent, avenue, 0, lane - start);
-  bank.name = 'avenue-garden';
-  for (const side of [-1, 1]) {
+  const bank = group(parent, avenue + avenueOffset(lane), 0, lane - start);
+  bank.name = eastOnly ? 'avenue-verge' : 'avenue-garden';
+  for (const side of eastOnly ? [1] : [-1, 1]) {
     // Stagger the two banks. The eastern beds finish before the hillside rises.
     const rows = side < 0 ? 3 : 2;
     const inset = 2 + random() * .65;
     for (let i = 0; i < rows; i++) {
       const z = (i - (rows - 1) / 2) * 3;
-      const y = streetHeight(lane + z - laneSpacing / 2) + .28 + i * .14;
+      const y = avenueHeight(lane + z - laneSpacing / 2) + .36 + i * .14;
       const length = (side < 0 ? 9 : 3) + random() * 1.5;
-      const x = side * (inset + length / 2);
+      const x = side * (inset + length / 2) + avenueOffset(lane + z) - avenueOffset(lane);
       const bed = group(bank, x, y, z);
       shape(bed, block, '#88694f', 0, -.53, 0, length, 1, 2.36);
       shape(bed, block, '#70933d', 0, -.04, 0, length + .06, .13, 2.4);

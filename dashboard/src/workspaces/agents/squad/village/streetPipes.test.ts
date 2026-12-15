@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { districtPlaces, districtRoute, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { avenueHeight } from './avenue.ts';
+import { avenueX } from './streetDistance.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
@@ -80,6 +82,27 @@ it('withdraws the upright when its rail streams out and mounts the opposite endp
   expect(standing(scene)[0]!.position.y).toBe(high.y);
   street.focus(gate(high), 'hall');
   expect(standing(scene)).toHaveLength(0);
+});
+
+it('lays the verified link along the measured avenue and never bridges unloaded remote terrain', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const low = places(0)[0]!;
+  for (const page of [2, 1_000_000]) {
+    const high = places(surveySize * page)[1]!;
+    street.update([low, high], routes);
+    street.focus(gate(low), low.key);
+    scene.updateMatrixWorld(true);
+    const pipes = standing(scene)[0]!.parent!;
+    const ray = (z: number) => new T.Raycaster(v(avenueX(z), avenueHeight(z) + .16, z), v(0, -1, 0), 0, .18);
+    for (let z = low.lane + 1; z < low.lane + 39; z++)
+      expect(ray(z).intersectObject(pipes).length, String(z)).toBeGreaterThan(0);
+    if (page > 2) {
+      const mid = (high.lane + low.lane) / 2;
+      expect(ray(mid).intersectObject(pipes)).toHaveLength(0);
+      expect(new T.Raycaster(v(-4, 5.512, mid), v(1, 0, 0), 0, 8).intersectObject(pipes)).toHaveLength(0);
+    }
+  }
 });
 
 it('joins real lamp rails to inlaid gate runs without obstructing the turn, threshold or sign', async () => {

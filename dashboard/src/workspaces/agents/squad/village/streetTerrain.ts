@@ -1,6 +1,7 @@
 import * as T from 'three';
-import { avenue, type DistrictSite, laneBend, laneSpacing, streetClearance, streetHeight } from './coastalDistrict.ts';
-import { batch, box, dispose, group, shape } from './models.ts';
+import { avenue, type DistrictSite, laneBend, parcelSpacing, streetClearance } from './coastalDistrict.ts';
+import { avenueHeight, avenueOffset, firstLane, laneSpacing, quay } from './avenue.ts';
+import { batch, dispose, group, shape } from './models.ts';
 import { brush } from './paint.ts';
 import { region } from './region.ts';
 import { glowPost } from './springRiver.ts';
@@ -12,39 +13,69 @@ import { surface } from './surfaces.ts';
 import { foliage } from './town.ts';
 import { meadowClump } from './vegetation.ts';
 
-const quay = 6;
-const span = 4 * laneSpacing;
+const span = 2 * laneSpacing;
+const laneOrigin = firstLane - quay;
+const stepsPerMeter = 2;
 const westEdge = avenue - 0.8, eastEdge = avenue + 1.16;
 const margin = 2.75;
+const lastColumn = -4; // Keep the last fixed column west of the tightest bend.
+
+// Sweep the retaining wall, curb and paving along exactly the same sections.
+// Vertices stay local to the tile, even for a file millions of addresses away.
+function avenueRamp(parent: T.Group, paving: T.Material, start: number, end: number) {
+  const length = end - start;
+  if (length <= 0) return;
+  const steps = length * stepsPerMeter;
+  const tile = new T.PlaneGeometry(1, length, 1, steps);
+  const points = tile.getAttribute('position'), uv = tile.getAttribute('uv');
+  for (let i = 0; i < points.count; i++) {
+    const local = length / 2 - points.getY(i), z = start + local;
+    const x = (points.getX(i) < 0 ? westEdge : eastEdge) + avenueOffset(z);
+    points.setXYZ(i, x, avenueHeight(z), local);
+    uv.setXY(i, (x + 10) / 20, (quay - start % 32 - local) / 32);
+  }
+  tile.computeVertexNormals();
+  shape(parent, tile, paving, 0, 0, 0);
+  function wall(left: number, right: number, base: number, top: number, tint: string) {
+    const stone = new T.BoxGeometry(1, 1, length, 1, 1, steps);
+    const points = stone.getAttribute('position');
+    for (let i = 0; i < points.count; i++) {
+      const local = length / 2 + points.getZ(i), z = start + local;
+      const x = (points.getX(i) < 0 ? left : right) + avenueOffset(z);
+      points.setXYZ(i, x, avenueHeight(z) + (points.getY(i) < 0 ? base : top), local);
+    }
+    stone.computeVertexNormals();
+    shape(parent, stone, tint, 0, 0, 0);
+  }
+  wall(westEdge, eastEdge, -1.42, -.02, '#907e67');
+  wall(eastEdge - .14, eastEdge, -.02, .11, '#d9b98b');
+}
+
+function terraceBend(x: number, lane: number, dz: number) {
+  const other = lane + Math.sign(dz) * laneSpacing;
+  return T.MathUtils.lerp(laneBend(x, lane), laneBend(x, other), Math.abs(dz) / laneSpacing);
+}
 
 function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: ReadonlyMap<number, Front[]>,
   seed: number, paving: T.Material, start: number, end: number) {
-  // Bake adjoining edges in section coordinates. Rotating separately rounded
-  // planes can leave a crack at the crest or at a streaming boundary.
-  function pave(from: number, to: number) {
-    const tile = new T.PlaneGeometry();
-    const position = tile.getAttribute('position'), uv = tile.getAttribute('uv');
-    for (let i = 0; i < position.count; i++) {
-      const x = T.MathUtils.lerp(westEdge, eastEdge, uv.getX(i));
-      const z = uv.getY(i) ? from : to;
-      const local = z - start;
-      position.setXYZ(i, x, streetHeight(z), local);
-      uv.setXY(i, (x + 10) / 20, (quay - start % 32 - local) / 32);
-    }
-    tile.computeVertexNormals();
-    shape(parent, tile, paving, 0, 0, 0);
-  }
+  avenueRamp(parent, paving, start, end);
   for (const [lane, left] of lanes) {
-    const y = streetHeight(lane);
-    const width = westEdge - left + margin;
-    const x = westEdge - width / 2;
-    const base = new T.BoxGeometry(width, y + 1.32, laneSpacing, Math.ceil(width), 1, laneSpacing);
+    const y = avenueHeight(lane);
+    const junction = westEdge + avenueOffset(lane);
+    // Shared world columns make the seam between differently sized terraces
+    // agree. Bend only the east rim to meet the swept avenue at every sample.
+    const leftEdge = Math.floor(left - margin);
+    const width = lastColumn - leftEdge + 1;
+    const base = new T.BoxGeometry(width, y + 1.32, laneSpacing, width, 1, laneSpacing * stepsPerMeter);
     const points = base.getAttribute('position'), uv = base.getAttribute('uv');
     const colors: number[] = [], earth = new T.Color('#8e8058');
     const grass = new T.Color('#78a445'), light = new T.Color(region(seed).grass[2]!);
     for (let i = 0; i < points.count; i++) {
-      const px = x + points.getX(i), pz = points.getZ(i) + laneBend(px);
-      points.setZ(i, pz);
+      const dz = points.getZ(i);
+      const rim = points.getX(i) === width / 2;
+      const px = rim ? westEdge + avenueOffset(lane + dz) : leftEdge + width / 2 + points.getX(i);
+      const pz = rim ? dz : dz + terraceBend(px, lane, dz);
+      points.setXYZ(i, px, points.getY(i), pz);
       if (base.getAttribute('normal').getY(i) > 0) {
         earth.lerpColors(grass, light, .4 + .35 * Math.cos(px * .87 + pz * 1.2 + lane));
         uv.setXY(i, px / 3, pz / 3);
@@ -53,23 +84,11 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     }
     base.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
     base.computeVertexNormals();
-    shape(parent, base, surface('earth', true), x, (y - 1.36) / 2, lane - start);
-    streetRoad(parent, seed, paving, start, lane, left, westEdge, fronts.get(lane) ?? []);
-    for (let at = left - 2.28; at < westEdge - 0.7; at += 5) {
-      for (const side of [-1, 1]) glowPost(parent, at, y, lane - start + laneBend(at) + side * 1.94, 1.14);
+    shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start);
+    streetRoad(parent, seed, paving, start, lane, left, junction, fronts.get(lane) ?? []);
+    for (let at = left + parcelSpacing / 2; at < junction - .7; at += parcelSpacing) {
+      for (const side of [-1, 1]) glowPost(parent, at, y, lane - start + laneBend(at, lane) + side * 1.94, 1.14);
     }
-  }
-  for (const [from, to] of [[start, Math.min(106, end)], [Math.max(106, start), end]] as const) {
-    if (to <= from) continue;
-    const rise = streetHeight(to) - streetHeight(from);
-    const z = (to + from) / 2;
-    const length = Math.hypot(to - from, rise);
-    const slope = Math.atan2(rise, to - from);
-    const ramp = group(parent, avenue + 0.18, streetHeight(z), z - start);
-    ramp.rotation.x = -slope;
-    pave(from, to);
-    box(ramp, '#907e67', 0, -0.72, 0, 1.96, 1.4, length);
-    box(ramp, '#d9b98b', 0.91, 0.055, 0, 0.14, 0.11, length);
   }
 }
 
@@ -85,25 +104,46 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
   const west = -60, east = 46;
   const columns = east - west + 1;
   const mouth = 20; // Downstream edge of the canal reflector.
-  for (let row = 0; row <= span; row++) {
+  // The promenade stops at x = -23. Extend the west meadow upstream to
+  // the coastal hills, tucking the last column under that backing. This
+  // covers the exposed edge of the canal plane without narrowing the river.
+  const upstream = start === quay ? 24 : 0;
+  const bankEdge = Math.ceil((-23 - eastEdge) / 2);
+  const bankColumns = bankEdge - west + 1;
+  const index = (row: number, col: number) =>
+    upstream * bankColumns + row * (row < 0 ? bankColumns : columns) + col - west;
+  for (let row = -upstream; row <= span; row++) {
     const z = start + row;
-    const base = streetHeight(z - laneSpacing / 2) - 0.12;
-    for (let col = west; col <= east; col++) {
-      const x = eastEdge + col * 2;
+    const lane = start + laneOrigin + Math.floor(row / laneSpacing) * laneSpacing;
+    const dz = z - lane;
+    const base = avenueHeight(z - laneSpacing / 2) - .12;
+    // The uphill terrace needs soil above its cellar roof, including behind
+    // the deeper houses. Bring the soil up on the inside of the shared seam.
+    const shelf = lanes.has(lane) && row % laneSpacing !== 0 ? avenueHeight(lane) - .15 : base;
+    const right = row < 0 ? bankEdge : east;
+    for (let col = west; col <= right; col++) {
+      const x = eastEdge + avenueOffset(z) + col * 2;
+      const westBank = col < -1;
+      const bend = westBank ? terraceBend(x, lane, dz) : 0;
       const fold = Math.sin(x * 0.13 + z * 0.09 + phase) + Math.cos(z * 0.18 - phase);
       const rise = (1 - streetClearance(x, z)) * (3.8 + fold * 1.2 + 2 * Math.sin(x * 0.21 - z * 0.04));
       const step = Math.floor(rise);
-      const bank = base + step + T.MathUtils.smoothstep(rise - step, 0.68, 1);
-      const y = col <= 0 ? bank : T.MathUtils.lerp(river.water, bank, T.MathUtils.smoothstep(z, mouth, mouth + 6));
-      positions.push(x, y, row);
+      const bank = (westBank ? shelf : base) + step + T.MathUtils.smoothstep(rise - step, 0.68, 1);
+      let y = bank;
+      if (row < 0) {
+        const slope = T.MathUtils.smoothstep(-x, 23, 28) * T.MathUtils.smoothstep(-row, 0, 5);
+        const meadow = T.MathUtils.lerp(base, bank + .46 + fold * .19, slope);
+        y = T.MathUtils.lerp(meadow, river.water - 2, T.MathUtils.smoothstep(-row, upstream - 6, upstream));
+      } else if (col > 0) y = T.MathUtils.lerp(river.water, bank, T.MathUtils.smoothstep(z, mouth, mouth + 6));
+      positions.push(x, y, row + bend);
       uv.push(x / 4, row / 4);
       color.lerpColors(shade, light, 0.5 + fold * 0.22);
       color.lerp(grass, 0.52 + 0.16 * Math.cos(x * .57 + fold) * Math.sin(z * .43));
       color.multiplyScalar(0.9 + 0.1 * Math.sin(x * 7.3 + z * 2.8));
       colors.push(color.r, color.g, color.b);
-      if (!row || col === west || (col > 0 && z <= mouth)) continue;
-      const i = row * columns + col - west;
-      faces.push(i - columns - 1, i - 1, i, i - columns - 1, i, i - columns);
+      if (row === -upstream || col === west || (row <= 0 ? col > bankEdge : col > 0 && z <= mouth)) continue;
+      const i = index(row, col), above = index(row - 1, col);
+      faces.push(above - 1, i - 1, i, above - 1, i, above);
     }
   }
   const soil = new T.BufferGeometry();
@@ -116,10 +156,21 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
 
   // Plant at mesh vertices so a sloping or terraced field cannot leave roots in midair.
   const garden = group(parent);
+  garden.name = 'street-meadow';
+  if (upstream) {
+    const random = brush(seed ^ 0x7ae2);
+    for (let col = bankEdge - 2; col >= bankEdge - 12; col -= 2) {
+      const row = -3 - Math.floor(random() * 5);
+      const tree = streetTree(garden, land.tree, seed ^ col, foliage[land.crowns[-col % 4]!]!);
+      tree.position.fromArray(positions, 3 * index(row, col));
+      tree.position.y -= .09;
+      tree.scale.setScalar(.85 + random() * .45);
+    }
+  }
   const orchards = group(parent);
   orchards.name = 'orchard-terraces';
   for (let offset = 0; offset < span; offset += laneSpacing) {
-    const middle = offset + Math.ceil(laneSpacing / 2);
+    const middle = offset + laneOrigin;
     const lane = start + middle;
     const left = lanes.get(lane);
     const orchard = lane >= mouth + 6 && (left !== undefined || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
@@ -131,25 +182,25 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       const plantedSide = left === undefined ? -1 : 1;
       if (orchard && side === plantedSide) continue;
       const random = brush(seed ^ Math.imul(lane * side, 2654435761));
-      const edge = side < 0 && left !== undefined ? Math.floor((left - margin - eastEdge) / 2) : 0;
+      const edge = side < 0 && left !== undefined ? Math.floor((left - margin - eastEdge - avenueOffset(lane)) / 2) : 0;
       const row = middle + Math.floor(random() * 5) - 2;
       const col = edge + side * ((fields ? side < 0 ? 9 : 5 : 3) + Math.floor(random() * 4));
       const stamp = Math.floor(random() * 0x100000000);
       const tree = streetTree(garden, land.tree, stamp, foliage[land.crowns[stamp % 4]!]!);
       tree.scale.setScalar(0.8 + random() * 0.65);
-      tree.position.fromArray(positions, 3 * (row * columns + col - west));
+      tree.position.fromArray(positions, 3 * index(row, col));
       tree.position.y -= 0.09;
       if (fields) continue;
       // Low clusters follow the same bank without projecting over the footpath.
       for (const dz of [-3, 3]) {
         const shrub = streetTree(garden, 0, stamp + dz, foliage[dz < 0 ? 0 : 3]!);
         shrub.scale.setScalar(0.45 + random() * 0.35);
-        shrub.position.fromArray(positions, 3 * ((row + dz) * columns + edge + side * 2 - west));
+        shrub.position.fromArray(positions, 3 * index(row + dz, edge + side * 2));
         shrub.position.y -= 0.06;
       }
       for (let j = 0; j < 3; j++) {
         const flowers = meadowClump(garden, stamp + j, j !== 1);
-        flowers.position.fromArray(positions, 3 * ((row + j - 1) * columns + edge + side - west));
+        flowers.position.fromArray(positions, 3 * index(row + j - 1, edge + side));
         flowers.position.y -= 0.04;
         flowers.scale.setScalar(1 + random() * 0.6);
       }
@@ -182,9 +233,9 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       const previous = streets;
       const oldFronts = fronts;
       fronts = new Map();
-      for (const { lane, x, side } of sites) {
+      for (const { lane, x, side, home } of sites) {
         const row = fronts.get(lane) ?? [];
-        row.push({ x, side });
+        row.push({ x, side, ...(home && { workbench: true }) });
         fronts.set(lane, row);
       }
       for (const row of fronts.values()) row.sort((a, b) => a.x - b.x || a.side - b.side);
@@ -205,7 +256,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const start = quay + index * span;
         const extent = (z: number) => T.MathUtils.clamp(z - start, 0, span);
         let changed = extent(oldEnd) !== extent(last);
-        const first = start + Math.ceil(laneSpacing / 2);
+        const first = start + laneOrigin;
         for (let lane = first - laneSpacing; lane <= first + span; lane += laneSpacing) {
           if (previous.get(section(lane))?.get(lane) !== lanes.get(lane)) changed = true;
           if (section(lane) === index && JSON.stringify(oldFronts.get(lane)) !== JSON.stringify(fronts.get(lane)))
