@@ -39,6 +39,7 @@ const builtIn = {
       'Cargo.toml', 'crates/keel/src/lib.rs', 'crates/sail/Cargo.toml', 'crates/sail/src/lib.rs', 'xtask/main.rs',
     ] },
     { id: 'quarry', label: 'Quarry', paths: [
+      ...Array.from({ length: 13 }, (_, i) => 'src/app/file-' + i + '.ts'),
       'go.mod', 'src/app/main.ts', 'cmd/quarry/main.go', 'internal/stone/cut.go', 'internal/stone/cut_test.go',
     ] },
   ],
@@ -213,6 +214,29 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         return scope;
       });
       const install = () => page.evaluate(() => {
+        const disposed = new Set();
+        let frame;
+        window.__THREE_DEVTOOLS__ = new EventTarget();
+        window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
+          if (!scene.isScene) return;
+          const after = scene.onAfterRender;
+          scene.onAfterRender = function (renderer, world, camera) {
+            after.call(this, renderer, world, camera);
+            if (camera.isPerspectiveCamera && renderer.domElement.isConnected) frame = scene;
+          };
+        });
+        window.renderedWalker = () => {
+          const actor = frame?.getObjectByName('actor');
+          if (!actor || disposed.has(frame.id)) return;
+          const matrix = actor.matrixWorld.toArray();
+          return { scene: frame.id, actor: actor.id, matrix };
+        };
+        window.observeDeparture = () => {
+          const id = frame.id;
+          frame.background.addEventListener('dispose', () => disposed.add(id));
+        };
+        window.sceneDisposed = id => disposed.has(id);
+
         const client = {
           availability: () => ({ available: true }),
           commandAvailability: () => ({ available: false }),
@@ -287,23 +311,25 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         call.operationId === operationId && call.scope.projectId === project.id &&
         call.input.directory === directory && call.input.offset === 0 && call.result?.ok);
 
-      /** Waits until the walk shows the first street of this directory, then checks it against Git’s own list. */
-      async function surveyed(project, directory, operationId, since) {
-        const expected = street(project.paths, directory);
+      async function surveyed(project, directory, operationId, since, located) {
+        const { all } = street(project.paths, directory);
+        const index = located ? all.findIndex(entry => entry.path === located.input.locate) : 0;
+        assert.ok(index >= 0);
+        const offset = index - index % streetSize;
+        const expected = all.slice(offset, offset + streetSize);
         await street$.getByRole('navigation', { name: 'Repository streets' }).waitFor({ state: 'attached' });
         await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
-          .some(option => option.textContent === first), expected.first[0].path);
-        const [read] = mapReads(since, project, operationId, directory);
+          .some(option => option.textContent === first), expected[0].path);
+        const read = located ?? mapReads(since, project, operationId, directory)[0];
         assert.ok(read, `${operationId} read ${directory || 'the root'} of ${project.id} through the runtime`);
         const { value } = read.result;
         assert.equal(value.head, planted.get(project.id).head, 'the survey names the planted commit');
         assert.equal(value.branch, 'main');
-        assert.equal(value.total, expected.all.length);
-        assert.deepEqual(value.entries.map(({ path, folder, files }) => ({ path, folder, files })), expected.first);
+        assert.equal(value.total, all.length);
+        assert.deepEqual(value.entries.map(({ path, folder, files }) => ({ path, folder, files })), expected);
         const shown = (await roads()).filter(road => road.path !== undefined);
-        assert.deepEqual(shown.slice(0, expected.first.length).map(road => road.label), expected.first.map(entry => entry.path));
-        // A long street also signs its largest folders. Nothing else may appear.
-        const known = new Set(expected.all.map(entry => entry.path));
+        assert.deepEqual(shown.slice(0, expected.length).map(road => road.label), expected.map(entry => entry.path));
+        const known = new Set(all.map(entry => entry.path));
         for (const road of shown) {
           assert.ok(known.has(road.path), `${road.path} is not in ${directory || 'the root'} of ${project.id}`);
           assert.equal(road.checkoutId, value.checkoutId, 'every address belongs to this checkout');
@@ -387,8 +413,15 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           const located = mapReads(since, project, 'project-map', directory).find(call => call.input.locate === door.path);
           assert.equal(located?.result.value.checkoutId, door.checkoutId);
           assert.equal(located.result.value.head, planted.get(project.id).head);
+          const returned = await renderedGate();
+          assert.equal(await street$.getAttribute('data-zone'), 'Gate');
+          assert.notEqual(returned.scene, door.pose.scene);
+          assert.notEqual(returned.actor, door.pose.actor);
+          assert.deepEqual(returned.matrix, door.pose.matrix);
+          t.diagnostic('gate-return ' + JSON.stringify({ project: project.id, checkout: door.checkoutId,
+            before: door.pose, after: returned, lateral: door.lateral }));
           await button('Return to square', street$).click();
-          await surveyed(project, directory, 'project-map', since);
+          await surveyed(project, directory, 'project-map', since, located);
         }
         await zone('Market square').waitFor();
         await town.waitFor();
@@ -446,13 +479,52 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await zone('Market square').waitFor();
       }
 
+      async function renderedGate(turnFrom) {
+        const handle = await page.waitForFunction(before => {
+          const pose = window.renderedWalker();
+          if (!pose || pose.matrix[13] <= 0) return;
+          if (before && pose.matrix[8] * before[8] + pose.matrix[10] * before[10] > -0.99) return;
+          return pose;
+        }, turnFrom);
+        const pose = await handle.jsonValue();
+        await handle.dispose();
+        return pose;
+      }
+
+      async function leftWorkshop(door) {
+        if (!door) return;
+        await page.waitForFunction(({ walk, scene }) => !walk.isConnected && window.sceneDisposed(scene),
+          { walk: door.walk, scene: door.pose.scene });
+        await door.walk.dispose();
+        t.diagnostic('gate-unloaded ' + door.pose.scene);
+      }
+
       async function visitWorkshop() {
         const file = (await roads()).find(road => road.path === 'src/app/main.ts');
         assert.ok(file);
         await walkTo(file.value);
+        const straight = await renderedGate();
+        await street$.evaluate(element => {
+          function step(key, count) {
+            for (let i = 0; i < count; i++) {
+              for (const type of ['keydown', 'keyup'])
+                element.dispatchEvent(new KeyboardEvent(type, { key, code: key, bubbles: true, cancelable: true }));
+            }
+          }
+          step('ArrowUp', 4);
+          step('ArrowRight', 4);
+          step('ArrowDown', 2);
+        });
+        const pose = await renderedGate(straight.matrix);
+        const [x, , z] = straight.matrix.slice(12);
+        const lateral = (pose.matrix[12] - x) * straight.matrix[10] - (pose.matrix[14] - z) * straight.matrix[8];
+        assert.ok(Math.abs(lateral) > 0.15);
+        assert.equal(await street$.getAttribute('data-zone'), 'Gate');
+        const walk = await street$.elementHandle();
+        await page.evaluate(() => window.observeDeparture());
         await button('Return to square', street$).click();
         await zone('Market square').waitFor();
-        return file;
+        return { ...file, pose, walk, lateral };
       }
 
       const tour = async () => {
@@ -505,6 +577,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await page.keyboard.press('Enter');
         await page.setViewportSize({ width: 1180, height: 820 });
         await arrived(second, since);
+        await leftWorkshop(originDoor);
         assert.deepEqual(visits.at(-1), { from: origin.id, destination: second.id,
           qualifiedPageId: pluginId + '/squad', scope: { environmentId, projectId: second.id } });
         await shot('second-arrival');
@@ -558,9 +631,16 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           await button('Return to square', street$).click();
         }
 
-        if (originDoor) await enterFolder(third, inner, 'project-map');
+        if (originDoor) {
+          await enterFolder(third, inner, 'project-map');
+          await button('Next street', street$).click();
+          await street$.getByRole('option', { name: 'src/app/main.ts' }).waitFor({ state: 'attached' });
+        }
         const quietDoor = originDoor && await visitWorkshop();
-        if (quietDoor) assert.notEqual(quietDoor.checkoutId, originDoor.checkoutId);
+        if (quietDoor) {
+          assert.notEqual(quietDoor.checkoutId, originDoor.checkoutId);
+          assert.ok(quietDoor.pose.matrix[13] > originDoor.pose.matrix[13]);
+        }
         await walkTo(projectRoad(origin));
         onlyReads(settled, third);
         since = calls.length;
@@ -571,6 +651,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await button('Visit ' + origin.label, gate).click();
         await arrived(origin, since, originDoor);
         if (quietDoor) {
+          await leftWorkshop(quietDoor);
           assert.equal(originDoor.checkoutId, originRoot.checkoutId);
           assert.equal(quietDoor.checkoutId, thirdRoot.checkoutId);
           await shot('origin-returned-street');
@@ -617,11 +698,25 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           ...(second.resident ? [[environmentId, second.id, null]] : []),
         ], 'each remembered resident is filed under its own scope');
 
-        // The shared fixture host mocks the issue provider for its first project only.
-        const defects = calls.filter(call => call.defect && call.operationId !== 'open-issues');
+        await t.waitFor(() => {
+          assert.ok(calls.slice(since).some(call => call.operationId === 'checkout-graph'));
+          assert.ok(calls.every(call => call.result));
+        }, { timeout: 20_000 });
+        const graphs = calls.filter(call => call.operationId === 'checkout-graph' || call.operationId === 'project-graph');
+        for (const project of [origin, second, third])
+          assert.ok(graphs.some(call => call.scope.projectId === project.id));
+        for (const { scope, input, result } of graphs) {
+          assert.ok(result.ok, result.code);
+          assert.equal(result.value.checkoutId, input.checkoutId);
+          assert.equal(result.value.head, planted.get(scope.projectId).head);
+          assert.equal(result.value.head, input.head);
+          assert.equal(result.value.state, 'partial');
+        }
+
+        const defects = calls.filter(call => call.defect);
         assert.deepEqual(defects.map(call => [call.operationId, call.defect]), []);
         assert.deepEqual(errors, []);
-        t.diagnostic('project-travel ' + JSON.stringify({ releaseId, walks, covered, reads: calls.length, visits: visits.length }));
+        t.diagnostic('project-travel ' + JSON.stringify({ releaseId, walks, covered, reads: calls.length, visits: visits.length, graphs: graphs.length }));
       };
       try {
         await tour();
