@@ -32,6 +32,10 @@ export async function settle(host, ticket, probes, ids) {
   probes.observe(invocation, ids.wait, { state: ticket, async: ticket.ready, outcome: 'resolve' });
   return measure(value);
 }
+export function quote(total) {
+  const entry = new Ledger(total);
+  return entry.entries([total]);
+}
 `;
 const bump = `export function fold(amount) { return amount * 2; }
 import { basename } from 'node:path';
@@ -72,7 +76,7 @@ async function record(program, root, output) {
   return transcript;
 }
 
-test('installed rooms follow a verified call, return to the same operation and refuse an edited search hit', {
+test('installed rooms follow calls, replay local probes and reject changed sources', {
   skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&
     'Requires an installed TraceDecay distribution and T3_ROOT.',
 }, async t => {
@@ -89,6 +93,7 @@ test('installed rooms follow a verified call, return to the same operation and r
   await writeFile(join(root, 'tally.mjs'), tally);
   await writeFile(join(root, 'bump.mjs'), bump);
   await writeFile(join(root, 'notes.blah'), 'Inventory notes');
+  await writeFile(join(root, 'broken.ts'), 'export const broken = ;');
   await writeFile(join(root, 'census.py'), 'class Census:\n    def enroll(self):\n        return 1\n');
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Inventory');
@@ -157,7 +162,23 @@ test('installed rooms follow a verified call, return to the same operation and r
       }
       try {
         await page.getByRole('button', { name: 'Walk Bramblewick' }).click();
-        await enter('tally.mjs');
+        const house = Promise.withResolvers();
+        await page.route(/\/house\.glb/, async route => {
+          await house.promise;
+          await route.fallback();
+        }, { times: 1 });
+        try {
+          await enter('tally.mjs');
+          await street.getByText('Opening the building…').waitFor();
+          const directorySearch = street.getByLabel('Search definitions');
+          await directorySearch.fill('Ledger.entries');
+          await button(/^Ledger.entries tally/).waitFor();
+          assert.equal(await button(/^measure tally/).count(), 0);
+          assert.equal(models.has('house'), false);
+          await directorySearch.clear();
+        } finally {
+          house.resolve();
+        }
         await ready('house', 'garden');
         await button(/^measure tally/).click();
         await ready('workshop');
@@ -174,7 +195,8 @@ test('installed rooms follow a verified call, return to the same operation and r
         assert.equal(await operationCode.innerText(), 'fold(amount)');
         await street.getByText('Static structure · Possible paths', { exact: true }).waitFor();
         assert.equal(await street.getByLabel('Open local index').count(), 0);
-        assert.equal(await street.getByLabel('Open recording').count(), 0);
+        const upload = street.getByLabel('Open recording');
+        assert.equal(await upload.count(), 1);
 
         const directory = await received('tally.mjs');
         const { program } = directory;
@@ -193,15 +215,79 @@ test('installed rooms follow a verified call, return to the same operation and r
         assert.equal(external.binding, 'unresolved');
         assert.equal(external.target, undefined);
         t.diagnostic(JSON.stringify({ releaseId, revision, analyzer: program.analyzer, models: [...models] }));
-        const recording = await record(program, root, join(scratch, 'run.json'));
+        const localIndex = join(scratch, 'program.json');
+        execFileSync(process.execPath, [join(import.meta.dirname, '../../../dashboard/scripts/bramblewick-index/index.mjs'),
+          root, localIndex]);
+        const run = join(scratch, 'run.json');
+        const recording = await record(JSON.parse(await readFile(localIndex, 'utf8')), root, run);
+        const { events } = indexRecording(recording, program).recording;
+        await upload.setInputFiles(run);
+        await street.getByText('Local recording · 3 events · 2 manual probes').waitFor();
+        assert.deepEqual(places.at(-1).input, { ...places[0].input, digest: digest(tally) });
+        const checked = places.length;
+        for (const event of events) {
+          await button('Next event').click();
+          await street.getByText('Recorded execution', { exact: true }).waitFor();
+          await street.getByText(event.host + ' · ' + event.invocation + ' · ' + Number(event.at.toFixed(2)) +
+            ' ms resolve · State ' + event.state + ' · Async ' + event.asyncId, { exact: true }).waitFor();
+          assert.equal(await button('await · L15 · Observed').getAttribute('aria-pressed'), 'true');
+          assert.equal(await operationCode.innerText(), 'await ticket.ready');
+        }
+        assert.equal(await button('Next event').isDisabled(), true);
+        await street.getByText('1 probe without an event in this invocation so far').click();
+        await street.getByText(/Missing events do not establish/).waitFor();
+        await button('Inspect throw · L13').click();
+        assert.equal(await operationCode.innerText(), "throw new Error('closed');");
+        await street.getByText('Static structure · Possible paths').waitFor();
+        await button('Back').click();
+        await street.getByText(/host-2 · invocation-3/).waitFor();
+        await button('Previous event').click();
+        await street.getByText(/host-1 · invocation-2/).waitFor();
+        await button('Back').click();
+        assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
+        assert.equal(await operationCode.innerText(), 'fold(amount)');
+        assert.equal(places.length, checked);
+        await upload.setInputFiles({ name: 'other.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify({ ...recording, revision: 'other' })) });
+        await street.getByText(/Recording rejected/).waitFor();
+        assert.equal(await button('Next event').count(), 0);
+        assert.equal(places.length, checked);
+        t.diagnostic(JSON.stringify({ invocations: events.map(({ host, invocation, state, asyncId }) =>
+          ({ host, invocation, state, asyncId })), playbackReads: places.length - checked }));
 
         await button('Back').click();
+        await street.getByText('Coverage and boundaries').click();
+        await street.getByText(/Isolated TypeScript compiler host/).waitFor();
+        await street.locator('.td-place-file details details').filter({ hasText: 'broken.ts' }).locator('summary').click();
+        await street.getByText(/TS1109 · L1/).waitFor();
+        await street.getByText('Coverage and boundaries').click();
         await button(/^Ledger.entries tally/).click();
         await button('call · L7').click();
         await street.getByText('Binding · unresolved').waitFor();
         assert.equal(await street.locator('[data-follow]').count(), 0);
         await button('Back').click();
-        await street.getByLabel('Search definitions').fill('settle');
+        const search = street.getByLabel('Search definitions');
+        await search.fill('quote');
+        await button(/^quote tally/).click();
+        await button('call · L21').click();
+        await street.getByText('Binding · candidate · Overrides not enumerated').waitFor();
+        await button('Inspect candidate entries').click();
+        await street.getByText('tally.mjs::Ledger::entries').waitFor();
+        await button('Back').click();
+        assert.equal(await operationCode.innerText(), 'entry.entries([total])');
+        await button('Back').click();
+        await search.fill('Ledger.constructor');
+        await button(/^Ledger.constructor tally/).click();
+        await button('input · L4').click();
+        assert.equal(await operationCode.innerText(), 'total');
+        await button('read · L4').last().click();
+        assert.equal(await operationCode.innerText(), 'total');
+        await street.getByText('Reference · local').waitFor();
+        await button('write · L4').click();
+        assert.equal(await operationCode.innerText(), 'this.total = total');
+        await street.getByText('Reference · member').waitFor();
+        await button('Back').click();
+        await search.fill('settle');
         await button(/^settle tally/).click();
         await button('branch · L11').click();
         await button(/^false → block/).click();
@@ -213,6 +299,14 @@ test('installed rooms follow a verified call, return to the same operation and r
         const hit = button(/^fold bump/);
         await hit.waitFor();
         await writeFile(join(root, 'bump.mjs'), bump.replace('* 2', '* 3'));
+        await upload.setInputFiles(run);
+        await street.getByText(/Could not recheck this checkout/).waitFor();
+        assert.equal(await upload.count(), 0);
+        assert.equal(await button('Next event').count(), 0);
+        assert.equal(places.at(-1).input.path, 'tally.mjs');
+        assert.equal(places.at(-1).input.digest, digest(tally));
+        assert.equal(places.at(-1).value.state, 'page');
+        assert.notEqual(places.at(-1).value.generation, places[0].value.generation);
         await hit.click();
         await street.getByText(/checkout changed/).waitFor();
         assert.equal(places.at(-1).input.digest, digest(bump));
@@ -228,6 +322,9 @@ test('installed rooms follow a verified call, return to the same operation and r
         assert.equal(edited.files.get('bump.mjs').digest, digest(bump.replace('* 2', '* 3')));
         assert.equal(edited.files.get('tally.mjs').digest, digest(tally));
         assert.throws(() => indexRecording(recording, edited.program), /digest/);
+        await upload.setInputFiles(run);
+        await street.getByText(/Recording rejected/).waitFor();
+        assert.equal(await button('Next event').count(), 0);
         await button('Street').click();
         assert.equal(await street.evaluate(w => w === document.activeElement && w.dataset.zone === 'Gate'), true);
         await street.getByRole('status').getByText('tally.mjs', { exact: true }).waitFor();
