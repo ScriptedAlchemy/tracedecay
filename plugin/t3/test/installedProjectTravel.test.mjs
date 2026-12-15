@@ -39,7 +39,7 @@ const builtIn = {
       'Cargo.toml', 'crates/keel/src/lib.rs', 'crates/sail/Cargo.toml', 'crates/sail/src/lib.rs', 'xtask/main.rs',
     ] },
     { id: 'quarry', label: 'Quarry', paths: [
-      'go.mod', 'cmd/quarry/main.go', 'internal/stone/cut.go', 'internal/stone/cut_test.go',
+      'go.mod', 'src/app/main.ts', 'cmd/quarry/main.go', 'internal/stone/cut.go', 'internal/stone/cut_test.go',
     ] },
   ],
   // Listed to the remote from an older snapshot. The host no longer has this project and refuses the visit.
@@ -81,7 +81,7 @@ const firstFolder = paths => {
   return folder.path;
 };
 
-test('a walk leaves one project from inside a folder and arrives at the root of another project’s own map', {
+test('a walk enters a new project at its root and returns to each checkout’s own file gate', {
   timeout: worldsFile ? 1_200_000 : 420_000,
   skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&
     'Requires an installed TraceDecay distribution and T3_ROOT.',
@@ -378,8 +378,18 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
         return value;
       }
 
-      /** Walking continues in the destination without carrying the old thread or checkout. */
-      async function arrived(project, since) {
+      async function arrived(project, since, door) {
+        if (door) {
+          await page.waitForFunction(key => document.querySelector('.td-walk[data-zone="Gate"] .td-walk-sign strong')?.title === key, door.value);
+          assert.equal(await sign.textContent(), door.path);
+          assert.ok(await street$.evaluate(element => element === document.activeElement));
+          const directory = door.path.split('/').slice(0, -1).join('/');
+          const located = mapReads(since, project, 'project-map', directory).find(call => call.input.locate === door.path);
+          assert.equal(located?.result.value.checkoutId, door.checkoutId);
+          assert.equal(located.result.value.head, planted.get(project.id).head);
+          await button('Return to square', street$).click();
+          await surveyed(project, directory, 'project-map', since);
+        }
         await zone('Market square').waitFor();
         await town.waitFor();
         await street$.getByRole('option', { name: 'Guild hall · Projects' }).waitFor({ state: 'attached' });
@@ -436,6 +446,15 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
         await zone('Market square').waitFor();
       }
 
+      async function visitWorkshop() {
+        const file = (await roads()).find(road => road.path === 'src/app/main.ts');
+        assert.ok(file);
+        await walkTo(file.value);
+        await button('Return to square', street$).click();
+        await zone('Market square').waitFor();
+        return file;
+      }
+
       const tour = async () => {
         // ---- First world: the thread panel. Walk two folders down with the keyboard alone.
         const [outer, inner] = nestedFolders(origin.paths);
@@ -455,6 +474,7 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
         await enterFolder(origin, outer, 'checkout-map');
         await enterFolder(origin, inner, 'checkout-map');
         await shot('origin-inner-folder');
+        const originDoor = worldsFile ? undefined : await visitWorkshop();
 
         // The gate of the project we stand in offers no visit.
         await walkTo(projectRoad(origin));
@@ -520,7 +540,7 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
         await shot('third-square');
 
         // ---- A refused visit leaves the walker at the gate, inside the folder, in the same project.
-        const thirdFolder = firstFolder(third.paths);
+        const thirdFolder = worldsFile ? firstFolder(third.paths) : outer;
         await enterFolder(third, thirdFolder, 'project-map');
         if (refusedPlace) {
           await walkTo(projectRoad(refusedPlace));
@@ -538,7 +558,9 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
           await button('Return to square', street$).click();
         }
 
-        // ---- Return to the first project. Its page starts at the root, not in the folder the panel walk left.
+        if (originDoor) await enterFolder(third, inner, 'project-map');
+        const quietDoor = originDoor && await visitWorkshop();
+        if (quietDoor) assert.notEqual(quietDoor.checkoutId, originDoor.checkoutId);
         await walkTo(projectRoad(origin));
         onlyReads(settled, third);
         since = calls.length;
@@ -547,13 +569,23 @@ test('a walk leaves one project from inside a folder and arrives at the root of 
         await t.waitFor(() => assert.ok(calls.slice(since).some(call =>
           call.operationId === 'squad' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
         await button('Visit ' + origin.label, gate).click();
-        await arrived(origin, since);
-        settled = calls.length;
-        const returned = await startWalk(origin, 'project-map', since);
-        assert.equal(returned.checkoutId, originRoot.checkoutId, 'the page and the thread panel read one checkout');
-        await atRootHall(origin);
-        await shot('origin-returned-square');
-        onlyReads(settled, origin);
+        await arrived(origin, since, originDoor);
+        if (quietDoor) {
+          assert.equal(originDoor.checkoutId, originRoot.checkoutId);
+          assert.equal(quietDoor.checkoutId, thirdRoot.checkoutId);
+          await shot('origin-returned-street');
+          since = calls.length;
+          await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption(third.id);
+          await button('Visit project').click();
+          await arrived(third, since, quietDoor);
+        } else {
+          settled = calls.length;
+          const returned = await startWalk(origin, 'project-map', since);
+          assert.equal(returned.checkoutId, originRoot.checkoutId);
+          await atRootHall(origin);
+          await shot('origin-returned-square');
+          onlyReads(settled, origin);
+        }
 
         // ---- A reload keeps nothing of the walk. Each scope gets back only its own selected resident.
         await page.reload();

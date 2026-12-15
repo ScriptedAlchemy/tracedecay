@@ -16,6 +16,7 @@ export type WalkBookmark = {
   pose?: WalkPose;
   route?: RoadBounds;
   look?: Look;
+  manual?: boolean;
 };
 
 type GuidedProps = {
@@ -41,6 +42,7 @@ type GuidedProps = {
     projects: boolean;
     requests?: ReactNode;
     journey?: Journey | undefined;
+    rememberGate?: ((path: string, pose: WalkPose, route: RoadBounds) => void) | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
     graph: WorldMap;
     symbols: (path?: string) => ReactNode;
@@ -81,6 +83,8 @@ export function GuidedWalk({
   const { follow, journey } = village;
   const warning = review.plots.size ? plots.find(plot => plot.entry && review.plots.has(plot.entry.path)) : undefined;
   const course = follow?.course;
+  const rememberGate = useRef(village.rememberGate);
+  useLayoutEffect(() => { rememberGate.current = village.rememberGate; });
   const tracking = useRef(follow);
   useLayoutEffect(() => { tracking.current = follow; });
   const motion = useRef<{ course: NonNullable<typeof course>; sample: NonNullable<ReturnType<typeof walkCourse>>;
@@ -173,6 +177,9 @@ export function GuidedWalk({
       if (compass.current && typeof angle === 'number')
         compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
       const zone = walkZone(road, pose.distance);
+      const entry = road.site?.entry;
+      if (zone === 'Gate' && entry && !entry.folder && bookmark.route)
+        rememberGate.current?.(entry.path, pose, bookmark.route);
       const camera = bookmark.look?.view;
       const key = (camera ?? 'street') + ':' + zone + ':' + pose.path;
       if (shown !== key) {
@@ -269,6 +276,7 @@ export function GuidedWalk({
       travelFrame = undefined;
     }
     interrupt.current = () => {
+      bookmark.manual = true;
       cancelTravel();
       motion.current = undefined;
       tracking.current?.cancel();

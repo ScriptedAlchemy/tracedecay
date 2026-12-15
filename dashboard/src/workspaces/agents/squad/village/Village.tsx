@@ -148,9 +148,9 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined; file?: string | undefined } | null>(() =>
+  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined; file?: string | undefined; gate?: ProjectWork['returnGate'] } | null>(() =>
     live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
-      ? { scope, owner: projectWork.currentActorId } : null);
+      ? { scope, owner: projectWork.currentActorId, gate: projectWork.returnGate } : null);
   const [exploring, setExploring] = useState(false);
   function closeExplore() {
     setExploring(false);
@@ -636,7 +636,7 @@ export function Village({
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {walking && <Suspense fallback={<button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} ownerId={outing.owner} destination={outing.file}
+            <CoastalWalk world={loaded} people={people} ownerId={outing.owner} destination={outing.file} returnGate={outing.gate}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
