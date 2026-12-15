@@ -51,7 +51,9 @@ export function mountWorld(
   const doc = canvas.ownerDocument;
   const transfer = bridge?.take(canvas);
   const renderer = transfer?.renderer ?? new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
-  let neutral = false;
+  // Only a cleared frame can cross owners. A new street may be replaced
+  // during layout before its first draw, especially under React StrictMode.
+  let neutral = !!transfer;
   let coast = transfer?.coast;
   let departure = coast?.origin;
   renderer.toneMapping = T.ACESFilmicToneMapping;
@@ -891,6 +893,7 @@ export function mountWorld(
       renderer.shadowMap.enabled = !singlePass;
       return {
         renderer, seed, wake, kit, singlePass, coast: resume,
+        get neutralFrame() { return neutral; },
         release(outdoors = false, retained?: import('./coastalScene.ts').PublicCoast) {
           coast = retained;
           neutral = outdoors;

@@ -14,6 +14,7 @@ import { springPier } from './springPier.ts';
 import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
+import { staticDetails } from './staticDetails.ts';
 import { roadPosition } from './threadTravel.ts';
 import type { WalkPose } from './walkRoad.ts';
 import { avenue, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
@@ -65,7 +66,7 @@ function landscape(scene: T.Scene, seed: number) {
   buildHome(cottage, 'cottage', seed, 0, false);
   lamplight(town, undefined, 1);
   batch(town, 12);
-  return { paving, flow };
+  return { paving, flow, town };
 }
 
 function district(town: T.Group, front: Frontage, seed: number) {
@@ -118,10 +119,11 @@ function publicCoast(seed: number, singlePass: boolean) {
   scene.background = sky;
   const water = canal(!singlePass);
   scene.add(water);
-  const { flow, paving } = landscape(scene, seed);
+  const { flow, paving, town } = landscape(scene, seed);
+  const details = singlePass ? staticDetails(town) : undefined;
   const player = group(scene);
   return {
-    scene, camera, light, haze, sky, water, flow, paving, player,
+    scene, camera, light, haze, sky, water, flow, paving, player, details,
     origin: undefined as ReturnType<typeof roadPosition> | undefined,
     visitor: undefined as ReturnType<typeof springTraveller> | undefined,
     dispose() {
@@ -137,7 +139,7 @@ function publicCoast(seed: number, singlePass: boolean) {
 export type PublicCoast = ReturnType<typeof publicCoast>;
 
 export function coastalScene(
-  surface: { renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; coast?: PublicCoast | undefined },
+  surface: { renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; readonly neutralFrame: boolean; coast?: PublicCoast | undefined },
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
 ) {
   const { renderer, seed, kit, singlePass } = surface;
@@ -145,6 +147,7 @@ export function coastalScene(
   const { scene, camera, light, haze, sky, water, paving, flow } = coast;
   const town = group(scene);
   const shop = district(town, front, seed);
+  const details = singlePass ? staticDetails(town) : undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
@@ -352,6 +355,9 @@ export function coastalScene(
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
       coast.origin = roadPosition(pose, 'site' in road ? road.site : undefined);
+      // The previous departure already painted this canvas without scoped
+      // content. Keep it until the incoming street actually submits a frame.
+      if (surface.neutralFrame) return true;
       streets.update('site' in road ? [departingLane(road.site)] : [], []);
       scene.traverse(part => {
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
@@ -378,6 +384,12 @@ export function coastalScene(
       flow(time);
       (water.material as T.ShaderMaterial).uniforms.flow!.value = time;
       const active = interior && 'file' in interior.view ? frontCamera : camera;
+      if (details && active === camera) {
+        camera.updateMatrixWorld();
+        frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        coast.details?.(frustum, camera, canvas.height);
+        details(frustum, camera, canvas.height);
+      }
       renderer.render(scene, active);
       actors.labels(canvas, active);
       return port.sailing;

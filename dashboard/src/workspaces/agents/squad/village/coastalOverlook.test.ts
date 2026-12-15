@@ -6,6 +6,7 @@ import { frameRoute } from './coastalScene.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose } from './models.ts';
+import { staticDetails } from './staticDetails.ts';
 import { streetKit } from './streetKit.ts';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -79,4 +80,37 @@ it('retains the waterfront overlook at the square and the Harbor view even at a 
     expect(camera.quaternion.toArray()).toEqual(waterfront.quaternion.toArray());
     expect(camera.fov).toBe(waterfront.fov);
   }
+});
+
+it('recovers offscreen and distant details with their original tint on a return walk', () => {
+  const bank = new T.Group();
+  bank.position.set(25, 0, -10);
+  const flowers = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshBasicMaterial(), 24);
+  bank.add(flowers);
+  for (let i = 0; i < 24; i++) {
+    const size = i === 1 ? .01 : .5;
+    flowers.setMatrixAt(i, new T.Matrix4().makeScale(size, size, size).setPosition(i * 3, 0, 0));
+    flowers.setColorAt(i, new T.Color(i / 24, 0, 0));
+  }
+  const update = staticDetails(bank);
+  const camera = new T.PerspectiveCamera(30, 1, .01, 80);
+  function visit(i: number, distance: number) {
+    camera.position.set(25 + i * 3, 0, -10 + distance);
+    camera.updateMatrixWorld();
+    const view = new T.Frustum().setFromProjectionMatrix(
+      new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    update(view, camera, 400);
+  }
+  visit(1, 8);
+  expect(flowers.count).toBe(0);
+  for (const i of [19, 1, 0, 19]) {
+    visit(i, 2);
+    expect(flowers.count).toBe(1);
+    const color = new T.Color(), matrix = new T.Matrix4();
+    flowers.getColorAt(0, color);
+    flowers.getMatrixAt(0, matrix);
+    expect(color.r).toBeCloseTo(i / 24);
+    expect(matrix.elements[12]).toBe(i * 3);
+  }
+  dispose(bank);
 });

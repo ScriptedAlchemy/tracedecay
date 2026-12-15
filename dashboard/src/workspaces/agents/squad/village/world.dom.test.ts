@@ -246,6 +246,26 @@ it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer)'])('keeps the full stre
   expect(redraw).toHaveBeenCalledTimes(2);
 });
 
+it('reuses the cleared crossing until a replacement street actually draws', () => {
+  const { scene, canvas } = mount();
+  document.body.append(canvas);
+  const first = scene.streets(vi.fn());
+  step();
+  expect(first.neutralFrame).toBe(false);
+  first.release(true);
+  const replay = scene.streets(vi.fn());
+  expect(replay.neutralFrame).toBe(true);
+  replay.release(true);
+  const draw = vi.fn();
+  const admitted = scene.streets(draw);
+  expect(admitted.neutralFrame).toBe(true);
+  step();
+  expect(draw).toHaveBeenCalledOnce();
+  expect(admitted.neutralFrame).toBe(false);
+  admitted.release();
+  canvas.remove();
+});
+
 it('allows input between slow software frames and coalesces pending street draws', () => {
   adapter = 'ANGLE (Google, Vulkan 1.3 (SwiftShader Device (Subzero)))';
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);

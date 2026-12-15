@@ -1,0 +1,51 @@
+import * as T from 'three';
+
+// Three culls whole batches. A single visible flower can otherwise submit
+// the entire hillside to a software renderer. Only use on fixed scenery,
+// never on moving characters, selectable interiors or shadow passes.
+export function staticDetails(root: T.Group) {
+  root.updateWorldMatrix(true, true);
+  const batches: Array<(view: T.Frustum, camera: T.PerspectiveCamera, scale: number) => void> = [];
+  const transform = new T.Matrix4();
+  root.traverse(mesh => {
+    if (!(mesh instanceof T.InstancedMesh) || mesh.count < 12 || !mesh.instanceColor) return;
+    mesh.computeBoundingSphere();
+    const colors = mesh.instanceColor.clone();
+    const matrices = mesh.instanceMatrix.clone();
+    const spheres = Array.from({ length: mesh.count }, (_, i) => {
+      mesh.getMatrixAt(i, transform);
+      return mesh.geometry.boundingSphere!.clone().applyMatrix4(transform.premultiply(mesh.matrixWorld));
+    });
+    batches.push((view, camera, scale) => {
+      if (!view.intersectsObject(mesh)) return;
+      const m = camera.matrixWorldInverse.elements;
+      let count = 0;
+      for (let i = 0; i < spheres.length; i++) {
+        const sphere = spheres[i]!;
+        if (!view.intersectsSphere(sphere)) continue;
+        // Omit details below two pixels across in the drawing buffer.
+        const { x, y, z } = sphere.center;
+        const depth = -(x * m[2] + y * m[6] + z * m[10] + m[14]);
+        if (sphere.radius * scale < 2 * (depth - sphere.radius)) continue;
+        mesh.instanceMatrix.copyAt(count, matrices, i);
+        mesh.instanceColor!.copyAt(count, colors, i);
+        count++;
+      }
+      mesh.count = count;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor!.needsUpdate = true;
+    });
+  });
+  // Animated water can request frames without moving the camera.
+  const last = new T.Matrix4();
+  const lens = new T.Matrix4();
+  let lastScale = -1;
+  return (view: T.Frustum, camera: T.PerspectiveCamera, height: number) => {
+    const scale = height * camera.projectionMatrix.elements[5];
+    if (lastScale === scale && lens.equals(camera.projectionMatrix) && last.equals(camera.matrixWorldInverse)) return;
+    lastScale = scale;
+    lens.copy(camera.projectionMatrix);
+    last.copy(camera.matrixWorldInverse);
+    for (const cull of batches) cull(view, camera, scale);
+  };
+}
