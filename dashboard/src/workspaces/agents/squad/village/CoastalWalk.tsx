@@ -297,8 +297,13 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
         </>}
         {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
         {showGraph && (graphPending ? <small>Checking connections…</small>
-          : map.state === 'stale' ? <small>Graph changed. Links hidden until refreshed.</small>
-          : !map.generation || !graph ? <small>Graph unavailable. You can still explore.</small>
+          : !map.generation || !graph ? <>
+              <small>{map.state === 'stale' ? 'Graph changed. Links hidden until refreshed.' : 'Graph unavailable. You can still explore.'}</small>
+              {survey && <button type="button" disabled={survey.busy || rechecking} onClick={event => {
+                event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+                survey.refresh();
+              }}>Retry connections</button>}
+            </>
           : <details>
               <summary>{connections?.length ? 'Graph coverage' : 'No verified link in this view'}</summary>
               {unresolved && <div>
