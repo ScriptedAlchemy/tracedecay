@@ -179,6 +179,20 @@ function alongside(subject: ReturnType<typeof world>, control: ReturnType<typeof
   }
 }
 
+it('leaves room for input after a slow draw and resumes with the latest activity', () => {
+  const subject = world(lead('file_search'));
+  step();
+  expect(subject.stations).toContain('file_search');
+  rendered.clear();
+  now += 1000;
+  step();
+  expect(rendered.size).toBe(0);
+  subject.update(lead('test'));
+  step();
+  expect(subject.stations).toContain('test');
+  expect(subject.stations).not.toContain('file_search');
+});
+
 it('keeps simultaneous stations visible and holds a repeated edit at its own station', () => {
   const subject = world(lead('file_search', 'test'));
   step();

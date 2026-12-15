@@ -122,6 +122,8 @@ export function mountWorld(
     changed = true,
     chosen: string | null = null;
   let fence: WebGLSync | null = null;
+  const overviewInterval = 1000 / 14;
+  let yieldUntil = 0;
   let work = false;
   let animateUntil = 0;
   let replayMoment: Moment | undefined;
@@ -464,7 +466,8 @@ export function mountWorld(
   function draw(now: number) {
     frame = 0;
     if (!visible || doc.hidden || closed || !w || !h) return;
-    const dt = T.MathUtils.clamp((now - last) / 1000, 0, 0.1);
+    const elapsedMs = now - last;
+    const dt = T.MathUtils.clamp(elapsedMs / 1000, 0, 0.1);
     if (fence) {
       if (gl.clientWaitSync(fence, 0, 0) === WebGL2RenderingContext.TIMEOUT_EXPIRED) {
         schedule();
@@ -472,6 +475,13 @@ export function mountWorld(
       }
       gl.deleteSync(fence);
       fence = null;
+      // An overloaded GPU can consume every paint with back-to-back draws.
+      // Leave one overview interval for input before submitting the next frame.
+      if (!streetView && elapsedMs > 2 * overviewInterval) yieldUntil = now + overviewInterval;
+    }
+    if (!streetView && now < yieldUntil) {
+      schedule();
+      return;
     }
     neutral = false;
     if (streetView) {
@@ -482,7 +492,7 @@ export function mountWorld(
     const moving = aim.distanceTo(target) + Math.abs(span - width) > 0.003;
     const replayWalking =
       replayMoment && !paused && !stale && [...detailed.keys()].some(residentsInReplay.walking);
-    if (!changed && !moving && !replayWalking && !liveWalking && dt < 1 / 14) {
+    if (!changed && !moving && !replayWalking && !liveWalking && elapsedMs < overviewInterval) {
       schedule();
       return;
     }
