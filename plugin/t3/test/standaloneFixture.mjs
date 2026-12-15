@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { gunzipSync } from 'node:zlib';
-import { checkoutAddon, engineResourceDirectory, nativeAddon } from './engineResources.mjs';
+import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
 
 const source = resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -43,7 +42,6 @@ const boundaryHookUrl = 'data:text/javascript;base64,' + Buffer.from(boundaryHoo
 
 export async function installStandalone(scratch, { withAddon = true } = {}) {
   const resources = withAddon && engineResourceDirectory();
-  const compressed = resources && await readFile(join(resources, 'engine.node.gz'));
   const root = join(scratch, 'standalone');
   const plugin = join(root, 'plugin/t3');
   const addon = checkoutAddon(root);
@@ -61,8 +59,8 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     cp(dirname(require.resolve('effect/package.json')), join(modules, 'effect'),
       { recursive: true, dereference: true }),
-    withAddon && (compressed
-      ? writeFile(addon, gunzipSync(compressed))
+    withAddon && (resources
+      ? stageFixtureAddon(resources, addon)
       : copyFile(nativeAddon, addon)),
   ]);
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
