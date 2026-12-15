@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 
@@ -72,7 +73,7 @@ function fixtureMetadata(root, statement, ...args) {
   }
 }
 
-function monitorWorker(ready, checkpointHeld, mode, pages) {
+function monitorWorker({ awaitChange, checkpointHeld, pages = [] }) {
   return (infrastructure, { FeatureProjectWorkers }) => Layer.effectContext(
     Effect.gen(function* () {
       const context = yield* Layer.build(infrastructure);
@@ -91,8 +92,7 @@ function monitorWorker(ready, checkpointHeld, mode, pages) {
                   removal: page.items.find(item => item.threadId === moved && item.membership === 'removed')?.sequence ?? null,
                 });
               }))),
-              awaitChange: cursor => Deferred.succeed(ready.get(binding.projectId), cursor).pipe(
-                Effect.andThen(evidence.awaitChange(cursor))),
+              awaitChange: cursor => awaitChange(binding.projectId, cursor, evidence.awaitChange(cursor)),
             };
           },
           projectStorage: {
@@ -100,7 +100,7 @@ function monitorWorker(ready, checkpointHeld, mode, pages) {
             writer: {
               commit: (collection, request) => Effect.gen(function* () {
                 const checkpoint = request.changes.find(change => change.key === 'checkpoint');
-                if (mode === 'interrupt' && collection === 'execution' && checkpoint?.value.cursor &&
+                if (checkpointHeld && collection === 'execution' && checkpoint?.value.cursor &&
                     JSON.parse(checkpoint.value.cursor).projectId === b) {
                   yield* Deferred.succeed(checkpointHeld, checkpoint.value.cursor);
                   return yield* Effect.never;
@@ -120,7 +120,11 @@ async function child(root, mode) {
   const ready = new Map(projectIds.map((id, index) => [id, channels[index]]));
   const held = await Effect.runPromise(Deferred.make());
   const pages = [];
-  const host = await fixtureHost(undefined, b, release, root, monitorWorker(ready, held, mode, pages));
+  const host = await fixtureHost(undefined, b, release, root, monitorWorker({
+    pages,
+    checkpointHeld: mode === 'interrupt' ? held : undefined,
+    awaitChange: (projectId, cursor, wait) => Deferred.succeed(ready.get(projectId), cursor).pipe(Effect.andThen(wait)),
+  }));
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     const workers = yield* host.Workers.FeatureProjectWorkers;
@@ -192,6 +196,73 @@ if (process.send) {
   await child(process.argv[2], process.argv[3]);
   process.disconnect();
 } else {
+  test('installed workers catch a write between reading and waiting, then unload idle peers', {
+    skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
+    timeout: 45_000,
+  }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'td-installed-worker-wake-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const [peerWaiting, beforeWait, resume, caughtUp] = await Effect.runPromise(
+      Effect.all([Deferred.make(), Deferred.make(), Deferred.make(), Deferred.make()]),
+    );
+    const waits = [];
+    const settled = [];
+    const monitor = monitorWorker({
+      awaitChange: (projectId, cursor, wait) => Effect.gen(function* () {
+        waits.push(projectId);
+        if (projectId === b && (yield* Deferred.succeed(beforeWait, cursor))) {
+          // The checkpoint is durable. Commit before subscribing so the
+          // cursor must catch the write even if the notification was missed.
+          yield* Deferred.await(resume);
+          return yield* wait;
+        }
+        const pending = yield* wait.pipe(
+          Effect.onExit(exit => Effect.sync(() => settled.push({ projectId, exit }))),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        assert.equal(pending.pollUnsafe(), undefined);
+        yield* Deferred.succeed(projectId === a ? peerWaiting : caughtUp, cursor);
+        return yield* Fiber.join(pending);
+      }),
+    });
+    const host = await fixtureHost(t, b, await installedRelease(), root, monitor);
+    await host.run(Effect.gen(function* () {
+      for (const projectId of [a, b]) yield* host.createProjectAt(projectId, host.workspaceRoot);
+    }), host.infrastructure);
+    await host.run(Effect.gen(function* () {
+      const initial = yield* Deferred.await(beforeWait);
+      const peer = yield* Deferred.await(peerWaiting);
+      assert.equal(readRecords(root, b).checkpoint.cursor, initial);
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [host.threadCreated(scope(host, b, 'arrived-before-wait'))] });
+      yield* Deferred.succeed(resume, undefined);
+      const next = yield* Deferred.await(caughtUp);
+      assert.notEqual(next, initial);
+      const records = readRecords(root, b);
+      assert.equal(records.checkpoint.cursor, next);
+      assert.ok(records['thread/arrived-before-wait']);
+      assert.equal(readRecords(root, a).checkpoint.cursor, peer);
+      assert.deepEqual(settled, []);
+    }));
+    assert.deepEqual(waits.sort(), [a, b, b]);
+    // Closing the binding races scope interruption. Both paths must settle
+    // the outstanding read, and neither may report another change.
+    assert.deepEqual(settled.map(row => row.projectId).sort(), [a, b]);
+    for (const { exit } of settled) {
+      assert.equal(exit._tag, 'Failure');
+      assert.ok(exit.cause.reasons.length);
+      for (const reason of exit.cause.reasons) {
+        if (reason._tag === 'Interrupt') continue;
+        assert.equal(reason._tag, 'Fail');
+        assert.equal(reason.error._tag, 'FeatureEvidenceError');
+        assert.equal(reason.error.reason, 'stale');
+      }
+    }
+    const { plugins } = JSON.parse(await readFile(join(store, 'lock.json'), 'utf8'));
+    const inventory = plugins.find(entry => entry.pluginId === pluginId).inventorySha256;
+    assert.deepEqual(await readdir(join(root, 'test-home/userdata/plugin-artifacts/leases', inventory)), []);
+  });
+
   test('installed worker recovers from process loss after a partial evidence publication', {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
     timeout: 90_000,
