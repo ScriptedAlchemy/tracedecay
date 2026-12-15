@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { beam, disc, group, shape, tau, v } from './models.ts';
 import { brush, paper } from './paint.ts';
-import { bank, river, stairs, terrace, upper } from './springRoutes.ts';
+import { bank, millSteps, river, stairs, terrace, upper } from './springRoutes.ts';
 import { springHills } from './springLandscape.ts';
 import { glowPost, stone } from './springRiver.ts';
 import { springLighthouse } from './springLighthouse.ts';
@@ -315,14 +315,14 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
   for (const [x, y, z, scale, pink] of [
     [-3.69, 0, 1.48, 1.25, 1],
     [-3.38, 0, -5.42, 1.29, 0], [-4.7, 0, -11.6, 1.28, 1], [-6.8, 0, -9.8, 1.47, 0],
-    [-9.5, terrace, -19.6, 0.87, 0], [5.7, 0, -22.1, 0.94, 0],
+    [-9.02, terrace, -19.6, 0.72, 0], [5.7, 0, -22.1, 0.94, 0],
     [6.52, 0, -20.1, 0.7, 1], [17.38, 0, -12, 1.45, 1],
     [15.76, 0, -19, 1.15, 0], [16.3, 0, -4.8, 1.23, 0], [14.5, 0, -2.34, 0.84, 0],
   ] as const) tree(x, y, z, scale, !!pink);
 
   for (const [x, z, width, depth] of [
     [27, -10, 1.4, 17], [19, -23, 2.8, 1.6], [16.65, 3.7, 2.5, 1.3],
-    [-18.5, -7, 2.5, 13], [-7, 2.1, 2.4, 3.5], [-5, -12.8, 2.7, 2.1],
+    [-18.5, -7, 2.5, 13], [-7, -.6, 2.3, 2.2], [-5, -12.8, 2.7, 2.1],
   ] as const) {
     shape(parent, crown, '#719046', x, -0.08, z, width, 0.23, depth);
     for (let j = 0; j < 110; j++) {
@@ -457,16 +457,17 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
 
   // Garden walls frame the stair flights, stepped back on the east
   // side to leave the diagonal glasshouse lane clear.
-  for (const high of [false, true]) {
+  stairGarden(0, false);
+  stairGarden(upper.x, true);
+  function stairGarden(center: number, high: boolean) {
     const flight = high ? upper : stairs;
-    const center = high ? upper.x : 0;
     const floor = high ? terrace : 0;
     for (const side of [-1, 1]) {
-      for (let j = !high && side > 0 ? 1 : 0; j < flight.count / 4; j++) {
+      for (let j = center === 0 && side > 0 ? 1 : 0; j < flight.count / 4; j++) {
         const depth = stairs.depth * 4;
         const z = -flight.first - depth * (j + 0.5);
         const y = (j + 1) * stairs.height * 4;
-        const width = high ? 0.77 : side < 0 ? 1.35 : 0.68;
+        const width = high || center === millSteps ? 0.77 : side < 0 ? 1.35 : 0.68;
         const x = center + side * (1.4 + width / 2);
         const retaining = group(parent, x, floor, z);
         retaining.name = 'stair-garden';
@@ -501,6 +502,16 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     const flake = shape(parent, petal, i % 3 ? '#ffa2b2' : '#fff3d3', x,
       0.005 + (i % 7 ? 0 : 1.9 * r()), z, 0.023, 0.005, 0.037);
     flake.rotation.y = r() * tau;
+  }
+  stairGarden(millSteps, false);
+  stairGarden(millSteps, true);
+  // A low flowering verge follows the outside of the bend below the mill.
+  for (let i = 0; i < 45; i++) {
+    const z = 4.6 - i * .34;
+    const x = -14.65 + Math.max(0, z) * .52 + .28 * Math.sin(i * .48);
+    const size = .54 + .22 * r();
+    shape(parent, crown, greens[i % 4]!, x, -.06, z, size, size * .73, .58);
+    if (i % 2 === 0) flowers(x + .16, size * .57, z, .88, i);
   }
 }
 

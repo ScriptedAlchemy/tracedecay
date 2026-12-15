@@ -22,7 +22,7 @@ it('walks from the shared square to every doorstep and back without crossing ope
     const road = coastalRoute(key);
     let pose: WalkPose = { path: key, side: 0, distance: 0, facing: 1 };
     for (const direction of [1, -1]) {
-      for (let i = 0; i < 640; i++) {
+      for (let i = 0; i < Math.ceil(road.length * 60 / 0.235) + 1; i++) {
         const next = advance(road, pose, direction, 0, 1 / 60);
         if (pose === next) break;
         const { at } = road.position(next);
@@ -55,15 +55,15 @@ it('keeps feet on the actual masonry arch, hall steps and timber wharf', () => {
   for (const key of ['hall', 'pier', 'observatory', 'mill', 'forge'] as const) {
     const road = coastalRoute(key);
     const surfaces = new Set<number>();
-    for (let i = 0; i <= 250; i++) {
+    for (const side of key === 'mill' ? [-.02, 0, .02] : [0]) for (let i = 0; i <= 250; i++) {
       const distance = road.length * i / 250;
-      const { at } = road.position({ path: key, side: 0, distance, facing: 1 });
-      if (key === 'hall' || key === 'forge' || key === 'mill' ? -at.z < stairs.first : key === 'pier' ? at.x <= bank(-5.7) :
+      const { at } = road.position({ path: key, side, distance, facing: 1 });
+      if (key === 'mill' ? distance * 16 < 6.2 : key === 'hall' || key === 'forge' ? -at.z < stairs.first : key === 'pier' ? at.x <= bank(-5.7) :
         distance < road.near || distance > road.far) continue;
       ray.set(at.clone().add(v(0, 0.2, 0)), v(0, -1, 0));
       const hit = ray.intersectObject(town)[0];
       expect(hit, key + ' ' + i).toBeDefined();
-      expect(Math.abs(hit!.point.y - at.y), key + ' ' + i).toBeLessThan(0.035);
+      expect(Math.abs(hit!.point.y - at.y), key + ' ' + i + ' side ' + side).toBeLessThan(0.035);
       surfaces.add(at.y);
     }
     if (key === 'forge' || key === 'mill') expect(Math.max(...surfaces)).toBeCloseTo(summit);
@@ -419,6 +419,15 @@ it('keeps all moored vessels in the default overlook on wide and narrow panels',
     camera.position.set(x, y, z);
     camera.rotation.set(pitch, -angle, 0, 'YXZ');
     camera.updateMatrixWorld();
+    if (aspect >= 1.6) {
+      const mill = coastalRoute('mill');
+      const gate = mill.position({ path: 'mill', side: 0, distance: mill.length, facing: 1 }).at;
+      for (const landmark of [gate, v(), v((river.left + river.right) / 2, 0, river.crossing)]) {
+        const p = landmark.project(camera);
+        expect(Math.abs(p.x)).toBeLessThan(1);
+        expect(Math.abs(p.y)).toBeLessThan(.83);
+      }
+    }
     for (const boat of fleet.children) {
       const box = new Box3().setFromObject(boat, true);
       for (const a of [box.min, box.max]) for (const b of [box.min, box.max]) for (const c of [box.min, box.max]) {
@@ -465,4 +474,26 @@ it.each([17, 116, 9041, 13773])('keeps the tracking camera clear of the garden b
   }
   dispose(garden);
   expect([...obscured]).toEqual([]);
+});
+
+it('keeps the walker visible around the mill bend and up both flights', () => {
+  const garden = new Group();
+  springGarden(garden, 17);
+  upperSteps(garden, 17, new MeshBasicMaterial());
+  batch(garden, 12);
+  garden.updateMatrixWorld(true);
+  const road = coastalRoute('mill');
+  const ray = new Raycaster();
+  const blocked = new Set<number>();
+  for (const side of [-.02, 0, .02]) for (let i = 0; i <= 150; i++) {
+    const { at, yaw } = road.position({ path: 'mill', side, distance: road.length * i / 150, facing: 1 });
+    const { x, y, z } = coastalCamera(at, yaw, 1.6);
+    ray.ray.origin.set(x, y, z);
+    ray.far = ray.ray.direction.subVectors(at.add(v(0, 1, 0)), ray.ray.origin).length();
+    ray.ray.direction.normalize();
+    ray.near = .055;
+    if (ray.intersectObject(garden).length) blocked.add(i);
+  }
+  dispose(garden);
+  expect([...blocked]).toEqual([]);
 });
