@@ -1,4 +1,4 @@
-import type { Group } from 'three';
+import { BoxGeometry, IcosahedronGeometry, type Group } from 'three';
 import { avenue, laneSpacing, streetHeight } from './coastalDistrict.ts';
 import { box, disc, group, shape, tau } from './models.ts';
 import { surface } from './surfaces.ts';
@@ -72,5 +72,53 @@ export function streetOrchard(parent: Group, seed: number, lane: number, start: 
     bed(terrace, Math.floor(random() * 0x100000000), 4.92, 4.4, lift, i % 3 === 0);
     const upper = group(terrace, 0, 0, -2.92);
     bed(upper, Math.floor(random() * 0x100000000), 4.92, 1.46, lift + .64, i % 3 === 1);
+  }
+}
+
+// Long approaches between surveyed streets have no addresses here. Plant
+// the verge without creating a building, agent, graph edge or destination.
+const block = new BoxGeometry();
+const sprig = new IcosahedronGeometry(1);
+block.userData.shared = sprig.userData.shared = true;
+export function flowerFields(parent: Group, seed: number, lane: number, start: number) {
+  const random = brush(seed ^ Math.imul(lane, 0x71c3));
+  const flowers = ['#f28cab', '#ffbb52', '#efe3bc', '#c498ee'];
+  const petal = flowers[Math.floor(random() * flowers.length)]!;
+  const bank = group(parent, avenue, 0, lane - start);
+  bank.name = 'avenue-garden';
+  for (const side of [-1, 1]) {
+    // Stagger the two banks. The eastern beds finish before the hillside rises.
+    const rows = side < 0 ? 3 : 2;
+    const inset = 2 + random() * .65;
+    for (let i = 0; i < rows; i++) {
+      const z = (i - (rows - 1) / 2) * 3;
+      const y = streetHeight(lane + z - laneSpacing / 2) + .28 + i * .14;
+      const length = (side < 0 ? 9 : 3) + random() * 1.5;
+      const x = side * (inset + length / 2);
+      const bed = group(bank, x, y, z);
+      shape(bed, block, '#88694f', 0, -.53, 0, length, 1, 2.36);
+      shape(bed, block, '#70933d', 0, -.04, 0, length + .06, .13, 2.4);
+      for (let j = 0; j < 3; j++) {
+        const tint = stone[Math.floor(random() * stone.length)]!;
+        shape(bed, block, tint, -side * length / 2, -.37, (j - 1) * .8, .29, .86, .78);
+      }
+      shape(bed, block, '#e2c49b', -side * length / 2, .09, 0, .39, .14, 2.48);
+      const count = Math.ceil(length / .85);
+      for (let j = 0; j < count; j++) {
+        const at = length * ((j + .5) / count - .5);
+        shape(bed, block, j % 2 ? '#9d816b' : '#b1977b', at, -.36, -1.18,
+          length / count - .01, .84, .23);
+        for (const row of [-.54, .54]) {
+          const h = .29 + random() * .2;
+          const leaf = shape(bed, sprig, random() < .5 ? '#496f39' : '#658c32',
+            at, .06, row, .56, h, .59);
+          leaf.rotation.y = random() * tau;
+          for (const offset of [-.18, .18]) {
+            shape(bed, sprig, random() < .19 ? '#fff2cb' : petal, at + offset,
+              h * .78 + .05, row + random() * .36 - .18, .22, .16, .21);
+          }
+        }
+      }
+    }
   }
 }

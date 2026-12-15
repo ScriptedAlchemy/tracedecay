@@ -156,3 +156,26 @@ it('replaces a vacant orchard across a section boundary with the newly surveyed 
     close();
   }
 });
+
+it('grows low flower terraces beside the avenue and yields the land to a surveyed street', () => {
+  const { scene, streets, site, focus, down, paving, close } = walk(12);
+  try {
+    const lane = 78;
+    focus(lane);
+    const gardens = () => scene.getObjectsByProperty('name', 'avenue-garden')
+      .filter(garden => garden.getWorldPosition(v()).z === lane);
+    expect(gardens()).toHaveLength(1);
+    for (const side of [-1, 1]) {
+      const flowers = down(avenue + side * 4, lane - 1);
+      expect(flowers!.point.y).toBeGreaterThan(streetHeight(lane) - .1);
+      expect((down(avenue + side * .55, lane)?.object as T.Mesh).material).toBe(paving);
+    }
+    const next = { ...site, lane, y: streetHeight(lane), z: site.z + lane - site.lane };
+    streets.update([departingLane(site), { ...departingLane(next), key: 'survey' }], []);
+    focus(lane);
+    expect(gardens()).toHaveLength(0);
+    expect((down(site.x, lane)?.object as T.Mesh).material).toBe(paving);
+  } finally {
+    close();
+  }
+});

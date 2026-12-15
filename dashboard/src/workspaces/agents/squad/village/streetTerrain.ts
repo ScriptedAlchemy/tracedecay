@@ -5,7 +5,7 @@ import { brush } from './paint.ts';
 import { region } from './region.ts';
 import { glowPost } from './springRiver.ts';
 import { river } from './springRoutes.ts';
-import { streetOrchard } from './streetOrchard.ts';
+import { flowerFields, streetOrchard } from './streetOrchard.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
 import { foliage } from './town.ts';
@@ -106,6 +106,8 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
     const lane = start + middle;
     const left = lanes.get(lane);
     const orchard = lane >= mouth + 6 && (left !== undefined || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
+    const fields = !orchard && lane >= mouth + laneSpacing;
+    if (fields) flowerFields(orchards, seed, lane, start);
     if (orchard) streetOrchard(orchards, seed, lane, start, left !== undefined);
     for (const side of [-1, 1]) {
       if (side > 0 && lane < mouth + 6) continue;
@@ -114,12 +116,13 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       const random = brush(seed ^ Math.imul(lane * side, 2654435761));
       const edge = side < 0 && left !== undefined ? Math.floor((left - margin - eastEdge) / 2) : 0;
       const row = middle + Math.floor(random() * 5) - 2;
-      const col = edge + side * (3 + Math.floor(random() * 4));
+      const col = edge + side * ((fields ? side < 0 ? 9 : 5 : 3) + Math.floor(random() * 4));
       const stamp = Math.floor(random() * 0x100000000);
       const tree = streetTree(garden, land.tree, stamp, foliage[land.crowns[stamp % 4]!]!);
       tree.scale.setScalar(0.8 + random() * 0.65);
       tree.position.fromArray(positions, 3 * (row * columns + col - west));
       tree.position.y -= 0.09;
+      if (fields) continue;
       // Low clusters follow the same bank without projecting over the footpath.
       for (const dz of [-3, 3]) {
         const shrub = streetTree(garden, 0, stamp + dz, foliage[dz < 0 ? 0 : 3]!);
