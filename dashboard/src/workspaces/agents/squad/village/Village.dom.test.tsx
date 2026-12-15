@@ -736,6 +736,11 @@ it.each([false, true])('updates an open issue as residents arrive (partial list 
   click('Explore open issues');
   const caption = () => container.querySelector('.td-town-destination')?.textContent;
   await waitFor(() => expect(caption()).toContain('No link observed in loaded residents'));
+  click('Explore');
+  const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Visit issue or pull request' });
+  expect(picker.value).toBe(issue.id);
+  expect(picker.selectedOptions[0]?.parentElement?.getAttribute('label')).toBe('Orchard · No link observed in loaded residents');
+  click('Close Explore');
   const issuePanel = container.querySelector('.td-town-destination');
   rerender(<Village {...props} projectWork={projectWork} stale />);
   expect(caption()).toContain('Stale');

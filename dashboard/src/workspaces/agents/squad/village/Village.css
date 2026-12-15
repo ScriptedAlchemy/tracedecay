@@ -360,6 +360,11 @@
   border-color: #ffe7ad;
   white-space: nowrap;
 }
+.td-town .td-town-pin small {
+  display: block;
+  color: #9af5e1;
+  font-size: inherit;
+}
 .td-town .td-town-label[aria-pressed='true'] {
   max-width: min(56%, 230px);
 }

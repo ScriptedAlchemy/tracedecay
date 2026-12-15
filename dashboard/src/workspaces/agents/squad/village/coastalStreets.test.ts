@@ -58,6 +58,28 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
       if (Math.abs(x) !== .14 && y !== .31 && y !== .55) expect(distance, point).toBeCloseTo(.7, 3);
     }
   }
+  const original = sites.map(site => scene.getObjectByName(site.key)!.matrixWorld.toArray());
+  expect(scene.getObjectByName('changed-file-flag')).toBeUndefined();
+  const changed = entries.map((entry, index) => index === 0 || index === 3 ? { ...entry, changed: 1 } : entry);
+  street.update(districtPlaces([], { checkoutId: 'root', total: entries.length, entries: changed, largest: [] }), []);
+  street.focus(center, '');
+  for (const [index, site] of sites.entries()) {
+    const house = scene.getObjectByName(site.key)!;
+    house.updateMatrixWorld(true);
+    expect(house.matrixWorld.toArray()).toEqual(original[index]);
+    const banner = house.getObjectByName('changed-file-flag');
+    expect(!!banner).toBe(index === 0 || index === 3);
+    if (banner) {
+      const bounds = new T.Box3().setFromObject(banner.parent!);
+      expect(bounds.isEmpty()).toBe(false);
+      expect(bounds.min.x).toBeGreaterThan(site.x - 2.5);
+      expect(bounds.max.x).toBeLessThan(site.x + 2.5);
+      expect(Math.min(Math.abs(bounds.min.z - site.lane), Math.abs(bounds.max.z - site.lane))).toBeGreaterThan(1);
+    }
+  }
+  street.update(sites, []);
+  street.focus(center, '');
+  expect(scene.getObjectByName('changed-file-flag')).toBeUndefined();
   const freed = vi.fn();
   for (const g of geometry) g.addEventListener('dispose', freed);
   street.focus(new T.Vector3(0, 0, 100), '');

@@ -100,6 +100,7 @@ export function GuidedWalk({
   const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view });
   const [routeCount, countRoutes] = useState(0);
   const selected = plots.find((p) => p.key === view.path);
+  const changed = selected?.entry?.changed;
   function sign(plot: Plot) {
     const rows = plot.entry && review.plots.get(plot.entry.path);
     return rows ? `⚠ ${plot.label} · ${warningLabel(rows)}` : plot.label;
@@ -494,7 +495,9 @@ export function GuidedWalk({
             </select>
           </label>
         ) : <strong title={selected?.key}>{selected && sign(selected)}</strong>}
-        <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths</small>
+        <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
+          {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
+        </small>
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' ? <>
             <small>Following {follow.name}</small>
