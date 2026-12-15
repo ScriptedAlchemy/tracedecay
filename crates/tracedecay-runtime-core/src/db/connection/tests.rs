@@ -43,10 +43,8 @@ macro_rules! assert_retained_purpose_adapter_blocks_one_client {
     }};
 }
 
-#[cfg(feature = "remote-brain")]
 struct PurposeTestRemoteKeyring(Arc<tracedecay_rusqlite_runtime::remote::RemoteSpoolKeyV1>);
 
-#[cfg(feature = "remote-brain")]
 impl tracedecay_rusqlite_runtime::remote::RemoteSpoolKeyringV1 for PurposeTestRemoteKeyring {
     fn active_key(
         &self,
@@ -68,7 +66,6 @@ impl tracedecay_rusqlite_runtime::remote::RemoteSpoolKeyringV1 for PurposeTestRe
     }
 }
 
-#[cfg(feature = "remote-brain")]
 fn purpose_test_remote_keyring()
 -> Arc<dyn tracedecay_rusqlite_runtime::remote::RemoteSpoolKeyringV1> {
     Arc::new(PurposeTestRemoteKeyring(Arc::new(
@@ -1048,7 +1045,6 @@ async fn authorized_scope_set_storage_retains_one_issuing_client_until_all_clone
     assert_retained_purpose_adapter_blocks_one_client!(owner, control, database, storage);
 }
 
-#[cfg(feature = "remote-brain")]
 #[tokio::test]
 async fn remote_storage_factories_validate_and_retain_one_issuing_client() {
     let temp = tempfile::tempdir().unwrap();
@@ -1276,13 +1272,11 @@ async fn read_only_owner_issuance_preserves_the_published_access_policy() {
             .is_err()
     );
     assert!(database.authorized_scope_set_storage().is_err());
-    #[cfg(feature = "remote-brain")]
     assert!(
         database
             .remote_storage(purpose_test_remote_keyring())
             .is_err()
     );
-    #[cfg(feature = "remote-brain")]
     assert!(
         database
             .provision_remote_storage(

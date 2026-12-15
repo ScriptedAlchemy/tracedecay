@@ -1,0 +1,31 @@
+[package]
+name = "tracedecay-process-resources"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license = "MIT"
+repository = "https://github.com/ScriptedAlchemy/tracedecay"
+description = "Process-wide resident memory and background CPU admission for TraceDecay"
+
+[dependencies]
+sysinfo.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracedecay-domain = { path = "../tracedecay-domain" }
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.7"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

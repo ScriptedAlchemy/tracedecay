@@ -641,7 +641,7 @@ mod allocation_tests {
 
     use tracedecay_code_extraction::ImportReexportScopeV1;
 
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         ProcessResidentMemoryV1, ProcessResidentSampleV1, ResidentMemoryComponentIdV1,
         ResidentMemoryPressureV1,
     };

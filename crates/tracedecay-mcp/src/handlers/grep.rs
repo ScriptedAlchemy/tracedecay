@@ -11,10 +11,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::Value;
+use tracedecay_code_index::MAX_INTERACTIVE_SOURCE_BYTES;
 use tracedecay_code_index::graph_projection::CodeGraphSymbolSummaryV1;
 use tracedecay_code_index::grep_search::{
-    GrepScanOmissionsV1, GrepSearchHit, GrepSearchQuery, MAX_INTERACTIVE_SOURCE_BYTES,
-    MAX_LINE_BYTES, search_tree_with_cancel,
+    GrepScanOmissionsV1, GrepSearchHit, GrepSearchQuery, MAX_LINE_BYTES, search_tree_with_cancel,
 };
 use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1};
 use tracedecay_contracts::retrieval::{

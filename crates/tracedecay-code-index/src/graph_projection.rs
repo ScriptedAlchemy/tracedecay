@@ -25,7 +25,7 @@ use tracedecay_graph_db::{
     GraphRelationKind, GraphServingEnginePin, GraphWatermark, MAX_VERIFIED_GENERATION_RELATIONS,
     NeverCancelled, SourceGeneration, VerifiedGraphSnapshot,
 };
-use tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1;
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 mod builder;
 mod interactive;

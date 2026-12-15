@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use sha2::{Digest, Sha256};
 use tracedecay_domain::{

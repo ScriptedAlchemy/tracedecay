@@ -21,7 +21,7 @@ tracedecay-contracts = { path = "../tracedecay-contracts" }
 # The admitted graph handle wraps the interactive reader. Move-symbol import
 # analysis needs the Rust grammar so `try_language("rust")` is registered.
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false, features = ["lite"] }
-tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false }
+tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["live-source"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-graph-query = { path = "../tracedecay-graph-query" }

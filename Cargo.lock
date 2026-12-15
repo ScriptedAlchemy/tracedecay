@@ -6008,6 +6008,7 @@ dependencies = [
  "tracedecay-domain",
  "tracedecay-graph-db",
  "tracedecay-privacy",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
  "tracedecay-store",
@@ -6301,7 +6302,7 @@ dependencies = [
  "tracedecay-domain",
  "tracedecay-memory-ranking",
  "tracedecay-privacy",
- "tracedecay-runtime-core",
+ "tracedecay-process-resources",
 ]
 
 [[package]]
@@ -6659,6 +6660,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracedecay-process-resources"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mach2",
+ "sysinfo",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracedecay-domain",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tracedecay-project"
 version = "1.0.0-beta.139"
 dependencies = [
@@ -6740,7 +6756,6 @@ dependencies = [
  "gix",
  "hex",
  "libc",
- "mach2",
  "reflink-copy",
  "rusqlite",
  "serde",
@@ -6755,6 +6770,7 @@ dependencies = [
  "tracedecay-domain",
  "tracedecay-graph-db",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-rusqlite-runtime",
  "tracedecay-store",
  "tracing",

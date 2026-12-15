@@ -22,9 +22,9 @@ use tracedecay_domain::{
     SymbolOccurrenceId, TestAttributionEvidenceClassV1, UtcMicros, ValidatedCodeFileV1, WorktreeId,
     canonical_sha256,
 };
-use tracedecay_runtime_core::resident_memory::{
-    ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1, ResidentMemoryOperationV1,
-    ResidentMemoryReconstructionDemandV1,
+use tracedecay_process_resources::resident_memory::{
+    ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
+    ResidentMemoryComponentIdV1, ResidentMemoryOperationV1, ResidentMemoryReconstructionDemandV1,
 };
 
 use super::{
@@ -546,7 +546,7 @@ impl ConstructionMemoryV1 {
                 CodeIndexProductionErrorV1::Contract("construction charge overflowed".to_owned())
             })?;
             let retained_bytes = self.charged_bytes;
-            let refused = |error: tracedecay_runtime_core::resident_memory::ResidentMemoryAdmissionFailureV1| {
+            let refused = |error: ResidentMemoryAdmissionFailureV1| {
                 tracing::trace!(prior_charged_bytes = retained_bytes, attempted_bytes = bytes,
                     additional_bytes = additional.get(), %error,
                     "construction admission refused");

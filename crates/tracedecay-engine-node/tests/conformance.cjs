@@ -108,6 +108,20 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   engine.close();
 });
 
+test('supplied sources produce symbols across the lite, medium and full grammar tiers', async t => {
+  const engine = new CodeEngine('fixture.grammars', 'fixture.worktree');
+  t.after(() => engine.close());
+  await engine.index([
+    { path: 'package.json', source: '{"name":"fixture"}\n' },
+    { path: 'worker.rb', source: 'def greet\n  42\nend\n' },
+    { path: 'Sample.hs', source: 'module Sample where\nproject x = x\n' },
+  ]);
+  const { symbols } = await engine.facts();
+  for (const [path, name] of [['package.json', 'name'], ['worker.rb', 'greet'], ['Sample.hs', 'project']]) {
+    assert.ok(symbols.some(row => row.path === path && row.name === name), path);
+  }
+});
+
 test('admission rejects invalid and oversized source rosters', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());

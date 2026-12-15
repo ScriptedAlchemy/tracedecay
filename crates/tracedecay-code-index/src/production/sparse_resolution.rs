@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
 use std::sync::{Arc, Mutex};
-use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_code_extraction::{
     ImportModuleKindV1, ImportNamespaceV1, ImportReexportScopeV1, TypeScriptTypeRowV1,

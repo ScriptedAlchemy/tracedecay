@@ -48,7 +48,7 @@ walkdir.workspace = true
 
 tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
-tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false }
+tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["live-source"] }
 tracedecay-code-index-retention = { path = "../tracedecay-code-index-retention" }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-global-db = { path = "../tracedecay-global-db" }
