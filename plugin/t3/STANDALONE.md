@@ -51,6 +51,10 @@ Impact returns the four newest decisions for the selected path and sets `more`
 when older decisions exist. Standalone decisions have a null `threadId`. The
 host records the authoring thread and can include linked pull request checks.
 
+If another writer holds the history lock, saving or adopting a decision returns
+`{"state":"conflict"}` and exits with status 1. Read the history again before
+retrying. A refused write leaves the revision unchanged.
+
 Older histories identify a checkout only by path. A read that finds these records
 returns `incompatible`. Verify the records belong to this repository before
 adopting them. Set `CHECKOUT` to the main checkout for the shared sequence, then
@@ -219,7 +223,7 @@ and `reason` across both compositions. Standalone defines its own error class.
 | `unavailable` | A missing checkout, a closed reader, or evidence the reader cannot supply |
 | `invalid-record` | A stored decision that fails validation or belongs to another path or revision |
 | `incompatible` | Checkout-local history that has not been adopted |
-| `conflict` | Another writer advanced the project revision during a save |
+| `conflict` | Another writer holds the history lock or advanced the project revision during a save |
 
 An impact path that fails the shared schema throws a `SchemaError`. Saving without
 `--history`, or while the source is not indexed, fails with a plain `Error`.
