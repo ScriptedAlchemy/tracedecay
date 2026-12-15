@@ -12,9 +12,9 @@ use tracedecay_global_db::configuration::GlobalDbConfigurationControlStore;
 use tracedecay_global_db::configuration::registry::ConfigurationRegistry;
 use tracedecay_global_db::configuration::resolver::{ConfigurationLayerV1, resolve_configuration};
 use tracedecay_hooks::{HookEventEnvelopeV2, HookEventV2, HookLifecyclePhaseV1, HookOrderingV1};
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_project::project::TraceDecayOpenOptions;
 use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_sessions::admission::HostAdmissionScope;
 
 use crate::handlers::hook_runtime::envelope::hook_now;

@@ -53,7 +53,7 @@ use tracedecay_code_index_runtime::code_index_scheduler::{
     CodeIndexWorktreeSchedulerV1, SharedCodeIndexBytePoolV1, scoped_code_index_store_root,
 };
 use tracedecay_daemon_identity::profile_identity;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessResidentSampleV1,
     RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1, ResidentMemoryPressureV1,
     detected_process_resident_memory_limit_v1,
@@ -265,11 +265,11 @@ fn assert_unverified_publication_state(
 fn pressure_from_sample(
     limit_bytes: u64,
 ) -> (
-    Arc<tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1>,
-    Arc<Mutex<tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1>>,
+    Arc<tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1>,
+    Arc<Mutex<tracedecay_process_resources::resident_memory::ProcessResidentSampleV1>>,
 ) {
     let sample = Arc::new(Mutex::new(
-        tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1 {
+        tracedecay_process_resources::resident_memory::ProcessResidentSampleV1 {
             resident_bytes: 0,
             unreclaimable_bytes: 0,
             swapped_bytes: 0,
@@ -278,7 +278,7 @@ fn pressure_from_sample(
     ));
     let sampled = Arc::clone(&sample);
     let pressure = Arc::new(
-        tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1::with_sampler(
+        tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1::with_sampler(
             std::num::NonZeroU64::new(limit_bytes).expect("nonzero pressure limit"),
             Arc::new(move || Some(*sampled.lock().expect("resident sample"))),
         ),
@@ -287,11 +287,11 @@ fn pressure_from_sample(
 }
 
 fn set_sample(
-    sample: &Mutex<tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1>,
+    sample: &Mutex<tracedecay_process_resources::resident_memory::ProcessResidentSampleV1>,
     unreclaimable_bytes: u64,
 ) {
     *sample.lock().expect("resident sample") =
-        tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1 {
+        tracedecay_process_resources::resident_memory::ProcessResidentSampleV1 {
             resident_bytes: unreclaimable_bytes,
             unreclaimable_bytes,
             swapped_bytes: 0,
@@ -2340,7 +2340,7 @@ async fn sealed_publication_refuses_over_the_resident_memory_watermark() {
     // rereads its last publication admits the build.
     let limit_bytes = 1024 * 1024 * 1024;
     let sample = Arc::new(Mutex::new(
-        tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1 {
+        tracedecay_process_resources::resident_memory::ProcessResidentSampleV1 {
             resident_bytes: 0,
             unreclaimable_bytes: 0,
             swapped_bytes: 0,
@@ -2353,7 +2353,7 @@ async fn sealed_publication_refuses_over_the_resident_memory_watermark() {
     let refuse = Arc::clone(&refuse_once_projecting);
     let over_limit = Arc::clone(&sampled_over_limit_while_projecting);
     let pressure = Arc::new(
-        tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1::with_sampler(
+        tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1::with_sampler(
             std::num::NonZeroU64::new(limit_bytes).expect("nonzero pressure limit"),
             Arc::new(move || {
                 if refuse.load(Ordering::Acquire)
@@ -2361,7 +2361,7 @@ async fn sealed_publication_refuses_over_the_resident_memory_watermark() {
                 {
                     over_limit.store(true, Ordering::Release);
                     return Some(
-                        tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1 {
+                        tracedecay_process_resources::resident_memory::ProcessResidentSampleV1 {
                             resident_bytes: limit_bytes,
                             unreclaimable_bytes: limit_bytes,
                             swapped_bytes: 0,
@@ -3110,8 +3110,9 @@ async fn concurrent_worktree_scopes_publish_with_one_corpus_build_and_bounded_rs
     }
 
     let _ = take_publication_projection_overlap_peak();
-    let rss_before = tracedecay_runtime_core::resident_memory::sampled_process_resident_bytes_v1()
-        .expect("Linux sampled RSS");
+    let rss_before =
+        tracedecay_process_resources::resident_memory::sampled_process_resident_bytes_v1()
+            .expect("Linux sampled RSS");
     let vm_hwm_before = process_vm_hwm_kib().expect("Linux VmHWM before publication");
     let rss_peak = Arc::new(AtomicU64::new(rss_before));
     let stop_sampler = Arc::new(AtomicBool::new(false));
@@ -3120,14 +3121,14 @@ async fn concurrent_worktree_scopes_publish_with_one_corpus_build_and_bounded_rs
     let sampler = std::thread::spawn(move || {
         while !sampler_stop.load(Ordering::Acquire) {
             if let Some(sample) =
-                tracedecay_runtime_core::resident_memory::sampled_process_resident_bytes_v1()
+                tracedecay_process_resources::resident_memory::sampled_process_resident_bytes_v1()
             {
                 sampler_peak.fetch_max(sample, Ordering::AcqRel);
             }
             std::thread::sleep(Duration::from_millis(25));
         }
         if let Some(sample) =
-            tracedecay_runtime_core::resident_memory::sampled_process_resident_bytes_v1()
+            tracedecay_process_resources::resident_memory::sampled_process_resident_bytes_v1()
         {
             sampler_peak.fetch_max(sample, Ordering::AcqRel);
         }
@@ -3167,8 +3168,9 @@ async fn concurrent_worktree_scopes_publish_with_one_corpus_build_and_bounded_rs
     // its build permit. This is the number #830 is about: the publishes do
     // not overlap, so anything here beyond one scope's served index is
     // publish-time memory that outlived its permit.
-    let rss_after = tracedecay_runtime_core::resident_memory::sampled_process_resident_bytes_v1()
-        .expect("Linux sampled RSS after publication");
+    let rss_after =
+        tracedecay_process_resources::resident_memory::sampled_process_resident_bytes_v1()
+            .expect("Linux sampled RSS after publication");
     let vm_hwm_after = process_vm_hwm_kib().expect("Linux VmHWM after publication");
     let peak_overlapping_projections = take_publication_projection_overlap_peak();
 
@@ -3427,7 +3429,7 @@ async fn catalog_builds_reserve_the_heap_they_hold() {
     use tracedecay_code_index::graph_projection::{
         CodeGraphProjectionError, CodeGraphProjectionStore, CodeGraphServingWarmthV1,
     };
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         ProcessResidentMemoryV1, ResidentMemoryPressureV1,
     };
 

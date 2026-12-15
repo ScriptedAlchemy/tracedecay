@@ -15,7 +15,7 @@ Verdicts, one per profile:
            profile and remain available after re-enabling the listener.
   blocked  disabling now would leave frames that only the Remote Brain
            transport can move or settle.
-  unknown  the status read is missing, partial or not the observed shape.
+  unknown  the status read is missing, incomplete or malformed.
 
 Exit status: 0 when every profile is unused or clear, 2 when any is blocked,
 3 when any is unknown (unknown wins over blocked).
@@ -155,6 +155,10 @@ def read_status(binary: str, data_dir: str | None) -> tuple[object | None, str |
 
 def evaluate(read: object) -> dict[str, object]:
     """Pure decision over one `remote status --json` value."""
+    # With neither a listener nor registered nodes or grants the daemon emits
+    # a unit variant. Reject extra fields that could conceal pending work.
+    if read == {"kind": "unconfigured"}:
+        return {"verdict": "unused", "reasons": ["Remote Brain is unconfigured"], "steps": []}
     if not isinstance(read, dict) or read.get("kind") != "observed":
         kind = read.get("kind") if isinstance(read, dict) else None
         return {"verdict": "unknown", "reasons": [f"status is not observed (kind={kind!r})"], "steps": []}

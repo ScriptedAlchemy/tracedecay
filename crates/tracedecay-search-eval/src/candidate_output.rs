@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1,
     ResidentMemoryOperationV1, detected_process_resident_memory_limit_v1,
 };
@@ -1334,7 +1334,7 @@ fn publish_scope_generation(
             .as_ref()
             .map_or(0, |guard| guard.reserved_bytes());
         if let Some(additional) = std::num::NonZeroU64::new(bytes.saturating_sub(held)) {
-            let refused = |error: tracedecay_runtime_core::resident_memory::ResidentMemoryAdmissionFailureV1| {
+            let refused = |error: tracedecay_process_resources::resident_memory::ResidentMemoryAdmissionFailureV1| {
                 CodeIndexProductionErrorV1::Publication(
                     CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(error.to_string()),
                 )

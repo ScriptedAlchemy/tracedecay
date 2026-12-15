@@ -36,15 +36,15 @@ use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore};
 use super::tsconfig::normalize;
 use super::{Diagnostic, is_diagnostic_level};
 use tracedecay_domain::errors::{Result, TraceDecayError};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, ResidentMemoryComponentIdV1,
+};
 use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_runtime_core::git::{
     GitCommandBounds, GitCommandError, bounded_command_output_with_resident_memory,
 };
 use tracedecay_runtime_core::native_runtime;
-use tracedecay_runtime_core::resident_memory::{
-    ProcessResidentMemoryV1, ResidentMemoryComponentIdV1,
-};
 
 /// Limit simultaneous compiler children as well as their background CPU demand.
 const MAX_CONCURRENT_COMPILERS: usize = 1;
@@ -658,9 +658,9 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::num::NonZeroU64;
-    use tracedecay_runtime_core::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1;
+    use tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1;
     #[cfg(unix)]
-    use tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1;
+    use tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1;
     #[cfg(unix)]
     use tracedecay_runtime_core::test_executable::write_executable_script;
 

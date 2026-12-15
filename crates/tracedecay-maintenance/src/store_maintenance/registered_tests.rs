@@ -13,10 +13,10 @@ use tracedecay_code_index_retention::code_index_generations::{
 };
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
 use tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime;
-use tracedecay_runtime_core::cancellation::CancellationToken;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
 };
+use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_runtime_core::storage::profile_sharded_data_root;
 
 use super::{

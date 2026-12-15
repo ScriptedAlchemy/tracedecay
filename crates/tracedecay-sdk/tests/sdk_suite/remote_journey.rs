@@ -1783,8 +1783,12 @@ fn replayed_observations_are_read_and_exported_without_the_remote_listener() {
     assert_eq!(records[0]["record"], json!("header"));
     assert_eq!(
         records[0]["format"],
-        json!("tracedecay.remote-brain-export.v1")
+        json!("tracedecay.remote-brain-export.v2")
     );
+    assert_eq!(records[1]["record"], "profile_deletions");
+    assert!(!records[1]["profile_id"].as_str().unwrap().is_empty());
+    assert_eq!(records[1]["tombstones"], json!([]));
+    assert_eq!(summary["profile_deletion_tombstones"], 0);
     assert!(
         records[0]["projects"]
             .as_array()
@@ -1860,6 +1864,105 @@ fn replayed_observations_are_read_and_exported_without_the_remote_listener() {
         let mut daemon = fixture.daemon;
         stop_daemon(&mut daemon);
     }
+}
+
+#[test]
+#[ignore = "requires a prebuilt production tracedecay daemon"]
+fn listener_free_export_seals_the_recorded_profile_deletion_and_cleanup_state() {
+    verify_profile_deletion_export(false);
+}
+
+#[test]
+#[ignore = "requires a prebuilt production tracedecay daemon"]
+fn listener_free_export_keeps_the_account_decision_before_shutdown() {
+    verify_profile_deletion_export(true);
+}
+
+fn verify_profile_deletion_export(account: bool) {
+    let mut desktop = RemoteDaemonFixture::start("profile_export");
+    desktop.restart_without_remote_listener();
+    let export = |name: &str| {
+        let path = desktop.scratch.path().join(name);
+        let output = desktop.tracedecay(&[
+            "remote",
+            "export",
+            "--output",
+            path.to_str().unwrap(),
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let contents = fs::read_to_string(&path).unwrap();
+        let (body, trailer) = contents
+            .strip_suffix('\n')
+            .unwrap()
+            .rsplit_once('\n')
+            .unwrap();
+        let trailer: Value = serde_json::from_str(trailer).unwrap();
+        assert_eq!(trailer["summary"], summary);
+        assert_eq!(
+            trailer["sha256"],
+            tracedecay_domain::canonical_text::sha256_hex(format!("{body}\n").as_bytes())
+        );
+        let records: Vec<Value> = body
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|record| record["record"] == "profile_deletions")
+            .collect();
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(
+            summary["profile_deletion_tombstones"],
+            record["tombstones"].as_array().unwrap().len()
+        );
+        record.clone()
+    };
+
+    let request = if account {
+        json!({"target": "account", "tombstone_id": "remove.disposable.account"})
+    } else {
+        json!({
+            "target": "project",
+            "project_id": desktop.project_id,
+            "tombstone_id": "remove.disposable.project"
+        })
+    };
+    let before = now_micros().0;
+    let (status, body) = desktop.local_post("/remote-deletions", &request);
+    let receipt: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(receipt["tombstone_recorded"], true);
+    let cleanup = match (status, receipt["status"].as_str()) {
+        (reqwest::StatusCode::OK, Some("deleted")) => json!({"status": "deleted"}),
+        (reqwest::StatusCode::CONFLICT, Some("settling")) => {
+            let failure = &receipt["failure"];
+            assert_eq!(failure["retryable"], true);
+            json!({"status": "settling", "failure_code": failure["code"],
+                "phase": failure["phase"], "retryable": true})
+        }
+        _ => panic!("unexpected deletion receipt {status}: {receipt}"),
+    };
+    let after = now_micros().0;
+    let archived = export("deleted.jsonl");
+    assert_eq!(archived["profile_id"], receipt["profile_id"]);
+    let recorded = archived["tombstones"][0]["recorded_at_micros"]
+        .as_i64()
+        .unwrap();
+    assert!((before..=after).contains(&recorded));
+    assert_eq!(
+        archived["tombstones"],
+        json!([{
+            "target": request["target"],
+            "profile_id": receipt["profile_id"],
+            "project_id": request.get("project_id"),
+            "tombstone_id": request["tombstone_id"],
+            "recorded_at_micros": recorded,
+            "cleanup": cleanup
+        }])
+    );
 }
 
 fn replay_request<T>(

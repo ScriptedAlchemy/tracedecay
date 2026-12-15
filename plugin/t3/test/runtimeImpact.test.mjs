@@ -79,6 +79,7 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
   const other = { ...saved, revision: 1, worktree: 'e'.repeat(64) };
   const result = await runImpact({ path, symbol: 'target', linkedPullRequest: linkKey }, {
     records: [saved, changed, other].map(record), revision: 3, complete: false,
+    readWorkspace: Effect.succeed({ ...workspace, linkedPullRequestRevision: 'checks-1' }),
     queryProjectWorker: (worker, resource, input) => {
       assert.equal(worker, 'project');
       assert.equal(resource, 'engine');

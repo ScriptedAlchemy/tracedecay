@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::BrainNodeId;
 use tracedecay_domain::errors::{Result, TraceDecayError};
+use tracedecay_global_db::RemoteDeletionTombstone;
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_rusqlite_runtime::remote::{
     RemoteNodeExportErrorV1, RemoteNodeExportPageV1, remote_node_export_tables,
@@ -28,6 +29,8 @@ use super::http_application::{
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteExportInventoryV1 {
+    pub profile_id: String,
+    pub deletion_tombstones: Vec<RemoteDeletionTombstone>,
     pub nodes: Vec<BrainNodeId>,
     pub tables: Vec<String>,
     /// Projects whose session store is mounted as a replay target now.
@@ -103,7 +106,20 @@ pub(super) async fn remote_export_inventory(
     let Ok(mounted_projects) = runtime.remote_replay_transaction().registered_project_ids() else {
         return RemoteExportRefusalV1::Unavailable.into_response();
     };
+    let profile_id = runtime.profile_id().as_str();
+    let Ok(database) = runtime.profile_database().await else {
+        return RemoteExportRefusalV1::Unavailable.into_response();
+    };
+    let deletion_tombstones = match database.remote_deletion_tombstones(profile_id).await {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read profile deletion records for remote export");
+            return RemoteExportRefusalV1::Unavailable.into_response();
+        }
+    };
     Json(RemoteExportInventoryV1 {
+        profile_id: profile_id.to_owned(),
+        deletion_tombstones,
         nodes,
         tables: remote_node_export_tables()
             .iter()

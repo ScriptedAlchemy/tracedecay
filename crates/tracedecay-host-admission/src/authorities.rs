@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tracedecay_domain::{BrainId, ObservationScopeV1, ProjectId, UserProfileId};
 use tracedecay_global_db::RegisteredGlobalDb;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_sessions::admission::{HostAdmissionOutcome, HostAdmissionScope};
 use tracedecay_sessions::repository_provenance::RepositoryProvenanceAdmissionContext;
 use tracedecay_store::StoreShardScopeV1;

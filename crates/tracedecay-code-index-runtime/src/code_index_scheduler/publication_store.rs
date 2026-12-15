@@ -82,7 +82,7 @@ use tracedecay_graph_db::{GraphBudgetKind, GraphDbError};
 #[cfg(unix)]
 use tracedecay_private_fs::RewriteWitness;
 use tracedecay_private_fs::{ChangeClockReading, framed_log::DirectorySyncPolicy};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1,
     ResidentMemoryKeyV1, ResidentMemoryOperationV1, ResidentMemoryReservationV1, ResidentOwnersV1,
     log_resident_owner_release_v1, release_process_allocator_memory_v1,
@@ -162,7 +162,7 @@ impl CodeGraphBuildAdmissionV1 for SealedGraphBuildAdmissionV1 {
                 CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(_) => {
                     GraphDbError::budget_exhausted(
                         GraphBudgetKind::ResidentMemory,
-                        tracedecay_runtime_core::resident_memory::detected_process_resident_memory_limit_v1()
+                        tracedecay_process_resources::resident_memory::detected_process_resident_memory_limit_v1()
                             .get(),
                     )
                 }
@@ -1143,7 +1143,7 @@ impl PreparedPackMemoryV1 {
             DaemonCodeIndexPublicationStoreV1::unavailable("prepared pack charge overflowed")
         })?;
         let refused =
-            |error: tracedecay_runtime_core::resident_memory::ResidentMemoryAdmissionFailureV1| {
+            |error: tracedecay_process_resources::resident_memory::ResidentMemoryAdmissionFailureV1| {
                 CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(error.to_string())
             };
         if let Some(charge) = self.charge.as_mut() {

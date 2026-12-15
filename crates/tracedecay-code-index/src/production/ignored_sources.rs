@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1;
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{

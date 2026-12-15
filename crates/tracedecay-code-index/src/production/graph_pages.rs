@@ -154,19 +154,7 @@ impl CodeIndexPublishedGenerationV1 {
                     "code graph page file is outside its snapshot".to_owned(),
                 )
             })?;
-            for owned in file
-                .artifacts
-                .chunks
-                .chunks
-                .iter()
-                .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
-                .chain(
-                    file.artifacts
-                        .symbols
-                        .iter()
-                        .map(|symbol| &symbol.occurrence),
-                )
-            {
+            for owned in file.symbol_occurrences() {
                 match owners.insert(owned, occurrence) {
                     None => {}
                     Some(existing) if existing == occurrence => {}
@@ -195,28 +183,6 @@ impl CodeIndexPublishedGenerationV1 {
         )?;
         Ok(())
     }
-}
-
-/// The symbol occurrences a file's graph page owns: its chunks' symbols and
-/// its symbols.
-pub(super) fn owned_occurrences(file: &FileGenerationArtifactsV1) -> BTreeSet<&SymbolOccurrenceId> {
-    let occurrences = file
-        .artifacts
-        .chunks
-        .chunks
-        .iter()
-        .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
-        .chain(
-            file.artifacts
-                .symbols
-                .iter()
-                .map(|symbol| &symbol.occurrence),
-        );
-    let mut owners = BTreeSet::new();
-    for occurrence in occurrences {
-        owners.insert(occurrence);
-    }
-    owners
 }
 
 /// Everything one file's graph page holds besides what its file says.

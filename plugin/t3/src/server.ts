@@ -403,17 +403,18 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
   if (workers.get(key) !== progress || progress.state !== 'ready')
     return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   const visible = threads.map(thread => {
-    // Parent records can outlive a child move or deletion. Keep the pending request's actual owner.
+    // A child may have left the project or exceeded the display budget.
+    // Keep the request's owning thread even when its actor is no longer visible.
     const gaps = [...thread.gaps];
     const present = (row: { childThreadId?: string }) =>
       row.childThreadId === undefined || members.has(row.childThreadId);
-    const departed = new Set(thread.actors.filter(actor => !present(actor)).map(actor => actor.id));
     const actors = thread.actors.filter(present);
-    const operations = thread.operations.filter(op => present(op) && (op.actorId === null || !departed.has(op.actorId)));
+    const actorIds = new Set(actors.map(actor => actor.id));
+    const operations = thread.operations.filter(op => present(op) && (op.actorId === null || actorIds.has(op.actorId)));
     if ([...thread.actors, ...thread.operations].some(row =>
       row.childThreadId !== undefined && !present(row) && !absent.has(row.childThreadId)))
       gaps.push('Delegations without verified project membership were omitted.');
-    const requests = thread.requests.map(row => row.implicated && departed.has(row.implicated.actorId)
+    const requests = thread.requests.map(row => row.implicated && !actorIds.has(row.implicated.actorId)
       ? { ...row, implicated: null } : row);
     const deliveries = thread.deliveries?.filter(row => row.recipientThreadId === thread.threadId &&
       row.senderThreadId !== thread.threadId && members.has(row.senderThreadId));

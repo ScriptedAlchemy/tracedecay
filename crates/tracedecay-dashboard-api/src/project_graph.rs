@@ -12,7 +12,26 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::tracedecay::DashboardProjectContext;
+use tracedecay_automation_runtime::automation::host_io::HostIo;
+use tracedecay_configuration::{RetentionConfig, UserSettingsDaemonClient};
+use tracedecay_runtime_core::config::ProfileRoot;
+use tracedecay_runtime_core::db::Database;
+use tracedecay_runtime_core::storage::StoreLayout;
+
+/// Immutable project values captured by the composition root for dashboard
+/// state construction.
+#[derive(Clone)]
+pub struct DashboardProjectContext {
+    /// The profile that owns the dashboard's daemon: its data directory,
+    /// home, and global database.
+    pub profile: ProfileRoot,
+    pub store_layout: StoreLayout,
+    pub dashboard_db_path: PathBuf,
+    pub dashboard_database: Arc<Database>,
+    pub retention_config: RetentionConfig,
+    pub host_io: HostIo,
+    pub user_settings_client: Arc<dyn UserSettingsDaemonClient>,
+}
 
 pub struct RetainedProjectGraph {
     pub context: Arc<DashboardProjectContext>,

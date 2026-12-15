@@ -39,7 +39,7 @@ tracedecay-automation = { path = "../tracedecay-automation" }
 tracedecay-automation-runtime = { path = "../tracedecay-automation-runtime" }
 tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
-tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["lite"] }
+tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["lite", "live-source"] }
 tracedecay-code-index-runtime = { path = "../tracedecay-code-index-runtime" }
 tracedecay-configuration = { path = "../tracedecay-configuration" }
 tracedecay-daemon-protocol = { path = "../tracedecay-daemon-protocol" }
@@ -56,6 +56,7 @@ tracedecay-lsp = { path = "../tracedecay-lsp" }
 tracedecay-maintenance = { path = "../tracedecay-maintenance" }
 tracedecay-mcp-catalog = { path = "../tracedecay-mcp-catalog" }
 tracedecay-privacy = { path = "../tracedecay-privacy" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-project = { path = "../tracedecay-project" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }

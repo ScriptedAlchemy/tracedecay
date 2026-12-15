@@ -24,8 +24,8 @@ use tracedecay_code_index::production::CodeGraphBuildBoundV1;
 use tracedecay_domain::errors::Result;
 use tracedecay_domain::{CodeGenerationId, ProjectId, RefId, RepositoryId, WorktreeId};
 use tracedecay_graph_db::{GraphDbError, SealedGraphStateDigest, VerifiedGraphSnapshot};
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 use tracedecay_runtime_core::db::Database;
-use tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1;
 use tracedecay_runtime_core::shard_runtime::registry::CanonicalCodeGraphStoreLeaseV1;
 use tracedecay_store::GraphNativeWorkObserverV1;
 

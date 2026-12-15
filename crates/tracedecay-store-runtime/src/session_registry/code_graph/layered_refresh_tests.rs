@@ -23,10 +23,10 @@ use tracedecay_graph_db::{
     GraphCancellation, GraphGenerationRowSpill, GraphGenerationRows, GraphProjectorRevision,
     NeverCancelled, VerifiedGraphSnapshot,
 };
-use tracedecay_runtime_core::path_safety::{plain_git_args, plain_host_path};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryPressureV1, detected_process_resident_memory_limit_v1,
 };
+use tracedecay_runtime_core::path_safety::{plain_git_args, plain_host_path};
 
 use super::super::DaemonSessionRuntimeRegistryV1;
 
@@ -1290,10 +1290,10 @@ async fn a_small_refresh_carries_its_catalog_from_the_generation_it_replaces() {
     let limit = u64::try_from(peak).expect("carry allocates") / 10 * 9;
     let limit = std::num::NonZeroU64::new(limit).expect("carry limit");
     let memory = Arc::new(
-        tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1::with_pressure(
+        tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1::with_pressure(
             limit,
             Arc::new(
-                tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1::with_sampler(
+                tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1::with_sampler(
                     limit,
                     Arc::new(|| None),
                 ),
@@ -1498,7 +1498,7 @@ fn status_kib(field: &str) -> u64 {
 /// returned first, so the peak is new memory `work` needed.
 #[cfg(target_os = "linux")]
 fn peak_kib_during<T>(work: impl FnOnce() -> T) -> (T, u64) {
-    let _ = tracedecay_runtime_core::resident_memory::release_process_allocator_memory_v1();
+    let _ = tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1();
     std::fs::write("/proc/self/clear_refs", "5").expect("reset the peak resident set");
     let start = status_kib("VmRSS");
     let value = work();

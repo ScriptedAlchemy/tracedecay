@@ -18,7 +18,7 @@ use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_code_extraction::incremental::ParseDocumentIdentity;
 use tracedecay_code_index::retained_parse::{RetainedParsePoolReleaseV1, SharedRetainedParsePool};
 use tracedecay_domain::{ExtractorRevision, ProjectId, RepositoryDirtyStateV1, RepositoryId};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     release_process_allocator_memory_v1, sampled_process_resident_bytes_v1,
 };
 

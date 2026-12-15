@@ -1045,7 +1045,8 @@ const BRANCH_STORE_GC_PERIOD: Duration = Duration::from_hours(24);
 #[derive(Clone)]
 pub(super) struct MaintenanceCoordinator {
     cancellation: tracedecay_runtime_core::cancellation::CancellationToken,
-    background_cpu: Option<Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>>,
+    background_cpu:
+        Option<Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>>,
     wake: Arc<MaintenanceWake>,
     task: Arc<Mutex<Option<NativeTask<()>>>>,
     metrics: Arc<Mutex<MaintenanceMetricsV1>>,
@@ -1183,7 +1184,7 @@ impl MaintenanceCoordinator {
         // maintenance runs: the retention tick is hours apart, and a cold
         // index climbs from nothing to the admission watermark in minutes.
         if let Err(error) =
-            tracedecay_runtime_core::resident_memory::install_process_resident_owners_pressure_reclaimer_v1()
+            tracedecay_process_resources::resident_memory::install_process_resident_owners_pressure_reclaimer_v1()
         {
             tracing::error!(
                 event = "resident_owners_pressure_reclaimer_unavailable",
@@ -1192,7 +1193,7 @@ impl MaintenanceCoordinator {
             );
         }
         if let Err(error) =
-            tracedecay_runtime_core::resident_memory::install_process_allocator_pressure_reclaimer_v1()
+            tracedecay_process_resources::resident_memory::install_process_allocator_pressure_reclaimer_v1()
         {
             tracing::error!(
                 event = "process_allocator_pressure_reclaimer_unavailable",
@@ -1980,7 +1981,7 @@ impl MaintenanceCoordinator {
 /// A 20G RSS overrun past the admission limit was visible only to `ps` during
 /// a 2026-08 incident; the dedicated sampler closes that gap on a short
 /// cadence. Publishing the sample to
-/// [`process_resident_memory_pressure_v1`](tracedecay_runtime_core::resident_memory::process_resident_memory_pressure_v1)
+/// [`process_resident_memory_pressure_v1`](tracedecay_process_resources::resident_memory::process_resident_memory_pressure_v1)
 /// closes the loop: admission stops trusting its reservation model once the
 /// measurement says the process is over budget. Admission and the over-budget
 /// log use the pressure state, which also counts cgroup committed bytes.
@@ -1989,9 +1990,10 @@ impl MaintenanceCoordinator {
 /// macOS `TASK_VM_INFO`. A host that cannot observe RSS returns `None` and
 /// this function stays quiet rather than publishing zero.
 fn sample_process_resident_memory(log: &std::sync::Mutex<ResidentMemoryLogStateV1>) {
-    use tracedecay_runtime_core::resident_memory::ResidentMemoryPressureStateV1;
+    use tracedecay_process_resources::resident_memory::ResidentMemoryPressureStateV1;
 
-    let pressure = tracedecay_runtime_core::resident_memory::process_resident_memory_pressure_v1();
+    let pressure =
+        tracedecay_process_resources::resident_memory::process_resident_memory_pressure_v1();
     let Some((_, state)) = pressure.sample_and_publish() else {
         return;
     };
@@ -2040,11 +2042,11 @@ fn sample_process_resident_memory(log: &std::sync::Mutex<ResidentMemoryLogStateV
 /// [`RESIDENT_MEMORY_PSI_SOME_AVG10_SHED_PERCENT_V1`] shed one tier even
 /// while RSS sits under the watermark.
 ///
-/// [`RESIDENT_MEMORY_PSI_SOME_AVG10_SHED_PERCENT_V1`]: tracedecay_runtime_core::resident_memory::RESIDENT_MEMORY_PSI_SOME_AVG10_SHED_PERCENT_V1
+/// [`RESIDENT_MEMORY_PSI_SOME_AVG10_SHED_PERCENT_V1`]: tracedecay_process_resources::resident_memory::RESIDENT_MEMORY_PSI_SOME_AVG10_SHED_PERCENT_V1
 /// Release idle owners, and shed a tier under memory stall; whether any owner
 /// was released.
 fn sweep_resident_owners() -> bool {
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         RESIDENT_MEMORY_PSI_SOME_AVG10_SHED_PERCENT_V1, log_resident_owner_release_v1,
         process_resident_owners_v1, sampled_memory_pressure_some_avg10_v1,
     };
@@ -2284,7 +2286,7 @@ mod tests {
 
         let coordinator = MaintenanceCoordinator {
             background_cpu: Some(Arc::new(
-                tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1::new(
+                tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1::new(
                     std::num::NonZeroUsize::MIN,
                 ),
             )),
@@ -3617,7 +3619,7 @@ mod tests {
         };
         let coordinator = MaintenanceCoordinator {
             background_cpu: Some(Arc::new(
-                tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1::new(
+                tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1::new(
                     std::num::NonZeroUsize::MIN,
                 ),
             )),
@@ -3888,7 +3890,7 @@ mod tests {
             }
             let coordinator = MaintenanceCoordinator {
                 background_cpu: Some(Arc::new(
-                    tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1::new(
+                    tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1::new(
                         std::num::NonZeroUsize::MIN,
                     ),
                 )),

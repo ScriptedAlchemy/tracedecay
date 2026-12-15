@@ -16,7 +16,7 @@ use super::worker::run_session_temporal_refresh_scheduler;
 use crate::StoreOwnerKey;
 use tracedecay_domain::SessionId;
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::native_runtime::{self, NativeTask, NativeTaskOutcome};
 use tracedecay_sessions::admission::session_ingest_disabled;
 use tracedecay_sessions::serving::{
@@ -355,7 +355,7 @@ impl SessionTemporalRefreshSchedulerRegistry {
     /// authority instead of shadowing it.
     pub fn configure_codex_preparation_resources(
         &self,
-        memory: Arc<tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1>,
+        memory: Arc<tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1>,
         background_cpu: Arc<ProcessBackgroundCpuV1>,
     ) -> tracedecay_sessions::runtime::source::TranscriptIngestResult<()> {
         self.codex_discovery

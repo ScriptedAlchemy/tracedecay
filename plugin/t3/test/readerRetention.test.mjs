@@ -18,7 +18,10 @@ async function fixture(t) {
   const root = join(directory, 'main');
   const git = (...args) => execFileSync('git', args, {
     cwd: directory,
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    // Use the reader's system Git for setup too. Otherwise a PATH override can
+    // leave its first launch to the time-bounded checkout identity check.
+    env: { SystemRoot: process.env.SystemRoot, GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
   });
   git('init', '-q', root);
   await writeFile(join(root, input.path), 'pub fn target() {}\n');
@@ -76,7 +79,9 @@ test('worktree aliases share an owner and eviction closes the least recently use
   const { directory, api, reader, linked } = await fixture(t);
   const second = linked('second');
   const third = linked('third');
-  assert.equal((await reader.query(null, input)).reused, false);
+  const first = await reader.query(null, input);
+  assert.equal(first.state, 'ready');
+  assert.equal(first.reused, false);
   assert.equal((await reader.query(second, input)).reused, false);
   const [mainOwner, secondOwner] = api.owners;
   const alias = join(directory, 'alias');

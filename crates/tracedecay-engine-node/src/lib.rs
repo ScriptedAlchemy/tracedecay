@@ -13,7 +13,7 @@ use tracedecay_code_index::production::{
 use tracedecay_domain::{
     CodeIndexWorkerSelectionV1, CommitId, ProjectId, RepositoryId, WorktreeId, canonical_sha256,
 };
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
 
@@ -166,6 +166,20 @@ impl EngineState {
 struct Job {
     engine: Arc<Mutex<EngineState>>,
     control: Arc<Control>,
+}
+
+impl Job {
+    fn read<T>(&self, query: impl FnOnce(&Generation, &Control) -> Result<T>) -> Result<T> {
+        self.control.checkpoint()?;
+        let engine = self.engine.lock().map_err(native_error)?;
+        let generation = engine
+            .generation
+            .as_ref()
+            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
+        let result = query(generation, &self.control)?;
+        self.control.finish()?;
+        Ok(result)
+    }
 }
 
 struct Lifecycle {
@@ -401,15 +415,9 @@ impl Task for ImpactJob {
     type JsValue = Impact;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.job.control.checkpoint()?;
-        let engine = self.job.engine.lock().map_err(native_error)?;
-        let generation = engine
-            .generation
-            .as_ref()
-            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-        let result = generation.impact(&self.path, self.symbol.as_deref(), &self.job.control)?;
-        self.job.control.finish()?;
-        Ok(result)
+        self.job.read(|generation, control| {
+            generation.impact(&self.path, self.symbol.as_deref(), control)
+        })
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -424,15 +432,8 @@ impl Task for FactsJob {
     type JsValue = Facts;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.0.control.checkpoint()?;
-        let engine = self.0.engine.lock().map_err(native_error)?;
-        let generation = engine
-            .generation
-            .as_ref()
-            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-        let result = generation.facts(&self.0.control, self.1)?;
-        self.0.control.finish()?;
-        Ok(result)
+        self.0
+            .read(|generation, control| generation.facts(control, self.1))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -450,18 +451,8 @@ impl Task for SelectJob {
     type JsValue = Selection;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.job.control.checkpoint()?;
-        let engine = self.job.engine.lock().map_err(native_error)?;
-        let generation = engine
-            .generation
-            .as_ref()
-            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-        let result =
-            generation
-                .selector
-                .select(generation.sealed(), &self.query, &self.job.control)?;
-        self.job.control.finish()?;
-        Ok(result)
+        self.job
+            .read(|generation, control| generation.index.select(&self.query, control))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

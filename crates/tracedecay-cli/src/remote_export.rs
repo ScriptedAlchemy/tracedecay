@@ -13,7 +13,9 @@ use tracedecay::daemon::{
     live_remote_node_export,
 };
 use tracedecay_domain::errors::{Result, TraceDecayError};
-use tracedecay_domain::{CanonicalObservationIdV1, ProjectId};
+use tracedecay_domain::{BrainNodeId, CanonicalObservationIdV1, ProjectId};
+use tracedecay_global_db::RemoteDeletionTombstone;
+use tracedecay_private_fs::create_private_file;
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_rusqlite_runtime::remote::{
     MAX_REMOTE_NODE_EXPORT_PAGE_ROWS, RemoteNodeExportCellV1, RemoteNodeExportPageV1,
@@ -23,10 +25,10 @@ use tracedecay_store_runtime::remote_ledger::{
     RemoteLedgerSelectionV1,
 };
 
-use crate::remote_command::canonical_json_line;
+use crate::remote_command::{canonical_json_line, emit_remote};
 
 /// Format identity of a `tracedecay remote export` file.
-pub const REMOTE_EXPORT_FORMAT: &str = "tracedecay.remote-brain-export.v1";
+pub const REMOTE_EXPORT_FORMAT: &str = "tracedecay.remote-brain-export.v2";
 
 #[tracing::instrument(name = "serve.remote.ledger", level = "trace", skip_all)]
 pub fn run_ledger(
@@ -62,12 +64,7 @@ pub fn run_ledger(
         ),
     })?;
     let page = live_remote_ledger(profile, &request)?;
-    if json {
-        print!("{}", canonical_json_line(&page)?);
-    } else {
-        print!("{}", render_ledger_human(&page));
-    }
-    Ok(())
+    emit_remote(&page, json, render_ledger_human)
 }
 
 fn project_identity(project_id: &str) -> Result<ProjectId> {
@@ -108,23 +105,27 @@ fn render_ledger_human(page: &RemoteLedgerPageV1) -> String {
 
 #[derive(Serialize)]
 #[serde(tag = "record", rename_all = "snake_case")]
-enum ExportRecordV1<'a> {
+enum ExportRecordV2<'a> {
     Header {
         format: &'static str,
         exported_at_micros: i64,
-        nodes: &'a [tracedecay_domain::BrainNodeId],
+        nodes: &'a [BrainNodeId],
         tables: &'a [String],
         projects: &'a BTreeSet<ProjectId>,
     },
+    ProfileDeletions {
+        profile_id: &'a str,
+        tombstones: &'a [RemoteDeletionTombstone],
+    },
     NodePage {
-        node_id: &'a tracedecay_domain::BrainNodeId,
+        node_id: &'a BrainNodeId,
         page: &'a RemoteNodeExportPageV1,
     },
     LedgerPage {
         page: &'a RemoteLedgerPageV1,
     },
     Trailer {
-        summary: &'a RemoteExportSummaryV1,
+        summary: &'a RemoteExportSummaryV2,
         /// SHA-256 of every byte before this line.
         sha256: String,
     },
@@ -132,7 +133,8 @@ enum ExportRecordV1<'a> {
 
 /// What one export wrote.
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
-pub struct RemoteExportSummaryV1 {
+pub struct RemoteExportSummaryV2 {
+    pub profile_deletion_tombstones: u64,
     pub nodes: u64,
     pub node_rows: u64,
     pub pending_spool_frames: u64,
@@ -150,40 +152,19 @@ pub fn run_export(
     project_ids: &[String],
     json: bool,
 ) -> Result<()> {
-    let named = project_ids
+    let projects = project_ids
         .iter()
-        .map(String::as_str)
-        .map(project_identity)
-        .collect::<Result<Vec<_>>>()?;
-    let file = create_export_file(output)?;
-    match write_export(profile, file, &named) {
-        Ok(summary) => {
-            if json {
-                print!("{}", canonical_json_line(&summary)?);
-            } else {
-                print!("{}", render_summary_human(output, &summary));
-            }
-            Ok(())
+        .map(|id| project_identity(id))
+        .collect::<Result<BTreeSet<_>>>()?;
+    let writer = ExportWriter::create(output)?;
+    let summary = write_export(profile, writer, projects).inspect_err(|_| {
+        // Only remove a partial export after exclusive creation succeeded.
+        if let Err(error) = std::fs::remove_file(output) {
+            tracing::warn!(%error, "could not remove incomplete Remote Brain export");
         }
-        Err(error) => {
-            // An incomplete export is never left behind as if it were whole.
-            let _ = std::fs::remove_file(output);
-            Err(error)
-        }
-    }
-}
-
-fn create_export_file(output: &Path) -> Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options.open(output).map_err(|error| TraceDecayError::File {
-        message: format!("failed to create Remote Brain export file: {error}"),
-        path: output.display().to_string(),
+    })?;
+    emit_remote(&summary, json, |summary| {
+        render_summary_human(output, summary)
     })
 }
 
@@ -193,17 +174,39 @@ struct ExportWriter {
 }
 
 impl ExportWriter {
-    fn record(&mut self, record: &ExportRecordV1<'_>) -> Result<()> {
+    fn create(output: &Path) -> Result<Self> {
+        let file = create_private_file(output).map_err(|error| TraceDecayError::File {
+            message: format!("failed to create Remote Brain export file: {error}"),
+            path: output.display().to_string(),
+        })?;
+        Ok(Self {
+            file,
+            digest: Sha256::new(),
+        })
+    }
+
+    fn record(&mut self, record: &ExportRecordV2<'_>) -> Result<()> {
         let line = canonical_json_line(record)?;
         self.digest.update(line.as_bytes());
         self.file.write_all(line.as_bytes())?;
+        Ok(())
+    }
+
+    fn finish(mut self, summary: &RemoteExportSummaryV2) -> Result<()> {
+        let trailer = ExportRecordV2::Trailer {
+            summary,
+            sha256: hex::encode(self.digest.finalize()),
+        };
+        self.file
+            .write_all(canonical_json_line(&trailer)?.as_bytes())?;
+        self.file.sync_all()?;
         Ok(())
     }
 }
 
 fn visit_node_table(
     profile: &ProfileRoot,
-    node_id: &tracedecay_domain::BrainNodeId,
+    node_id: &BrainNodeId,
     table: &str,
     mut visit: impl FnMut(RemoteNodeExportPageV1) -> Result<()>,
 ) -> Result<()> {
@@ -230,19 +233,31 @@ fn visit_node_table(
 
 fn write_export(
     profile: &ProfileRoot,
-    file: File,
-    named: &[ProjectId],
-) -> Result<RemoteExportSummaryV1> {
+    mut writer: ExportWriter,
+    mut projects: BTreeSet<ProjectId>,
+) -> Result<RemoteExportSummaryV2> {
     let inventory = live_remote_export_inventory(profile)?;
-    let mut summary = RemoteExportSummaryV1 {
+    if inventory.profile_id.is_empty()
+        || inventory
+            .deletion_tombstones
+            .iter()
+            .any(|row| row.profile_id != inventory.profile_id)
+    {
+        return Err(TraceDecayError::Config {
+            message: "Remote Brain export returned inconsistent profile deletion ownership"
+                .to_owned(),
+        });
+    }
+    let mut summary = RemoteExportSummaryV2 {
+        profile_deletion_tombstones: u64::try_from(inventory.deletion_tombstones.len())
+            .unwrap_or(u64::MAX),
         nodes: u64::try_from(inventory.nodes.len()).unwrap_or(u64::MAX),
-        ..RemoteExportSummaryV1::default()
+        ..RemoteExportSummaryV2::default()
     };
     // The header needs the projects named by published writers. Retain only
     // those authority pages and stream the potentially large spool separately.
     let mut authorities = Vec::new();
-    let mut projects: BTreeSet<ProjectId> = named.iter().cloned().collect();
-    projects.extend(inventory.mounted_projects.iter().cloned());
+    projects.extend(inventory.mounted_projects);
     for node_id in &inventory.nodes {
         visit_node_table(profile, node_id, "remote_authorities", |page| {
             count_node_page(&page, &mut summary, &mut projects)?;
@@ -252,19 +267,19 @@ fn write_export(
     }
     summary.projects = u64::try_from(projects.len()).unwrap_or(u64::MAX);
 
-    let mut writer = ExportWriter {
-        file,
-        digest: Sha256::new(),
-    };
-    writer.record(&ExportRecordV1::Header {
+    writer.record(&ExportRecordV2::Header {
         format: REMOTE_EXPORT_FORMAT,
         exported_at_micros: tracedecay_contracts::clock::now_micros().0,
         nodes: &inventory.nodes,
         tables: &inventory.tables,
         projects: &projects,
     })?;
+    writer.record(&ExportRecordV2::ProfileDeletions {
+        profile_id: &inventory.profile_id,
+        tombstones: &inventory.deletion_tombstones,
+    })?;
     for (node_id, page) in authorities {
-        writer.record(&ExportRecordV1::NodePage {
+        writer.record(&ExportRecordV2::NodePage {
             node_id,
             page: &page,
         })?;
@@ -276,7 +291,7 @@ fn write_export(
             }
             visit_node_table(profile, node_id, table, |page| {
                 count_node_page(&page, &mut summary, &mut projects)?;
-                writer.record(&ExportRecordV1::NodePage {
+                writer.record(&ExportRecordV2::NodePage {
                     node_id,
                     page: &page,
                 })
@@ -327,26 +342,21 @@ fn write_export(
                 summary.writer_fences +=
                     u64::try_from(page.writer_fences.len()).unwrap_or(u64::MAX);
             }
-            writer.record(&ExportRecordV1::LedgerPage { page: &page })?;
+            writer.record(&ExportRecordV2::LedgerPage { page: &page })?;
             match page.next_after_sequence {
                 Some(next) => after_sequence = next,
                 None => break,
             }
         }
     }
-    let sha256 = hex(&writer.digest.clone().finalize());
-    writer.record(&ExportRecordV1::Trailer {
-        summary: &summary,
-        sha256,
-    })?;
-    writer.file.sync_all()?;
+    writer.finish(&summary)?;
     Ok(summary)
 }
 
 /// Counts one node page and adds every project a published writer names.
 fn count_node_page(
     page: &RemoteNodeExportPageV1,
-    summary: &mut RemoteExportSummaryV1,
+    summary: &mut RemoteExportSummaryV2,
     projects: &mut BTreeSet<ProjectId>,
 ) -> Result<()> {
     summary.node_rows += u64::try_from(page.rows.len()).unwrap_or(u64::MAX);
@@ -398,18 +408,11 @@ fn corrupt_export(page: &RemoteNodeExportPageV1) -> TraceDecayError {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut rendered = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(rendered, "{byte:02x}");
-    }
-    rendered
-}
-
-fn render_summary_human(output: &Path, summary: &RemoteExportSummaryV1) -> String {
+fn render_summary_human(output: &Path, summary: &RemoteExportSummaryV2) -> String {
     let mut rendered = format!(
-        "Exported to {}\nNode stores: {} ({} rows)\nProjects: {}\nObservations: {} ({} replayed)\nWriter fences: {}\n",
+        "Exported to {}\nProfile deletion tombstones: {}\nNode stores: {} ({} rows)\nProjects: {}\nObservations: {} ({} replayed)\nWriter fences: {}\n",
         output.display(),
+        summary.profile_deletion_tombstones,
         summary.nodes,
         summary.node_rows,
         summary.projects,
@@ -455,7 +458,7 @@ mod tests {
 
     #[test]
     fn node_pages_count_unreplayed_frames_and_name_writer_projects() {
-        let mut summary = RemoteExportSummaryV1::default();
+        let mut summary = RemoteExportSummaryV2::default();
         let mut projects = BTreeSet::new();
         let text = |value: &str| RemoteNodeExportCellV1::Text(value.to_owned());
         count_node_page(
@@ -502,7 +505,7 @@ mod tests {
 
     #[test]
     fn a_node_page_missing_its_stored_shape_is_refused() {
-        let mut summary = RemoteExportSummaryV1::default();
+        let mut summary = RemoteExportSummaryV2::default();
         let mut projects = BTreeSet::new();
         assert!(
             count_node_page(
@@ -522,11 +525,38 @@ mod tests {
     }
 
     #[test]
+    fn export_seals_the_exact_json_lines_before_the_trailer() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let output = directory.path().join("export.jsonl");
+        let mut writer = ExportWriter::create(&output).unwrap();
+        writer
+            .record(&ExportRecordV2::Header {
+                format: REMOTE_EXPORT_FORMAT,
+                exported_at_micros: 123,
+                nodes: &[],
+                tables: &[],
+                projects: &BTreeSet::new(),
+            })
+            .unwrap();
+        writer.finish(&RemoteExportSummaryV2::default()).unwrap();
+
+        tracedecay_private_fs::validate_private_file(&output).unwrap();
+        let contents = std::fs::read_to_string(output).unwrap();
+        let (body, trailer) = contents.split_once('\n').unwrap();
+        let trailer: serde_json::Value = serde_json::from_str(trailer).unwrap();
+        assert_eq!(trailer["record"], "trailer");
+        assert_eq!(
+            trailer["sha256"],
+            hex::encode(Sha256::digest(format!("{body}\n")))
+        );
+    }
+
+    #[test]
     fn export_refuses_to_overwrite_an_existing_file() {
         let directory = tempfile::TempDir::new().unwrap();
         let output = directory.path().join("export.jsonl");
         std::fs::write(&output, "operator data\n").unwrap();
-        assert!(create_export_file(&output).is_err());
+        assert!(ExportWriter::create(&output).is_err());
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "operator data\n");
     }
 }

@@ -2358,7 +2358,7 @@ mod tests {
         crate::diagnostics_producer::TypeScriptProducerStateV1::new(
             status.clone(),
             crate::diagnostics_producer::test_compiler_admission(std::sync::Arc::new(
-                tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1::new(
+                tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1::new(
                     std::num::NonZeroUsize::new(1).unwrap(),
                 ),
             )),

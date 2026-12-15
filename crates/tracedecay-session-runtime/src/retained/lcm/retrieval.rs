@@ -32,7 +32,7 @@ use tracedecay_temporal_query::ranking::DiversityLimits;
 use super::output;
 use super::{
     cursor, cursor_request, message_type, optional_provider, optional_usize, relationship_scope,
-    required, session_id, specific_provider, time_filter, trimmed, unsigned_i64,
+    required, session_id, specific_provider, trimmed, unsigned_i64,
 };
 use crate::retained::session_retrieval_unavailable_detail;
 use crate::session_retrieval::{
@@ -41,8 +41,8 @@ use crate::session_retrieval::{
     SessionRetrievalFilters, SessionRetrievalServiceOutcome, SessionRetrievalStoreScope,
     SessionTemporalMetadataView,
 };
+use crate::time_filter::TimeBound;
 use tracedecay_contracts::retained_receipts::evidence_outcome;
-use tracedecay_runtime_core::timeutil::SearchTimeBound;
 
 const MAX_RESULTS: usize = 100;
 const EXPAND_QUERY_CONCURRENCY: usize = 8;
@@ -195,8 +195,8 @@ pub(super) async fn execute_grep(
     let roles = request
         .role
         .map_or_default(|role| vec![role.as_str().to_owned()]);
-    let start_time = time_filter(request.start_time.as_ref(), SearchTimeBound::Start)?;
-    let end_time = time_filter(request.end_time.as_ref(), SearchTimeBound::End)?;
+    let start_time = TimeBound::Start.resolve(request.start_time.as_ref())?;
+    let end_time = TimeBound::End.resolve(request.end_time.as_ref())?;
     let git_filter = git_scope_filter_from_args(
         trimmed(request.branch.as_deref())?,
         trimmed(request.worktree.as_deref())?,

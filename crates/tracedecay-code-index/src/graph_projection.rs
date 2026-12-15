@@ -25,7 +25,7 @@ use tracedecay_graph_db::{
     GraphRelationKind, GraphServingEnginePin, GraphWatermark, MAX_VERIFIED_GENERATION_RELATIONS,
     NeverCancelled, SourceGeneration, VerifiedGraphSnapshot,
 };
-use tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1;
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 mod builder;
 mod interactive;
@@ -38,7 +38,7 @@ mod warm_clock;
 pub use self::builder::build_sealed_code_graph_rows;
 pub(crate) use self::builder::{
     CodeGraphRowSampleV1, CodeGraphSampleFileV1, code_graph_symbol_bindings,
-    emit_persisted_code_graph_page, sample_code_graph_rows, unresolved_call_limitations,
+    emit_persisted_code_graph_page, sample_code_graph_rows,
 };
 use self::builder::{ProductionCodeGraphInputs, build_projection};
 use self::interactive::{CatalogResidency, InteractiveCatalogCache};

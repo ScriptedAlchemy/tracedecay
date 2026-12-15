@@ -164,7 +164,7 @@ impl DaemonServiceMemoryLimitsV1 {
     }
 
     fn detected() -> Result<Self> {
-        tracedecay_runtime_core::resident_memory::physical_memory_bytes_v1()
+        tracedecay_process_resources::resident_memory::physical_memory_bytes_v1()
             .map(Self::for_physical_memory)
             .ok_or_else(|| TraceDecayError::Config {
                 message: "cannot size the managed daemon's memory limits: this host does not \
@@ -685,7 +685,7 @@ impl DaemonServiceSpec {
             // hands the kernel goes to the daemon's own resident-memory
             // authority: admission refuses growth and sheds caches at it.
             (
-                tracedecay_runtime_core::resident_memory::PROCESS_RESIDENT_MEMORY_LIMIT_ENV_V1
+                tracedecay_process_resources::resident_memory::PROCESS_RESIDENT_MEMORY_LIMIT_ENV_V1
                     .to_string(),
                 self.memory.max_bytes.to_string(),
             ),

@@ -47,11 +47,12 @@ use super::{
     LatestCompleteCodeIndexV1, PendingHintsV1, ServingReadLeaseV1, SharedCodeIndexBytePoolV1,
     newly_eligible_percentile, now_micros,
 };
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, ResidentMemoryReconstructionDemandFailureV1,
+    ResidentMemoryReconstructionDemandV1, ResidentOwnersV1,
+};
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
-use tracedecay_runtime_core::resident_memory::{
-    ResidentMemoryReconstructionDemandFailureV1, ResidentMemoryReconstructionDemandV1,
-};
 
 #[cfg(test)]
 mod cold_read_wake_tests;
@@ -1807,7 +1808,7 @@ impl MemoryRefusalRetryV1 {
 mod reconstruction_retry_tests {
     use super::*;
     use std::num::NonZeroU64;
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryPressureV1,
     };
 
@@ -2295,10 +2296,10 @@ pub struct CodeIndexSchedulerRegistryV1 {
     /// Cloned registries share this authority, so same-daemon retire/remounts
     /// cannot reuse a progress ordering key.
     pub next_progress_producer_incarnation: Arc<AtomicU64>,
-    pub resident_memory: Arc<resident_memory::ProcessResidentMemoryV1>,
+    pub resident_memory: Arc<ProcessResidentMemoryV1>,
     /// Inventory that frees each mounted worktree's retained decodes on idle
     /// and under pressure.
-    resident_owners: Arc<tracedecay_runtime_core::resident_memory::ResidentOwnersV1>,
+    resident_owners: Arc<ResidentOwnersV1>,
     pub byte_pool: Arc<SharedCodeIndexBytePoolV1>,
     pub mounted: Arc<tokio::sync::Mutex<BTreeMap<PathBuf, MountedCodeIndexWorktreeV1>>>,
     /// Owners whose project was retired (remote deletion, replacement) but whose

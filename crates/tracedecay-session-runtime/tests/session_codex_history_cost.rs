@@ -22,11 +22,11 @@ use tracedecay_domain::{BrainId, ObservationScopeV1, ObservationSourceCursorV1, 
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_global_db::tests::harness::writer_telemetry;
 use tracedecay_private_fs::RewriteWitness;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::config::ProfileRoot;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::resident_memory::{
     DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
 };
+use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_session_runtime::session_temporal_refresh_scheduler::ProjectSessionHistoricalIngestor;
 use tracedecay_session_runtime::session_temporal_refresh_scheduler::history::{
     SessionHistoricalIngestOutcome, SessionHistoricalIngestor,

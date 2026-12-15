@@ -23,6 +23,7 @@ use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 
+use tracedecay_code_index::MAX_INTERACTIVE_SOURCE_BYTES;
 use tracedecay_contracts::ResolvedScope;
 use tracedecay_domain::{
     CodeGenerationId, CommitId, ComponentVersion, ContentDigest, DiagnosticEvidenceClassV1,
@@ -271,7 +272,6 @@ pub async fn read_current_indexed_file<'a>(
     file: &FileOccurrenceId,
 ) -> std::result::Result<(&'a str, Vec<u8>), tracedecay_contracts::OmissionReason> {
     use std::io::Read as _;
-    use tracedecay_code_index::grep_search::MAX_INTERACTIVE_SOURCE_BYTES;
     use tracedecay_contracts::OmissionReason;
 
     let logical_path = identity.logical_path(file).ok_or(OmissionReason::Stale)?;

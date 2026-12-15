@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -7,28 +7,25 @@ use napi_derive::napi;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
-    CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
-    MemorySealedPublicationStoreV1,
+    CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1, MemorySealedPublicationStoreV1,
 };
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
-use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
     ChunkerRevision, CommitId, PolicyRevisionId, PrivacyDomainId, ProjectionKeyV1,
     ProjectionKindV1, RelationEdgeKindV1, RepositoryDirtyStateV1, SnapshotFileDispositionV1,
     SymbolOccurrenceId, canonical_sha256,
 };
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
     ResidentMemoryReservationV1,
 };
 
 use crate::capture::{Capture, PreparedFile, SourceFile, SourceWindow, capture};
 use crate::facts::{self, Facts};
-use crate::selector::SelectorIndex;
+use crate::selector::GenerationIndex;
 use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
-const MAX_TEST_OCCURRENCE_PAIRS: u64 = 256 * 1024;
 
 #[napi(object, object_from_js = false)]
 #[derive(Clone)]
@@ -57,7 +54,6 @@ pub struct Indexed {
 }
 
 #[napi(object, object_from_js = false)]
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry {
     pub path: String,
     pub name: String,
@@ -77,9 +73,8 @@ pub struct Impact {
 }
 
 pub(crate) struct Generation {
-    sealed: CodeIndexPublishedGenerationV1,
     publication: MemorySealedPublicationStoreV1,
-    pub(crate) selector: SelectorIndex,
+    pub(crate) index: GenerationIndex,
     prepared: BTreeMap<String, PreparedFile>,
     _resident_memory: ResidentMemoryReservationV1,
     coverage: Coverage,
@@ -95,9 +90,7 @@ pub(crate) fn build_generation(
 ) -> Result<(Generation, Indexed)> {
     let Capture {
         snapshot,
-        captured_files,
         source_windows,
-        presentation,
         prepared,
     } = capture(
         files,
@@ -125,47 +118,41 @@ pub(crate) fn build_generation(
     let store = match previous {
         Some(previous) => previous.publication.fork_active(
             &generation_scope,
-            &previous.sealed.manifest().generation_id,
+            &previous.index.sealed.manifest().generation_id,
             &operation,
         ),
         None => Ok(MemorySealedPublicationStoreV1::default()),
     }
     .map_err(production_error)?;
     let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
-    let mut build_captured_files = captured_files.clone();
-    if let Some(previous) = previous
+    // Captured bytes request extraction, even during a cold fallback. Reuse only
+    // rows matched against the decoded seal after the owner's compatibility check.
+    let incumbent = if let Some(previous) = previous
         && owner
             .active_generation(&generation_scope, &operation)
             .map_err(production_error)?
             .is_some()
     {
-        let incumbent_files = previous
-            .sealed
-            .snapshot()
-            .files
-            .iter()
-            .map(|file| (&file.file_occurrence_id, file))
-            .collect::<HashMap<_, _>>();
-        let unchanged = snapshot
-            .files
-            .iter()
-            .filter(|file| {
-                incumbent_files
-                    .get(&file.file_occurrence_id)
-                    .is_some_and(|incumbent| *incumbent == *file)
-            })
-            .map(|file| &file.file_occurrence_id)
-            .collect::<HashSet<_>>();
-        // Captured bytes request extraction, including during a cold fallback.
-        // Omit only identical rows after the canonical compatibility check so
-        // the owner carries their sealed artifacts through either build path.
-        build_captured_files.retain(|file| !unchanged.contains(&file.file_occurrence_id));
-    }
+        Some(&previous.prepared)
+    } else {
+        None
+    };
+    let captured_files = prepared
+        .iter()
+        .filter_map(|(path, row)| {
+            let prior = incumbent.and_then(|files| files.get(path));
+            if prior.is_some_and(|prior| prior.file == row.file) {
+                None
+            } else {
+                row.captured.clone()
+            }
+        })
+        .collect();
     let request = CodeIndexBuildRequestV1 {
         resident_memory: Arc::clone(memory),
         sealed_at: snapshot.captured_at,
         snapshot,
-        captured_files: build_captured_files,
+        captured_files,
         changed_files: BTreeSet::new(),
         invalidations: BTreeSet::new(),
         ignored_source_admissions: Vec::new(),
@@ -200,33 +187,24 @@ pub(crate) fn build_generation(
     drop(owner);
     drop(store);
     control.checkpoint()?;
-    let test_attribution_limited = (potential_test_roots(&sealed, control)?.len() as u64)
-        .saturating_mul(sealed.symbols().symbols.len() as u64)
-        > MAX_TEST_OCCURRENCE_PAIRS;
+    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
+    let test_attribution_limited = index.limited_test_roots.is_some();
     if !test_attribution_limited {
-        sealed
+        index
+            .sealed
             .prepare_test_attribution(control)
             .map_err(production_error)?;
     }
-    let selector = SelectorIndex::prepare(
-        &sealed,
-        &captured_files,
-        &presentation,
-        &source_windows,
-        control,
-    )?;
     let resident_bytes = NonZeroU64::new(
-        sealed
-            .retained_bytes()
-            .saturating_add(selector.retained_bytes())
-            .saturating_add(
-                prepared
-                    .values()
-                    .map(PreparedFile::retained_source_bytes)
-                    .sum(),
-            ),
+        index.retained_bytes().saturating_add(
+            prepared
+                .values()
+                .map(PreparedFile::retained_source_bytes)
+                .sum(),
+        ),
     )
     .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
+    let sealed = &index.sealed;
     let resident_memory = memory
         .reserve(
             ResidentMemoryKeyV1 {
@@ -283,9 +261,8 @@ pub(crate) fn build_generation(
     };
     Ok((
         Generation {
-            sealed,
+            index,
             publication,
-            selector,
             prepared,
             _resident_memory: resident_memory,
             coverage,
@@ -294,57 +271,9 @@ pub(crate) fn build_generation(
     ))
 }
 
-pub(crate) fn potential_test_roots<'a>(
-    sealed: &'a CodeIndexPublishedGenerationV1,
-    control: &Control,
-) -> Result<HashSet<&'a SymbolOccurrenceId>> {
-    // Each production test candidate can reach the entire graph. Count the
-    // potential roots using the kernel's test markers and test-file predicate.
-    let test_files = sealed
-        .snapshot()
-        .files
-        .iter()
-        .filter(|file| is_test_file(&file.logical_path))
-        .map(|file| &file.file_occurrence_id)
-        .collect::<HashSet<_>>();
-    let mut roots = HashSet::new();
-    for chunk in sealed.chunks().chunks() {
-        control.checkpoint()?;
-        if test_files.contains(&chunk.anchor.file_occurrence_id)
-            && let Some(symbol) = &chunk.anchor.symbol_occurrence_id
-        {
-            roots.insert(symbol);
-        }
-    }
-    let mut markers = HashSet::new();
-    for symbol in &sealed.symbols().symbols {
-        control.checkpoint()?;
-        if is_test_marker(symbol) {
-            markers.insert(&symbol.occurrence);
-        }
-    }
-    for edge in sealed.edges() {
-        control.checkpoint()?;
-        if edge.kind == RelationEdgeKindV1::Annotates && markers.contains(&edge.from_occurrence) {
-            roots.insert(&edge.to_occurrence);
-        }
-    }
-    Ok(roots)
-}
-
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
-        facts::read(
-            &self.sealed,
-            &self.prepared,
-            control,
-            resolve_imports,
-            self.coverage.test_attribution_limited,
-        )
-    }
-
-    pub(crate) fn sealed(&self) -> &CodeIndexPublishedGenerationV1 {
-        &self.sealed
+        facts::read(&self.index, &self.prepared, control, resolve_imports)
     }
 
     pub(crate) fn impact(
@@ -353,9 +282,9 @@ impl Generation {
         name: Option<&str>,
         control: &Control,
     ) -> Result<Impact> {
-        let files = &self.sealed.snapshot().files;
+        let sealed = &self.index.sealed;
         let mut result = Impact {
-            generation: self.sealed.manifest().generation_id.to_string(),
+            generation: sealed.manifest().generation_id.to_string(),
             path: path.to_owned(),
             source_digest: None,
             selection: "file_not_indexed".to_owned(),
@@ -364,47 +293,54 @@ impl Generation {
             tests: Vec::new(),
             coverage: self.coverage.clone(),
         };
-        let Some(file) = files.iter().find(|file| {
-            file.logical_path == path && file.disposition == SnapshotFileDispositionV1::Present
-        }) else {
+        let Some(file) = self
+            .prepared
+            .get(path)
+            .map(|row| &row.file)
+            .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
+        else {
             return Ok(result);
         };
         result.source_digest = Some(file.content_digest.to_string());
 
-        let paths = files
-            .iter()
-            .map(|file| (&file.file_occurrence_id, file.logical_path.as_str()))
-            .collect::<HashMap<_, _>>();
-        let mut by_occurrence = HashMap::new();
-        for chunk in self.sealed.chunks().chunks() {
-            control.checkpoint()?;
-            if let Some(id) = &chunk.anchor.symbol_occurrence_id {
-                let path = paths
-                    .get(&chunk.anchor.file_occurrence_id)
-                    .ok_or_else(|| native_error("sealed chunk references a missing file"))?;
-                by_occurrence.insert(id, *path);
+        let symbols = &sealed.symbols().symbols;
+        let entry = |ordinal: usize| {
+            let (path, _) = self.index.location(ordinal)?;
+            let row = &symbols[ordinal];
+            Some((
+                path,
+                row.simple_name.as_str(),
+                row.start_line.saturating_add(1),
+            ))
+        };
+        let related = |id: &SymbolOccurrenceId| {
+            self.index.ordinal(id).and_then(entry).ok_or_else(|| {
+                native_error("sealed relation references an unavailable symbol anchor")
+            })
+        };
+        // Only bound the display rows. All matching occurrences still participate
+        // in ambiguity checks, incoming calls and test attribution.
+        let mut keep = |rows: &mut BTreeSet<_>, row| {
+            rows.insert(row);
+            if rows.len() > RESULT_LIMIT {
+                rows.pop_last();
+                result.coverage.result_limit_reached = true;
             }
-        }
+        };
+        let mut selected = BTreeSet::new();
         let mut targets = HashSet::new();
-        let mut symbols = HashMap::new();
-        for symbol in &self.sealed.symbols().symbols {
+        for (ordinal, symbol) in symbols.iter().enumerate() {
             control.checkpoint()?;
-            if let Some(&symbol_path) = by_occurrence.get(&symbol.occurrence) {
-                symbols.insert(&symbol.occurrence, (symbol_path, symbol));
-                if path == symbol_path
-                    && name.is_none_or(|name| {
-                        name == symbol.simple_name || name == symbol.qualified_name
-                    })
-                {
-                    targets.insert(&symbol.occurrence);
-                    result.symbols.push(Entry {
-                        path: path.to_owned(),
-                        name: symbol.simple_name.clone(),
-                        line: symbol.start_line.saturating_add(1),
-                    });
-                }
+            if let Some(row) = entry(ordinal)
+                && path == row.0
+                && name
+                    .is_none_or(|name| name == symbol.simple_name || name == symbol.qualified_name)
+            {
+                targets.insert(&symbol.occurrence);
+                keep(&mut selected, row);
             }
         }
+        result.symbols = entries(selected);
         result.selection = match (name, targets.len()) {
             (None, _) => "file",
             (Some(_), 0) => "symbol_not_found",
@@ -413,30 +349,18 @@ impl Generation {
         }
         .to_owned();
         if targets.is_empty() || (name.is_some() && targets.len() > 1) {
-            result.coverage.result_limit_reached = limit(&mut result.symbols);
             return Ok(result);
         }
-        let entry = |id: &SymbolOccurrenceId| -> Result<Entry> {
-            let (path, symbol) = symbols.get(id).ok_or_else(|| {
-                native_error("sealed relation references an unavailable symbol anchor")
-            })?;
-            Ok(Entry {
-                path: (*path).to_owned(),
-                name: symbol.simple_name.clone(),
-                line: symbol.start_line.saturating_add(1),
-            })
-        };
-        let mut callers = HashSet::new();
-        for edge in self.sealed.edges() {
+        let mut callers = BTreeSet::new();
+        for edge in sealed.edges() {
             control.checkpoint()?;
-            if edge.kind == RelationEdgeKindV1::Calls
-                && targets.contains(&edge.to_occurrence)
-                && callers.insert(&edge.from_occurrence)
-            {
-                result.callers.push(entry(&edge.from_occurrence)?);
+            if edge.kind == RelationEdgeKindV1::Calls && targets.contains(&edge.to_occurrence) {
+                keep(&mut callers, related(&edge.from_occurrence)?);
             }
         }
-        let attribution = self.sealed.test_attribution_read();
+        result.callers = entries(callers);
+        let mut tests = BTreeSet::new();
+        let attribution = sealed.test_attribution_read();
         if let Some(join) = &attribution.evidence {
             for record in &join.records {
                 control.checkpoint()?;
@@ -447,9 +371,7 @@ impl Generation {
                     for covered in &record.covered_occurrences {
                         control.checkpoint()?;
                         if targets.contains(&covered.occurrence_id) {
-                            result
-                                .tests
-                                .push(entry(&record.attribution.test_occurrence)?);
+                            keep(&mut tests, related(&record.attribution.test_occurrence)?);
                             break;
                         }
                     }
@@ -458,16 +380,17 @@ impl Generation {
         } else if !self.coverage.test_attribution_limited {
             return Err(native_error("generation test attribution unavailable"));
         }
-        result.coverage.result_limit_reached =
-            limit(&mut result.symbols) | limit(&mut result.callers) | limit(&mut result.tests);
+        result.tests = entries(tests);
         Ok(result)
     }
 }
 
-fn limit(entries: &mut Vec<Entry>) -> bool {
-    entries.sort_unstable();
-    entries.dedup();
-    let capped = entries.len() > RESULT_LIMIT;
-    entries.truncate(RESULT_LIMIT);
-    capped
+fn entries(rows: BTreeSet<(&str, &str, u32)>) -> Vec<Entry> {
+    rows.into_iter()
+        .map(|(path, name, line)| Entry {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            line,
+        })
+        .collect()
 }

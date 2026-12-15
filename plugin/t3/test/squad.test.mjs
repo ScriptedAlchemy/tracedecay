@@ -825,7 +825,7 @@ test('large repeated stacks stay bounded, retain the owner and drop references t
   });
 });
 
-test('thread work deduplicates canonical link keys and honors saved dismissals and legacy links', async () => {
+test('thread work uses canonical PR links and honors saved dismissals', async () => {
   const snapshot = {
     title: 'Synced title', state: 'merged', isDraft: false, headBranch: 'topic', baseBranch: 'main',
     updatedAt: null, syncedAt: timestamp, reviewDecision: 'approved', checksState: 'passing',
@@ -866,8 +866,9 @@ test('thread work deduplicates canonical link keys and honors saved dismissals a
   assert.equal(work[0].snapshot.review, 'approved');
   assert.equal(work[0].snapshot.checks, 'passing');
   assert.equal(work[2].title, 'Synced title');
-  const legacy = await workOf(appThread('legacy', { linkedPullRequest: legacyPr(123) }));
-  assert.deepEqual(legacy, [{ ...work[0], linkKey: { ...work[0].linkKey, repository: 'team/repo' }, title: null, snapshot: null }]);
+  const manual = await workOf(appThread('manual', { pullRequests: [prLink(123, { repository: 'team/repo', source: 'manual' })] }));
+  assert.deepEqual(manual, [{ ...work[0], linkKey: { ...work[0].linkKey, repository: 'team/repo' }, title: null, snapshot: null }]);
+  assert.equal(await workOf(appThread('legacy', { linkedPullRequest: legacyPr(123) })), undefined);
   const branch = await workOf(appThread('branch', { branchPullRequest: legacyPr(123, { url: enterprise.url }) }));
   assert.equal(branch, undefined);
   assert.equal(await workOf(appThread('unlinked', { pullRequests: [], linkedPullRequest: legacyPr(123) })), undefined);
@@ -1124,6 +1125,30 @@ test('message receipts yield the storage budget to active delegates and pending 
       assert.ok(summary.actors[0].files.length > 0);
     },
   });
+});
+
+test('a request keeps its T3 owner when the display budget removes its implicated actor', async () => {
+  const store = workerStore();
+  const children = Array.from({ length: 190 }, (_, i) => subagentRecord(i, 'running', null));
+  const records = {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: children,
+    'runtime-request': [children[0], children.at(-1)].map(({ id }) => ({
+      id: 'approval-' + id, nodeId: id, providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null,
+    })),
+  };
+  await store.run(['lead'], undefined, { records, onReady: async () => {
+    const [lead] = (await readSquadPage(store)).threads;
+    assert.match(lead.gaps.join(' '), /display budget/);
+    assert.ok(lead.actors.some(actor => actor.id === lead.requests[0].implicated.actorId));
+    assert.equal(lead.requests[1].implicated, null);
+    assert.deepEqual(lead.requests[1].owner, {
+      environmentId: 'environment', projectId: 'project', threadId: 'lead', requestId: 'approval-child-189',
+    });
+  } });
 });
 
 test('a changed worker cache refreshes version 8 summaries with recorded message receipts', async () => {

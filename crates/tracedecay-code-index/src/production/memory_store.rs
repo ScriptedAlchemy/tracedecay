@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
 use tracedecay_domain::{CodeGenerationId, ManifestDigest};
-use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use super::resident_bytes::{ARC_HEADER_BYTES, btree_bytes, hash_table_bytes, hash_table_capacity};
 use super::{

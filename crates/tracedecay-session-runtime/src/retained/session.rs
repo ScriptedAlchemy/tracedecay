@@ -46,10 +46,10 @@ use crate::session_retrieval::{
     SessionRetrievalStoreScope, SessionTemporalMetadataView, temporal_message_type,
     temporal_session_scope,
 };
+use crate::time_filter::TimeBound;
 use tracedecay_contracts::retained_receipts::{evidence_outcome, session_refresh_effect_outcome};
 use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
-use tracedecay_runtime_core::timeutil::{SearchTimeBound, parse_search_time_filter_bound};
 mod refresh;
 
 /// The admitted retrieval ceiling; a larger context budget is refused rather
@@ -533,8 +533,8 @@ impl MessageSearchInput {
         if workflow_agent.is_some() && workflow_run.is_none() {
             return Err(RetainedSurfaceExecutionErrorV1::InvalidRequest);
         }
-        let since = time_filter(request.since.as_ref(), SearchTimeBound::Start)?;
-        let until = time_filter(request.until.as_ref(), SearchTimeBound::End)?;
+        let since = TimeBound::Start.resolve(request.since.as_ref())?;
+        let until = TimeBound::End.resolve(request.until.as_ref())?;
         if since.zip(until).is_some_and(|(since, until)| since > until) {
             return Err(RetainedSurfaceExecutionErrorV1::InvalidRequest);
         }
@@ -900,35 +900,6 @@ fn optional_string(value: Option<&str>) -> Result<Option<String>, RetainedSurfac
                 .ok_or(RetainedSurfaceExecutionErrorV1::InvalidRequest)
         })
         .transpose()
-}
-
-fn time_filter(
-    value: Option<&tracedecay_contracts::retained_surfaces::RetainedTimeFilterV1>,
-    bound: SearchTimeBound,
-) -> Result<Option<i64>, RetainedSurfaceExecutionErrorV1> {
-    let value = match value {
-        None => return Ok(None),
-        Some(tracedecay_contracts::retained_surfaces::RetainedTimeFilterV1::Micros(value)) => {
-            i64::try_from(*value).map_err(|_| RetainedSurfaceExecutionErrorV1::InvalidRequest)?
-        }
-        Some(tracedecay_contracts::retained_surfaces::RetainedTimeFilterV1::Expression(value)) => {
-            let value = value.trim();
-            if value.is_empty() {
-                return Err(RetainedSurfaceExecutionErrorV1::InvalidRequest);
-            }
-            match value.parse::<i64>() {
-                Ok(value) if value >= 0 => value,
-                Ok(_) => return Err(RetainedSurfaceExecutionErrorV1::InvalidRequest),
-                Err(_) => parse_search_time_filter_bound(
-                    value,
-                    tracedecay_runtime_core::tracedecay::current_timestamp(),
-                    bound,
-                )
-                .ok_or(RetainedSurfaceExecutionErrorV1::InvalidRequest)?,
-            }
-        }
-    };
-    Ok(Some(value))
 }
 
 #[tracing::instrument(

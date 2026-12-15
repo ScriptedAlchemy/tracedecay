@@ -16,10 +16,10 @@ use tracedecay_graph_db::{
     GraphDbError, GraphGenerationId, GraphGenerationManifest, GraphIdempotencyKey, GraphNamespace,
     GraphProjectionId, GraphProjectionIdentity, GraphWatermark, SourceGeneration,
 };
-use tracedecay_runtime_core::db::{DatabaseAccessMode, DatabaseAuthority};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryPressureV1, detected_process_resident_memory_limit_v1,
 };
+use tracedecay_runtime_core::db::{DatabaseAccessMode, DatabaseAuthority};
 use tracedecay_runtime_core::shard_runtime::registry::StoreRuntimeRegistryFailure;
 use tracedecay_rusqlite_runtime::remote::RemoteWriterPublicationErrorV1;
 use tracedecay_store::{FactReadControl, ProjectId, RetainedGraphStoreLeaseV1, StoreShardIdV1};

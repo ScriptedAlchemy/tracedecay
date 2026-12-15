@@ -80,6 +80,7 @@ tracedecay-graph-query = { path = "../tracedecay-graph-query" }
 tracedecay-hooks = { path = "../tracedecay-hooks" }
 tracedecay-host-admission = { path = "../tracedecay-host-admission" }
 tracedecay-lcm = { path = "../tracedecay-lcm" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
 tracedecay-session-memory = { path = "../tracedecay-session-memory" }

@@ -47,16 +47,16 @@ use tracedecay_domain::{
 use tracedecay_graph_query::{
     CodeGraphReadFreshnessV1, CodeGraphReadRequest, request_graph_cancellation,
 };
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, ProcessResidentSampleV1, RESIDENT_OWNER_IDLE_WINDOW_V1,
+    ResidentMemoryComponentIdV1, ResidentMemoryPressureV1, ResidentOwnerKindV1,
+    ResidentOwnersReportV1, ResidentOwnersV1,
+};
 use tracedecay_query::code_search::{
     CodeIndexLaneStatusV1, CodeIndexSearchAuthorityV1, CodeIndexSearchCoverageV1,
     CodeIndexSearchOutcomeV1, CodeIndexSearchRequestV1,
 };
 use tracedecay_query::retrieval::lexical::LexicalRoutingV1;
-use tracedecay_runtime_core::resident_memory::{
-    ProcessResidentMemoryV1, ProcessResidentSampleV1, RESIDENT_OWNER_IDLE_WINDOW_V1,
-    ResidentMemoryComponentIdV1, ResidentMemoryPressureV1, ResidentOwnerKindV1,
-    ResidentOwnersReportV1, ResidentOwnersV1,
-};
 use tracedecay_runtime_core::runtime_telemetry::{
     GenerationCensusServingFreshness, GenerationCensusSnapshot, GenerationCensusUnavailableReason,
 };
@@ -3289,7 +3289,7 @@ async fn the_catalog_warm_after_publication_reserves_resident_memory() {
 /// pressure, for activations whose admission is not under test.
 fn unconstrained_resident_memory() -> Arc<ProcessResidentMemoryV1> {
     let limit =
-        tracedecay_runtime_core::resident_memory::detected_process_resident_memory_limit_v1();
+        tracedecay_process_resources::resident_memory::detected_process_resident_memory_limit_v1();
     Arc::new(ProcessResidentMemoryV1::with_pressure(
         limit,
         Arc::new(ResidentMemoryPressureV1::with_sampler(

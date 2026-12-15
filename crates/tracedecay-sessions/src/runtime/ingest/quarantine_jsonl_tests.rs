@@ -7,6 +7,7 @@ use tracedecay_domain::{ObservationScopeV1, ProjectId};
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_store::{ParseOffset, TranscriptStore, TranscriptStoreResult, TranscriptWriteBatch};
 
+use crate::admission::HostAdmission;
 use crate::admission::test_support::MemoryHostAdmission;
 use crate::observation::ObservationCancellation;
 use crate::runtime::SessionProvider;
@@ -14,7 +15,9 @@ use crate::runtime::hosts::codex::CodexDiscoveryHub;
 use crate::runtime::hosts::cursor::cursor_project_slug;
 use crate::runtime::ingest::project_provider::ProjectProviderRun;
 use crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority;
-use crate::runtime::source::spin_until_jsonl_change_settled;
+use crate::runtime::source::{
+    HostProviderCoverage, read_host_provider_coverage, spin_until_jsonl_change_settled,
+};
 use crate::runtime::store_port::TranscriptIngestStore;
 
 use super::failure::ProviderRunOutcome;
@@ -76,6 +79,25 @@ impl Fixture {
         };
         with_transcript_source_profile(ProfileRoot::under_home(self.home.clone()), async move {
             run.run().await.outcome
+        })
+    }
+
+    fn profile_pass(
+        &self,
+        candidate: SessionProvider,
+    ) -> impl Future<Output = ProviderRunOutcome> + '_ {
+        let unit = UserProviderUnit {
+            store: &UnusedTranscriptStore,
+            profile_root: &self.home,
+            roots: &[],
+            facade: &self.admission,
+            candidate,
+            max_new_bytes: u64::MAX,
+            cancellation: &self.cancellation,
+            codex_discovery: Some((&self.hub, "profile")),
+        };
+        with_transcript_source_profile(ProfileRoot::under_home(self.home.clone()), async move {
+            unit.run().await.outcome
         })
     }
 
@@ -179,6 +201,57 @@ async fn pi_keeps_the_refused_source_contract() {
             );
         })
         .await;
+}
+
+#[tokio::test]
+async fn missing_pi_frontier_marks_only_its_scope_and_charges_only_the_profile() {
+    let fixture = Fixture::new("pi-missing-frontier");
+    fixture.hub.register("profile", Some(&fixture.home));
+    let profile = ObservationScopeV1::Profile;
+    // Each frontier refers to a path that disappeared from the discovery queue.
+    for scope in [&profile, &fixture.scope] {
+        fixture
+            .admission
+            .advance_parse_offset(
+                scope,
+                "host-frontier://pi/discovery/v1",
+                ParseOffset {
+                    file_id: 1,
+                    ..ParseOffset::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let project_run = fixture.pass(SessionProvider::Pi).await;
+    assert_eq!(project_run.bytes_consumed, 0);
+    assert_eq!(
+        project_run.failures[0].reason_code,
+        "transcript_source_contract_invalid"
+    );
+    assert_eq!(
+        read_host_provider_coverage(&fixture.admission, &fixture.scope, "pi")
+            .await
+            .unwrap(),
+        Some(HostProviderCoverage::Unavailable)
+    );
+    assert_eq!(
+        read_host_provider_coverage(&fixture.admission, &profile, "pi")
+            .await
+            .unwrap(),
+        None
+    );
+
+    let profile_run = fixture.profile_pass(SessionProvider::Pi).await;
+    assert_eq!(profile_run.bytes_consumed, u64::MAX);
+    assert_eq!(profile_run.failures, project_run.failures);
+    assert_eq!(
+        read_host_provider_coverage(&fixture.admission, &profile, "pi")
+            .await
+            .unwrap(),
+        Some(HostProviderCoverage::Unavailable)
+    );
 }
 
 fn kimi_wire_message(text: &str) -> serde_json::Value {
@@ -293,21 +366,7 @@ async fn cursor_keeps_the_refused_source_contract_in_user_scope() {
         );
     }
     // User scope sweeps the transcripts of every project nobody registered.
-    let pass = || {
-        let unit = UserProviderUnit {
-            store: &UnusedTranscriptStore,
-            profile_root: &fixture.home,
-            roots: &[],
-            facade: &fixture.admission,
-            candidate: SessionProvider::Cursor,
-            max_new_bytes: u64::MAX,
-            cancellation: &fixture.cancellation,
-            codex_discovery: Some((&fixture.hub, "profile")),
-        };
-        with_transcript_source_profile(ProfileRoot::under_home(fixture.home.clone()), async move {
-            unit.run().await.outcome
-        })
-    };
+    let pass = || fixture.profile_pass(SessionProvider::Cursor);
 
     assert_refused_source_contract(&fixture.admission, SIBLING, pass, || {
         append_settled(&transcript(REFUSED), &cursor_message("refused second turn"));

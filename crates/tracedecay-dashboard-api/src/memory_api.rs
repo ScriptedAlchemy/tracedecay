@@ -19,8 +19,8 @@ use super::read_model::{
 };
 use super::util::{JsonPath, JsonQuery, coerce_limit, http_detail};
 use super::{DashboardHttpRequestControlV1, DashboardState, RequestControl};
-use crate::tracedecay::facts::memory_application_for_db;
 use tracedecay_domain::FactId;
+use tracedecay_session_memory::memory::memory_application_for_db;
 use tracedecay_store::FactReadControl;
 
 pub(crate) mod control;

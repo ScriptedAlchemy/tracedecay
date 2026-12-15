@@ -57,7 +57,7 @@ use seals::{
     prove_stable_sealed_source, revalidate_stable_sealed_source,
     sealed_digest_from_generation_file, stage_project_graph_replay_unlink,
 };
-use tracedecay_runtime_core::resident_memory::release_process_allocator_memory_v1;
+use tracedecay_process_resources::resident_memory::release_process_allocator_memory_v1;
 
 const GRAPH_OPERATION_DEADLINE: Duration = Duration::from_secs(30);
 const GRAPH_OPEN_DEADLINE: Duration = Duration::from_secs(30);
@@ -217,14 +217,14 @@ impl GraphCancellation for AtomicGraphCancellationV1 {
 /// scheduling a retry into the same wall.
 struct ResidentMemoryGuardedGraphCancellationV1 {
     request: Arc<AtomicBool>,
-    pressure: Arc<tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1>,
+    pressure: Arc<tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1>,
     tripped: AtomicBool,
 }
 
 impl ResidentMemoryGuardedGraphCancellationV1 {
     fn new(
         request: Arc<AtomicBool>,
-        pressure: Arc<tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1>,
+        pressure: Arc<tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1>,
     ) -> Self {
         Self {
             request,
@@ -253,7 +253,7 @@ impl GraphCancellation for ResidentMemoryGuardedGraphCancellationV1 {
         // build. A checkpoint that trusts the last published state keeps
         // allocating until the cgroup kill line. Read the process here,
         // without reclaiming: this checkpoint also runs on the indexing pool.
-        let tracedecay_runtime_core::resident_memory::ResidentMemoryPressureStateV1::OverBudget {
+        let tracedecay_process_resources::resident_memory::ResidentMemoryPressureStateV1::OverBudget {
             observed_bytes,
             limit_bytes,
             high_watermark_bytes,
@@ -703,8 +703,8 @@ pub(crate) struct RetainedCodeGraphRuntimeV1 {
     /// from the manifest provider so every corpus-sized graph build obeys one
     /// authority; tests substitute an isolated cell.
     resident_memory_pressure:
-        Arc<tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1>,
-    resident_memory: Arc<tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1>,
+        Arc<tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1>,
+    resident_memory: Arc<tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1>,
 }
 
 /// Memory-shard publication runtime for immutable non-code graph journeys.
@@ -1270,7 +1270,7 @@ impl RetainedCodeGraphRuntimeV1 {
     #[cfg(test)]
     pub(super) fn with_resident_memory_pressure(
         mut self,
-        pressure: &Arc<tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1>,
+        pressure: &Arc<tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1>,
     ) -> Self {
         self.resident_memory_pressure = Arc::clone(pressure);
         self

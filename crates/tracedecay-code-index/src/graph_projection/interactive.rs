@@ -31,7 +31,7 @@ use tracedecay_graph_db::{
     GraphRelation, GraphRelationKind, MAX_VERIFIED_GENERATION_RELATIONS, NeverCancelled,
     RelationFanoutOverflow, VerifiedGraphSnapshot,
 };
-use tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1;
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use super::warm_clock::{WarmClock, WarmOwner};
 use super::{

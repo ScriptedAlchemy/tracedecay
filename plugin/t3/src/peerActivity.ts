@@ -63,19 +63,21 @@ const activeRevision = Effect.fn('TraceDecay.activityRevision')(function* (expec
 const readThreadActivity = Effect.fn('TraceDecay.threadActivity')(function* () {
   const evidence = yield* FeatureEvidence;
   const revision = yield* activeRevision();
-  const messages = yield* evidence.query({ kind: 'message', revision, limit: activityLimit });
-  const runs = yield* evidence.query({ kind: 'run', revision, limit: activityLimit });
-  for (const page of [messages, runs]) {
+  const readCount = Effect.fn('TraceDecay.activityCount')(function* (kind: 'message' | 'run') {
+    const page = yield* evidence.query({ kind, revision, limit: activityLimit });
     if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
     if ((page.completeness === 'complete') !== (page.nextCursor === null) || page.items.length > activityLimit ||
         new Set(page.items.map(item => item.id)).size !== page.items.length)
       return yield* new FeatureEvidenceError({ reason: 'internal' });
-  }
+    return { count: page.items.length, partial: page.completeness === 'more' };
+  });
+  const messages = yield* readCount('message');
+  const runs = yield* readCount('run');
   yield* activeRevision(revision);
   return {
     revision,
-    counts: { messages: messages.items.length, runs: runs.items.length },
-    coverage: messages.completeness === 'more' || runs.completeness === 'more' ? 'partial' : 'complete',
+    counts: { messages: messages.count, runs: runs.count },
+    coverage: messages.partial || runs.partial ? 'partial' : 'complete',
   } as const;
 });
 
@@ -86,12 +88,11 @@ const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
 const incompatible = () => new FeatureDomainReadError({ reason: 'incompatible' });
 
 export const peerActivity = implementFeatureOperation(comparePeerActivity, Effect.fn('TraceDecay.peerActivity')(function* ({ environmentId, threadId }) {
-  const { listPeers, readPeer, scope } = yield* FeatureInvocation;
-  if (!listPeers || !readPeer || environmentId === scope.environmentId) return yield* unavailable();
-  const peers = yield* listPeers();
-  if (!peers.some(peer => peer.environmentId === environmentId)) return yield* unavailable();
+  const { readPeer, scope } = yield* FeatureInvocation;
+  if (!readPeer || environmentId === scope.environmentId) return yield* unavailable();
 
   const local = yield* readThreadActivity();
+  // T3 checks the selected link before forwarding and again before releasing the result.
   const result = yield* readPeer({ environmentId, threadId, toolId: threadActivityTool.localId, input: {} });
   const peer = yield* decodePeerActivity(result).pipe(Effect.mapError(incompatible));
   yield* activeRevision(local.revision);

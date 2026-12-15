@@ -39,7 +39,7 @@ use tracedecay_lcm::types::LcmImmutableSummaryPublication;
 use tracedecay_lcm::{LcmSourceRef, LcmSummaryNodeDraft};
 use tracedecay_maintenance::retention::registered_store::run_registered_store_retention;
 use tracedecay_privacy::{ObservationRecordParseErrorV1, parse_normalized_observation_record_v1};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_session_runtime::session_sync::test_harness::{
     SessionTemporalRefreshWakeState, run_session_temporal_refresh_pass,

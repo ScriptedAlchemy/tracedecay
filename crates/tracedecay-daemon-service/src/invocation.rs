@@ -375,8 +375,8 @@ impl Default for DaemonInvocationService {
             tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1::with_resident_memory_and_progress_producer_incarnation(
                 1,
                 std::sync::Arc::new(
-                    tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1::new(
-                        tracedecay_runtime_core::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
+                    tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1::new(
+                        tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
                     ),
                 ),
                 1,

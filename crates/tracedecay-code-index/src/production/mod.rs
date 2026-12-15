@@ -22,9 +22,9 @@ use tracedecay_domain::{
     SymbolOccurrenceId, TestAttributionEvidenceClassV1, UtcMicros, ValidatedCodeFileV1, WorktreeId,
     canonical_sha256,
 };
-use tracedecay_runtime_core::resident_memory::{
-    ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1, ResidentMemoryOperationV1,
-    ResidentMemoryReconstructionDemandV1,
+use tracedecay_process_resources::resident_memory::{
+    ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
+    ResidentMemoryComponentIdV1, ResidentMemoryOperationV1, ResidentMemoryReconstructionDemandV1,
 };
 
 use super::{
@@ -36,6 +36,7 @@ use super::{
         ChunkingFailureV1, CodeFileIndexArtifactsV1, CodeIndexEdgeAbstentionV1,
         CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1, DeterministicCodeChunker,
         ExactExtractionAuthorityV1, ExtractionAdmittedCodeSearchChunkV1, content_digest,
+        published_symbol_occurrences,
     },
     clones::{ClonePayloadBuildStatsV1, CodeIndexCloneBodyV1},
     extract::{ExtractionCancellation, TreeSitterExtractor, rebind_extraction_batch},
@@ -139,6 +140,7 @@ pub use partitioned_codec::{
     SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
     SealedGenerationSegmentReadV1, SealedGenerationSegmentReaderV1,
 };
+pub(crate) use resolution_outputs::unresolved_call_limitations;
 mod sealed_codec;
 pub use sealed_codec::{
     MAX_SEALED_CODE_GENERATION_BYTES_V1, SEALED_GENERATION_FORMAT_REVISION_V1,
@@ -546,7 +548,7 @@ impl ConstructionMemoryV1 {
                 CodeIndexProductionErrorV1::Contract("construction charge overflowed".to_owned())
             })?;
             let retained_bytes = self.charged_bytes;
-            let refused = |error: tracedecay_runtime_core::resident_memory::ResidentMemoryAdmissionFailureV1| {
+            let refused = |error: ResidentMemoryAdmissionFailureV1| {
                 tracing::trace!(prior_charged_bytes = retained_bytes, attempted_bytes = bytes,
                     additional_bytes = additional.get(), %error,
                     "construction admission refused");
@@ -1229,6 +1231,10 @@ impl SharedPhysicalCodeArtifactPoolV1 {
 }
 
 impl FileGenerationArtifactsV1 {
+    fn symbol_occurrences(&self) -> impl Iterator<Item = &SymbolOccurrenceId> {
+        published_symbol_occurrences(&self.artifacts.chunks.chunks, &self.artifacts.symbols)
+    }
+
     fn stale_clone_bindings(&self, current: &Self) -> u64 {
         let current = current
             .artifacts
