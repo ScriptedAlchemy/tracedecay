@@ -1,34 +1,62 @@
-import { standaloneReview } from './standaloneReview.ts';
-import { useMemo } from 'react';
 import {
-  CodeIndexFreshnessPayloadV1Schema,
-  StructureReadV12Schema,
+  StructureReadV17Schema as VerifiedFileSchema,
+  StructureReadV18Schema as VerifiedDirectorySchema,
   type DashboardEnvelopeV1,
+  type VerifiedDirectoryFileV1,
+  type VerifiedFileMeasurementV1,
 } from '../../contracts/generated.ts';
 import { fetchEnvelope, type EnvelopeResult } from '../../data/query/envelope.ts';
 import { scopedUrl, type DashboardScope } from '../../data/scope/store.ts';
-import type { MapQuery, RepositoryEntry, RepositorySurvey, SquadViewProps } from './squad/model.ts';
+import type {
+  GraphQuery, IndexedAddress, IndexedSurvey, MapQuery, ProjectWork, RepositoryEntry, RepositoryGraph,
+} from './squad/model.ts';
+import { SourceVerificationError } from './squad/model.ts';
+import { standaloneReview } from './standaloneReview.ts';
 import { surveySize } from './squad/village/coastalDistrict.ts';
 
-const STRATA = '/api/plugins/graph/strata';
-const FRESHNESS = '/api/code-index/freshness';
-const ROAD_LIMITATION = 'Verified code routes are unavailable because the dashboard graph omits edge authority.';
+const directoryRoute = '/api/plugins/graph/verified-directory';
+const fileRoute = '/api/plugins/graph/verified-file';
+const maxDirectoryPages = 64;
+const graphFilesPerPlot = 2;
+const staticCalls = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 
-type IndexedSurvey = Extract<RepositorySurvey, { source: 'indexed' }>;
 type ProjectScope = Extract<DashboardScope, { kind: 'project' }>;
+type IndexIdentity = {
+  worktree_id: string;
+  revision: string;
+  graph_generation: string;
+};
+type Catalog = {
+  identity: IndexIdentity;
+  scope: DashboardEnvelopeV1<unknown>['scope'];
+  files: Map<string, VerifiedDirectoryFileV1>;
+  observedAt: number;
+  branch: string | null;
+  truncated: boolean;
+  omitted: number;
+};
 
 function currentReading<T>(scope: ProjectScope, result: EnvelopeResult<T>): DashboardEnvelopeV1<T> {
-  if (result.outcome === 'transport') {
-    throw new Error(result.detail ?? `Indexed repository read: ${result.state}`);
-  }
+  if (result.outcome === 'transport') throw new Error(result.detail ?? 'Indexed repository read ' + result.state);
   const { envelope } = result;
   if (envelope.scope.project_id !== scope.projectId || envelope.authorization.outcome !== 'authorized') {
     throw new Error('The reading has no authority for this project.');
   }
-  if (envelope.domain_state !== 'ready' || envelope.freshness.state !== 'fresh') {
+  if ((envelope.domain_state !== 'ready' && envelope.domain_state !== 'partial') ||
+      envelope.freshness.state !== 'fresh' || envelope.freshness.observed_at_micros === null) {
     throw new Error(envelope.coverage.omission_reasons[0] ?? 'The indexed repository reading is unavailable or stale.');
   }
   return envelope;
+}
+
+function checkIdentity(envelope: DashboardEnvelopeV1<unknown>, identity: IndexIdentity, catalog?: Catalog) {
+  if (!identity.worktree_id || !identity.revision || !identity.graph_generation ||
+      identity.graph_generation !== envelope.version.graph_version ||
+      (catalog && (catalog.identity.worktree_id !== identity.worktree_id ||
+        catalog.identity.revision !== identity.revision || catalog.identity.graph_generation !== identity.graph_generation ||
+        catalog.scope.store_root !== envelope.scope.store_root || catalog.scope.storage_mode !== envelope.scope.storage_mode))) {
+    throw new Error('The checkout or graph generation changed during the read.');
+  }
 }
 
 function safePath(path: string) {
@@ -85,72 +113,159 @@ function pageOffset(matching: readonly RepositoryEntry[], query: MapQuery) {
   return index - index % surveySize;
 }
 
-export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps['projectWork'] {
-  // Only the dashboard's active state mounts verified graph admission and projection.
-  if (scope.kind !== 'project' || scope.activation !== 'active' || !scope.projectId) return undefined;
+async function readCatalog(scope: ProjectScope, directory: string, signal: AbortSignal) {
+  if (directory && !safePath(directory)) throw new Error('Invalid repository directory.');
+  const params = new URLSearchParams({ directory });
+  let catalog: Catalog | undefined;
+  const seen = new Set<string>();
+  for (let page = 0; page < maxDirectoryPages; page++) {
+    const url = scopedUrl(scope, directoryRoute) + '?' + params;
+    const result = await fetchEnvelope(url, VerifiedDirectorySchema, { signal, cache: 'no-store' });
+    signal.throwIfAborted();
+    const envelope = currentReading(scope, result);
+    if (envelope.payload.status !== 'measured') throw new Error(envelope.payload.detail);
+    const value = envelope.payload.measurement;
+    checkIdentity(envelope, value, catalog);
+    const next = value.next_after;
+    if (value.directory !== directory || value.files.length > 100 ||
+        !Number.isSafeInteger(value.omitted_sources) || value.omitted_sources < 0 ||
+        (catalog && catalog.omitted !== value.omitted_sources) ||
+        (next === null ? envelope.domain_state !== 'ready' || envelope.coverage.completeness !== 'complete'
+          : !next || value.files.at(-1)?.path !== next || envelope.domain_state !== 'partial' ||
+            envelope.coverage.omission_reasons.join() !== 'directory_has_more')) {
+      throw new Error('The repository directory page is incomplete or inconsistent.');
+    }
+    const branch = value.source_reference?.startsWith('refs/heads/') ? value.source_reference.slice(11) : null;
+    catalog ??= {
+      identity: value, scope: envelope.scope, branch, files: new Map(), truncated: false,
+      omitted: value.omitted_sources,
+      observedAt: envelope.freshness.observed_at_micros! / 1000,
+    };
+    if (catalog.branch !== branch) throw new Error('The branch changed during the directory read.');
+    for (const file of value.files) {
+      if (seen.has(file.path) || (directory && !file.path.startsWith(directory + '/'))) {
+        throw new Error('A directory page repeated a file or returned a different directory.');
+      }
+      seen.add(file.path);
+      if (!safePath(file.path) || ['deleted', 'renamed', 'ignored'].includes(file.disposition)) continue;
+      if (file.disposition === 'present' && (!file.file_occurrence_id || !file.content_digest)) {
+        throw new Error('The file is missing a verified identity.');
+      }
+      catalog.files.set(file.path, file);
+    }
+    if (next === null) return catalog;
+    params.set('after', next);
+    params.set('worktree_id', value.worktree_id);
+    params.set('graph_generation', value.graph_generation);
+  }
+  catalog!.truncated = true;
+  return catalog!;
+}
+
+async function readFile(scope: ProjectScope, catalog: Catalog, path: string, source: boolean, signal: AbortSignal) {
+  const row = catalog.files.get(path);
+  if (!row || row.disposition !== 'present') {
+    throw new Error(row ? 'Source unavailable for this file (' + row.disposition + ').' : 'File absent from the directory.');
+  }
+  const params = new URLSearchParams({ path, include_source: String(source) });
+  const result = await fetchEnvelope(scopedUrl(scope, fileRoute) + '?' + params,
+    VerifiedFileSchema, { signal, cache: 'no-store' });
+  signal.throwIfAborted();
+  const envelope = currentReading(scope, result);
+  if (envelope.payload.status !== 'measured') throw new Error(envelope.payload.detail);
+  const file = envelope.payload.measurement;
+  checkIdentity(envelope, file, catalog);
+  if (file.path !== path || file.file_occurrence_id !== row.file_occurrence_id ||
+      file.content_digest !== row.content_digest || (source && file.source === null)) {
+    throw new Error('The file no longer matches the verified directory.');
+  }
+  return { file, limitations: envelope.coverage.omission_reasons };
+}
+
+function projectGraph(catalog: Catalog, files: VerifiedFileMeasurementV1[], limitations: Set<string>): RepositoryGraph {
+  const nodes: RepositoryGraph['nodes'][number][] = [];
+  const edges: RepositoryGraph['edges'][number][] = [];
+  const paths = new Map<string, string>();
+  let unresolved = 0;
+  for (const file of files) {
+    const missing = new Map<string, number>();
+    for (const call of file.unresolved_calls) {
+      const id = call.from_occurrence_id;
+      missing.set(id, (missing.get(id) ?? 0) + 1);
+      unresolved++;
+    }
+    for (const symbol of file.symbols) {
+      const id = symbol.occurrence_id;
+      if (!id || paths.has(id)) throw new Error('Ambiguous symbol occurrence.');
+      paths.set(id, file.path);
+      nodes.push({ id, path: file.path, kind: symbol.kind, unresolved: missing.get(id) ?? 0 });
+    }
+  }
+  for (const file of files) {
+    for (const call of file.calls) {
+      const { from_occurrence_id: source, to_occurrence_id: target, kind, authority, evidence_span } = call;
+      if (kind !== 'calls' || !staticCalls.has(authority) || paths.get(source) !== file.path ||
+          !call.target_path || paths.get(target) !== call.target_path) {
+        limitations.add('Calls outside the verified files or without static endpoints are omitted.');
+        continue;
+      }
+      edges.push({ id: JSON.stringify([source, target, kind, evidence_span.start_byte, evidence_span.end_byte]),
+        source, target, kind, authority });
+    }
+  }
+  return {
+    checkoutId: catalog.identity.worktree_id, head: catalog.identity.revision,
+    generation: catalog.identity.graph_generation, observedAt: catalog.observedAt,
+    state: 'partial', nodes, edges,
+    coverage: {
+      filesListed: catalog.files.size, filesIndexed: files.length, unresolved,
+      truncated: limitations.size > 0 || files.length < catalog.files.size, limitations: [...limitations],
+    },
+  };
+}
+
+export function makeStandaloneProjectWork(scope: DashboardScope) {
+  if (scope.kind !== 'project' || !scope.projectId ||
+      (scope.activation !== 'active' && scope.activation !== 'selected')) return undefined;
+  const { projectId } = scope;
   const review = standaloneReview(scope);
-  const strataUrl = scopedUrl(scope, STRATA);
-  const freshnessUrl = scopedUrl(scope, FRESHNESS);
-  let current: { survey: IndexedSurvey; entries: ReadonlyMap<string, RepositoryEntry> } | undefined;
+  let current: Catalog | undefined;
   let request = 0;
+
+  function match(query: GraphQuery | IndexedAddress) {
+    if (!current || current.identity.worktree_id !== query.checkoutId || current.identity.revision !== query.head ||
+        query.projectId !== projectId ||
+        current.identity.graph_generation !== query.generation) {
+      throw new SourceVerificationError('The graph request does not match the indexed worktree survey.');
+    }
+    return current;
+  }
 
   return {
     startOnFoot: true,
-    async readMap(query, signal): Promise<IndexedSurvey> {
+    source: 'indexed',
+    async readMap(query, signal) {
       signal.throwIfAborted();
       if (query.branches) throw new Error('Branch browsing is unavailable for a TraceDecay code index.');
       if (!Number.isSafeInteger(query.offset) || query.offset < 0) throw new Error('Invalid repository street offset.');
       const reading = ++request;
       try {
-        const [indexResult, graphResult] = await Promise.all([
-          fetchEnvelope(freshnessUrl, CodeIndexFreshnessPayloadV1Schema, { signal }),
-          fetchEnvelope(strataUrl, StructureReadV12Schema, { signal }),
-        ]);
+        const catalog = await readCatalog(scope, query.directory, signal);
         signal.throwIfAborted();
-        // A newer read may have lost project access while these requests were in flight.
-        if (reading !== request) throw new Error('A newer project survey superseded this request.');
-        const graph = currentReading(scope, graphResult);
-        if (graph.payload.status !== 'measured') throw new Error(graph.payload.detail);
-        const measured = graph.payload.measurement;
-        const index = currentReading(scope, indexResult);
-        const [worktree] = index.payload.worktrees;
-        const generation = graph.version.graph_version;
-        // Match CodeIndexFreshnessCoverageV1::covers_indexable_sources. A
-        // sealed graph may explicitly omit sources it cannot represent.
-        const omitted = worktree?.coverage === 'partial_omitted_sources' ? (worktree.omitted_sources?.count ?? 0) : 0;
-        if (!worktree || index.payload.worktrees.length !== 1 || index.payload.refusal || index.payload.mount_failure ||
-            graph.scope.store_root !== index.scope.store_root || graph.scope.storage_mode !== index.scope.storage_mode ||
-            (worktree.coverage !== 'complete' && omitted <= 0) ||
-            worktree.staleness_state !== 'fresh' || worktree.code_graph_serving?.state !== 'ready' ||
-            !worktree.worktree_id || !generation || measured.graph_generation !== generation ||
-            worktree.latest_generation_id !== generation || measured.granularity !== 'file' ||
-            graph.freshness.observed_at_micros === null) {
-          throw new Error('The graph and worktree do not identify the same current index generation.');
-        }
-        const entries = indexedEntries(measured.files.map(({ path }) => path));
+        const entries = indexedEntries([...catalog.files.keys()]);
         const { count, matching } = surveyEntries(entries, query);
         const offset = pageOffset(matching, query);
         const survey: IndexedSurvey = {
-          source: 'indexed',
-          projectId: scope.projectId,
-          generation,
-          checkoutId: worktree.worktree_id,
-          branch: worktree.source_reference?.startsWith('refs/heads/') ? worktree.source_reference.slice('refs/heads/'.length) : null,
-          head: worktree.source_revision,
-          observedAt: graph.freshness.observed_at_micros / 1000,
-          baseline: null,
-          shallow: false,
-          partial: true,
-          ...(omitted > 0 && { omitted }),
-          count,
-          total: matching.length,
-          entries: matching.slice(offset, offset + surveySize)
-            .map((entry, index) => ({ ...entry, ordinal: offset + index })),
-          largest: [],
-          tips: [],
-          changes: [],
+          source: 'indexed', projectId: scope.projectId, generation: catalog.identity.graph_generation,
+          checkoutId: catalog.identity.worktree_id, head: catalog.identity.revision,
+          branch: catalog.branch, observedAt: catalog.observedAt,
+          baseline: null, shallow: false, partial: true, count, total: matching.length,
+          ...(catalog.omitted > 0 && { omitted: catalog.omitted }),
+          entries: matching.slice(offset, offset + surveySize).map((entry, index) => ({ ...entry, ordinal: offset + index })),
+          largest: [], tips: [], changes: [],
         };
-        current = { survey, entries };
+        if (reading !== request) throw new Error('Directory read superseded.');
+        current = catalog;
         return survey;
       } catch (error) {
         if (reading === request && !signal.aborted) current = undefined;
@@ -159,36 +274,67 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
     },
     async readGraph(query, signal) {
       signal.throwIfAborted();
-      const reading = current;
-      if (!reading || reading.survey.checkoutId !== query.checkoutId || reading.survey.head !== query.head) {
-        throw new Error('The graph request does not match the indexed worktree survey.');
+      const catalog = match(query);
+      const files: VerifiedFileMeasurementV1[] = [];
+      const limitations = new Set<string>();
+      if (catalog.truncated) limitations.add('Only the first part of this directory is listed.');
+      const selected = new Set<string>();
+      for (const path of new Set(query.paths.slice(0, surveySize))) {
+        let count = 0;
+        for (const file of catalog.files.values()) {
+          if (file.path !== path && !file.path.startsWith(path + '/')) continue;
+          if (file.disposition !== 'present') {
+            limitations.add('Some files have no indexed symbols.');
+          } else if (++count <= graphFilesPerPlot) selected.add(file.path);
+          else {
+            limitations.add('Only some files in each directory were checked for calls.');
+            break;
+          }
+        }
       }
-      if (query.paths.some(path => !reading.entries.has(path))) {
-        throw new Error('A graph address is absent from the indexed survey.');
+      const paths = [...selected];
+      for (let start = 0; start < paths.length; start += 4) {
+        const group = await Promise.all(paths.slice(start, start + 4).map(path => readFile(scope, catalog, path, false, signal)));
+        signal.throwIfAborted();
+        if (catalog !== current) throw new Error('Directory changed while checking connections.');
+        for (const item of group) {
+          files.push(item.file);
+          for (const reason of item.limitations) limitations.add(reason);
+        }
       }
-      const findings = await review(!!query.reviewUnused, reading.survey.generation, signal);
+      const findings = await review(!!query.reviewUnused, catalog.identity.graph_generation, signal);
       signal.throwIfAborted();
-      if (reading !== current) throw new Error('Directory changed while checking code warnings.');
-      return {
-        checkoutId: reading.survey.checkoutId,
-        head: reading.survey.head,
-        observedAt: reading.survey.observedAt,
-        generation: findings?.generation ?? null,
-        state: findings ? 'partial' : 'unavailable',
-        ...(findings && { unused: findings.unused }),
-        nodes: [],
-        edges: [],
-        coverage: {
-          filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: true,
-          limitations: [ROAD_LIMITATION, ...(findings?.limitations ?? []),
-            ...(!reading.survey.head ? ['Source revision unavailable.'] : [])],
-        },
-      };
+      if (catalog !== current) throw new Error('Directory changed while checking connections.');
+      for (const reason of findings?.limitations ?? []) limitations.add(reason);
+      const graph = projectGraph(catalog, files, limitations);
+      return findings ? { ...graph, unused: findings.unused } : graph;
     },
-    source: 'indexed',
-  };
-}
-
-export function useStandaloneProjectWork(scope: DashboardScope): SquadViewProps['projectWork'] {
-  return useMemo(() => makeStandaloneProjectWork(scope), [scope]);
+    async readSource(query, signal) {
+      signal.throwIfAborted();
+      const catalog = match(query);
+      const row = catalog.files.get(query.path);
+      if (!row || row.disposition !== 'present') {
+        throw new Error(row ? 'Source unavailable for this file (' + row.disposition + ').' : 'File absent from the directory.');
+      }
+      try {
+        const { file, limitations } = await readFile(scope, catalog, query.path, true, signal);
+        signal.throwIfAborted();
+        if (catalog !== current || file.source === null) throw new Error('Source changed during the read.');
+        return {
+          path: file.path, digest: file.content_digest, generation: file.graph_generation,
+          source: file.source, limitations,
+          symbols: file.symbols.map(symbol => ({
+            id: symbol.identity, occurrence: symbol.occurrence_id,
+            name: symbol.qualified_name, kind: symbol.kind,
+            // The graph counts rows from zero. SourceDirectory shows one-based, inclusive lines.
+            line: symbol.start_line + 1, endLine: symbol.start_line + symbol.line_span,
+          })),
+        };
+      } catch (error) {
+        signal.throwIfAborted();
+        if (catalog === current) current = undefined;
+        throw new SourceVerificationError(error instanceof Error ? error.message : 'Unable to verify source.');
+      }
+    },
+  } satisfies ProjectWork;
 }

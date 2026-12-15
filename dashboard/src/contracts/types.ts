@@ -2010,6 +2010,8 @@ export type DoctorReportEntryV1 = {
 
 export type DoctorStorageFindingKindV1 = "over_budget_store" | "orphan_store" | "incident_debris_present" | "retention_backlog" | "table_growth" | "schema_convergence_incomplete" | "wal_checkpoint_pinned";
 
+export type EdgeAuthorityV1 = "compiler_or_lsp_resolved" | "dynamic_observed" | "heuristic_candidate" | "name_resolved" | "syntax_exact" | "unknown_unsupported";
+
 export type EffectClass = "administrative" | "configuration_write" | "git_index_stage" | "git_index_unstage" | "preview" | "read" | "source_edit" | "spawns_process" | "binds_server" | "schedules_work" | "maintains_owner_state" | "maintains_profile_state" | "records_host_evidence";
 
 export type EffectReceipt = {
@@ -4892,6 +4894,40 @@ export type StructureReadV16 =
     status: "unmeasured";
   };
 
+export type StructureReadV17 =
+  | {
+    code: string;
+    detail: string;
+    retryable: boolean;
+    status: "failed";
+  }
+  | {
+    measurement: VerifiedFileMeasurementV1;
+    status: "measured";
+  }
+  | {
+    detail: string;
+    reason: string;
+    status: "unmeasured";
+  };
+
+export type StructureReadV18 =
+  | {
+    code: string;
+    detail: string;
+    retryable: boolean;
+    status: "failed";
+  }
+  | {
+    measurement: VerifiedDirectoryMeasurementV1;
+    status: "measured";
+  }
+  | {
+    detail: string;
+    reason: string;
+    status: "unmeasured";
+  };
+
 export type SymbolOccurrenceId = string;
 
 export type TableGrowthDimensionV1 =
@@ -5037,6 +5073,73 @@ export type UserSettingsPayloadV1 = {
 };
 
 export type UtcMicros = number;
+
+export type VerifiedDirectoryFileV1 = {
+  content_digest: string | null;
+  disposition: string;
+  file_occurrence_id: string | null;
+  path: string;
+};
+
+export type VerifiedDirectoryMeasurementV1 = {
+  directory: string;
+  files: Array<VerifiedDirectoryFileV1>;
+  graph_generation: string;
+  next_after: string | null;
+  omitted_sources: number;
+  revision: string;
+  source_reference: string | null;
+  worktree_id: string;
+};
+
+export type VerifiedDirectoryParamsV1 = {
+  after: string | null;
+  directory: string;
+  graph_generation: string | null;
+  worktree_id: string | null;
+};
+
+export type VerifiedFileCallV1 = {
+  authority: EdgeAuthorityV1;
+  evidence_span: SourceSpan;
+  from_occurrence_id: string;
+  kind: string;
+  target_path: string | null;
+  to_occurrence_id: string;
+};
+
+export type VerifiedFileMeasurementV1 = {
+  calls: Array<VerifiedFileCallV1>;
+  content_digest: string;
+  file_occurrence_id: string;
+  graph_generation: string;
+  path: string;
+  revision: string;
+  source: string | null;
+  symbols: Array<VerifiedFileSymbolV1>;
+  unresolved_calls: Array<VerifiedFileUnresolvedCallV1>;
+  worktree_id: string;
+};
+
+export type VerifiedFileParamsV1 = {
+  include_source: boolean;
+  path: string;
+};
+
+export type VerifiedFileSymbolV1 = {
+  identity: string;
+  kind: string;
+  line_span: number;
+  occurrence_id: string;
+  qualified_name: string;
+  source_span: SourceSpan;
+  start_line: number;
+};
+
+export type VerifiedFileUnresolvedCallV1 = {
+  evidence_span: SourceSpan;
+  from_occurrence_id: string;
+};
 
 export type VersionSettingsPayloadV1 = {
   cached_latest_version: string | null;

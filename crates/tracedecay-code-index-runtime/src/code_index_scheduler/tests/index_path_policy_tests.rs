@@ -502,14 +502,22 @@ fn parent_filtered_source_does_not_require_submodule_registration_when_disabled(
         false,
     )
     .unwrap();
-    let sealed = super::super::sealed_source_bytes(
-        &boundaries,
-        "lib.rs",
-        &LanguageId::new("rust").unwrap(),
-        &content_digest(source.as_bytes()),
-    )
-    .unwrap();
-    assert_eq!(sealed.as_deref(), Some(source.as_bytes()));
+    let read = |max_bytes| {
+        super::super::read_sealed_source_bytes(
+            &boundaries,
+            "lib.rs",
+            &LanguageId::new("rust").unwrap(),
+            &content_digest(source.as_bytes()),
+            max_bytes,
+        )
+    };
+    assert_eq!(read(None).unwrap().as_deref(), Some(source.as_bytes()));
+    let disk_bytes = source.len() + 1;
+    assert_eq!(
+        read(Some(disk_bytes)).unwrap().as_deref(),
+        Some(source.as_bytes())
+    );
+    assert!(read(Some(disk_bytes - 1)).is_err());
 }
 
 #[test]

@@ -1182,6 +1182,7 @@ pub(crate) async fn dashboard_state_fixture(
         code_read_authority: None,
         project_graph: None,
         project_graph_resolver: None,
+        project_route_live: None,
         memory_owner: FactOwnerV1::Project {
             project_id: project_identity,
         },

@@ -532,6 +532,10 @@ impl McpServer {
             .map(|live| live.load(Ordering::Acquire))
     }
 
+    pub(crate) fn project_route_liveness(&self) -> Option<Arc<AtomicBool>> {
+        self.project_server_live.clone()
+    }
+
     /// Publish the route's Doctor report reader; a server keeps the first
     /// reader it was given.
     pub(crate) fn publish_doctor_report(

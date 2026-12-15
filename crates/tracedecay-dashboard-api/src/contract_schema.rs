@@ -39,7 +39,8 @@ use super::graph_service::{
 use super::graph_structure_api::{
     CallChainMeasurementV1, FactMatchesMeasurementV1, NodeSessionsMeasurementV1,
     ReachabilityMeasurementV1, StrataMeasurementV1, StructureReadV1, TestMapMeasurementV1,
-    registered_route_contracts,
+    VerifiedDirectoryMeasurementV1, VerifiedDirectoryParamsV1, VerifiedFileMeasurementV1,
+    VerifiedFileParamsV1, registered_route_contracts,
 };
 use super::lcm_api::{
     LcmOverviewPayloadV1, LcmSearchPayloadV1, LcmSessionPayloadV1, LcmTimelinePayloadV1,
@@ -126,6 +127,10 @@ struct DashboardContractCatalogV1 {
     graph_test_map: StructureReadV1<TestMapMeasurementV1>,
     graph_node_sessions: StructureReadV1<NodeSessionsMeasurementV1>,
     graph_reachability: StructureReadV1<ReachabilityMeasurementV1>,
+    graph_verified_file_params: VerifiedFileParamsV1,
+    graph_verified_file: StructureReadV1<VerifiedFileMeasurementV1>,
+    graph_verified_directory_params: VerifiedDirectoryParamsV1,
+    graph_verified_directory: StructureReadV1<VerifiedDirectoryMeasurementV1>,
     multi_root_capability: MultiRootCapabilityV1,
     multi_root_scope_set_read_request: MultiRootScopeSetReadRequestV1,
     multi_root_scope_set: Option<AuthorizedScopeSet>,

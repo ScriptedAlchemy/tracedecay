@@ -1,7 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
-import type { Actor, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey, Squad } from './model.ts';
+import {
+  SourceVerificationError, type Actor, type MapQuery, type ProjectWork, type RepositoryEntry,
+  type RepositorySurvey, type Squad, type VerifiedSource,
+} from './model.ts';
 import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 
@@ -119,6 +122,142 @@ it('takes a project with no residents into a real folder and back, and inspects 
   expect(within(walk).queryByRole('option', { name: 'docs/guide.ts' })).toBeNull();
   expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'docs', '']);
   view.unmount();
+});
+
+const source: VerifiedSource = {
+  path: 'main.ts', generation: 'edition', digest: 'a'.repeat(64),
+  source: '// entry\r\nfunction run() {\r\n  return 1;\r\n}\r\nrun();',
+  symbols: [{ id: 'main.run', occurrence: 'run-in-orchard', name: 'run', kind: 'function', line: 2, endLine: 4 }],
+  limitations: ['An external call is unresolved.'],
+};
+
+function indexedMap(checkoutId: string) {
+  return async (): Promise<Extract<RepositorySurvey, { source: 'indexed' }>> => ({
+    ...projectMap([entry(source.path), entry('lib.ts')]), checkoutId, projectId: 'project-' + checkoutId, generation: source.generation, source: 'indexed',
+  });
+}
+
+it('opens verified source only on request, navigates its exact lines and returns to the same gate', async () => {
+  const readSource = vi.fn<NonNullable<ProjectWork['readSource']>>(async ({ path }) =>
+    path === source.path ? source : { ...source, path, symbols: [], source: '// library' });
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head, generation }) => ({
+    checkoutId, head, generation: generation ?? null, observedAt: 1, state: 'partial',
+    nodes: [source.path, 'lib.ts'].map(path => ({ id: path, path, kind: 'file' })),
+    edges: [{ id: 'ref', source: source.path, target: 'lib.ts', kind: 'imports', authority: 'module_resolved' }],
+    coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+  }));
+  const readMap = vi.fn(indexedMap('orchard'));
+  const pinSymbol = vi.fn();
+  render(squad({ readMap, readGraph, readSource, pinSymbol, source: 'indexed' }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: source.path });
+  chooseFootpath(walk, source.path);
+  walkTo(walk, 'ArrowUp');
+  expect(readSource).not.toHaveBeenCalled();
+  fireEvent.keyDown(walk, { key: 'Enter' });
+  const code = await ui.findByLabelText('Source');
+  const address = { projectId: 'project-orchard', checkoutId: 'orchard', head: 'head', generation: 'edition' };
+  expect(readSource.mock.calls[0]![0]).toEqual({ ...address, path: source.path });
+  expect(readGraph.mock.calls[0]![0]).toMatchObject(address);
+  expect(code.textContent).toContain('run();');
+  expect(ui.getByText(source.limitations[0]!)).toBeTruthy();
+  const picker = ui.getByRole('combobox', { name: 'Go to symbol' });
+  fireEvent.change(picker, { target: { value: 'main.run' } });
+  expect(code.textContent).toBe('function run() {\n  return 1;\n}\n');
+  expect(ui.getByText('Symbol ID main.run')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Pin to Code' }));
+  expect(pinSymbol).toHaveBeenCalledExactlyOnceWith('run-in-orchard');
+  expect(ui.getByText('Digest ' + source.digest)).toBeTruthy();
+  fireEvent.keyDown(picker, { key: 'Escape' });
+  expect(code.textContent).toContain('// entry');
+  expect(ui.queryByRole('button', { name: 'Pin to Code' })).toBeNull();
+  fireEvent.click(ui.getByRole('button', { name: 'Street' }));
+  expect(document.activeElement).toBe(walk);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByRole('status').textContent).toContain(source.path);
+  expect(readGraph.mock.calls[0]![0].generation).toBe('edition');
+  fireEvent.click(ui.getByText('lib.ts · Code link'));
+  fireEvent.click(ui.getByRole('button', { name: 'Inspect target lib.ts' }));
+  expect((await ui.findByLabelText('Source')).textContent).toContain('// library');
+  expect(ui.getByText('No verified declarations in this file.')).toBeTruthy();
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(document.activeElement).toBe(walk);
+  expect(ui.getByRole('status').textContent).toContain(source.path);
+
+  let finish!: (survey: Extract<RepositorySurvey, { source: 'indexed' }>) => void;
+  readMap.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  readSource.mockResolvedValueOnce({ ...source, generation: 'previous' });
+  fireEvent.click(ui.getByRole('button', { name: 'Inspect file' }));
+  expect((await ui.findByRole('alert')).textContent).toContain('no longer matches this survey');
+  expect(ui.queryByText('lib.ts · Code link')).toBeNull();
+  expect(ui.queryByLabelText('Source')).toBeNull();
+  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+  await act(async () => finish({ ...await indexedMap('orchard')(), generation: 'new' }));
+  await ui.findByText('lib.ts · Code link');
+  expect(readGraph.mock.calls.map(([query]) => query.generation)).toEqual(['edition', 'new']);
+  expect(readSource).toHaveBeenCalledTimes(3);
+  expect(ui.queryByLabelText('Source')).toBeNull();
+});
+
+it('cancels a standalone read on project switch and withdraws the new source on denial', async () => {
+  let finish!: (value: VerifiedSource) => void;
+  const old = new Promise<VerifiedSource>(resolve => { finish = resolve; });
+  const readSource = vi.fn<NonNullable<ProjectWork['readSource']>>().mockReturnValueOnce(old)
+    .mockResolvedValueOnce(source).mockRejectedValueOnce(new SourceVerificationError('Access withdrawn.'));
+  const project = (scope: string) => squad({
+    source: 'indexed', startOnFoot: true, readMap: indexedMap(scope), readSource,
+  }, { ...live, scope });
+  const view = render(project('old'));
+  async function open(action: string) {
+    const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    await within(walk).findByRole('option', { name: source.path });
+    chooseFootpath(walk, source.path);
+    walkTo(walk, 'ArrowUp');
+    fireEvent.click(within(walk).getByRole('button', { name: action }));
+  }
+  await open('Symbols');
+  expect(screen.queryByLabelText('Open local index')).toBeNull();
+  view.rerender(project('new'));
+  expect(readSource.mock.calls[0]![1].aborted).toBe(true);
+  await open('Inspect file');
+  const code = await screen.findByLabelText('Source');
+  expect(readSource.mock.calls.map(([query]) => query.checkoutId)).toEqual(['old', 'new']);
+  await act(async () => finish({ ...source, source: 'foreign source', symbols: [] }));
+  expect(code.textContent).toContain('return 1;');
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh file' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Access withdrawn.');
+  expect(screen.queryByLabelText('Source')).toBeNull();
+  expect(screen.queryByLabelText('Open local index')).toBeNull();
+});
+
+it('explains a closed door, rejects stale or misplaced symbols and pages a verified retry', async () => {
+  const readSource = vi.fn<NonNullable<ProjectWork['readSource']>>()
+    .mockRejectedValueOnce(new Error('Unsupported file.'))
+    .mockResolvedValueOnce({ ...source, symbols: [{ ...source.symbols[0]!, endLine: 500 }] })
+    .mockResolvedValueOnce({ ...source, symbols: [], source: '// first\n'.repeat(100) + '// last' });
+  render(squad({ readMap: indexedMap('orchard'), readSource, source: 'indexed' }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: source.path });
+  chooseFootpath(walk, source.path);
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByRole('button', { name: 'Inspect file' }));
+  for (const reason of ['Unsupported file', 'does not match this source']) {
+    expect((await ui.findByRole('alert')).textContent).toContain(reason);
+    expect(ui.queryByLabelText('Source')).toBeNull();
+    expect(ui.queryByLabelText('Open local index')).toBeNull();
+    fireEvent.click(ui.getByRole('button', { name: 'Retry main.ts' }));
+  }
+  const code = await ui.findByLabelText('Source');
+  expect(code.textContent).not.toContain('// last');
+  fireEvent.click(ui.getByRole('button', { name: 'Next lines' }));
+  expect(code.textContent).toBe('// last');
+  expect(document.activeElement).toBe(code);
+  fireEvent.click(ui.getByRole('button', { name: 'Previous lines' }));
+  expect(code.textContent).toContain('// first');
+  fireEvent.keyDown(code, { key: 'Escape' });
+  expect(document.activeElement).toBe(walk);
 });
 
 it('keeps the entire directory window on one street and preserves addresses on return', async () => {

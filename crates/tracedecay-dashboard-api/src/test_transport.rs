@@ -219,7 +219,16 @@ impl DashboardTestProjectGraphsV1 {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(&request.registered_root)
                 .cloned();
-            Box::pin(async move { Ok(graph) })
+            Box::pin(async move {
+                Ok(
+                    graph.map(|context| crate::project_graph::RetainedProjectGraph {
+                        context,
+                        admission: None,
+                        projection: None,
+                        route_live: None,
+                    }),
+                )
+            })
         })
     }
 }
@@ -286,6 +295,7 @@ where
         DashboardStateCompositionV1 {
             build_version,
             project_graph_resolver: Some(project_graphs.resolver()),
+            project_route_live: None,
             code_graph_read_admission: authority.code_graph_read_admission.clone(),
             code_graph_projection_read_port: authority.code_graph_projection_read_port.clone(),
             code_read_authority: authority.code_read_authority.clone(),

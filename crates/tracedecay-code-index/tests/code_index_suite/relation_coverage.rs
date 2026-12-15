@@ -703,6 +703,33 @@ fn rust_reexport_graph() -> SealedGraph {
 }
 
 #[test]
+fn directory_catalog_pages_stay_in_the_prefix_and_resume_after_the_last_file() {
+    let graph = rust_reexport_graph();
+    let page = graph
+        .reader
+        .files_under_directory("runtime/src/", None, 1, Arc::new(NeverCancelled))
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].logical_path, "runtime/src/lib.rs");
+
+    let rest = graph
+        .reader
+        .files_under_directory(
+            "runtime/src/",
+            Some(&page[0].logical_path),
+            4,
+            Arc::new(NeverCancelled),
+        )
+        .unwrap();
+    assert_eq!(
+        rest.iter()
+            .map(|file| file.logical_path.as_str())
+            .collect::<Vec<_>>(),
+        ["runtime/src/workflow.rs", "runtime/src/workflow/schema.rs"],
+    );
+}
+
+#[test]
 fn rust_reexports_preserve_import_sites_and_real_calls() {
     let graph = rust_reexport_graph();
 

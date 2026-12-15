@@ -5,7 +5,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 use sha2::{Digest, Sha256};
-use tracedecay_contracts::{CancellationSignal, RequestContext, ResolvedScope};
+use tracedecay_contracts::{
+    CancellationSignal, CapabilityGrantSnapshot, RequestContext, ResolvedScope,
+};
+use tracedecay_domain::{DomainError, ManifestDigest, canonical_sha256};
 use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_session_memory::context::{
     CapabilityDigest, ConfigurationDigest, PolicyDigest, RequestBudgets, ResolvedSessionIdentity,
@@ -465,10 +468,17 @@ fn build_admitted_session_binding(
     if context.cancellation().is_cancelled() {
         cancellation.cancel();
     }
+    let grant = context.grant();
+    let capability_authority = match root.store_scope {
+        SessionRetrievalStoreScope::Profile => {
+            profile_entitlement_digest(grant).map_err(|_| Box::new(temporal_store_unavailable()))?
+        }
+        SessionRetrievalStoreScope::Project => grant.digest.clone(),
+    };
     let capability = CapabilityDigest::new(application_retrieval_digest(
         b"tracedecay.application.session-retrieval.capability.v1\0",
         &root.identity,
-        context.grant().digest.as_str().as_bytes(),
+        capability_authority.as_str().as_bytes(),
         retrieval_configuration,
     ));
     let access_policy = tracedecay_store::observation_capture_access_policy_digest_v1()
@@ -488,7 +498,19 @@ fn build_admitted_session_binding(
         configuration,
         cancellation,
         budgets,
-        context.grant().digest.clone(),
+        grant.digest.clone(),
+    ))
+}
+
+fn profile_entitlement_digest(
+    grant: &CapabilityGrantSnapshot,
+) -> Result<ManifestDigest, DomainError> {
+    canonical_sha256(&(
+        &grant.issuer,
+        grant.revision,
+        &grant.allowed_capabilities,
+        &grant.allowed_use_cases,
+        grant.disclosure,
     ))
 }
 

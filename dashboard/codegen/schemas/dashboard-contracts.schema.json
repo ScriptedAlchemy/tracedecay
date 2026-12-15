@@ -11448,6 +11448,18 @@
         }
       ]
     },
+    "EdgeAuthorityV1": {
+      "description": "Edge-authority classes recorded on every extracted relationship\n(`syntax_exact | name_resolved | compiler_or_lsp_resolved |\ndynamic_observed | heuristic_candidate | unknown_unsupported`). Every\ngraph path preserves its weakest edge authority.",
+      "enum": [
+        "syntax_exact",
+        "name_resolved",
+        "compiler_or_lsp_resolved",
+        "dynamic_observed",
+        "heuristic_candidate",
+        "unknown_unsupported"
+      ],
+      "type": "string"
+    },
     "EffectClass": {
       "description": "The stable effect classification of one application operation.\n\nGit index writes remain separate classes so policy cannot accidentally\nsubstitute one index mutation for another.",
       "oneOf": [
@@ -24501,6 +24513,134 @@
         }
       ]
     },
+    "StructureReadV17": {
+      "oneOf": [
+        {
+          "properties": {
+            "measurement": {
+              "$ref": "#/$defs/VerifiedFileMeasurementV1"
+            },
+            "status": {
+              "const": "measured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "measurement"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "unmeasured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "code",
+            "detail",
+            "retryable"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StructureReadV18": {
+      "oneOf": [
+        {
+          "properties": {
+            "measurement": {
+              "$ref": "#/$defs/VerifiedDirectoryMeasurementV1"
+            },
+            "status": {
+              "const": "measured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "measurement"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "unmeasured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason",
+            "detail"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "code",
+            "detail",
+            "retryable"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "SymbolOccurrenceId": {
       "description": "Strongly typed canonical identity: `SymbolOccurrenceId`.",
       "type": "string"
@@ -25132,6 +25272,281 @@
       "format": "int64",
       "type": "integer"
     },
+    "VerifiedDirectoryFileV1": {
+      "properties": {
+        "content_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disposition": {
+          "type": "string"
+        },
+        "file_occurrence_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "file_occurrence_id",
+        "content_digest",
+        "disposition"
+      ],
+      "type": "object"
+    },
+    "VerifiedDirectoryMeasurementV1": {
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/VerifiedDirectoryFileV1"
+          },
+          "type": "array"
+        },
+        "graph_generation": {
+          "type": "string"
+        },
+        "next_after": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "omitted_sources": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "source_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "directory",
+        "source_reference",
+        "worktree_id",
+        "revision",
+        "graph_generation",
+        "omitted_sources",
+        "next_after",
+        "files"
+      ],
+      "type": "object"
+    },
+    "VerifiedDirectoryParamsV1": {
+      "properties": {
+        "after": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "directory": {
+          "default": "",
+          "type": "string"
+        },
+        "graph_generation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "directory",
+        "after",
+        "worktree_id",
+        "graph_generation"
+      ],
+      "type": "object"
+    },
+    "VerifiedFileCallV1": {
+      "properties": {
+        "authority": {
+          "$ref": "#/$defs/EdgeAuthorityV1"
+        },
+        "evidence_span": {
+          "$ref": "#/$defs/SourceSpan"
+        },
+        "from_occurrence_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "target_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_occurrence_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_occurrence_id",
+        "to_occurrence_id",
+        "target_path",
+        "kind",
+        "authority",
+        "evidence_span"
+      ],
+      "type": "object"
+    },
+    "VerifiedFileMeasurementV1": {
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/VerifiedFileCallV1"
+          },
+          "type": "array"
+        },
+        "content_digest": {
+          "type": "string"
+        },
+        "file_occurrence_id": {
+          "type": "string"
+        },
+        "graph_generation": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbols": {
+          "items": {
+            "$ref": "#/$defs/VerifiedFileSymbolV1"
+          },
+          "type": "array"
+        },
+        "unresolved_calls": {
+          "items": {
+            "$ref": "#/$defs/VerifiedFileUnresolvedCallV1"
+          },
+          "type": "array"
+        },
+        "worktree_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "worktree_id",
+        "revision",
+        "graph_generation",
+        "path",
+        "file_occurrence_id",
+        "content_digest",
+        "source",
+        "symbols",
+        "calls",
+        "unresolved_calls"
+      ],
+      "type": "object"
+    },
+    "VerifiedFileParamsV1": {
+      "properties": {
+        "include_source": {
+          "default": false,
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "include_source"
+      ],
+      "type": "object"
+    },
+    "VerifiedFileSymbolV1": {
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "line_span": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "occurrence_id": {
+          "type": "string"
+        },
+        "qualified_name": {
+          "type": "string"
+        },
+        "source_span": {
+          "$ref": "#/$defs/SourceSpan"
+        },
+        "start_line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "occurrence_id",
+        "identity",
+        "qualified_name",
+        "kind",
+        "source_span",
+        "start_line",
+        "line_span"
+      ],
+      "type": "object"
+    },
+    "VerifiedFileUnresolvedCallV1": {
+      "properties": {
+        "evidence_span": {
+          "$ref": "#/$defs/SourceSpan"
+        },
+        "from_occurrence_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_occurrence_id",
+        "evidence_span"
+      ],
+      "type": "object"
+    },
     "VersionSettingsPayloadV1": {
       "properties": {
         "cached_latest_version": {
@@ -25290,6 +25705,18 @@
     },
     "graph_test_map": {
       "$ref": "#/$defs/StructureReadV14"
+    },
+    "graph_verified_directory": {
+      "$ref": "#/$defs/StructureReadV18"
+    },
+    "graph_verified_directory_params": {
+      "$ref": "#/$defs/VerifiedDirectoryParamsV1"
+    },
+    "graph_verified_file": {
+      "$ref": "#/$defs/StructureReadV17"
+    },
+    "graph_verified_file_params": {
+      "$ref": "#/$defs/VerifiedFileParamsV1"
     },
     "lcm_overview": {
       "$ref": "#/$defs/DashboardEnvelopeV127"
@@ -25460,6 +25887,10 @@
     "graph_test_map",
     "graph_node_sessions",
     "graph_reachability",
+    "graph_verified_file_params",
+    "graph_verified_file",
+    "graph_verified_directory_params",
+    "graph_verified_directory",
     "multi_root_capability",
     "multi_root_scope_set_read_request",
     "multi_root_scope_set",
