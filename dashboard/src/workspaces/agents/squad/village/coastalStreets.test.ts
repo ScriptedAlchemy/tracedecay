@@ -16,6 +16,9 @@ it('keeps distinct street signs for long filenames, lookalike paths and complete
     'publication_pointer_validation.rs', 'publication_pointer_validation_windows.rs',
     'code_generation_alpha_result.test.ts', 'code_generation_beta_result.test.ts',
     'café.ts', 'cafe\u0301.ts', 'café.ts · 1', '👩‍💻'.repeat(20) + '.ts',
+    // Both basename groups compete for the same shortened, qualified signs.
+    'src/server/index.ts', 'tests/server/index.ts',
+    'src/server/types-index.ts', 'tests/server/types-index.ts',
   ];
   const entries = paths.map(path => ({ path, folder: false, files: 1, extension: '', changed: 0 }));
   const sites = districtPlaces([], { checkoutId: 'project', entries, total: paths.length, largest: [] });

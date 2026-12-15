@@ -38,7 +38,9 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
     signs.set(site.key, title);
   }
   const taken = new Set(groups.keys());
-  for (const group of groups.values()) {
+  // Different basename groups can compete for the same shortened path.
+  for (const basename of [...groups.keys()].sort()) {
+    const group = groups.get(basename)!;
     if (group.length < 2) continue;
     // Move the differing part of a shared prefix into view. Repeated basenames
     // can then show their parent folder, or the project when it differs.
