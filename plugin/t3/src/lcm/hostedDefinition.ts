@@ -45,7 +45,6 @@ export const HostedSummaryState = Schema.Struct({
   ]),
   enabledSince: Schema.optionalKey(Schema.String),
   optInRevision: Schema.optionalKey(Position),
-  tracksLatestAttempt: Schema.optionalKey(Schema.Literal(true)),
   publication: Schema.optionalKey(Publication),
   previousPublications: Schema.optionalKey(Schema.Array(Publication).check(Schema.isMaxLength(maxHistoryPrevious))),
 });

@@ -35,12 +35,8 @@ export { summaryExcerpt } from './hostedSelection.ts';
 type State = typeof HostedSummaryState.Type;
 type RecordValue = typeof HostedSummaryRecord.Type;
 type Published = Extract<RecordValue, { status: 'published' }>;
-type Reserved = Extract<RecordValue, { status: 'reserved' }>;
-const decodeRecord = Schema.decodeUnknownEffect(HostedSummaryRecord);
 const recordIs = Schema.is(HostedSummaryRecord);
-const decodeStep = Schema.decodeUnknownEffect(HostedSummaryStep);
 const sameNodes = Schema.toEquivalence(HostedSummaryWorkflow.fields.nodes);
-const decodeLatest = Schema.decodeUnknownEffect(HostedSummaryLatestAttempt);
 const stateIs = Schema.is(HostedSummaryState);
 const outputIs = Schema.is(SummaryOutput);
 const providerSelectionIs = Schema.is(FeatureProviderSelection);
@@ -79,26 +75,35 @@ const validCitations = (output: typeof SummaryOutput.Type, sources: readonly Rec
     sourceKeys.every(key => keys.has(key)));
 };
 
-const loadRecord = Effect.fn('TraceDecay.summaryRecord')(function* (key: string) {
-  const storage = yield* FeatureProjectStorage;
-  const row = yield* storage.read(hostedSummaryCollection.localId, key);
-  if (row.record === null) return { revision: row.revision, value: null };
-  if (row.record.key !== key || row.record.schemaVersion !== hostedSummaryCollection.schemaVersion)
-    return yield* storageReadError();
-  const value = yield* decodeRecord(row.record.value).pipe(Effect.mapError(storageReadError));
-  return { revision: row.revision, value };
-});
+function rowReader<S extends Schema.ConstraintDecoder<unknown>>(schema: S) {
+  const decode = Schema.decodeUnknownEffect(schema);
+  return Effect.fn('TraceDecay.summaryRecord')(function* (key: string) {
+    const storage = yield* FeatureProjectStorage;
+    const { revision, record } = yield* storage.read(hostedSummaryCollection.localId, key);
+    if (record === null) return { revision, value: null };
+    if (record.key !== key || record.schemaVersion !== hostedSummaryCollection.schemaVersion)
+      return yield* storageReadError();
+    const value = yield* decode(record.value).pipe(Effect.mapError(storageReadError));
+    return { revision, value };
+  });
+}
+const loadRecord = rowReader(HostedSummaryRecord);
+const loadLatest = rowReader(HostedSummaryLatestAttempt);
+const loadStepRecord = rowReader(HostedSummaryStep);
 
 const loadStep = Effect.fn('TraceDecay.summaryStep')(function* (interval: string, index: number) {
-  const storage = yield* FeatureProjectStorage;
-  const key = stepKey(interval, index);
-  const row = yield* storage.read(hostedSummaryCollection.localId, key);
-  if (row.record === null) return { revision: row.revision, value: null };
-  if (row.record.key !== key || row.record.schemaVersion !== hostedSummaryCollection.schemaVersion)
-    return yield* storageReadError();
-  const value = yield* decodeStep(row.record.value).pipe(Effect.mapError(storageReadError));
-  if (value.interval !== interval || value.index !== index) return yield* storageReadError();
-  return { revision: row.revision, value };
+  const row = yield* loadStepRecord(stepKey(interval, index));
+  if (row.value && (row.value.interval !== interval || row.value.index !== index)) return yield* storageReadError();
+  return row;
+});
+
+const loadAttemptRun = Effect.fn('TraceDecay.summaryAttemptRun')(function* (
+  scope: PluginOperationScope, { runId, ordinal }: typeof HostedSummaryLatestAttempt.Type,
+) {
+  const { value } = yield* loadRecord(runKey(scope, runId));
+  if (value && (value.runId !== runId || scopeKey(value.scope) !== scopeKey(scope) ||
+      (ordinal !== undefined && ordinal !== value.ordinal))) return yield* storageReadError();
+  return value;
 });
 
 // Every thread in a project shares one collection revision. Each conflict means another
@@ -231,7 +236,6 @@ const summarizeCompletedRun = defineFeatureTask({
       ...(workflow && { workflow }),
     } as const satisfies RecordValue;
     if (!recordIs(reservation) || !storageValueIs(reservation)) return skipped('evidence-limit');
-    const storage = yield* FeatureProjectStorage;
     const latestKey = latestAttemptKey(scope);
     // Nothing has been sent yet, so a conflict leaves this run free to reserve again. Each
     // attempt checks the generator consent, the scope and the evidence revision again. It
@@ -246,17 +250,15 @@ const summarizeCompletedRun = defineFeatureTask({
       if (!sameWorkspace(workspace, yield* workspaceFor(scope))) return skipped('sources-changed');
       const current = yield* loadRecord(key);
       if (current.value !== null) return unchanged;
-      const previous = yield* storage.read(hostedSummaryCollection.localId, latestKey);
-      const latestAttempt = previous.record === null ? null :
-        yield* decodeLatest(previous.record.value).pipe(Effect.mapError(storageReadError));
-      const legacy = latestAttempt === null || latestAttempt.ordinal !== undefined ? undefined :
-        yield* loadRecord(runKey(scope, latestAttempt.runId));
-      const latestOrdinal = latestAttempt?.ordinal ?? legacy?.value?.ordinal;
+      const { value: previous } = yield* loadLatest(latestKey);
+      // A persisted pointer can name its run without repeating the ordinal.
+      const latestOrdinal = previous === null ? 0 : previous.ordinal ?? (yield* loadAttemptRun(scope, previous))?.ordinal;
+      if (latestOrdinal === undefined) return yield* storageReadError();
       const committed = yield* commitUnlessConflict({
         mutationId: 'reserve-' + interval, expectedRevision: current.revision,
         changes: [
           { type: 'put', key, value: reservation },
-          ...(run.ordinal > (latestOrdinal ?? 0) ? [{ type: 'put' as const, key: latestKey,
+          ...(run.ordinal > latestOrdinal ? [{ type: 'put' as const, key: latestKey,
             value: { status: 'latest-attempt', ...runPointer } }] : []),
         ],
       });
@@ -403,7 +405,6 @@ const summarizeCompletedRun = defineFeatureTask({
     return {
       ...emptyPlan({
         configuration, enabledSince, ...(optInRevision === undefined ? {} : { optInRevision }),
-        tracksLatestAttempt: true,
         ...(state.latestRun && state.latestRun.ordinal > run.ordinal && {
           latestRun: state.latestRun, ...(state.generationIssue && { generationIssue: state.generationIssue }),
         }),
@@ -439,7 +440,7 @@ export const hostedSummary = {
       ...emptyPlan(command.enabled ? {
         configuration: { enabled: true, ...storeModel(command.modelSelection),
           ...(command.includeTools && { includeTools: true }), ...(command.multiStep && { multiStep: true }) },
-        enabledSince: logicalTime, optInRevision: snapshot.revision, tracksLatestAttempt: true,
+        enabledSince: logicalTime, optInRevision: snapshot.revision,
       } : { configuration: command }, command),
       intents: [{ type: 'work.cancel' }],
     });
@@ -465,8 +466,7 @@ export const openHostedSummaryRead = Effect.fn('TraceDecay.openHostedSummaryRead
   if (!Number.isFinite(enabledAt)) return unavailable;
   // The thread domain can stay unchanged while another operation deletes a
   // publication. Pin the project collection across evidence hydration too.
-  const storage = yield* FeatureProjectStorage;
-  const latest = yield* storage.read(hostedSummaryCollection.localId, latestAttemptKey(scope));
+  const latest = yield* loadLatest(latestAttemptKey(scope));
   return {
     state: 'enabled', scope, workspace, enabledAt, latest, domain: snapshot.state, modelSelection: configuredModel(configuration),
     revision: snapshot.revision,
@@ -476,59 +476,32 @@ export const openHostedSummaryRead = Effect.fn('TraceDecay.openHostedSummaryRead
 type SummaryRead = Extract<Effect.Success<ReturnType<typeof openHostedSummaryRead>>, { state: 'enabled' }>;
 type Publication = NonNullable<State['publication']>;
 
-const findLegacyReservation = Effect.fn('TraceDecay.findLegacyReservation')(function* (
-  eligible: (value: RecordValue) => value is Reserved,
-) {
-  const storage = yield* FeatureProjectStorage;
-  let candidate: Reserved | undefined;
-  let cursor: Parameters<typeof storage.list>[1]['cursor'];
-  do {
-    const page = yield* storage.list(hostedSummaryCollection.localId, { prefix: 'run/', limit: 64,
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    for (const row of page.records) {
-      const value = yield* decodeRecord(row.value).pipe(Effect.mapError(storageReadError));
-      if (eligible(value) && (candidate === undefined || value.ordinal > candidate.ordinal)) candidate = value;
-    }
-    cursor = page.nextCursor;
-  } while (cursor !== undefined);
-  return candidate;
-});
-
 const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (read: SummaryRead) {
   const { scope, workspace, domain, modelSelection, latest } = read;
-  const checkout = checkoutKey(workspace);
-  const eligible = (value: RecordValue): value is Reserved => value.status === 'reserved' &&
-    scopeKey(value.scope) === scopeKey(scope) && value.checkout === checkout &&
-    value.ordinal > Math.max(domain.publication?.ordinal ?? 0, domain.latestRun?.ordinal ?? 0) &&
-    sameGenerationConsent(modelSelection, value.modelSelection) &&
-    (intervalKey(scope, checkout, value, optInKey(domain)) === value.interval ||
-      (domain.optInRevision === undefined && intervalKey(scope, checkout, value) === value.interval));
   const recorded = {
     ...(domain.generationIssue && { generationIssue: domain.generationIssue }),
     ...(domain.latestRun && { latestRun: domain.latestRun }),
   };
-  const issue = Effect.fn('TraceDecay.summaryAttemptIssue')(function* (value: Reserved) {
-    const step = value.workflow === undefined ? value : (yield* loadStep(value.interval, value.workflow.current)).value;
-    if (step === null) return recorded;
-    // A saved output can still be waiting on a retried task settlement.
-    if (value.workflow && step.output !== undefined) return recorded;
-    const generationIssue = step.outcome === 'not-dispatched' ? undefined :
-      step.outcome === 'completed' ? 'no-publication' as const : 'interrupted' as const;
-    return {
-      ...(generationIssue && { generationIssue }),
-      latestRun: { runId: value.runId, ordinal: value.ordinal, status: 'generation-failed' as const },
-    };
-  });
-  if (latest.record !== null) {
-    const { runId } = yield* decodeLatest(latest.record.value).pipe(Effect.mapError(storageReadError));
-    const { value } = yield* loadRecord(runKey(scope, runId));
-    return value?.runId === runId && eligible(value) ? yield* issue(value) : recorded;
-  }
-  if (domain.tracksLatestAttempt) return recorded;
-
-  const candidate = yield* findLegacyReservation(eligible);
-  return candidate ? yield* issue(candidate) : recorded;
+  // Only this thread's pointer can establish an attempt. The active publication is read below.
+  const attempt = latest.value;
+  if (attempt === null || (attempt.runId === domain.publication?.runId && attempt.ordinal === domain.publication.ordinal))
+    return recorded;
+  const value = yield* loadAttemptRun(scope, attempt);
+  const checkout = checkoutKey(workspace);
+  if (value?.status !== 'reserved' || value.checkout !== checkout ||
+      value.ordinal <= Math.max(domain.publication?.ordinal ?? 0, domain.latestRun?.ordinal ?? 0) ||
+      !sameGenerationConsent(modelSelection, value.modelSelection)) return recorded;
+  if (intervalKey(scope, checkout, value, optInKey(domain)) !== value.interval &&
+      (domain.optInRevision !== undefined || intervalKey(scope, checkout, value) !== value.interval)) return recorded;
+  const step = value.workflow === undefined ? value : (yield* loadStep(value.interval, value.workflow.current)).value;
+  // A saved output can still be waiting on a retried task settlement.
+  if (step === null || (value.workflow && step.output !== undefined)) return recorded;
+  const generationIssue = step.outcome === 'not-dispatched' ? undefined :
+    step.outcome === 'completed' ? 'no-publication' as const : 'interrupted' as const;
+  return {
+    ...(generationIssue && { generationIssue }),
+    latestRun: { runId: value.runId, ordinal: value.ordinal, status: 'generation-failed' as const },
+  };
 });
 
 export const loadHostedPublication = Effect.fn('TraceDecay.loadHostedPublication')(function* (
@@ -578,8 +551,7 @@ export const hostedSummaryReadCurrent = Effect.fn('TraceDecay.hostedSummaryReadC
   const latest = yield* invocation.readDomainSnapshot(hostedSummaryDomain.localId);
   if (read.revision !== latest.revision || latest.domainId !== hostedSummaryDomain.localId ||
       latest.stateVersion !== hostedSummaryDomain.stateVersion || scopeKey(latest.scope) !== scopeKey(read.scope)) return false;
-  const storage = yield* FeatureProjectStorage;
-  const current = yield* storage.read(hostedSummaryCollection.localId, latestAttemptKey(read.scope));
+  const current = yield* loadLatest(latestAttemptKey(read.scope));
   return read.latest.revision === current.revision;
 });
 

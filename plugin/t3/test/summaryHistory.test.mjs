@@ -5,7 +5,7 @@ import { PluginOperationJson } from '@t3tools/contracts';
 import { FeatureDomainPlan, FeatureTaskContext, validateFeatureDomainImplementation } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGeneration } from '@t3tools/plugin-api/feature-generation';
-import { FeatureProjectStorage, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
@@ -81,9 +81,6 @@ function fixture() {
     return { revision: ++storageRevision, replayed: false };
   });
   const withStorage = effect => effect.pipe(Effect.provideService(FeatureProjectStorage, {
-    list: (_collectionId, { prefix }) => Effect.sync(() => ({
-      revision: storageRevision, records: [...records.values()].filter(row => row.key.startsWith(prefix)), complete: true,
-    })),
     read: (collectionId, key) => Effect.sync(() => {
       assert.equal(collectionId, hostedSummaryCollection.localId);
       return { revision: storageRevision, record: records.get(key) ?? null };
@@ -173,6 +170,11 @@ function fixture() {
       runs.get(id)['turn-item'][0].text = '[redacted]';
     },
     removeRun: id => runs.delete(id),
+    omitAttemptOrdinal: () => {
+      const entry = [...records.values()].find(({ value }) => value.status === 'latest-attempt');
+      delete entry.value.ordinal;
+      storageRevision++;
+    },
     removePublication: id => {
       const [key] = [...records].find(([, { value }]) => value.runId === id && value.status === 'published');
       records.delete(key);
@@ -306,6 +308,21 @@ test('carries forward the V3 active publication and requires an opt-in binding o
   app.configure(false);
   app.configure(true);
   assert.deepEqual(await app.history({ runId: 'run-4' }), { state: 'unavailable' });
+});
+
+test('orders an attempt by its named run and refuses to guess after the run disappears', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'First publication.');
+  app.omitAttemptOrdinal();
+  await app.publish(2, 'Second publication.');
+  assert.equal((await app.active()).summary.runId, 'run-2');
+  app.omitAttemptOrdinal();
+  app.removePublication('run-2');
+  await assert.rejects(app.publish(3, 'Third publication.'),
+    error => error instanceof FeatureProjectStorageError && error.reason === 'invalid-record');
+  assert.equal(app.requests(), 2);
+  assert.equal((await app.history({ runId: 'run-1' })).state, 'ready');
 });
 
 test('withholds a deleted publication even while its pointer is retained', async () => {
