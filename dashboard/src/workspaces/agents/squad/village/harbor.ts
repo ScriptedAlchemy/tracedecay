@@ -4,25 +4,32 @@ import type { Checkout, PullRequest } from '../model.ts';
 import { boatDesign, riverboat } from './crafts.ts';
 import { batch, dispose, group } from './models.ts';
 import type { Resident } from './residents.ts';
-import { boatScales, boatState, destinations, workName } from './work.ts';
+import { boatScales, boatState, destinations, workName, workScope } from './work.ts';
 
 export type Vessel = { id: string; state: ReturnType<typeof boatState>; label: string; scale: number };
 
-const capacity = 3;
+export const capacity = 3;
 export type Berth = { readonly position: Vector3; readonly yaw: number; readonly scale: number };
 
-export function harborFleet(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'>,
+export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'>,
   visiting?: string): Vessel[] {
   const work = destinations([people]);
   const scale = boatScales(work.values());
-  return [...work.values()].filter(({ residents }) => residents.some(actor =>
+  const items = [...work.values()].filter(({ residents }) => residents.some(actor =>
     actor.threadId && actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch)).map(d => d.item)
     .filter((item): item is PullRequest => item.kind === 'pr')
     .sort((a, b) => Number(b.id === visiting) - Number(a.id === visiting) ||
       Number(b.snapshot?.state === 'open') - Number(a.snapshot?.state === 'open') ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .slice(0, capacity)
-    .map(item => ({ id: item.id, state: boatState(item), label: workName(item), scale: scale(item.id) }));
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const names = new Map<string, number>();
+  for (const item of items) names.set(item.key, (names.get(item.key) ?? 0) + 1);
+  return items.map(item => ({ id: item.id, state: boatState(item),
+    label: names.get(item.key)! > 1 ? workName(item) + ' · ' + workScope(item) : workName(item),
+    scale: scale(item.id) }));
+}
+
+export function harborFleet(...args: Parameters<typeof harborManifest>) {
+  return harborManifest(...args).slice(0, capacity);
 }
 
 export function assignBerths(moored: readonly (Vessel | undefined)[], boats: readonly Vessel[]) {

@@ -10,6 +10,7 @@ const { left, right, width, water } = river;
 const middle = (left + right) / 2;
 const spring = water - 0.09;
 const radius = (right - left) * 0.25;
+const coreRadius = radius + 0.045;
 const rise = deck(middle) - spring - 0.48;
 const limestone = ['#e9c6a3', '#e6bb94', '#d5b2a3', '#d5b7a2', '#e8c9ab', '#c7ae9e'];
 const rubble = ['#b69b92', '#b9a99a', '#c9ab9b', '#a3918b', '#c69c7a', '#d4ad96'];
@@ -89,8 +90,8 @@ function core(parent: T.Group) {
   // The approach curves push side-stepping feet slightly past either end.
   const seat = 0.06;
   wall.moveTo(left - seat, spring);
-  wall.lineTo(middle - radius - 0.045, spring);
-  wall.absellipse(middle, spring, radius + 0.045, rise + 0.05, Math.PI, 0, true);
+  wall.lineTo(middle - coreRadius, spring);
+  wall.absellipse(middle, spring, coreRadius, rise + 0.05, Math.PI, 0, true);
   wall.lineTo(right + seat, spring);
   // Keep the buried seats flat all the way to each first riser. Joining
   // the seat corner directly to the tread would leave a ramp above ground.
@@ -153,7 +154,8 @@ export function archBridge(bridge: T.Group, seed: number) {
     Math.sqrt(Math.max(0, 1 - ((at - middle) / (radius + 0.15)) ** 2));
   for (const side of [-1, 1]) {
     // Fit successive courses to the haunches and leave a projecting coping.
-    for (let row = -9; row <= 2; row++) {
+    const base = -9;
+    for (let row = base; row <= 2; row++) {
       const cap = row === 2;
       const bottom = row * 0.18 - 0.12;
       const depth = cap ? 0.34 : 0.264 + r() * 0.02;
@@ -162,11 +164,15 @@ export function archBridge(bridge: T.Group, seed: number) {
         const top = bottom + (cap ? 0.143 + r() * 0.018 : 0.187);
         if (foot(x) < parapet(x) + top || foot(end) < parapet(end) + top) {
           const lip = 0.017 * r();
+          // Cut the lowest stones square against the arch so their beds stay below water.
+          const from = row === base && x > middle ? Math.max(x, middle + coreRadius) : x;
+          const to = row === base && x < middle ? Math.min(end, middle - coreRadius) : end;
           place(pick(cap ? limestone : rubble), (u, v, w) => {
-            const joint = lerp(x, end, u);
+            const joint = lerp(from, to, u);
             const at = joint + (v - 0.5) * 0.023 * Math.sin(18 * joint);
             const high = parapet(at) + top;
-            const low = Math.min(high - 0.005, Math.max(foot(at), parapet(at) + bottom - 0.004));
+            const bed = row === base ? spring : Math.max(foot(at), parapet(at) + bottom - 0.004);
+            const low = Math.min(high - 0.005, bed);
             return [at, lerp(low, high, v), side * (width / 2 - 0.09 + lip) + depth * (w - 0.5)];
           });
         }

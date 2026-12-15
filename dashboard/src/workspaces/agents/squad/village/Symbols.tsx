@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent
 import { directoryFor, readPlace, readProgram, type Definition, type InteriorView, type SourceFile } from './program.ts';
 import type { Journey, RoomAddress } from './threadTravel.ts';
 import type { Loading } from './interiors.ts';
-import type { PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
+import type { FileObservation, PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
 import './Symbols.css';
 
@@ -18,18 +18,23 @@ type Props = {
   pickDefinition?: (x: number, y: number) => string | undefined;
   inspect?: ProjectWork['inspectPath'];
   checkoutId?: string | undefined;
+  observations?: readonly FileObservation[] | undefined;
   readPlaces?: ProjectWork['readPlaces'];
 };
 
 const bays = 6;
 
+function qualifiedName(file: SourceFile, definition: Definition) {
+  return [file.path, definition.owner, definition.name].filter(Boolean).join('::');
+}
+
 function impactSymbol(file: SourceFile, definition: Definition) {
   const { id, name, owner } = definition;
   if (!owner || !file.definitions.some(other => other.id !== id && other.name === name)) return name;
-  return [file.path, owner, name].join('::');
+  return qualifiedName(file, definition);
 }
 
-export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, inspect, checkoutId, readPlaces }: Props) {
+export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, inspect, checkoutId, observations, readPlaces }: Props) {
   const [model, setModel] = useState<Loading>('ready');
   const [open, toggle] = useState(false);
   const returning = useRef<RoomAddress | undefined>(undefined);
@@ -60,6 +65,13 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   const definition = location?.definition;
   const file = location?.file;
   const symbol = useMemo(() => location && impactSymbol(location.file, location.definition), [location]);
+  let update: FileObservation | undefined;
+  if (live && checkoutId && file && observations) {
+    for (const item of observations) {
+      if (item.checkoutId !== checkoutId || item.path !== file.path || item.kind !== 'file_change') continue;
+      if (!update || item.at >= update.at) update = item;
+    }
+  }
   const program = directory?.program;
   const block = current && definition?.blocks[current.block];
   const operation = current && block?.operations[current.operation];
@@ -427,6 +439,11 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         <small>{definition.owner && definition.owner + ' · '}{definition.kind}{definition.exported ? ' · Exported' : ''}</small>
         {definition.ownerExported && <small>Exported owner · {definition.visibility ?? 'Member visibility unknown'}</small>}
         <p>{file.path} · L{definition.line}–{definition.endLine}</p>
+        {live && checkoutId && <>
+          <code>{qualifiedName(file, definition)}</code>
+          <small>Checkout {checkoutId.slice(0, 6)}</small>
+          {update && <small>File {update.action ?? 'change'} · {update.status} · <time>{update.at}</time></small>}
+        </>}
         {inspect && live && <>
           {symbol && symbol.length <= 256
             ? <button type="button" onClick={() => inspect(file.path, symbol)}>Inspect impact</button>

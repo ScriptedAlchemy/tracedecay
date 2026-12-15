@@ -152,7 +152,8 @@ export function springPier(parent: T.Group, seed: number) {
     }
   }
   const swag = [v(0.72, floor + 0.46, 0.56), v(0.96, floor + 0.22, 0.55)];
-  for (const x of bollards) swag.push(v(x, floor + 0.135, 0.52), v(x + 0.25, floor + 0.05, 0.55));
+  // Lead the line over the seaward face of each upper wrap.
+  for (const x of bollards) swag.push(v(x, floor + 0.135, 0.6), v(x + 0.25, floor + 0.05, 0.55));
   swag.push(v(2.47, floor + 0.46, 0.56));
   shape(mooring, new T.TubeGeometry(new T.CatmullRomCurve3(swag), 64, 0.013, 5), rope, 0, 0, 0);
   const cx = 2.34 + r() * 0.04, cz = 0.26 + r() * 0.04;
@@ -166,8 +167,8 @@ export function springPier(parent: T.Group, seed: number) {
 
   const cargo = group(pier);
   cargo.name = 'pier-cargo';
-  barrel(cargo, 0.98, -0.38, tone());
-  barrel(cargo, 1.24, -0.42, tone());
+  barrel(cargo, 0.92, -0.38, tone());
+  barrel(cargo, 1.18, -0.4, tone());
   barrel(cargo, 2.22, -0.36, tone());
   const crate = box(cargo, '#b07c4c', 1.44, floor + 0.1, -0.4, 0.2, 0.2, 0.2);
   crate.rotation.y = r() * 0.4 - 0.2;

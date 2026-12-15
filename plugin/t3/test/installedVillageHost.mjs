@@ -198,6 +198,17 @@ export async function withVillageHost(t, visit) {
       await execute(sink.write({ events: events.advanced }));
       await waitForRoster(row => row.requests.some(entry => entry.owner.requestId === request.requestId));
     };
+    const moveToLinkedWorktree = async () => {
+      const thread = await execute(projection.getThread(threadId));
+      await execute(sink.write({ events: [{
+        id: 'library-moved', type: 'thread.metadata-updated', threadId,
+        occurredAt: DateTime.makeUnsafe('2026-12-12T08:00:15Z'),
+        payload: { ...thread, worktreePath: otherRoot },
+      }] }));
+      const moved = await readProjection();
+      assert.equal(moved.thread.worktreePath, otherRoot);
+      return moved;
+    };
     const expire = async () => {
       const resolvedAt = DateTime.makeUnsafe('2026-12-12T08:00:10Z');
       const expired = Schema.decodeUnknownSync(OrchestrationV2DomainEvent)({
@@ -217,7 +228,7 @@ export async function withVillageHost(t, visit) {
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
         scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
-        target, request, requestStatus, readProjection, permissions: host.principal.scopes,
+        target, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
         membership: ids => execute(projection.getThreadLinkMetadata(ids)),
       });
     });

@@ -148,10 +148,11 @@ function whitewater(parent: T.Group, r: () => number) {
       size, size * (1.2 + r() * 2), size);
     spray.rotation.set((1 - 2 * t) * Math.sin(a), 0, (2 * t - 1) * Math.cos(a));
   }
+  // Keep the foam streaks straddling the water plane and curling inside the rocks at ±0.94.
   for (let i = 0; i < 30; i++) {
     const a = r() * Math.PI, z = Math.sin(a) * (0.53 + 0.59 * r());
-    shape(foam, drop, i % 3 ? '!#bcf2fb' : '!#ffffff', 1.09 * Math.cos(a), 0.022, z,
-      0.045 + r() * 0.2, 0.012, 0.018 + r() * 0.028).rotation.y = a - Math.PI / 2;
+    shape(foam, drop, i % 3 ? '!#bcf2fb' : '!#ffffff', 0.89 * Math.cos(a), 0.008, z,
+      0.045 + r() * 0.2, 0.012, 0.018 + r() * 0.028).rotation.y = Math.PI / 2 - a;
   }
 }
 

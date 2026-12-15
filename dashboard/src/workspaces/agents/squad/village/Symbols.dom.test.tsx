@@ -107,8 +107,13 @@ async function openMethod(path: string, owner: string) {
     exported: false, blocks: [], limitations: [],
   }));
   const page = placePage({ ...program, files: [{ ...program.files[0]!, path, definitions }] });
+  const update = { id: 'edit', path, kind: 'file_change', action: 'update', status: 'running',
+    checkoutId: address.checkoutId, at: '2026-12-12T08:00:05.000Z' } as const;
   const inspect = vi.fn();
   render(<Symbols path={path} checkoutId={address.checkoutId} revision="rev"
+    observations={[update, { ...update, id: 'older', at: '2026-12-11T12:00:00.000Z', status: 'failed' },
+      { ...update, path: 'elsewhere.ts', status: 'failed' },
+      { ...update, checkoutId: 'other', status: 'cancelled' }]}
     readPlaces={async () => page} show={vi.fn()} inspect={inspect} />);
   fireEvent.click(button('Symbols'));
   fireEvent.click(await screen.findByRole('button', { name: new RegExp('^' + owner + '[.]run ') }));
@@ -117,6 +122,11 @@ async function openMethod(path: string, owner: string) {
 
 it.each(['Reader', 'Writer'])('inspects the selected %s method when names collide', async owner => {
   const inspect = await openMethod(file.path, owner);
+  const room = screen.getByRole('region', { name: 'Symbol directory' });
+  expect(within(room).getByText(file.path + '::' + owner + '::run')).toBeTruthy();
+  expect(room.textContent).toContain('Checkout ' + address.checkoutId.slice(0, 6));
+  expect(room.textContent).toContain('File update · running');
+  expect(room.textContent).not.toMatch(/failed|cancelled/);
   fireEvent.click(button('Inspect impact'));
   expect(inspect).toHaveBeenCalledWith(file.path, file.path + '::' + owner + '::run');
 });

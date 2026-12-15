@@ -145,7 +145,14 @@
   box-shadow: 0 3px 15px #26192855;
 }
 .td-walk[data-zone='Gate'] .td-walk-compass { visibility: hidden; }
-.td-town-viewport .td-walk button:is(:hover, :active, :focus-visible) {
+.td-town-viewport .td-walk button:focus-visible {
+  outline: 2px solid #ffe1a4;
+  outline-offset: 2px;
+}
+@media (hover: hover) {
+  .td-town-viewport .td-walk button:hover { box-shadow: inset 0 0 0 2px #ffe1a4; }
+}
+.td-town-viewport .td-walk button:active {
   background: #ffe1a4;
   color: #281c25;
   text-shadow: none;

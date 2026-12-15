@@ -22,7 +22,8 @@ export const Analysis = Schema.Union([
     state: Schema.Literal('ready'), path, worktree: sha, digest: sha, sourceDigest: Schema.String,
     generation: Schema.String, head: Schema.NullOr(Schema.String), reused: Schema.Boolean,
     selection: Schema.Literals(['file', 'symbol', 'symbol_not_found', 'symbol_ambiguous']),
-    symbols: Schema.Array(entry), callers: Schema.Array(entry), tests: Schema.Array(entry),
+    symbols: Schema.Array(Schema.Struct({ ...entry.fields, qualifiedName: Schema.optionalKey(Schema.String) })),
+    callers: Schema.Array(entry), tests: Schema.Array(entry),
     importers: Schema.optionalKey(Schema.Array(Schema.Struct({
       path, sha256: sha, line: Schema.Int.check(Schema.isGreaterThan(0)),
     }))),
