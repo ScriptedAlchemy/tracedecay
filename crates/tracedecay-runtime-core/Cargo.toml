@@ -8,7 +8,8 @@ license = "MIT"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [features]
-default = []
+default = ["remote-brain"]
+remote-brain = ["tracedecay-rusqlite-runtime/remote-brain"]
 # Forwarded from the root package. Gates daemonless fixture runtimes and the
 # in-process transport doubles used by storage-runtime tests.
 test-transport = ["tracedecay-rusqlite-runtime/test-transport"]
@@ -26,7 +27,7 @@ tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
-tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
+tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime", default-features = false }
 tracedecay-store = { path = "../tracedecay-store" }
 
 getrandom.workspace = true

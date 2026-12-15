@@ -8,6 +8,8 @@ license = "MIT"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [features]
+default = ["remote-brain"]
+remote-brain = ["dep:ring", "tracedecay-contracts/remote-brain"]
 test-transport = []
 # Starts a default native runtime on first use when the host never called
 # `native_runtime::install`. Tests only; production hosts install at startup.
@@ -20,12 +22,12 @@ futures-util.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "cache", "hooks", "limits", "trace"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-ring = "0.17.14"
+ring = { version = "0.17.14", optional = true }
 sha2 = "0.11.0"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
-tracedecay-contracts = { path = "../tracedecay-contracts" }
+tracedecay-contracts = { path = "../tracedecay-contracts", default-features = false }
 tracedecay-store = { path = "../tracedecay-store" }
 tracing.workspace = true
 

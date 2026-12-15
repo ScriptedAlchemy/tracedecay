@@ -132,6 +132,13 @@ impl ShardRuntimePublisher for LifecycleShardRuntimePublisher {
     ) -> StoreRuntimeRegistryFuture<'_, Result<PublishedShardRuntime, StoreRuntimeRegistryFailure>>
     {
         Box::pin(async move {
+            #[cfg(not(feature = "remote-brain"))]
+            if matches!(
+                request.binding.shard_id.scope,
+                StoreShardScopeV1::RemoteNode { .. }
+            ) {
+                return Err(remote_node_unsupported());
+            }
             let pinned_profile =
                 matches!(request.binding.shard_id.scope, StoreShardScopeV1::Profile);
             let runtime = ShardRuntime::new(request.binding.clone(), pinned_profile);
@@ -147,6 +154,14 @@ impl ShardRuntimePublisher for LifecycleShardRuntimePublisher {
             publish_lifecycle_runtime(request, runtime, attachment).await
         })
     }
+}
+
+#[cfg(not(feature = "remote-brain"))]
+fn remote_node_unsupported() -> StoreRuntimeRegistryFailure {
+    physical_failure(
+        "open remote-node shard",
+        "this runtime does not support Remote Brain storage",
+    )
 }
 
 fn physical_failure(
@@ -648,6 +663,9 @@ async fn install_final_schema_before_publication(
                 }
             })?;
         }
+        #[cfg(not(feature = "remote-brain"))]
+        StoreShardScopeV1::RemoteNode { .. } => return Err(remote_node_unsupported()),
+        #[cfg(feature = "remote-brain")]
         StoreShardScopeV1::RemoteNode { .. } => {
             connection
                 .execute_batch(tracedecay_rusqlite_runtime::remote::REMOTE_NODE_LOCAL_SCHEMA)

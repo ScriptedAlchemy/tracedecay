@@ -27,6 +27,7 @@ mod native_runtime_wake_tests;
 mod operation;
 mod persistence;
 pub mod reader;
+#[cfg(feature = "remote-brain")]
 pub mod remote;
 pub mod repository;
 pub mod runtime;

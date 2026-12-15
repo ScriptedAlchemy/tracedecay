@@ -6,11 +6,19 @@ hold data that only it can transfer, replay, or query.
 
 ## What stays where
 
-Hosted mode runs its feature worker under T3, with T3 owning authorization and
-canonical records. A paired request must name its destination. Thread activity
-uses the destination's admission decision, and the response keeps its revision,
-lower bounds and missing coverage. Standalone keeps its own profile and works
-without T3. See [hosted evidence](../plugin/t3/HOSTED-EVIDENCE.md).
+For hosted TraceDecay, pair the environments in T3. T3 owns the connection,
+authorization and thread history. The [activity operation](../plugin/t3/src/peerActivity.ts)
+names the destination environment and thread. The destination authorizes the
+read and returns message and run counts capped at 100 each, a revision and
+coverage. Partial counts are lower bounds. Transcripts and stored facts stay
+on their original host. See [hosted evidence](../plugin/t3/HOSTED-EVIDENCE.md).
+
+The Node engine and code index build without the `remote-brain` feature of
+`runtime-core` and `contracts`. This excludes the standalone protocol handlers,
+remote node store and encrypted spool from the engine build. Local status
+types stay in the shared tool catalog. The standalone CLI and daemon enable
+the feature through their default dependencies. A combined workspace build
+can unify those features, so verify the addon as a separate build target.
 
 The Remote Brain TLS listener binds only when the daemon runs with
 `--remote-listen`, `--remote-tls-cert` and `--remote-tls-key`. Stopping it does

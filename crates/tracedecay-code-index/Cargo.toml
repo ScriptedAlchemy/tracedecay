@@ -82,11 +82,11 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-tracedecay-contracts = { path = "../tracedecay-contracts" }
+tracedecay-contracts = { path = "../tracedecay-contracts", default-features = false }
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
-tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
+tracedecay-runtime-core = { path = "../tracedecay-runtime-core", default-features = false }
 tracing.workspace = true
 tree-sitter.workspace = true
 
