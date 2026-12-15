@@ -284,7 +284,6 @@ export function mountWorld(
     }
     work = visible.some((c) => working(c.row) || c.row.recorded?.length);
     canvas.dataset.detail = String(detailed.size);
-    canvas.dataset.level = level;
     paths.visible = linksVisible && level === 'home';
 
     const tags: Tag[] = [];
@@ -485,6 +484,9 @@ export function mountWorld(
     if (streetView && !changed) return;
     if (warmup) {
       warmup--;
+      // Project the resident controls on their own paint. Terrain construction
+      // and the first software draw can otherwise block input for seconds.
+      if (!warmup && !streetView && centers.length) view();
       yieldForInput(now, elapsedMs);
     }
     if (now < yieldUntil) {
@@ -548,6 +550,7 @@ export function mountWorld(
     if (visitor.root.visible && here) visitor.action(here.state, elapsed);
     neutral = false;
     renderer.render(scene, camera);
+    canvas.dataset.level = level;
     changed = false;
     if (animate || liveWalking || moving || acting) {
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);

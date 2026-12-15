@@ -147,16 +147,22 @@ test('two projects with the same thread ID keep inspection and zoom independent 
   await page.setViewportSize({ width: 2400, height: 960 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await installPresencePage(page);
+  // Reserve both columns so opening Harbor leaves Orchard's camera at its original width.
+  await page.addStyleTag({ content: '#root { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }' });
   await page.evaluate(scopes => {
     for (const scope of scopes) window.addPresenceColumn(scope);
-    return window.presenceShow(scopes);
+    return window.presenceShow();
   }, [presenceScope, harborScope]);
   const panels = page.locator('.td-town[data-ready=true]');
   const orchard = panels.first();
   const harbor = panels.nth(1);
+  await orchard.waitFor();
+  await orchard.locator('canvas[data-level]').waitFor();
+  const width = await orchard.evaluate(node => node.clientWidth);
+  await page.evaluate(scopes => window.presenceShow(scopes), [presenceScope, harborScope]);
   await harbor.waitFor();
-  // Renderer setup finishes before the first map is available for interaction.
-  await Promise.all([orchard, harbor].map(panel => panel.locator('canvas[data-level]').waitFor()));
+  await harbor.locator('canvas[data-level]').waitFor();
+  assert.equal(await orchard.evaluate(node => node.clientWidth), width);
   await page.getByRole('button', { name: 'Residents', exact: true }).first().click();
   await page.getByRole('region', { name: 'Agent roster' })
     .getByRole('button', { name: /^Orchard resident 0,/ }).click();

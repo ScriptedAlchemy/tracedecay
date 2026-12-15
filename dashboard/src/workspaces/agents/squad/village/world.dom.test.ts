@@ -114,9 +114,10 @@ function mount() {
   Object.defineProperty(canvas, 'clientHeight', { value: 600 });
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
   const walk = vi.fn();
-  const scene = mountWorld(canvas, () => {}, () => {}, () => {}, walk, 7);
+  const show = vi.fn();
+  const scene = mountWorld(canvas, show, () => {}, () => {}, walk, 7);
   mounted.push(scene);
-  return { canvas, scene, walk };
+  return { canvas, scene, walk, show };
 }
 
 function world(row: Resident, options: Options = {}) {
@@ -264,6 +265,25 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
   expect(admitted.neutralFrame).toBe(false);
   admitted.release();
   canvas.remove();
+});
+
+it('projects resident controls before building terrain on a software renderer', () => {
+  adapter = 'SwiftShader';
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const landscape = vi.spyOn(terrain, 'landscape').mockImplementation(() => new T.Group());
+  const { scene, show, canvas } = mount();
+  scene.update([[lead()]], null, false, true, false, new Map(), null);
+  step(2);
+  expect(show).toHaveBeenCalledWith(expect.objectContaining({
+    tags: expect.arrayContaining([expect.objectContaining({ key: 'lead' })]),
+  }));
+  expect(landscape).not.toHaveBeenCalled();
+  expect(rendered.has(canvas)).toBe(false);
+  expect(canvas.dataset.level).toBeUndefined();
+  step();
+  expect(landscape).toHaveBeenCalledOnce();
+  expect(rendered.has(canvas)).toBe(true);
+  expect(canvas.dataset.level).toBe('home');
 });
 
 it('allows input between slow software frames and coalesces pending street draws', () => {
