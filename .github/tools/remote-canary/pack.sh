@@ -44,6 +44,7 @@ store="$stage/verified/plugin-artifacts"
 TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedHost.mjs \
     plugin/t3/test/installedCheckouts.test.mjs plugin/t3/test/installedLifecycle.test.mjs \
+    plugin/t3/test/durability.test.mjs plugin/t3/test/retraction.test.mjs \
     plugin/t3/test/readerIdentity.test.mjs plugin/t3/test/standalonePortable.test.mjs \
     plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/portableParity.test.mjs \
     plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/finalization.test.mjs
