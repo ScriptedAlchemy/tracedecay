@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { directoryFor, readPlace, readProgram, type Definition, type InteriorView, type SourceFile } from './program.ts';
 import type { Journey, RoomAddress } from './threadTravel.ts';
+import type { pickWorkshop } from './functionRoom.ts';
 import type { Loading } from './interiors.ts';
 import type { FileObservation, PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
@@ -16,6 +17,7 @@ type Props = {
   allowLocalIndex?: boolean;
   revision?: string | null | undefined;
   show: (room?: InteriorView, status?: (value: Loading) => void) => void;
+  pickStation?: (x: number, y: number) => ReturnType<typeof pickWorkshop>;
   pickDefinition?: (x: number, y: number) => string | undefined;
   inspect?: ProjectWork['inspectPath'];
   checkoutId?: string | undefined;
@@ -33,7 +35,7 @@ function impactSymbol(file: SourceFile, definition: Definition) {
   return qualifiedName(file, definition);
 }
 
-export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, inspect, checkoutId, observations, readPlaces }: Props) {
+export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, pickStation, inspect, checkoutId, observations, readPlaces }: Props) {
   const [model, setModel] = useState<Loading>('ready');
   const [open, toggle] = useState(false);
   const returning = useRef<RoomAddress | undefined>(undefined);
@@ -296,6 +298,23 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     walk(1);
     remember(items => [...(replace ? items.slice(0, -1) : items), { id, block, operation }]);
   }
+  function chooseStation(x: number, y: number) {
+    if (!block || !current || !definition || frame !== undefined) return;
+    const hit = pickStation?.(x, y);
+    if (!hit) return;
+    if ('operationId' in hit) {
+      const i = block.operations.findIndex(op => op.id === hit.operationId);
+      if (i < 0 || Math.abs(current.operation - i) > 1) return;
+      enter(current.id, current.block, i, true);
+    } else {
+      if (!block.exits.some(exit => exit.kind === hit.kind && exit.to === hit.to)) return;
+      const i = definition.blocks.findIndex(b => b.id === hit.to);
+      if (i < 0) return;
+      enter(current.id, i, 0, true);
+    }
+    controls.current?.focus({ preventScroll: true });
+    controls.current?.querySelector<HTMLElement>('.td-operation-text')?.scrollIntoView?.({ block: 'nearest' });
+  }
   function seek(index: number) {
     const entry = recording?.events[index];
     const target = entry && directory?.definitions.get(entry.definition);
@@ -336,6 +355,9 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       toggle(true);
     }}>{door ? 'Enter building' : 'Symbols'}</button>
     {house && !current && model === 'ready' && <FileFront house={house} pickDefinition={pickDefinition} choose={enter} />}
+    {open && block && pickStation && model === 'ready' && frame === undefined &&
+      <div className="td-file-front td-workshop-floor" aria-hidden="true"
+        onClick={event => chooseStation(event.clientX, event.clientY)} />}
     {open && <section className="td-symbols" aria-label="Symbol directory" tabIndex={-1} ref={controls}
       data-interior={block ? 'function' : house ? 'file' : undefined}
       data-model={block || house ? model : undefined}
@@ -454,12 +476,14 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         </select></label>
         <small>{event ? 'Recorded execution' : 'Static structure · Possible paths'}</small>
           {event && playback}
+          {pickStation && model === 'ready' && frame === undefined &&
+            <small>Select a workbench to inspect its operation or a marked door to follow a path.</small>}
+          {operation && <code className="td-operation-text" aria-live="polite">{operation.text}</code>}
           <ol>{block.operations.map((op, i) => <li key={op.id}>
             <button type="button" aria-pressed={current.operation === i}
               onClick={() => enter(current.id, current.block, i, true)}>{op.kind} · L{op.line}{event && (observed?.has(op.id)
                 ? ' · Observed' : probes?.has(op.id) ? ' · No event yet' : ' · No probe')}</button>
           </li>)}</ol>
-          {operation && <code>{operation.text}</code>}
           {operation?.reference && <small>Reference · {operation.reference}</small>}
           {operation?.binding && <small>Binding · {operation.binding}
             {operation.binding === 'candidate' && ' · Overrides not enumerated'}
