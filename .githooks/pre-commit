@@ -38,7 +38,7 @@ if [[ ${#partial[@]} -gt 0 ]]; then
     if [[ ${#unformatted[@]} -gt 0 ]]; then
         echo "pre-commit: these files are partially staged and their staged content is not rustfmt-clean:" >&2
         printf '  %s\n' "${unformatted[@]}" >&2
-        echo "stage the whole file or run \`cargo fmt --all\` first" >&2
+        echo "stage the whole file or format the staged Rust content first" >&2
         exit 1
     fi
 fi
