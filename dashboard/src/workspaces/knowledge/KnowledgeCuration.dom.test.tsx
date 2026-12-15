@@ -105,7 +105,7 @@ describe("curation console", () => {
       };
       const reads = (path: string) => fetchMock.mock.calls.filter(([url]) => String(url).includes(path)).length;
       await advance(50);
-      fireEvent.click(screen.getByRole("button", { name: "Run automatic curator now" }));
+      await startCurator(client);
       await advance(50);
       expect(screen.getByText(/waiting for it to settle/)).toBeTruthy();
       expect(client.getQueryState(projection)?.isInvalidated).toBe(false);
@@ -136,13 +136,13 @@ describe("curation console", () => {
     vi.useFakeTimers();
     try {
       const fetchMock = stubRoutes();
-      renderConsole();
+      const client = renderConsole();
       const advance = async (ms: number) => {
         await act(() => vi.advanceTimersByTimeAsync(ms));
         await act(() => vi.advanceTimersByTimeAsync(50));
       };
       await advance(50);
-      fireEvent.click(screen.getByRole("button", { name: "Run automatic curator now" }));
+      await startCurator(client);
       await advance(50);
       await advance(61_000);
       expect(screen.getByText(/waiting for it to settle/)).toBeTruthy();
@@ -299,6 +299,22 @@ function renderConsole() {
       <CurationConsole />
     </QueryClientProvider>,
   );
+  return client;
+}
+
+// Receipt verification uses Web Crypto, which runs independently of the
+// simulated clock. Start timing the poll only once the dispatch has settled.
+async function startCurator(client: QueryClient) {
+  const dispatched = new Promise<void>((resolve) => {
+    const unsubscribe = client.getMutationCache().subscribe((event) => {
+      if (event.type === "updated" && event.mutation.state.status === "success") {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Run automatic curator now" }));
+  await act(() => dispatched);
 }
 
 function startedRun(runId: string) {

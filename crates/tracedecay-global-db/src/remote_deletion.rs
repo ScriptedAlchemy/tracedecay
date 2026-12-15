@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::errors::TraceDecayError;
-use tracedecay_runtime_core::db::engine::{Executor, QueryExecutor, params};
+use tracedecay_runtime_core::db::engine::{Executor, QueryExecutor, Row, params};
 
 use crate::RegisteredGlobalDb;
 
@@ -436,6 +436,35 @@ impl RegisteredGlobalDb {
         .await?
     }
 
+    /// A profile archive retains individual project decisions even when an
+    /// account tombstone takes precedence for ordinary project admission.
+    pub async fn remote_deletion_tombstones(
+        &self,
+        profile_id: &str,
+    ) -> Result<Vec<RemoteDeletionTombstone>> {
+        validate_identifier("profile id", profile_id)?;
+        let snapshot = self.read_snapshot().await?;
+        let mut rows = snapshot
+            .query(
+                "SELECT target_kind, profile_id, project_id, tombstone_id, recorded_at_micros,
+                        cleanup_status, failure_code, failure_phase, retryable
+                 FROM remote_deletion_tombstones
+                 WHERE profile_id = ?1 ORDER BY target_kind, project_id",
+                params![profile_id],
+            )
+            .await
+            .map_err(|error| remote_deletion_error("list profile deletion tombstones", error))?;
+        let mut tombstones = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .await
+            .map_err(|error| remote_deletion_error("read profile deletion tombstone", error))?
+        {
+            tombstones.push(decode_tombstone(&row)?);
+        }
+        Ok(tombstones)
+    }
+
     pub async fn remote_deletion_tombstone_for_project(
         &self,
         profile_id: &str,
@@ -519,6 +548,10 @@ async fn read_tombstone(
     else {
         return Ok(None);
     };
+    decode_tombstone(&row).map(Some)
+}
+
+fn decode_tombstone(row: &Row) -> Result<RemoteDeletionTombstone> {
     let target_kind: String = row
         .get(0)
         .map_err(|error| remote_deletion_error("decode remote deletion target", error))?;
@@ -539,7 +572,7 @@ async fn read_tombstone(
     let retryable: Option<i64> = row
         .get(8)
         .map_err(|error| remote_deletion_error("decode remote deletion retryability", error))?;
-    Ok(Some(RemoteDeletionTombstone {
+    Ok(RemoteDeletionTombstone {
         target,
         profile_id: row
             .get(1)
@@ -557,7 +590,7 @@ async fn read_tombstone(
             failure_phase.as_deref(),
             retryable,
         )?,
-    }))
+    })
 }
 
 fn validate_identifier(field: &str, value: &str) -> Result<()> {

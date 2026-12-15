@@ -37,6 +37,46 @@ def validate_bundle(checker: Path, bundle: Path) -> str:
     ).strip()
 
 
+def check_sandbox_inputs(
+    packer: Path, checkout: Path, source: Path, assets: set[str], reference: Path
+) -> None:
+    # The local Bazel sandbox links every file to its declared path. A plain
+    # checkout or a link to a different tree must still be refused.
+    staging = reference.parent
+    tree = staging / "sandbox"
+    for name in assets:
+        entry = tree / name
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.symlink_to(source / name)
+    output = staging / "sandbox-output"
+    command = [sys.executable, str(packer), str(checkout), str(tree), str(output)]
+    direct = subprocess.run(command, capture_output=True)
+    require(
+        direct.returncode != 0
+        and b"Unsupported dashboard bundle entry" in direct.stderr,
+        "Ordinary packing accepted a linked bundle",
+    )
+    command.append("--bazel-tree")
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+    require(
+        (output / ARCHIVE_NAME).read_bytes() == reference.read_bytes(),
+        "The sandbox changed the dashboard archive",
+    )
+
+    # Identical bytes must not make a redirected input acceptable.
+    index = tree / "index.html"
+    other = staging / "index.html"
+    shutil.copyfile(index, other)
+    index.unlink()
+    index.symlink_to(other)
+    redirected = subprocess.run(command, capture_output=True)
+    require(
+        redirected.returncode != 0
+        and b"Invalid Bazel dashboard input index.html" in redirected.stderr,
+        "Sandbox packing accepted a redirected input",
+    )
+
+
 def check_archive(
     archive: Path, files: dict[str, Path], version: str, digest: str
 ) -> bytes:
@@ -203,6 +243,8 @@ def verify_package(
             (first / ARCHIVE_NAME).read_bytes() == (second / ARCHIVE_NAME).read_bytes(),
             "Packing is not deterministic",
         )
+        if os.name == "posix":
+            check_sandbox_inputs(packer, checkout, source, assets, first / ARCHIVE_NAME)
         package = install_offline(archive, staging / "consumer", version)
         workspace_files = {
             p.relative_to(workspace) for p in workspace.rglob("*") if p.is_file()

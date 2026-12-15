@@ -42,7 +42,7 @@ not delete anything. These records stay in the profile either way:
 | Caller | Configuration and data to preserve | Supported path |
 | --- | --- | --- |
 | Hosted thread activity | T3 paired environment, explicit destination and per-surface consent. Each host owns its thread activity and returns its own coverage. | Use T3 paired environments for cross-machine activity. |
-| Standalone Remote Brain CLI and SDK | The daemon service can opt in to TLS. Remote CLI and SDK callers use an authority URL, trust root and enrollment credential. The node's encrypted spool and state live under `remote/nodes/<node-hash>/remote.db` in its TraceDecay profile. Replayed observations and transaction receipts live with the registered project authority. | Keep capture, drain and replay for joined nodes until their spools are clear, and keep revocation. The operator reads replayed observations without the listener with `tracedecay remote ledger` and exports node tables and project ledgers with `tracedecay remote export`. Ordinary session search does not return replayed observations. A node that still queries its authority remotely keeps needing the listener. [Remote CLI](../crates/tracedecay-cli/src/remote_command.rs) · [Ledger and export CLI](../crates/tracedecay-cli/src/remote_export.rs) · [SDK client](../crates/tracedecay-sdk/src/remote_client.rs) · [Node schema](../crates/tracedecay-rusqlite-runtime/src/remote/schema.rs) |
+| Standalone Remote Brain CLI and SDK | The daemon service can opt in to TLS. Remote CLI and SDK callers use an authority URL, trust root and enrollment credential. The node's encrypted spool and state live under `remote/nodes/<node-hash>/remote.db` in its TraceDecay profile. Replayed observations and transaction receipts live with the registered project authority. | Keep capture, drain and replay for joined nodes until their spools are clear, and keep revocation. The operator reads replayed observations without the listener with `tracedecay remote ledger` and exports profile deletion records, node tables and project ledgers with `tracedecay remote export`. Ordinary session search does not return replayed observations. A node that still queries its authority remotely keeps needing the listener. [Remote CLI](../crates/tracedecay-cli/src/remote_command.rs) · [Ledger and export CLI](../crates/tracedecay-cli/src/remote_export.rs) · [SDK client](../crates/tracedecay-sdk/src/remote_client.rs) · [Node schema](../crates/tracedecay-rusqlite-runtime/src/remote/schema.rs) |
 | Remote Brain status | CLI `remote status`, the dashboard and `tracedecay_remote_status` inspect the mounted local profile. | Use the local status read for readiness. A clear spool covers pending work only. [Status contract](../crates/tracedecay-contracts/src/remote/status.rs) |
 | Standalone shared memory | CLI and MCP fact and feedback tools, dashboard memory, project-memory hooks and skills, and profile-scoped recall for untethered sessions. Project enrollment supplies the project store. `memory_scope=user` selects the profile's `user-memory.db`. | Keep the standalone fact authority for local preferences and project facts across worktrees. Preserve fact IDs, revisions, assertions, original commands, evidence, feedback and tombstones. [Memory and configuration](USER-GUIDE.md#configuration-files) |
 | Standalone transcripts and session history | `tracedecay sessions` and local MCP, dashboard and summary consumers read the registered project or `user-sessions.db`. Installed Claude, Codex and Cursor hook manifests and the other host adapters deliver local events. `user.session_history_import_enabled.v1` controls automatic historical import. Live hooks and explicit imports remain available while it is off. | Keep local history, host admission spools, provider session and source identities, ingestion progress, ordered summary references, source digests, redactions and deletion records. [Host bundles](../plugin/README-host-bundles.md) · [Claude](../plugin/hooks/hooks-claude.json) · [Codex](../plugin/hooks/hooks-codex.json) · [Cursor](../plugin/hooks/hooks-cursor.json) |
@@ -90,13 +90,22 @@ the operator's normal profile). Request files are typed
    the same receipts and commits nothing.
 4. Optionally confirm individual observations with `tracedecay remote query`.
 5. Pause capture, replay and other writes on every profile. Keep the daemons
-   running and export each profile's node tables and project ledgers.
+   running and export each profile's deletion records, node tables and project ledgers.
 
        tracedecay remote export --output remote-brain-<profile>.jsonl
 
-   The CLI reads from the daemon and writes a header, each node-store table page
-   by page, each project's full observation ledger page by page, and a trailer
-   with a summary and the SHA-256 of every line before it. Node-store cells
+   The CLI reads from the daemon and writes a v2 header, one
+   `profile_deletions` record, pages of node tables and project ledgers,
+   and a trailer with a summary and the SHA-256 of every preceding line.
+   The profile record identifies the active profile and includes its
+   [account and project deletion tombstones](../crates/tracedecay-global-db/src/remote_deletion.rs),
+   even for projects whose shards have been removed. Each tombstone retains
+   its identity, timestamp, cleanup state and any failure and retry details.
+   An empty list means the daemon checked that profile and found no records.
+   Compare its length with `profile_deletion_tombstones` in the summary.
+   Version 1 archives have no record of these decisions.
+
+   Node-store cells
    are copied as stored. Spool nonces and ciphertext are hex and are never
    decrypted. Each ledger observation carries its stored JSON with
    content-addressed bodies inlined and verified, its sanitization receipt,
@@ -113,12 +122,9 @@ the operator's normal profile). Request files are typed
    through the final check because node stores and projects do not share a
    single snapshot.
 
-   Keep the original profile. The export omits the
-   [account and project deletion tombstones](../crates/tracedecay-global-db/src/remote_deletion.rs)
-   in `global.db`, including their cleanup state. A clear spool and a valid
-   trailer cannot establish that those records have moved. Retiring the
-   listener leaves the profile in place. Rebuilding a profile from the JSONL
-   file would lose those deletion decisions.
+   Keep the original profile and its `global.db`. The JSONL file is an
+   archive. There is no restore command. The running daemon still uses
+   the original database to enforce deletion decisions.
 6. Check every profile again. Once the spool is clear and every caller has a
    supported path without the listener, restart the existing profile without
    the three Remote Brain listener flags. Keep the export, credential, trust
@@ -168,10 +174,14 @@ captures two observations offline, one with a body large enough for the
 content-addressed body table, then drains and replays them. It restarts the
 authority without the listener and reads each observation exactly with
 `remote ledger`, including its replay event and writer fence. It exports the
-node tables and project ledgers and checks the trailer digest. It also checks that a second export to
+profile record, node tables and project ledgers and checks the trailer digest. It also checks that a second export to
 the same path is refused. It then re-enables the listener. A replay resend
 commits nothing, and the ledger and the remote exact query agree with what
 the retired daemon returned.
+
+A second production-daemon test submits a project deletion with the
+listener disabled. It compares the sealed record with the daemon's
+receipt, including the cleanup state and any retryable failure.
 
 The loopback rehearsal used two disposable profiles with the installed
 binary, per-process loopback-only sandboxes and the repository test TLS

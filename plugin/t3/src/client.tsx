@@ -242,7 +242,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
         if (outcome.status === 'complete') {
           setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
           setSnapshot({
-            squad: squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated, outcome.actorCount),
+            squad: squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads,
+              outcome.truncated, outcome.actorCount, outcome.lastReplayGap),
             threads: outcome.threads,
           });
         }

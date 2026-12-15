@@ -179,7 +179,10 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const initial = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const checkpoint = initial.record && (yield* decodeCheckpoint(initial.record.value));
   const cache = context.cache.revision;
-  let cursor = checkpoint?.cache === cache ? checkpoint.cursor : null;
+  const saved = checkpoint?.cache === cache ? checkpoint : undefined;
+  let cursor = saved?.cursor ?? null;
+  let watermark = saved?.watermark;
+  let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
   const publish = Effect.fn('TraceDecay.publish')(function* (
     checkpoint: Change, updates: Change[], reset: boolean,
@@ -191,7 +194,11 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     revision = committed.revision;
   });
   const checkpointChange = (cursor: string | null) => ({
-    type: 'put', key: CHECKPOINT_KEY, value: { type: 'checkpoint', cache, cursor },
+    type: 'put', key: CHECKPOINT_KEY, value: {
+      type: 'checkpoint', cache, cursor,
+      ...(watermark !== undefined && { watermark }),
+      ...(lastReplayGap && { lastReplayGap }),
+    },
   }) as const;
   const readWindow = Effect.fn('TraceDecay.readWindow')(function* (start: string | null) {
     const members = new Map<ThreadId, 'present' | 'removed'>();
@@ -255,6 +262,14 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         changes.push(change);
         bytes += size;
       }
+      // Incomplete batches retain the last published boundary. A snapshot
+      // recovers current membership but cannot replay the intervening events.
+      if (watermark !== undefined) {
+        if (page.watermark < watermark) lastReplayGap = undefined;
+        else if (rebuild && page.watermark > watermark)
+          lastReplayGap = { afterSequence: watermark, throughSequence: page.watermark };
+      }
+      watermark = page.watermark;
       yield* publish(checkpointChange(page.cursor), changes, reset);
     }
     cursor = page.cursor;
@@ -407,7 +422,11 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
       gaps.push('Message receipts outside the project were omitted.');
     return { ...thread, actors, operations, requests, gaps, ...(deliveries && { deliveries }) };
   });
-  return { revision, state: 'ready' as const, threads: visible, next, ...(actorCount !== undefined && { actorCount }) };
+  return {
+    revision, state: 'ready' as const, threads: visible, next,
+    ...(checkpoint.lastReplayGap && { lastReplayGap: checkpoint.lastReplayGap }),
+    ...(actorCount !== undefined && { actorCount }),
+  };
 }));
 
 const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orchard')(function* () {

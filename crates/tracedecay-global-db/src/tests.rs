@@ -143,7 +143,7 @@ async fn remote_deletion_tombstone_preserves_exact_identity_and_cleanup_state() 
     assert!(matches!(
         harness
             .registered
-            .transition_remote_deletion_tombstone(&settled_record, settling, partial)
+            .transition_remote_deletion_tombstone(&settled_record, settling, partial.clone())
             .await
             .expect("persist partial cleanup state"),
         RemoteDeletionTombstoneTransitionOutcome::Updated(RemoteDeletionTombstone {
@@ -151,6 +151,45 @@ async fn remote_deletion_tombstone_preserves_exact_identity_and_cleanup_state() 
             ..
         })
     ));
+    let account = RemoteDeletionTombstone {
+        target: RemoteDeletionTarget::Account,
+        project_id: None,
+        tombstone_id: "tombstone.account".to_owned(),
+        ..pending.clone()
+    };
+    let other = RemoteDeletionTombstone {
+        profile_id: "profile.other".to_owned(),
+        ..pending.clone()
+    };
+    for row in [&other, &account] {
+        harness
+            .registered
+            .record_remote_deletion_tombstone(row.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        harness
+            .registered
+            .remote_deletion_tombstones(&pending.profile_id)
+            .await
+            .unwrap(),
+        [
+            account,
+            RemoteDeletionTombstone {
+                cleanup: partial,
+                ..pending
+            }
+        ]
+    );
+    assert_eq!(
+        harness
+            .registered
+            .remote_deletion_tombstones(&other.profile_id)
+            .await
+            .unwrap(),
+        [other]
+    );
 }
 
 #[tokio::test]

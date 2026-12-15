@@ -161,7 +161,10 @@ async function child(root, mode) {
     }
     const status = workers.statuses().find(entry => entry.projectId === b);
     assert.equal(status?.status, 'running');
+    const squad = mode === 'interrupt' ? undefined : (yield* host.readRoster()).outcome;
+    if (mode !== 'interrupt') assert.equal(squad.status, 'complete');
     yield* Effect.promise(() => new Promise((resolve, reject) => process.send({
+      lastReplayGap: squad?.lastReplayGap,
       cursor, workerGeneration: status.generation, nativeGeneration: result.index.generation,
       checkout: result.checkoutPath, symbols: result.nodes.map(node => node.name), pages,
     }, error => error ? reject(error) : resolve())));
@@ -375,6 +378,7 @@ if (process.send) {
       assert.ok(published.pages.every(page => page.projectId !== a || page.removal === null));
       const partial = readRecords(root, b);
       assert.equal(partial.checkpoint.cursor, null);
+      assert.equal(partial.checkpoint.watermark, boundary);
       assert.equal(partial['thread/' + moved], undefined);
     });
 
@@ -391,6 +395,7 @@ if (process.send) {
     assert.deepEqual(recovered.symbols, interrupted.symbols);
     assert.equal(recovered.checkout, linked);
     assert.equal(JSON.parse(recovered.cursor).coveredAfter, watermark);
+    assert.deepEqual(recovered.lastReplayGap, { afterSequence: boundary, throughSequence: watermark });
     assert.deepEqual(await readdir(stage), []);
     const recoveredLeases = await readdir(leases);
     assert.deepEqual(recoveredLeases, []);
@@ -416,6 +421,7 @@ if (process.send) {
     fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution'", pluginId);
     for (const projectId of projectIds) assert.deepEqual(readRecords(root, projectId), {});
     const clean = await runChild(root, 'clean', t.signal);
+    assert.equal(clean.lastReplayGap, undefined);
     assert.deepEqual(clean.symbols, recovered.symbols);
     for (const [index, projectId] of projectIds.entries()) {
       const { checkpoint, ...rows } = readRecords(root, projectId);
