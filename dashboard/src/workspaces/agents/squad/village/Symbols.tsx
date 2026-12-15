@@ -360,9 +360,13 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   const playback = recording && <div className="td-symbol-playback">
     <small title={recording.id}>Local recording · {recording.events.length} {recording.events.length === 1 ? 'event' : 'events'} ·
       {' '}{recording.probes.length} manual {recording.probes.length === 1 ? 'probe' : 'probes'}</small>
-    <button type="button" disabled={!frame} onClick={() => seek(frame! - 1)}>Previous event</button>
-    <button type="button" disabled={(frame ?? -1) + 1 >= recording.events.length}
-      onClick={() => seek((frame ?? -1) + 1)}>Next event</button>
+    {recording.events.length === 0
+      ? <p>No events were recorded. The paths shown here may still be reachable.</p>
+      : <>
+          <button type="button" disabled={!frame} onClick={() => seek(frame! - 1)}>Previous event</button>
+          <button type="button" disabled={(frame ?? -1) + 1 >= recording.events.length}
+            onClick={() => seek((frame ?? -1) + 1)}>Next event</button>
+        </>}
     {event && current && <>
       <button type="button" onClick={() => enter(current.id, current.block, current.operation, true)}>Structure</button>
       <p>{event.host} · {event.invocation} · {Number(event.at.toFixed(2))} ms {event.outcome}

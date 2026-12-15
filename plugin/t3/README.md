@@ -59,9 +59,9 @@ The highest threshold reached by either measure applies. The base branch and det
 ## Replay a function call
 
 1. [Record a JavaScript or TypeScript test with manual probes](../../dashboard/scripts/bramblewick-record/README.md).
-2. In the same checkout, open **Symbols** at the file gate. Search for the function or method.
+2. In the same checkout, walk to the file gate and select **Enter building**. Use **Search definitions** to find a function or method.
 3. Select **Open recording** and choose the recorder’s JSON file. The recording stays in the browser. T3 rechecks the working files when you open it.
-4. Select **Next event** to see the operation and its invocation. Expand the list of probes without events to inspect another path. **Back** returns to the event.
+4. If the recording contains events, select **Next event** to see the operation and its invocation. Expand the list of probes without events to inspect another path. **Back** returns to the event.
 
 The recording must match the revision, analyzer, configuration, and every analyzed source digest. A whole-repository recording can differ from T3’s bounded sample. If the source sets differ, open the matching local index in the standalone dashboard. Agent activity and proposed changes do not count as execution.
 

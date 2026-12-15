@@ -264,6 +264,12 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         const run = join(scratch, 'run.json');
         const recording = await record(JSON.parse(await readFile(localIndex, 'utf8')), root, run);
         const { events } = indexRecording(recording, program).recording;
+        await upload.setInputFiles({ name: 'quiet.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify({ ...recording, events: [] })) });
+        await street.getByText('Local recording · 0 events · 2 manual probes').waitFor();
+        assert.ok(await street.getByText(/No events were recorded/).isVisible());
+        assert.equal(await button('Next event').count(), 0);
+        assert.equal(await operationCode.innerText(), 'fold(amount)');
         await upload.setInputFiles(run);
         await street.getByText('Local recording · 3 events · 2 manual probes').waitFor();
         assert.deepEqual(places.at(-1).input, { ...places[0].input, digest: digest(tally) });
