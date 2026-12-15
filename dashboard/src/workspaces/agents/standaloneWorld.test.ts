@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fixtureEnvelope } from '../../test/fixtureEnvelope.ts';
 import { makeStandaloneProjectWork } from './standaloneWorld.ts';
@@ -35,14 +36,19 @@ function envelope(measurement: unknown, overrides = {}, omissions: string[] = []
   };
 }
 
-function row(path: string) {
-  return { path, disposition: 'present', content_digest: 'digest-' + path, file_occurrence_id: 'file-' + path };
+function text(path: string) {
+  return '// ' + path + '\nfn run() {\n}\n';
+}
+
+function row(path: string, source = text(path)) {
+  const digest = 'sha256:' + createHash('sha256').update(source).digest('hex');
+  return { path, disposition: 'present', content_digest: digest, file_occurrence_id: 'file-' + path };
 }
 
 function directory(files = paths, overrides = {}, extra = {}, next: string | null = null) {
   return envelope({
     ...identity, directory: '', omitted_sources: 0, source_reference: 'refs/heads/feature/actual',
-    files: files.map(row), next_after: next, ...overrides,
+    files: files.map(path => row(path)), next_after: next, ...overrides,
   }, extra, next ? ['directory_has_more'] : []);
 }
 
@@ -55,7 +61,7 @@ function file(path: string, include: boolean, overrides = {}, extra = {}) {
       qualified_name: path + '::run', source_span: span, start_line: 1, line_span: 2,
     }],
     calls: path === 'build.rs' ? [call] : [],
-    unresolved_calls: [], source: include ? '// ' + path + '\nfn run() {\n}\n' : null, ...overrides,
+    unresolved_calls: [], source: include ? text(path) : null, ...overrides,
   }, extra);
 }
 
@@ -235,20 +241,46 @@ describe('verified standalone project survey', () => {
     expect(fetch.mock.calls.every(([url]) => !url.includes('include_source=true'))).toBe(true);
     const source = await readSource({ ...survey, path: 'src/start.rs' }, signal());
     expect(source).toMatchObject({
-      digest: 'digest-src/start.rs', source: '// src/start.rs\nfn run() {\n}\n',
+      digest: row('src/start.rs').content_digest, source: '// src/start.rs\nfn run() {\n}\n',
       symbols: [{ id: 'stable-src/start.rs', occurrence: 'src/start.rs#1', name: 'src/start.rs::run', line: 2, endLine: 3 }],
     });
     expect(fetch.mock.lastCall?.[0]).toContain('path=src%2Fstart.rs&include_source=true');
   });
 
+  it('keeps non-text source out of the viewer without withdrawing other files', async () => {
+    const source = '\0\ufffd\0\x01';
+    const binary = row('opaque.rs', source);
+    serve([], url => url.pathname.endsWith('/verified-directory')
+      ? directory([], { files: [row('build.rs'), binary] })
+      : url.searchParams.get('path') === binary.path
+        ? file(binary.path, true, { content_digest: binary.content_digest, source, symbols: [] })
+        : undefined);
+    const { readMap, readSource } = work();
+    const page = await readMap(root, signal());
+    expect(page.entries.map(entry => entry.path)).toContain(binary.path);
+    await expect(readSource({ ...page, path: binary.path }, signal())).rejects.toThrow('NUL');
+    await expect(readSource({ ...page, path: 'build.rs' }, signal())).resolves.toMatchObject({ source: text('build.rs') });
+  });
+
+  it('identifies unverified call targets without inventing a destination', async () => {
+    serve(paths, url => url.pathname.endsWith('/verified-file')
+      ? file('build.rs', true, { calls: [{ ...call, target_path: null }] }) : undefined);
+    const { readMap, readSource } = work();
+    const page = await readMap(root, signal());
+    const source = await readSource({ ...page, path: 'build.rs' }, signal());
+    expect(source.limitations.join()).toContain('no verified location');
+  });
+
   it('maps row zero of a verified declaration to the first line of the source', async () => {
-    serve(paths, url => url.pathname.endsWith('/verified-file') ? file('build.rs', true, {
-      source: 'fn run() {}\n',
+    const sourceText = 'fn run() {}\r\n// café\r\n';
+    const entry = row('build.rs', sourceText);
+    serve([], url => url.pathname.endsWith('/verified-file') ? file('build.rs', true, {
+      content_digest: entry.content_digest, source: sourceText,
       symbols: [{
         identity: 'run', occurrence_id: 'build.rs#1', kind: 'function',
         qualified_name: 'run', source_span: { start_byte: 0, end_byte: 11 }, start_line: 0, line_span: 1,
       }],
-    }) : undefined);
+    }) : directory([], { files: [entry] }));
     const { readMap, readSource } = work();
     const page = await readMap(root, signal());
     const source = await readSource({ ...page, path: 'build.rs' }, signal());
@@ -256,6 +288,7 @@ describe('verified standalone project survey', () => {
   });
 
   it.each([
+    file('build.rs', true, { source: '// different bytes with unchanged metadata' }),
     file('build.rs', true, { content_digest: 'new-bytes' }),
     file('build.rs', true, { file_occurrence_id: 'other' }),
     file('build.rs', true, { path: 'other.rs' }),
