@@ -531,6 +531,29 @@ it('manual movement cancels a pending follow and invalidates its eventual street
   expect(work.inspectPath).not.toHaveBeenCalled();
 });
 
+it('withdraws arrival when a refreshed street loses the file or changes checkout authority', async () => {
+  let page = projectMap([{ ...entry('lib/active.ts'), ordinal: 0 }]);
+  const work = followWork(async () => page);
+  render(squad(work, { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(2);
+  expect(walk.dataset.follow).toBe('arrived');
+  async function refresh(next: RepositorySurvey, phase: string) {
+    page = next;
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(walk.dataset.follow).toBe(phase));
+  }
+  const original = page;
+  await refresh(projectMap([]), 'blocked');
+  expect(within(walk).queryByText('Aster · Last edit')).toBeNull();
+  await refresh({ ...original, head: 'new-head' }, 'walking');
+  runFrames(2);
+  expect(walk.dataset.follow).toBe('arrived');
+  await refresh({ ...page, source: 'workspace' }, 'blocked');
+  expect(work.inspectPath).not.toHaveBeenCalled();
+});
+
 it('walks from the last known door to a newer observation, then to an explicitly visited teammate', async () => {
   const map = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
     ? [{ ...entry(locate), ordinal: 0 }] : [entry('lib', true)]));

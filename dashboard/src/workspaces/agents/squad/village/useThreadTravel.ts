@@ -60,10 +60,14 @@ export function useThreadTravel({ work, owner, neighbors, survey, value, travel,
   const path = selected || observation?.path || room?.path;
   const reason = selected ? 'Selected file' : observation?.reason ?? (room ? 'Last visit' : 'Home');
   const home = actor && homes?.get(actor.id);
-  const id = JSON.stringify([actor?.id, actor?.checkout?.id, actor?.checkout?.branch, path, home, attempt]);
-  const initial = useRef(id);
-  const automatic = !!(journey?.switched || visit || initial.current !== id || attempt);
-  const current = guidance?.id === id ? guidance : undefined;
+  const targetId = JSON.stringify([actor?.id, actor?.checkout?.id, actor?.checkout?.branch, path, home, attempt]);
+  const initial = useRef(targetId);
+  const automatic = !!(journey?.switched || visit || initial.current !== targetId || attempt);
+  // A refresh may replace the checkout or remove a working file without a new observation.
+  // Revalidate an existing course without turning the initial survey into an automatic visit.
+  const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
+  const present = !path || value?.entries.some(entry => !entry.folder && entry.path === path);
+  const current = guidance?.id === id && (!guidance.course || present) ? guidance : undefined;
   const via = journey?.projectChanged && !guidance && !attempt && travel?.currentId &&
     travel.places?.some(p => p.id === travel.currentId) ? JSON.stringify(['project', travel.currentId]) : undefined;
   const read = survey?.nearby?.read;

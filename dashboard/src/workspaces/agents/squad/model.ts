@@ -85,8 +85,7 @@ export interface RepositoryEntry {
   readonly changed: number;
   readonly extension: string;
 }
-export interface RepositorySurvey {
-  readonly source?: 'indexed' | 'workspace';
+export type RepositorySurvey = {
   readonly checkoutId: string;
   readonly branch: string | null;
   readonly head: string | null;
@@ -100,7 +99,10 @@ export interface RepositorySurvey {
   readonly entries: readonly RepositoryEntry[];
   readonly largest: readonly RepositoryEntry[];
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
-}
+} & (
+  | { readonly source?: 'workspace' }
+  | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string }
+);
 export interface MapQuery {
   locate?: string;
   filesOnly?: boolean;

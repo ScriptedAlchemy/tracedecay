@@ -122,11 +122,16 @@ export async function locateStreet(
   signal.throwIfAborted();
   if (!matchesCheckout(page, { id: root.checkoutId, branch: root.branch }) ||
       page.head !== root.head || page.source !== root.source) return;
+  if (root.source === 'indexed' && (page.source !== 'indexed' ||
+      root.projectId !== page.projectId || root.generation !== page.generation)) return;
   const index = page.entries.findIndex(item => item.path === path && !item.folder);
   const ordinal = page.entries[index]?.ordinal;
-  if (ordinal === undefined || ordinal >= page.total || ordinal % surveySize !== index) return;
+  if (ordinal === undefined || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= page.total ||
+      ordinal % surveySize !== index) return;
+  const offset = ordinal - index;
+  if (!Number.isSafeInteger(page.total) || page.entries.length !== Math.min(surveySize, page.total - offset)) return;
   return {
-    page, query: { directory, offset: ordinal - index, branches: false },
+    page, query: { directory, offset, branches: false },
     parents: parts.slice(0, -1).map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),
   };
 }

@@ -13,11 +13,7 @@ const STRATA = '/api/plugins/graph/strata';
 const FRESHNESS = '/api/code-index/freshness';
 const ROAD_LIMITATION = 'Verified code routes are unavailable because the dashboard graph omits edge authority.';
 
-type IndexedSurvey = RepositorySurvey & {
-  readonly source: 'indexed';
-  readonly projectId: string;
-  readonly generation: string;
-};
+type IndexedSurvey = Extract<RepositorySurvey, { source: 'indexed' }>;
 type ProjectScope = Extract<DashboardScope, { kind: 'project' }>;
 
 function currentReading<T>(scope: ProjectScope, result: EnvelopeResult<T>): DashboardEnvelopeV1<T> {

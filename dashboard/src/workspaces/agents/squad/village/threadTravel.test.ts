@@ -49,10 +49,13 @@ const root: RepositorySurvey = {
 
 it('refuses changed checkout evidence and keeps the actual page coordinate', async () => {
   const signal = new AbortController().signal;
-  const go = (patch: Partial<RepositorySurvey>) => locateStreet(file.path, root, async () => ({ ...root, ...patch }), signal);
+  const go = (patch: Partial<Omit<RepositorySurvey, 'source'>>) =>
+    locateStreet(file.path, root, async () => ({ ...root, ...patch }), signal);
   expect((await go({}))?.query).toEqual({ directory: 'pkg', offset: 24, branches: false });
   for (const bad of [{ head: 'changed' }, { branch: 'changed' }, { checkoutId: 'changed' }, { entries: [] },
-    { entries: [{ ...root.entries[0]!, ordinal: 9 }] }]) expect(await go(bad)).toBeUndefined();
+    ...[9, -12, 0, 2 ** 54].map(ordinal => ({ entries: [{ ...root.entries[0]!, ordinal }] }))]) {
+    expect(await go(bad)).toBeUndefined();
+  }
   const read = vi.fn();
   await locateStreet('../foreign', root, read, signal);
   expect(read).not.toHaveBeenCalled();

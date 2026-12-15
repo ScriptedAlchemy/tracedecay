@@ -18,7 +18,7 @@ beforeEach(async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function view(paths: string[], overrides: Partial<RepositorySurvey> = {}) {
+function view(paths: string[], overrides: Partial<Omit<RepositorySurvey, 'source'>> = {}) {
   const entries = paths.map(path => ({ path, folder: false, files: 1, changed: 0, extension: '.ts' }));
   const survey: RepositorySurvey = {
     checkoutId: 'private-checkout', branch: 'main', head: 'private-revision', baseline: null,

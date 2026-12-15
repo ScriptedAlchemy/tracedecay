@@ -131,6 +131,18 @@ describe('standalone indexed project survey', () => {
     }
   });
 
+  it('rejects a new index generation or project during a file visit even at the same HEAD', async () => {
+    serve();
+    const { readMap } = work();
+    const survey = await readMap!(root, signal());
+    const path = 'src/start.rs';
+    const page = await readMap!({ ...root, directory: 'src', locate: path }, signal());
+    if (page.source !== 'indexed') throw new Error('Expected an indexed street');
+    for (const changed of [{ generation: 'new-index' }, { projectId: 'other' }]) {
+      expect(await locateStreet(path, survey, async () => ({ ...page, ...changed }), signal())).toBeUndefined();
+    }
+  });
+
   it('omits unsafe paths and reports a measured empty index distinctly from refusal', async () => {
     serve({ graph: strata(['../escape.ts', '/other.ts', 'a/.git/config', 'a\\wrong.ts', 'local/ok.ts']) });
     const { readMap } = work();
