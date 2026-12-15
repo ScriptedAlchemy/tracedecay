@@ -180,11 +180,12 @@ export function CheckDetails({
               PR head {value.headSha ?? 'unknown'} · Details observed {observationTime(value.detailObservedAt)}
             </small>
             <small>
-              Checked commit {value.checksCommit ?? 'unknown'}
+              Check target {value.checksCommit ?? 'unknown'}
               {value.checksMatchHead === 'different' && ' · not the current PR head'}
               {value.checksMatchHead === 'same' && ' · matches PR head'}
               {' · '}Checks observed {observationTime(value.observedAt)}
             </small>
+            <small>Base at observation {value.checksBase ?? 'unknown'} · CI checkout unverified</small>
             <small>
               {value.parts.map(({ part, state }) => part + ' ' + state).join(' · ')} ·{' '}
               {value.activity?.commentsTruncated && 'Comments truncated · '}

@@ -250,7 +250,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.getByText('Bridge tests · failure').waitFor();
     const checkReport = await page.locator('.td-town-checks').innerText();
     assert.match(checkReport, /PR head 89abcde/);
-    assert.match(checkReport, /Checked commit unknown/);
+    assert.match(checkReport, /Check target unknown/);
     assert.match(checkReport, /Comments truncated/);
     assert.match(checkReport, /Review threads truncated/);
     const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['squad','checkout-map'].includes(r.operation)));
