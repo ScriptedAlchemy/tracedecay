@@ -1110,6 +1110,80 @@ it('walks between checkout-specific doors without opening a page or using the or
   expect(ui.queryByRole('option', { name: 'second · src' })).toBeNull();
 });
 
+it('walks between neighboring file gates by arrow or touch and offers other surveyed doors without opening them', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const readMap = vi.fn(async () => projectMap([entry('a.ts'), entry('b.ts'), entry('c.ts')]));
+  const readPlaces = vi.fn(), inspectPath = vi.fn();
+  render(squad({ readMap, readPlaces, inspectPath }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  const address = (file: string) => JSON.stringify(['path', 'project', file]);
+  await ui.findByRole('option', { name: 'b.ts' });
+  chooseFootpath(walk, 'b.ts');
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  fireEvent.keyDown(walk, { key: 'ArrowRight' });
+  runFrames(12);
+  fireEvent.keyUp(walk, { key: 'ArrowRight' });
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  expect(walk.dataset.road).toBe(address('b.ts'));
+  expect(walk.dataset.zone).toBe('Approach');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.keyDown(walk, { key: 'ArrowRight' });
+  fireEvent.keyUp(walk, { key: 'ArrowRight' });
+  runFrames(12);
+  expect(walk.dataset.zone).toBe('Approach');
+  expect(ui.queryByRole('button', { name: 'Enter building' })).toBeNull();
+  runFrames(90);
+  expect(walk.dataset.road).toBe(address('c.ts'));
+  expect(walk.dataset.zone).toBe('Gate');
+  const previous = ui.getByRole('button', { name: 'Walk to previous door' });
+  previous.setPointerCapture = vi.fn();
+  for (const type of ['pointerdown', 'pointerup']) {
+    const pointer = new MouseEvent(type, { bubbles: true, button: 0 });
+    Object.defineProperty(pointer, 'pointerId', { value: 5 });
+    fireEvent(previous, pointer);
+  }
+  runFrames(90);
+  expect(walk.dataset.road).toBe(address('b.ts'));
+  const picker = ui.getByLabelText('Walk to another door');
+  expect(within(picker).queryByRole('option', { name: 'b.ts' })).toBeNull();
+  fireEvent.change(picker, { target: { value: address('a.ts') } });
+  runFrames(90);
+  expect(walk.dataset.road).toBe(address('a.ts'));
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByRole('button', { name: 'Enter building' })).toBeTruthy();
+  expect(readPlaces).not.toHaveBeenCalled();
+  expect(inspectPath).not.toHaveBeenCalled();
+  expect(readMap).toHaveBeenCalledOnce();
+  expect(walk.isConnected).toBe(true);
+});
+
+it('drops an interrupted neighbor route when the checkout changes and hides the picker for one door', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const readPlaces = vi.fn();
+  const first = vi.fn(async () => projectMap([entry('a.ts'), entry('private.ts')]));
+  const view = render(squad({ startOnFoot: true, readMap: first, readPlaces }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'a.ts' });
+  chooseFootpath(walk, 'a.ts');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.keyDown(walk, { key: 'ArrowRight' });
+  fireEvent.keyUp(walk, { key: 'ArrowRight' });
+  runFrames(10);
+  expect(walk.dataset.follow).toBe('walking');
+  const next = vi.fn(async () => projectMap([entry('a.ts')], 0, { checkoutId: 'other', branch: 'main' }));
+  view.rerender(squad({ startOnFoot: true, readMap: next, readPlaces }));
+  const current = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(current).findByRole('option', { name: 'a.ts' });
+  runFrames(100);
+  expect(current.textContent).not.toContain('private.ts');
+  chooseFootpath(current, 'a.ts', JSON.stringify(['path', 'other', 'a.ts']));
+  walkTo(current, 'ArrowUp');
+  expect(within(current).queryByLabelText('Walk to another door')).toBeNull();
+  expect(within(current).queryByRole('button', { name: 'Walk to next door' })).toBeNull();
+  expect(readPlaces).not.toHaveBeenCalled();
+});
+
 it.each(['empty', 'failed'])('withdraws stale doors after a region refresh is %s and admits a retry', async state => {
   const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
   const readRegion = vi.fn(async () => projectMap([entry('old.ts')]));
