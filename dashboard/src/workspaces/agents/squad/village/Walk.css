@@ -179,7 +179,17 @@
   .td-walk-sign { max-width: 52%; left: 3%; }
   .td-walk-dock { bottom: 10px; background: #171329ad; padding: 3px; }
   .td-town-viewport .td-walk-dock button { min-width: 42px; min-height: 44px; padding-inline: 8px; }
-  .td-town-viewport .td-walk .td-walk-enter { top: 22%; }
+  .td-town-viewport .td-walk .td-walk-enter {
+    top: 10rem;
+    left: auto;
+    right: 2%;
+    translate: none;
+    padding-inline: .65rem;
+    max-width: 7.5rem;
+  }
+  .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter) .td-walk-sign {
+    max-width: calc(94% - 7.5rem);
+  }
 }
 .td-code-review {
   padding: .5rem .8rem;

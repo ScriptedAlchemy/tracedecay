@@ -692,6 +692,7 @@
   align-items: center;
   gap: .25rem;
   pointer-events: auto;
+  overflow-wrap: anywhere;
 }
 .td-town-viewport .td-walk .td-coast-pages button { font-size: .82rem; padding: .3rem .5rem; }
 .td-street-search {

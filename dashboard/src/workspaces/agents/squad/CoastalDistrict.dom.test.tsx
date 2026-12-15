@@ -660,6 +660,8 @@ it('walks to an exact file in the same world with no residents and refuses chang
   await within(walk).findByRole('option', { name: 'src/main.ts' });
   runFrames(3);
   expect(walk.dataset.zone).toBe('Gate');
+  expect(within(walk).getByText('Selected file')).toBeTruthy();
+  expect(within(walk).getByText('src/main.ts')).toBeTruthy();
   fireEvent.click(within(walk).getByRole('button', { name: 'Inspect file' }));
   expect(inspectPath.mock.calls).toEqual([['src/main.ts']]);
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);

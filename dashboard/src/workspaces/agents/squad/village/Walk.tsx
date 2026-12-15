@@ -491,7 +491,9 @@ export function GuidedWalk({
           {follow.phase === 'walking' || follow.phase === 'finding' ? <>
             <small>Following {follow.name}</small>
             <button type="button" onClick={() => interrupt.current()}>Stop</button>
-          </> : follow.phase === 'arrived' ? <small>{follow.name} · {follow.reason}</small> : <>
+          </> : follow.phase === 'arrived' ? (
+            <small>{follow.name === selected?.entry?.path ? follow.reason : follow.name + ' · ' + follow.reason}</small>
+          ) : <>
             {follow.phase === 'blocked' && <small>Route unavailable</small>}
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
