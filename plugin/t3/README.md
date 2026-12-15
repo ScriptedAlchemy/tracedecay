@@ -2,6 +2,8 @@
 
 The project page and workspace panel show the current squad. Both can open an exact pending request when T3 provides the navigation action. T3 checks project membership, the live request and permissions. The plugin cannot answer, launch or approve work.
 
+When T3 provides project navigation, choose a project in the **Project** selector and select **Visit project**. The list contains projects available to this release in the current environment and updates when access changes. Projects with the same name also show their IDs. Travel opens TraceDecay's project page with a fresh project scope; it does not carry the previous thread, selected decision, source file or request. If the host does not provide this capability, the current project remains available as usual.
+
 Standalone users can open `/agents` in the TraceDecay dashboard. Its session tree supplies retained observations. Live requests and current operations require host evidence. The original views remain available at `/agents?view=topology` and `/agents?view=timeline`.
 
 ## Explore the squad
@@ -84,7 +86,7 @@ A boat represents one linked pull request. Crossed flags on the boat, affected h
 
 See [workflow ownership](OWNERSHIP.md) for the shared Effect services, retained native engine and remaining standalone callers.
 
-For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/6cc41efa97c86ec815cea33a833a38afef676890) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
+For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/4953779ee1c1c8a002bb338a9d1e19fccd502dfd) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"

@@ -10,6 +10,7 @@ import { AdoptedPanel } from './AdoptedPanel.tsx';
 import { FileRelationships } from './FileRelationships.tsx';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
+import { ProjectNavigation } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
@@ -389,21 +390,24 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
 
 function Panel(props: WorkspacePanelProps) {
   const { environmentId, projectId } = props.scope;
-  return <ProjectPanel key={JSON.stringify([environmentId, projectId, props.scope.threadId])}
-    environmentId={environmentId} projectId={projectId} workspace={props} />;
+  return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId])}
+    projectId={projectId} {...(props.projectNavigation && { navigation: props.projectNavigation })}>
+    <ProjectPanel environmentId={environmentId} projectId={projectId} workspace={props} />
+  </ProjectNavigation>;
 }
 
-function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, openRuntimeRequest, openSource, actions }: SquadPageProps) {
+function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, openRuntimeRequest, openSource, actions, projectNavigation }: SquadPageProps) {
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
-  if (resultKey?.startsWith('decision:')) {
-    if (!threadId) return <p role="status">Open this decision from a thread.</p>;
-    return <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
-      scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />;
-  }
-  return <ProjectPanel key={JSON.stringify([environmentId, projectId])}
-    environmentId={environmentId} projectId={projectId} openSource={openSource ?? actions?.openSource}
-    openRuntimeRequest={openRuntimeRequest ?? (actions?.openRuntimeRequest &&
-      (({ environmentId, threadId, requestId }) => actions.openRuntimeRequest!({ kind: 'runtime-request', environmentId, threadId, requestId })))} />;
+  return <ProjectNavigation key={JSON.stringify([environmentId, projectId])}
+    projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
+    {resultKey?.startsWith('decision:') ? threadId
+      ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
+        scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />
+      : <p role="status">Open this decision from a thread.</p>
+      : <ProjectPanel environmentId={environmentId} projectId={projectId} openSource={openSource ?? actions?.openSource}
+        openRuntimeRequest={openRuntimeRequest ?? (actions?.openRuntimeRequest &&
+          (({ environmentId, threadId, requestId }) => actions.openRuntimeRequest!({ kind: 'runtime-request', environmentId, threadId, requestId })))} />}
+  </ProjectNavigation>;
 }
 export const uiPlugin = {
   ...identity, target: 'web',
