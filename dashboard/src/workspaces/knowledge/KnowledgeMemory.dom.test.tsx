@@ -11,8 +11,8 @@
  * `redacted` and `unknown` details reach the screen as their own chips rather
  * than as blank cells.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -420,6 +420,45 @@ describe("Knowledge view switcher", () => {
     expect(await screen.findByText("fact-project-9")).toBeTruthy();
   });
 
+  it("refreshes only visible reads at their cache cadence and pauses while hidden", async () => {
+    vi.useFakeTimers();
+    try {
+      stubRoutes();
+      const { unmount } = renderPage();
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      const reads = () => requested.map(url => url.split("?")[0]).sort();
+      await advance(50);
+      requested = [];
+      await advance(60_000);
+      expect(reads()).toEqual(["/api/plugins/holographic", "/api/plugins/holographic/status"]);
+      fireEvent.click(screen.getByRole("tab", { name: "Geometry" }));
+      await advance(50);
+      requested = [];
+      await advance(299_000);
+      expect(reads()).toEqual([]);
+      await advance(1_000);
+      expect(reads()).toEqual(["/api/plugins/holographic/projection", "/api/plugins/holographic/similarity"]);
+      fireEvent.click(screen.getByRole("tab", { name: "Oplog" }));
+      await advance(50);
+      requested = [];
+      act(() => focusManager.setFocused(false));
+      await advance(65_000);
+      expect(reads()).toEqual([]);
+      act(() => focusManager.setFocused(true));
+      await advance(50);
+      expect(reads()).toEqual(["/api/plugins/holographic/oplog"]);
+      unmount();
+      await advance(65_000);
+      expect(reads()).toHaveLength(1);
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
+  });
+
   it("does not read a view until the camera is on it", async () => {
     stubRoutes();
     renderPage();
@@ -592,6 +631,24 @@ describe("Fact trust history", () => {
       }),
     );
   }
+
+  it("refreshes the selected fact and trust history with the visible slice", async () => {
+    vi.useFakeTimers();
+    try {
+      stubWithFact();
+      renderPage("/knowledge?fact=fact-project-7");
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      requested = [];
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(requested.filter(url => url.includes("/fact/")).sort()).toEqual([
+        "/api/plugins/holographic/fact/fact-project-7",
+        "/api/plugins/holographic/fact/fact-project-7/trust-history",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("does not ask for a trust audit until a fact is open", async () => {
     stubWithFact();

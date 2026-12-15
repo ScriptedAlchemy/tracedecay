@@ -1041,6 +1041,38 @@ describe('LoomPage', () => {
     );
   });
 
+  it('follows a refreshed loaded tail without duplicating host refreshes or moving a paused turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const route = '/api/plugins/hermes-lcm/session/';
+      const routes = { ...HAPPY, [route]: { status: 200, body: readyEnvelope(CHAIN) } };
+      const { client } = renderLoom(routes, sessionHref('loom', { provider: 'cursor', sessionId: 'sess-open' }, useScope.getState().scope));
+      const chainReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/hermes-lcm/session/')).length;
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      await advance(50);
+      expect(screen.getByText('stored ordinal 2')).toBeTruthy();
+      await advance(15_000);
+      await act(() => client.invalidateQueries({ queryKey: ['loom', 'chain'] }));
+      await advance(16_000);
+      expect(chainReads()).toBe(2);
+      routes[route].body = readyEnvelope({ ...CHAIN, messages: CHAIN.messages.slice(0, 2) });
+      await advance(15_000);
+      expect(chainReads()).toBe(3);
+      expect(screen.getByText('stored ordinal 1')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Inspect stored event m0' }));
+      routes[route].body = readyEnvelope(CHAIN);
+      await advance(30_000);
+      expect(chainReads()).toBe(4);
+      expect(screen.getByText('stored ordinal 0')).toBeTruthy();
+      expect(screen.getByTestId('loom-url').textContent).toContain('loomEvent=m0');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('follows appended admitted page members but retains or discloses an inspected identity on refetch', async () => {
     const routes = { ...HAPPY, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } };
     const { client } = renderLoom(routes);
@@ -1139,6 +1171,34 @@ describe('LoomPage', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' }));
     expect(screen.getAllByText(/one providerless legacy attribution was omitted/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/commit_sessions has no attribution for this session/)).toBeNull();
+  });
+
+  it('keeps an undated deep link inspectable without rendering it on another lane', async () => {
+    const sessions = TEMPORAL.payload.sessions.map(row => row.session_id === 'sess-open'
+      ? { ...row, started_at: null } : row);
+    renderLoom({
+      ...HAPPY,
+      '/api/loom/temporal': { status: 200, body: { ...TEMPORAL, payload: { ...TEMPORAL.payload, sessions } } },
+    }, sessionHref('loom', { provider: 'cursor', sessionId: 'sess-open' }, useScope.getState().scope));
+    expect(await screen.findByText(/selected session has no usable start time/)).toBeTruthy();
+    const link = screen.getByRole('link', { name: 'Open in Sessions' }) as HTMLAnchorElement;
+    const params = new URL(link.href).searchParams;
+    expect(params.get('sessionId')).toBe('sess-open');
+    expect(params.get('sessionProvider')).toBe('cursor');
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/hermes-lcm/session/'))).toBe(false);
+  });
+
+  it('reports opening and incomplete reads without asserting an empty store', async () => {
+    const route = '/api/loom/temporal';
+    const routes = { ...HAPPY, [route]: { status: 200, body: {
+      ...TEMPORAL, domain_state: 'loading', payload: { ...TEMPORAL.payload, available: false, sessions: [], total: 0 },
+    } } };
+    const { client } = renderLoom(routes);
+    expect(await screen.findByText(/session store opening/)).toBeTruthy();
+    routes[route].body = { ...TEMPORAL, payload: { ...TEMPORAL.payload, sessions: [] } };
+    await act(() => client.invalidateQueries({ queryKey: ['loom', 'temporal'] }));
+    expect(await screen.findByText(/No sessions on this page of 3 recorded sessions/)).toBeTruthy();
+    expect(screen.queryByText(/holds no sessions/)).toBeNull();
   });
 
   it('distinguishes a store that reports itself unavailable from an empty one', async () => {

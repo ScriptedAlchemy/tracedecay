@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { SseEventEnvelope } from "./types.ts";
-import { invalidationKeysForBatch, targetedInvalidationKeys } from "./useEvents.tsx";
+import {
+  invalidationKeysForBatch,
+  sealedGenerationScopes,
+  targetedInvalidationKeys,
+} from "./useEvents.tsx";
 
 function event(
   family: string,
@@ -115,7 +119,7 @@ describe("SSE query invalidation", () => {
     expect(targetedInvalidationKeys(batch)).toEqual([["projects"]]);
   });
 
-  it("ignores the removed Work task-activity family for query invalidation", () => {
+  it("maps task activity to no query, since the dashboard reads no Work projection", () => {
     expect(
       targetedInvalidationKeys(
         {
@@ -136,5 +140,64 @@ describe("SSE query invalidation", () => {
         "project.alpha",
       ),
     ).toEqual([]);
+  });
+});
+
+/** A decoded freshness read, reduced to the fields the seal check reads. */
+function freshness(projectId: string | null, generations: Record<string, string | null>) {
+  return {
+    outcome: "envelope",
+    envelope: {
+      scope: { project_id: projectId, storage_mode: "profile_sharded", store_root: "/s" },
+      payload: {
+        note: "",
+        worktrees: Object.entries(generations).map(([worktree_root, latest_generation_id]) => ({
+          worktree_root,
+          latest_generation_id,
+        })),
+      },
+    },
+  };
+}
+
+const ALPHA_KEY = ["code-index", "freshness", "project:project.alpha"];
+const ALL_KEY = ["code-index", "freshness", "all"];
+
+describe("graph invalidation on a sealed code-index generation", () => {
+  it("takes the first reading as a baseline and repeats of it as no change", () => {
+    const sealed = new Map<string, string | null>();
+    const reading = freshness("project.alpha", { "/repo/a": "gen-1" });
+    expect(sealedGenerationScopes(sealed, ALPHA_KEY, reading, null)).toEqual([]);
+    expect(sealedGenerationScopes(sealed, ALPHA_KEY, reading, null)).toEqual([]);
+  });
+
+  it("names the project's graph scope when a worktree seals a new generation", () => {
+    const sealed = new Map<string, string | null>();
+    sealedGenerationScopes(sealed, ALPHA_KEY, freshness("project.alpha", { "/repo/a": null }), null);
+    expect(
+      sealedGenerationScopes(sealed, ALPHA_KEY, freshness("project.alpha", { "/repo/a": "gen-1" }), null),
+    ).toEqual(["project:project.alpha"]);
+  });
+
+  it("includes the all-projects scope for the active project, once across both readings", () => {
+    const sealed = new Map<string, string | null>();
+    sealedGenerationScopes(sealed, ALPHA_KEY, freshness("project.alpha", { "/repo/a": "gen-1" }), "project.alpha");
+    const resealed = freshness("project.alpha", { "/repo/a": "gen-2" });
+    expect(sealedGenerationScopes(sealed, ALL_KEY, resealed, "project.alpha")).toEqual([
+      "project:project.alpha",
+      "all",
+    ]);
+    // The project-scoped reading of the same seal must not invalidate again.
+    expect(sealedGenerationScopes(sealed, ALPHA_KEY, resealed, "project.alpha")).toEqual([]);
+  });
+
+  it("ignores reads that are not code-index freshness and transport failures", () => {
+    const sealed = new Map<string, string | null>([["/repo/a", "gen-1"]]);
+    const resealed = freshness("project.alpha", { "/repo/a": "gen-2" });
+    expect(sealedGenerationScopes(sealed, ["graph", "overview", "all"], resealed, null)).toEqual([]);
+    expect(
+      sealedGenerationScopes(sealed, ALPHA_KEY, { outcome: "transport", state: "error" }, null),
+    ).toEqual([]);
+    expect(sealed.get("/repo/a")).toBe("gen-1");
   });
 });

@@ -50,19 +50,21 @@ interface RecordingProps {
   mode: 'session' | 'turn';
   page: number;
   status: string;
-  initialKey?: string | null;
+  cueKey: string | null;
+  onCueChange: (key: string) => void;
   onOpen: (index: number) => void;
   actions?: ReactNode;
 }
 
-export function Recording({ cues, mode, page, status, initialKey, onOpen, actions }: RecordingProps) {
-  const [cueKey, setCueKey] = useState(initialKey ?? cues[0]?.key);
+export function Recording({ cues, mode, page, status, cueKey, onCueChange, onOpen, actions }: RecordingProps) {
   const [playing, setPlaying] = useState(false);
   const drag = useRef(0);
-  const index = Math.max(0, cues.findIndex(cue => cue.key === cueKey));
+  // An untouched deck follows the first record in server order. Scrubbing
+  // or playing pins an identity even if the next read shifts the whole page.
+  const index = cueKey == null ? 0 : cues.findIndex(cue => cue.key === cueKey);
   const cue = cues[index];
   const last = cues.length - 1;
-  const next = cues[index + 1]?.key;
+  const next = cue && cues[index + 1]?.key;
   const session = mode === 'session';
   const label = session ? 'Session' : 'Turn';
 
@@ -73,7 +75,7 @@ export function Recording({ cues, mode, page, status, initialKey, onOpen, action
       setPlaying(false);
       return;
     }
-    const timer = window.setTimeout(() => setCueKey(next), 1800);
+    const timer = window.setTimeout(() => onCueChange(next), 1800);
     const pause = () => setPlaying(false);
     document.addEventListener('visibilitychange', pause);
     return () => {
@@ -82,11 +84,27 @@ export function Recording({ cues, mode, page, status, initialKey, onOpen, action
     };
   }, [playing, next]);
 
-  if (!cue) return actions ?? null;
+  if (!cue) {
+    return (
+      <>
+        {cueKey != null && (
+          <div role="status" className="flex flex-wrap items-center justify-center gap-3 p-3 text-sm">
+            {label} outside this loaded page · {status}
+            {cues.length > 0 && (
+              <button type="button" className="td-hit session-tape__open" onClick={() => onCueChange(cues[0]!.key)}>
+                Show first {mode} on this page
+              </button>
+            )}
+          </div>
+        )}
+        {actions}
+      </>
+    );
+  }
   const levels = cues.map(item => item.level);
   const seek = (position: number) => {
     setPlaying(false);
-    setCueKey(cues[Math.min(last, Math.max(0, position))]!.key);
+    onCueChange(cues[Math.min(last, Math.max(0, position))]!.key);
   };
   const open = () => {
     setPlaying(false);
@@ -153,7 +171,7 @@ export function Recording({ cues, mode, page, status, initialKey, onOpen, action
             <button type="button" aria-label={playing ? 'Pause playback' : `Play ${mode}s on this page`}
               title={playing ? 'Pause' : 'Play · one record every 1.8 seconds'}
               onClick={() => {
-                if (index === last) setCueKey(cues[0]!.key);
+                if (index === last) onCueChange(cues[0]!.key);
                 setPlaying(!playing);
               }}>
               {playing ? <Pause size={19} fill="currentColor" aria-hidden /> : <Play size={19} fill="currentColor" aria-hidden />}

@@ -20,6 +20,7 @@
  * computation scored, and `pairs.length` is the bounded list returned for this
  * request's floor. Reporting any one as "the store" misstates the other two.
  */
+import { useSessionRefresh as useVisibleRefresh } from "../sessions/useSessionRefresh.ts";
 import { useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
 
@@ -51,6 +52,8 @@ export function MemoryGeometry() {
   const [floor, setFloor] = useState<number>(0.85);
   const projection = useMemoryProjection(applied);
   const similarity = useMemorySimilarity(floor);
+  useVisibleRefresh(projection);
+  useVisibleRefresh(similarity);
 
   return (
     <div className="flex min-h-0 flex-col gap-3 p-3">

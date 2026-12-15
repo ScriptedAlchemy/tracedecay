@@ -56,29 +56,6 @@ export function GradeTag({
   );
 }
 
-/** A named absence: the field the plate would show, and the reason the
- * contract does not carry it. Always text, never a blank cell. */
-export function Absence({
-  field,
-  reason,
-  className,
-}: {
-  field: string;
-  reason: string;
-  className?: string;
-}) {
-  return (
-    <div
-      className={cn('flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-3xs', className)}
-      data-absence={field}
-    >
-      <span className="td-legend text-text-muted">{field}</span>
-      <GradeTag grade="UNAVAILABLE" />
-      <span className="min-w-0 text-sm text-text-muted">{reason}</span>
-    </div>
-  );
-}
-
 export type EvidenceGradeKind =
   | 'exact'
   | 'explicit'

@@ -9,6 +9,7 @@
  * operation, and optional canonical fact ID. It does not expose mutation
  * detail.
  */
+import { useSessionRefresh as useVisibleRefresh } from '../sessions/useSessionRefresh.ts';
 import { PayloadBoundary } from '../../ui/ReadSection.tsx';
 import { formatMicrosUtc } from '../../ui/format.ts';
 import { Panel, Readout } from '../../ui/instrument.tsx';
@@ -18,6 +19,7 @@ import { oplogReading } from './memoryModel.ts';
 
 export function MemoryOplog() {
   const oplog = useMemoryOplog();
+  useVisibleRefresh(oplog);
   return (
     <div className="flex h-full min-h-0 flex-col p-3">
       <Panel legend="Memory oplog" className="min-h-0 flex-1" bodyClassName="min-h-0 flex flex-col" elevation="well">

@@ -17,7 +17,7 @@ import {
   providerServes,
   providerStateSentence,
 } from './evidence.ts';
-import { pullRequestNumberLabel } from './deliveryReading.ts';
+import { omittedProjectsLabel, pullRequestNumberLabel } from './deliveryReading.ts';
 import { activeAttention, edgesFor, projectFor } from './inboxFilter.ts';
 import {
   attentionSourceLabel,
@@ -82,6 +82,12 @@ export function InboxWorkspace({
   return (
     <div ref={yard} className="td-yard">
       <InboxFilters context={context} />
+      {location.pullRequest !== null && !selectedRow && (
+        <p role="status" className="px-3 py-2 text-sm text-text-secondary">
+          The selected pull request is absent from this inbox read.{' '}
+          <button type="button" className="td-hit text-accent" onClick={close}>Clear selection</button>
+        </p>
+      )}
       {localEvidence}
       {inbox.pull_requests.length === 0 ? (
         localEvidence ? null : <EmptyInbox context={context} />
@@ -157,6 +163,9 @@ function InboxFilters({ context }: { context: DeliveryContext }) {
           onChange={(event) => navigate({ project: event.currentTarget.value || null, ...inboxSelection(null) })}
         >
           <option value="">All registered projects</option>
+          {location.project !== null && !projectFor(inbox, location.project) && (
+            <option value={location.project} disabled>{location.project} · not in this inbox</option>
+          )}
           {inbox.projects.map((project) => (
             <option key={project.project_id} value={project.project_id}>
               {project.label}
@@ -248,7 +257,7 @@ function InboxFilters({ context }: { context: DeliveryContext }) {
         </div>
       </details>
       {inbox.omitted_projects > 0 ? (
-        <span>{inbox.omitted_projects} project{inbox.omitted_projects === 1 ? '' : 's'} omitted</span>
+        <span>{omittedProjectsLabel(inbox)}</span>
       ) : null}
       <div className="ml-auto">
         <div role="group" aria-label="Layout" className="flex border border-edge-subtle">
@@ -535,7 +544,9 @@ function EmptyInbox({ context }: { context: DeliveryContext }) {
   if (inbox.projects.length === 0 && inbox.omitted_projects > 0) {
     return (
       <IdleInstrument station="delivery" title="Every registered project was omitted">
-        <StateChip kind="partial" detail={`${inbox.omitted_projects} omitted · These checkouts carry no indexed head yet.`} />
+        <StateChip kind="partial" detail={inbox.registry_state === 'partial'
+          ? 'The registry read was truncated. No checkout was admitted.'
+          : 'No checkout was admitted. Projects may be unmounted or lack an indexed head.'} />
         <p>Pull requests need an indexed checkout. This is not an empty inbox.</p>
       </IdleInstrument>
     );

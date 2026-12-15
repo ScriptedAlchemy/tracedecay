@@ -28,6 +28,14 @@ interface SseReducerOptions<TPayload> {
    * overflow tests.
    */
   sizeOf?: (event: SseEventEnvelope<TPayload>) => number;
+  /**
+   * Streams whose revisions are monotone but not contiguous. They are still
+   * ordered and deduplicated, but a skipped revision is not loss: the producer
+   * coalesces many records into one frame and shares the sequence with records
+   * this client never receives. Loss on such a stream must come from an explicit
+   * producer signal, see {@link requestCanonicalRefresh}.
+   */
+  sparseStreams?: ReadonlySet<string>;
 }
 
 /** Per-stream monotone watermark (generation + last accepted revision). */
@@ -84,6 +92,7 @@ export function createSseReducer<TPayload = unknown>(
   const maxEvents = options.maxEvents ?? MAX_QUEUED_EVENTS;
   const maxBytes = options.maxBytes ?? MAX_QUEUED_BYTES;
   const sizeOf = options.sizeOf ?? defaultSizeOf;
+  const sparseStreams = options.sparseStreams ?? new Set<string>();
 
   // Generation + revision watermark are tracked per stream: each stream/run has
   // its own monotone revision sequence and reconnect generation. Dedupe,
@@ -203,7 +212,7 @@ export function createSseReducer<TPayload = unknown>(
     }
 
     // Gap: still accept and advance the watermark; the refetch reseeds later.
-    if (lastRev !== null && rev > lastRev + 1) {
+    if (lastRev !== null && rev > lastRev + 1 && !sparseStreams.has(streamId)) {
       requestCanonicalRefresh("revision_gap");
     }
 

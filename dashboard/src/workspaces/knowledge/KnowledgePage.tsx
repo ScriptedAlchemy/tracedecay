@@ -1,3 +1,4 @@
+import { useSessionRefresh as useVisibleRefresh } from '../sessions/useSessionRefresh.ts';
 import { IdleInstrument } from '../../viz/scene/IdleInstrument';
 import {
   useCallback,
@@ -100,7 +101,8 @@ export function KnowledgePage() {
         aria-labelledby={knowledgeTabId(view)}
         className={view === 'facts' ? 'td-knowledge-panel' : 'flex min-h-0 flex-1 flex-col'}
       >
-        <KnowledgeView kind={view} onSelectView={selectView} />
+        <CurationConsole active={view === 'curation'} />
+        {view !== 'curation' && <KnowledgeView kind={view} onSelectView={selectView} />}
       </div>
     </div>
   );
@@ -112,7 +114,7 @@ function KnowledgeView({
   kind,
   onSelectView,
 }: {
-  kind: KnowledgeViewKind;
+  kind: Exclude<KnowledgeViewKind, 'curation'>;
   onSelectView: (kind: KnowledgeViewKind) => void;
 }) {
   switch (kind) {
@@ -120,8 +122,6 @@ function KnowledgeView({
       return <KnowledgeFacts onOpenGeometry={() => onSelectView('geometry')} />;
     case 'geometry':
       return <MemoryGeometry />;
-    case 'curation':
-      return <CurationConsole />;
     case 'oplog':
       return <MemoryOplog />;
     default: {
@@ -175,6 +175,8 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
   // Status contributes the current four-band authority when the histogram is
   // empty, so an empty store stays distinct from a failed reading.
   const status = useEnvelope(['memory', 'status'], `${BASE}/status`, MemoryStatusPayloadV1Schema);
+  useVisibleRefresh(overview);
+  useVisibleRefresh(status);
   const statusMemory = envelopePayload(status.data)?.memory;
   const overviewData = envelopePayload(overview.data);
   const holographic = overviewData?.holographic;
@@ -199,6 +201,7 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
     MemoryFactDetailPayloadV1Schema,
     { enabled: selectedFactId != null },
   );
+  useVisibleRefresh(detail);
 
   // Inspection is transient and belongs to the slice it was made in.
   useEffect(() => {

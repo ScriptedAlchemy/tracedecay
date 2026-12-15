@@ -15,7 +15,6 @@ import {
   dueSummary,
   epochSeconds,
   formatUtc,
-  latestRunForKey,
   observedSchedulerActivity,
   runStatusTone,
   sameInspected,
@@ -94,7 +93,11 @@ export function SchedulerBay({
           </dl>
           <div className="flex min-w-0 flex-col gap-1 border-t border-edge-subtle pt-2">
             <span className="td-legend">observed scheduler run</span>
-            {observed === null ? (
+            {!due ? (
+              <span className="text-body text-text-muted">Scheduler run history unavailable</span>
+            ) : observed === null && status.tasks.some((task) => task.last_scheduler_run != null) ? (
+              <span className="text-body text-text-muted">No readable scheduler completion time</span>
+            ) : observed === null ? (
               <span className="text-body text-text-muted">
                 no scheduler-triggered run is recorded for any task, the status above is configuration, not liveness
               </span>
@@ -108,19 +111,21 @@ export function SchedulerBay({
       </Panel>
 
       <Panel legend="Scheduler tasks · due window" elevation="well" bodyClassName="p-0">
-        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-edge-subtle px-3 py-2 text-body">
-          <span>
-            <span className="td-value text-base text-text-primary">{due.due}</span>
-            <span className="td-unit ml-1">of {due.total} due now</span>
-          </span>
-          <span>
-            <span className="td-value text-base text-text-primary">{due.skipped}</span>
-            <span className="td-unit ml-1">with a skip reason</span>
-          </span>
-          <span className="min-w-0 text-sm text-text-muted">
-            due timestamps are not served, the scheduler reports a due flag per tick
-          </span>
-        </div>
+        {due && (
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-edge-subtle px-3 py-2 text-body">
+            <span>
+              <span className="td-value text-base text-text-primary">{due.due}</span>
+              <span className="td-unit ml-1">of {due.total} due now</span>
+            </span>
+            <span>
+              <span className="td-value text-base text-text-primary">{due.skipped}</span>
+              <span className="td-unit ml-1">with a skip reason</span>
+            </span>
+            <span className="min-w-0 text-sm text-text-muted">
+              due timestamps are not served, the scheduler reports a due flag per tick
+            </span>
+          </div>
+        )}
         <LedgerTable
           columns={['task', 'due', 'skip reason', 'last scheduler run', 'outcome']}
           caption="Scheduler tasks with their due flag, skip reason and last scheduler-triggered run"
@@ -167,7 +172,9 @@ function TaskLine({
   const last = task.last_scheduler_run;
   // The scheduler's own last-run record is the authority for this row; the
   // loaded ledger page is consulted only when the scheduler attached none.
-  const fallback = last == null && runs !== null ? latestRunForKey(runs, task.task) : undefined;
+  const fallback = last == null
+    ? runs?.find((run) => run.task_key === task.task && run.trigger === 'scheduler')
+    : undefined;
   return (
     <InspectRow
       testId={`task-row-${task.task}`}
@@ -370,7 +377,7 @@ export function LedgerReadouts({
     {
       label: 'due now',
       value: due ? String(due.due) : '—',
-      note: due ? `of ${due.total} scheduler tasks` : 'scheduler unread',
+      note: due ? `of ${due.total} scheduler tasks` : status ? 'task readings unavailable' : 'scheduler unread',
     },
     { label: 'running', value: tally(window?.tally.running), note: population },
     { label: 'queued', value: tally(window?.tally.queued), note: population },

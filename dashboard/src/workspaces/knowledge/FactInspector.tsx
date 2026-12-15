@@ -14,6 +14,7 @@
  * authority is joined to a memory fact today. Where the plate shows a
  * verification checklist, the ladder shows typed absences.
  */
+import { useSessionRefresh as useVisibleRefresh } from '../sessions/useSessionRefresh.ts';
 import { useEffect, type ReactNode } from 'react';
 import { Orbit } from 'lucide-react';
 
@@ -68,6 +69,7 @@ export function FactInspector({
 }) {
   const selected = mode === 'selected';
   const history = useFactTrustHistory(selected ? factId : null);
+  useVisibleRefresh(history);
 
   const canonical = selected && detail?.outcome === 'envelope' ? detail.envelope : undefined;
   const canonicalRow = canonical?.payload?.fact ?? undefined;

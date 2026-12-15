@@ -24,12 +24,13 @@ import {
   shareStagingReading,
   type RetentionBacklogReading,
 } from './analyticsControls.ts';
+import { disclosedResult } from './evidence.ts';
 import type { ObservatoryAccountingReads } from './accountingReads.ts';
 
 export function AnalyticsControls({ reads }: { reads: ObservatoryAccountingReads }) {
   const findings = useStorageFindings();
 
-  const findingsState = envelopeReadState(findings.isPending, findings.data, {
+  const findingsState = envelopeReadState(findings.isPending, disclosedResult(findings.data), {
     loading: 'requesting doctor storage findings',
     transport: 'doctor storage findings could not be read',
   });

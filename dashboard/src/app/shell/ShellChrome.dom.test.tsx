@@ -29,7 +29,6 @@ import { registryAuthorityReading } from './StatusStrip.tsx';
 
 vi.mock('../../data/sse/useEvents.tsx', () => ({
   useEventStreamState: () => ({ state: 'connecting' as const, lastEventAt: null }),
-  useEventsConnection: () => null,
   useProjectionSync: () => ({ kind: 'unmounted' }) as const,
 }));
 

@@ -55,7 +55,8 @@ export function DeliveryPage() {
     (patch: DeliveryLocationPatch) => setParams(writeDeliveryLocation(params, patch)),
     [params, setParams],
   );
-  const payload = inbox.data?.outcome === 'envelope' ? inbox.data.envelope.payload : null;
+  const read = inboxReadState(inbox.isPending, inbox.data);
+  const payload = read.kind === 'ready' ? read.value : null;
   const selectedRow =
     payload?.pull_requests.find((row) => row.id === location.pullRequest) ?? null;
 
@@ -75,7 +76,7 @@ export function DeliveryPage() {
       <ReadSection
         title="Delivery inbox"
         chrome="centered"
-        state={inboxReadState(inbox.isPending, inbox.data)}
+        state={read}
       >
         {(value) => (
           <DeliveryBody

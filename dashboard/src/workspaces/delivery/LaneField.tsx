@@ -4,7 +4,7 @@ import { Corners } from '../../ui/instrument.tsx';
 import { cn } from '../../ui/cn.ts';
 import { utcMoment } from './deliveryChrome.tsx';
 import { gradeDash, gradeLabel } from './evidence.ts';
-import { pullRequestNumberLabel } from './deliveryReading.ts';
+import { omittedProjectsLabel, pullRequestNumberLabel } from './deliveryReading.ts';
 import { layoutLanes, threadPath, LANE_GUTTER, type LaneBar, type LaneBead, type LaneZoom } from './lanes.ts';
 import { AttentionBeacon, AttentionLegend, GradeLegend, HatchDefs, UnevaluatedGlyph, useMeasuredSize } from './rendererMarks.tsx';
 import { attentionCode, headJoin, headJoinSentence, observationWindow, UNCORRELATED_SENTENCE } from './rendererModel.ts';
@@ -240,7 +240,7 @@ export function LaneField({
               <g data-lane="omitted">
                 <rect x={0} y={layout.omitted.y} width={layout.width} height={layout.omitted.height} fill="url(#lane-hatch)" />
                 <text x="12" y={layout.omitted.y + 20} fontSize="10" fontFamily="var(--font-mono)" fill="var(--raw-graph-text)">
-                  {`${layout.omitted.count} registered project${layout.omitted.count === 1 ? '' : 's'} omitted · no indexed head yet · no pull request can be joined`}
+                  {omittedProjectsLabel(inbox)}
                 </text>
               </g>
             )}
