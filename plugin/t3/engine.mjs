@@ -1177,7 +1177,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
   // Panning to a different sample must not replace the agent's retained index
   // or change the focus used by its next status or freshness query.
   async function readMapSample(checkout, worktree, graph, snapshot, retained, confirmSample) {
-    const key = digest(JSON.stringify([graph.checkoutId, snapshot.fingerprint, snapshot.listed,
+    const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
       snapshot.failed, snapshot.omitted, snapshot.files.map(file => file.path)]));
     const verify = () => verified(checkout.root, snapshot, signal, confirmSample);
     const stale = () => unavailableGraph(graph, 'stale');
@@ -1193,7 +1193,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
       signal.throwIfAborted();
       const checked = await verify();
       if (!checked) return stale();
-      const result = repositoryGraph(graph, facts, checked, sourceWindows);
+      const result = await repositoryGraph(graph, facts, checked, sourceWindows);
       if (result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
       return result;
     });
@@ -1711,7 +1711,24 @@ function importingModules(path, facts, snapshot, sourceWindows) {
   return [...imports.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
+// Only exact file doors need syntax detail. A folder's verified native
+// declarations are projected by the world using its visible ownership tree.
+async function streetBuildings(paths, sources, indexed, windows) {
+  const buildings = [];
+  for (const path of new Set(paths)) {
+    if (!indexed.has(path) || !/\.[cm]?[jt]sx?$/i.test(path)) continue;
+    const { source } = sources.get(path);
+    const window = windows.get(path);
+    const text = window ? afterFilteredHeader(source, window) : source.toString('utf8');
+    if (text === undefined || text.includes('\0')) continue;
+    const { sourceStructure } = await import('../../dashboard/scripts/bramblewick-index/structure.mjs');
+    const profile = sourceStructure(path, text);
+    if (profile) buildings.push({ path, ...profile });
+  }
+  return buildings;
+}
+
+async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
   const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
   if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
@@ -1805,7 +1822,9 @@ function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
     limitations.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
   }
   if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
+  const buildings = await streetBuildings(query.paths, sources, indexed, windows);
   const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
+    ...(buildings.length && { buildings }),
     observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
       pending.has(node.id) ? { ...node, unresolved: pending.get(node.id) } : node), edges,
     coverage: { filesListed: snapshot.listed, filesIndexed: indexed.size, unresolved: facts.unresolved.length,

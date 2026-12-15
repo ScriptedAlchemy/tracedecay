@@ -1,4 +1,5 @@
 import type { RepositoryEntry, RepositoryGraph, RepositorySurvey, UnmountedFile, UnusedCandidate } from '../model.ts';
+import { buildingProfiles, type BuildingProfile } from './buildingProfile.ts';
 import type { TravelSummary } from './travel.ts';
 
 /** Coverage belongs to the whole sample, never to an individual doorstep. */
@@ -26,6 +27,7 @@ export interface WorldMap {
   readonly state: 'partial' | 'unavailable' | 'stale';
   readonly generation: string | null;
   readonly routes: readonly WorldRoute[];
+  readonly profiles: ReadonlyMap<string, BuildingProfile>;
   readonly unresolvedByPlot: ReadonlyMap<string, ReadonlyMap<string, number>>;
   readonly unassigned: number;
   readonly omissions: number;
@@ -102,7 +104,7 @@ export function worldMap(
   const state = graph && !matches ? 'stale' : graph?.state ?? 'unavailable';
   const usable = matches && state === 'partial' && !!graph?.generation;
   let omissions = 0;
-  const nodes = new Map<string, { path: string; plot: string | undefined; unresolved: number }>();
+  const nodes = new Map<string, { path: string; kind: string; plot: string | undefined; unresolved: number }>();
   const identities = new Map<string, string>();
   const conflicting = new Set<string>();
   if (usable) for (const node of graph.nodes) {
@@ -110,7 +112,7 @@ export function worldMap(
     if (priorPath !== undefined && priorPath !== node.path) conflicting.add(node.id);
     identities.set(node.id, node.path);
     if (!validPath(node.path)) { omissions++; continue; }
-    nodes.set(node.id, { path: node.path, plot: containingPlot(node.path, sorted), unresolved: node.unresolved ?? 0 });
+    nodes.set(node.id, { path: node.path, kind: node.kind, plot: containingPlot(node.path, sorted), unresolved: node.unresolved ?? 0 });
   }
   for (const id of conflicting) { nodes.delete(id); omissions++; }
   const unresolvedByPlot = new Map<string, Map<string, number>>();
@@ -128,11 +130,13 @@ export function worldMap(
   }
   const routes = new Map<string, { from: string; to: string; edges: GraphEdge[]; direct: number; inferred: number }>();
   const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'module_resolved']);
+  const admitted: GraphEdge[] = [];
   for (const [id, edge] of edges) {
     // The native graph distinguishes guesses. A guessed target never becomes a road.
     if (invalidEdges.has(id) || !staticAuthorities.has(edge.authority)) { omissions++; continue; }
     const from = nodes.get(edge.source)?.plot, to = nodes.get(edge.target)?.plot;
     if (!from || !to) { omissions++; continue; }
+    admitted.push(edge);
     if (from === to) continue;
     const key = pair(from, to);
     const route = routes.get(key) ?? { from: [from, to].sort(pathOrder)[0]!, to: [from, to].sort(pathOrder)[1]!,
@@ -157,6 +161,7 @@ export function worldMap(
     for (let index = 1; index < path.length; index++) routes.get(pair(path[index - 1]!, path[index]!))!.inferred += journey.count;
   }
   return { state, generation: usable ? graph.generation : null, unresolvedByPlot, unassigned, omissions,
+    profiles: buildingProfiles(sorted, nodes, admitted, usable ? graph.buildings : undefined),
     routes: [...routes].sort(([a], [b]) => pathOrder(a, b)).map(([id, route]) => {
       const traversals = route.direct;
       return { id, ...route, traversals, grade: roadGrade(traversals) };

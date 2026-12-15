@@ -1,0 +1,161 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SquadView } from './SquadView.tsx';
+import type { MapQuery, RepositoryEntry, RepositorySurvey, Squad } from './model.ts';
+import type { CivicView } from './village/civicInterior.ts';
+import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
+import { addresses, coastalRoute } from './village/coastalRoutes.ts';
+
+vi.mock('./village/world.ts', () => ({
+  mountWorld: () => ({
+    update() {}, reset() {}, presence() {}, visit() {}, close() {},
+    streets: () => ({ seed: 12, renderer: {}, wake() {}, release() {} }),
+    viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
+  }),
+}));
+const house = vi.hoisted(() => ({ show: vi.fn(), pick: vi.fn<() => string | undefined>() }));
+vi.mock('./village/coastalScene.ts', () => ({
+  coastalScene: () => ({
+    updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
+    room(view?: unknown, status?: (state: string) => void) {
+      house.show(view);
+      status?.('ready');
+    },
+    pickDefinition: () => undefined, pickCivic: house.pick,
+    position() {}, cast() {}, moor() {}, close() {},
+  }),
+}));
+
+const frames = new Map<number, FrameRequestCallback>();
+let frameId = 0;
+beforeEach(() => {
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  frames.clear();
+  house.show.mockClear();
+  house.pick.mockReset();
+});
+
+const live: Squad = {
+  scope: 'civic-project', actors: [], requests: [], operations: [],
+  coverage: { actors: 'complete', operations: 'complete', requests: 'complete', stale: false, reasons: [] },
+};
+const entry = (path: string, folder = false): RepositoryEntry =>
+  ({ path, folder, files: folder ? 12 : 1, changed: folder ? 2 : 0, extension: folder ? '' : '.ts' });
+function survey(entries: readonly RepositoryEntry[], head = 'head-1'): RepositorySurvey {
+  return { checkoutId: 'project', branch: 'main', head, baseline: null, shallow: false, count: entries.length,
+    total: entries.length, partial: false, observedAt: 1, tips: [], changes: [], entries, largest: [] };
+}
+
+async function openWalk() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Walk Bramblewick' }));
+  await act(() => vi.dynamicImportSettled());
+  return screen.findByRole('group', { name: 'Walk Bramblewick' });
+}
+function choose(walk: HTMLElement, name: string) {
+  const picker = within(walk).getByRole('combobox', { name: 'Village footpath' });
+  const option = within(picker).getByRole('option', { name }) as HTMLOptionElement;
+  fireEvent.change(picker, { target: { value: option.value } });
+}
+function walkToGate(walk: HTMLElement) {
+  walk.focus();
+  const now = window.performance.now();
+  act(() => {
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    for (let step = 1; step < 300 && frames.size; step++) {
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach(callback => callback(now + 80 * step));
+    }
+    fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  });
+  expect(walk.dataset.zone).toBe('Gate');
+}
+const civicViews = () => house.show.mock.calls.map(([view]) => view as CivicView | undefined)
+  .filter((view): view is CivicView => !!view && 'civic' in view);
+
+it('enters a civic building by Enter at its gate, shows only what is known and returns to the street', async () => {
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap: async () => survey([]) }} />);
+  const walk = await openWalk();
+  choose(walk, 'Library · West lane');
+  walkToGate(walk);
+  const door = within(walk).getByRole('button', { name: 'Enter building' });
+  expect(door.dataset.buildingDoor).toBe('true');
+  fireEvent.keyDown(walk, { key: 'Enter' });
+  const panel = within(walk).getByRole('region', { name: 'Civic building' });
+  expect(panel.dataset.interior).toBe('civic');
+  expect(panel.dataset.model).toBe('ready');
+  expect(within(panel).getByText('No resident thread works here right now.')).toBeTruthy();
+  expect(civicViews().at(-1)).toMatchObject({ civic: { key: 'library', theme: 'library' }, rooms: [] });
+  // Movement keys stay inside the building panel.
+  fireEvent.keyDown(panel, { key: 'ArrowDown' });
+  fireEvent.keyUp(panel, { key: 'ArrowDown' });
+  expect(frames.size).toBe(0);
+  expect(walk.dataset.zone).toBe('Gate');
+  fireEvent.keyDown(panel, { key: 'Escape' });
+  expect(within(walk).queryByRole('region', { name: 'Civic building' })).toBeNull();
+  expect(house.show).toHaveBeenLastCalledWith(undefined);
+  expect(document.activeElement).toBe(walk);
+});
+
+it('keeps the waterfall outdoors', async () => {
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap: async () => survey([]) }} />);
+  const walk = await openWalk();
+  choose(walk, 'Waterfall · East quay');
+  walkToGate(walk);
+  expect(within(walk).queryByRole('button', { name: /Enter building|Look inside/ })).toBeNull();
+});
+
+it('keeps Enter folder on the folder gate and offers a separate look inside its archive', async () => {
+  const readMap = vi.fn(async ({ directory }: MapQuery) => survey(directory === 'docs'
+    ? [entry('docs/guide.ts')] : [entry('docs', true), entry('main.ts')]));
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap }} />);
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'docs' });
+  choose(walk, 'docs');
+  walkToGate(walk);
+  const look = within(walk).getByRole('button', { name: 'Look inside' });
+  expect(look.dataset.buildingDoor).toBeUndefined();
+  fireEvent.click(look);
+  const panel = within(walk).getByRole('region', { name: 'Folder archive' });
+  expect(within(panel).getByRole('button', { name: /^docs12 files · 2 changed$/ })).toBeTruthy();
+  expect(civicViews().at(-1)).toMatchObject({ civic: { theme: 'archive', title: 'docs' } });
+  // Selecting the ledger in the building shows its record.
+  house.pick.mockReturnValue('ledger:docs');
+  fireEvent.click(walk.querySelector('.td-file-front')!);
+  expect(within(panel).getByRole('button', { name: 'Back' })).toBeTruthy();
+  fireEvent.click(within(panel).getByRole('button', { name: 'Back' }));
+  fireEvent.click(within(panel).getByRole('button', { name: 'Enter folder' }));
+  await within(walk).findByRole('option', { name: 'docs/guide.ts' });
+  expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'docs']);
+  expect(within(walk).queryByRole('region', { name: 'Folder archive' })).toBeNull();
+});
+
+it('closes an open archive when the checkout revision changes under it', async () => {
+  let head = 'head-1';
+  const readMap = vi.fn(async () => survey([entry('docs', true)], head));
+  const readGraph = vi.fn(async () => { throw new Error('offline'); });
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap, readGraph }} />);
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'docs' });
+  choose(walk, 'docs');
+  walkToGate(walk);
+  const retry = await within(walk).findByRole('button', { name: 'Retry connections' });
+  fireEvent.click(within(walk).getByRole('button', { name: 'Look inside' }));
+  expect(within(walk).getByRole('region', { name: 'Folder archive' })).toBeTruthy();
+  head = 'head-2';
+  fireEvent.click(retry);
+  await act(() => vi.waitFor(() => expect(readMap).toHaveBeenCalledTimes(2)));
+  await act(async () => {});
+  expect(within(walk).queryByRole('region', { name: 'Folder archive' })).toBeNull();
+  expect(within(walk).getByRole('button', { name: 'Look inside' })).toBeTruthy();
+});

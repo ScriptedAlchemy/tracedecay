@@ -4,12 +4,15 @@ import { locateStreet, roadPosition } from './threadTravel.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
+import { buildingDescription } from './buildingProfile.ts';
 import { useWorldMap } from './useWorldMap.ts';
 import { graphCoverage, roadNames, type WorldRoute } from './worldmap.ts';
 import type { Loading } from './interiors.ts';
 import type { InteriorView } from './program.ts';
 import { Symbols } from './Symbols.tsx';
 import { SourceDirectory, type SourceVisit } from './SourceDirectory.tsx';
+import { CivicDoor } from './CivicInterior.tsx';
+import { civicBuilding, civicPlan, type CivicAction, type CivicSource } from './civicInterior.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import { coastalScene, type Frontage } from './coastalScene.ts';
 import { addresses, type Address } from './coastalRoutes.ts';
@@ -84,6 +87,9 @@ function streetGraphics(world: World, ready: (available: boolean) => void, conti
     },
     pickStation(x: number, y: number) {
       return scene?.pickStation(x, y);
+    },
+    pickCivic(x: number, y: number) {
+      return scene?.pickCivic(x, y);
     },
     sail(id: string, onArrival: () => void) {
       if (!scene?.sail(id, performance.now())) return false;
@@ -171,9 +177,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     return districtPlaces(projects ?? [], value, offset, housing.homes).map(site => {
       if (!site.entry) return site;
       const path = site.entry.path;
-      return { ...site, warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
+      const profile = map.profiles.get(path);
+      return { ...site, ...(profile && { profile }), warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
     }).concat(region.sites);
-  }, [projects, value, offset, housing, review.plots, map.routes, region.sites]);
+  }, [projects, value, offset, housing, review.plots, map.routes, map.profiles, region.sites]);
   const [destination, setDestination] = useState(outing?.file);
   const read = survey?.nearby?.read;
   const pendingGate = useRef(returnGate);
@@ -377,6 +384,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
         </>}
+        {site?.profile && <small>{buildingDescription(site.profile)}</small>}
         {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
         {showGraph && !entries.some(item => item.path === plot.path)
           ? <small>Outside this street’s graph sample.</small>
@@ -501,7 +509,110 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         <button type="button" onClick={survey.refresh}>Retry directory</button>
       </nav>
     ) : undefined;
+  function enterRegion(key: string) {
+    if (!projectTravel?.readRegion) return;
+    const site = sites.find(site => site.key === key);
+    if (site?.project && site.project.id !== projectTravel.currentId)
+      return { project: site.project, directory: '' };
+    if (site?.region?.entry.folder)
+      return { project: site.region.project, directory: site.region.entry.path };
+  }
+  // Every non-file building has an interior. Its plan is rebuilt from the
+  // current survey, residents and graph on each render, so a door never
+  // outlives the gate that admitted it. Files keep their own source house.
+  function civicSource(key: string): CivicSource | undefined {
+    const site = sites.find(site => site.key === key);
+    const plot = stops.find(stop => stop.key === key);
+    if (!plot) return;
+    if (site?.entry) {
+      if (!site.entry.folder || !value) return;
+      const { entry } = site;
+      const routes = graph && map.generation ? map.routes.filter(r => r.from === entry.path || r.to === entry.path) : [];
+      const doors = new Map(sites.flatMap(other => other.entry ? [[other.entry.path, other.key] as const] : []));
+      return { kind: 'folder', key, entry, survey: value, residents: residents(plot), routes, sites: doors,
+        warnings: review.plots.get(entry.path)?.length ?? 0, profile: site.profile };
+    }
+    if (site?.region) {
+      if (!site.region.entry.folder) return;
+      return { kind: 'region', key, project: site.region.project, entry: site.region.entry,
+        survey: region.directories.get(key)?.survey, profile: site.profile };
+    }
+    if (site?.project) {
+      const { project } = site;
+      return { kind: 'project', key, project, current: project.id === projectTravel?.currentId,
+        streets: region.sites.flatMap(other => other.region?.project.id === project.id
+          ? [{ key: other.key, entry: other.region.entry }] : []) };
+    }
+    if (site?.home) return { kind: 'home', key, home: site.home, residents: residents(plot) };
+    if (site || !civicBuilding(key)) return;
+    return { kind: 'civic', key, label: plot.label, residents: residents(plot),
+      ...(key === 'hall' && value && { survey: value, directory, parent: !!directory }),
+      ...(key === 'hall' && projectTravel && { projects: sites.flatMap(other => other.project
+        ? [{ key: other.key, place: other.project, current: other.project.id === projectTravel.currentId }] : []) }) };
+  }
+  // Re-validate every action against the current walk before acting on it.
+  function act(action: CivicAction, trigger: HTMLButtonElement) {
+    const resident = 'actorId' in action ? people.find(row => row.actor.id === action.actorId) : undefined;
+    switch (action.kind) {
+      case 'visit-resident':
+        if (resident) visit(action.actorId);
+        return;
+      case 'requests':
+        if (resident?.requests && requests) requests(trigger, action.actorId);
+        return;
+      case 'open-source':
+        if (resident && inspect && selectedId === action.actorId && doorstepFile(resident) === action.path)
+          inspect(resident.actor, action.path, world.viewpoint());
+        return;
+      case 'inspect':
+        if (inspectPath && value && value.checkoutId === action.checkoutId) inspectPath(action.path);
+        return;
+      case 'walk-to':
+        if (!stops.some(stop => stop.key === action.key)) return;
+        follow?.cancel();
+        region.go(action.key);
+        return;
+      case 'enter-folder': {
+        const plot = stops.find(stop => stop.key === action.key);
+        if (plot?.entry?.folder) visitPlot(plot);
+        return;
+      }
+      case 'enter-region': {
+        const place = projectTravel?.places?.find(place => place.id === action.projectId);
+        if (!place || place.id === projectTravel?.currentId) return;
+        follow?.cancel();
+        void region.enter(place, action.directory);
+        return;
+      }
+      case 'visit-project':
+        if (projectTravel?.visit && action.projectId !== projectTravel.currentId &&
+            projectTravel.places?.some(place => place.id === action.projectId)) projectTravel.visit(action.projectId);
+        return;
+      case 'parent-folder': {
+        const parent = directory ? trail.current.pop() : undefined;
+        if (parent) travel(parent);
+        return;
+      }
+    }
+  }
   function symbols(path?: string, road?: string, atGate?: boolean) {
+    const inner = symbolDirectory(path, road, atGate);
+    const away = road && region.directories.get(road);
+    if (!atGate || !road || (!away && (visiting || rechecking))) return inner;
+    const source = civicSource(road);
+    if (!source) return inner;
+    const plan = civicPlan(source, {
+      inspect: inspectPath && value && !workspace ? value.checkoutId : undefined,
+      selectedId, openSource: !!inspect, requests: !!requests, names: discriminators,
+      reachable: new Set(stops.map(stop => stop.key)),
+      regionTravel: !!projectTravel?.readRegion, projectVisit: !!projectTravel?.visit,
+    });
+    // Enter keeps travelling where it already did: folders and other projects.
+    const travels = source.kind === 'folder' || !!enterRegion(road);
+    return <CivicDoor key={JSON.stringify([scope, road, value?.checkoutId, value?.branch, value?.head])} plan={plan}
+      door={!travels} show={graphics.room} pick={graphics.pickCivic} act={act}>{inner}</CivicDoor>;
+  }
+  function symbolDirectory(path?: string, road?: string, atGate?: boolean) {
     const away = road && region.directories.get(road);
     if (away) {
       const entry = away.site.region!.entry;
@@ -539,14 +650,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous ? undefined : traveller} boats={boats}
     village={{ workspace, projects: !!projectTravel, graph: map, journey, follow, region,
-      enterRegion(key) {
-        if (!projectTravel?.readRegion) return;
-        const site = sites.find(site => site.key === key);
-        if (site?.project && site.project.id !== projectTravel.currentId)
-          return { project: site.project, directory: '' };
-        if (site?.region?.entry.folder)
-          return { project: site.region.project, directory: site.region.entry.path };
-      },
+      enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? (path, pose, route) => projectWork.rememberGate?.({ path, pose, route,
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,

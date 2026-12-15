@@ -1074,8 +1074,13 @@ it('walks between checkout-specific doors without opening a page or using the or
   const places = ['first', 'second', 'third'].map(id => ({ id, label: id, group: 'Team' }));
   const readRegion = vi.fn(async (id: string, query: MapQuery) => projectMap(
     query.directory ? [entry('src/index.ts')] : [entry('src', true)], 0, { checkoutId: id + '-tree', branch: 'main' }));
+  const readRegionGraph = vi.fn(async (id: string, { checkoutId, head }: { checkoutId: string; head: string | null }) => ({
+    checkoutId, head: id === 'third' ? 'old' : head, generation: 'generation', state: 'partial' as const, observedAt: 1,
+    nodes: [{ path: 'src/index.ts', kind: 'function', id: 'function' }], edges: [],
+    coverage: { filesListed: 1, filesIndexed: 1, unresolved: 0, truncated: false, limitations: [] },
+  }));
   const panel = (allowed: typeof places) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
-    projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, readRegion, regionPlaces, picker: null }} />;
+    projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, readRegion, readRegionGraph, regionPlaces, picker: null }} />;
   const view = render(panel(places));
   const walk = await openWalk();
   const ui = within(walk);
@@ -1089,6 +1094,10 @@ it('walks between checkout-specific doors without opening a page or using the or
   await act(async () => { fireEvent.click(ui.getByText('Walk into folder')); });
   runFrames(240);
   expect(walk.dataset.road).toBe(JSON.stringify(['region', 'second', 'second-tree', 'src/index.ts']));
+  expect(readRegionGraph).toHaveBeenCalledWith('second', {
+    checkoutId: 'second-tree', head: 'head', paths: ['src/index.ts'],
+  }, expect.any(AbortSignal));
+  expect(ui.getByText('Static sample · 1 function')).toBeTruthy();
   expect(ui.queryByText('Inspect file')).toBeNull();
   expect(ui.getByText('Enter building').getAttribute('aria-keyshortcuts')).toBe('Enter');
   expect(placesRead).not.toHaveBeenCalled();
@@ -1102,6 +1111,7 @@ it('walks between checkout-specific doors without opening a page or using the or
   await act(async () => { fireEvent.click(ui.getByText('Walk into third')); });
   runFrames(240);
   expect(walk.dataset.road).toBe(JSON.stringify(['region', 'third', 'third-tree', 'src']));
+  expect(ui.queryByText('Static sample · 1 function')).toBeNull();
   expect(ui.getByRole('option', { name: 'second · src' })).toBeTruthy();
   expect(visit).not.toHaveBeenCalled();
   view.rerender(panel(places.slice(0, 1)));

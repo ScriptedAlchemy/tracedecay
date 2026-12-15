@@ -23,6 +23,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
 import { fileHouse } from './fileHouse.ts';
+import { civicHouse } from './civicHouse.ts';
 import type { InteriorView } from './program.ts';
 import type { coastalMap } from './coastalMap.ts';
 import type { WorldRoute } from './worldmap.ts';
@@ -222,7 +223,8 @@ export function coastalScene(
     }
     if (interior) dispose(interior.group);
     interior = undefined;
-    const house = view && 'file' in view;
+    // File and civic buildings share the house cutaway shell and front camera.
+    const house = view && !('definition' in view);
     scene.background = house ? daylight : sky;
     if (house) {
       light.position.set(5, roomLevel + 7, 7);
@@ -239,6 +241,8 @@ export function coastalScene(
     const workshop = group(scene, 0, roomLevel, 0);
     if ('file' in view) {
       fileHouse(workshop, view.file, view.definitions);
+    } else if ('civic' in view) {
+      civicHouse(workshop, view);
     } else {
       functionRoom(workshop, view.definition, view.block, view.observed, view.operation, view.probes);
     }
@@ -277,7 +281,7 @@ export function coastalScene(
         furnish();
         return;
       }
-      buildings.show('file' in view ? ['garden', 'house'] : ['workshop'], state => {
+      buildings.show('definition' in view ? ['workshop'] : ['garden', 'house'], state => {
         if (state === 'ready') furnish(view);
         else if (state === 'unavailable') furnish();
         status?.(state);
@@ -290,6 +294,16 @@ export function coastalScene(
       for (const { object } of ray.intersectObject(interior.group)) {
         for (let node: T.Object3D | null = object; node && node !== interior.group; node = node.parent) {
           if (typeof node.userData.definitionId === 'string') return node.userData.definitionId;
+        }
+      }
+    },
+    pickCivic(clientX: number, clientY: number): string | undefined {
+      if (!interior || drawn !== interior.view || !('civic' in interior.view)) return;
+      const ray = pointerRay(clientX, clientY, frontCamera);
+      if (!ray) return;
+      for (const { object } of ray.intersectObject(interior.group)) {
+        for (let node: T.Object3D | null = object; node && node !== interior.group; node = node.parent) {
+          if (typeof node.userData.civicRoom === 'string') return node.userData.civicRoom;
         }
       }
     },
@@ -312,7 +326,7 @@ export function coastalScene(
       const canvas = renderer.domElement;
       camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
       if (interior) {
-        if ('file' in interior.view) {
+        if (!('definition' in interior.view)) {
           player.actor.position.y = 0;
           frameHouse(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight));
           return;
@@ -430,7 +444,7 @@ export function coastalScene(
       const time = reduced.matches || map.frozen ? 0 : (now / 1000) % (Math.PI * 2);
       flow(time);
       (water.material as T.ShaderMaterial).uniforms.flow!.value = time;
-      const active = interior && 'file' in interior.view ? frontCamera : camera;
+      const active = interior && !('definition' in interior.view) ? frontCamera : camera;
       if (details && active === camera) {
         camera.updateMatrixWorld();
         frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -440,7 +454,7 @@ export function coastalScene(
       renderer.render(scene, active);
       drawn = interior?.view;
       // Decoding the model can precede the first draw by several frames.
-      const view = interior ? ('file' in interior.view ? 'file' : 'function') : 'street';
+      const view = interior ? ('file' in interior.view ? 'file' : 'civic' in interior.view ? 'civic' : 'function') : 'street';
       if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
       actors.labels(canvas, active);
       return port.sailing;

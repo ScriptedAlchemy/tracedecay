@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CheckoutAddress, ProjectWork } from '../model.ts';
+import type { CivicView } from './civicInterior.ts';
 
 const line = z.int().positive();
 const text = z.string().min(1);
@@ -42,7 +43,8 @@ export type FileView = {
   file: Pick<SourceFile, 'path' | 'digest'>;
   definitions: readonly (Pick<Definition, 'id' | 'name' | 'kind' | 'line'> & { owner?: string })[];
 };
-export type InteriorView = RoomView | FileView;
+// A non-file building furnishes the same house shell from its civic plan.
+export type InteriorView = RoomView | FileView | CivicView;
 
 export type RoomView = {
   definition: Definition;

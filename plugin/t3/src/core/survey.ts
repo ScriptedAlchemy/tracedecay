@@ -39,6 +39,12 @@ const identifier = Schema.NonEmptyString.check(Schema.isMaxLength(2048));
 export const RepositoryGraph = Schema.Struct({
   checkoutId, head, generation: Schema.NullOr(checkoutId), observedAt: nonnegative,
   state: Schema.Literals(['partial', 'unavailable', 'stale']),
+  buildings: Schema.optionalKey(Schema.Array(Schema.Struct({
+    path: codePath, declarations: nonnegative, functions: nonnegative, classes: nonnegative,
+    methods: nonnegative, types: nonnegative, fields: nonnegative, imports: nonnegative,
+    calls: nonnegative, branches: nonnegative, loops: nonnegative, awaits: nonnegative,
+    writes: nonnegative, exports: nonnegative, shape: nonnegative.check(Schema.isLessThanOrEqualTo(0xffffffff)),
+  })).check(Schema.isMaxLength(12))),
   unused: Schema.optionalKey(Schema.Struct({
     candidates: Schema.Array(Schema.Struct({
       id: identifier, path: codePath, name: Schema.String.check(Schema.isPattern(/^[a-zA-Z_]\w{0,127}$/)),
@@ -60,6 +66,8 @@ export const RepositoryGraph = Schema.Struct({
   }),
 }).check(Schema.makeFilter(graph => {
   const nodes = new Map(graph.nodes.map(node => [node.id, node.path]));
+  if (graph.buildings && (graph.state !== 'partial' || graph.buildings.length > graph.coverage.filesIndexed ||
+    new Set(graph.buildings.map(row => row.path)).size !== graph.buildings.length)) return false;
   if (graph.unused) {
     const { candidates } = graph.unused;
     if (graph.state !== 'partial' || !graph.coverage.filesIndexed ||

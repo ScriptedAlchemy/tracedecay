@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { buildingCharacter } from './buildingCharacter.ts';
 import { squadHash } from '../layout.ts';
 import { avenue, laneBend, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
@@ -188,6 +189,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     }
   }
   frontage(house, site);
+  if (site.profile) buildingCharacter(house, site.profile);
   batch(house);
   if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
   let building: T.Object3D | undefined;

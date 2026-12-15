@@ -355,3 +355,58 @@ test('review withholds unverifiable declarations and excludes incoming and pendi
   assert.equal(stale.state, 'stale');
   assert.equal(stale.unused, undefined);
 });
+
+test('visible file shapes follow working syntax at the same address without exporting source', async t => {
+  const { root, query } = await fixture(t);
+  const view = () => query({ paths: Object.keys(files) }).then(decode);
+  const initial = await view();
+  assert.equal(initial.buildings.length, 2);
+  const [alpha, beta] = initial.buildings;
+  assert.deepEqual([alpha.functions, alpha.imports, alpha.calls, beta.functions, beta.imports, beta.calls], [1, 1, 1, 1, 0, 0]);
+  assert.notEqual(alpha.shape, beta.shape);
+  const edit = source => writeFile(join(root, beta.path), source);
+  await edit(files[beta.path] + '// non-structural change\n');
+  assert.deepEqual((await view()).buildings, initial.buildings);
+  await edit('export class HiddenLedger { n = 0; async fill() { for (const v of values) if (v) this.n += await lookup(v) } }');
+  const changed = await view();
+  assert.notEqual(initial.generation, changed.generation);
+  assert.deepEqual(changed.buildings[0], alpha);
+  const { shape, ...structure } = changed.buildings[1];
+  assert.notEqual(shape, beta.shape);
+  assert.deepEqual(structure, { path: beta.path, declarations: 4, functions: 0, classes: 1, methods: 1,
+    fields: 1, types: 0, loops: 1, awaits: 1, calls: 1, branches: 1, writes: 1, imports: 0, exports: 1 });
+  assert.ok(!JSON.stringify(changed).includes('HiddenLedger'));
+  assert.equal(decode(await query()).buildings, undefined, 'folder queries do not leak child file profiles');
+  await edit('export class Unfinished {');
+  assert.deepEqual((await view()).buildings, [alpha]);
+});
+
+test('file shapes reject stale, unverified and hidden text, while admitting a verified suffix after a license', async t => {
+  const file = 'src/b.ts';
+  const suffix = '*/\nexport type Value = string;\n';
+  const contents = { ...files, [file]: '/* omitted: async function hidden() {} ' + suffix };
+  const { api, query } = await fixture(t, contents);
+  const view = () => query({ paths: Object.keys(files) }).then(decode);
+  const window = { path: file, checkoutDigest: 'sha256:' + hash(contents[file]),
+    sanitizedDigest: 'sha256:' + 'e'.repeat(64), sanitizedBytes: 2 + suffix.length,
+    prefixBytes: 2, suffixBytes: suffix.length };
+  api.windows = [window];
+  api.readFacts = rows => {
+    const facts = canonicalFacts(rows);
+    facts.files[1].digest = window.sanitizedDigest;
+    return facts;
+  };
+  const valid = await view();
+  const profile = valid.buildings.find(row => row.path === file);
+  assert.deepEqual([profile.functions, profile.types, profile.exports], [0, 1, 1]);
+  for (const bad of [{ ...profile, calls: -1 }, { ...profile, loops: 1.1 }, { ...profile, shape: 2**32 }]) {
+    assert.throws(() => decode({ ...valid, buildings: [bad] }));
+  }
+  assert.throws(() => decode({ ...valid, buildings: [profile, profile] }));
+  assert.throws(() => decode({ ...valid, state: 'stale', nodes: [], edges: [] }));
+  window.suffixBytes = 1;
+  assert.deepEqual((await view()).buildings.map(row => row.path), ['src/a.ts']);
+  window.suffixBytes = suffix.length;
+  window.checkoutDigest = 'sha256:' + '0'.repeat(64);
+  assert.deepEqual((await view()).buildings.map(row => row.path), ['src/a.ts']);
+});

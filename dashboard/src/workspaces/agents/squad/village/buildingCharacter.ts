@@ -1,0 +1,169 @@
+import type { Group } from 'three';
+import { archedPanel } from './architecturalProfiles.ts';
+import type { BuildingProfile } from './buildingProfile.ts';
+import { ball, box, disc, group, point, tau } from './models.ts';
+import { finial, tone } from './springJoinery.ts';
+
+const oak = '#583022', cedar = '#985034', brass = '#efad44', plaster = '#ffe1ac';
+const glazes = ['#246b72', '#425281', '#9b3840', '#c45c32', '#487357', '#623e66'];
+const growth = (count: number) => Math.min(6, Math.log2(1 + count));
+
+// The front wall of the projecting bay is at z=1.57, beyond both shells
+// and behind the sign. Keep the common porch open below.
+function casements(bay: Group, width: number, floor: number, height: number, panes: number) {
+  const pitch = (width - .21) / panes;
+  const span = Math.min(.58, pitch * .88);
+  for (let i = 0; i < panes; i++) {
+    const x = (i - (panes - 1) / 2) * pitch;
+    archedPanel(bay, oak, x, floor, 1.56, span, height, .05);
+    archedPanel(bay, '#ffcf71', x, floor + .05, 1.6, span - .075, height - .1, .025);
+    box(bay, oak, x, floor + height * .43, 1.63, .028, height * .81, .025);
+    box(bay, oak, x, floor + height * .57, 1.63, span, .036, .03);
+  }
+  box(bay, cedar, 0, floor, 1.61, width - .09, .075, .16);
+}
+
+function clockwork(bay: Group, y: number, loops: number) {
+  const teeth = 8 + Math.floor(growth(loops));
+  const wheel = group(bay, 0, y, 1.62);
+  disc(wheel, oak, 0, 0, 0, .395, .1).rotation.x = Math.PI / 2;
+  disc(wheel, brass, 0, 0, .05, .36, .06).rotation.x = Math.PI / 2;
+  disc(wheel, '#354351', 0, 0, .08, .285, .03).rotation.x = Math.PI / 2;
+  for (let i = 0; i < teeth; i++) {
+    const a = tau * i / teeth;
+    box(wheel, brass, -.38 * Math.sin(a), .38 * Math.cos(a), .035, .103, .12, .09).rotation.z = a;
+  }
+  for (let i = 0; i < 3; i++) box(wheel, brass, 0, 0, .1, .045, .6, .04).rotation.z = tau * i / 6;
+  ball(wheel, brass, 0, 0, .13, .088);
+}
+
+function gable(bay: Group, width: number, eave: number, tile: string, steps: number) {
+  const half = width / 2;
+  // The lower half of the diamond is embedded in the bay.
+  box(bay, plaster, 0, eave, .84, width / Math.SQRT2, width / Math.SQRT2, 1.44).rotation.z = Math.PI / 4;
+  for (const side of [-1, 1]) {
+    const run = half + .1;
+    const slope = group(bay, side * run / 2, eave + half - run / 2, .84);
+    slope.rotation.z = -side * Math.PI / 4;
+    box(slope, tile, 0, 0, 0, run * Math.SQRT2, .11, 1.68);
+    if (!steps) box(slope, oak, 0, -.02, .85, run * Math.SQRT2, .13, .074);
+    for (let i = -1; i <= 1; i++)
+      box(slope, tone(tile, .08), i * run * .45, .055, 0, .047, .043, 1.66);
+  }
+  box(bay, cedar, 0, eave + half, .84, .13, .13, 1.74);
+  if (steps) {
+    const step = width / (2 * steps + 1);
+    for (let i = -steps; i <= steps; i++) {
+      const h = (steps + 1 - Math.abs(i)) * step + .12;
+      box(bay, plaster, i * step, eave + h / 2, 1.67, step, h, .16);
+      box(bay, tile, i * step, eave + h, 1.67, step + .04, .08, .21);
+    }
+  }
+  const z = steps ? 1.76 : 1.57;
+  disc(bay, oak, 0, eave + .22, z, .157, .05).rotation.x = Math.PI / 2;
+  disc(bay, brass, 0, eave + .22, z + .03, .11, .04).rotation.x = Math.PI / 2;
+}
+
+function cupola(bay: Group, width: number, eave: number, tile: string, profile: BuildingProfile) {
+  const roof = group(bay, 0, eave, .84);
+  const r = width * .54;
+  disc(roof, oak, 0, .1, 0, r, .22);
+  disc(roof, brass, 0, .22, 0, r + .03, .06);
+  if (profile.awaits) {
+    const rise = .57 + growth(profile.awaits) * .085;
+    ball(roof, tile, 0, .24, 0, r, rise, r);
+    for (let i = 0; i < 3; i++)
+      ball(roof, brass, 0, .24, 0, r + .022, rise + .025, .033).rotation.y = i * Math.PI / 3;
+    disc(roof, oak, 0, rise + .26, 0, .17, .14);
+    finial(roof, brass, 0, rise + .32, 0, .38);
+  } else {
+    const rise = .91 + growth(profile.methods + profile.classes) * .12;
+    point(roof, tone(tile, -.08), 0, .54, 0, r + .085, .6);
+    point(roof, tile, 0, .42 + rise / 2, 0, r * .82, rise);
+    disc(roof, brass, 0, .42, 0, r * .83, .044);
+    finial(roof, brass, 0, .37 + rise, 0, .36);
+  }
+}
+
+// A glazed monitor runs across the opposite roof on import-heavy files.
+// Otherwise the same space holds the flues for calls and writes.
+function roofWorks(parent: Group, side: number, profile: BuildingProfile, tile: string) {
+  if (profile.imports > profile.calls + profile.writes) {
+    const panes = Math.min(5, 1 + Math.ceil(growth(profile.imports) / 1.5));
+    const span = panes * .29;
+    const ridge = group(parent, side * 1.24, 0, .14);
+    const top = 4.94 + .09 * growth(profile.imports);
+    // Open posts let the bookshelves in the close shell show through.
+    for (const edge of [-1, 1]) box(ridge, oak, edge * (span / 2 - .05), 1.83, 0, .1, 3.66, .18);
+    box(ridge, cedar, 0, (top + 3.6) / 2, 0, span, top - 3.6, .64);
+    box(ridge, oak, 0, top - .55, 0, span + .09, .1, .73);
+    for (let i = 0; i < panes; i++)
+      box(ridge, '#ffca69', (i - (panes - 1) / 2) * .29, top - .26, 0, .23, .43, .67);
+    for (const slope of [-1, 1])
+      box(ridge, tile, 0, top + .1, slope * .2, span + .18, .09, .52).rotation.x = slope * .6;
+    box(ridge, brass, 0, top + .25, 0, span + .23, .086, .1);
+    return;
+  }
+  const load = Math.min(9, Math.log2(1 + profile.calls + profile.writes));
+  if (!load) return;
+  const stacks = Math.ceil(load / 3);
+  const brick = profile.writes ? '#a3442f' : '#846456';
+  for (let i = 0; i < stacks; i++) {
+    const x = side * (1.34 + (i - (stacks - 1) / 2) * .49);
+    const step = profile.shape & 4096 ? i : stacks - i - 1;
+    const height = 4.78 + load * .15 - step * .34;
+    const stack = group(parent, x, 0, .06 + .09 * ((profile.shape >>> (13 + 2 * i)) & 3));
+    box(stack, brick, 0, height / 2, 0, .35, height, .44);
+    for (const y of [height - .38, height]) box(stack, oak, 0, y, 0, .43, .12, .52);
+    disc(stack, cedar, 0, height + .15, 0, .15, .23);
+    disc(stack, brass, 0, height + .25, 0, .18, .065);
+    disc(stack, '#382324', 0, height + .287, 0, .12, .015);
+  }
+}
+
+// Attach once to the parcel before batch(). The kit can exchange the shell
+// underneath without losing these instances or cloning the Blender materials.
+export function buildingCharacter(parent: Group, profile: BuildingProfile) {
+  const { shape, functions, methods, classes, types, fields, declarations, exports, branches, loops } = profile;
+  const side = shape & 1 ? -1 : 1;
+  const tile = glazes[(shape >>> 1) % glazes.length]!;
+  const bay = group(parent, side * (1.22 + ((shape >>> 5) & 7) * .016), 0, 0);
+  const width = 1.04 + .045 * growth(functions + methods + fields) + .013 * ((shape >>> 8) & 3);
+  const eave = 3.64 + .17 * growth(declarations) + .065 * growth(branches) + .06 * ((shape >>> 10) & 3);
+  const base = 2.27;
+  box(bay, plaster, 0, (eave + base) / 2, .84, width, eave - base, 1.46);
+  for (const edge of [-1, 1]) {
+    const x = edge * (width / 2 - .035);
+    box(bay, oak, x, base / 2, .91, .11, base, .15);
+    box(bay, cedar, x, base - .28, 1.21, .102, .87, .11).rotation.x = Math.PI / 4;
+    for (const z of [.11, 1.57]) box(bay, oak, x, (eave + base) / 2, z, .092, eave - base, .1);
+    const wall = group(bay, edge * width / 2, (eave + base) / 2, .84);
+    wall.rotation.y = edge * Math.PI / 2;
+    for (const tilt of [-1, 1])
+      box(wall, cedar, 0, 0, 0, .068, Math.hypot(1.4, eave - base), .055)
+        .rotation.z = tilt * Math.atan2(1.4, eave - base);
+  }
+  for (const y of [base, eave]) {
+    box(bay, oak, 0, y, .84, width + .13, .14, 1.64);
+    box(bay, brass, 0, y + .04, .84, width + .15, .036, 1.66);
+  }
+  const upper = eave - base > 2;
+  const panes = Math.min(3, Math.max(1, functions + methods));
+  if (upper) casements(bay, width, base + .16, eave - base - 1.39, panes);
+  if (loops) clockwork(bay, upper ? eave - .64 : (base + eave) / 2, loops);
+  else casements(bay, width, upper ? eave - 1.08 : base + .17,
+    upper ? .93 : eave - base - .34, upper ? Math.min(3, 1 + exports) : panes);
+  if (classes && fields > methods && !profile.awaits) {
+    // State-heavy classes finish in a square keep with a recessed parapet.
+    const merlons = 2 + Math.floor(growth(fields) / 3);
+    box(bay, tile, 0, eave + .135, .84, width + .08, .16, 1.6);
+    for (const edge of [-1, 1]) for (let i = 0; i < merlons; i++) {
+      const offset = i / (merlons - 1) - .5;
+      box(bay, plaster, offset * (width - .18), eave + .34, .84 + edge * .68, .22, .26, .22);
+      if (i > 0 && i < merlons - 1)
+        box(bay, plaster, edge * (width - .18) / 2, eave + .34, .84 + offset * 1.36, .22, .26, .22);
+    }
+  } else if (classes || methods || profile.awaits) cupola(bay, width, eave, tile, profile);
+  else gable(bay, width, eave, tile, types ? Math.min(4, 1 + Math.ceil(growth(types) / 2)) : 0);
+  roofWorks(parent, -side, profile, tile);
+}

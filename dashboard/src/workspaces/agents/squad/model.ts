@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { RoadBounds, WalkPose } from './village/walkRoad.ts';
+import type { BuildingProfile } from './village/buildingProfile.ts';
 import type { OperatorAction } from './village/operator.ts';
 
 export interface Checkout {
@@ -138,6 +139,7 @@ export interface RepositoryGraph {
   readonly generation: string | null;
   readonly observedAt: number;
   readonly state: 'partial' | 'unavailable' | 'stale';
+  readonly buildings?: readonly (BuildingProfile & { readonly path: string })[];
   readonly unused?: {
     readonly candidates: readonly UnusedCandidate[];
     readonly limited: boolean;
@@ -357,6 +359,7 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string };
 export interface ProjectTravel {
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
+  readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readonly title: string;
   readonly picker: ReactNode;

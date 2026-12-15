@@ -1,6 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectTravel, RepositorySurvey, TravelPlace } from '../model.ts';
 import { regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { buildingDescription } from './buildingProfile.ts';
+import { worldMap } from './worldmap.ts';
 import type { Course } from './threadTravel.ts';
 
 type Street = {
@@ -21,17 +23,24 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const registry = JSON.stringify([scope, travel?.currentId, !!travel?.readRegion, firstRow, projects]);
   const active = useRef<AbortController | undefined>(undefined);
-  const [world, setWorld] = useState<{ registry: string; streets: Street[] }>({ registry, streets: [] });
+  const readGraph = travel?.readRegionGraph;
+  const pending = useRef(new Set<AbortController>());
+  const [world, setWorld] = useState<{ registry: string; readGraph: typeof readGraph; streets: Street[] }>(
+    { registry, readGraph, streets: [] });
   const [course, walk] = useState<Course>();
   const [notice, tell] = useState('');
   const streets = world.streets;
   const sites = useMemo(() => streets.flatMap(street => street.sites), [streets]);
-  if (registry !== world.registry) {
-    setWorld({ registry, streets: [] });
+  if (registry !== world.registry || readGraph !== world.readGraph) {
+    setWorld({ registry, readGraph, streets: [] });
     walk(undefined);
     tell('');
   }
-  useLayoutEffect(() => () => active.current?.abort(), [registry]);
+  useLayoutEffect(() => () => {
+    active.current?.abort();
+    for (const request of pending.current) request.abort();
+    pending.current.clear();
+  }, [registry, readGraph]);
 
   function cancel() {
     active.current?.abort();
@@ -79,8 +88,35 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         invalidate('Directory changed. Re-enter the project to refresh its streets.');
         return;
       }
-      if (!known) setWorld({ registry, streets: [...streets, { project, directory, offset, survey, sites: next }] });
+      // A visit admits doors immediately. A slow or refused graph read must
+      // neither stall the walk nor reuse the previous visit's evidence.
+      const fresh = { project, directory, offset, survey, sites: next.map(({ profile, ...site }) => site) };
+      setWorld(previous => ({ ...previous, streets: known
+        ? previous.streets.map(row => row.sites[0]?.key === next[0]!.key ? fresh : row)
+        : [...previous.streets, fresh] }));
       go(next[0]!.key);
+      if (!readGraph || survey.source === 'workspace') return;
+      const request = new AbortController();
+      pending.current.add(request);
+      try {
+        const graph = await readGraph(project.id, {
+          checkoutId: survey.checkoutId, head: survey.head, paths: survey.entries.map(entry => entry.path),
+          ...(survey.source === 'indexed' && { projectId: survey.projectId, generation: survey.generation }),
+        }, request.signal);
+        if (request.signal.aborted) return;
+        const { profiles } = worldMap(survey.entries, survey, graph);
+        if (!profiles.size) return;
+        const sites = fresh.sites.map(site => {
+          const profile = profiles.get(site.region!.entry.path);
+          return profile ? { ...site, profile } : site;
+        });
+        setWorld(previous => ({ ...previous, streets: previous.streets.map(row =>
+          row === fresh ? { ...row, sites } : row) }));
+      } catch {
+        if (!request.signal.aborted) tell('Project structure unavailable. You can still explore.');
+      } finally {
+        pending.current.delete(request);
+      }
     } catch {
       if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');
     }
@@ -94,6 +130,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       <strong>{project.label} · {entry.path}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {street.survey.partial && ' · Partial survey'}</small>
+      {site.profile && <small>{buildingDescription(site.profile)}</small>}
       <div>
         {entry.folder && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
         {next < street.survey.total && <button type="button"

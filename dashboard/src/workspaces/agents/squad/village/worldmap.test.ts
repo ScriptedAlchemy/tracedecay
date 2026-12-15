@@ -103,3 +103,35 @@ it('places warnings at the deepest surveyed owner and rejects unrelated or inval
   expect(plots.get('src/core/app.ts')).toEqual([candidate]);
   expect(plots.get('src/core')).toEqual([file]);
 });
+
+it('builds every sampled door from exact source or verified symbols without counting the same call twice', () => {
+  const paths = [entry('lib'), entry('lib/a.ts', 1, false), entry('lib/b.rs', 1, false), entry('lib/quiet', 1, false)];
+  const profile = { functions: 1, classes: 1, methods: 2, types: 0, fields: 4, imports: 2, calls: 21,
+    branches: 2, loops: 1, awaits: 3, writes: 4, exports: 1, shape: 523, declarations: 8 };
+  const graph: RepositoryGraph = {
+    ...survey, generation: 'gen', observedAt: 1, state: 'partial',
+    buildings: ['lib/a.ts', 'wrong/a.ts'].map(path => ({ ...profile, path })),
+    nodes: [
+      { id: 'a', path: 'lib/a.ts', kind: 'function' },
+      { id: 'b1', path: 'lib/b.rs', kind: 'struct' }, { id: 'b2', path: 'lib/b.rs', kind: 'method' },
+      { id: 'b3', path: 'lib/b.rs', kind: 'method' }, { id: 'f', path: 'lib/d/index.py', kind: 'function' },
+    ],
+    edges: [
+      { id: 'a-b', source: 'a', target: 'b1', kind: 'calls', authority: 'name_resolved' },
+      { id: 'b-b', source: 'b2', target: 'b3', kind: 'calls', authority: 'syntax_exact' },
+      { id: 'b-b2', source: 'b2', target: 'b3', kind: 'calls', authority: 'name_resolved' },
+      { id: 'guess', source: 'b2', target: 'a', kind: 'calls', authority: 'heuristic_candidate' },
+    ],
+    coverage: { filesListed: 12, filesIndexed: 4, unresolved: 0, truncated: true, limitations: [] },
+  };
+  const { profiles } = worldMap(paths, survey, graph);
+  expect(profiles.size).toBe(3);
+  expect(profiles.get('lib/a.ts')).toEqual(profile);
+  expect(profiles.get('lib/b.rs')).toMatchObject({ declarations: 3, classes: 1, methods: 2, calls: 1 });
+  expect(profiles.get('lib')).toMatchObject({ declarations: 1, functions: 1 });
+  expect(profiles.has('lib/quiet')).toBe(false);
+  expect(worldMap(paths, { ...survey, generation: 'other' }, graph).profiles.size).toBe(0);
+  expect(worldMap(paths, survey, { ...graph, head: null }).profiles.size).toBe(0);
+  expect(worldMap(paths, survey, { ...graph, state: 'stale' }).profiles.size).toBe(0);
+  expect(worldMap(paths, survey, undefined).profiles.size).toBe(0);
+});

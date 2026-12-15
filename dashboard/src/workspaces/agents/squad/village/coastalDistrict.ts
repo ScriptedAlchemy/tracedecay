@@ -3,6 +3,7 @@ import type { Checkout, RepositoryEntry, RepositorySurvey, TravelPlace } from '.
 import type { HomeStyle } from './architecture.ts';
 import type { WalkPose } from './walkRoad.ts';
 import { folderLandmark } from './estateLayout.ts';
+import { profileStyle, type BuildingProfile } from './buildingProfile.ts';
 import { fileWorkshop } from './history.ts';
 import { coastalCamera } from './coastalRoutes.ts';
 import type { Look } from './springRoutes.ts';
@@ -23,11 +24,14 @@ export type DistrictSite = {
   facade?: HomeStyle;
   warning?: boolean;
   linkedPlots?: number;
+  profile?: BuildingProfile;
 };
 
-export function streetStyle({ entry, home, facade, region }: DistrictSite) {
+export function streetStyle({ entry, home, facade, region, profile }: DistrictSite) {
   entry ??= region?.entry;
-  return entry?.folder ? folderLandmark(entry).style : entry ? fileWorkshop(entry.path) : home?.style ?? facade ?? 'library';
+  if (entry?.folder) return folderLandmark(entry).style;
+  if (entry) return profile ? profileStyle(profile) : fileWorkshop(entry.path);
+  return home?.style ?? facade ?? 'library';
 }
 
 export function departingLane(site: DistrictSite): DistrictSite {
