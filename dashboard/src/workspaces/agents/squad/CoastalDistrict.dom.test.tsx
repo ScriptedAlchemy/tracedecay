@@ -927,3 +927,91 @@ it('walks to an exact file in the same world with no residents and refuses chang
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
 });
+
+it('walks between checkout-specific doors without opening a page or using the original file actions', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const visit = vi.fn();
+  const placesRead = vi.fn(async () => ({ state: 'unavailable' as const }));
+  const regionPlaces = vi.fn(() => placesRead);
+  const places = ['first', 'second', 'third'].map(id => ({ id, label: id, group: 'Team' }));
+  const readRegion = vi.fn(async (id: string, query: MapQuery) => projectMap(
+    query.directory ? [entry('src/index.ts')] : [entry('src', true)], 0, { checkoutId: id + '-tree', branch: 'main' }));
+  const panel = (allowed: typeof places) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, readRegion, regionPlaces, picker: null }} />;
+  const view = render(panel(places));
+  const walk = await openWalk();
+  const ui = within(walk);
+  chooseFootpath(walk, 'Project · second');
+  walkTo(walk, 'ArrowUp');
+  await act(async () => { fireEvent.keyDown(walk, { key: 'Enter' }); });
+  runFrames(30);
+  expect(walk.dataset.zone).toBe('Approach');
+  runFrames(200);
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', 'second', 'second-tree', 'src']));
+  await act(async () => { fireEvent.click(ui.getByText('Walk into folder')); });
+  runFrames(240);
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', 'second', 'second-tree', 'src/index.ts']));
+  expect(ui.queryByText('Inspect file')).toBeNull();
+  await act(async () => { fireEvent.click(ui.getByText('Symbols')); });
+  expect(regionPlaces).toHaveBeenCalledWith('second');
+  expect(placesRead).toHaveBeenCalledExactlyOnceWith(
+    { path: 'src/index.ts', checkoutId: 'second-tree', head: 'head' }, expect.any(AbortSignal));
+  fireEvent.click(ui.getByText('Street'));
+  fireEvent.change(ui.getByLabelText('Walk to another door'), { target: { value: JSON.stringify(['project', 'third']) } });
+  runFrames(240);
+  await act(async () => { fireEvent.click(ui.getByText('Walk into third')); });
+  runFrames(240);
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', 'third', 'third-tree', 'src']));
+  expect(ui.getByRole('option', { name: 'second · src' })).toBeTruthy();
+  expect(visit).not.toHaveBeenCalled();
+  view.rerender(panel(places.slice(0, 1)));
+  expect(walk.isConnected).toBe(true);
+  expect(ui.queryByText('Walk into folder')).toBeNull();
+  expect(ui.queryByRole('option', { name: 'second · src' })).toBeNull();
+});
+
+it.each(['empty', 'failed'])('withdraws stale doors after a region refresh is %s and admits a retry', async state => {
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
+  const readRegion = vi.fn(async () => projectMap([entry('old.ts')]));
+  render(<SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Projects', places, currentId: 'home', visit: vi.fn(), readRegion, picker: null }} />);
+  const walk = await openWalk();
+  const ui = within(walk);
+  chooseFootpath(walk, 'Project · away');
+  walkTo(walk, 'ArrowUp');
+  async function enter() {
+    await act(async () => { fireEvent.click(ui.getByText('Walk into away')); });
+    runFrames(240);
+  }
+  await enter();
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'old.ts']));
+  fireEvent.click(ui.getByText('Walk back to gate'));
+  runFrames(240);
+  if (state === 'empty') readRegion.mockResolvedValueOnce(projectMap([]));
+  else readRegion.mockRejectedValueOnce(new Error('unavailable'));
+  await enter();
+  expect(ui.queryByText('away · old.ts')).toBeNull();
+  readRegion.mockResolvedValueOnce(projectMap([entry('new.ts')]));
+  await enter();
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'new.ts']));
+});
+
+it('aborts a withdrawn project survey before a late response can start walking', async () => {
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
+  let resolve!: (survey: RepositorySurvey) => void;
+  const pending = new Promise<RepositorySurvey>(done => { resolve = done; });
+  const readRegion = vi.fn((_id: string, _query: MapQuery, _signal: AbortSignal) => pending);
+  const panel = (allowed: typeof places) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Projects', places: allowed, currentId: 'home', visit: vi.fn(), readRegion, picker: null }} />;
+  const view = render(panel(places));
+  const walk = await openWalk();
+  chooseFootpath(walk, 'Project · away');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByText('Walk into away'));
+  view.rerender(panel(places.slice(0, 1)));
+  expect(readRegion.mock.calls[0]![2].aborted).toBe(true);
+  await act(async () => resolve(projectMap([entry('withdrawn.ts')])));
+  runFrames(10);
+  expect(walk.textContent).not.toContain('withdrawn.ts');
+  expect(walk.dataset.zone).toBe('Market square');
+});

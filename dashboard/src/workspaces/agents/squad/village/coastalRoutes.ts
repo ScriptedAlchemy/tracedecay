@@ -3,6 +3,24 @@ import type { WalkPose } from './walkRoad.ts';
 import { pierHeight } from './springPier.ts';
 import { bank, river, plunge, landing as dock, stairs, upper, plaza, hallLanding, deck, parapet, stairHeight, type Look } from './springRoutes.ts';
 
+function orbit(x: number, y: number, z: number, angle: number, pitch: number, radius: number, fov: number) {
+  const reach = Math.cos(pitch) * radius;
+  return {
+    x: x - Math.sin(angle) * reach,
+    y: y - Math.sin(pitch) * radius,
+    z: z + Math.cos(angle) * reach,
+    angle, pitch, fov,
+  };
+}
+
+export function districtOverlook(at: Vector3, offset: number, aspect: number, look: Look) {
+  // Look along the open lane. At either doorstep swing back toward its center
+  // so dragging the view cannot put the nearest sign between us and the walker.
+  const angle = -Math.PI / 2 - offset * .22 + look.yaw * .4;
+  const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
+  return orbit(at.x, at.y + .8, at.z, angle, -.87 + look.pitch * .7, 16 + 2 * portrait, 50 + 16 * portrait);
+}
+
 export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: Look, arrival = 0) {
   const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
   if (look?.view) {
@@ -10,13 +28,8 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
     const angle = (above ? 0.32 : 0.08) + look.yaw;
     const pitch = Math.min(above ? -0.16 : -0.075, (above ? -0.55 : -0.285) + look.pitch);
     const radius = above ? 32 + 4 * portrait : 12.5 + 8 * portrait;
-    const reach = Math.cos(pitch) * radius;
-    return {
-      x: (above ? 3 : 6.25) - Math.sin(angle) * reach,
-      y: (above ? 2.45 : 0.74) - Math.sin(pitch) * radius,
-      z: (above ? -7.4 : -4.75) + Math.cos(angle) * reach,
-      angle, pitch, fov: (above ? 45 : 49) + 22 * portrait,
-    };
+    return orbit(above ? 3 : 6.25, above ? 2.45 : 0.74, above ? -7.4 : -4.75,
+      angle, pitch, radius, (above ? 45 : 49) + 22 * portrait);
   }
   // Along the east quay the tower is immediately behind the traveller.
   // Slide over the channel to frame both the spring and the water below it.

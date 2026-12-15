@@ -41,7 +41,7 @@ import {
 import { fitDelegationTopology, markId, type FittedTopology } from './delegationTopology.ts';
 import { LocalReplay } from './squad/LocalReplay.tsx';
 import { makeStandaloneProjectWork } from './standaloneWorld.ts';
-import type { Squad } from './squad/model.ts';
+import type { ProjectTravel, Squad } from './squad/model.ts';
 import { SquadView } from './squad/SquadView.tsx';
 import { writeCodeLocation } from '../code/codeView.ts';
 import { standaloneActorId, standaloneSquad } from './squad/standalone.ts';
@@ -208,7 +208,17 @@ function useProjectTravel(scope: DashboardScope, enabled: boolean, leaveSession:
         : (data?.truncated || data?.summary?.truncated) && <small>Showing part of the project registry</small>}
     </label>
   );
-  return { title: scope.kind === 'project' ? scope.label : 'All projects', picker, places, currentId: current, visit };
+  const readRegion: NonNullable<ProjectTravel['readRegion']> = async (id, query, signal) => {
+    if (!projects.some(project => project.project_id === id)) throw new Error('Unknown project');
+    const entry = registryReading(await fetchProjectEntry(id, signal));
+    if (entry.state !== 'measured' || entry.label === null || entry.isActive === null)
+      throw new Error('Project access unavailable');
+    const work = makeStandaloneProjectWork({ kind: 'project', projectId: id,
+      label: entry.label, activation: activationFor(entry) });
+    if (!work) throw new Error('Project index unavailable');
+    return work.readMap(query, signal);
+  };
+  return { title: scope.kind === 'project' ? scope.label : 'All projects', picker, places, currentId: current, visit, readRegion };
 }
 
 function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreeProps & {

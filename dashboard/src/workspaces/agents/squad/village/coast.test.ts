@@ -48,6 +48,8 @@ it('keeps feet on the actual masonry arch, hall steps and timber wharf', () => {
   upperSteps(town, 17, new MeshBasicMaterial());
   springBridge(town, 17);
   springPier(group(town, bank(-5.7), 0, -5.7), 17);
+  // Walk the same spatially batched geometry as the playable district.
+  batch(town, 12);
   town.updateMatrixWorld();
   const ray = new Raycaster();
   for (const key of ['hall', 'pier', 'observatory', 'mill', 'forge'] as const) {

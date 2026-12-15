@@ -36,7 +36,7 @@ function directory(file: VerifiedSource, { path, survey }: SourceVisit): Reading
 export function SourceDirectory({ visit, close }: { visit: SourceVisit; close: () => void }) {
   const panel = useRef<HTMLElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
-  const code = useRef<HTMLElement>(null);
+  const sourceGroup = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState<Reading>();
   const [attempt, retry] = useState(0);
   const [symbolId, select] = useState('');
@@ -85,7 +85,7 @@ export function SourceDirectory({ visit, close }: { visit: SourceVisit; close: (
     picker.current?.focus();
   }
   function turnPage(delta: number) {
-    code.current?.focus({ preventScroll: true });
+    sourceGroup.current?.focus({ preventScroll: true });
     page(offset + delta);
   }
   function refresh() {
@@ -142,10 +142,12 @@ export function SourceDirectory({ visit, close }: { visit: SourceVisit; close: (
         {end < last && <button type="button" onClick={() => turnPage(pageSize)}>Next lines</button>}
         {last > 0 && <small aria-live="polite">Lines {first}–{end}</small>}
       </div>
-      {last ? <code ref={code} aria-label="Source" tabIndex={0}>
-        {source.lines.slice(first - 1, end).map((line, i) =>
-          <span key={first + i} data-line={first + i}>{line}{first + i < source.lines.length && '\n'}</span>)}
-      </code> : <p>Empty file.</p>}
+      {last ? <div ref={sourceGroup} role="group" aria-label="Source" tabIndex={0}>
+        <code>
+          {source.lines.slice(first - 1, end).map((line, i) =>
+            <span key={first + i} data-line={first + i}>{line}{first + i < source.lines.length && '\n'}</span>)}
+        </code>
+      </div> : <p>Empty file.</p>}
     </>}
   </section>;
 }

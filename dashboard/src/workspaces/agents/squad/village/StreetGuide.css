@@ -65,9 +65,10 @@
   position: relative;
   flex: 1 1 0;
   max-width: 84px;
-  min-width: 0;
+  min-width: 24px;
   background: transparent;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   border-color: transparent;
   font-size: 11px;
@@ -76,6 +77,7 @@
 }
 .td-streets button:enabled:hover {
   background: #353946;
+  color: inherit;
 }
 .td-streets-row button[aria-current] {
   background: #504732;
@@ -106,7 +108,8 @@
     padding-inline: 5px;
   }
   .td-streets-row {
-    gap: 1px;
+    flex-wrap: wrap;
+    gap: 8px 1px;
   }
   .td-streets .td-streets-row button {
     min-height: 42px;
@@ -114,6 +117,7 @@
 }
 .td-street-books {
   display: flex;
+  max-width: 100%;
   gap: 3px;
   height: 25px;
   align-items: end;

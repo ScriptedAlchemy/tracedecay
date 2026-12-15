@@ -54,7 +54,7 @@ describe('codebase world evidence', () => {
 
   it('marks unique intermediate crossings inferred and leaves competing paths unassigned', () => {
     const chain = worldMap(entries, survey, graph(['a', 'b', 'c'], [['a', 'b'], ['b', 'c']]), travel([['a', 'c', 9]]));
-    expect(chain.routes.map(route => [route.direct, route.inferred, route.grade])).toEqual([[0, 9, 'cobbled'], [0, 9, 'cobbled']]);
+    expect(chain.routes.map(route => [route.traversals, route.inferred, route.grade])).toEqual([[0, 9, 'rural'], [0, 9, 'rural']]);
     const diamond = worldMap(entries, survey, graph(['a', 'b', 'c', 'd'], [['a', 'b'], ['a', 'c'], ['b', 'd'], ['c', 'd']]), travel([['a', 'd', 40]]));
     expect(diamond.unassigned).toBe(40);
     expect(diamond.routes.every(route => route.traversals === 0)).toBe(true);

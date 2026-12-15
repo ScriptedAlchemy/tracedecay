@@ -30,20 +30,21 @@
   overflow-wrap: anywhere;
 }
 .td-symbols :is(label, small, code) { display: block; margin: .4rem 0; }
-.td-symbols :is(header, .td-symbol-steps) { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
+.td-symbols .td-symbol-steps { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; }
 .td-symbols header {
   position: sticky;
   z-index: 1;
   top: -.8rem;
   background: #251b20;
   padding-block: .35rem;
-  flex-wrap: nowrap;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  align-items: center;
+  gap: .3rem;
   box-shadow: 0 -.8rem #251b20;
 }
 .td-symbols header strong { min-width: 0; max-height: 2.6em; overflow: auto; }
-.td-symbols header button { flex: none; }
 .td-symbol-playback p { font-size: .8rem; margin: .3rem 0; }
 .td-symbol-playback + ol { max-height: 6.3rem; overflow-y: auto; }
 .td-town-viewport .td-walk .td-symbol-playback button { padding-inline: .45rem; font-size: .85rem;
