@@ -45,3 +45,23 @@ it('uses the complete one-hop read for direct counts when the induced graph repe
   expect(graph.direct).toBe(2);
   expect(graph.members).toBe(1);
 });
+
+it('groups by relation and owning path while keeping large banks contiguous and in source order', () => {
+  const nodes = Array.from({ length: 76 }, (_, i) =>
+    ({ ...symbol(String(i)), start_line: 76 - i, file_path: 'src/compilation/mod.rs' }));
+  const edges = nodes.map(n => edge('root', n.id, 'contains'));
+  const other = { ...symbol('other'), file_path: 'src/compilation/input.rs' };
+  const method = { ...symbol('method'), file_path: 'src/codegen.rs' };
+  const graph = denseGraph({
+    nodes: [symbol('root'), ...nodes, other, method],
+    edges: [...edges, edge(other.id, 'root', 'type_of'), edge(method.id, 'root', 'type_of')],
+  }, 'root');
+  const fields = graph.sectors.filter(s => s.group.kind === 'contains');
+  expect(fields.length).toBeGreaterThan(1);
+  expect(fields.every(s => s.rows.length && s.rows.length <= 24 && s.group.title === 'compilation/')).toBe(true);
+  expect(fields.flatMap(s => s.rows)).toEqual(nodes.reverse());
+  expect(graph.sectors.map(s => s.group.title)).toContain('codegen.rs');
+  expect(graph.sectors.find(s => s.rows.includes(other))?.group.rows).toEqual([other]);
+  expect(graph.points.every(p => p.radius > .38 && p.radius < .91)).toBe(true);
+  expect(graph.sectors.reduce((sum, s) => sum + s.arc, 0)).toBeCloseTo(2 * Math.PI);
+});

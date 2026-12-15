@@ -47,11 +47,56 @@ export function weaveThreads(page: JourneyProjection): Thread[] {
   // Neighbours on the first few tiers are actual branches of this session.
   const near = (lane: JourneyLane) => lane.id === centre ? 2 : Number(forks.get(lane.id)?.fromLaneId === centre);
   lanes.sort((a, b) => near(b) - near(a));
-  return lanes.map((lane, rank) => ({
-    lane, rank, fork: forks.get(lane.id),
-    home: rank === 0 ? .46 : rank === 1 ? .72 : rank === 2 ? .22
-      : .1 + ((rank * .618034) % 1) * .8,
-  }));
+  const threads = lanes.map((lane, rank) => ({ lane, rank, fork: forks.get(lane.id), home: .5 }));
+  // Give each family a band. Earlier long runs peel to the outside, leaving
+  // space on both sides of the parent for subsequent forks.
+  const families = new Map<string, Thread[]>();
+  for (const thread of threads) {
+    if (!thread.fork) continue;
+    const parent = thread.fork.fromLaneId;
+    const family = families.get(parent) ?? [];
+    family.push(thread);
+    families.set(parent, family);
+  }
+  const placed = new Set<string>();
+  const order: Thread[] = [];
+  function place(thread: Thread) {
+    if (placed.has(thread.lane.id)) return;
+    placed.add(thread.lane.id);
+    const siblings = families.get(thread.lane.id) ?? [];
+    // Among near-simultaneous starts, keep short runs close to the spine.
+    const priority = (t: Thread) => t.lane.start - span(t.lane) * .18;
+    siblings.sort((a, b) => priority(a) - priority(b));
+    for (let i = 0; i < siblings.length; i += 2) place(siblings[i]!);
+    order.push(thread);
+    for (const sibling of siblings.filter((_, i) => i % 2 === 1).reverse()) place(sibling);
+  }
+  for (const thread of threads) if (!thread.fork) place(thread);
+  for (const thread of threads) place(thread); // Orphans and cyclic records
+  const weight = (t: Thread) => t.rank < 3 ? 3 : 1;
+  const total = order.reduce((sum, thread) => sum + weight(thread), 0);
+  let offset = 0;
+  for (const thread of order) {
+    thread.home = .03 + .94 * (offset + weight(thread) / 2) / total;
+    offset += weight(thread);
+  }
+  return threads;
+}
+
+/** Start along the parent's tangent and settle onto the child's own curve.
+ * Only Y is interpolated. Every event retains its measured X coordinate. */
+export function forkCurve(parent: (x: number) => number, child: (x: number) => number,
+  origin: number, join: number) {
+  const y = parent(origin);
+  const slope = parent(origin + .5) - parent(origin - .5);
+  // Bound extrapolation when the parent is itself midway through a steep fork.
+  const tangent = Math.sign(slope) * Math.min(Math.abs(slope) * (join - origin), 120);
+  return (x: number) => {
+    if (x >= join) return child(x);
+    const t = Math.max(0, (x - origin) / (join - origin));
+    const blend = t * t * (3 - 2 * t);
+    return y + (child(x) - y) * blend + tangent * t * (1 - t) ** 2;
+  };
 }
 
 /** Frame a delegation when a page covers days but its work lasted minutes.

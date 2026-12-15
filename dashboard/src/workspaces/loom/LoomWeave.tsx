@@ -257,7 +257,7 @@ export function LoomWeave({
           </button>
         </div>
         <div className="loom-key"><span>{!requested && count > 1 ? 'Drag to scrub' : 'Drag to pan'}</span>
-          <span>Gold · link</span><span>Dashed · inferred</span>
+          <span>Gold · link</span><span>Silver · other threads</span><span>Dashed · inferred</span>
           <span>{model.counts.eventsWithheld} withheld</span></div>
       </footer>
     </section>

@@ -66,15 +66,61 @@ export function denseGraph(slice: Pick<GraphSubgraphPayloadV1, 'nodes' | 'edges'
     (ports.get(a.id) ?? '').localeCompare(ports.get(b.id) ?? '') ||
     (a.file_path ?? '').localeCompare(b.file_path ?? '') ||
     (a.start_line ?? 0) - (b.start_line ?? 0) || a.id.localeCompare(b.id));
-  const turn = 2 * Math.PI / ordered.length;
-  // Interleaved rows leave room to pick adjacent symbols even on a phone.
-  const rows = Math.ceil(Math.sqrt(ordered.length) / 4);
-  const points = ordered.map((node, i) => {
-    const angle = (i + .5) * turn - Math.PI * .5;
-    const radius = .86 - (i % rows) * .32 / rows;
-    const kind = ports.get(node.id);
-    return { node, angle, radius, color: kind ? colors.get(kind)! : '#aab8c4' };
+  const { points, sectors } = placement(ordered, ports, colors);
+  return { fibers, points, sectors, colors, legend, nodes, pin: nodes.get(pin)!, edges, direct, members };
+}
+
+function placement(ordered: Endpoint[], ports: Map<string, string>, colors: Map<string, string>) {
+  // Keep siblings in source order. A wide file or folder gets several
+  // adjacent combs, never one oversized bundle that swallows its neighbours.
+  const paths = ordered.map(n => n.file_path?.split('/') ?? []).filter(p => p.length);
+  const common = paths[0] ?? [];
+  let depth = 0;
+  while (depth < common.length - 1 && paths.every(p => p[depth] === common[depth])) depth++;
+  const groups = new Map<string, { kind: string; title: string; rows: Endpoint[] }>();
+  for (const node of ordered) {
+    const kind = ports.get(node.id) ?? '';
+    const path = node.file_path?.split('/')[depth];
+    const title = path ? path + (node.file_path!.split('/').length > depth + 1 ? '/' : '') : node.kind;
+    const key = JSON.stringify([kind, title]);
+    let group = groups.get(key);
+    if (!group) {
+      group = { kind, title, rows: [] };
+      groups.set(key, group);
+    }
+    group.rows.push(node);
+  }
+  const banks = [...groups.values()].flatMap(group => {
+    const width = Math.min(24, Math.max(1, Math.floor(ordered.length / 7)));
+    const count = Math.ceil(group.rows.length / width);
+    return Array.from({ length: count }, (_, i) => {
+      const rows = group.rows.slice(Math.floor(i * group.rows.length / count), Math.floor((i + 1) * group.rows.length / count));
+      return { group, rows, weight: Math.pow(rows.length, .74) + .72 };
+    });
   });
-  return { fibers, points, colors, legend, nodes, pin: nodes.get(pin)!, edges, direct, members };
+  const unit = Math.PI * 2 / (banks.reduce((sum, b) => sum + b.weight, 0) || 1);
+  let offset = -Math.PI * .5;
+  const sectors = banks.map(({ group, rows, weight }) => {
+    const arc = unit * weight;
+    const angle = offset + arc / 2;
+    offset += arc;
+    const color = colors.get(group.kind) ?? '#aab8c4';
+    const levels = Math.min(rows.length, Math.max(1, Math.round(Math.sqrt(rows.length * .38 / arc))));
+    const outer = .69 + Math.min(.21, Math.sqrt(rows.length) * .044);
+    const inner = outer - Math.min(.34, .088 * levels);
+    return { angle, arc, color, group, rows, levels, inner, outer };
+  });
+  const points = sectors.flatMap(sector => {
+    const { rows, angle, levels, inner, outer, color, arc } = sector;
+    return rows.map((node, i) => {
+      const layer = i % levels;
+      const n = Math.ceil((rows.length - layer) / levels);
+      const stagger = ((layer + .5) / levels - .5) * .43;
+      const phase = ((Math.floor(i / levels) + .5 + stagger) / n - .5) * .94;
+      const radius = inner + (outer - inner) * (layer + .5) / levels;
+      return { node, angle: angle + phase * arc, radius, color, sector };
+    });
+  });
+  return { points, sectors };
 }
 export type DenseGraph = ReturnType<typeof denseGraph>;

@@ -5,6 +5,8 @@ export type Target = {
   y: number;
   width: number;
   height: number;
+  // Optional path for pointer picking. Keep one focus rect per object.
+  stroke?: { points: readonly { x: number; y: number }[]; radius: number };
 };
 
 export function pick(targets: Target[], x: number, y: number, padding = 0) {
@@ -12,6 +14,22 @@ export function pick(targets: Target[], x: number, y: number, padding = 0) {
   let distance = padding * padding;
   for (let i = targets.length - 1; i >= 0; i--) {
     const t = targets[i]!;
+    if (t.stroke) {
+      const { points, radius } = t.stroke;
+      for (let j = 1; j < points.length; j++) {
+        const a = points[j - 1]!, b = points[j]!;
+        if (x < Math.min(a.x, b.x) - radius - padding || x > Math.max(a.x, b.x) + radius + padding) continue;
+        const vx = b.x - a.x, vy = b.y - a.y;
+        const u = Math.min(1, Math.max(0, ((x - a.x) * vx + (y - a.y) * vy) / (vx * vx + vy * vy || 1)));
+        const gap = Math.hypot(x - a.x - u * vx, y - a.y - u * vy) - radius;
+        if (gap <= 0) return t;
+        if (gap * gap < distance) {
+          distance = gap * gap;
+          nearest = t;
+        }
+      }
+      continue;
+    }
     const dx = Math.max(0, t.x - x, x - t.x - t.width);
     const dy = Math.max(0, t.y - y, y - t.y - t.height);
     if (!dx && !dy) return t;

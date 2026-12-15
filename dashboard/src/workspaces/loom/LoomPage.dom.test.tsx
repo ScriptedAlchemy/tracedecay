@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoomPage } from './LoomPage.tsx';
 import { LoomTemporalPayloadV1Schema } from '../../contracts/generated.ts';
 import { projectJourney } from '../../viz/temporal/journey.ts';
-import { datedStops, panToTime, supportedJourney, threadWindow, weaveThreads } from './weave.ts';
+import { datedStops, forkCurve, panToTime, supportedJourney, threadWindow, weaveThreads } from './weave.ts';
 import { sessionHref } from '../sessions/SessionPivots.tsx';
 import { useScope } from '../../data/scope/store.ts';
 import { applicationSuccess } from '../../test/applicationEnvelope.ts';
@@ -1250,6 +1250,39 @@ describe('Loom recording projection', () => {
     expect(stops.map(stop => stop.id)).not.toContain(undated.id);
     expect(stops.map(stop => stop.time)).toEqual(stops.map(stop => stop.time).sort((a, b) => a - b));
     expect(stops.find(stop => stop.ref === 'fork')?.time).toBe(NOW - 6800);
+  });
+
+  it('peels from the parent tangent and joins the outgoing thread without shifting time', () => {
+    const parent = (x: number) => 150 + x * .25;
+    const child = (x: number) => 100 - x * .1;
+    const y = forkCurve(parent, child, 100, 180);
+    expect(y(100)).toBe(parent(100));
+    expect((y(100.001) - y(100)) * 1000).toBeCloseTo(.25, 3);
+    expect(y(140)).toBeLessThan(parent(140));
+    expect(y(140)).toBeGreaterThan(child(140));
+    expect((y(180) - y(179.999)) * 1000).toBeCloseTo(-.1, 3);
+    expect(y(180)).toBe(child(180));
+    expect(y(300)).toBe(child(300));
+    const nested = forkCurve(y, () => 255, 122, 166);
+    expect(nested(122)).toBe(y(122));
+    expect(nested(166)).toBe(255);
+  });
+
+  it('reserves both sides of a parent and keeps unrelated sessions outside its family', () => {
+    const page = supportedJourney(pageWithDelegation());
+    const fork = page.relations[0]!;
+    const child = page.lanes.find(lane => lane.id === fork.toLaneId)!;
+    const sibling = { ...child, id: 'sibling' };
+    const threads = weaveThreads({ ...page, lanes: [...page.lanes, sibling],
+      relations: [...page.relations, { ...fork, id: 'other', toLaneId: sibling.id }] });
+    const home = (id: string) => threads.find(t => t.lane.id === id)!.home;
+    const low = Math.min(home(child.id), home(sibling.id));
+    const high = Math.max(home(child.id), home(sibling.id));
+    expect(home(fork.fromLaneId)).toBeGreaterThan(low);
+    expect(home(fork.fromLaneId)).toBeLessThan(high);
+    for (const t of threads) {
+      if (!t.fork && t.lane.id !== fork.fromLaneId) expect(t.home < low || t.home > high).toBe(true);
+    }
   });
 
   it('frames a delegation, retaining the camera scale as the cursor moves off screen', () => {

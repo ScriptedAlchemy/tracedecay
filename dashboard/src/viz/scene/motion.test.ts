@@ -18,6 +18,18 @@ describe('Scene focus', () => {
     expect(pick(targets, 40, 110, 9)).toBeUndefined();
   });
 
+  it('picks the bent thread along its length while keeping one keyboard stop', () => {
+    const thread: Target = { ...target('thread', 30, 30), stroke: {
+      points: [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 80, y: 80 }], radius: 4,
+    } };
+    expect(pick([thread], 8, 3)).toBe(thread);
+    expect(pick([thread], 60, 40)).toBe(thread);
+    expect(pick([thread], 40, 40)).toBeUndefined();
+    expect(pick([thread], 85, 80, 9)).toBe(thread);
+    expect(pick([thread, target('bead', 58, 38)], 60, 40)?.id).toBe('bead');
+    expect(navigate([thread, b], thread.id, 'PageDown')).toBe(b);
+  });
+
   it('can step to every object even when their projections coincide', () => {
     const overlap = target('overlap', a.x, a.y);
     const stack = [a, overlap, b];

@@ -13,7 +13,7 @@ export type SceneFrame = {
   light: boolean;
   reducedMotion: boolean;
   hover: string | null;
-  hit(id: string, label: string, x: number, y: number, width: number, height: number): void;
+  hit(id: string, label: string, x: number, y: number, width: number, height: number, stroke?: Target['stroke']): void;
   ease(key: string, target: number, durationMs?: number): number;
   invalidate(): void;
   sprite(name: Tile, cx: number, cy: number, size: number, rotationRadians?: number): void;
@@ -158,9 +158,9 @@ export function Stage(props: StageProps) {
           ease: (key, target, duration = 300) =>
             motion.step(key, target, dt, reducedMotion ? 0 : duration, invalidate),
           sprite: engrave(ctx, image),
-          hit(id, label, x, y, w, h) {
+          hit(id, label, x, y, w, h, stroke) {
             if (w > 0 && h > 0 && x < width && y < height && x + w > 0 && y + h > 0) {
-              next.push({ id, label, x, y, width: w, height: h });
+              next.push({ id, label, x, y, width: w, height: h, stroke });
             }
           },
         });
