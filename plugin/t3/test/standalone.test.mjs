@@ -3,14 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { adoptHistory, standalone } from '../standalone.mjs';
 import { createReader } from '../engine.mjs';
+import { checkoutAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
-const options = { skip: !existsSync(addon) };
+const options = { skip: !existsSync(checkoutAddon()) };
 
 async function repository(t) {
   const root = await mkdtemp(join(tmpdir(), 'tracedecay-source-'));
@@ -125,7 +125,7 @@ test('a path retains its four newest notes and the current project revision acro
 test('retained reads reject other repositories, traversal and symlinks, and release on close', options, async t => {
   const root = await repository(t);
   const other = await repository(t);
-  const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, checkoutAddon());
   t.after(() => reader.close());
   const input = { path: 'lib.rs' };
   assert.equal((await reader.query(other, input)).state, 'unavailable');
@@ -185,7 +185,7 @@ test('the native reader switches only between worktrees of the same repository',
   const checkout = await mkdtemp(join(tmpdir(), 'tracedecay-worktree-'));
   t.after(() => rm(checkout, { recursive: true, force: true }));
   git('worktree', 'add', '--quiet', '--detach', checkout);
-  const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, addon);
+  const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, checkoutAddon());
   t.after(() => reader.close());
   const input = { path: 'lib.rs', symbol: 'target' };
   const main = await reader.query(null, input);

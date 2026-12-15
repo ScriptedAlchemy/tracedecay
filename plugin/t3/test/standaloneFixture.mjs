@@ -7,12 +7,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { engineResourceDirectory } from './engineResources.mjs';
+import { checkoutAddon, engineResourceDirectory, nativeAddon } from './engineResources.mjs';
 
 const source = resolve(import.meta.dirname, '..');
-const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const require = createRequire(import.meta.url);
-export const nativeAddon = resolve(source, '../..', addonPath);
 
 // Record attempts as well as rejecting them so optional imports cannot hide a dependency.
 const boundaryHook = `
@@ -48,7 +46,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const compressed = resources && await readFile(join(resources, 'engine.node.gz'));
   const root = join(scratch, 'standalone');
   const plugin = join(root, 'plugin/t3');
-  const addon = join(root, addonPath);
+  const addon = checkoutAddon(root);
   const home = join(scratch, 'standalone-home');
   const cli = join(plugin, 'standalone.mjs');
   const modules = join(plugin, 'node_modules');

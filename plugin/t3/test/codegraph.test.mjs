@@ -2,14 +2,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(process.env.TRACEDECAY_ENGINE_ADDON ??
-  join(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
@@ -64,7 +63,7 @@ async function fixture(t) {
   const sources = { [defs]: definition, [alt]: altDefinition, [use]: callerSource,
     [reach]: testSource, 'src/unsupported.clj': unsupportedSource };
   for (const [path, source] of Object.entries(sources)) await writeFile(join(root, path), source);
-  const reader = createReader({ workspaceRoot: root, projectId: 'codegraph-regression' }, addon);
+  const reader = createReader({ workspaceRoot: root, projectId: 'codegraph-regression' }, nativeAddon);
   t.after(() => reader.close());
   const query = projectCode => reader.query(null, { projectCode: Schema.decodeUnknownSync(ProjectCodeQuery)(projectCode) });
   return { root, sources, query };

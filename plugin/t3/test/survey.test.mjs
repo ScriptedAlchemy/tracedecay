@@ -2,15 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
-import { districtPlaces } from '../../../dashboard/src/workspaces/agents/squad/village/districtPlaces.ts';
 import { currentHomes, neighbors } from '../../../dashboard/src/workspaces/agents/squad/village/history.ts';
-import { worldMap } from '../../../dashboard/src/workspaces/agents/squad/village/worldmap.ts';
 import { createReader } from '../engine.mjs';
 import { Survey } from '../src/schema.ts';
 import { threadCheckout } from '../src/threadWork.ts';
+import { nativeAddon } from './engineResources.mjs';
 
 async function surveyFixture(t, { gitRoot = true } = {}) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-survey-')));
@@ -23,13 +22,7 @@ async function surveyFixture(t, { gitRoot = true } = {}) {
       env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
   if (gitRoot) git('init', '-q', '-b', 'main');
-  const reader = createReader(
-    { workspaceRoot: root },
-    resolve(
-      import.meta.dirname,
-      '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node',
-    ),
-  );
+  const reader = createReader({ workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   const environmentId = 'fixture';
   const query = (args = {}, path = null) =>
@@ -90,7 +83,6 @@ test('folder pages stay bounded and lose admission when the folder becomes a che
 
 test('searching a replacement keeps the original address on the earlier rename', async (t) => {
   const { root, git, read } = await surveyFixture(t);
-  const places = survey => districtPlaces('fixture', survey, worldMap(survey.entries, survey));
   await writeFile(join(root, 'z'), 'original');
   await writeFile(join(root, 'zz'), 'unrelated');
   git('add', '.');
@@ -100,8 +92,16 @@ test('searching a replacement keeps the original address on the earlier rename',
   git('rm', '-q', 'zz');
   git('commit', '-qm', 'move original');
   const movedAt = Number(git('log', '-1', '--format=%ct').toString()) * 1000;
-  const address = places({ ...initial, observedAt: movedAt - 5000 }).get('z');
-  assert.ok(Number.isInteger(address));
+  const residents = [-5000, 5000].map((offset, id) => ({
+    id: String(id), checkout: { id: initial.checkoutId, branch: initial.branch },
+    files: [{ id: String(id), kind: 'file_change', status: 'completed', path: 'z',
+      at: new Date(movedAt + offset).toISOString(), checkoutId: initial.checkoutId }],
+  }));
+  const destinations = survey => {
+    const homes = currentHomes(residents, survey);
+    return residents.map(actor => [...homes.get(actor.id).paths]);
+  };
+  assert.deepEqual(destinations(initial), [['z'], ['z']]);
   await writeFile(join(root, 'z'), 'replacement');
   git('add', 'z');
   git('commit', '-qm', 'reuse source');
@@ -114,12 +114,8 @@ test('searching a replacement keeps the original address on the earlier rename',
     { from: 'z', to: 'new' },
     { from: 'z', to: 'old', before: movedAt },
   ]);
-  const replacement = places(filtered).get('new');
-  assert.ok(Number.isInteger(replacement));
-  assert.notEqual(replacement, address);
-  const restored = places(await read());
-  assert.equal(restored.get('old'), address);
-  assert.equal(restored.get('new'), replacement);
+  assert.deepEqual(destinations(filtered), [['old'], ['new']]);
+  assert.deepEqual(destinations(await read()), [['old'], ['new']]);
   assert.deepEqual((await read({ search: 'old' })).changes, filtered.changes);
 
   // Leave room for only half of the reused name's history in the unfiltered survey.

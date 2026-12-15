@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
@@ -17,8 +17,8 @@ import { analyze } from '../../../dashboard/scripts/bramblewick-index/analyze.mj
 import { directoryFor, programSchema } from '../../../dashboard/src/workspaces/agents/squad/village/program.ts';
 import { createReader } from '../engine.mjs';
 import { Places } from '../src/core/survey.ts';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const environmentId = 'places-fixture';
 
@@ -45,7 +45,7 @@ async function fixture(t, files, commit = true) {
     git('add', '.');
     git('commit', '-qm', 'seed');
   }
-  reader = createReader({ projectId: 'places-test', workspaceRoot: root }, addon);
+  reader = createReader({ projectId: 'places-test', workspaceRoot: root }, nativeAddon);
   const { checkoutId, head } = await reader.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } });
   const identity = { environmentId, checkoutId, head };
   async function query(input, worktree = null) {
@@ -190,7 +190,7 @@ test('unsupported files, sanitized sources and unadmitted paths never provide fa
 test('repeat visits reuse the verified program but refresh after an edit or a new dependency', async t => {
   const path = 'src/main.ts';
   const { query, write, program } = await fixture(t, scripts);
-  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const calls = t.mock.method(CodeEngine.prototype, 'index');
   const first = await query({ path });
   assert.equal(first.state, 'page');
@@ -227,7 +227,7 @@ test('unborn and dirty files, stale hits, checkout identity, publication races a
   await write(path, 'function changedAgain() {}');
   const current = await query({ head, path });
   assert.equal(JSON.parse(Buffer.from(current.data, 'base64')).dirty, true);
-  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const facts = CodeEngine.prototype.facts;
   await write(path, 'function editing() {}');
   const save = t.mock.method(CodeEngine.prototype, 'facts', async function (...args) {
@@ -281,7 +281,7 @@ test('oversized context can be omitted without leaving dangling calls or emittin
 
 test('different map samples and file visits preserve the active agent index and recheck uncommitted edits', async t => {
   const { reader, identity, program, write } = await fixture(t, { ...scripts, 'pkg/lib.ts': 'export function other() {}' });
-  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const calls = t.mock.method(CodeEngine.prototype, 'index');
   const symbols = () => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'src/main.ts' } });
   const map = () => reader.query(null, { worldGraph: { ...identity, paths: ['pkg'] } });

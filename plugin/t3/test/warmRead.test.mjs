@@ -6,11 +6,10 @@ import { promisify } from 'node:util';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(process.env.TRACEDECAY_ENGINE_ADDON ??
-  join(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
 
 // Count the descriptors the engine opens. The engine's fs/promises names are
 // live bindings, so the counter stays installed for this test file's process.
@@ -50,7 +49,7 @@ async function fixture(t, extra = {}) {
   const files = { 'defs.ts': definition, 'use.ts': caller, ...extra };
   for (let i = 0; i < 6; i++) files['pkg/unrelated' + i + '.ts'] = 'export function idle' + i + '() { return ' + i + '; }\n';
   await Promise.all(Object.entries(files).map(([path, source]) => writeFile(join(root, path), source)));
-  const reader = createReader({ projectId: 'warm-read', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'warm-read', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   const run = (projectCode = query) => reader.query(null, { projectCode });
   const opens = async work => {
@@ -117,14 +116,19 @@ test('a save after an earlier file was read invalidates a warm response', async 
       const original = fsp.open;
       let saved = false;
       const open = t.mock.method(fsp, 'open', async function (path, ...args) {
-        if (path === join(root, 'pkg/unrelated0.ts') && !saved) {
-          // The body read for the earlier caller has already finished.
-          assert.ok(opened.includes(use));
-          await writeFile(use, edit);
-          await utimes(use, mtime, mtime);
-          saved = true;
+        const handle = await original.call(this, path, ...args);
+        if (path === use && !saved) {
+          // The verifier reads files concurrently. Save after the caller's own
+          // read completes, regardless of the order other files are opened.
+          const close = handle.close.bind(handle);
+          handle.close = async () => {
+            await close();
+            await writeFile(use, edit);
+            await utimes(use, mtime, mtime);
+            saved = true;
+          };
         }
-        return original.call(this, path, ...args);
+        return handle;
       });
       syncBuiltinESMExports();
       opened.length = 0;

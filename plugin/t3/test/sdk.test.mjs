@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { featureSdk } from '../sdk.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
 const run = promisify(execFile);
 const root = resolve(import.meta.dirname, '../../..');
@@ -35,12 +36,14 @@ test('a clean consumer builds, packages and installs both remotes after the SDK 
   const cwd = join(directory, 'consumer');
   const plugin = join(cwd, 'plugin/t3');
   await mkdir(plugin, { recursive: true });
-  for (const file of ['LICENSE', 'NOTICE', 'crates/tracedecay-engine-node/Cargo.toml', 'dashboard/src', 'plugin/t3'])
+  for (const file of [
+    'LICENSE', 'NOTICE', 'crates/tracedecay-engine-node/Cargo.toml',
+    'dashboard/src', 'dashboard/scripts/bramblewick-index', 'plugin/t3',
+  ])
     await cp(join(root, file), join(cwd, file), { recursive: true,
       filter: file => !['node_modules', 'test', 'dist'].some(name => file === join(root, 'plugin/t3', name)) });
   await symlink(join(root, 'dashboard/node_modules'), join(cwd, 'dashboard/node_modules'), 'dir');
-  const addon = await realpath(process.env.TRACEDECAY_ENGINE_ADDON ??
-    join(root, 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
+  const addon = await realpath(nativeAddon);
   const pin = createHash('sha256').update(await readFile(addon)).digest('hex');
   const invoke = (file, ...args) => run(process.execPath, [join(plugin, file), ...args], {
     cwd, env: { PATH: process.env.PATH, HOME: directory },
