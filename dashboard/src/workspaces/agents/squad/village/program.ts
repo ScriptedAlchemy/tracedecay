@@ -95,7 +95,7 @@ export async function readProgram(blob: Blob, signal: AbortSignal): Promise<Prog
   }
 }
 
-export function directoryFor(program: Program) {
+export function directoryFor(program: Program, generation?: string) {
   const files = new Map<string, SourceFile>();
   const definitions = new Map<string, { definition: Definition; file: SourceFile }>();
   const callers = new Map<string, { id: string; block: number; operation: number }[]>();
@@ -121,7 +121,7 @@ export function directoryFor(program: Program) {
       });
     }
   }
-  return { program, files, definitions, callers };
+  return { program, files, definitions, callers, generation };
 }
 
 const programBytes = 8 * 1024 * 1024;
@@ -176,7 +176,7 @@ export async function readPlace(
     throw new Error('File index changed during delivery.');
   signal.throwIfAborted();
   const program = programSchema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
-  const index = directoryFor(program);
+  const index = directoryFor(program, generation);
   const file = index.files.get(address.path);
   if (!file || program.revision !== address.head || (address.digest && file.digest !== address.digest))
     throw new Error('The symbol has changed since the search. Search again.');
