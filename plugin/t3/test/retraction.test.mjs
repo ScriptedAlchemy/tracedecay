@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import * as Result from 'effect/Result';
+import { decisionCurationDomain, recordDecisionFeedback } from '../src/curation/definition.ts';
 import { decisionSearch, readDecisions } from '../src/decisionSearch.ts';
 import { remember, retract } from '../src/impact.ts';
 import { identity } from '../src/schema.ts';
@@ -86,7 +87,7 @@ test('ordinary decision search fences a real retraction committed while native r
 });
 
 test('a retracted decision stays erased across delivery, reopen and exact retries', options, async t => {
-  const host = await setupContext(t, undefined, { source: featurePlugin });
+  const host = await setupContext(t);
   const { run, scope, save, request, checkout, ContextCoordinator, Domain, Sink, Runtime, principal } = host;
   const disabled = Domain.layer.pipe(Layer.provideMerge(host.disabled));
   const author = { ...scope, threadId: 'author' };
@@ -126,6 +127,15 @@ test('a retracted decision stays erased across delivery, reopen and exact retrie
     yield* (yield* Sink.EventSinkV2).write({ events: [host.threadCreated(foreign)] });
     for (const [revision, note] of [modernNote, historicalNote, inFlightNote, keptNote].entries())
       yield* save(revision, note);
+    const before = yield* host.inspectImpact(scope, { path });
+    const { digest, worktree } = before.analysis;
+    for (const [feedbackRevision, verdict] of ['unhelpful', null].entries()) {
+      const action = yield* wire(scope, 'feedback-' + feedbackRevision, recordDecisionFeedback,
+        { path, digest, worktree, decisionRevision: 1, feedbackRevision, verdict });
+      const result = yield* execute({ ...action, domainId: decisionCurationDomain.localId });
+      assert.deepEqual(result.value, { decisionRevision: 1, feedbackRevision: feedbackRevision + 1, verdict });
+    }
+    assert.deepEqual((yield* host.inspectImpact(scope, { path })).decisions, before.decisions);
     const other = yield* execute(yield* wire(foreign, 'other-save', remember, saveInput(foreignNote, 0)));
     assert.deepEqual(other.value, { decisionRevision: 1 });
     const delivered = yield* deliver(yield* request('before'));

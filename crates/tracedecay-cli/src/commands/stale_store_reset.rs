@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tracedecay_domain::errors::{ResettableStoreV1, Result, StoreResetRequiredV1, TraceDecayError};
+use tracedecay_configuration::config::scope_control::daemon_owned_project_source_binding;
+use tracedecay_domain::errors::{
+    ResettableStoreV1, Result, StoreResetRequiredV1, TraceDecayError, is_retired_catalog_authority,
+};
+use tracedecay_global_db::configuration::schema::CONFIGURATION_SCHEMA_SQL;
 use tracedecay_global_db::profile_registry_maintenance::verify_store_path_absent;
 use tracedecay_hooks::{PROFILE_HOOK_ADMISSIONS_DIR, PROJECT_HOOK_ADMISSIONS_DIR};
 use tracedecay_runtime_core::config::{GLOBAL_DB_FILENAME, ProfileRoot};
@@ -16,6 +20,9 @@ use super::storage::{
     remove_store_family, take_profile_offline,
 };
 
+#[cfg(test)]
+mod retired_tests;
+
 const OPERATION: &str = "wipe --stale";
 
 /// How long the reset waits for the operator of an unmanaged daemon to stop
@@ -29,9 +36,11 @@ const UNMANAGED_DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) async fn handle_wipe_stale(profile: &ProfileRoot, assume_yes: bool) -> Result<()> {
     if !assume_yes {
         return Err(TraceDecayError::Config {
-            message: "wipe --stale removes retired Work tables and deletes other stores requiring reset. \
-                      Pass --yes to confirm. Nothing was wiped."
-                .to_owned(),
+            message:
+                "wipe --stale removes retired Work tables, resets verified generated topology \
+                      defaults and may delete other stores requiring reset. Pass --yes to confirm. \
+                      Nothing was wiped."
+                    .to_owned(),
         });
     }
     if !tracedecay_daemon_control::daemon_reachable(
@@ -102,6 +111,14 @@ fn resettable_targets(stores: &[StoreResetRequiredV1]) -> Result<Vec<ResettableS
     stores
         .iter()
         .map(|store| {
+            if store.authority == "configuration" {
+                return Err(TraceDecayError::Config {
+                    message: format!(
+                        "{}: {}. A scoped configuration reset is unavailable. Nothing was wiped. Keep the profile intact and run `tracedecay doctor` to review the refused stores.",
+                        store.store, store.reason
+                    ),
+                });
+            }
             ResettableStoreV1::from_label(&store.store).ok_or_else(|| TraceDecayError::Config {
                 message: format!(
                     "{} requires reset ({}) and is not reset on its own; run `{}`. Nothing was \
@@ -119,26 +136,50 @@ fn reset_stores(
     census: &[StoreResetRequiredV1],
     lease: &tracedecay_runtime_core::lifecycle_lease::LifecycleLease,
 ) -> Result<()> {
-    let mut whole_profile_authority_reset = false;
+    let mut retired_stores = Vec::new();
+    let mut other_stores = Vec::new();
     for (target, refusal) in targets.iter().zip(census) {
         let (directory, members) = store_location(profile_root, target)?;
-        if refusal.authority == tracedecay_domain::errors::RETIRED_ORCHESTRATION_AUTHORITY {
+        if is_retired_catalog_authority(&refusal.authority) {
             let StoreMembers::DatabaseFamily(database) = members else {
                 return Err(TraceDecayError::Config {
                     message: format!(
-                        "retired Work orchestration census named a non-database target `{}`",
+                        "retired catalog census named a non-database target `{}`",
                         target.label()
                     ),
                 });
             };
-            let database_path = directory.join(database);
-            let dropped = reset_retired_orchestration(profile_root, &database_path, lease)?;
-            println!(
-                "removed {dropped} retired Work/Workflow table(s) from {}. Preserved all other tables and rows.",
-                database_path.display()
-            );
-            continue;
+            retired_stores.push((directory.join(database), target));
+        } else {
+            other_stores.push((target, directory, members));
         }
+    }
+
+    let outcomes = reset_retired_orchestration(
+        profile_root,
+        &retired_stores,
+        lease,
+        CONFIGURATION_SCHEMA_SQL,
+        daemon_owned_project_source_binding,
+    )?;
+    for ((path, _), outcome) in retired_stores.iter().zip(outcomes) {
+        if outcome.removed_tables != 0 {
+            println!(
+                "removed {} retired Work/Workflow table(s) from {}.",
+                outcome.removed_tables,
+                path.display()
+            );
+        }
+        if outcome.reset_configuration {
+            println!(
+                "Reset retired topology configuration in {}. The daemon creates current defaults on open.",
+                path.display()
+            );
+        }
+    }
+
+    let mut whole_profile_authority_reset = false;
+    for (target, directory, members) in other_stores {
         if *target == ResettableStoreV1::ProfileAuthority {
             whole_profile_authority_reset = true;
             println!(
@@ -265,7 +306,7 @@ fn store_location(
 mod tests {
     use super::*;
 
-    fn retired_orchestration_store() -> StoreResetRequiredV1 {
+    pub(super) fn retired_orchestration_store() -> StoreResetRequiredV1 {
         StoreResetRequiredV1 {
             store: ResettableStoreV1::ProfileAuthority.label(),
             authority: tracedecay_domain::errors::RETIRED_ORCHESTRATION_AUTHORITY.to_owned(),

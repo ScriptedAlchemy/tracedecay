@@ -653,8 +653,9 @@ Deletes the profile project stores (code graph, memory, sessions) registered \
 for the current folder, its parents, and its children. With --all, deletes the complete \
 profile-scoped database state, including global, user memory/session, project, \
 remote, Grafeo WAL, and host-admission stores. With --stale, resets only the stores \
-the running daemon reports as requiring reset. For retired Work orchestration, \
-this removes the retired tables and preserves other data in that store. \
+the running daemon reports as requiring reset. The retired Work and topology reset \
+removes retired Work tables and resets retired topology configuration with verified \
+generated defaults. Customized or ambiguous retired topology configuration blocks the reset. \
 Other refused stores are deleted and recreated empty. A full reset of the \
 profile authority (global.db) drops the project registry, usage accounting, \
 and remote-deletion records. It leaves project stores in place and prints \

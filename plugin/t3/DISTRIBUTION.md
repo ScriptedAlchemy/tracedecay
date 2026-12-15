@@ -269,11 +269,22 @@ explicit `T3CODE_FEATURE_PLUGINS`, `T3CODE_PLUGIN_ARTIFACT_STORE`, and
 `T3CODE_PLUGIN_ARTIFACT_LOCK` overrides to use the package's selection and
 lock. Select one release of `tracedecay/workspace` per T3 process.
 
-To roll back, stop T3, select the previous distribution's artifact store and
+Before rolling back, choose **Stop review** for each pending decision review
+and **Disable summaries** in each thread where you enabled them. A provider
+may already have accepted an in-flight request. Stopping it cannot guarantee
+that the provider will cancel the charge.
+
+Stop T3, select the previous distribution's artifact store and
 public files, and restart with the same T3 profile. The profile owns project
 data and delivery receipts. T3 refuses access to a project collection if the
 selected release falls below the collection's persisted reader compatibility
 floor.
+
+If the previous release cannot display summary history or stop pending work,
+reopen the same profile with the compatible release. Check the review status
+and summary history before starting another request. An interrupted request
+may have reached the provider. Check the provider’s usage records before
+trying again.
 
 V9 uses project worker version 12. Build the matching addon and helper
 together. Use a T3 host with verified gzip staging, repository-bound project

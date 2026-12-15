@@ -591,7 +591,7 @@ async fn store_carrying_the_retired_default_collection_entry_fails_closed_typed(
     assert!(
         matches!(
             schema_error,
-            crate::configuration::ConfigurationSchemaError::ResetRequired { .. }
+            crate::configuration::ConfigurationSchemaError::RetiredTopology
         ),
         "old configuration schema must produce a typed reset refusal: {schema_error:?}"
     );
