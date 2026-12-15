@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const dashboard = createRequire(new URL('../../../dashboard/package.json', import.meta.url));
 const { PNG } = dashboard('pngjs');
@@ -12,6 +12,9 @@ function difference(a, b) {
 }
 
 export function villageFrames(t, page, touch) {
+  // Use the same Playwright installation as openPanel, including its assertion deadlines.
+  const host = createRequire(resolve(process.env.T3_ROOT, 'apps/web/package.json'));
+  const { expect } = host('playwright/test');
   const canvas = page.locator('.td-town-viewport canvas');
   const mode = touch ? 'touch' : 'keyboard';
   let previous;
@@ -20,8 +23,12 @@ export function villageFrames(t, page, touch) {
     // so changing labels or scrolling the symbol list cannot pass a camera check.
     await canvas.and(page.locator(`[data-scene="${scene}"]`)).waitFor();
     assert.equal(await canvas.evaluate(node => node.getContext('webgl2')?.isContextLost()), false);
-    const frame = await t.waitFor(async () => {
-      const image = PNG.sync.read(await canvas.screenshot({
+    const clip = await canvas.boundingBox();
+    assert.ok(clip, 'The game canvas must be on screen');
+    let frame;
+    await expect(async () => {
+      const image = PNG.sync.read(await page.screenshot({
+        clip,
         style: '.td-town-viewport .td-walk { opacity: 0 !important; }',
       }));
       const pixels = new Uint32Array(image.data.buffer, image.data.byteOffset, image.width * image.height);
@@ -34,8 +41,8 @@ export function villageFrames(t, page, touch) {
         if (returningTo) assert.ok(difference(returningTo, image) < 0.01, 'Step back must restore the prior view');
         t.diagnostic(`${mode} ${name} changed ${(change * 100).toFixed(1)}% of the scene`);
       }
-      return image;
-    }, { timeout: 8000 }); // Match openPanel's action deadline.
+      frame = image;
+    }, `${mode} ${name} should paint the ${scene} view`).toPass({ timeout: 8000 }); // Match openPanel's action deadline.
     previous = frame;
     if (process.env.TD_MAP_SHOTS) {
       await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, mode, name + '.png') });
