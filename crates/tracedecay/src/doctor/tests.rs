@@ -18,7 +18,7 @@ fn capture_health_checks_profile_without_a_project_and_only_the_selected_project
         check_persisted_state(&mut dc, &profile, project.path());
         dc
     };
-    assert!(check().checks.is_empty());
+    assert_eq!(check().checks, Vec::<agents::DoctorCheckV1>::new());
     assert!(!profile_ledger.exists());
     std::fs::create_dir_all(&profile_ledger).unwrap();
     let path = profile_ledger.join(LOG_FILE);
