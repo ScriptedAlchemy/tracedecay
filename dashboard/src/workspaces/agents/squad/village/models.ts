@@ -125,8 +125,9 @@ export function lathe(p: T.Object3D, c: Paint, profile: number[][]) {
   return shape(p, geo, c, 0, 0, 0);
 }
 
-// Each group of parts that move together gets a single draw per shape.
-export function batch(root: T.Object3D) {
+// Keep each moving model together. Across a static district Three culls
+// whole instance batches, so dense foliage needs local bounds.
+export function batch(root: T.Object3D, cellSize?: number) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert();
   const sets = new Map<string, T.Mesh<T.BufferGeometry, T.Material>[]>();
@@ -139,7 +140,7 @@ export function batch(root: T.Object3D) {
   });
   const color = new T.Color(),
     matrix = new T.Matrix4();
-  for (const chunks of sets.values()) {
+  function emit(chunks: T.Mesh<T.BufferGeometry, T.Material>[]) {
     const { geometry, material } = chunks[0]!;
     const draw = new T.InstancedMesh(geometry, material, chunks.length);
     draw.castShadow = draw.receiveShadow = !(material instanceof T.MeshBasicMaterial);
@@ -150,6 +151,23 @@ export function batch(root: T.Object3D) {
     });
     indexedRaycast(draw);
     root.add(draw);
+  }
+  for (const chunks of sets.values()) {
+    // Leave small batches intact to limit extra draw calls.
+    if (!cellSize || chunks.length < 512) {
+      emit(chunks);
+      continue;
+    }
+    const position = new T.Vector3();
+    const cells = new Map<string, typeof chunks>();
+    for (const mesh of chunks) {
+      position.setFromMatrixPosition(mesh.matrixWorld).applyMatrix4(inverse);
+      const key = Math.floor(position.x / cellSize) + ',' + Math.floor(position.z / cellSize);
+      const cell = cells.get(key);
+      if (cell) cell.push(mesh);
+      else cells.set(key, [mesh]);
+    }
+    for (const cell of cells.values()) emit(cell);
   }
 }
 

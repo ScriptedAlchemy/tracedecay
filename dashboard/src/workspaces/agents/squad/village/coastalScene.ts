@@ -69,7 +69,7 @@ function district(scene: T.Scene, front: Frontage, seed: number, ready: (availab
   cottage.rotation.y = -Math.PI / 2;
   buildHome(cottage, 'cottage', seed, 0, false);
   lamplight(town, shop, 1);
-  batch(town);
+  batch(town, 12);
   return { shop, flow, streets: coastalStreets(scene, seed, paving, ready, kit) };
 }
 

@@ -432,7 +432,7 @@ it('keeps all moored vessels in the default overlook on wide and narrow panels',
 it.each([17, 116, 9041, 13773])('keeps the tracking camera clear of the garden between hilltop doors and distant streets at seed %i', seed => {
   const garden = new Group();
   springGarden(garden, seed);
-  batch(garden);
+  batch(garden, 12);
   garden.updateMatrixWorld(true);
   const camera = new PerspectiveCamera(55, 1.6, .055, 145);
   const ray = new Raycaster();

@@ -128,7 +128,8 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   const shop = originSite ? group(chart.root, originSite.gate.x, originSite.gate.y, originSite.gate.z) : undefined;
   shop?.scale.setScalar(unit);
   lamplight(chart.buildings, shop, unit);
-  batch(chart.buildings);
+  // Once the walker crosses a bridge, the entire previous lot can leave the view.
+  for (const { lot } of chart.sites.values()) batch(lot);
   batch(garden);
 
   // Only actual graph neighbours with a fully grounded physical route can be
