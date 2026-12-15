@@ -92,6 +92,8 @@ export function GuidedWalk({
   const rememberGate = useRef(village.rememberGate);
   useLayoutEffect(() => { rememberGate.current = village.rememberGate; });
   const tracking = useRef(driver);
+  const passage = useRef(village.enterRegion);
+  useLayoutEffect(() => { passage.current = village.enterRegion; });
   const walking = useRef(region);
   useLayoutEffect(() => { tracking.current = driver; walking.current = region; });
   const motion = useRef<{ course: NonNullable<typeof course>; sample: NonNullable<ReturnType<typeof walkCourse>>;
@@ -226,7 +228,27 @@ export function GuidedWalk({
     function release(event: PointerEvent) {
       if (event.pointerId === drag.current?.id) drag.current = undefined;
     }
+    // A brief stop leaves time to read the sign or release forward at the gate.
+    // Continuing on foot may survey a street, but never changes the host workspace.
+    let hold: number | undefined;
+    function cancelHold() {
+      win.clearTimeout(hold);
+      hold = undefined;
+    }
+    function continueThroughGate() {
+      if (!passage.current?.(road.path)) return;
+      hold = win.setTimeout(() => {
+        hold = undefined;
+        if (pressed.size !== 1 || !pressed.has('ArrowUp') || doc.hidden ||
+            !visible.current || !target.contains(doc.activeElement)) return;
+        const door = passage.current?.(road.path);
+        if (!door || !walking.current) return;
+        stop();
+        void walking.current.enter(door.project, door.directory);
+      }, 650);
+    }
     function cancelFrame() {
+      cancelHold();
       if (frame !== undefined) win.cancelAnimationFrame(frame);
       frame = undefined;
     }
@@ -261,6 +283,7 @@ export function GuidedWalk({
         next = advance(road, next, forward, right, ms / 1000);
       }
       last = now;
+      if (forward > 0 && !right && next.distance === road.length) continueThroughGate();
       if (next === pose) return;
       phase += Math.hypot(next.distance - pose.distance, next.side - pose.side) * 135;
       const turn = turnAt.current;
@@ -288,6 +311,7 @@ export function GuidedWalk({
       travelFrame = undefined;
     }
     interrupt.current = () => {
+      cancelHold();
       bookmark.manual = true;
       cancelTravel();
       motion.current = undefined;
@@ -329,6 +353,7 @@ export function GuidedWalk({
     move.current = (key, down, source = -1) => {
       if (!down) {
         if (!releaseKey(key, source)) return;
+        if (key === 'ArrowUp') cancelHold();
         if (!pressed.size) stop();
         else if (frame === undefined) {
           last = win.performance.now();
@@ -632,7 +657,8 @@ export function GuidedWalk({
           ))}
         </div>
         <div className="td-walk-hint">
-          {destination ? '↓ Take the turning · ↑ Continue' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
+          {destination ? '↓ Take the turning · ↑ Continue' : view.zone === 'Gate' && village.enterRegion?.(view.path)
+            ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>
         <div className="td-walk-views" role="group" aria-label="Viewpoints">
           {(['harbor', 'overlook'] as const).map((camera) => (
