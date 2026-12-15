@@ -123,6 +123,16 @@ function canonicalSymbol(checker, symbol) {
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
+function throughTypes(checker, symbol) {
+  const seen = new Set();
+  while (symbol && symbol.flags & ts.SymbolFlags.Alias && !seen.has(symbol)) {
+    if (symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return true;
+    seen.add(symbol);
+    symbol = checker.getImmediateAliasedSymbol(symbol);
+  }
+  return false;
+}
+
 function scopeName(node) {
   if (ts.isClassLike(node) || ts.isModuleDeclaration(node)) {
     return node.name ? displayName(node.name) : parentAnchor(node) ?? '<anonymous class>';
@@ -212,9 +222,10 @@ function moduleStep(node, checker) {
   }
   if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) {
     const raw = checker.getSymbolAtLocation(node.expression);
-    if (raw?.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
+    if (throughTypes(checker, raw)) return false;
     const symbol = canonicalSymbol(checker, raw);
-    if (symbol && (symbol.flags & ts.SymbolFlags.Type) && !(symbol.flags & ts.SymbolFlags.Value)) return false;
+    const erased = ts.SymbolFlags.Type | ts.SymbolFlags.NamespaceModule;
+    if (symbol && (symbol.flags & erased) && !(symbol.flags & ts.SymbolFlags.Value)) return false;
   }
   if (ts.isClassDeclaration(node)) {
     return ts.getDecorators(node)?.length || node.heritageClauses?.some(clause => clause.token === ts.SyntaxKind.ExtendsKeyword) ||
@@ -297,18 +308,9 @@ function callBinding(node, checker, records, reassigned, malformed) {
     lookup = key;
   }
   const raw = checker.getSymbolAtLocation(lookup);
-  const throughTypes = symbol => {
-    const seen = new Set();
-    while (symbol && symbol.flags & ts.SymbolFlags.Alias && !seen.has(symbol)) {
-      if (symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return true;
-      seen.add(symbol);
-      symbol = checker.getImmediateAliasedSymbol(symbol);
-    }
-    return false;
-  };
   const receiver = ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)
     ? checker.getSymbolAtLocation(expr.expression) : undefined;
-  if (throughTypes(raw) || throughTypes(receiver)) return { binding: 'unresolved' };
+  if (throughTypes(checker, raw) || throughTypes(checker, receiver)) return { binding: 'unresolved' };
   const symbol = canonicalSymbol(checker, raw);
   const candidates = new Set();
   let mutable = reassigned.has(symbol);

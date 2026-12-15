@@ -180,6 +180,24 @@ export { start as default };`;
   findOperation(partial, 'unknown', 'initialize?.()');
 });
 
+test('omits default exports erased through type-only re-exports', () => {
+  const result = program(
+    { path: 'src/task.ts', text: 'export class Task {}' },
+    { path: 'src/types.ts', text: "export type { Task } from './task.js';" },
+    { path: 'src/entry.ts', text: "import { Task } from './types.js'; export default Task;" },
+  );
+  assert.deepEqual(findFile(result, 'src/entry.ts').definitions, []);
+});
+
+test('distinguishes erased namespaces from runtime values in default exports', () => {
+  const result = program(
+    { path: 'types.ts', text: 'namespace Options { export type Key = string } export default Options;' },
+    { path: 'value.ts', text: 'declare const setting: string; export default setting;' },
+  );
+  assert.deepEqual(findFile(result, 'types.ts').definitions, []);
+  findOperation(findDefinition(findFile(result, 'value.ts'), '<module>'), 'read', 'setting');
+});
+
 test('indexes both cache paths and follows only declarations the compiler can identify', () => {
   const result = program(remote, { path: 'src/acquire.ts', text: fixture });
   assertGraph(result);
