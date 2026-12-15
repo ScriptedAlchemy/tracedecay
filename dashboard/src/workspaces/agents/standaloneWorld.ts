@@ -162,12 +162,8 @@ async function readCatalog(scope: ProjectScope, directory: string, signal: Abort
   return catalog!;
 }
 
-async function readFile(scope: ProjectScope, catalog: Catalog, path: string, source: boolean, signal: AbortSignal) {
-  const row = catalog.files.get(path);
-  if (!row || row.disposition !== 'present') {
-    throw new Error(row ? 'Source unavailable for this file (' + row.disposition + ').' : 'File absent from the directory.');
-  }
-  const params = new URLSearchParams({ path, include_source: String(source) });
+async function readFile(scope: ProjectScope, catalog: Catalog, row: VerifiedDirectoryFileV1, source: boolean, signal: AbortSignal) {
+  const params = new URLSearchParams({ path: row.path, include_source: String(source) });
   const result = await fetchEnvelope(scopedUrl(scope, fileRoute) + '?' + params,
     VerifiedFileSchema, { signal, cache: 'no-store' });
   signal.throwIfAborted();
@@ -175,11 +171,16 @@ async function readFile(scope: ProjectScope, catalog: Catalog, path: string, sou
   if (envelope.payload.status !== 'measured') throw new Error(envelope.payload.detail);
   const file = envelope.payload.measurement;
   checkIdentity(envelope, file, catalog);
-  if (file.path !== path || file.file_occurrence_id !== row.file_occurrence_id ||
-      file.content_digest !== row.content_digest || (source && file.source === null)) {
+  if (file.path !== row.path || file.file_occurrence_id !== row.file_occurrence_id ||
+      file.content_digest !== row.content_digest) {
     throw new Error('The file no longer matches the verified directory.');
   }
   return { file, limitations: envelope.coverage.omission_reasons };
+}
+
+async function sourceDigest(source: string) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+  return 'sha256:' + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function projectGraph(catalog: Catalog, files: VerifiedFileMeasurementV1[], limitations: Set<string>): RepositoryGraph {
@@ -278,23 +279,23 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
       const files: VerifiedFileMeasurementV1[] = [];
       const limitations = new Set<string>();
       if (catalog.truncated) limitations.add('Only the first part of this directory is listed.');
-      const selected = new Set<string>();
+      const selected = new Set<VerifiedDirectoryFileV1>();
       for (const path of new Set(query.paths.slice(0, surveySize))) {
         let count = 0;
         for (const file of catalog.files.values()) {
           if (file.path !== path && !file.path.startsWith(path + '/')) continue;
           if (file.disposition !== 'present') {
             limitations.add('Some files have no indexed symbols.');
-          } else if (++count <= graphFilesPerPlot) selected.add(file.path);
+          } else if (++count <= graphFilesPerPlot) selected.add(file);
           else {
             limitations.add('Only some files in each directory were checked for calls.');
             break;
           }
         }
       }
-      const paths = [...selected];
-      for (let start = 0; start < paths.length; start += 4) {
-        const group = await Promise.all(paths.slice(start, start + 4).map(path => readFile(scope, catalog, path, false, signal)));
+      const rows = [...selected];
+      for (let start = 0; start < rows.length; start += 4) {
+        const group = await Promise.all(rows.slice(start, start + 4).map(row => readFile(scope, catalog, row, false, signal)));
         signal.throwIfAborted();
         if (catalog !== current) throw new Error('Directory changed while checking connections.');
         for (const item of group) {
@@ -316,25 +317,32 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
       if (!row || row.disposition !== 'present') {
         throw new Error(row ? 'Source unavailable for this file (' + row.disposition + ').' : 'File absent from the directory.');
       }
+      let file, limitations;
       try {
-        const { file, limitations } = await readFile(scope, catalog, query.path, true, signal);
+        ({ file, limitations } = await readFile(scope, catalog, row, true, signal));
+        if (file.source === null || await sourceDigest(file.source) !== row.content_digest) {
+          throw new Error('Source bytes no longer match the verified directory.');
+        }
         signal.throwIfAborted();
-        if (catalog !== current || file.source === null) throw new Error('Source changed during the read.');
-        return {
-          path: file.path, digest: file.content_digest, generation: file.graph_generation,
-          source: file.source, limitations,
-          symbols: file.symbols.map(symbol => ({
-            id: symbol.identity, occurrence: symbol.occurrence_id,
-            name: symbol.qualified_name, kind: symbol.kind,
-            // The graph counts rows from zero. SourceDirectory shows one-based, inclusive lines.
-            line: symbol.start_line + 1, endLine: symbol.start_line + symbol.line_span,
-          })),
-        };
+        if (catalog !== current) throw new Error('Source changed during the read.');
       } catch (error) {
         signal.throwIfAborted();
         if (catalog === current) current = undefined;
         throw new SourceVerificationError(error instanceof Error ? error.message : 'Unable to verify source.');
       }
+      if (file.source.includes('\0')) throw new Error('Files containing NUL bytes cannot be displayed as text.');
+      const unlocated = file.unresolved_calls.length > 0 || file.calls.some(call => !call.target_path);
+      return {
+        path: file.path, digest: file.content_digest, generation: file.graph_generation,
+        source: file.source,
+        limitations: unlocated ? [...limitations, 'Some call targets have no verified location in this checkout.'] : limitations,
+        symbols: file.symbols.map(symbol => ({
+          id: symbol.identity, occurrence: symbol.occurrence_id,
+          name: symbol.qualified_name, kind: symbol.kind,
+          // The graph counts rows from zero. SourceDirectory shows one-based, inclusive lines.
+          line: symbol.start_line + 1, endLine: symbol.start_line + symbol.line_span,
+        })),
+      };
     },
   } satisfies ProjectWork;
 }
