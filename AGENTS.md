@@ -49,6 +49,20 @@ unauthorized external action after completing independent, authorized work.
   staging when it finishes; it must not leave a recoverable old copy behind.
   Never delete the sole active durable copy under the guise of this cleanup.
 
+## Bramblewick
+
+Never assign visual work to a Seed model, including Doubao Seed. This covers
+design, layout, rendering code, animation, Blender assets, image capture and
+visual review. Check the resolved model before delegating, including aliases
+and fallbacks. Pass this rule to every subagent. Split mixed tasks first.
+Seed models may handle only the clearly nonvisual part.
+
+Read [the world geometry and navigation rules](dashboard/src/workspaces/agents/squad/AGENTS.md)
+before changing the world, graph projection, repository survey, assets or T3
+integration. One connected world uses the same addresses and geometry for
+overview and play. Ownership anchors each place. Keep verified code links,
+pedestrian routes, recorded execution and agent activity distinct.
+
 ## Layout
 
 - The repository root is a **virtual workspace**. It has no package of its
