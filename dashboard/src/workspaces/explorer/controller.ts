@@ -343,9 +343,17 @@ export function useExplorerController(): ExplorerController {
     const laneRows = new Map<LaneId, readonly Hit[]>(
       lanes.map((lane) => {
         const rows = laneHits(lane);
+        // Message and summary ids can repeat across providers. Keep every
+        // occurrence independently pickable without using its rank for Back.
+        const ids = new Set<string>();
+        const unique = rows.map((hit, index) => {
+          if (ids.has(hit.key)) return { ...hit, key: `occurrence:${index}:${hit.key}` };
+          ids.add(hit.key);
+          return hit;
+        });
         return [
           lane.lane,
-          facet && facet.lane === lane.lane ? rows.filter((hit) => hit.facet === facet.value) : rows,
+          facet && facet.lane === lane.lane ? unique.filter((hit) => hit.facet === facet.value) : unique,
         ];
       }),
     );
@@ -399,10 +407,10 @@ export function useExplorerController(): ExplorerController {
   useEffect(() => {
     if (lastRequestScope.current === requestScope) return;
     lastRequestScope.current = requestScope;
-    if (submitted === '') return;
     setSelected(null);
     setPeeked(null);
-    dispatch(submitted);
+    setFacet(null);
+    if (submitted !== '') dispatch(submitted);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestScope]);
 
@@ -454,8 +462,10 @@ export function useExplorerController(): ExplorerController {
       : undefined,
     laneFilter,
     facet,
-    selected,
-    peeked,
+    // Never briefly open a transcript from the previous scope while the
+    // scope-change effect above retires its request and clears selection.
+    selected: lastRequestScope.current === requestScope ? selected : null,
+    peeked: lastRequestScope.current === requestScope ? peeked : null,
     setQuery,
     submit: (value) => {
       const nextQuery = (value ?? query).trim();

@@ -10,7 +10,7 @@ fn entry_script(html: &str) -> String {
 }
 
 #[test]
-fn dashboard_root_serves_the_embedded_single_app_bundle() {
+fn dashboard_root_serves_the_installed_app_bundle() {
     let runtime = create_runtime();
     runtime.block_on(async {
         let fixture = start_dashboard_fixture_without_memory().await;
@@ -19,7 +19,7 @@ fn dashboard_root_serves_the_embedded_single_app_bundle() {
         let mut index_response = agent
             .get(&format!("{}/", fixture.base_url))
             .call()
-            .expect("embedded dashboard index should be served");
+            .expect("installed dashboard index should be served");
         assert_eq!(index_response.status().as_u16(), 200);
         assert_eq!(
             index_response
@@ -31,7 +31,7 @@ fn dashboard_root_serves_the_embedded_single_app_bundle() {
         let index = index_response
             .body_mut()
             .read_to_string()
-            .expect("embedded dashboard index should be readable");
+            .expect("installed dashboard index should be readable");
         assert!(index.contains("<title>TraceDecay</title>"), "{index}");
         assert!(
             !index.contains("rebuild in progress"),
@@ -42,7 +42,7 @@ fn dashboard_root_serves_the_embedded_single_app_bundle() {
         let mut script_response = agent
             .get(&format!("{}{}", fixture.base_url, script))
             .call()
-            .expect("embedded dashboard entry script should be served");
+            .expect("installed dashboard entry script should be served");
         assert_eq!(script_response.status().as_u16(), 200);
         assert_eq!(
             script_response
@@ -54,25 +54,25 @@ fn dashboard_root_serves_the_embedded_single_app_bundle() {
         let script_body = script_response
             .body_mut()
             .read_to_string()
-            .expect("embedded dashboard entry script should be readable");
-        // The suite serves the fixture bundle byte-exact; production
-        // bundle-size and placeholder guards live with the CLI build script's
-        // manifest validation and the product-runtime provider validation.
-        let fixture_script = tracedecay_project::product_runtime::FIXTURE_DASHBOARD_ASSETS
-            .assets
-            .iter()
-            .find(|asset| asset.path == "static/js/index.fixture.js")
-            .unwrap_or_else(|| panic!("fixture bundle must carry its entry script"));
+            .expect("installed dashboard entry script should be readable");
+        let profile = tempfile::tempdir().expect("isolated dashboard package profile");
+        let package_dir = crate::dashboard_package::install_dashboard_package(profile.path());
+        let installed_script = std::fs::read(
+            package_dir
+                .join("app-dist")
+                .join(script.trim_start_matches('/')),
+        )
+        .expect("the installed package carries its entry script");
         assert_eq!(
             script_body.as_bytes(),
-            fixture_script.contents,
+            installed_script.as_slice(),
             "entry script must serve the mounted bundle byte-exact"
         );
 
         let mut deep_link_response = agent
             .get(&format!("{}/delivery", fixture.base_url))
             .call()
-            .expect("SPA deep link should return the embedded index");
+            .expect("SPA deep link should return the installed index");
         assert_eq!(deep_link_response.status().as_u16(), 200);
         assert_eq!(
             deep_link_response

@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tracedecay_api::{DASHBOARD_PACKAGE_NAME, DashboardAssets, static_dashboard_router};
 use tracedecay_contracts::retrieval::{
     DashboardActionV1, DashboardBoundV1, DashboardResultV1, DashboardSurfaceRequestV1,
 };
@@ -33,7 +34,7 @@ use tracedecay_daemon_service::{ProjectRuntimePublicationStateV1, ProjectRuntime
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_project::project::TraceDecay;
-use tracedecay_runtime_core::native_runtime::{NativeTask, NativeTaskOutcome};
+use tracedecay_runtime_core::native_runtime::{self, NativeTask, NativeTaskOutcome};
 
 use tracedecay_mcp::handlers::dashboard_lcm::DashboardLcmReadAdapter;
 
@@ -967,6 +968,32 @@ pub(super) async fn compute_dashboard(
                     "retained dashboard project server resolved a different root",
                 ));
             }
+            let product_runtime = tracedecay_project::product_runtime::product_runtime()?;
+            let profile_data_dir = daemon_profile
+                .as_ref()
+                .ok_or_else(|| TraceDecayError::Config {
+                    message: "the serving dashboard profile is unavailable".to_owned(),
+                })?
+                .data_dir()
+                .to_path_buf();
+            let release_version = product_runtime.release_version();
+            let assets = native_runtime::spawn_blocking(move || {
+                DashboardAssets::load(&profile_data_dir, release_version).map_err(|error| {
+                    let prefix = profile_data_dir.join("dashboard");
+                    TraceDecayError::project_route(
+                        error.code(),
+                        false,
+                        format!(
+                            "{error}. Install {DASHBOARD_PACKAGE_NAME}@{release_version} from the matching release archive with npm install --offline --ignore-scripts --prefix '{}' ./tracedecay-dashboard.tgz",
+                            prefix.to_string_lossy().replace('\'', "'\\''")
+                        ),
+                    )
+                })
+            })
+            .await
+            .map_err(|error| TraceDecayError::Config {
+                message: format!("dashboard package loading failed: {error}"),
+            })??;
             let retained_cg = Arc::new(tracedecay_project::dashboard::dashboard_project_context(
                 &retained_graph,
                 daemon_profile.as_ref(),
@@ -1086,9 +1113,6 @@ pub(super) async fn compute_dashboard(
                 Arc::new(adapter) as Arc<dyn tracedecay_dashboard_api::DashboardDeliveryReadPortV1>
             });
             tracedecay_agent_hosts::hooks::install_hook_readiness_projection()?;
-            // One fetch covers the served bundle and the advertised build
-            // version; both come from the registered product runtime.
-            let product_runtime = tracedecay_project::product_runtime::product_runtime()?;
             let state = build_state_with_automation_reconciler(
                 retained_cg.clone(),
                 DashboardStateCompositionV1 {
@@ -1127,12 +1151,7 @@ pub(super) async fn compute_dashboard(
             )
             .await?;
 
-            let app = router(
-                retained_cg.as_ref(),
-                state,
-                tracedecay_api::static_dashboard_router(product_runtime.dashboard()),
-            )
-            .await?;
+            let app = router(retained_cg.as_ref(), state, static_dashboard_router(assets)).await?;
             let (listener, addr) = bind_dashboard(&host, port).await?;
             let access = tracedecay_dashboard_api::DashboardAccessToken::mint()?;
             let url = access.launch_url(addr);

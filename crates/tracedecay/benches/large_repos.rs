@@ -16,6 +16,8 @@
 
 #![allow(clippy::too_many_lines)]
 mod coverage;
+#[path = "../tests/common/dashboard_package.rs"]
+mod dashboard_package;
 mod queries;
 mod repos;
 
@@ -1742,6 +1744,7 @@ fn bench_all(c: &mut Criterion) {
         }
     };
 
+    dashboard_package::install_dashboard_package(harness.profile_root());
     let mut harness = harness;
     let mut prepared: Vec<RepoBench> = Vec::new();
     for (repo, dir) in repos {

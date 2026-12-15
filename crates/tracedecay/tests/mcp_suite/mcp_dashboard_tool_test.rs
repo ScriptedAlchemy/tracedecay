@@ -25,8 +25,18 @@ pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_
 
 async fn dashboard_refusal(
     fixture: &crate::support::ProductionCompositionFixture,
-    mut arguments: Value,
+    arguments: Value,
 ) -> String {
+    dashboard_problem(fixture, arguments).await["message"]
+        .as_str()
+        .expect("problem message")
+        .to_owned()
+}
+
+async fn dashboard_problem(
+    fixture: &crate::support::ProductionCompositionFixture,
+    mut arguments: Value,
+) -> Value {
     arguments["format"] = json!("json");
     let response = fixture
         .harness
@@ -38,10 +48,7 @@ async fn dashboard_refusal(
     let envelope: Value =
         serde_json::from_str(result["content"][0]["text"].as_str().expect("refusal text"))
             .expect("problem envelope JSON");
-    envelope["problem"]["message"]
-        .as_str()
-        .expect("problem message")
-        .to_owned()
+    envelope["problem"].clone()
 }
 
 // Multi-thread runtime: the blocking ureq probe must not starve the spawned
@@ -54,6 +61,19 @@ async fn tracedecay_dashboard_tool_refuses_without_starting() {
         .harness
         .server(&fixture.project_root)
         .expect("production project server");
+
+    let missing = dashboard_problem(&fixture, json!({ "port": 0 })).await;
+    assert_eq!(
+        missing["diagnostic"]["code"], "dashboard_missing",
+        "{missing}"
+    );
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("@tracedecay/dashboard@"),
+        "{missing}"
+    );
 
     let wildcard = dashboard_refusal(&fixture, json!({ "host": "0.0.0.0", "port": 0 })).await;
     assert!(
@@ -80,6 +100,7 @@ async fn tracedecay_dashboard_tool_refuses_without_starting() {
 async fn tracedecay_dashboard_tool_starts_and_returns_url_and_serves_capabilities() {
     let _guard = TEST_LOCK.lock().await;
     let fixture = production_composition_fixture().await;
+    crate::dashboard_package::install_dashboard_package(fixture.harness.profile_root());
     let server = fixture
         .harness
         .server(&fixture.project_root)
@@ -197,6 +218,7 @@ async fn tracedecay_dashboard_tool_starts_and_returns_url_and_serves_capabilitie
 async fn tracedecay_dashboard_mount_uses_daemon_operation_authority() {
     let _guard = TEST_LOCK.lock().await;
     let fixture = production_composition_fixture().await;
+    crate::dashboard_package::install_dashboard_package(fixture.harness.profile_root());
     let server = fixture
         .harness
         .server(&fixture.project_root)
@@ -319,6 +341,7 @@ async fn tracedecay_dashboard_mount_uses_daemon_operation_authority() {
 async fn tracedecay_dashboard_tool_is_idempotent_and_supports_stop() {
     let _guard = TEST_LOCK.lock().await;
     let fixture = production_composition_fixture().await;
+    crate::dashboard_package::install_dashboard_package(fixture.harness.profile_root());
     let server = fixture
         .harness
         .server(&fixture.project_root)

@@ -7,6 +7,8 @@
 #![allow(clippy::too_many_lines)]
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/dashboard_package.rs"]
+mod dashboard_package;
 
 mod advisory_runtime_acceptance;
 mod application_production_reachability;

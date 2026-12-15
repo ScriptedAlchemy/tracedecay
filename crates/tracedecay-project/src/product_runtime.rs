@@ -1,19 +1,6 @@
-//! Process-wide product runtime: release version, exact source provenance,
-//! and the embedded dashboard bundle.
-//!
-//! The composition library does not generate these values. The shipping
-//! binary crate is the sole generator of the dashboard bundle and of the
-//! commit identity it was compiled from, and it hands them to this crate
-//! through one strict, validated, set-once registration at process start.
-//! A build with no provenance no longer exists: the generating binary fails
-//! to build without it, and a process that never registered answers every
-//! read with the typed [`ProductRuntimeError::MissingProvider`] state.
+//! Process-wide registration of the product release and exact source provenance.
 
 use std::sync::OnceLock;
-
-use tracedecay_api::StaticDashboardAssets;
-#[cfg(any(test, feature = "test-helpers"))]
-use tracedecay_api::{StaticAssetEncoding, StaticDashboardAsset};
 
 use crate::version::PACKAGE_VERSION;
 
@@ -33,7 +20,6 @@ pub struct ProductRuntimeProvider {
     /// library it registers into are always built from one workspace.
     pub release_version: &'static str,
     pub source: ProductSourceProvenance,
-    pub dashboard: StaticDashboardAssets,
 }
 
 /// Typed states of the product runtime registration.
@@ -79,10 +65,6 @@ impl RegisteredProductRuntime {
         self.provider.source
     }
 
-    pub fn dashboard(&self) -> StaticDashboardAssets {
-        self.provider.dashboard
-    }
-
     /// `"{release_version}+{full_sha}"`, plus `".dirty"` when the source
     /// worktree was dirty. `SemVer` build metadata never changes precedence,
     /// so this always compares equal to [`PACKAGE_VERSION`] for ordering.
@@ -119,31 +101,6 @@ fn validated(
             "full_sha {:?} must be exactly 40 ASCII lowercase hex characters",
             provider.source.full_sha
         )));
-    }
-    if provider.dashboard.assets.is_empty() {
-        return Err(invalid("dashboard bundle has no assets".to_owned()));
-    }
-    let mut seen_paths = std::collections::BTreeSet::new();
-    for asset in provider.dashboard.assets {
-        if asset.path.is_empty() {
-            return Err(invalid(
-                "dashboard bundle contains an asset with an empty path".to_owned(),
-            ));
-        }
-        if !seen_paths.insert(asset.path) {
-            return Err(invalid(format!(
-                "dashboard bundle contains duplicate asset path {:?}",
-                asset.path
-            )));
-        }
-    }
-    if !seen_paths.contains("index.html") {
-        return Err(invalid(
-            "dashboard bundle has no \"index.html\" asset".to_owned(),
-        ));
-    }
-    if provider.dashboard.cache_tag.is_empty() {
-        return Err(invalid("dashboard bundle cache_tag is empty".to_owned()));
     }
     let build_version = compose_build_version(
         provider.release_version,
@@ -191,30 +148,6 @@ pub fn product_runtime() -> Result<&'static RegisteredProductRuntime, ProductRun
     runtime_in(&PRODUCT_RUNTIME)
 }
 
-/// Canonical fixture dashboard bundle for tests and integration harnesses.
-///
-/// Shaped like a real Rsbuild dist, a titled index that names its
-/// `/static/js/index.*` entry script, so suite assertions about entry-script
-/// serving and SPA fall-through stay falsifiable against the fixture.
-#[cfg(any(test, feature = "test-helpers"))]
-pub const FIXTURE_DASHBOARD_ASSETS: StaticDashboardAssets = StaticDashboardAssets {
-    assets: &[
-        StaticDashboardAsset {
-            path: "index.html",
-            contents: b"<!doctype html><html><head><title>TraceDecay</title></head><body><script src=\"/static/js/index.fixture.js\"></script>TraceDecay fixture dashboard</body></html>",
-            content_type: "text/html; charset=utf-8",
-            encoding: StaticAssetEncoding::Identity,
-        },
-        StaticDashboardAsset {
-            path: "static/js/index.fixture.js",
-            contents: b"console.log('tracedecay fixture bundle')",
-            content_type: "application/javascript",
-            encoding: StaticAssetEncoding::Identity,
-        },
-    ],
-    cache_tag: "fixture-bundle-1",
-};
-
 #[cfg(any(test, feature = "test-helpers"))]
 const FIXTURE_FULL_SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -225,7 +158,6 @@ const FIXTURE_PROVIDER: ProductRuntimeProvider = ProductRuntimeProvider {
         full_sha: FIXTURE_FULL_SHA,
         dirty: false,
     },
-    dashboard: FIXTURE_DASHBOARD_ASSETS,
 };
 
 /// Get-or-init of the global slot with the canonical fixture provider.
@@ -251,8 +183,6 @@ pub fn register_fixture_product_runtime() -> &'static RegisteredProductRuntime {
 mod tests {
     use std::sync::OnceLock;
 
-    use tracedecay_api::{StaticAssetEncoding, StaticDashboardAsset, StaticDashboardAssets};
-
     use super::{
         ProductRuntimeError, ProductRuntimeProvider, ProductSourceProvenance,
         compose_build_version, register_in, runtime_in,
@@ -261,24 +191,6 @@ mod tests {
 
     const VALID_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    const VALID_ASSETS: StaticDashboardAssets = StaticDashboardAssets {
-        assets: &[
-            StaticDashboardAsset {
-                path: "index.html",
-                contents: b"<html>bundle</html>",
-                content_type: "text/html; charset=utf-8",
-                encoding: StaticAssetEncoding::Identity,
-            },
-            StaticDashboardAsset {
-                path: "static/app.0123abcd.js",
-                contents: b"console.log('bundle')",
-                content_type: "application/javascript",
-                encoding: StaticAssetEncoding::Identity,
-            },
-        ],
-        cache_tag: "bundle-tag-1",
-    };
-
     fn valid_provider() -> ProductRuntimeProvider {
         ProductRuntimeProvider {
             release_version: PACKAGE_VERSION,
@@ -286,7 +198,6 @@ mod tests {
                 full_sha: VALID_SHA,
                 dirty: false,
             },
-            dashboard: VALID_ASSETS,
         }
     }
 
@@ -360,98 +271,6 @@ mod tests {
             let reason = invalid_reason(register_in(&slot, provider));
             assert!(reason.contains("40 ASCII lowercase hex"), "{sha}: {reason}");
         }
-    }
-
-    #[test]
-    fn an_empty_dashboard_bundle_is_rejected() {
-        let slot = OnceLock::new();
-        let mut provider = valid_provider();
-        provider.dashboard = StaticDashboardAssets {
-            assets: &[],
-            cache_tag: "bundle-tag-1",
-        };
-        let reason = invalid_reason(register_in(&slot, provider));
-        assert!(reason.contains("no assets"), "{reason}");
-    }
-
-    #[test]
-    fn an_empty_asset_path_is_rejected() {
-        let slot = OnceLock::new();
-        let mut provider = valid_provider();
-        provider.dashboard = StaticDashboardAssets {
-            assets: &[
-                StaticDashboardAsset {
-                    path: "index.html",
-                    contents: b"<html></html>",
-                    content_type: "text/html; charset=utf-8",
-                    encoding: StaticAssetEncoding::Identity,
-                },
-                StaticDashboardAsset {
-                    path: "",
-                    contents: b"",
-                    content_type: "application/octet-stream",
-                    encoding: StaticAssetEncoding::Identity,
-                },
-            ],
-            cache_tag: "bundle-tag-1",
-        };
-        let reason = invalid_reason(register_in(&slot, provider));
-        assert!(reason.contains("empty path"), "{reason}");
-    }
-
-    #[test]
-    fn a_duplicate_asset_path_is_rejected_and_named() {
-        let slot = OnceLock::new();
-        let mut provider = valid_provider();
-        provider.dashboard = StaticDashboardAssets {
-            assets: &[
-                StaticDashboardAsset {
-                    path: "index.html",
-                    contents: b"<html>one</html>",
-                    content_type: "text/html; charset=utf-8",
-                    encoding: StaticAssetEncoding::Identity,
-                },
-                StaticDashboardAsset {
-                    path: "index.html",
-                    contents: b"<html>two</html>",
-                    content_type: "text/html; charset=utf-8",
-                    encoding: StaticAssetEncoding::Identity,
-                },
-            ],
-            cache_tag: "bundle-tag-1",
-        };
-        let reason = invalid_reason(register_in(&slot, provider));
-        assert!(reason.contains("duplicate asset path"), "{reason}");
-        assert!(reason.contains("index.html"), "{reason}");
-    }
-
-    #[test]
-    fn a_bundle_without_index_html_is_rejected() {
-        let slot = OnceLock::new();
-        let mut provider = valid_provider();
-        provider.dashboard = StaticDashboardAssets {
-            assets: &[StaticDashboardAsset {
-                path: "static/app.0123abcd.js",
-                contents: b"console.log('bundle')",
-                content_type: "application/javascript",
-                encoding: StaticAssetEncoding::Identity,
-            }],
-            cache_tag: "bundle-tag-1",
-        };
-        let reason = invalid_reason(register_in(&slot, provider));
-        assert!(reason.contains("index.html"), "{reason}");
-    }
-
-    #[test]
-    fn an_empty_cache_tag_is_rejected() {
-        let slot = OnceLock::new();
-        let mut provider = valid_provider();
-        provider.dashboard = StaticDashboardAssets {
-            assets: VALID_ASSETS.assets,
-            cache_tag: "",
-        };
-        let reason = invalid_reason(register_in(&slot, provider));
-        assert!(reason.contains("cache_tag"), "{reason}");
     }
 
     #[test]

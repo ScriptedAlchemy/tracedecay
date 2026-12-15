@@ -3,39 +3,26 @@
  * Two-stage architecture: raw channel values live on :root and theme scopes;
  * the non-inline @theme in tailwind.css maps semantic tokens onto these
  * variables so runtime theme switching works (values are never baked at
- * build time). Components consume ONLY semantic tokens.
- *
- * Visual direction, "instrument": the surfaces are a machined bezel, not a
- * card deck. Neutral graphite panels carry almost no chroma so that the few
- * saturated tokens (accent = signal, state hues = condition) read as the only
- * colour in the frame. Rules are hairlines; corners are square; numbers are
- * monospaced and tabular. Colour never decorates. It reports.
- */
+ * build time). */
 
 :root {
-  /* ---- V2 night-glass palette (mockups/ui-concept-v2/DESIGN-SYSTEM.md) ----
-   *
-   * The lookbook's named constants, verbatim. They are the SOURCE of the dark
-   * theme: the `--raw-*` ramp below reads them, so the shipping shell and the
-   * concept authority cannot drift apart on a number. They do not change with
-   * `data-theme`, the light theme overrides the `--raw-*` layer, not these,
-   * and components never read them directly; they go through the semantic
-   * utilities like everything else. */
+  /* The shell uses cool enamel and warm paper. Optical fields keep their
+   * own dark surface ramp when the surrounding shell switches themes. */
   --night-void: oklch(0.045 0.012 272);
   --night-substrate: oklch(0.105 0.018 268);
   --night-well: oklch(0.118 0.004 262);
-  --night-face: oklch(0.145 0.003 260);
+  --night-face: oklch(0.158 0.023 239);
   --night-raised: oklch(0.228 0.004 260);
 
   --ink-primary: oklch(0.945 0.002 260);
   --ink-secondary: oklch(0.79 0.003 260);
   --ink-muted: oklch(0.685 0.004 260);
-  --edge-subtle: oklch(0.315 0.004 260);
-  --edge-strong: oklch(0.46 0.006 260);
+  --edge-subtle: oklch(0.341 0.03 231);
+  --edge-strong: oklch(0.5 0.032 231);
 
-  --signal-cyan: oklch(0.75 0.15 200);
+  --signal-cyan: oklch(0.831 0.135 182);
   --signal-cyan-hot: oklch(0.82 0.16 205);
-  --activity-amber: oklch(0.78 0.14 85);
+  --activity-amber: oklch(0.815 0.124 77);
   --state-ready: oklch(0.72 0.14 155);
   --state-danger: oklch(0.62 0.18 25);
   --state-violet: oklch(0.68 0.1 300);
@@ -45,24 +32,14 @@
   --grid-cell: 32px;
   --target-min: 44px;
 
-  /* ---- shell geometry (mockups/ui-concept-v2/NAVIGATION.md) ----
-   * The persistent regions have fixed CSS-pixel dimensions, named here so the
-   * rail, register and strip are sized from the same numbers the concept
-   * plates and their briefs use. Pixels, not rem: `html { font-size: 14px }`
-   * makes every rem-derived width land short of the number it was written
-   * for (a `w-48` rail rendered 168px against a 192px spec). */
+  /* Retained for the standalone workspace list. */
   --shell-rail: 192px;
   --shell-rail-compact: 48px;
-  --shell-register: 52px;
-  --shell-status: 32px;
 
-  /* ---- raw scales: dark is the default theme ----
-   * Chroma is deliberately near-zero on the surface ramp: an instrument face
-   * is grey so the lit segments mean something. */
   --raw-surface-0: var(--night-face);
-  --raw-surface-1: oklch(0.178 0.0035 260);
-  --raw-surface-2: oklch(0.215 0.004 260);
-  --raw-surface-3: oklch(0.262 0.0045 260);
+  --raw-surface-1: oklch(0.195 0.024 238);
+  --raw-surface-2: oklch(0.235 0.026 237);
+  --raw-surface-3: oklch(0.288 0.028 237);
   --raw-text-primary: var(--ink-primary);
   --raw-text-secondary: var(--ink-secondary);
   /* ≥4.5:1 on surface-0..3 for small text (axe color-contrast). */
@@ -284,10 +261,10 @@
 }
 
 [data-theme='light'] {
-  --raw-surface-0: oklch(0.985 0.001 260);
-  --raw-surface-1: oklch(0.962 0.0015 260);
-  --raw-surface-2: oklch(0.936 0.002 260);
-  --raw-surface-3: oklch(0.9 0.0025 260);
+  --raw-surface-0: oklch(0.978 0.008 90);
+  --raw-surface-1: oklch(0.958 0.009 90);
+  --raw-surface-2: oklch(0.932 0.012 85);
+  --raw-surface-3: oklch(0.895 0.014 84);
   --raw-text-primary: oklch(0.2 0.004 260);
   --raw-text-secondary: oklch(0.37 0.005 260);
   /* ≥4.5:1 on surface-0..3 for small text (axe color-contrast). */
@@ -369,9 +346,9 @@
   color-scheme: dark;
   color: var(--ink-primary);
   --raw-surface-0: var(--night-face);
-  --raw-surface-1: oklch(0.178 0.0035 260);
-  --raw-surface-2: oklch(0.215 0.004 260);
-  --raw-surface-3: oklch(0.262 0.0045 260);
+  --raw-surface-1: oklch(0.195 0.024 238);
+  --raw-surface-2: oklch(0.235 0.026 237);
+  --raw-surface-3: oklch(0.288 0.028 237);
   --raw-text-primary: var(--ink-primary);
   --raw-text-secondary: var(--ink-secondary);
   --raw-text-muted: var(--ink-muted);

@@ -21,6 +21,7 @@ export const LOOM_PARAMS = {
   session: 'loomSession',
   bareSession: 'loomBareSession',
   event: 'loomEvent',
+  stop: 'loomStop',
   window: 'loomWindow',
   collapsed: 'loomCollapsed',
   expanded: 'loomExpanded',

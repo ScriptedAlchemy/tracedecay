@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -265,6 +266,48 @@ describe('AgentsPage read coverage', () => {
     await screen.findByText(/scan stopped at its ceiling/);
     expect(authorityState('hierarchy')).toBe('partial');
     expect(screen.getByLabelText('Independent authorities').textContent).toMatch(/scan ceiling/);
+  });
+
+  it.each(['partial', 'stale'])('does not infer an empty store from a %s tree', async state => {
+    stubAnalytics({
+      usage: usageSummary({ message_count: 2 }),
+      diagnostics: diagnosticsPayload({ available: false }),
+      underused: underusedPayload(),
+      'subagent-tree': fixtureEnvelope(subagentTree({
+        nodes: [], sessions_read: 0, root_count: 0, edge_count: 0,
+      }), state),
+    });
+    renderAgents();
+    expect(await screen.findByText(/Current session coverage is incomplete/)).toBeTruthy();
+    expect(authorityState('hierarchy')).toBe(state);
+    expect(screen.queryByText(/empty store/i)).toBeNull();
+    expect(document.querySelector('[data-delegation-topology]')).toBeNull();
+  });
+
+  it('moves keyboard focus into a bundle and restores it when the bundle is folded', async () => {
+    const user = userEvent.setup();
+    const children = Array.from({ length: 9 }, (_, index) => treeNode({
+      session_id: `worker-${index}`, depth: 1, parent_session_id: 'root',
+      agent: 'Worker', link: 'linked', is_subagent: true,
+    }));
+    stubAnalytics({
+      usage: usageSummary({ message_count: 2 }),
+      diagnostics: diagnosticsPayload({ available: false }),
+      underused: underusedPayload(),
+      'subagent-tree': subagentTree({
+        nodes: [treeNode({ session_id: 'root', depth: 0, descendants: children.length }), ...children],
+        sessions_read: 10, root_count: 1, edge_count: 9, max_depth: 1,
+      }),
+    });
+    renderAgents();
+    const bundle = await screen.findByRole('button', { name: /^9 × Worker/ });
+    bundle.focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement?.getAttribute('aria-label')).toContain('codex session worker-0');
+    screen.getByRole('button', { name: /^Fold 9 × Worker/ }).focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^9 × Worker/ }));
+    expect(document.querySelector('[data-topology-selected]')).toBeNull();
   });
 
   it('bundles fan-out past the limit and opens a bundle on a reader\'s click', async () => {

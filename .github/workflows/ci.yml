@@ -379,7 +379,6 @@ jobs:
           bash tests/install_script_test.sh
           bash tests/release_pr_integrity_test.sh
           bash tests/dashboard_bundle_check_test.sh
-          bash tests/dashboard_digests_check_test.sh
 
       # Manifest edits that skip a gen_builds.py rerun leave stale BUILD
       # files; compare the committed files against a fresh generation.
@@ -969,12 +968,13 @@ jobs:
 
   # The configuration users actually receive: the release build of
   # `tracedecay-cli`, whose default features are `production`. It catches a
-  # break confined to the release graph (the mimalloc allocator, the embedded
-  # dashboard, opt-level 3). That build is the slowest job in a run and rarely
+  # break confined to the release graph (the mimalloc allocator, opt-level 3).
+  # That build is the slowest job in a run and rarely
   # fails where the debug jobs pass, so ordinary PRs skip it; every master
   # push and the release PR still run it before a release is cut. A skipped
   # job still satisfies the required check.
   shipped-cli:
+    needs: dashboard
     permissions:
       contents: read
       id-token: write
@@ -1031,6 +1031,20 @@ jobs:
           archive: tar.gz
           epoch: ${{ steps.packaging.outputs.epoch }}
 
+      - name: Download the standalone dashboard package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tracedecay-dashboard
+          path: dashboard-package
+          digest-mismatch: error
+
+      - name: Exercise the installed standalone dashboard
+        env:
+          TRACEDECAY_BIN: ${{ steps.cli.outputs.path }}
+        run: |
+          (cd dashboard-package && sha256sum -c tracedecay-dashboard.tgz.sha256)
+          bash tests/dashboard_package_installed_test.sh "$TRACEDECAY_BIN" dashboard-package/tracedecay-dashboard.tgz
+
       - name: Exercise shipped MCP and LSP transports
         shell: bash
         run: |
@@ -1069,7 +1083,7 @@ jobs:
         run: >-
           bazel test --config=ci --test_output=errors
           //dashboard:typecheck //dashboard:unit_test
-          //dashboard:bundle_sha256 //dashboard:bundle_determinism_test
+          //dashboard:bundle_determinism_test
           //sdks/typescript:typecheck
           //plugin/chatgpt-extension:typecheck
           //plugin/chatgpt-extension:adapter_test
@@ -1087,6 +1101,15 @@ jobs:
       # Keep this comparison in that same layout; Bazel's package paths change
       # bundler module IDs even when the source and dependency versions match.
       - uses: ./.github/actions/setup-pnpm
+
+      - name: Read the dashboard package version
+        id: dashboard-version
+        run: echo "tag=v$(cat version.txt)" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/package-dashboard
+        with:
+          tag: ${{ steps.dashboard-version.outputs.tag }}
+          verify-install: 'true'
 
       - name: Build TypeScript SDK for the embedded artifact check
         working-directory: sdks/typescript
@@ -1141,7 +1164,7 @@ jobs:
 
   hermes-integration:
     name: Hermes integration (stock)
-    needs: debug-cli
+    needs: [debug-cli, dashboard]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_hosts }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1161,6 +1184,13 @@ jobs:
           path: target/debug
       - name: Restore the executable bit the artifact store drops
         run: chmod +x target/debug/tracedecay
+
+      - name: Fetch the reviewed dashboard npm tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tracedecay-dashboard
+          path: dashboard-package
+          digest-mismatch: error
 
       - name: Clone stock Hermes at pinned ref
         run: |
@@ -1188,6 +1218,7 @@ jobs:
       - name: Run stock Hermes integration checks
         env:
           TRACEDECAY_BIN: ${{ github.workspace }}/target/debug/tracedecay
+          TRACEDECAY_DASHBOARD_TARBALL: ${{ github.workspace }}/dashboard-package/tracedecay-dashboard.tgz
           HERMES_UPSTREAM_DIR: ${{ runner.temp }}/hermes-upstream
         run: scripts/hermes_stock_integration.sh
 

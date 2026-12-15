@@ -809,9 +809,7 @@ async fn start_dashboard_fixture_seeded(
             tracedecay_dashboard_api::DashboardTestProjectGraphsV1::default(),
             endpoint,
             tracedecay_project::product_runtime::register_fixture_product_runtime().build_version(),
-            tracedecay_api::static_dashboard_router(
-                tracedecay_project::product_runtime::FIXTURE_DASHBOARD_ASSETS,
-            ),
+            crate::dashboard_api_support::dashboard_asset_router(),
             std::future::pending(),
         )
         .await

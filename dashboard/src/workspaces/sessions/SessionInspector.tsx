@@ -23,7 +23,7 @@
  * reasoning; the inspector names that absence once rather than leaving a
  * gap a reader might take for an omission.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   assertNever,
@@ -38,7 +38,7 @@ import {
 } from '../../contracts/generated.ts';
 import { useEnvelope } from '../../data/query/useEnvelope.ts';
 import { scopeKey, useScope } from '../../data/scope/store.ts';
-import { InspectorPanel } from '../../ui/archetypes/ExplorerSplit.tsx';
+import { Recording, messageCue, messageKey, reveal } from './Recording.tsx';
 import { EvidenceGradeTag } from '../../ui/EvidenceGrade.tsx';
 import { ReadSection, envelopeReadState, type ReadState } from '../../ui/ReadSection.tsx';
 import { StateChip, type DomainStateKind } from '../../ui/StateChip';
@@ -66,6 +66,7 @@ const PAGER_BEZEL =
 
 interface SessionInspectorProps {
   selection: SessionSelection;
+  initialMessage?: string | null;
   /** The loaded index page: identity facts and Git relations are read from it. */
   index: ReadState<DashboardEnvelopeV1<LoomTemporalPayloadV1>>;
   indexPage: number;
@@ -76,6 +77,7 @@ interface SessionInspectorProps {
 
 export function SessionInspector({
   selection,
+  initialMessage,
   index,
   indexPage,
   onSelectProvider,
@@ -83,27 +85,40 @@ export function SessionInspector({
 }: SessionInspectorProps) {
   const identity = resolveIdentity(index, selection, indexPage);
   const provider = identity.kind === 'row' ? identity.row.provider : selection.provider;
+  const details = useRef<HTMLDivElement>(null);
+  const playback = useRef<HTMLDivElement>(null);
   return (
-    <InspectorPanel
-      title="Session provenance"
-      eyebrow={
-        <>
-          <span className="td-value normal-case tracking-normal">{provider ?? 'provider unknown'}</span>
-          <EvidenceGradeTag grade="EXACT" sourceClass="SESSION ID" />
-        </>
-      }
-      onClose={onClose}
-    >
-      <div className="flex flex-col gap-4">
-        <p className="td-value break-all text-xs text-text-primary" data-session-inspector-id>
-          {selection.sessionId}
+    <div>
+      <header className="sticky top-0 z-20 flex min-h-[54px] items-center gap-3 border-b border-edge-subtle bg-surface-1 px-3">
+        <button type="button" className="td-hit shrink-0" aria-label="Close inspector" onClick={onClose}>
+          <ChevronLeft size={16} aria-hidden /> <span className="session-return-label">Sessions</span>
+        </button>
+        <div className="min-w-0 flex-1">
+          <h2 className="td-title truncate">Session provenance</h2>
+          <p className="td-value truncate text-xs" title={selection.sessionId}>
+            {provider || 'Provider unknown'} · <span data-session-inspector-id>{selection.sessionId}</span>
+          </p>
+        </div>
+        <button type="button" className="td-hit" onClick={() => reveal(playback.current)}>Playback</button>
+        <button type="button" className="td-hit" onClick={() => reveal(details.current)}>Details</button>
+      </header>
+      <div ref={playback} tabIndex={-1} className="scroll-mt-[54px]">
+        {identity.kind === 'ambiguous' ? (
+          <div className="p-3">
+            <IdentitySection identity={identity} onSelectProvider={onSelectProvider} />
+          </div>
+        ) : null}
+        <SessionTranscript sessionId={selection.sessionId} initialMessage={initialMessage} />
+      </div>
+      <div ref={details} tabIndex={-1} className="mx-auto flex max-w-4xl scroll-mt-[54px] flex-col gap-4 p-3">
+        <p className="td-value break-all text-sm">
+          <EvidenceGradeTag grade="EXACT" sourceClass="SESSION ID" /> {provider || 'Provider unknown'} · {selection.sessionId}
         </p>
-        <IdentitySection identity={identity} onSelectProvider={onSelectProvider} />
         <SessionPivots session={{ provider, sessionId: selection.sessionId }} from="sessions" />
-        <SessionTranscript sessionId={selection.sessionId} />
+        {identity.kind !== 'ambiguous' && <IdentitySection identity={identity} onSelectProvider={onSelectProvider} />}
         <RelationsSection identity={identity} />
       </div>
-    </InspectorPanel>
+    </div>
   );
 }
 
@@ -336,14 +351,25 @@ function ExtentFacts({ extent }: { extent: ReturnType<typeof sessionExtent> }) {
  * Transcript, one server page at a time
  * ------------------------------------------------------------------------ */
 
-export function SessionTranscript({ sessionId }: { sessionId: string }) {
+interface TranscriptProps {
+  sessionId: string;
+  initialMessage?: string | null;
+}
+
+export function SessionTranscript({ sessionId, initialMessage }: TranscriptProps) {
   // The cache token comes from the authority, never a second construction of
   // it here, `scopeKey` is what every scoped read keys by.
   const scopeCacheKey = useScope((state) => scopeKey(state.scope));
-  return <SessionTranscriptPage key={`${scopeCacheKey}:${sessionId}`} sessionId={sessionId} />;
+  return (
+    <SessionTranscriptPage
+      key={JSON.stringify([scopeCacheKey, sessionId, initialMessage])}
+      sessionId={sessionId}
+      initialMessage={initialMessage}
+    />
+  );
 }
 
-function SessionTranscriptPage({ sessionId }: { sessionId: string }) {
+function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
   /** The current cursor is the top entry; the rest lets Previous replay the
    * exact opaque cursor the server issued for the preceding page. */
   const [cursorStack, setCursorStack] = useState<string[]>([]);
@@ -366,14 +392,6 @@ function SessionTranscriptPage({ sessionId }: { sessionId: string }) {
 
   return (
     <section aria-label="Transcript" className="flex flex-col gap-2">
-      <Legend trailing={<EvidenceGradeTag grade="EXACT" sourceClass="TRANSCRIPT" />}>
-        transcript
-      </Legend>
-      <p className="text-sm leading-snug text-text-muted">
-        <span className="td-legend text-text-secondary">reasoning</span>{' '}
-        <EvidenceGradeTag grade="UNAVAILABLE" className="align-middle" /> private chain-of-thought
-        is not a persisted source class; only stored turns and retained summaries are shown.
-      </p>
       <ReadSection
         title="Transcript"
         chrome="centered"
@@ -388,6 +406,9 @@ function SessionTranscriptPage({ sessionId }: { sessionId: string }) {
             <StateChip kind="unknown" detail="the session store holds no transcript under this id" />
           ) : (
             <SessionBody
+              key={cursor}
+              status={envelope.domain_state}
+              initialMessage={initialMessage}
               payload={payload}
               pageNumber={cursorStack.length + 1}
               onPreviousPage={() => {
@@ -408,33 +429,86 @@ function SessionTranscriptPage({ sessionId }: { sessionId: string }) {
 }
 
 function SessionBody({
+  initialMessage,
+  status,
   payload,
   pageNumber,
   onPreviousPage,
   onNextPage,
   pageRequest,
 }: {
+  initialMessage?: string | null;
+  status: string;
   payload: LcmSessionPayloadV1;
   pageNumber: number;
   onPreviousPage: () => void;
   onNextPage: (cursor: string) => void;
   pageRequest: number;
 }) {
+  const messageList = useRef<HTMLOListElement>(null);
+  const cues = payload.messages.map(messageCue);
+  const missingHit = initialMessage && !cues.some(cue => cue.key === initialMessage);
   return (
-    <div className="flex flex-col gap-4">
-      <SessionCounts payload={payload} />
-      <CompactionBoundaries payload={payload} />
-      <TranscriptMessages
-        payload={payload}
-        pageNumber={pageNumber}
-        onPreviousPage={onPreviousPage}
-        onNextPage={onNextPage}
-        pageRequest={pageRequest}
+    <>
+      <Recording
+        mode="turn"
+        page={pageNumber}
+        cues={cues}
+        initialKey={initialMessage}
+        status={[status, payload.next_cursor != null ? 'more pages follow' : 'last available page',
+          missingHit ? 'Search hit outside this page' : null].filter(Boolean).join(' · ')}
+        onOpen={index => reveal(messageList.current?.querySelectorAll('li')[index] ?? null)}
+        actions={
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              className="td-hit group disabled:opacity-40"
+              disabled={pageNumber === 1}
+              onClick={onPreviousPage}
+            >
+              <span className="inline-flex items-center gap-1">
+                <ChevronLeft aria-hidden size={11} />
+                Previous page
+              </span>
+            </button>
+            <button
+              type="button"
+              className="td-hit group disabled:opacity-40"
+              disabled={payload.next_cursor == null}
+              onClick={() => {
+                if (payload.next_cursor != null) onNextPage(payload.next_cursor);
+              }}
+            >
+              <span className="inline-flex items-center gap-1">
+                Next page
+                <ChevronRight aria-hidden size={11} />
+              </span>
+            </button>
+          </div>
+        }
       />
-      <p className="td-value break-all text-xs text-text-muted" title={payload.path}>
-        {payload.storage_scope} · {payload.path}
-      </p>
-    </div>
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 p-3">
+        <Legend trailing={<EvidenceGradeTag grade="EXACT" sourceClass="TRANSCRIPT" />}>
+          transcript
+        </Legend>
+        <p className="text-sm leading-snug text-text-muted">
+          <span className="td-legend text-text-secondary">reasoning</span>{' '}
+          <EvidenceGradeTag grade="UNAVAILABLE" className="align-middle" /> private chain-of-thought
+          is not a persisted source class; only stored turns and retained summaries are shown.
+        </p>
+        <p className="td-value break-all text-xs text-text-muted">
+          Read by session ID · {payload.storage_scope} · {payload.path}
+        </p>
+        <TranscriptMessages
+          messageList={messageList}
+          payload={payload}
+          pageNumber={pageNumber}
+          pageRequest={pageRequest}
+        />
+        <SessionCounts payload={payload} />
+        <CompactionBoundaries payload={payload} />
+      </div>
+    </>
   );
 }
 
@@ -531,12 +605,9 @@ function CompactionBoundaries({ payload }: { payload: LcmSessionPayloadV1 }) {
           }
         />
       ) : (
-        // Scrollable regions need keyboard operation (WCAG 2.1.1); every row is
-        // read-out, so the list itself takes the tab stop and carries a name.
         <ol
-          tabIndex={0}
           aria-label="Compaction boundaries"
-          className="flex max-h-64 flex-col overflow-auto border border-edge-subtle"
+          className="flex flex-col border border-edge-subtle"
         >
           {nodes.map((node) => (
             <SummaryNodeRow key={node.node_id} node={node} />
@@ -574,7 +645,7 @@ function SummaryNodeRow({ node }: { node: LcmSummaryNodeV1 }) {
         </span>
       </span>
       {retained != null ? <Meter fraction={retained} height="row" className="w-full" /> : null}
-      <span className="line-clamp-3 text-sm leading-snug text-text-secondary">{node.summary}</span>
+      <span className="text-sm leading-snug text-text-secondary">{node.summary}</span>
       <span className="text-sm text-text-muted">
         {node.source_type} · built {formatStamp(node.created_at)}
         {node.latest_at != null ? ` · latest ${formatStamp(node.latest_at)}` : ''}
@@ -603,16 +674,14 @@ function pageProvenance(messages: readonly LcmMessageV1[]) {
 
 /** Hydrated canonical turns; raw storage totals are not a paging denominator. */
 function TranscriptMessages({
+  messageList,
   payload,
   pageNumber,
-  onPreviousPage,
-  onNextPage,
   pageRequest,
 }: {
+  messageList: RefObject<HTMLOListElement | null>;
   payload: LcmSessionPayloadV1;
   pageNumber: number;
-  onPreviousPage: () => void;
-  onNextPage: (cursor: string) => void;
   pageRequest: number;
 }) {
   const { messages, limit } = payload;
@@ -621,14 +690,14 @@ function TranscriptMessages({
 
   /**
    * The requested page is on screen, so put focus back if paging lost it.
-   * Focus lands on the range line rather than the first row, because the
-   * range line is the answer a reader who just paged is holding, which page
-   * am I on now, and it renders in every state, including an empty page.
-   * Only when focus was orphaned.
+   * An empty page has no transport, so its range takes focus instead.
    */
   useEffect(() => {
     if (pageRequest === 0) return;
-    if (document.activeElement === document.body) range.current?.focus();
+    if (document.activeElement === document.body) {
+      const deck = range.current?.closest('section')?.querySelector<HTMLElement>('.session-tape');
+      reveal(deck ?? range.current);
+    }
   }, [pageRequest]);
 
   return (
@@ -663,42 +732,17 @@ function TranscriptMessages({
         />
       ) : (
         <ol
-          tabIndex={0}
+          ref={messageList}
           aria-label="Transcript messages"
-          className="flex max-h-96 flex-col overflow-auto border border-edge-subtle"
+          className="flex flex-col border border-edge-subtle"
         >
           {messages.map((message) => (
-            <MessageRow key={message.message_id} message={message} />
+            <MessageRow key={messageKey(message)} message={message} />
           ))}
         </ol>
       )}
 
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          className="td-hit group disabled:opacity-40"
-          disabled={pageNumber === 1}
-          onClick={onPreviousPage}
-        >
-          <span className={PAGER_BEZEL}>
-            <ChevronLeft aria-hidden size={11} />
-            Previous page
-          </span>
-        </button>
-        <button
-          type="button"
-          className="td-hit group disabled:opacity-40"
-          disabled={payload.next_cursor == null}
-          onClick={() => {
-            if (payload.next_cursor != null) onNextPage(payload.next_cursor);
-          }}
-        >
-          <span className={PAGER_BEZEL}>
-            Next page
-            <ChevronRight aria-hidden size={11} />
-          </span>
-        </button>
-      </div>
+
     </div>
   );
 }
@@ -709,6 +753,7 @@ function MessageRow({ message }: { message: LcmMessageV1 }) {
   return (
     <li
       className="flex flex-col gap-1 border-b border-edge-subtle px-2 py-1.5 last:border-b-0"
+      tabIndex={-1}
       data-message={message.message_id}
       data-message-role={message.role ?? 'unrecorded'}
     >
@@ -737,12 +782,12 @@ function MessageRow({ message }: { message: LcmMessageV1 }) {
           body not held by the store{message.storage_kind ? ` (${message.storage_kind})` : ''}
         </span>
       ) : (
-        <span className="line-clamp-4 whitespace-pre-wrap break-words text-sm leading-snug text-text-secondary">
+        <span className="whitespace-pre-wrap text-body leading-relaxed text-text-secondary">
           {message.content}
         </span>
       )}
       <span className="flex flex-wrap gap-x-2 text-sm text-text-muted">
-        {message.source ? <span>{message.source}</span> : null}
+        <span>{message.source ?? 'Source unknown'} · {message.message_id}</span>
         {message.storage_kind && message.content != null ? <span>{message.storage_kind}</span> : null}
         <span className="tabular">{tokenLabel ?? 'token count unavailable'}</span>
         {compacted > 0 ? (

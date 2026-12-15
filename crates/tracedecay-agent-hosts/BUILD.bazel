@@ -41,23 +41,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-agent-hosts__+token-counting__d32193f98ae",
-    srcs = glob(["src/**/*.rs"]),
-    crate_root = "src/lib.rs",
-    crate_name = "tracedecay_agent_hosts",
-    edition = crate_edition(),
-    compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
-        + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True) + ["//dashboard:hermes_wrapper", "//plugin:sources", "//plugin/chatgpt-extension:sources", "//plugin/cursor-native-extension:sources"] + ["//crates/tracedecay-hooks:fixtures_host_events_claude", "//dashboard:hermes-wrapper", "//dashboard:hermes-wrapper_src", "//plugin:hooks", "//plugin:opencode", "//plugin:pi", "//plugin:pi_skill", "//tests:fixtures_packaged_host_events", "//tests:fixtures_packaged_host_events_claude", "//tests:fixtures_packaged_host_events_hermes", "//tests:fixtures_packaged_host_events_kimi", "//tests:fixtures_packaged_host_events_opencode", "//tests:fixtures_transcript_golden_cline_like"],
-    version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-application:tracedecay-application__d4a84b96087", "//crates/tracedecay-automation-runtime:tracedecay-automation-runtime__d8b82873f4e", "//crates/tracedecay-automation:tracedecay-automation", "//crates/tracedecay-code-index-runtime:tracedecay-code-index-runtime__+lite__d3f693a5ca7", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-framing:tracedecay-framing", "//crates/tracedecay-global-db:tracedecay-global-db__ded5a5fb067", "//crates/tracedecay-hooks:tracedecay-hooks", "//crates/tracedecay-host-integration:tracedecay-host-integration", "//crates/tracedecay-lcm:tracedecay-lcm", "//crates/tracedecay-lsp:tracedecay-lsp__d2922b4a0fc", "//crates/tracedecay-mcp-catalog:tracedecay-mcp-catalog", "//crates/tracedecay-policy:tracedecay-policy", "//crates/tracedecay-private-fs:tracedecay-private-fs", "//crates/tracedecay-query:tracedecay-query__d622a0aead1", "//crates/tracedecay-runtime-core:tracedecay-runtime-core", "//crates/tracedecay-rusqlite-runtime:tracedecay-rusqlite-runtime", "//crates/tracedecay-session-memory:tracedecay-session-memory__d091bd716d7", "//crates/tracedecay-sessions:tracedecay-sessions", "//crates/tracedecay-store:tracedecay-store", "//crates/tracedecay-tokenizer:tracedecay-tokenizer", "//crates/tracedecay-tool-catalog:tracedecay-tool-catalog", ":build_script_build__+token-counting"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    aliases = aliases(normal = True),
-    rustc_flags = perf_rustc_flags(1),
-    crate_features = ["default", "token-counting"],
-)
-
-rust_library(
-    name = "tracedecay-agent-hosts__+token-counting__db74d61c124",
+    name = "tracedecay-agent-hosts__+token-counting__d4d789ba67d",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_agent_hosts",
@@ -73,7 +57,23 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-agent-hosts__d933ab79912",
+    name = "tracedecay-agent-hosts__+token-counting__dbd645af1f3",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    crate_name = "tracedecay_agent_hosts",
+    edition = crate_edition(),
+    compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
+        + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True) + ["//dashboard:hermes_wrapper", "//plugin:sources", "//plugin/chatgpt-extension:sources", "//plugin/cursor-native-extension:sources"] + ["//crates/tracedecay-hooks:fixtures_host_events_claude", "//dashboard:hermes-wrapper", "//dashboard:hermes-wrapper_src", "//plugin:hooks", "//plugin:opencode", "//plugin:pi", "//plugin:pi_skill", "//tests:fixtures_packaged_host_events", "//tests:fixtures_packaged_host_events_claude", "//tests:fixtures_packaged_host_events_hermes", "//tests:fixtures_packaged_host_events_kimi", "//tests:fixtures_packaged_host_events_opencode", "//tests:fixtures_transcript_golden_cline_like"],
+    version = "0.1.0",
+    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-application:tracedecay-application__d4a84b96087", "//crates/tracedecay-automation-runtime:tracedecay-automation-runtime__d8b82873f4e", "//crates/tracedecay-automation:tracedecay-automation", "//crates/tracedecay-code-index-runtime:tracedecay-code-index-runtime__+lite__d3f693a5ca7", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-framing:tracedecay-framing", "//crates/tracedecay-global-db:tracedecay-global-db__ded5a5fb067", "//crates/tracedecay-hooks:tracedecay-hooks", "//crates/tracedecay-host-integration:tracedecay-host-integration", "//crates/tracedecay-lcm:tracedecay-lcm", "//crates/tracedecay-lsp:tracedecay-lsp__d2922b4a0fc", "//crates/tracedecay-mcp-catalog:tracedecay-mcp-catalog", "//crates/tracedecay-policy:tracedecay-policy", "//crates/tracedecay-private-fs:tracedecay-private-fs", "//crates/tracedecay-query:tracedecay-query__d622a0aead1", "//crates/tracedecay-runtime-core:tracedecay-runtime-core", "//crates/tracedecay-rusqlite-runtime:tracedecay-rusqlite-runtime", "//crates/tracedecay-session-memory:tracedecay-session-memory__d091bd716d7", "//crates/tracedecay-sessions:tracedecay-sessions", "//crates/tracedecay-store:tracedecay-store", "//crates/tracedecay-tokenizer:tracedecay-tokenizer", "//crates/tracedecay-tool-catalog:tracedecay-tool-catalog", ":build_script_build__+token-counting"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    aliases = aliases(normal = True),
+    rustc_flags = perf_rustc_flags(1),
+    crate_features = ["default", "token-counting"],
+)
+
+rust_library(
+    name = "tracedecay-agent-hosts__dfb51aa131b",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_agent_hosts",

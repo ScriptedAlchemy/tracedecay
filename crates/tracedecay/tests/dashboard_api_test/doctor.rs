@@ -1,4 +1,4 @@
-//! `GET /api/doctor/findings` over the real embedded-dashboard mount.
+//! `GET /api/doctor/findings` over the dashboard API mount.
 //!
 //! The route path and every presentation axis come from
 //! `tracedecay_api::doctor`. These tests exercise the mounted path rather than

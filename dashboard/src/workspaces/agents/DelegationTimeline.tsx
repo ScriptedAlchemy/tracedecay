@@ -1,10 +1,9 @@
-import { useId, useMemo, useRef } from 'react';
+import { useId, useMemo } from 'react';
 import { cn } from '../../ui/cn';
 import {
   OpenedStrip,
   Swatch,
   TopologyPopulation,
-  useApertureWidth,
   type TopologyInteraction,
 } from './DelegationTopology.tsx';
 import { neighbourhood, subtree, type FittedTopology, type TopologyMark } from './delegationTopology.ts';
@@ -15,24 +14,22 @@ import {
   type TimelineRow,
 } from './delegationTimeline.ts';
 import { subagentElapsedSeconds } from './subagentTree.ts';
+import { useDelegationField } from './useDelegationField.ts';
 import { markHandlers } from './agentsView.tsx';
 import { UsageCoverageLegend, UsageLabel } from './sessionUsage.tsx';
 
 /**
  * The delegation timeline: recorded time across, the delegation hierarchy
- * down. Each row is one drawn mark in pre-order and is itself the 44px
+ * down. Each row is one drawn mark in pre-order and is itself the touch
  * control, so the field keeps the disc field's operability without a second
  * tab order. Bars, brackets and density are SVG decoration of those rows.
  */
 
 const GUTTER = 232;
 const PAD_RIGHT = 40;
-const ROW = 44;
-const LANE_HEADER = 24;
 const LANE_GAP = 10;
 const AXIS = 30;
 const INDENT = 12;
-const MIN_WIDTH = 640;
 
 export function DelegationTimeline({
   fit,
@@ -43,8 +40,13 @@ export function DelegationTimeline({
 }) {
   const { model } = fit;
   const { inspectedId, selectedId } = interaction;
-  const apertureRef = useRef<HTMLDivElement | null>(null);
-  const width = Math.max(MIN_WIDTH, useApertureWidth(apertureRef) ?? 960);
+  const { ref, width: available, handlers } = useDelegationField(model, selectedId);
+  const width = Math.max(248, available ?? 960);
+  const compact = width < 610;
+  const gutter = compact ? 38 : GUTTER;
+  const rowHeight = compact ? 84 : 60;
+  const laneHeader = compact ? 42 : 28;
+  const barOffset = compact ? 62 : rowHeight / 2;
   const hatchId = useId();
   const timeline = useMemo(() => layoutDelegationTimeline(model), [model]);
   const keep = useMemo(
@@ -66,37 +68,45 @@ export function DelegationTimeline({
   let cursor = AXIS;
   for (const lane of timeline.lanes) {
     laneTop.push(cursor);
-    cursor += LANE_HEADER + lane.rows * ROW + LANE_GAP;
+    cursor += laneHeader + lane.rows * rowHeight + LANE_GAP;
   }
   const height = cursor;
   const rowY = (row: TimelineRow) => {
     const lane = timeline.lanes[row.lane]!;
-    return laneTop[row.lane]! + LANE_HEADER + (row.index - lane.firstRow) * ROW + ROW / 2;
+    return laneTop[row.lane]! + laneHeader + (row.index - lane.firstRow) * rowHeight + barOffset;
   };
-  const plot = width - GUTTER - PAD_RIGHT;
+  const plot = width - gutter - PAD_RIGHT;
   const domain = timeline.domain;
   const x = (at: number) =>
-    domain === null ? GUTTER : GUTTER + ((at - domain.start) / (domain.end - domain.start)) * plot;
+    domain === null ? gutter : gutter + ((at - domain.start) / (domain.end - domain.start)) * plot;
   const ticks = domain === null ? null : timelineTicks(domain, plot);
   const peak = timeline.lanes.reduce((max, lane) => Math.max(max, lane.peak), 0);
 
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-delegation-timeline={timeline.rows.length}>
+    <div className="td-agents-plot" data-delegation-timeline={timeline.rows.length}>
       <div
-        ref={apertureRef}
+        ref={ref}
+        {...handlers}
         role="group"
         aria-label="Delegation timeline field"
         tabIndex={0}
-        className="td-optic td-grain td-graticule relative max-h-[34rem] min-h-[16rem] overflow-auto"
+        className="td-agents-field td-optic"
         onMouseLeave={() => interaction.onInspect(null)}
         onBlur={(event) => {
           const next = event.relatedTarget;
           if (!(next instanceof Node) || !event.currentTarget.contains(next)) interaction.onInspect(null);
         }}
       >
-        <div className="relative" style={{ width, height }}>
+        <div className="td-agents-film" style={{ width, height }}>
           <svg aria-hidden width={width} height={height} className="absolute inset-0">
             <defs>
+              <linearGradient id={hatchId + '-foil'} x2="0" y2="1">
+                <stop stopColor="#fdf6cf" />
+                <stop offset=".15" stopColor="#ffffff" stopOpacity=".12" />
+                <stop offset=".48" stopColor="#07121a" stopOpacity=".6" />
+                <stop offset=".85" stopColor="#143949" stopOpacity=".3" />
+                <stop offset="1" stopColor="#96cce0" stopOpacity=".8" />
+              </linearGradient>
               <pattern id={hatchId} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                 <line x1="0" y1="0" x2="0" y2="5" stroke="var(--raw-graph-text)" strokeOpacity={0.6} strokeWidth="1.2" />
               </pattern>
@@ -109,29 +119,30 @@ export function DelegationTimeline({
                 </text>
               </g>
             ))}
-            <text x={12} y={AXIS - 12} fill="var(--raw-graph-text)" fillOpacity={0.6} style={{ fontSize: 'var(--text-3xs)' }} fontFamily="var(--font-mono)" letterSpacing="0.12em">
+            {!compact && <text x={12} y={AXIS - 12} fill="var(--raw-graph-text)" fillOpacity={0.6} style={{ fontSize: 'var(--text-3xs)' }} fontFamily="var(--font-mono)" letterSpacing="0.12em">
               UTC · RECORDED START → END
-            </text>
+            </text>}
             {timeline.lanes.map((lane) => {
               const top = laneTop[lane.index]!;
-              const bandHeight = LANE_HEADER - 8;
+              const bandHeight = 16;
+              const base = top + laneHeader - 4;
               const points =
                 domain === null || peak === 0
                   ? ''
                   : lane.density
                       .map((step, index) => {
                         const next = lane.density[index + 1];
-                        const y = top + 4 + bandHeight - (step.count / peak) * bandHeight;
+                        const y = base - (step.count / peak) * bandHeight;
                         return `L${x(step.at)},${y} L${next ? x(next.at) : x(step.at)},${y}`;
                       })
                       .join(' ');
               return (
                 <g key={lane.topId} data-timeline-lane={lane.index} data-timeline-peak={lane.peak}>
-                  <rect x={0} y={top} width={width} height={LANE_HEADER + lane.rows * ROW} fill="var(--raw-graph-dim)" fillOpacity={lane.index % 2 === 0 ? 0.18 : 0.08} />
+                  <rect x={0} y={top} width={width} height={laneHeader + lane.rows * rowHeight} fill="var(--raw-graph-dim)" fillOpacity={lane.index % 2 === 0 ? 0.18 : 0.08} />
                   <line x1={0} x2={width} y1={top} y2={top} stroke="var(--raw-graph-edge)" strokeOpacity={0.5} />
                   {points === '' ? null : (
                     <path
-                      d={`M${x(lane.density[0]!.at)},${top + 4 + bandHeight} ${points} L${x(lane.density[lane.density.length - 1]!.at)},${top + 4 + bandHeight} Z`}
+                      d={`M${x(lane.density[0]!.at)},${base} ${points} L${x(lane.density[lane.density.length - 1]!.at)},${base} Z`}
                       fill="var(--raw-graph-accent)"
                       fillOpacity={0.22}
                       stroke="var(--raw-graph-accent)"
@@ -155,8 +166,8 @@ export function DelegationTimeline({
                   key={`spawn:${child.mark.id}`}
                   d={`M${at - 5},${y1} H${at} V${y2} H${at + 5}`}
                   fill="none"
-                  stroke={lit ? 'var(--raw-graph-accent)' : 'var(--raw-graph-edge)'}
-                  strokeWidth={lit ? 1.6 : 1.1}
+                  stroke={lit ? 'var(--raw-graph-accent)' : '#cd9961'}
+                  strokeWidth={lit ? 3 : 2}
                   strokeOpacity={dim ? 0.2 : 0.9}
                   data-timeline-bracket="spawn"
                 />
@@ -165,7 +176,7 @@ export function DelegationTimeline({
                   key={`join:${child.mark.id}`}
                   d={`M${at - 5},${y2} H${at} V${y1 + 6} M${at - 3},${y1 + 10} L${at},${y1 + 5} L${at + 3},${y1 + 10}`}
                   fill="none"
-                  stroke={lit ? 'var(--raw-graph-accent)' : 'var(--raw-graph-edge)'}
+                  stroke={lit ? 'var(--raw-graph-accent)' : '#cd9961'}
                   strokeWidth={1}
                   strokeDasharray="3 3"
                   strokeOpacity={dim ? 0.15 : 0.7}
@@ -178,6 +189,7 @@ export function DelegationTimeline({
                 key={row.mark.id}
                 row={row}
                 y={rowY(row)}
+                gutter={gutter}
                 x={x}
                 domain={domain}
                 hatchId={hatchId}
@@ -193,7 +205,7 @@ export function DelegationTimeline({
               className="td-legend pointer-events-none absolute left-3"
               style={{ top: laneTop[lane.index]! + 7, color: 'var(--raw-graph-text)' }}
             >
-              lane {lane.index + 1} · peak {lane.peak}
+              {compact && 'UTC · '}lane {lane.index + 1} · peak {lane.peak}
               {lane.unmeasured > 0 ? ` · ${lane.unmeasured} unmeasured` : ''}
             </span>
           ))}
@@ -202,7 +214,9 @@ export function DelegationTimeline({
               <li key={row.mark.id} className="contents">
                 <TimelineRowControl
                   row={row}
-                  top={rowY(row) - ROW / 2}
+                  top={rowY(row) - barOffset}
+                  compact={compact}
+                  height={rowHeight}
                   width={width}
                   interaction={interaction}
                   dim={isDim(row.mark.id)}
@@ -212,37 +226,40 @@ export function DelegationTimeline({
           </ul>
         </div>
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 px-1 text-3xs text-text-muted">
-        <TopologyPopulation model={model} fit={fit} />
-        <Swatch label="bar · recorded start → end">
-          <rect x={2} y={5} width={20} height={6} fill="var(--raw-graph-accent)" fillOpacity={0.2} stroke="var(--raw-graph-accent)" />
-        </Swatch>
-        <Swatch label="open · end absent">
-          <rect x={2} y={5} width={20} height={6} fill="none" stroke="var(--raw-graph-accent)" strokeDasharray="3 2" />
-        </Swatch>
-        <Swatch label="spawn · exact parent, child's start">
-          <path d="M3 3 H8 V13 H13" fill="none" stroke="var(--raw-graph-edge)" strokeWidth={1.2} />
-        </Swatch>
-        <Swatch label="join · inferred from child's end">
-          <path d="M13 13 H8 V4" fill="none" stroke="var(--raw-graph-edge)" strokeDasharray="3 3" />
-        </Swatch>
-        <Swatch label="cut edge · parent not in reading">
-          <path d="M2 8 H9" stroke="var(--raw-graph-alert)" strokeWidth={1.2} strokeDasharray="3 2" />
-          <rect x={10} y={5} width={12} height={6} fill="var(--raw-graph-alert)" fillOpacity={0.2} stroke="var(--raw-graph-alert)" />
-        </Swatch>
-        <Swatch label="parent cycle">
-          <rect x={4} y={5} width={16} height={6} fill="var(--raw-state-conflicting)" fillOpacity={0.2} stroke="var(--raw-state-conflicting)" />
-        </Swatch>
-        <Swatch label="lane density · concurrent sessions">
-          <path d="M2 13 V9 H8 V5 H14 V9 H22 V13 Z" fill="var(--raw-graph-accent)" fillOpacity={0.22} stroke="var(--raw-graph-accent)" strokeWidth={0.8} />
-        </Swatch>
-        <span data-timeline-unplaced={timeline.unplaced}>
-          {timeline.unplaced} unplaced · start absent
-        </span>
-        <span data-timeline-open={timeline.open}>{timeline.open} open · end absent</span>
-        <UsageCoverageLegend coverage={model.usageCoverage} />
-      </div>
       <OpenedStrip model={model} onToggleExpanded={interaction.onToggleExpanded} />
+      <details className="td-agents-key">
+        <summary><TopologyPopulation model={model} fit={fit} /> · Key</summary>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 px-1 text-3xs text-text-muted">
+          <Swatch label="bar · recorded start → end">
+            <rect x={2} y={5} width={20} height={6} fill="var(--raw-graph-accent)" fillOpacity={0.2} stroke="var(--raw-graph-accent)" />
+          </Swatch>
+          <Swatch label="open · end absent">
+            <rect x={2} y={5} width={20} height={6} fill="none" stroke="var(--raw-graph-accent)" strokeDasharray="3 2" />
+          </Swatch>
+          <Swatch label="spawn · exact parent, child's start">
+            <path d="M3 3 H8 V13 H13" fill="none" stroke="var(--raw-graph-edge)" strokeWidth={1.2} />
+          </Swatch>
+          <Swatch label="join · inferred from child's end">
+            <path d="M13 13 H8 V4" fill="none" stroke="var(--raw-graph-edge)" strokeDasharray="3 3" />
+          </Swatch>
+          <Swatch label="cut edge · parent not in reading">
+            <path d="M2 8 H9" stroke="var(--raw-graph-alert)" strokeWidth={1.2} strokeDasharray="3 2" />
+            <rect x={10} y={5} width={12} height={6} fill="var(--raw-graph-alert)" fillOpacity={0.2} stroke="var(--raw-graph-alert)" />
+          </Swatch>
+          <Swatch label="parent cycle">
+            <rect x={4} y={5} width={16} height={6} fill="var(--raw-state-conflicting)" fillOpacity={0.2} stroke="var(--raw-state-conflicting)" />
+          </Swatch>
+          <Swatch label="lane density · concurrent sessions">
+            <path d="M2 13 V9 H8 V5 H14 V9 H22 V13 Z" fill="var(--raw-graph-accent)" fillOpacity={0.22} stroke="var(--raw-graph-accent)" strokeWidth={0.8} />
+          </Swatch>
+          <span data-timeline-unplaced={timeline.unplaced}>
+            {timeline.unplaced} unplaced · start absent
+          </span>
+          <span data-timeline-open={timeline.open}>{timeline.open} open · end absent</span>
+          <UsageCoverageLegend coverage={model.usageCoverage} />
+          <span>↑ ↓ move · ← parent · → first delegate · Enter selects</span>
+        </div>
+      </details>
     </div>
   );
 }
@@ -276,6 +293,7 @@ function barTone(mark: TopologyMark): { stroke: string; fill: string } {
 function TimelineBar({
   row,
   y,
+  gutter,
   x,
   domain,
   hatchId,
@@ -285,6 +303,7 @@ function TimelineBar({
 }: {
   row: TimelineRow;
   y: number;
+  gutter: number;
   x: (at: number) => number;
   domain: { start: number; end: number } | null;
   hatchId: string;
@@ -297,7 +316,7 @@ function TimelineBar({
   const stub = row.mark.kind === 'session' && row.mark.parentId === null && row.mark.node.link !== 'root';
   if (row.start === null || domainEnd === null) {
     return (
-      <text x={GUTTER + 8} y={y + 4} fill="var(--raw-graph-text)" fillOpacity={dim ? 0.3 : 0.7} style={{ fontSize: 'var(--text-2xs)' }} fontFamily="var(--font-mono)" data-timeline-bar="unplaced">
+      <text x={gutter + 8} y={y + 4} fill="var(--raw-graph-text)" fillOpacity={dim ? 0.3 : 0.7} style={{ fontSize: 'var(--text-2xs)' }} fontFamily="var(--font-mono)" data-timeline-bar="unplaced">
         start absent · not placed on time
       </text>
     );
@@ -308,6 +327,7 @@ function TimelineBar({
   const recency = timelineRecency(row, domain!);
   return (
     <g opacity={dim ? 0.3 : 1} data-timeline-bar={open ? 'open' : 'closed'} data-timeline-recency={recency}>
+      <rect x={x1} y={y - 4} rx={5} width={x2 - x1} height={16} fill="#03090e" opacity=".8" />
       {lifted ? <rect x={x1 - 3} y={y - 8} width={x2 - x1 + 6} height={16} fill="none" stroke="var(--raw-graph-accent)" strokeOpacity={0.35} data-timeline-halo="true" /> : null}
       {selected ? <rect x={x1 - 4} y={y - 10} width={x2 - x1 + 8} height={20} fill="none" stroke="var(--raw-graph-accent)" strokeWidth={2} /> : null}
       {stub ? (
@@ -315,15 +335,19 @@ function TimelineBar({
       ) : null}
       <rect
         x={x1}
-        y={y - 5}
+        y={y - 7}
+        rx={5}
         width={x2 - x1}
-        height={10}
+        height={14}
         fill={tone.fill === 'hatch' ? `url(#${hatchId})` : tone.fill}
         fillOpacity={tone.fill === 'hatch' ? 1 : open ? 0.08 : Math.min(0.55, recency + (selected ? 0.12 : 0))}
         stroke={tone.stroke}
         strokeWidth={1}
         strokeDasharray={open || row.mark.kind === 'bundle' ? '3 2' : undefined}
       />
+      {!open && <rect x={x1} y={y - 7} width={x2 - x1} height={14} rx={5} fill={`url(#${hatchId}-foil)`} />}
+      <circle cx={x1} cy={y} r={5} fill="#162836" stroke={tone.stroke} strokeWidth={2} />
+      <circle cx={x1 - 1} cy={y - 1} r={1.6} fill="#ffedba" />
       {open ? (
         <text x={x2 + 6} y={y + 4} fill="var(--raw-graph-text)" fillOpacity={0.7} style={{ fontSize: 'var(--text-3xs)' }} fontFamily="var(--font-mono)">
           open
@@ -351,12 +375,16 @@ function rowDetail(mark: TopologyMark): string {
 function TimelineRowControl({
   row,
   top,
+  compact,
+  height,
   width,
   interaction,
   dim,
 }: {
   row: TimelineRow;
   top: number;
+  compact: boolean;
+  height: number;
   width: number;
   interaction: TopologyInteraction;
   dim: boolean;
@@ -366,16 +394,17 @@ function TimelineRowControl({
     <button
       type="button"
       className={cn(
-        'absolute left-0 flex items-center text-left transition-opacity duration-[var(--dur-state)] hover:bg-surface-2/30',
+        'absolute left-0 flex text-left',
+        compact ? 'items-start pt-1' : 'items-center',
         dim && 'opacity-40',
       )}
-      style={{ top, height: ROW, width, color: 'var(--raw-graph-text)' }}
+      style={{ top, height, width, color: 'var(--raw-graph-text)' }}
       {...markHandlers(row.mark, interaction)}
     >
       {selected ? <span aria-hidden className="absolute inset-y-1 left-0 w-[2px] bg-accent" /> : null}
       <span
         className="flex min-w-0 flex-col"
-        style={{ paddingLeft: 12 + row.mark.generation * INDENT, width: GUTTER - 8 }}
+        style={{ paddingLeft: 12 + Math.min(5, row.mark.generation) * INDENT, width: (compact ? width : GUTTER) - 8 }}
       >
         <span className="truncate text-body leading-tight">
           {row.mark.kind === 'bundle' ? `${row.mark.sessions} × ${row.mark.label}` : row.mark.label}

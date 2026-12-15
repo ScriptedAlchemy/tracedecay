@@ -15,6 +15,7 @@ exports_files(
         ".github/actions/setup-bazel/configure_fleet.py",
         ".github/release-targets.json",
         ".npmrc",
+        "LICENSE",
         "MODULE.bazel",
         "version.txt",
         "Cargo.toml",

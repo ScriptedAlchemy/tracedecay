@@ -5,28 +5,14 @@ usage() {
     cat <<'EOF'
 usage: scripts/agent-worktree.sh <path> [-b <branch>] [<start-point>]
 
-Create a linked Git worktree, lock it as an active agent lane, seed
-dashboard/app-dist from the primary checkout, and install its npm packages.
-Prints the unlock+remove one-liner for the owning lane and the recommended env
-(TRACEDECAY_SKIP_DASHBOARD_BUILD=1 plus the seeded bundle's
-TRACEDECAY_DASHBOARD_BUNDLE_SHA256 digest).
+Create a linked Git worktree, lock it as an active agent lane, and install its
+npm packages. Prints the unlock+remove one-liner for the owning lane.
 EOF
 }
 
 die() {
     echo "agent-worktree: $*" >&2
     exit 1
-}
-
-primary_root_from_git() {
-    local git_common_dir primary_root
-    git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
-    primary_root="${git_common_dir%/}"
-    primary_root="${primary_root%/.git}"
-    if [[ -z "$primary_root" || "$primary_root" == "$git_common_dir" ]]; then
-        die "unable to derive primary checkout from git-common-dir ($git_common_dir)"
-    fi
-    printf '%s\n' "$primary_root"
 }
 
 caller_cwd="$PWD"
@@ -83,15 +69,6 @@ if [[ -d "$(dirname -- "$path")" ]]; then
 fi
 
 cd -- "$script_root"
-primary_root="$(primary_root_from_git)"
-src_app_dist="$primary_root/dashboard/app-dist"
-
-if [[ ! -d "$src_app_dist" ]]; then
-    die "primary checkout has no dashboard/app-dist at $src_app_dist; build the dashboard there first"
-fi
-if [[ -z "$(ls -A "$src_app_dist")" ]]; then
-    die "primary checkout dashboard/app-dist is empty at $src_app_dist; build the dashboard there first"
-fi
 
 add_args=(worktree add)
 if [[ -n "$branch" ]]; then
@@ -104,25 +81,13 @@ fi
 git "${add_args[@]}"
 
 worktree="$(cd -- "$path" && pwd)"
-mkdir -p "$worktree/dashboard/app-dist"
-cp -R "$src_app_dist/." "$worktree/dashboard/app-dist/"
 
 (cd -- "$worktree" && pnpm install --frozen-lockfile)
 
 git worktree lock "$worktree" --reason "active agent lane"
 
 echo "Worktree created and locked: $worktree"
-echo "Seeded dashboard/app-dist from $src_app_dist"
 echo "Installed JavaScript workspace dependencies with pnpm"
 echo
 echo "When this lane is finished, unlock and remove the exact path:"
 echo "  git worktree unlock $worktree && git worktree remove $worktree"
-# Skip-mode builds of tracedecay-cli require the expected digest of the
-# prebuilt bundle alongside the skip flag; compute it for the seeded copy so
-# the recommendation stays honest under the digest contract.
-bundle_digest="$(python3 "$worktree/scripts/check-dashboard-bundle.py" "$worktree/dashboard/app-dist" --print-digest)"
-
-echo
-echo "Recommended env:"
-echo "  export TRACEDECAY_SKIP_DASHBOARD_BUILD=1"
-echo "  export TRACEDECAY_DASHBOARD_BUNDLE_SHA256=$bundle_digest"

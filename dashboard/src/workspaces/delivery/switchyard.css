@@ -1,0 +1,63 @@
+.td-yard {
+  container: delivery / inline-size;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.td-yard summary {
+  min-height: var(--touch-target-min);
+  align-content: center;
+  cursor: pointer;
+  padding-inline: .75rem;
+}
+.td-yard summary:hover,
+.td-yard details[open] > summary {
+  color: var(--color-text-primary);
+  background: var(--color-surface-2);
+}
+.td-yard > section {
+  flex-shrink: 0;
+}
+.td-yard-view {
+  position: relative;
+  display: flex;
+  min-height: 24rem;
+  flex: 1 0 24rem;
+}
+.td-yard-optic {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.td-yard-detail {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+  background: var(--color-surface-1);
+}
+.td-yard-detail dl span,
+.td-yard-detail header h2 {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.td-yard-detail dl > div {
+  flex-wrap: wrap;
+}
+@container delivery (width < 62rem) {
+  .td-yard-view:has(.td-yard-detail) > .td-yard-optic {
+    visibility: hidden;
+  }
+}
+@container delivery (width >= 62rem) {
+  .td-yard-view:has(.td-yard-detail) {
+    padding-right: min(36%, 27rem);
+  }
+  .td-yard-detail {
+    left: auto;
+    width: min(36%, 27rem);
+  }
+}

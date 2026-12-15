@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a deterministic SPDX inventory for a shipped native release target."""
+"""Generate a deterministic SPDX inventory for a native release target or dashboard npm tarball."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ import tarfile
 import tomllib
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-# Scope-only generation does not need the dashboard lockfile reader.
+# Dashboard inventory is the only command that reads the npm lockfile.
 try:
     import yaml
 except ImportError:
@@ -27,6 +27,8 @@ except ImportError:
 TARGET = "//crates/tracedecay-cli:tracedecay"
 SDK_TARGET = "//crates/tracedecay-sdk-node:tracedecay-sdk-node"
 SDK_ADDON = "tracedecay_sdk_node.node"
+DASHBOARD_TARGET = "//dashboard:npm_package"
+DASHBOARD_PACKAGE = "@tracedecay/dashboard"
 FONT_LICENSES = {
     "@fontsource-variable/archivo": "OFL-1.1",
     "@fontsource-variable/ibm-plex-sans": "OFL-1.1",
@@ -407,7 +409,7 @@ def npm_package_identity(key: str) -> tuple[str, str]:
     return name, version
 
 
-def npm_components(source_root: Path, platform: str) -> list[dict[str, object]]:
+def npm_components(source_root: Path) -> list[dict[str, object]]:
     if yaml is None:
         raise RuntimeError("PyYAML is required to read the locked dashboard package graph")
 
@@ -424,22 +426,16 @@ def npm_components(source_root: Path, platform: str) -> list[dict[str, object]]:
     )
     if lock is None:
         raise ValueError("pnpm lockfile has no dashboard importer")
-    return npm_components_from_lock(lock, platform)
+    return npm_components_from_lock(lock)
 
 
-def npm_components_from_lock(lock: dict[str, object], platform: str) -> list[dict[str, object]]:
+def npm_components_from_lock(lock: dict[str, object]) -> list[dict[str, object]]:
     dashboard = lock.get("importers", {}).get("dashboard", {})
     roots = dashboard.get("dependencies", {})
     packages = lock.get("packages", {})
     snapshots = lock.get("snapshots", {})
     package_keys = set(packages)
     snapshot_keys = set(snapshots)
-    os_name, arch = {
-        "aarch64-macos": ("darwin", "arm64"),
-        "x86_64-linux": ("linux", "x64"),
-        "aarch64-linux": ("linux", "arm64"),
-        "x86_64-windows": ("win32", "x64"),
-    }[platform]
 
     pending: list[tuple[str, str]] = []
     for name, record in roots.items():
@@ -468,9 +464,8 @@ def npm_components_from_lock(lock: dict[str, object], platform: str) -> list[dic
             "source": source,
             "downloadLocation": source,
             "sourceInfo": (
-                f"pnpm-lock.yaml package {package_key}; "
-                f"integrity {resolution.get('integrity', 'NOASSERTION')}; "
-                "source URL is not recorded in the lockfile"
+                f"Dashboard runtime dependency graph in pnpm-lock.yaml; package {package_key}; "
+                f"integrity {resolution.get('integrity', 'NOASSERTION')}"
             ),
             "license": FONT_LICENSES.get(name, "NOASSERTION"),
             "license_evidence": (
@@ -479,7 +474,7 @@ def npm_components_from_lock(lock: dict[str, object], platform: str) -> list[dic
             "checksum": checksum_from_sri(
                 str(resolution.get("integrity", ""))
             ),
-            "purl": f"pkg:npm/{quote(name, safe='@/')}@{quote(version, safe='')}",
+            "purl": f"pkg:npm/{quote(name, safe='/')}@{quote(version, safe='')}",
         }
         if package_key not in visited_packages:
             result.append(package)
@@ -496,23 +491,8 @@ def npm_components_from_lock(lock: dict[str, object], platform: str) -> list[dic
                 if child_package is None or child_snapshot is None:
                     continue
                 constraints = packages.get(child_package, {})
-                allowed_os = constraints.get("os", [])
-                if allowed_os and (
-                    os_name in {item[1:] for item in allowed_os if item.startswith("!")}
-                    or (
-                        any(not item.startswith("!") for item in allowed_os)
-                        and os_name not in allowed_os
-                    )
-                ):
-                    continue
-                allowed_cpu = constraints.get("cpu", [])
-                if allowed_cpu and (
-                    arch in {item[1:] for item in allowed_cpu if item.startswith("!")}
-                    or (
-                        any(not item.startswith("!") for item in allowed_cpu)
-                        and arch not in allowed_cpu
-                    )
-                ):
+                # The install package carries browser assets and has no platform binaries.
+                if any(constraints.get(field) for field in ("os", "cpu", "libc")):
                     continue
                 pending.append((child_package, child_snapshot))
     return sorted(result, key=lambda component: str(component["purl"]))
@@ -523,7 +503,6 @@ def scope_inventory(
     output: Path,
     platform: str,
     source_sha: str,
-    dashboard_dist: Path,
     graph_file: Path | None,
     kinds_file: Path | None,
     output_base_arg: Path | None,
@@ -569,17 +548,6 @@ def scope_inventory(
             for item in parse_graph(sdk_graph, sdk_kinds, SDK_TARGET)
             if (record := cargo_package(source_root, output_base, item["label"], cargo_lock)) is not None
         }
-    assets = []
-    if not dashboard_dist.is_dir():
-        raise FileNotFoundError(f"built dashboard asset directory is missing: {dashboard_dist}")
-    for path in sorted(item for item in dashboard_dist.rglob("*") if item.is_file()):
-        assets.append(
-            {
-                "path": path.relative_to(dashboard_dist).as_posix(),
-                "sha256": sha256(path),
-                "size": path.stat().st_size,
-            }
-        )
     adapted_sources = []
     module_file = source_root / "MODULE.bazel"
     if module_file.is_file():
@@ -602,7 +570,7 @@ def scope_inventory(
                     }
                 )
     scope = {
-        "format": "tracedecay-release-component-scope-v1",
+        "format": "tracedecay-release-component-scope-v2",
         "platform": platform,
         "bazel_target": TARGET,
         "source_sha": source_sha,
@@ -611,7 +579,6 @@ def scope_inventory(
         "embedded_sources": embedded_source_components(
             source_root, list(rust_components.values())
         ),
-        "dashboard_assets": assets,
         "adapted_sources": adapted_sources,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -698,7 +665,7 @@ def release_inventory(
 ) -> None:
     scope = json.loads(scope_path.read_text(encoding="utf-8"))
     platform = str(scope["platform"])
-    if scope.get("format") != "tracedecay-release-component-scope-v1":
+    if scope.get("format") != "tracedecay-release-component-scope-v2":
         raise ValueError("component scope has an unsupported format")
     if scope.get("source_sha") != source_sha:
         raise ValueError("component scope does not match the immutable release source")
@@ -708,8 +675,7 @@ def release_inventory(
     manifest_bytes, bundled_binary = mcpb_contents(mcpb, platform)
     if binary_bytes != bundled_binary:
         raise ValueError("native archive and MCPB do not contain identical CLI binaries")
-    npm = npm_components(source_root, platform)
-    components = [*scope["rust_components"], *scope.get("embedded_sources", []), *npm]
+    components = [*scope["rust_components"], *scope.get("embedded_sources", [])]
     sdk_components = scope.get("sdk_rust_components", [])
     sdk_addon = None
     if (source_root / "crates/tracedecay-sdk-node/Cargo.toml").is_file():
@@ -770,30 +736,6 @@ def release_inventory(
             },
         ]
     )
-    file_entries = []
-    for item in scope["dashboard_assets"]:
-        path = str(item["path"])
-        file_id = "SPDXRef-Asset-" + hashlib.sha256(path.encode()).hexdigest()[:20]
-        font_package = next(
-            (
-                name
-                for name in FONT_LICENSES
-                if path.startswith(name.split("/", 1)[-1] + "-")
-                or name.split("/", 1)[-1] in path
-            ),
-            None,
-        )
-        file_entries.append(
-            {
-                "fileName": f"dashboard/app-dist/{path}",
-                "SPDXID": file_id,
-                "checksums": [{"algorithm": "SHA256", "checksumValue": item["sha256"]}],
-                "licenseConcluded": "NOASSERTION",
-                "licenseInfoInFiles": [FONT_LICENSES[font_package]] if font_package else ["NOASSERTION"],
-                "copyrightText": "NOASSERTION",
-            }
-        )
-
     manifest_file_id = "SPDXRef-MCPB-Manifest"
     manifest_entry = {
         "fileName": "mcpb/manifest.json",
@@ -808,7 +750,6 @@ def release_inventory(
         "licenseInfoInFiles": ["NOASSERTION"],
         "copyrightText": "NOASSERTION",
     }
-    file_entries.append(manifest_entry)
     patch_file_entries = [
         {
             "fileName": str(item["path"]),
@@ -820,7 +761,7 @@ def release_inventory(
         }
         for item in scope.get("adapted_sources", [])
     ]
-    file_entries.extend(patch_file_entries)
+    file_entries = [manifest_entry, *patch_file_entries]
     relationships = [
         {"spdxElementId": archive_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": binary_id},
         {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": binary_id},
@@ -850,29 +791,32 @@ def release_inventory(
                 {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": identifier},
             ]
         )
-    for item in file_entries:
-        if item in patch_file_entries:
-            relationships.append(
-                {
-                    "spdxElementId": binary_id,
-                    "relationshipType": "GENERATED_FROM",
-                    "relatedSpdxElement": item["SPDXID"],
-                }
-            )
-            continue
-        parents = (
-            (mcpb_package_id,)
-            if item["SPDXID"] == manifest_file_id
-            else (binary_id, archive_package_id, mcpb_package_id)
-        )
-        for parent in parents:
-            relationships.append(
-                {
-                    "spdxElementId": parent,
-                    "relationshipType": "CONTAINS",
-                    "relatedSpdxElement": item["SPDXID"],
-                }
-            )
+    relationships.append(
+        {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": manifest_file_id}
+    )
+    relationships.extend(
+        {"spdxElementId": binary_id, "relationshipType": "GENERATED_FROM", "relatedSpdxElement": item["SPDXID"]}
+        for item in patch_file_entries
+    )
+    write_inventory(
+        output, f"TraceDecay {tag} {platform} component inventory", source_sha,
+        source_epoch, str(scope["bazel_target"]), [sha256(archive), sha256(mcpb)],
+        packages, file_entries, relationships,
+    )
+
+
+def write_inventory(
+    output: Path,
+    document_name: str,
+    source_sha: str,
+    source_epoch: int,
+    bazel_target: str,
+    artifact_digests: list[str],
+    packages: list[dict[str, object]],
+    file_entries: list[dict[str, object]],
+    relationships: list[dict[str, object]],
+) -> None:
+    created = datetime.fromtimestamp(source_epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     review_items = sorted(
         f"{package['name']}@{package.get('versionInfo', 'NOASSERTION')}"
         for package in packages
@@ -887,21 +831,18 @@ def release_inventory(
     review_items.sort()
     annotations = [
         {
-            "annotationDate": datetime.fromtimestamp(
-                source_epoch, timezone.utc
-            ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "annotationDate": created,
             "annotationType": "OTHER",
             "annotator": "Tool: tracedecay-release-inventory",
             "comment": f"Review required: license or source metadata is unknown for {item}.",
         }
         for item in review_items
     ]
-    document_name = f"TraceDecay {tag} {platform} component inventory"
     namespace = (
         "https://spdx.org/spdxdocs/"
         + quote(document_name.replace(" ", "-"), safe="-_.")
         + "/"
-        + hashlib.sha256((source_sha + sha256(archive) + sha256(mcpb)).encode()).hexdigest()
+        + hashlib.sha256("".join([source_sha, *artifact_digests]).encode()).hexdigest()
     )
     unique_relationships = {
         (item["spdxElementId"], item["relationshipType"], item["relatedSpdxElement"]): item
@@ -915,10 +856,8 @@ def release_inventory(
         "documentNamespace": namespace,
         "creationInfo": {
             "creators": ["Tool: tracedecay-release-inventory"],
-            "created": datetime.fromtimestamp(
-                source_epoch, timezone.utc
-            ).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "comment": f"Source revision {source_sha}; Bazel target {scope['bazel_target']}. Unknown metadata is called out in annotations.",
+            "created": created,
+            "comment": f"Source revision {source_sha}; Bazel target {bazel_target}. Unknown metadata is called out in annotations.",
         },
         "packages": sorted(packages, key=lambda package: str(package["SPDXID"])),
         "files": sorted(file_entries, key=lambda item: str(item["SPDXID"])),
@@ -934,6 +873,109 @@ def release_inventory(
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(canonical_json(document))
+
+
+def dashboard_inventory(
+    source_root: Path,
+    archive: Path,
+    tag: str,
+    source_sha: str,
+    source_epoch: int,
+    output: Path,
+) -> None:
+    version = tag.removeprefix("v")
+    with tarfile.open(archive, "r:gz") as packaged:
+        members = packaged.getmembers()
+        paths = {member.name for member in members}
+        if len(paths) != len(members):
+            raise ValueError("dashboard npm package contains duplicate members")
+        for member in members:
+            path = PurePosixPath(member.name)
+            if (
+                not member.isfile()
+                or not member.name.startswith("package/")
+                or path.as_posix() != member.name
+                or ".." in path.parts
+                or "\\" in member.name
+            ):
+                raise ValueError(f"unexpected dashboard npm package member: {member.name}")
+        metadata = json.load(packaged.extractfile("package/package.json"))
+        if metadata.get("name") != DASHBOARD_PACKAGE or metadata.get("version") != version:
+            raise ValueError("dashboard npm package does not match the release identity")
+        dashboard = metadata.get("tracedecayDashboard", {})
+        bundle_digest = dashboard.get("bundleSha256", "")
+        if (
+            type(dashboard.get("formatVersion")) is not int
+            or dashboard["formatVersion"] != 1
+            or not isinstance(bundle_digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", bundle_digest)
+        ):
+            raise ValueError("dashboard npm package has invalid bundle metadata")
+        manifest_path = "package/app-dist/asset-manifest.json"
+        manifest = json.load(packaged.extractfile(manifest_path))
+        font_licenses = {
+            name.split("/", 1)[1]: license_name
+            for name, license_name in FONT_LICENSES.items()
+        }
+        expected_paths = {
+            "package/package.json",
+            "package/LICENSE",
+            manifest_path,
+            *(f"package/app-dist/{path}" for path in manifest["allFiles"]),
+            *(f"package/licenses/{font}.txt" for font in font_licenses),
+        }
+        if expected_paths != paths:
+            raise ValueError("dashboard npm package contains unexpected or missing files")
+
+        file_entries = []
+        for member in members:
+            with packaged.extractfile(member) as payload:
+                digest = hashlib.file_digest(payload, "sha256").hexdigest()
+            filename = member.name.removeprefix("package/")
+            basename = PurePosixPath(filename).name
+            license_value = next(
+                (license_name for font, license_name in font_licenses.items()
+                 if basename.startswith((f"{font}-", f"{font}."))),
+                "MIT" if filename in {"LICENSE", "package.json"} else "NOASSERTION",
+            )
+            file_entries.append({
+                "fileName": filename,
+                "SPDXID": "SPDXRef-Asset-" + hashlib.sha256(filename.encode()).hexdigest()[:20],
+                "checksums": [{"algorithm": "SHA256", "checksumValue": digest}],
+                "licenseConcluded": "NOASSERTION",
+                "licenseInfoInFiles": [license_value],
+                "copyrightText": "NOASSERTION",
+            })
+
+    digest = sha256(archive)
+    package = spdx_package({
+        "name": DASHBOARD_PACKAGE,
+        "version": version,
+        "purl": f"pkg:npm/%40tracedecay/dashboard@{quote(version, safe='')}",
+        "license": metadata.get("license"),
+        "checksum": digest,
+        "sourceInfo": f"{archive.name}; dashboard bundle SHA256 {bundle_digest}",
+    })
+    components = [spdx_package(item) for item in npm_components(source_root)]
+    relationships = [
+        {
+            "spdxElementId": "SPDXRef-DOCUMENT",
+            "relationshipType": "DESCRIBES",
+            "relatedSpdxElement": package["SPDXID"],
+        },
+        *(
+            {"spdxElementId": package["SPDXID"], "relationshipType": "CONTAINS", "relatedSpdxElement": file["SPDXID"]}
+            for file in file_entries
+        ),
+        *(
+            {"spdxElementId": package["SPDXID"], "relationshipType": "GENERATED_FROM", "relatedSpdxElement": component["SPDXID"]}
+            for component in components
+        ),
+    ]
+    write_inventory(
+        output, f"TraceDecay {tag} dashboard npm component inventory", source_sha,
+        source_epoch, DASHBOARD_TARGET, [digest], [package, *components], file_entries, relationships,
+    )
 
 
 def verify_inventory(inventory: Path, archive: Path, mcpb: Path) -> None:
@@ -973,7 +1015,6 @@ def main() -> None:
     scope.add_argument("--source-root", type=Path, default=Path("."))
     scope.add_argument("--platform", required=True)
     scope.add_argument("--source-sha", required=True)
-    scope.add_argument("--dashboard-dist", type=Path, required=True)
     scope.add_argument("--graph", type=Path)
     scope.add_argument("--kinds", type=Path)
     scope.add_argument("--output-base", type=Path)
@@ -988,6 +1029,13 @@ def main() -> None:
     document.add_argument("--source-epoch", type=int, required=True)
     document.add_argument("--repository", required=True)
     document.add_argument("--output", type=Path, required=True)
+    dashboard = commands.add_parser("dashboard")
+    dashboard.add_argument("--source-root", type=Path, default=Path("."))
+    dashboard.add_argument("--archive", type=Path, required=True)
+    dashboard.add_argument("--tag", required=True)
+    dashboard.add_argument("--source-sha", required=True)
+    dashboard.add_argument("--source-epoch", type=int, required=True)
+    dashboard.add_argument("--output", type=Path, required=True)
     verify = commands.add_parser("verify")
     verify.add_argument("--inventory", type=Path, required=True)
     verify.add_argument("--archive", type=Path, required=True)
@@ -999,7 +1047,6 @@ def main() -> None:
             args.output,
             args.platform,
             args.source_sha,
-            args.dashboard_dist,
             args.graph,
             args.kinds,
             args.output_base,
@@ -1015,6 +1062,11 @@ def main() -> None:
             args.source_epoch,
             args.repository,
             args.output,
+        )
+    elif args.command == "dashboard":
+        dashboard_inventory(
+            args.source_root, args.archive, args.tag, args.source_sha,
+            args.source_epoch, args.output,
         )
     else:
         verify_inventory(args.inventory, args.archive, args.mcpb)

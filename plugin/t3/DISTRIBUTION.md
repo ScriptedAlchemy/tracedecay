@@ -33,8 +33,11 @@ tar -xzf "$ARCHIVE" -C "$sdk_dir"
 T3_SDK="$sdk_dir/package"
 ```
 
-On the consumer machine, install the TraceDecay dashboard dependencies and build
-the native addon with Bazel, or supply a prebuilt addon and its trusted digest
+From the TraceDecay root, run `pnpm install --frozen-lockfile` for the shared
+dashboard source dependencies. The T3 distribution builds its own web remote
+and needs no standalone dashboard tarball or profile installation.
+
+Build the native addon with Bazel, or supply a prebuilt addon and its trusted digest
 with `--addon` and `--addon-sha256`. From the TraceDecay root, with Node 24.2 or
 newer, set `T3_SDK` to the exported directory and `OUT` to an empty directory.
 

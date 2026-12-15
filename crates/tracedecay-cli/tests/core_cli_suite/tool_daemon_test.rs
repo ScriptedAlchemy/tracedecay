@@ -2544,6 +2544,9 @@ fn doctor_renders_the_daemon_canonical_findings_the_dashboard_serves() {
         "{lsp_inventory}"
     );
 
+    crate::dashboard_package::install_dashboard_package(
+        common::isolated_profile_under_home(&home_path).data_dir(),
+    );
     let dashboard = tracedecay_command_with_home(&home_path)
         .args(["dashboard", "--host", "127.0.0.1", "--port", "0"])
         .current_dir(&project_path)

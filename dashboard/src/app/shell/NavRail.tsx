@@ -1,6 +1,14 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { Channel } from './ScopeBar';
+import { CompassFace, stationAngle } from './CompassFace';
 import type { LucideIcon } from 'lucide-react';
 import {
   Activity,
+  ArrowRight,
+  ChevronDown,
+  List,
+  X,
   BookOpen,
   Bot,
   Boxes,
@@ -16,12 +24,9 @@ import {
 import { NavLink, useLocation } from 'react-router';
 import type { StorageFindingKindStatusV1 } from '../../contracts/generated.ts';
 import { useStorageFindings } from '../../data/query/storageFindings.ts';
-import {
-  useScope,
-  type DashboardScope,
-} from '../../data/scope/store.ts';
+import { useScope } from '../../data/scope/store.ts';
 import { cn } from '../../ui/cn';
-import { WORKSPACES, workspaceNumber } from '../workspaceCatalog.ts';
+import { WORKSPACES, workspaceForPathname, workspaceNumber, type Workspace } from '../workspaceCatalog.ts';
 import { workspaceNavigationTarget } from '../workspaceNavigation.ts';
 
 /** 14-16px monoline glyphs (DESIGN-SYSTEM.md "Brand"). An anatomical Brain
@@ -101,74 +106,6 @@ function kindHealth(status: StorageFindingKindStatusV1): DoctorHealth {
   }
 }
 
-/**
- * One channel on the rail (NAVIGATION.md "Behavior").
- *
- * Selected: a 3px cyan gutter, the raised face, a cyan channel number and a
- * white label, position marked by colour, not decoration. Hover inspects:
- * the face rises and the text brightens, and nothing about selection, scope
- * or any measured value changes. Keyboard focus is the design system's 2px
- * cyan outline from the base layer; hover never substitutes for it.
- */
-function RailLink({
-  path,
-  label,
-  health,
-  scope,
-}: {
-  path: string;
-  label: string;
-  health?: DoctorHealth;
-  scope: DashboardScope;
-}) {
-  const Icon = ICONS[path] ?? Boxes;
-  const location = useLocation();
-  const target = workspaceNavigationTarget(scope, path, location);
-  return (
-    <NavLink
-      to={target.to}
-      replace={target.replace}
-      preventScrollReset={target.replace}
-      aria-label={label}
-      className={({ isActive }) =>
-        cn(
-          // The row is the target, so the row carries the 44px minimum rather
-          // than the glyph growing. Compact, the rail is 48px wide and the
-          // link fills it, so the row clears the minimum on both axes.
-          'group relative flex min-h-[var(--touch-target-min)] items-center gap-2.5 border-b border-edge-subtle pl-3.5 pr-2',
-          'text-text-secondary transition-colors duration-[var(--dur-state)]',
-          'hover:bg-surface-2 hover:text-text-primary max-md:justify-center max-md:px-0',
-          isActive && 'td-raised text-text-primary',
-        )
-      }
-    >
-      {({ isActive }) => (
-        <>
-          <span
-            aria-hidden
-            className={cn(
-              'absolute inset-y-0 left-0 w-[3px]',
-              isActive ? 'bg-accent' : 'bg-transparent',
-            )}
-          />
-          <span
-            aria-hidden
-            className={cn(
-              'td-value w-5 shrink-0 text-2xs max-md:hidden',
-              isActive ? 'text-accent' : 'text-text-muted',
-            )}
-          >
-            {workspaceNumber(path)}
-          </span>
-          <Icon aria-hidden size={14} strokeWidth={1.5} className="shrink-0" />
-          <span className="truncate text-body">{label}</span>
-          {health ? <DoctorDot health={health} /> : null}
-        </>
-      )}
-    </NavLink>
-  );
-}
-
 /** The single Doctor dot (plan 11a): one mark, never a count, never another
  * badge, but it reports its own reading rather than only its worst one. */
 function DoctorDot({ health }: { health: DoctorHealth }) {
@@ -179,8 +116,7 @@ function DoctorDot({ health }: { health: DoctorHealth }) {
       aria-label={presentation.label}
       data-doctor-health={health}
       className={cn(
-        'ml-auto size-2 shrink-0 border border-current',
-        'max-md:absolute max-md:right-1 max-md:top-1 max-md:ml-0',
+        'absolute right-1 top-1 size-2 border border-current',
         presentation.ink,
       )}
       // The evidence patterns are drawn in `currentColor`, so the ink token
@@ -217,63 +153,181 @@ function useDoctorHealth(): DoctorHealth {
   return 'healthy';
 }
 
-/**
- * The brand block (NAVIGATION.md "Persistent regions" 1): the trace-tail
- * glyph and the wordmark at the top of the rail.
- *
- * Identity only. It is not a link, Brain is reached through channel 01, and
- * the shipping shell exposes no logo action, and it never visualizes
- * activity, health, connectivity, feed or work. The glyph is static CSS with
- * no state input by construction; nothing here can be wired to a reading
- * without becoming a different component. Sized to the register beside it so
- * the hairline under both runs unbroken across the shell.
- */
-function BrandBlock() {
+interface StationDialog {
+  channel: Workspace | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus: (event: Event) => void;
+}
+
+export function NavRail({ dialog }: { dialog?: StationDialog }) {
+  const health = useDoctorHealth();
+  if (!dialog) return <StationLinks health={health} />;
+  const { channel, open, onOpenChange, onCloseAutoFocus } = dialog;
   return (
-    <div
-      data-brand
-      className="flex min-h-[var(--shell-register)] shrink-0 flex-col justify-center gap-2 border-b border-edge-frame px-3.5 max-md:items-center max-md:px-0"
-    >
-      <span className="td-wordmark max-md:hidden">TraceDecay</span>
-      <span aria-hidden className="td-trace-tail">
-        <i />
-        <i />
-        <i />
-        <i />
-      </span>
-    </div>
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Trigger
+        className="td-shell-station"
+        aria-label={channel ? `Open workspaces, currently ${channel.label}` : 'Open workspaces'}
+        aria-description={health === 'attention' ? DOCTOR_HEALTH[health].label : undefined}
+        title={health === 'attention' ? DOCTOR_HEALTH[health].label : 'Choose a workspace'}
+      >
+        <span className="td-shell-bezel">
+          <Compass aria-hidden size={21} strokeWidth={1.5} />
+          {!open && health === 'attention' && <DoctorDot health={health} />}
+        </span>
+        <Channel channel={channel} />
+        <ChevronDown aria-hidden size={13} />
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="td-shell-curtain" />
+        <Dialog.Content
+          className="td-shell-panel td-shell-navigator"
+          aria-describedby={undefined}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onOpenAutoFocus={(event) => {
+            const current = (event.target as HTMLElement).querySelector<HTMLElement>('a[aria-current="page"]');
+            if (current) {
+              event.preventDefault();
+              current.focus();
+            }
+          }}
+        >
+          <Dialog.Title className="sr-only">Choose a workspace</Dialog.Title>
+          <StationLinks health={health} onTravel={() => onOpenChange(false)} />
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
-/**
- * The navigation rail (NAVIGATION.md "Persistent regions" 2): all twelve
- * numbered workspaces in their fixed order, 192px expanded or 48px compact.
- *
- * Navigation only: no status, no badges except the single Doctor health dot
- * on Observatory, which is where Doctor lives. One flat register in numeric
- * order.
- */
-export function NavRail() {
-  const health = useDoctorHealth();
+const count = WORKSPACES.length;
+const wrap = (index: number) => ((index % count) + count) % count;
+
+/** Same anchors and tab order in both layouts. Only the bearing changes while
+ * exploring. The route remains authoritative until a link is followed. */
+function StationLinks({ health, onTravel }: { health: DoctorHealth; onTravel?: () => void }) {
   const scope = useScope((state) => state.scope);
+  const location = useLocation();
+  const current = workspaceForPathname(location.pathname);
+  const [dial, setDial] = useState(() => !!onTravel &&
+    !window.matchMedia?.('(max-height: 540px), (max-width: 295px), (forced-colors: active)').matches);
+  const [bearing, setBearing] = useState(() => Math.max(0, WORKSPACES.findIndex(w => w === current)));
+  const links = useRef<(HTMLAnchorElement | null)[]>([]);
+  const selected = wrap(bearing);
+  const preview = WORKSPACES[selected]!;
+  function point(index: number) {
+    // Cross the twelve o'clock seam by the shortest arc.
+    setBearing(previous => previous + wrap(index - previous + count / 2) - count / 2);
+  }
+  function step(event: KeyboardEvent<HTMLElement>) {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const index = links.current.indexOf(event.target as HTMLAnchorElement);
+    const from = index >= 0 ? index : selected;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowDown':
+      case 'ArrowRight': next = from + 1; break;
+      case 'ArrowUp':
+      case 'ArrowLeft': next = from - 1; break;
+      case 'Home': next = 0; break;
+      case 'End': next = count - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    links.current[wrap(next)]?.focus();
+  }
+  function aim(event: PointerEvent<HTMLDivElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = event.clientX - rect.left - rect.width / 2;
+    const y = event.clientY - rect.top - rect.height / 2;
+    if (Math.hypot(x, y) < 14) return;
+    point(Math.floor(Math.atan2(x / rect.width, -y / rect.height) * count / (2 * Math.PI)));
+  }
   return (
     <nav
       aria-label="Workspaces"
-      className="group/rail relative flex w-[var(--shell-rail)] shrink-0 flex-col border-r border-edge-frame bg-surface-1 max-md:w-[var(--shell-rail-compact)]"
-      data-collapsed="false"
+      aria-description="Use the arrow keys to explore, then Enter to travel."
+      className="td-shell-nav w-[var(--shell-rail)] max-md:w-[var(--shell-rail-compact)]"
+      data-layout={dial ? 'compass' : 'list'}
+      onKeyDown={step}
     >
-      <BrandBlock />
-      <div className="min-h-0 flex-1 overflow-auto">
-        {WORKSPACES.map((workspace) => (
-          <RailLink
-            key={workspace.path}
-            path={workspace.path}
-            label={workspace.label}
-            health={workspace.path === 'observatory' ? health : undefined}
-            scope={scope}
-          />
-        ))}
+      <div className="td-shell-panel-head">
+        <div data-brand>
+          <span aria-hidden className="td-trace-tail"><i /><i /><i /><i /></span>
+          <span className="td-wordmark">TraceDecay</span>
+        </div>
+        <button type="button" className="td-shell-key" onClick={() => setDial(!dial)}>
+          {dial ? <List size={16} /> : <Compass size={16} />}
+          {dial ? 'List' : 'Compass'}
+        </button>
+        {onTravel && (
+          <Dialog.Close className="td-shell-key" aria-label="Close workspaces"><X size={16} /></Dialog.Close>
+        )}
       </div>
+      <div className="td-shell-stations">
+        {dial && (
+          <div
+            className="td-shell-optics"
+            title="Drag to point the compass, then select the workspace below"
+            aria-hidden
+            onPointerDown={(event) => {
+              if (!event.isPrimary || event.button !== 0) return;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              aim(event);
+            }}
+            onPointerMove={(event) => {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) aim(event);
+            }}
+          >
+            <CompassFace bearing={bearing} />
+          </div>
+        )}
+        {WORKSPACES.map(({ path, label, taskHint }, index) => {
+          const Icon = ICONS[path] ?? Boxes;
+          const target = workspaceNavigationTarget(scope, path, location);
+          const angle = stationAngle(index);
+          const dx = Math.sin(angle);
+          const offset = `max(var(--half-key), calc(${Math.abs(dx)} * (50% - var(--half-key))))`;
+          return (
+            <NavLink
+              key={path}
+              ref={(link) => { links.current[index] = link; }}
+              to={target.to}
+              replace={target.replace}
+              preventScrollReset={target.replace}
+              aria-label={label}
+              aria-description={taskHint}
+              data-pointed={selected === index}
+              onFocus={() => point(index)}
+              onPointerEnter={(event) => { if (event.pointerType === 'mouse') point(index); }}
+              onClick={(event) => {
+                if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.button === 0) {
+                  onTravel?.();
+                }
+              }}
+              style={dial ? {
+                left: `calc(50% ${dx < 0 ? '-' : '+'} ${offset})`,
+                top: `${50 - 42 * Math.cos(angle)}%`,
+              } : undefined}
+            >
+              <Icon aria-hidden size={16} strokeWidth={1.6} />
+              <span aria-hidden className="td-value">{workspaceNumber(path)}</span>
+              <span>{label}</span>
+              {!dial && <small>{taskHint}</small>}
+              {path === 'observatory' && <DoctorDot health={health} />}
+            </NavLink>
+          );
+        })}
+      </div>
+      {dial && (
+        <div className="td-shell-course">
+          <button type="button" onClick={() => links.current[selected]?.click()}>
+            {preview.label} <ArrowRight aria-hidden size={16} />
+          </button>
+          <span>{preview.taskHint}</span>
+        </div>
+      )}
     </nav>
   );
 }

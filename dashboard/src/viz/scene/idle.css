@@ -1,0 +1,63 @@
+.td-idle {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  gap: 10px;
+  padding: 20px 14px;
+  text-align: center;
+  background:
+    radial-gradient(ellipse at 45% 32%, #91abbf26, transparent 55%),
+    radial-gradient(ellipse at 50% 70%, transparent 10%, #03080fc2 95%),
+    #101820 url('../../theme/gunmetal.webp') center / 320px;
+  color: #f0f9fc;
+  overflow-wrap: anywhere;
+}
+.td-idle-model {
+  position: relative;
+  width: min(96%, 72dvh, 600px);
+  aspect-ratio: 800/520;
+  background: center/contain no-repeat;
+  filter: drop-shadow(0 18px 15px #01060dbb);
+}
+.td-idle > h2 {
+  font: 550 clamp(18px, 2.4vw, 26px)/1.18 var(--font-display);
+  letter-spacing: -.02em;
+}
+.td-idle-reading {
+  max-width: min(52ch, 100%);
+  font: 400 14px/1.45 var(--font-sans);
+  color: #c0d1da;
+}
+.td-idle-reading button, .td-idle-reading a {
+  margin-top: 8px;
+  min-height: 44px;
+  padding: 8px 18px;
+  color: #85efdf;
+  font-weight: 550;
+  border: 1px solid #476672;
+  border-radius: 6px;
+  background: linear-gradient(#21343f, #0a161f);
+  box-shadow: 0 5px 12px #0004, inset 0 1px #ffffff12;
+}
+.td-idle-reading :is(button,a):hover { border-color: currentColor; }
+@media (prefers-reduced-motion: no-preference) {
+  .td-idle-model { animation: td-idle-arrive 340ms cubic-bezier(.21,.7,.24,1); }
+  @keyframes td-idle-arrive {
+    from { opacity: .15; transform: translateY(8px) scale(.96); }
+  }
+}
+@media (max-height: 640px) {
+  .td-idle { gap: 6px; padding-block: 12px; }
+  .td-idle-model { width: min(90%, 42dvh); }
+}
+@media (forced-colors: active) {
+  .td-idle-model { display: none; }
+}
+.td-idle[data-station='loom'] .td-idle-model { background-image: url('./idle/loom.webp'); }
+.td-idle[data-station='sessions'] .td-idle-model { background-image: url('./idle/sessions.webp'); }
+.td-idle[data-station='costs'] .td-idle-model { background-image: url('./idle/costs.webp'); }
+.td-idle[data-station='knowledge'] .td-idle-model { background-image: url('./idle/knowledge.webp'); }
+.td-idle[data-station='delivery'] .td-idle-model { background-image: url('./idle/delivery.webp'); }

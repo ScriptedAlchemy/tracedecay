@@ -22,7 +22,7 @@ interface TranscriptSearchResultsProps {
   read: ReadState<DashboardEnvelopeV1<LcmSearchPayloadV1>>;
   submitted: string;
   selection: SessionSelection | null;
-  onSelect: (selection: SessionSelection | null) => void;
+  onSelect: (selection: SessionSelection | null, message: LcmMessageV1) => void;
 }
 
 export function TranscriptSearchResults({ read, submitted, selection, onSelect }: TranscriptSearchResultsProps) {
@@ -77,7 +77,7 @@ export function TranscriptSearchResults({ read, submitted, selection, onSelect }
                       selected={sameSelection(selection, hitSelection(hit))}
                       onSelect={() => {
                         const next = hitSelection(hit);
-                        onSelect(sameSelection(selection, next) ? null : next);
+                        onSelect(next, hit);
                       }}
                     />
                   ))}

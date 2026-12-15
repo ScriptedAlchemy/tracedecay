@@ -38,6 +38,48 @@ function lastSeries(): LineSeries[] {
 }
 
 describe('CostsPage provider spend attribution', () => {
+  it('inspects contributions without canvas and pivots inside the URL provider scope', async () => {
+    const user = userEvent.setup();
+    const { location } = renderCosts({ route: '/costs?range=7d' });
+    const field = await screen.findByRole('region', { name: 'Compare measured usage and estimated spend' });
+    const pick = within(field).getByRole('combobox', { name: 'Inspect contribution' });
+    await user.selectOptions(pick, 'codex');
+    expect(location.current?.search).toBe('?range=7d&provider=codex');
+    const pivot = within(field).getByRole('combobox', { name: 'Compare by' });
+    await user.selectOptions(pivot, 'model');
+    const models = within(pick).getAllByRole('option');
+    expect(models).toHaveLength(2);
+    expect(models.every((option) => option.textContent?.startsWith('codex · '))).toBe(true);
+    await user.selectOptions(pick, within(pick).getByRole('option', { name: /gpt-5.3-codex-high/ }));
+    expect(field.textContent).toMatch(/Unpriced · .*tokens · 0 of .* events priced/);
+    await user.selectOptions(within(field).getByRole('combobox', { name: 'Scale unit' }), 'tokens');
+    expect(within(field).getByRole('listbox').getAttribute('aria-label')).toMatch(/Tokens by Model/);
+    await user.selectOptions(pivot, 'day');
+    expect(within(pick).getAllByRole('option')).toHaveLength(7);
+    expect(within(pick).getAllByRole('option').every((option) =>
+      /^codex · \d{4}-\d{2}-\d{2}$/.test(option.textContent ?? ''),
+    )).toBe(true);
+    expect(location.current?.search).toBe('?range=7d&provider=codex');
+    const summary = screen.getByText(/Inspect daily series/);
+    await user.click(summary);
+    expect(summary.closest('details')?.open).toBe(true);
+    await user.click(summary);
+    expect(summary.closest('details')?.open).toBe(false);
+    expect(document.activeElement).toBe(summary);
+  });
+
+  it('distinguishes an observed empty range from a zero bill', async () => {
+    const body = structuredClone(resolveFixture('/api/plugins/savings/models', '?range=all')) as Record<string, unknown>;
+    body.provider_usage = {
+      available: true, pricing_revision: null, undated_events: 0,
+      by_model: [], by_day: [], by_provider: [], by_provider_day: [],
+    };
+    renderCosts({ modelsResponse: { status: 200, body } });
+    expect(await screen.findByText(/No usage observed in this range/)).toBeTruthy();
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.queryByText('$0.00')).toBeNull();
+  });
+
   it('draws one priced-spend line per provider, distinguished by style as well as hue', async () => {
     renderCosts({ route: '/costs?range=7d' });
     await screen.findByRole('region', { name: 'Provider spend detail table' });

@@ -83,7 +83,7 @@ gate_run python3 "$checker" "$valid"
 gate_expect_success "valid bundle"
 
 # The producer owns gzip preparation. Its canonical inventory must validate and
-# produce the same digest when reused by a fresh native build; altered mappings
+# produce the digest recorded in the standalone package; altered mappings
 # or payload bytes must be refused before staging.
 python3 - "$valid" <<'PY'
 import gzip
@@ -144,7 +144,7 @@ reordered = {
 manifest.write_text(json.dumps(reordered), encoding="utf-8")
 assert bundle_digest(bundle) == prepared_digest, "mapping digest must be canonical"
 
-# Removing only the selection changes the embedded routes and representation.
+# Removing only the selection changes the available routes and representations.
 # The original identity-only digest contract must remain unchanged.
 for mapping in [{"gzip": {}}, {}]:
     manifest.write_text(json.dumps({"allFiles": prepared["allFiles"], **mapping}), encoding="utf-8")
