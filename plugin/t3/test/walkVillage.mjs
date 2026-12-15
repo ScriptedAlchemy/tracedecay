@@ -135,12 +135,24 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const room = walk.getByRole('region', { name: 'Symbol directory' });
   const ready = kind => room.and(page.locator(`[data-interior="${kind}"][data-model="ready"]`)).waitFor();
   await ready('file');
-  await room.getByRole('region', { name: 'Indexed symbols' }).getByText(target.path, { exact: true }).waitFor();
+  async function checkAddress() {
+    for (const text of [target.path, target.revision.slice(0, 12)]) {
+      const label = room.locator('header').getByText(text, { exact: true });
+      assert.ok(await label.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight &&
+          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === node;
+      }), text + ' is visible in the room heading');
+    }
+  }
+  await room.getByRole('region', { name: 'Indexed symbols' }).waitFor();
+  await checkAddress();
   await frame('02-file', 'file');
   await choose(room.getByRole('button', { name: /^Reader[.]run / }));
   await ready('function');
   await room.getByText(target.qualifiedName, { exact: true }).waitFor();
   await room.getByText('Static structure · Possible paths', { exact: true }).waitFor();
+  await checkAddress();
   const workshop = await frame('03-method', 'function');
   if (touch) await button('Step closer ↑', room).tap();
   else await room.press('ArrowUp');
@@ -150,6 +162,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await frame('05-back', 'function', workshop);
   await choose(button('return · L' + target.line, room));
   await room.getByText('return "read";', { exact: true }).waitFor();
+  await checkAddress();
   const inspect = button('Inspect impact', room);
   await choose(inspect);
   await snapshot.waitFor({ state: 'attached' });
@@ -163,6 +176,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await closeTools();
   await inspect.and(page.locator(':focus')).waitFor();
   await room.getByText('Reader · method', { exact: true }).waitFor();
+  await checkAddress();
   await choose(button('Street', room));
   await room.waitFor({ state: 'detached' });
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');

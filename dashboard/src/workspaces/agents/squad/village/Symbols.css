@@ -44,6 +44,16 @@
   gap: .3rem;
   box-shadow: 0 -.8rem #251b20;
 }
+.td-symbols header:has(.td-symbol-address) { grid-template-columns: minmax(0, 1fr) auto auto; grid-auto-flow: row; }
+.td-symbol-address {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .5rem;
+  font: .82rem/1.4 ui-monospace, monospace;
+  color: #d6bb96;
+}
+.td-symbol-address > :first-child { max-height: 2.8em; overflow: auto; color: #ffde8c; }
 .td-symbols header strong { min-width: 0; max-height: 2.6em; overflow: auto; }
 .td-symbol-playback p { font-size: .8rem; margin: .3rem 0; }
 .td-symbol-playback + ol { max-height: 6.3rem; overflow-y: auto; }
@@ -72,7 +82,6 @@
 
 .td-place-search { display: flex; gap: .35rem; align-items: end; }
 .td-place-search label { flex: 1; min-width: 0; }
-.td-place-file > strong { display: block; margin-top: .7rem; color: #ffde8c; font: 600 .92rem/1.3 ui-monospace, monospace; }
 .td-symbols header button { font-size: .88rem; padding: .36rem .58rem; }
 .td-symbols header strong { overflow-wrap: anywhere; font-size: 1.05rem; }
 .td-place-file details { margin: .5rem 0; }

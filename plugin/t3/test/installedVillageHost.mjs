@@ -145,7 +145,7 @@ export async function withVillageHost(t, visit) {
     assert.deepEqual(await readFile(join(otherRoot, file)), await readFile(join(workspaceRoot, file)), file);
   }
   const target = {
-    path, line: 6, name: 'run', qualifiedName: path + '::Reader::run', sha256: sha256(library), checkoutDigest: sha256(workspaceRoot),
+    path, revision: git('rev-parse', 'HEAD'), line: 6, name: 'run', qualifiedName: path + '::Reader::run', sha256: sha256(library), checkoutDigest: sha256(workspaceRoot),
   };
 
   return host.run(Effect.gen(function* () {

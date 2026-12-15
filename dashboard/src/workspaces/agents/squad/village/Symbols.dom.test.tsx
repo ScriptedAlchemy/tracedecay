@@ -75,6 +75,30 @@ function placePage(source: Program): Extract<PlaceResult, { state: 'page' }> {
   return { ...address, state: 'page', gzip: false, data: bytes.toString('base64'), offset: 0, next: null,
     generation: createHash('sha256').update(bytes).digest('hex') };
 }
+
+it('keeps the inspected path and revision in the heading through a cross-file call and Back', async () => {
+  const source = program.files[0]!;
+  const dependency = { ...source, path: 'other/shared.ts', definitions: [source.definitions[1]!] };
+  const index = { ...program, files: [{ ...source, definitions: [source.definitions[0]!] }, dependency] };
+  const { container } = render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={async () => placePage(index)} show={vi.fn()} />);
+  fireEvent.click(button('Enter building'));
+  const main = await screen.findByRole('button', { name: /^main src/ });
+  function expectAddress(path: string) {
+    const header = container.querySelector('header')!;
+    expect(header.textContent).toContain(path);
+    expect(header.textContent).toContain(address.head);
+  }
+  expectAddress(file.path);
+  fireEvent.click(main);
+  fireEvent.click(button('Follow nested'));
+  expectAddress(dependency.path);
+  fireEvent.click(button('Back'));
+  expectAddress(file.path);
+  fireEvent.click(button('Back'));
+  expectAddress(file.path);
+});
+
 it('keeps a file update and a resolved call separate from an empty recording', async () => {
   const show = vi.fn();
   const update = { id: 'edit', path: file.path, kind: 'file_change', action: 'update', status: 'completed',
@@ -313,6 +337,9 @@ it('withdraws the room, working-file actions and checkout evidence when the read
   expect(screen.queryByText('Inspect impact')).toBeNull();
   expect(screen.queryByText('nested()')).toBeNull();
   expect(screen.queryByText(/Checkout snapshot/)).toBeNull();
+  const header = view.container.querySelector('header')!;
+  expect(header.textContent).not.toContain(file.path);
+  expect(header.textContent).not.toContain(props.revision);
   expect(screen.getByText(/Source analysis is unavailable/)).toBeTruthy();
   expect(show.mock.lastCall?.[0]).toBeUndefined();
   view.rerender(<Symbols {...props} readPlaces={readPlaces} />);

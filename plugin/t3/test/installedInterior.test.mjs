@@ -175,7 +175,10 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         assert.deepEqual([kind, address], ['path', path]);
         if (path === 'tally.mjs') await frame('tally-gate', 'street');
         await button('Enter building').click();
-        await street.getByRole('region', { name: 'Indexed symbols' }).getByText(path, { exact: true }).waitFor();
+        await room.getByRole('region', { name: 'Indexed symbols' }).waitFor();
+        const header = room.locator('header');
+        await header.getByText(path, { exact: true }).waitFor();
+        await header.getByText(revision.slice(0, 12), { exact: true }).waitFor();
         await ready('file');
       }
       try {

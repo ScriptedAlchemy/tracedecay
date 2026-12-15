@@ -356,6 +356,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   }
   const target = operation?.target && directory?.definitions.get(operation.target);
   const callers = definition && directory?.callers.get(definition.id);
+  const addressFile = current ? file : local && !results ? fileHere : undefined;
   const sameHead = !!revision && program?.revision === revision;
   const playback = recording && <div className="td-symbol-playback">
     <small title={recording.id}>Local recording · {recording.events.length} {recording.events.length === 1 ? 'event' : 'events'} ·
@@ -411,6 +412,10 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         <strong>{definition?.name ?? 'Symbol directory'}</strong>
         {current && <button type="button" onClick={back}>Back</button>}
         <button type="button" onClick={close}>Street</button>
+        {addressFile && program && <span className="td-symbol-address">
+          <span>{addressFile.path}</span>
+          <span title={program.revision ?? undefined}>{program.revision?.slice(0, 12) ?? 'No revision'}</span>
+        </span>}
       </header>
       {model === 'loading' && <small role="status">Opening the building…</small>}
       {model === 'unavailable' && <small role="alert">Building model unavailable. You can still use the directory.</small>}
@@ -425,7 +430,6 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
           Choose world.json here. Source expressions stay in this window.</p>}
         {program && directory && !results && <section aria-label="Indexed symbols" className="td-place-file">
           {live && fileHere && <>
-            <strong>{fileHere.path}</strong>
             <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · Verified on read</small>
             {!fileHere.definitions.length && <p>{fileHere.limitations.join(' ') || 'No declarations found in this file.'}</p>}
           </>}
