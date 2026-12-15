@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler } from 'react';
 import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
-import { roadPosition } from './threadTravel.ts';
+import { locateStreet, roadPosition } from './threadTravel.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { useWorldMap } from './useWorldMap.ts';
@@ -106,10 +106,11 @@ function streetGraphics(world: World, front: Frontage, ready: (available: boolea
   };
 }
 
-export default function CoastalWalk({ world, destination: initialFile, people, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+export default function CoastalWalk({ world, destination: initialFile, returnGate, people, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
   world: World;
   destination?: string | undefined;
+  returnGate?: ProjectWork['returnGate'];
   people: readonly Resident[];
   ownerId: string | undefined;
   survey?: CoastalSurvey | undefined;
@@ -152,6 +153,36 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
     .map(site => site.entry && review.plots.has(site.entry.path) ? { ...site, warning: true } : site),
   [projects, value, offset, housing, review.plots]);
   const [destination, setDestination] = useState(initialFile);
+  const read = survey?.nearby?.read;
+  const pendingGate = useRef(returnGate);
+  const [missedGate, setMissedGate] = useState(false);
+  useLayoutEffect(() => {
+    if (!pendingGate.current || !value || !read) return;
+    const { bookmark } = location;
+    const gate = pendingGate.current(value.checkoutId);
+    if (!gate || bookmark.manual || destination || directory || offset || value.source) {
+      pendingGate.current = undefined;
+      return;
+    }
+    function missed() {
+      pendingGate.current = undefined;
+      if (!bookmark.manual) setMissedGate(true);
+    }
+    if (gate.checkoutId !== value.checkoutId || gate.head !== value.head || gate.branch !== value.branch)
+      return missed();
+    const controller = new AbortController();
+    const { signal } = controller;
+    void locateStreet(gate.path, value, read, signal).then(street => {
+      if (signal.aborted || bookmark.manual) return;
+      if (!street) return missed();
+      pendingGate.current = undefined;
+      trail.current = street.parents;
+      survey?.nearby?.adopt(street.query, street.page);
+      setLocation({ directory: street.query.directory, offset: street.query.offset,
+        bookmark: { pose: gate.pose, route: gate.route } });
+    }, () => { if (!signal.aborted) missed(); });
+    return () => controller.abort();
+  }, [read, value, location, directory, offset, destination]);
   const follow = useThreadTravel({
     destination, work: projectWork, owner, neighbors, survey, value, travel: projectTravel, names: discriminators, homes: housing?.doors,
     enter(page, next, parents) {
@@ -193,6 +224,7 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
   for (const { key, label, entry } of sites) stops.push({ key, label, ...(entry && { entry }) });
 
   function travel(next: DistrictLocation) {
+    setMissedGate(false);
     follow?.cancel();
     setDestination(undefined);
     setLocation({ ...next, bookmark: {} });
@@ -368,6 +400,7 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
   );
   const navigation = value ? (
     <nav className="td-coast-pages" aria-label="Repository streets">
+      {missedGate && <small role="status">The previous file gate could not be verified.</small>}
       {survey?.nearby && !workspace && <details className="td-street-search">
         <summary>Find file</summary>
         <form onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
@@ -404,6 +437,7 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
       ? <small>This thread’s checkout has changed. Reopen the thread to refresh its streets.</small>
     : survey?.error ? (
       <nav className="td-coast-pages" aria-label="Repository streets">
+      {missedGate && <small role="status">The previous file gate could not be verified.</small>}
         <small>Directory unavailable</small>
         <button type="button" onClick={survey.refresh}>Retry directory</button>
       </nav>
@@ -424,6 +458,9 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={journey ? undefined : traveller} boats={boats}
     village={{ workspace, projects: !!projectTravel, graph: map, journey, follow,
+      rememberGate: value && !value.source && projectWork?.rememberGate
+        ? (path, pose, route) => projectWork.rememberGate?.({ path, pose, route,
+          checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
       requests: requests && <button type="button" onClick={requests}>Requests</button>,
       shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, symbols }}
     residents={residents} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;
