@@ -735,7 +735,19 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           assert.equal(result.value.checkoutId, input.checkoutId);
           assert.equal(result.value.head, planted.get(scope.projectId).head);
           assert.equal(result.value.head, input.head);
-          assert.equal(result.value.state, 'partial');
+          // An all-document street has no source for the native index. A directory
+          // named like a document may still contain code, so require exact file paths.
+          const project = world.projects.find(item => item.id === scope.projectId);
+          const documents = input.paths.length > 0 && input.paths.every(path =>
+            /\.(md|json)$/i.test(path) && project.paths.includes(path));
+          if (documents) {
+            assert.equal(result.value.state, 'unavailable');
+            assert.equal(result.value.coverage.filesIndexed, 0);
+            assert.deepEqual(result.value.nodes, []);
+            assert.deepEqual(result.value.edges, []);
+          } else {
+            assert.equal(result.value.state, 'partial');
+          }
         }
 
         const defects = calls.filter(call => call.defect);
