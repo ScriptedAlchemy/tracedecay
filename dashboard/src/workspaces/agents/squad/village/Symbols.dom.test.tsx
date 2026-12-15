@@ -90,6 +90,21 @@ it('opens module operations without treating the file scope as a named impact ta
   expect(inspect).toHaveBeenCalledExactlyOnceWith(file.path);
 });
 
+it('retains impact inspection for native module declarations', async () => {
+  const source = program.files[0]!;
+  const scope = { ...source.definitions[0]!, name: 'store', kind: 'module', blocks: [] };
+  const path = 'src/lib.rs';
+  const page = placePage({ ...program, files: [{ ...source, path, definitions: [scope] }] });
+  const inspect = vi.fn();
+  const { container } = render(<Symbols path={path} checkoutId="fixture" revision="rev"
+    readPlaces={async () => page} inspect={inspect} show={vi.fn()} />);
+  fireEvent.click(container.querySelector('.td-symbol-open')!);
+  fireEvent.click(await screen.findByRole('button', { name: /^store / }));
+  expect(screen.getByText(/Declaration only/)).toBeTruthy();
+  fireEvent.click(button('Inspect impact'));
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(path, 'store');
+});
+
 it('opens a checkout room on demand, ignores late replies and returns to its file', async () => {
   let finish!: (value: PlaceResult) => void;
   const pending = new Promise<PlaceResult>(resolve => { finish = resolve; });

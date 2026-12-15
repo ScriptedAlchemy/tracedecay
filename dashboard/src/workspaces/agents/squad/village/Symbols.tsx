@@ -73,6 +73,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     }
   }
   const program = directory?.program;
+  const moduleBody = definition?.kind === 'module' && definition.name === '<module>' && definition.blocks.length > 0;
   const block = current && definition?.blocks[current.block];
   const operation = current && block?.operations[current.operation];
   const event = frame !== undefined ? recording?.events[frame] : undefined;
@@ -445,7 +446,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
           {update && <small>File {update.action ?? 'change'} · {update.status} · <time>{update.at}</time></small>}
         </>}
         {inspect && live && <>
-          {definition.kind !== 'module' && (symbol && symbol.length <= 256
+          {!moduleBody && (symbol && symbol.length <= 256
             ? <button type="button" onClick={() => inspect(file.path, symbol)}>Inspect impact</button>
             : <small>This symbol is too long for impact analysis.</small>)}
           <button type="button" onClick={() => inspect(file.path)}>Inspect working file</button>
