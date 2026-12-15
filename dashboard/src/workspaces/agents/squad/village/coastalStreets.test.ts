@@ -2,7 +2,7 @@ import * as T from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
 import { departingLane, frameWalk, districtPlaces, districtRoute, regionStreet, streetCamera, surveySize } from './coastalDistrict.ts';
 import { walkCourse } from './threadTravel.ts';
-import { coastalStreets } from './coastalStreets.ts';
+import { coastalStreets, streetSigns } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose } from './models.ts';
 import { streetKit } from './streetKit.ts';
@@ -10,6 +10,65 @@ import { houseNames } from './history.ts';
 import type { HomeStyle } from './architecture.ts';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('keeps distinct street signs for long filenames, lookalike paths and complete graphemes', () => {
+  const paths = [
+    'publication_pointer_validation.rs', 'publication_pointer_validation_windows.rs',
+    'code_generation_alpha_result.test.ts', 'code_generation_beta_result.test.ts',
+    'café.ts', 'cafe\u0301.ts', 'café.ts · 1', '👩‍💻'.repeat(20) + '.ts',
+    // Both basename groups compete for the same shortened, qualified signs.
+    'src/server/index.ts', 'tests/server/index.ts',
+    'src/server/types-index.ts', 'tests/server/types-index.ts',
+  ];
+  const entries = paths.map(path => ({ path, folder: false, files: 1, extension: '', changed: 0 }));
+  const sites = districtPlaces([], { checkoutId: 'project', entries, total: paths.length, largest: [] });
+  const signs = streetSigns(sites);
+  expect(new Set(signs.values()).size).toBe(paths.length);
+  expect(streetSigns([...sites].reverse())).toEqual(signs);
+  const titles = sites.map(site => signs.get(site.key)!);
+  expect(titles[0]).toMatch(/….*\.rs$/);
+  expect(titles[1]).toMatch(/….*ndows\.rs$/);
+  expect(titles[2]).toContain('alpha');
+  expect(titles[3]).toContain('beta');
+  expect(titles[6]).toBe(paths[6]);
+  expect(titles[7]).toMatch(/^(?:👩‍💻)+…(?:👩‍💻)+\.ts$/u);
+  expect(sites.map(site => site.label)).toEqual(paths);
+});
+
+it('repaints a retained door when an offscreen neighbor shares its basename and when it leaves', async () => {
+  const entries = ['src/ui/index.ts', 'src/api/index.ts'].map(path =>
+    ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));
+  const front = districtPlaces([], { checkoutId: 'root', entries: entries.slice(0, 1), total: 1, largest: [] })[0]!;
+  const far = regionStreet({ id: 'away', label: 'Other', group: 'Team' }, 'tree', entries.slice(1), 4, 1, 0)[0]!;
+  const signs = streetSigns([front, far]);
+  expect(signs.get(front.key)).toContain('ui/index.ts');
+  expect(signs.get(far.key)).toContain('api/index.ts');
+  const bytes = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const kit = streetKit();
+  await kit.load();
+  const scene = new T.Scene();
+  const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
+  try {
+    function render(sites: typeof front[]) {
+      street.update(sites, []);
+      street.focus(new T.Vector3(front.x, front.y, front.z), front.key);
+      expect(scene.getObjectByName(far.key)).toBeUndefined();
+      const sign = scene.getObjectByName('directory-sign-' + front.key);
+      expect(sign).toBeDefined();
+      return sign;
+    }
+    const original = render([front]);
+    const qualified = render([front, far]);
+    expect(qualified).not.toBe(original);
+    expect(render([far, front])).toBe(qualified);
+    expect(render([front])).not.toBe(qualified);
+  } finally {
+    street.release();
+    kit.close();
+    dispose(scene);
+  }
+});
 
 it('puts every shipped Blender entrance on both sides of the actual walk and shares meshes across visits', async () => {
   const sources = [
