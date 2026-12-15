@@ -51,7 +51,6 @@ vi.mock('./paint.ts', async (importOriginal) => {
       finish: () => new T.Texture(),
     }),
     leaves: () => new T.Texture(),
-    shingles: () => new T.Texture(),
     skyline: () => new T.Texture(),
   };
 });

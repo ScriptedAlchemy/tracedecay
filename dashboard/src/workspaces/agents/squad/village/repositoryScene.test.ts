@@ -16,7 +16,7 @@ vi.mock('./paint.ts', async (original) => {
       createLinearGradient() { return { addColorStop() {} }; },
       createRadialGradient() { return { addColorStop() {} }; } },
     random: actual.brush(seed), dab() {}, wash: () => '#ffffff', finish: () => new T.Texture(),
-  }), leaves: () => new T.Texture(), shingles: () => new T.Texture() };
+  }), leaves: () => new T.Texture() };
 });
 
 function roadFixture(entries: readonly (readonly [string, string, number])[]) {

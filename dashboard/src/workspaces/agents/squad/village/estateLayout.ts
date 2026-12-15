@@ -1,33 +1,6 @@
-import { squadHash } from '../layout.ts';
 import type { RepositoryEntry } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 import { workshop } from './history.ts';
-
-export function estateSlots(
-  paths: readonly string[],
-  capacity: number,
-  previous: ReadonlyMap<string, number> = new Map(),
-) {
-  const unique = [...new Set(paths)].sort();
-  capacity = Math.max(capacity, unique.length);
-  const slots = new Map<string, number>();
-  const occupied = new Set<number>();
-  for (const path of unique) {
-    const slot = previous.get(path);
-    if (slot !== undefined && slot < capacity) {
-      slots.set(path, slot);
-      occupied.add(slot);
-    }
-  }
-  for (const path of unique) {
-    if (slots.has(path)) continue;
-    let slot = (squadHash(path) >>> 8) % capacity;
-    while (occupied.has(slot)) slot = (slot + 1) % capacity;
-    slots.set(path, slot);
-    occupied.add(slot);
-  }
-  return slots;
-}
 
 const signatures = {
   tests: { style: 'observatory', label: 'TEST', height: 1 },
@@ -76,8 +49,6 @@ const tiers = [
   { min: 5, tier: 'workshop', towers: [], annexes: 1, terraces: 0, podium: 0, wings: 0, footprint: 3.13 },
   { min: 0, tier: 'shed', towers: [], annexes: 0, terraces: 0, podium: 0, wings: 0, footprint: 2.81 },
 ] as const;
-
-export type FolderTier = (typeof tiers)[number]['tier'];
 
 // The plan depends only on the folder's tracked file count. Footprints, floor counts and
 // structure counts never shrink as a folder grows, and all of them reach a fixed limit.

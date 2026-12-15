@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { expect, it } from 'vitest';
-import { house } from './town.ts';
+import { house } from '../../../../../stories/bramblewick/roundHouse.ts';
 import { districtHouses } from './signals.ts';
 import { landmark } from './landscape.ts';
 import { batch, dispose, v } from './models.ts';

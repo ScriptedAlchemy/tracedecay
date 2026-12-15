@@ -3,7 +3,8 @@ import * as T from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import { folderLandmark } from './estateLayout.ts';
-import { fileStreet, flag, folderBuilding } from './fileStreet.ts';
+import { fileStreet } from '../../../../../stories/bramblewick/streetPreview.ts';
+import { flag, folderBuilding } from './fileStreet.ts';
 import { FLOOR } from './folderComplex.ts';
 import { batch, dispose } from './models.ts';
 import type * as paint from './paint.ts';
@@ -24,7 +25,6 @@ vi.mock('./paint.ts', async (importOriginal) => ({
     };
   },
   leaves: () => new T.Texture(),
-  shingles: () => new T.Texture(),
 }));
 
 afterEach(() => {
