@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { treeAt } from '../../../../../stories/bramblewick/streetPreview.ts';
+import { treeAt } from '../../../../../scripts/bramblewick-blender/streetPreview.ts';
 import { batch, dispose, v } from './models.ts';
 import { region } from './region.ts';
 import { appleTree } from './signals.ts';
