@@ -445,9 +445,9 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
           {update && <small>File {update.action ?? 'change'} · {update.status} · <time>{update.at}</time></small>}
         </>}
         {inspect && live && <>
-          {symbol && symbol.length <= 256
+          {definition.kind !== 'module' && (symbol && symbol.length <= 256
             ? <button type="button" onClick={() => inspect(file.path, symbol)}>Inspect impact</button>
-            : <small>This symbol is too long for impact analysis.</small>}
+            : <small>This symbol is too long for impact analysis.</small>)}
           <button type="button" onClick={() => inspect(file.path)}>Inspect working file</button>
         </>}
         {inspect && !live && sameHead && file.path === path && <>

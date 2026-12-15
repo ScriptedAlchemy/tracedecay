@@ -43,7 +43,7 @@ export function* assignmentTargets(node) {
   }
 }
 
-export function buildFlow(node, definition, records, bindCall, classifyReference) {
+export function buildFlow(node, definition, records, bindCall, classifyReference, moduleBody) {
   const source = node.getSourceFile();
   const blocks = definition.blocks;
   const limitations = new Set();
@@ -410,7 +410,7 @@ export function buildFlow(node, definition, records, bindCall, classifyReference
       if (syntax.declarationList.flags & ts.NodeFlags.Using) {
         at = opaque(at, syntax, 'Scope-exit resource disposal is an unresolved boundary.');
       }
-    } else if (ts.isExpressionStatement(syntax)) {
+    } else if (ts.isExpressionStatement(syntax) || ts.isExportAssignment(syntax)) {
       at = evaluate(syntax.expression, at, context);
     } else if (records.has(syntax)) {
       emit(at, 'closure', syntax, { target: records.get(syntax).id });
@@ -431,6 +431,11 @@ export function buildFlow(node, definition, records, bindCall, classifyReference
   }
 
   let entry = block();
+  if (moduleBody) {
+    statements(moduleBody, entry, {});
+    definition.limitations = [...limitations];
+    return;
+  }
   for (const parameter of node.parameters) {
     emit(entry, 'input', parameter);
     if (parameter.initializer) {

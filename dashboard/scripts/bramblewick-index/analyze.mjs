@@ -197,6 +197,36 @@ function collectDefinitions(source, path, checker, records) {
   return definitions;
 }
 
+// Imports and re-exports contribute links separately from evaluation.
+// Function declarations already have their own rooms. Class evaluation with
+// side effects stays an explicit boundary until its ordering can be proved.
+function moduleStep(node, checker) {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isNamespaceExportDeclaration(node) ||
+      ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isFunctionDeclaration(node) ||
+      ts.isEmptyStatement(node) || ts.isTypeOnlyImportOrExportDeclaration(node) ||
+      (ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Ambient)) return false;
+  if (ts.isExpressionStatement(node) && ts.isStringLiteral(node.expression)) return false;
+  if (ts.isModuleDeclaration(node)) {
+    const symbol = checker.getSymbolAtLocation(node.name);
+    return !symbol || !!(symbol.flags & ts.SymbolFlags.ValueModule);
+  }
+  if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) {
+    const raw = checker.getSymbolAtLocation(node.expression);
+    if (raw?.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
+    const symbol = canonicalSymbol(checker, raw);
+    if (symbol && (symbol.flags & ts.SymbolFlags.Type) && !(symbol.flags & ts.SymbolFlags.Value)) return false;
+  }
+  if (ts.isClassDeclaration(node)) {
+    return ts.getDecorators(node)?.length || node.heritageClauses?.some(clause => clause.token === ts.SyntaxKind.ExtendsKeyword) ||
+      node.members.some(member => ts.isClassStaticBlockDeclaration(member) ||
+        (member.name && ts.isComputedPropertyName(member.name)) ||
+        (ts.isPropertyDeclaration(member) && member.initializer && (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static)) ||
+        (ts.canHaveDecorators(member) && ts.getDecorators(member)?.length) ||
+        member.parameters?.some(parameter => ts.getDecorators(parameter)?.length));
+  }
+  return true;
+}
+
 function findReassignments(sources, checker) {
   const reassigned = new Set();
   function visit(node) {
@@ -364,12 +394,29 @@ export function analyze(entries, { revision = null, dirty = null, limitations = 
       file.status = nodes.length ? 'partial' : 'failed';
       file.limitations.push('The compiler reported syntax errors. Any listed interiors come from its recovered syntax.');
     }
-    for (const node of nodes) {
-      const definition = records.get(node);
+    function projectFlow(node, definition, moduleBody) {
       buildFlow(node, definition, records,
         expression => callBinding(expression, checker, records, reassigned, malformed),
-        syntax => classifyReference(syntax, node, checker));
+        syntax => classifyReference(syntax, node, checker), moduleBody);
+    }
+    for (const node of nodes) {
+      const definition = records.get(node);
+      projectFlow(node, definition);
       file.definitions.push(definition);
+    }
+    // The empty lexical address belongs to the file itself. Keep it out of
+    // records so a module namespace cannot become a callable target.
+    const body = malformed.has(source) ? [] : source.statements.filter(statement => moduleStep(statement, checker));
+    if (body.length) {
+      /** @type {Definition} */
+      const scope = {
+        id: `def-${digest(JSON.stringify([file.path, []])).slice(0, 32)}`,
+        name: '<module>', kind: 'module', owner: '', exported: false,
+        line: syntaxRange(source, body[0]).line, endLine: syntaxRange(source, body.at(-1)).endLine,
+        blocks: [], limitations: [],
+      };
+      projectFlow(source, scope, body);
+      if (scope.blocks.some(block => block.operations.length)) file.definitions.push(scope);
     }
     if (file.definitions.some(definition => definition.limitations.length)) {
       if (file.status === 'analyzed') file.status = 'partial';
@@ -377,7 +424,7 @@ export function analyze(entries, { revision = null, dirty = null, limitations = 
     }
   }
   return {
-    format: 'bramblewick.program/1', revision, dirty, analyzer: `Bramblewick indexer 2 · TypeScript ${ts.version}`,
+    format: 'bramblewick.program/1', revision, dirty, analyzer: `Bramblewick indexer 3 · TypeScript ${ts.version}`,
     configuration: 'Isolated TypeScript compiler host: ESNext syntax, JSX preserve, allowJs, and relative Node-style source resolution. Repository configuration, packages, ambient libraries, and plugins are excluded.',
     files: [...files.values()].sort((a, b) => a.path < b.path ? -1 : Number(a.path > b.path)),
     limitations: [

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { programSchema } from '../../src/workspaces/agents/squad/village/program.ts';
+import { directoryFor, programSchema } from '../../src/workspaces/agents/squad/village/program.ts';
 import { parseRecording } from '../../src/workspaces/agents/squad/village/recording.ts';
 import { createRecorder } from '../bramblewick-record/recorder.ts';
 import { analyze } from './index.mjs';
@@ -112,6 +112,73 @@ function assertGraph(result) {
     }
   }
 }
+
+test('indexes executable file scope and its calls even without a function in the entry file', () => {
+  const entry = {
+    path: 'src/start.ts',
+    text: `import { normalize } from './key.js';
+let value = await load();
+if (value) value = normalize(value);
+export default publish(value);`,
+  };
+  const result = programSchema.parse(analyze([entry, remote, { path: 'unrelated.js', text: 'ignore();' }],
+    { entryPath: entry.path }));
+  assertGraph(result);
+  const directory = directoryFor(result);
+  assert.ok(!directory.files.has('unrelated.js'));
+  const scope = findDefinition(findFile(result, entry.path), '<module>');
+  assert.equal(scope.kind, 'module');
+  assert.equal(scope.exported, false);
+  assert.deepEqual([scope.line, scope.endLine], [2, 4]);
+  const suspend = operationBlock(scope, findOperation(scope, 'await', 'await load()'));
+  assert.deepEqual(suspend.exits.map(exit => exit.kind), ['resolve', 'reject']);
+  const fork = operationBlock(scope, findOperation(scope, 'branch', 'value'));
+  const call = findOperation(scope, 'call', 'normalize(value)');
+  assert.equal(call.line, 3);
+  assert.equal(findOperation(scope, 'write', 'value = normalize(value)').reference, 'module');
+  assert.equal(findOperation(scope, 'call', 'publish(value)').binding, 'unresolved');
+  const normalize = findDefinition(findFile(result, remote.path), 'normalize');
+  assert.equal(call.target, normalize.id);
+  assert.equal(directory.callers.get(normalize.id)[0].id, scope.id);
+  for (const exit of fork.exits) {
+    assert.equal(reachable(scope, exit.to, block => block.operations.includes(call)), exit.kind === 'true');
+  }
+  assert.ok(!scope.blocks.some(block => block.exits.some(exit => exit.kind === 'return')));
+});
+
+test('keeps declarations separate from file evaluation and preserves probe and function addresses', () => {
+  const path = 'src/boot.ts';
+  const declarations = `import type { Options } from './options';
+declare const mode: Options;
+export interface OptionsView { ready: boolean }
+export type Mode = typeof mode;
+export function start() { return launch(); }
+export class Task { stop() { halt(); } }
+export { start as default };`;
+  const index = text => findFile(program({ path, text }), path);
+  const original = index(declarations);
+  assert.deepEqual(original.definitions.map(definition => definition.name), ['start', 'stop']);
+  const boot = index(declarations + '\nstart();');
+  assert.deepEqual(boot.definitions.slice(0, 2), original.definitions);
+  const scope = findDefinition(boot, '<module>');
+  const call = findOperation(scope, 'call', 'start()');
+  assert.deepEqual(scope.blocks.flatMap(b => b.operations).map(op => op.text), ['start', 'start()']);
+  assert.equal(call.target, original.definitions[0].id);
+  const edited = index('configure();\n' + declarations + '\nstart();');
+  const moved = findDefinition(edited, '<module>');
+  assert.equal(moved.id, scope.id);
+  assert.equal(findOperation(moved, 'call', 'start()').id, call.id);
+  assert.deepEqual(index(`'use strict';
+    export type Mode = string;
+    declare function setup(): void;
+    namespace Settings { export type Name = Mode; }
+    export default Mode;`).definitions, []);
+  const guarded = index('class Config { static value = getValue() }\ninitialize?.();');
+  assert.equal(guarded.status, 'partial');
+  const partial = findDefinition(guarded, '<module>');
+  assert.ok(partial.limitations.some(reason => /ClassDeclaration/.test(reason)));
+  findOperation(partial, 'unknown', 'initialize?.()');
+});
 
 test('indexes both cache paths and follows only declarations the compiler can identify', () => {
   const result = program(remote, { path: 'src/acquire.ts', text: fixture });
@@ -355,6 +422,9 @@ test('runs the CLI on tracked worktree source and reports skipped files and synt
   findDefinition(findFile(result, 'out/format.ts'), 'format');
   assert.match(result.analyzer, /TypeScript 5\.9\.3/);
   assert.match(result.configuration, /plugins are excluded/);
+  const plugin = findDefinition(findFile(result, 'plugin.mjs'), '<module>');
+  const writeCall = findOperation(plugin, 'call', `writeFileSync(${JSON.stringify(marker)}, 'ran')`);
+  assert.equal(writeCall.externalModule, 'node:fs');
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
   assert.ok(!result.files.some(file => file.path === 'src/untracked.ts'));
   const acquire = findDefinition(findFile(result, 'src/acquire.ts'), 'acquire');
