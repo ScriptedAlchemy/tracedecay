@@ -381,6 +381,46 @@ test('visible file shapes follow working syntax at the same address without expo
   assert.deepEqual((await view()).buildings, [alpha]);
 });
 
+test('native buildings retain verified structure beyond the map limit and count each link once', async t => {
+  const code = Array.from({ length: 215 }, (_, i) => 'fn run' + i + '() { shared(); }').join('\n');
+  const contents = { 'src/a.rs': code, 'src/b.rs': 'fn shared() {}', 'src/mod.rs': 'mod other;' };
+  const { api, query } = await fixture(t, contents);
+  const view = () => query({ paths: Object.keys(contents) }).then(decode);
+  let stale = false;
+  api.readFacts = rows => {
+    const [a, b] = ['src/a.rs', 'src/b.rs'].map(path => rows.find(row => row.path === path));
+    const methods = Array.from({ length: 215 }, (_, i) => symbol(a, 'run' + i, i + 1));
+    const target = symbol(b, 'shared');
+    const call = { source: methods[214].id, target: target.id, kind: 'calls',
+      startByte: methods[214].startByte, endByte: methods[214].endByte };
+    return {
+      files: rows.map(file => ({ path: file.path, language: 'rust',
+        digest: 'sha256:' + hash(stale && file === b ? 'changed' : file.source) })),
+      symbols: [...methods, target, { ...target, id: 'invalid', endByte: 99999 }],
+      relations: [{ ...call, authority: 'name_resolved' }, { ...call, authority: 'syntax_exact' },
+        { ...call, source: methods[0].id, authority: 'heuristic_candidate' }],
+      imports: [{ path: a.path, moduleChecked: true, targetPath: b.path, targetSymbol: target.id,
+        statementStart: 0, statementEnd: 2 }], unresolved: [],
+    };
+  };
+  const graph = await view();
+  assert.equal(graph.nodes.length, 200);
+  assert.equal(graph.coverage.truncated, true);
+  const [a, b, empty] = graph.buildings;
+  assert.equal(a.basis, 'graph');
+  assert.deepEqual([a.declarations, a.functions, a.calls, a.imports], [215, 215, 1, 1]);
+  assert.equal(b.declarations, 1);
+  assert.equal(empty.declarations, 0);
+  assert.notEqual(empty.shape, b.shape);
+  assert.equal(decode(await query()).buildings, undefined);
+  assert.ok(!JSON.stringify(graph.buildings).includes('shared'));
+  stale = true;
+  const after = await view();
+  assert.deepEqual(after.buildings.map(row => row.path), ['src/a.rs', 'src/mod.rs']);
+  assert.equal(after.buildings[0].calls, 0);
+  assert.equal(after.buildings[0].imports, 0);
+});
+
 test('file shapes reject stale, unverified and hidden text, while admitting a verified suffix after a license', async t => {
   const file = 'src/b.ts';
   const suffix = '*/\nexport type Value = string;\n';

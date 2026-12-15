@@ -34,6 +34,23 @@ function outline(profile: Partial<BuildingProfile>) {
   return heights;
 }
 
+it('varies unprofiled gables by address and file size without giving them machinery', () => {
+  function bounds(seed: number, bytes?: number) {
+    const house = new T.Group();
+    buildingCharacter(house, undefined, seed, bytes);
+    batch(house);
+    const box = new T.Box3().setFromObject(house, true);
+    dispose(house);
+    return box;
+  }
+  const small = bounds(0, 40), large = bounds(0, 50000);
+  expect(small.min.x).toBeGreaterThan(0);
+  expect(bounds(1, 40).max.x).toBeLessThan(0);
+  expect(large.max.y).toBeGreaterThan(small.max.y + .9);
+  expect(bounds(0)).toEqual(bounds(0, 0));
+  expect(bounds(0, Number.MAX_SAFE_INTEGER)).toEqual(large);
+});
+
 it('changes the skyline with code structure even at fixed declaration count and shape', () => {
   const functions = { declarations: 12, functions: 12 };
   const profiles = [

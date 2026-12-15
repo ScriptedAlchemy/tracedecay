@@ -87,6 +87,7 @@ export interface BranchTip {
 }
 export interface RepositoryEntry {
   readonly ordinal?: number;
+  readonly bytes?: number;
   readonly path: string;
   readonly folder: boolean;
   readonly files: number;
