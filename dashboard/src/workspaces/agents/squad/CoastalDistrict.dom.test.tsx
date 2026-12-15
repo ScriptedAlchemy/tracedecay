@@ -1015,3 +1015,46 @@ it('aborts a withdrawn project survey before a late response can start walking',
   expect(walk.textContent).not.toContain('withdrawn.ts');
   expect(walk.dataset.zone).toBe('Market square');
 });
+
+it('continues a held walk through authorized gates and folders, stopping on release or focus loss', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
+  const visit = vi.fn();
+  const readRegion = vi.fn(async (_id: string, query: MapQuery) =>
+    projectMap(query.directory ? [entry('src/index.ts')] : [entry('src', true)]));
+  render(<SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Projects', places, currentId: 'home', visit, readRegion, picker: null }} />);
+  const walk = await openWalk();
+  chooseFootpath(walk, 'Project · away');
+  walk.focus();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const hold = async () => {
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    runFrames(250);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    runFrames(240);
+    fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  };
+  try {
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    runFrames(250);
+    expect(walk.dataset.zone).toBe('Gate');
+    fireEvent.keyUp(walk, { key: 'ArrowUp' });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(readRegion).not.toHaveBeenCalled();
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    fireEvent.blur(window);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(readRegion).not.toHaveBeenCalled();
+    walkTo(walk, 'ArrowDown');
+    await hold();
+    expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'src']));
+    await hold();
+    expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'src/index.ts']));
+    await hold();
+    expect(readRegion).toHaveBeenCalledTimes(2);
+    expect(visit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
