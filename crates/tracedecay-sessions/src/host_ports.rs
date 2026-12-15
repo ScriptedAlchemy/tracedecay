@@ -6,7 +6,6 @@
 //! from here would point the session layer back at the composition root.
 
 use std::path::{Path, PathBuf};
-use tracedecay_capture::parse_rfc3339_timestamp;
 
 /// VS Code user-data root for `home`.
 ///
@@ -49,11 +48,4 @@ fn platform_data_dir(home: &Path, product: &str) -> PathBuf {
     {
         home.join(".config").join(product)
     }
-}
-
-/// Returns the unsigned Unix seconds used by provider record parsers.
-#[must_use]
-pub fn parse_timestamp(ts: &str) -> Option<u64> {
-    let secs = parse_rfc3339_timestamp(ts)?;
-    u64::try_from(secs).ok()
 }
