@@ -1,8 +1,9 @@
 import * as T from 'three';
 import { archedFrame, archedPanel } from './architecturalProfiles.ts';
-import { boundBook, cagedLantern } from './craftedProps.ts';
-import { ball, batch, beam, box, disc, group, panel, shape, v } from './models.ts';
+import { cagedLantern } from './craftedProps.ts';
+import { ball, batch, beam, box, disc, group, panel, point, shape, v } from './models.ts';
 import type { Block, Definition, Operation } from './program.ts';
+import { shorten, subject, type BenchOperation } from './operationLabel.ts';
 import { declarationSign } from './fileHouse.ts';
 import { pegs } from './springJoinery.ts';
 import { archWindow } from './springShopDetails.ts';
@@ -10,9 +11,10 @@ import { finishSurface } from './surfaces.ts';
 
 const oak = '#864d2b', oakDark = '#513323', oakLight = '#ae7345';
 const iron = '#3f413d', brass = '#cf9845', brassLight = '#eed08a';
+const gilt = '#ffc65a';
 const oxblood = '#983f30', green = '#537c56', enamel = '#385e54', pearl = '#ebd6a6';
 const timberTints = [oak, oakDark, oakLight];
-const metalTints = [iron, brass, brassLight];
+const metalTints = [iron, brass, brassLight, gilt];
 
 const ringProfile = new T.TorusGeometry(1, 0.14, 6, 20);
 const tokenProfile = new T.OctahedronGeometry(1);
@@ -34,49 +36,6 @@ const outputs: Record<Block['exits'][number]['kind'], readonly [string, string]>
   return: ['Return', enamel], unknown: ['Unknown', iron],
 };
 
-type BenchOperation = Pick<Operation, 'id' | 'kind' | 'binding' | 'reference'> & Partial<Pick<Operation, 'text' | 'line'>>;
-
-function shorten(name: string, limit: number) {
-  const letters = Array.from(name);
-  if (letters.length <= limit) return name;
-  return letters.slice(0, limit - 5).join('') + '…' + letters.slice(-4).join('');
-}
-
-// Source spans can include defaults, arguments, comments and entire function bodies.
-// Only put simple identifier paths on a bench. Leave the full expression to the inspector.
-const identifier = /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u;
-function subject({ kind, text }: BenchOperation) {
-  if (!text || text.length > 512 || kind === 'unknown') return;
-  let name = text.trim().replace(/;$/, '').trimEnd();
-  switch (kind) {
-    case 'input':
-      name = name.replace(/^\.\.\./, '').split(/[?:=]/, 1)[0]!.trimEnd();
-      break;
-    case 'write':
-      name = name.replace(/^(?:delete\s+|\+\+|--)/, '').replace(/(?:\+\+|--)$/, '')
-        .split(/\s*(?::|[-+*/%&|^]?=)/, 1)[0]!;
-      break;
-    case 'return':
-    case 'throw':
-    case 'await':
-      name = name.replace(/^(?:return|throw|await)\s+/, '');
-      if (name === kind) return;
-      break;
-    case 'closure':
-      name = name.match(/^(?:async\s+)?function\s+([^\s(]+)\s*\(/)?.[1] ?? '';
-      break;
-    case 'loop':
-      name = name.match(/^while\s*\(\s*([^\s()]+)\s*\)$/)?.[1] ?? name;
-      break;
-  }
-  const negation = name.match(/^!+/)?.[0] ?? '';
-  name = name.slice(negation.length);
-  const callee = name.match(/^(?:new\s+)?([^\s(]+)\s*\([^()]*\)$/)?.[1];
-  if (kind === 'call' && !callee) return;
-  const path = callee ?? name;
-  if (path.split('.').every(part => identifier.test(part))) return shorten(negation + path, 14);
-}
-
 function face(p: T.Group, tint: string, x: number, y: number, z: number, radius: number, depth: number) {
   const m = disc(p, tint, x, y, z, radius, depth);
   m.rotation.x = Math.PI / 2;
@@ -89,7 +48,8 @@ function rim(p: T.Group, x: number, y: number, z: number, radius: number, tint =
 
 function plaque(p: T.Group, label: string, y: number, z: number, width: number, height: number, tint = enamel,
   caption?: string) {
-  box(p, oakDark, 0, y, z, width + 0.05, height + 0.05, 0.045);
+  box(p, oakDark, 0, y, z - 0.016, width + 0.084, height + 0.074, 0.062);
+  box(p, brass, 0, y, z + 0.009, width + 0.035, height + 0.035, 0.027);
   box(p, tint, 0, y, z + 0.024, width, height, 0.018);
   pegs(p, [[-width / 2 + 0.022, y], [width / 2 - 0.022, y]], z + 0.036, 0.01);
   if (typeof document === 'undefined') return;
@@ -105,7 +65,7 @@ function plaque(p: T.Group, label: string, y: number, z: number, width: number, 
     ink.font = 'bold ' + Math.round(canvas.height * 0.32) + 'px sans-serif';
     ink.fillText(caption, canvas.width / 2, canvas.height * 0.25, canvas.width - 60);
   }
-  ink.fillStyle = '#fff0ce';
+  ink.fillStyle = '#fff4cd';
   ink.font = 'bold ' + Math.round(canvas.height * (caption ? 0.48 : 0.67)) + 'px Georgia, serif';
   ink.fillText(label, canvas.width / 2, canvas.height * (caption ? 0.68 : 0.52), canvas.width - 52);
   const texture = new T.CanvasTexture(canvas);
@@ -195,30 +155,50 @@ function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['bind
       beam(p, brass, v(-0.39, 0.53, 0.07), v(0.145, 0.53, 0.07), 0.031);
       break;
     case 'operation':
-      box(p, enamel, 0, 0.24, -0.12, 0.75, 0.44, 0.14);
+      archedPanel(p, enamel, -0.12, 0, -0.17, 0.69, 0.65, 0.21);
+      archedFrame(p, brass, -0.12, 0, 0.04, 0.69, 0.65, 0.026);
+      box(p, iron, 0, 0.044, 0, 0.95, 0.088, 0.36);
       gear(p, -0.16, 0.32, 0.07, 0.26, 12);
       gear(p, 0.28, 0.22, 0.07, 0.16, 8, brassLight);
       break;
     case 'branch':
+      // The pointer stays upright. The snapshot cannot choose a side of the guard.
+      box(p, oakDark, 0, 0.051, 0, 0.83, 0.102, 0.45);
       for (const side of [-1, 1]) {
-        const tint = side < 0 ? outputs.true[1] : outputs.false[1];
-        shaft(p, tint, [v(0, 0.13, 0.25), v(side * 0.18, 0.36, 0.06), v(side * 0.4, 0.48, -0.02)], 0.066);
-        port(p, side * 0.4, 0.48, 0, 0.101, tint);
+        beam(p, brass, v(side * 0.32, 0.06, 0), v(side * 0.32, 0.46, 0), 0.036);
+        port(p, side * 0.34, 0.44, 0, 0.097);
       }
-      box(p, oakDark, 0, 0.12, 0.16, 0.42, 0.22, 0.15);
-      port(p, 0, 0.135, 0.28, 0.109);
-      beam(p, brassLight, v(0, 0.18, 0.31), v(0, 0.56, 0.19), 0.028);
-      ball(p, oxblood, 0, 0.57, 0.19, 0.058);
+      face(p, iron, 0, 0.355, 0.045, 0.316, 0.21);
+      face(p, pearl, 0, 0.355, 0.156, 0.261, 0.021);
+      rim(p, 0, 0.355, 0.152, 0.276, gilt);
+      for (let i = -4; i <= 4; i++) {
+        const tick = group(p, 0, 0.355, 0.175);
+        tick.rotation.z = i * 0.35;
+        box(tick, oakDark, 0, 0.195, 0, 0.015, i % 2 ? 0.036 : 0.064, 0.014);
+      }
+      face(p, brass, 0, 0.307, 0.197, 0.087, 0.067);
+      beam(p, iron, v(0, 0.31, 0.234), v(0, 0.576, 0.317), 0.024);
+      ball(p, oxblood, 0, 0.595, 0.327, 0.066);
       break;
     case 'loop':
       box(p, oakDark, 0, 0.16, -0.14, 0.66, 0.3, 0.16);
       gear(p, 0, 0.35, 0.075, 0.295, 14);
       rim(p, 0, 0.35, 0.065, 0.285, iron);
+      rim(p, 0, 0.35, 0.128, 0.315, gilt);
+      for (const side of [-1, 1])
+        point(p, brassLight, side * 0.314, 0.35, 0.129, 0.083, 0.154).rotation.z = side < 0 ? 0 : Math.PI;
       beam(p, brass, v(0.18, 0.51, 0.103), v(0.18, 0.51, 0.29), 0.025);
       ball(p, oakLight, 0.185, 0.51, 0.297, 0.045);
       break;
     case 'call':
       box(p, oakDark, 0.04, 0.065, -0.12, 0.65, 0.13, 0.45);
+      archedPanel(p, enamel, 0.04, 0.09, -0.23, 0.54, 0.52, 0.22);
+      archedFrame(p, oakLight, 0.04, 0.09, -0.01, 0.54, 0.52, 0.054);
+      gear(p, 0.015, 0.318, 0.09, 0.135, 8, gilt);
+      for (const x of [-0.12, 0.137]) {
+        beam(p, iron, v(x - 0.031, 0.63, 0.09), v(x + 0.031, 0.63, 0.09), 0.087);
+        beam(p, brassLight, v(x - 0.018, 0.63, 0.09), v(x + 0.018, 0.63, 0.09), 0.098);
+      }
       shaft(p, brass, [v(-0.29, 0.12, 0.09), v(-0.29, 0.52, 0.09), v(-0.19, 0.63, 0.09),
         v(0.22, 0.63, 0.09), v(0.36, 0.49, 0.09), v(0.36, 0.46, 0.28)], 0.067);
       port(p, 0.36, 0.46, 0.306, 0.139, binding === 'candidate' ? '#db8a29' : brass);
@@ -231,8 +211,17 @@ function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['bind
       stand.rotation.x = -0.43;
       box(stand, oak, 0, 0, -0.07, 0.72, 0.5, 0.07);
       box(stand, oakLight, 0, -0.246, 0.02, 0.75, 0.065, 0.19);
-      const book = boundBook(stand, enamel, 0.47, 0.365, 0.12);
-      book.position.set(0, -0.02, 0.029);
+      for (const side of [-1, 1]) {
+        const leaf = group(stand, side * 0.15, 0, 0.075);
+        leaf.rotation.y = -side * 0.17;
+        box(leaf, enamel, 0, 0, -0.049, 0.327, 0.412, 0.053);
+        box(leaf, pearl, 0, 0, 0, 0.298, 0.377, 0.074);
+        for (let i = 0; i < 6; i++)
+          box(leaf, oak, 0, 0.116 - i * 0.048, 0.039, i % 3 ? 0.21 : 0.155, 0.011, 0.004);
+      }
+      box(stand, oxblood, -0.067, -0.066, 0.116, 0.041, 0.34, 0.015);
+      rim(stand, 0.163, 0.031, 0.195, 0.124, gilt);
+      beam(stand, oakDark, v(0.249, -0.055, 0.195), v(0.392, -0.198, 0.195), 0.031);
       for (const side of [-1, 1]) beam(p, oakDark, v(side * 0.26, 0, -0.21), v(side * 0.26, 0.42, -0.04), 0.05);
       break;
     }
@@ -247,7 +236,15 @@ function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['bind
       for (const x of [-0.23, 0.23]) ball(p, oakLight, x, 0.65, 0.2, 0.053);
       break;
     case 'await':
-      for (const y of [0.06, 0.57]) disc(p, brass, 0, y, 0.035, 0.238, 0.09);
+      for (const y of [0.06, 0.57]) {
+        disc(p, brass, 0, y, 0.035, 0.238, 0.09);
+        disc(p, gilt, 0, y, 0.035, 0.253, 0.034);
+      }
+      rim(p, 0, 0.315, -0.058, 0.323, iron);
+      for (const side of [-1, 1]) {
+        disc(p, oakDark, side * 0.337, 0.156, 0, 0.045, 0.312);
+        face(p, gilt, side * 0.337, 0.315, 0, 0.068, 0.18);
+      }
       for (const x of [-0.16, 0.16]) for (const z of [-0.12, 0.2])
         beam(p, iron, v(x, 0.076, z), v(x, 0.55, z), 0.019);
       shape(p, glassProfile, new T.MeshStandardMaterial({ color: '#ffd483', roughness: 0.2,
@@ -257,7 +254,14 @@ function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['bind
       beam(p, '#d9a760', v(0, 0.171, 0.035), v(0, 0.421, 0.035), 0.009);
       break;
     case 'return':
+      archedPanel(p, oakDark, -0.17, 0, -0.27, 0.6, 0.691, 0.138);
+      archedFrame(p, gilt, -0.17, 0, -0.132, 0.6, 0.691, 0.075);
+      archedPanel(p, '#261810', -0.17, 0.064, -0.13, 0.46, 0.55, 0.026);
       chute(p, 0.1, -0.17, brassLight);
+      for (const y of [0.13, 0.27, 0.41]) {
+        const at = v(0.1, 0.05, 0.32).lerp(v(-0.17, 0.48, -0.08), (y - 0.05) / 0.43);
+        beam(p, gilt, at.clone().add(v(-0.125)), at.clone().add(v(0.125)), 0.024);
+      }
       box(p, enamel, 0.11, 0.04, 0.29, 0.69, 0.08, 0.24);
       for (const side of [-1, 1]) box(p, oak, side * 0.32 + 0.11, 0.1, 0.29, 0.07, 0.18, 0.23);
       break;
@@ -296,12 +300,15 @@ export function operationBench(p: T.Group, operation: BenchOperation,
 function buildBench(p: T.Group, operation: BenchOperation,
   index: number, offset: number, observed: boolean, probed: boolean) {
   const central = offset === 0;
-  const bench = group(p, offset * 1.63, 0, central ? -1.22 : -1.62);
+  const bench = group(p, offset * 1.59, 0, central ? -1.14 : -1.77);
   bench.name = 'function-operation';
   bench.userData = { operationId: operation.id, operationIndex: index, kind: operation.kind,
     ...(operation.binding && { binding: operation.binding }), ...(probed && { probed }) };
   bench.rotation.y = -offset * 0.22;
-  if (!central) bench.scale.setScalar(0.86);
+  if (!central) bench.scale.setScalar(0.9);
+  const accent = central ? gilt : brass;
+  box(bench, oakDark, 0, 0.046, 0, 1.17, 0.092, 0.77);
+  box(bench, accent, 0, 0.098, 0, 1.15, 0.025, 0.75);
   box(bench, oakDark, 0, 0.434, -0.03, 1.08, 0.78, 0.62);
   box(bench, enamel, 0, 0.385, 0.299, 0.83, 0.52, 0.045);
   for (const x of [-0.45, 0.45]) {
@@ -314,22 +321,32 @@ function buildBench(p: T.Group, operation: BenchOperation,
   const local = operation.reference === 'local' && (operation.kind === 'read' || operation.kind === 'write');
   const kind = (local ? 'Local ' : '') + operation.kind;
   const caption = kind.toUpperCase() + (operation.line ? ' · L' + operation.line : '');
-  plaque(bench, subject(operation) ?? operationNames[operation.kind], 0.535, 0.361, 0.98, 0.362,
-    central ? '#302119' : '#203834', caption);
+  plaque(bench, subject(operation) ?? operationNames[operation.kind], 0.566, 0.383, 1.14, 0.385,
+    central ? '#312016' : '#203834', caption);
   for (const x of [-0.22, 0.22]) port(bench, x, 0.204, 0.342, 0.057);
   const fixture = group(bench, 0, 0.884, 0);
   fixture.name = 'operation-mechanism';
-  machinery(fixture, local ? 'operation' : operation.kind, operation.binding);
+  machinery(fixture, operation.kind, operation.binding);
   const trim = group(bench);
   trim.name = 'bench-trim';
   box(trim, oak, 0, 0.204, 0.323, 0.76, 0.17, 0.03);
-  for (const y of [0.345, 0.725]) box(trim, brass, 0, y, 0.384, 1.016, 0.022, 0.024);
+  if (central) {
+    const marker = group(bench, 0, 0.216, 0.371);
+    marker.name = 'function-selection';
+    marker.userData.operationId = operation.id;
+    box(marker, iron, 0, 0, 0, 0.155, 0.155, 0.043).rotation.z = Math.PI / 4;
+    box(marker, '!#ffd576', 0, 0, 0.026, 0.113, 0.113, 0.023).rotation.z = Math.PI / 4;
+    for (const side of [-1, 1]) {
+      box(marker, gilt, side * 0.33, 0.002, 0.019, 0.38, 0.023, 0.03);
+      box(marker, gilt, side * 0.57, 0.566, 0.024, 0.102, 0.054, 0.051);
+    }
+    batch(marker);
+  }
   for (const side of [-1, 1]) {
     box(trim, oakDark, side * 0.45, 0.058, -0.26, 0.145, 0.116, 0.16);
-    for (const y of [0.345, 0.725]) {
-      face(trim, brassLight, side * 0.491, y, 0.402, 0.021, 0.016);
+    for (const y of [0.365, 0.767]) {
+      face(trim, brassLight, side * 0.572, y, 0.416, 0.021, 0.016);
     }
-    box(trim, brass, side * 0.497, 0.535, 0.384, 0.022, 0.38, 0.024);
     box(trim, brass, side * 0.52, 0.809, 0.385, 0.116, 0.091, 0.024);
     face(trim, iron, side * 0.52, 0.809, 0.402, 0.018, 0.015);
     face(trim, brassLight, side * 0.22, 0.204, 0.382, 0.035, 0.05);
@@ -359,52 +376,82 @@ function sequence(p: T.Group, left: T.Group, right: T.Group) {
   link.userData = { from: left.userData.operationId, to: right.userData.operationId };
   left.updateMatrix();
   right.updateMatrix();
-  const start = v(0.52, 0.52, 0.13).applyMatrix4(left.matrix);
-  const end = v(-0.52, 0.52, 0.13).applyMatrix4(right.matrix);
+  const start = v(0.51, 0.818, 0.08).applyMatrix4(left.matrix);
+  const end = v(-0.51, 0.818, 0.08).applyMatrix4(right.matrix);
   const along = (t: number) => start.clone().lerp(end, t);
-  beam(link, brass, start, end, 0.081);
+  beam(link, gilt, start, end, 0.072);
   for (const t of [0.14, 0.86]) {
     beam(link, iron, along(t - 0.07), along(t + 0.07), 0.107);
     beam(link, brassLight, along(t - 0.032), along(t + 0.032), 0.119);
   }
   const middle = along(0.5);
-  const badge = group(link, middle.x, middle.y, middle.z + 0.086);
+  const badge = group(link, middle.x, middle.y, middle.z + 0.111);
   face(badge, '#39271e', 0, 0, 0, 0.12, 0.062);
   rim(badge, 0, 0, 0.027, 0.113, brassLight);
-  shaft(badge, pearl, [v(-0.034, 0.058, 0.04), v(0.038, 0, 0.04), v(-0.034, -0.058, 0.04)], 0.018);
+  shaft(badge, '!#ffebaa', [v(-0.034, 0.058, 0.04), v(0.038, 0, 0.04), v(-0.034, -0.058, 0.04)], 0.018);
   joinery(link);
 }
 
+type Exit = Block['exits'][number];
+
+function arrow(p: T.Group, start: T.Vector3, end: T.Vector3) {
+  const direction = end.clone().sub(start).normalize();
+  const at = start.clone().lerp(end, 0.54);
+  const tip = point(p, '!#ffdf83', at.x, at.y, at.z, 0.106, 0.205);
+  tip.quaternion.setFromUnitVectors(v(0, 1), direction);
+  const back = at.clone().addScaledVector(direction, -0.105);
+  beam(p, oakDark, back, back.clone().addScaledVector(direction, -0.03), 0.101);
+}
+
 function gates(p: T.Group, exits: Block['exits'], blocks: Block[]) {
+  const sockets: { exit: Exit; at: T.Vector3 }[] = [];
   const shown = exits.length > 4 ? exits.slice(0, 3) : exits;
-  const slots = exits.length > 4 ? 4 : shown.length;
-  const spacing = slots < 4 ? 1.43 : 1.23;
+  const slots = Math.min(exits.length, 4);
+  const spacing = slots === 2 ? 3.02 : slots === 3 ? 1.51 : 1.1;
   for (const [index, exit] of shown.entries()) {
     const [label, tint] = outputs[exit.kind];
-    const gate = group(p, (index - (slots - 1) / 2) * spacing, 0, -3.2);
+    const back = exit.kind === 'repeat' || exit.kind === 'throw';
+    const x = slots === 1 ? (back ? -1.51 : 1.51) : (index - (slots - 1) / 2) * spacing;
+    const gate = group(p, x, 0, -3.11);
     gate.name = 'function-exit';
     gate.userData = { kind: exit.kind, to: exit.to };
-    const width = slots < 4 ? 1.11 : 0.99;
-    archedPanel(gate, '#352c2a', 0, 0, -0.09, width, 2.27, 0.04);
-    archedPanel(gate, tint, 0, 0.068, -0.035, width * 0.78, 1.95, 0.045);
-    archedFrame(gate, oakDark, 0, 0, 0, width, 2.28, 0.15);
-    archedFrame(gate, oakLight, 0, 0.09, 0.15, width * 0.8, 1.97, 0.032);
-    for (const x of [-0.22, 0, 0.22]) {
-      box(gate, '#47352a', x, 0.85, 0.015, 0.022, 1.49, 0.028);
+    const width = slots < 4 ? 1.28 : 1;
+    for (let step = 0; step < 3; step++) {
+      box(gate, step === 1 ? oak : oakDark, 0, 0.048 + step * 0.096, 0.17 - step * 0.069,
+        width + 0.05, 0.096, 0.69 - step * 0.138);
     }
-    box(gate, oak, 0, 0.2, 0.045, width * 0.76, 0.095, 0.055);
+    archedPanel(gate, '#352c2a', 0, 0.28, -0.09, width, 2.08, 0.04);
+    archedPanel(gate, tint, 0, 0.32, -0.035, width * 0.8, 1.85, 0.045);
+    archedFrame(gate, oakDark, 0, 0.28, 0, width, 2.08, 0.15);
+    archedFrame(gate, oakLight, 0, 0.36, 0.15, width * 0.81, 1.84, 0.032);
+    for (const post of [-0.22, 0, 0.22])
+      box(gate, '#47352a', post, 1.01, 0.015, 0.022, 1.36, 0.028);
+    for (const side of [-1, 1]) {
+      box(gate, oak, side * width * 0.442, 0.98, 0.114, 0.102, 1.45, 0.183);
+      for (const y of [0.39, 1.56, 1.66])
+        box(gate, brass, side * width * 0.442, y, 0.114, 0.135, 0.055, 0.212);
+    }
+    box(gate, oak, 0, 0.51, 0.045, width * 0.76, 0.095, 0.055);
     port(gate, width * 0.25, 1.02, 0.062, 0.053);
     const destination = blocks.findIndex(block => block.id === exit.to);
-    plaque(gate, destination < 0 ? label : label + ' → ' + (destination + 1), 1.9, 0.21, width * 0.85, 0.216, '#302119');
-    for (const y of [1.783, 2.017]) box(gate, brass, 0, y, 0.236, width * 0.86, 0.018, 0.018);
+    const first = blocks[destination]?.operations[0];
+    const caption = first && first.kind.toUpperCase() + ' · L' + first.line;
+    plaque(gate, destination < 0 ? label : label + ' → ' + (destination + 1),
+      2.145, 0.318, width * 0.97, 0.34, '#302119', caption);
+    // A flanged socket sits in front of the recessed door, below its lintel.
+    face(gate, iron, 0, 1.776, 0.175, 0.156, 0.324);
+    face(gate, tint, 0, 1.776, 0.36, 0.141, 0.058);
+    rim(gate, 0, 1.776, 0.387, 0.151, gilt);
+    face(gate, brassLight, 0, 1.776, 0.405, 0.068, 0.052);
+    sockets.push({ exit, at: gate.position.clone().add(v(0, 1.776, 0.25)) });
     joinery(gate);
   }
   if (exits.length > shown.length) {
-    const overflow = group(p, 1.5 * spacing, 0, -3.2);
+    const overflow = group(p, 1.5 * spacing, 0, -2.8);
     overflow.name = 'function-exit-overflow';
     const remaining = exits.length - shown.length;
     overflow.userData.count = remaining;
-    plaque(overflow, '+' + remaining + ' exits', 1.9, 0.21, 0.75, 0.187);
+    plaque(overflow, '+' + remaining + ' exits', 2.145, 0, 0.92, 0.25);
     joinery(overflow);
   }
   if (exits.length === 0) {
@@ -413,6 +460,76 @@ function gates(p: T.Group, exits: Block['exits'], blocks: Block[]) {
     const sill = cagedLantern(end, 0.31);
     sill.position.set(0.32, 1.2, 0.19);
     joinery(end);
+  }
+  return sockets;
+}
+
+// The manifold belongs to the block. A moving window of three operations must
+// never turn the selected operation into the source of a later branch.
+function flow(p: T.Group, block: Block, benches: T.Group[], sockets: ReturnType<typeof gates>) {
+  if (!sockets.length) return;
+  const last = benches.at(-1);
+  const hub = v(0, sockets.length > 2 ? 1.665 : 1.79, -2.22);
+  const inlet = group(p);
+  inlet.name = 'function-manifold';
+  const terminal = block.operations.at(-1);
+  const remaining = last ? block.operations.length - last.userData.operationIndex - 1 : 0;
+  inlet.userData = { block: block.id, terminal: terminal?.id, remaining };
+  if (last && terminal) {
+    last.updateMatrix();
+    const start = v(0.411, 0.83, -0.245).applyMatrix4(last.matrix);
+    const elbow = v(start.x, 1.495, start.z);
+    const bend = v(0, elbow.y, hub.z);
+    shaft(inlet, gilt, [start, elbow, bend, hub], 0.054);
+    for (const t of [0.16, 0.81]) {
+      const at = start.clone().lerp(elbow, t);
+      disc(inlet, iron, at.x, at.y, at.z, 0.074, 0.08);
+      disc(inlet, brassLight, at.x, at.y, at.z, 0.082, 0.033);
+    }
+    if (remaining) {
+      const plate = sockets.length > 2 ? group(inlet, 1.012, 1.51, -1.77) : group(inlet, 0, 2.116, hub.z);
+      plaque(plate, subject(terminal) ?? operationNames[terminal.kind], 0, 0,
+        sockets.length > 2 ? 1.1 : 1.42, 0.325, '#312016',
+        '+' + remaining + ' · ' + terminal.kind.toUpperCase() + ' · L' + terminal.line);
+    }
+    if (last.position.x > 0) arrow(inlet, elbow, bend);
+  } else {
+    disc(inlet, brass, hub.x, hub.y / 2, hub.z, 0.052, hub.y);
+    disc(inlet, oakDark, hub.x, 0.067, hub.z, 0.188, 0.134);
+  }
+  box(inlet, oakDark, 0, hub.y, hub.z, 0.323, 0.29, 0.161);
+  box(inlet, brass, 0, hub.y, hub.z + 0.076, 0.298, 0.264, 0.052);
+  box(inlet, enamel, 0, hub.y, hub.z + 0.1, 0.262, 0.227, 0.026);
+  pegs(inlet, [[-0.122, hub.y], [0.122, hub.y]], hub.z + 0.118, 0.012);
+  face(inlet, brassLight, 0, hub.y, hub.z + 0.115, 0.067, 0.032);
+  joinery(inlet);
+
+  for (const { exit, at } of sockets) {
+    const route = group(p);
+    route.name = 'function-route';
+    route.userData = { from: block.id, ...exit };
+    // Turn the brass run back into the gate instead of drawing across the door.
+    const compact = sockets.length > 2;
+    const corner = compact ? at : v(at.x * 0.88, at.y, hub.z - 0.12);
+    const direction = corner.clone().sub(hub).normalize();
+    shaft(route, gilt, compact ? [hub, at] : [hub, corner, v(at.x, at.y, hub.z - 0.28), at],
+      compact ? 0.043 : 0.056);
+    arrow(route, hub, corner);
+    const collar = hub.clone().addScaledVector(direction, 0.269);
+    beam(route, iron, collar, collar.clone().addScaledVector(direction, 0.089), 0.075);
+    beam(route, brassLight, collar, collar.clone().addScaledVector(direction, 0.038), 0.081);
+    // A repeat commonly targets a different loop header. Close the circuit
+    // locally only when this block's actual entry socket is on display.
+    const first = benches[0];
+    if (exit.kind === 'repeat' && exit.to === block.id && first?.userData.operationIndex === 0) {
+      first.updateMatrix();
+      const socket = v(-0.51, 0.818, 0.08).applyMatrix4(first.matrix);
+      const high = v(-2.213, at.y, -2.49);
+      const low = v(high.x, socket.y, high.z);
+      shaft(route, gilt, [at, high, low, v(low.x, low.y, socket.z), socket], 0.046);
+      arrow(route, high, low);
+    }
+    joinery(route);
   }
 }
 
@@ -425,13 +542,15 @@ export function functionRoom(parent: T.Group, definition: Definition, blockIndex
   const requested = Number.isFinite(selectedOperationIndex) ? Math.trunc(selectedOperationIndex) : 0;
   const selected = Math.max(0, Math.min(requested, block.operations.length - 1));
   shell(architecture, declarationSign(definition), blockIndex, selected, block.operations.length);
-  gates(parent, block.exits, definition.blocks);
-  let previous: T.Group | undefined;
+  const sockets = gates(parent, block.exits, definition.blocks);
+  const benches: T.Group[] = [];
   for (let index = Math.max(0, selected - 1); index <= selected + 1 && index < block.operations.length; index++) {
     const operation = block.operations[index]!;
     const bench = buildBench(parent, operation, index, index - selected,
       observed?.has(operation.id) ?? false, probes?.has(operation.id) ?? false);
+    const previous = benches.at(-1);
     if (previous) sequence(parent, previous, bench);
-    previous = bench;
+    benches.push(bench);
   }
+  flow(parent, block, benches, sockets);
 }

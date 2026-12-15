@@ -92,7 +92,7 @@ describe('function workshop', () => {
       { ...operation('branch', 2), text: 'seat.taken' },
     ], branches, undefined, 1);
     expect(labels()).toEqual([
-      'reserveTable', 'Block 1', '2 / 3', 'True → 2', 'False → 3',
+      'reserveTable', 'Block 1', '2 / 3', 'RETURN · L9102', 'True → 2', 'False → 3',
       'INPUT · L2', 'seat', 'LOCAL READ · L3', 'seat', 'BRANCH · L4', 'seat.taken',
     ]);
     dispose(room);
@@ -109,6 +109,7 @@ describe('function workshop', () => {
     expect(label('input', 'customer: Account = "private"')).toBe('customer');
     expect(label('input', '...items: Item[]')).toBe('items');
     expect(label('call', 'api.find("private")')).toBe('api.find');
+    expect(label('call', 'api.find(keyOf("private"))')).toBe('api.find');
     expect(label('write', 'state.name = "private"')).toBe('state.name');
     expect(label('await', 'await load(id)')).toBe('load');
     expect(label('branch', '!seat.taken')).toBe('!seat.taken');
@@ -119,6 +120,16 @@ describe('function workshop', () => {
     expect(label('read', 'config["private"]')).toBe(operationNames.read);
     expect(label('unknown', 'private')).toBe(operationNames.unknown);
     expect(label('return', 'return `private: ${token}`;')).toBe(operationNames.return);
+    expect(label('branch', 'mode === "private"')).toBe(operationNames.branch);
+    expect(label('branch', 'limit /* private */ > offset')).toBe(operationNames.branch);
+    expect(label('loop', 'for (const key of [";private;"])')).toBe(operationNames.loop);
+    expect(label('operation', 'amount * 682')).toBe('amount * …');
+    expect(label('operation', 'valueOf(key) - x')).toBe('valueOf() - x');
+    expect(label('branch', 'next !== null')).toBe('next !== null');
+    expect(label('branch', 'open && !closed')).toBe('open && !closed');
+    expect(label('loop', 'while (index < end)')).toBe('index < end');
+    expect(label('loop', 'for (let n = 0; n < end; n++)')).toBe('n < end');
+    expect(label('return', 'return 2.5 * scale(input) * width;')).toBe('… * scale() …');
     expect(label('input', 'x'.repeat(5000))).toBe(operationNames.input);
   });
 
@@ -145,6 +156,88 @@ describe('function workshop', () => {
     const single = makeRoom([steps[3]!], branches);
     expect(single.getObjectByName('function-sequence')).toBeUndefined();
     for (const room of [middle, first, last, single]) dispose(room);
+  });
+
+  it('fans out from the block terminal to the actual gate sockets, including exception paths', () => {
+    const exits: Block['exits'] = [{ kind: 'resolve', to: 'available' }, { kind: 'reject', to: 'occupied' }];
+    const room = makeRoom([operation('call', 0), operation('await', 1)], exits, undefined, 1);
+    room.position.set(3, 180, -2);
+    room.rotation.y = 0.31;
+    room.updateMatrixWorld(true);
+    const gates = room.getObjectsByProperty('name', 'function-exit');
+    const routes = room.getObjectsByProperty('name', 'function-route');
+    const hub = room.getObjectByName('function-manifold')!;
+    expect(hub.userData).toEqual({ block: 'entry', terminal: 'step-1', remaining: 0 });
+    expect(routes.map(route => route.userData)).toEqual(exits.map(exit => ({ from: 'entry', ...exit })));
+    for (const [i, route] of routes.entries()) {
+      const gate = gates[i]!;
+      expect(gate.userData).toEqual(exits[i]);
+      const bounds = new T.Box3().setFromObject(route);
+      expect(bounds.intersectsBox(new T.Box3().setFromObject(hub))).toBe(true);
+      expect(bounds.intersectsBox(new T.Box3().setFromObject(gate))).toBe(true);
+      expect(bounds.intersectsBox(new T.Box3().setFromObject(gates[1 - i]!))).toBe(false);
+      const arrow = meshes(route).find(mesh => mesh.geometry instanceof T.ConeGeometry) as T.InstancedMesh;
+      const local = new T.Matrix4();
+      arrow.getMatrixAt(0, local);
+      const direction = new T.Vector3(0, 1, 0).transformDirection(local);
+      expect(Math.sign(direction.x)).toBe(Math.sign(gate.position.x));
+    }
+    dispose(room);
+  });
+
+  it('marks omitted steps before a guard and keeps a selected call separate from a recorded call', () => {
+    const labels = watchPlaques();
+    const operations = [
+      { ...operation('call', 3), text: 'hooks.done(a)' },
+      { ...operation('call', 4), text: 'hooks.done(b)' },
+      operation('read', 5),
+      { ...operation('branch', 6), text: 'next !== null' },
+    ];
+    const room = makeRoom(operations, branches, new Set(['step-4', 'step-6']), 0);
+    expect(labels()).toContain('+2 · BRANCH · L8');
+    expect(labels()).toContain('next !== null');
+    expect(labels().filter(label => label === 'hooks.done')).toHaveLength(2);
+    expect(labels()).toContain('CALL · L5');
+    expect(labels()).toContain('CALL · L6');
+    expect(room.getObjectByName('function-manifold')?.userData)
+      .toEqual({ block: 'entry', terminal: 'step-6', remaining: 2 });
+    expect(room.getObjectByName('function-selection')?.userData.operationId).toBe('step-3');
+    expect(room.getObjectByName('function-observation')?.userData.operationId).toBe('step-4');
+    expect(cyanTokenCount(room)).toBe(1);
+    const end = makeRoom(operations, branches, undefined, 3);
+    expect(end.getObjectByName('function-manifold')?.userData.remaining).toBe(0);
+    expect(end.getObjectByName('function-selection')?.userData.operationId).toBe('step-6');
+    expect(cyanTokenCount(end)).toBe(0);
+    dispose(room);
+    dispose(end);
+  });
+
+  it('keeps return, repeat and throw distinct even if the source operation is the same', () => {
+    const labels = watchPlaques();
+    for (const kind of ['return', 'repeat', 'throw'] as const) {
+      const room = makeRoom([operation('operation', 0)], [{ kind, to: 'available' }]);
+      const gate = room.getObjectByName('function-exit')!;
+      expect(room.getObjectByName('function-route')?.userData).toEqual({ from: 'entry', kind, to: 'available' });
+      expect(Math.sign(gate.position.x)).toBe(kind === 'return' ? 1 : -1);
+      expect(cyanTokenCount(room)).toBe(0);
+      dispose(room);
+    }
+    expect(labels()).toEqual(expect.arrayContaining(['Return → 3', 'Repeat → 3', 'Throw → 3']));
+  });
+
+  it('closes only a self-repeat with a visible entry and leaves a remote loop header at its gate', () => {
+    const operations = [operation('read', 0), operation('operation', 1), operation('write', 2)];
+    const circuit = makeRoom(operations, [{ kind: 'repeat', to: 'entry' }], undefined, 1);
+    const outside = makeRoom(operations, [{ kind: 'repeat', to: 'available' }], undefined, 1);
+    const hidden = makeRoom(operations, [{ kind: 'repeat', to: 'entry' }], undefined, 2);
+    for (const room of [circuit, outside, hidden]) {
+      const route = room.getObjectByName('function-route')!;
+      const first = room.getObjectByName('function-operation')!;
+      const bounds = new T.Box3().setFromObject(route);
+      expect(bounds.intersectsBox(new T.Box3().setFromObject(first))).toBe(room === circuit);
+      expect(bounds.max.z).toBeLessThan(0);
+      dispose(room);
+    }
   });
 
   it('builds a distinct 3D mechanism for every supported operation kind', () => {
@@ -191,6 +284,35 @@ describe('function workshop', () => {
     dispose(room);
   });
 
+  it('keeps gate, continuation and bench lettering visible through the furnished workshop', async () => {
+    const shell = await loadBuilding('workshop');
+    watchPlaques();
+    const room = makeRoom([
+      operation('read', 0), operation('call', 1), operation('await', 2), operation('branch', 3),
+    ], branches, undefined, 1);
+    room.add(shell);
+    room.updateMatrixWorld(true);
+    const surfaces = meshes(room);
+    const plaques = surfaces.filter((mesh): mesh is T.InstancedMesh =>
+      mesh instanceof T.InstancedMesh && mesh.material instanceof T.MeshBasicMaterial &&
+      mesh.material.map instanceof T.CanvasTexture);
+    expect(plaques.length).toBeGreaterThan(0);
+    for (const plaque of plaques) {
+      const transform = new T.Matrix4();
+      plaque.getMatrixAt(0, transform);
+      transform.premultiply(plaque.matrixWorld);
+      for (const z of [5.55, 4.55, 2.55]) {
+        const camera = new T.Vector3(0, 1.76, z);
+        for (const edge of [-0.4, 0, 0.4]) {
+          const target = new T.Vector3(edge, 0, 0).applyMatrix4(transform);
+          const hit = ray(0, camera.y, z, target.clone().sub(camera).normalize()).intersectObjects(surfaces)[0];
+          expect(hit?.object.uuid, 'lettering at ' + target.toArray().join(',')).toBe(plaque.uuid);
+        }
+      }
+    }
+    dispose(room);
+  });
+
   it('derives exit geometry from the current block even when it contains no operations', () => {
     const exits: Block['exits'] = [...branches, { to: 'after-cleanup', kind: 'next' }];
     const room = makeRoom([], exits);
@@ -198,6 +320,8 @@ describe('function workshop', () => {
     expect(room.getObjectByName('function-operation')).toBeUndefined();
     const other = makeRoom([operation('branch', 0)]);
     expect(other.getObjectByName('function-exit')).toBeUndefined();
+    expect(other.getObjectByName('function-route')).toBeUndefined();
+    expect(room.getObjectByName('function-manifold')?.userData.terminal).toBeUndefined();
     expect(other.getObjectByName('recessed-window')).toBeDefined();
     dispose(room);
     dispose(other);
