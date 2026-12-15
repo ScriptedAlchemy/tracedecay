@@ -2,7 +2,7 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { avenue, laneSpacing, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
-import { ball, batch, beam, box, dispose, group, panel, v } from './models.ts';
+import { ball, batch, beam, box, dispose, group, panel, point, shape, v } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
@@ -48,6 +48,59 @@ function parcelSign(parent: T.Group, site: string, label: string, warning: boole
   panel(plaque, new T.MeshBasicMaterial({ map: paint }), 0, 0, 0.03, 1.68, 0.378);
 }
 
+const leaf = new T.OctahedronGeometry(1);
+leaf.userData.shared = true;
+
+// Grow flowering trellises above the existing planters, inside the parcel.
+// A folder's surveyed size sets their height. Only scoped code links light lamps.
+function frontage(house: T.Group, site: DistrictSite) {
+  const entry = site.entry ?? site.region?.entry;
+  if (!entry) return;
+  const tiers = entry.folder ? Math.min(5, 1 + Math.floor(Math.log2(Math.max(1, entry.files)) / 2)) : 0;
+  const lamps = site.entry ? Math.min(4, site.linkedPlots ?? 0) : 0;
+  for (const side of [-1, 1]) {
+    const count = Math.floor((lamps + Number(side > 0)) / 2);
+    if (!tiers && !count) continue;
+    const x = side * 1.46;
+    const height = Math.max(.64 + tiers * .27, count ? 1.45 : 0);
+    box(house, '#68412c', x, height / 2, 1.86, .072, height, .072);
+    for (let i = 0; i < tiers; i++) {
+      const y = .64 + i * .27;
+      box(house, '#955930', x, y, 1.86, .76, .05, .06);
+      for (let j = -2; j <= 2; j++) {
+        const xx = x + .15 * j;
+        const top = y + .05 * Math.sin(i * 4 + j);
+        for (const tilt of [-1, 1]) {
+          const blade = shape(house, leaf, tilt < 0 ? '#356839' : '#81a53c',
+            xx + .06 * tilt, top + .04, 1.92, .126, .055, .067);
+          blade.rotation.z = tilt * (.6 + .24 * Math.sin(i + j));
+        }
+        if ((i + j) % 2) continue;
+        for (let k = 0; k < 7; k++) {
+          const width = .065 - .006 * k;
+          shape(house, leaf, ['#fff1e7', '#dc8fca', '#b55898'][k % 3]!,
+            xx + Math.cos(k * 2.4) * width, top - .029 * k, 2.01 + Math.sin(k * 2.4) * width,
+            width, .052, width);
+        }
+      }
+    }
+    if (!count) continue;
+    const rail = group(house, x, height, 1.94);
+    rail.name = 'code-lanterns';
+    box(rail, '#51342a', 0, 0, 0, .84, .07, .27);
+    for (let i = 0; i < count; i++) {
+      const lamp = group(rail, (i - (count - 1) / 2) * .4, .19, .04);
+      lamp.name = 'linked-doorstep';
+      box(lamp, '#925622', 0, -.13, 0, .24, .055, .24);
+      box(lamp, '!#67e7ff', 0, 0, 0, .18, .22, .18);
+      box(lamp, '#234862', 0, .13, 0, .25, .06, .25);
+      for (const edge of [-1, 1]) box(lamp, '#503729', edge * .093, 0, .09, .02, .22, .02);
+      point(lamp, '#28536d', 0, .21, 0, .163, .13);
+      ball(lamp, '#e59c44', 0, .29, 0, .038);
+    }
+  }
+}
+
 function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
   const { project, key, x, y, lane, side } = site;
   const stamp = seed ^ squadHash(key);
@@ -74,10 +127,12 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
       plant.rotation.y = random() * Math.PI;
     }
   }
+  frontage(house, site);
   batch(house);
   if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
   let building: T.Object3D | undefined;
   return {
+    site,
     furnish(facades: Facades) {
       building = facades(style);
       house.add(building);
@@ -160,7 +215,14 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
             plots.set(site.key, site);
           lanes.set(site.lane, Math.min(lanes.get(site.lane) ?? 0, site.x));
         }
-        clear();
+        // Opening a folder appends real doors to the same street. Keep the
+        // mounted neighbors, but retire withdrawn or changed signs immediately.
+        for (const [key, home] of homes) {
+          const nextSite = plots.get(key);
+          if (nextSite === home.site || JSON.stringify(nextSite) === JSON.stringify(home.site)) continue;
+          home.close();
+          homes.delete(key);
+        }
         ground.update(lanes);
         visible = '';
       }

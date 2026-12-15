@@ -153,9 +153,17 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   const homeSlots = housing?.homes.reduce((n, home) => Math.max(n, home.slot + 1), 0) ?? 0;
   const region = useRegionWalk(scope, projectTravel,
     Math.ceil((projects?.length ?? 0) / surveySize) + Math.ceil(homeSlots / surveySize));
-  const sites = useMemo(() => districtPlaces(projects ?? [], value, offset, housing?.homes)
-    .map(site => site.entry && review.plots.has(site.entry.path) ? { ...site, warning: true } : site).concat(region.sites),
-  [projects, value, offset, housing, review.plots, region.sites]);
+  const sites = useMemo(() => {
+    const linked = new Map<string, number>();
+    for (const route of map.routes) {
+      for (const path of [route.from, route.to]) linked.set(path, (linked.get(path) ?? 0) + 1);
+    }
+    return districtPlaces(projects ?? [], value, offset, housing?.homes).map(site => {
+      if (!site.entry) return site;
+      const path = site.entry.path;
+      return { ...site, warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
+    }).concat(region.sites);
+  }, [projects, value, offset, housing, review.plots, map.routes, region.sites]);
   const [destination, setDestination] = useState(initialFile);
   const read = survey?.nearby?.read;
   const pendingGate = useRef(returnGate);
@@ -351,6 +359,7 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
             </>
           : <details>
               <summary>{connections?.length ? 'Graph coverage' : 'No verified link in this view'}</summary>
+              {!!connections?.length && <small>Blue lanterns show linked doorsteps in this sample, up to four.</small>}
               {unresolved && <div>
                 <strong>Unresolved references here</strong>
                 {[...unresolved].map(([file, count]) => <div key={file}>

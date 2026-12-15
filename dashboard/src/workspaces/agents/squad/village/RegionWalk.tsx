@@ -17,7 +17,8 @@ function sameCheckout(a: RepositorySurvey, b: RepositorySurvey) {
 }
 
 export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, firstRow: number) {
-  const projects = [...(travel?.places ?? [])].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const projects = (travel?.places ?? []).filter(place => place.id !== travel?.currentId)
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const registry = JSON.stringify([scope, travel?.currentId, !!travel?.readRegion, firstRow, projects]);
   const active = useRef<AbortController | undefined>(undefined);
   const [world, setWorld] = useState<{ registry: string; streets: Street[] }>({ registry, streets: [] });
@@ -43,7 +44,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     walk({ to });
   }
   async function enter(project: TravelPlace, directory = '', offset = 0) {
-    if (!travel?.readRegion || !travel.places?.some(place => place.id === project.id)) return;
+    if (!travel?.readRegion || !projects.some(place => place.id === project.id)) return;
     cancel();
     function invalidate(message: string) {
       setWorld(previous => ({ ...previous, streets: previous.streets.filter(street => street.project.id !== project.id) }));
@@ -68,10 +69,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         invalidate('Directory changed. Re-enter the project to refresh its streets.');
         return;
       }
-      // Each project owns a lane in each block, regardless of which gate is visited first.
+      // Local files already occupy the even lanes. Only visiting projects need reserved rows.
       if (survey.entries.length > surveySize) throw new Error('Street exceeds the survey limit');
-      const row = firstRow + projects.findIndex(place => place.id === project.id) + prior.length * projects.length;
-      const next = known?.sites ?? regionStreet(project, survey.checkoutId, survey.entries, row);
+      const row = firstRow + projects.findIndex(place => place.id === project.id);
+      const occupied = prior.reduce((count, street) => count + street.sites.length, 0);
+      const next = known?.sites ?? regionStreet(project, survey.checkoutId, survey.entries, row, projects.length, occupied);
       if (!next.length) return tell('No surveyed doors here.');
       if (!known && next.some(site => sites.some(other => other.key === site.key))) {
         invalidate('Directory changed. Re-enter the project to refresh its streets.');

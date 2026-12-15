@@ -191,6 +191,7 @@ it('opens verified source only on request, navigates its exact lines and returns
   expect(walk.dataset.zone).toBe('Gate');
   expect(ui.getByRole('status').textContent).toContain(source.path);
   expect(readGraph.mock.calls[0]![0].generation).toBe('edition');
+  expect(ui.getByText(/Blue lanterns/)).toBeTruthy();
   fireEvent.click(ui.getByText('lib.ts · Code link'));
   fireEvent.click(ui.getByRole('button', { name: 'Inspect target lib.ts' }));
   expect((await ui.findByLabelText('Source')).textContent).toContain('// library');
@@ -205,6 +206,7 @@ it('opens verified source only on request, navigates its exact lines and returns
   fireEvent.click(ui.getByRole('button', { name: 'Inspect file' }));
   expect((await ui.findByRole('alert')).textContent).toContain('no longer matches this survey');
   expect(ui.queryByText('lib.ts · Code link')).toBeNull();
+  expect(ui.queryByText(/Blue lanterns/)).toBeNull();
   expect(ui.queryByLabelText('Source')).toBeNull();
   await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
   await act(async () => finish({ ...await indexedMap('orchard')(), generation: 'new' }));
