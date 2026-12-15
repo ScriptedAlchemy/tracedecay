@@ -90,17 +90,17 @@ it('identifies same-number PRs by host and retains known refs across gaps withou
   expect(readChecks).toHaveBeenCalledOnce();
 });
 
-it('keeps the checked commit distinct from the PR head across provider refreshes', async () => {
+it('keeps the provider’s check target distinct from the PR head across provider refreshes', async () => {
   const user = userEvent.setup();
   const headSha = 'a'.repeat(40);
   const checked = 'a'.repeat(39) + 'b';
   const report = {
-    state: 'observed', headSha, pullRequestState: 'open', detailObservedAt: 1000, observedAt: 2000,
+    state: 'observed', headSha, checksBase: null, pullRequestState: 'open', detailObservedAt: 1000, observedAt: 2000,
     parts: [{ part: 'detail', state: 'observed' }, { part: 'checks', state: 'observed' }],
     activity: null, counts: [{ status: 'success', count: 1 }], attention: [], approvals: null, incomplete: false,
   } as const;
   const readChecks = vi.fn<NonNullable<ProjectWork['readChecks']>>()
-    .mockResolvedValueOnce({ ...report, checksCommit: headSha, checksMatchHead: 'same' })
+    .mockResolvedValueOnce({ ...report, checksCommit: headSha, checksBase: 'b'.repeat(40), checksMatchHead: 'same' })
     .mockResolvedValueOnce({ ...report, checksCommit: checked, checksMatchHead: 'different', incomplete: true })
     .mockResolvedValueOnce({ ...report, checksCommit: null, checksMatchHead: 'unknown' })
     .mockResolvedValueOnce({
@@ -113,24 +113,28 @@ it('keeps the checked commit distinct from the PR head across provider refreshes
   expect(readChecks).not.toHaveBeenCalled();
 
   await user.click(screen.getByRole('button', { name: 'Inspect checks' }));
-  expect(screen.getByText(`Checked commit ${headSha} · matches PR head`, { exact: false })).toBeTruthy();
-  expect(screen.queryByText(/Checked commit unknown/)).toBeNull();
+  expect(screen.getByText(`Check target ${headSha} · matches PR head`, { exact: false })).toBeTruthy();
+  expect(screen.getByText(`Base at observation ${'b'.repeat(40)}`, { exact: false })).toBeTruthy();
+  expect(screen.getByText(/CI checkout unverified/)).toBeTruthy();
+  expect(screen.queryByText(/Check target unknown/)).toBeNull();
   expect(screen.queryByText(/not the current PR head/i)).toBeNull();
 
   await user.click(screen.getByRole('button', { name: 'Refresh checks' }));
   expect(screen.getByText(`PR head ${headSha}`, { exact: false })).toBeTruthy();
-  expect(screen.getByText(`Checked commit ${checked}`, { exact: false })).toBeTruthy();
+  expect(screen.getByText(`Check target ${checked}`, { exact: false })).toBeTruthy();
   expect(screen.getByText(/not the current PR head/i)).toBeTruthy();
 
   await user.click(screen.getByRole('button', { name: 'Refresh checks' }));
   expect(screen.getByText(`PR head ${headSha}`, { exact: false })).toBeTruthy();
-  expect(screen.getByText(/Checked commit unknown/)).toBeTruthy();
-  expect(screen.queryByText(/Checked commit [0-9a-f]{40}/i)).toBeNull();
+  expect(screen.getByText(/Check target unknown/)).toBeTruthy();
+  expect(screen.getByText(/Base at observation unknown/)).toBeTruthy();
+  expect(screen.queryByText(/Base at observation [0-9a-f]{40}/i)).toBeNull();
+  expect(screen.queryByText(/Check target [0-9a-f]{40}/i)).toBeNull();
   expect(screen.queryByText(/not the current PR head|matches PR head/i)).toBeNull();
 
   await user.click(screen.getByRole('button', { name: 'Refresh checks' }));
   expect(screen.getByText(/PR head unknown/)).toBeTruthy();
-  expect(screen.getByText(`Checked commit ${checked}`, { exact: false })).toBeTruthy();
+  expect(screen.getByText(`Check target ${checked}`, { exact: false })).toBeTruthy();
   expect(screen.queryByText(/not the current PR head|matches PR head/i)).toBeNull();
   expect(readChecks).toHaveBeenCalledTimes(4);
 });
