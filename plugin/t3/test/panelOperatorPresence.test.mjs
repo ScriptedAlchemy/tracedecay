@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 import { openPanel } from './openPanel.mjs';
 import {
-  harborScope, hasCompatiblePresenceHost, installPresencePage, presenceRemote, presenceScope,
+  harborScope, installPresencePage, presenceRemote, presenceScope,
 } from './operatorPresenceFixture.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,7 +28,7 @@ async function changedPixels(before, after) {
 
 test('the 32-resident consumer renders scoped presence through remount and rapid reconnect', {
   timeout: 120_000,
-  skip: !hasCompatiblePresenceHost() && 'Set T3_ROOT to a host with the operator presence hook for the real renderer journey.',
+  skip: !process.env.T3_ROOT && 'Set T3_ROOT for the real renderer journey.',
 }, async t => {
   const remote = await presenceRemote();
   assert.ok(remote, 'Build the web remote or set T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE / TRACEDECAY_WEB_DIST.');

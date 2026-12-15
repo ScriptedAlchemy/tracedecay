@@ -595,6 +595,7 @@ test('a threadless project page opens the selected resident’s current file in 
           async openRuntimeRequest() { throw new Error('Unexpected request'); },
           async openSource(destination) {
             window.opened.push(destination);
+            if (window.delaySource) return new Promise(resolve => { window.finishSource = resolve; });
             return window.allow ? { status: 'completed' } : { status: 'refused', reason: 'scope-mismatch' };
           },
         },
@@ -610,9 +611,10 @@ test('a threadless project page opens the selected resident’s current file in 
       checkoutDigest: 'a'.repeat(64), path: 'src/lib.rs',
     }]);
     const inspect = page.getByRole('button', { name: 'Inspect current file' });
-    async function back() {
+    async function back(beforeReturn) {
       await page.evaluate(() => window.unmount());
       await inspect.waitFor({ state: 'detached' });
+      await beforeReturn?.();
       await page.evaluate(() => window.show());
       await inspect.waitFor();
       await page.locator('.td-town[data-ready=true]').waitFor();
@@ -629,12 +631,27 @@ test('a threadless project page opens the selected resident’s current file in 
       const label = document.querySelector('.td-town-label[aria-pressed=true]');
       return label && Math.abs(label.getBoundingClientRect().y - y) > 5;
     }, initial);
+    await page.evaluate(() => { window.delaySource = true; });
+    await inspect.press('Enter');
+    await page.waitForFunction(() => !!window.finishSource);
+    await back(() => page.evaluate(() => {
+      window.delaySource = false;
+      window.finishSource({ status: 'refused', reason: 'unavailable' });
+    }));
+    assert.equal(await inspect.evaluate(button => button === document.activeElement), true,
+      'a failed reveal returns focus to the original file');
+    assert.ok(Math.abs(await center() - initial) > 5, 'kept the zoom after a failed reveal');
+    await page.getByText(/could not open this file .*unavailable/).waitFor();
     await inspect.click();
     await back();
     await page.waitForFunction(() => document.activeElement?.textContent === 'Inspect current file');
     await label.waitFor();
     assert.ok(Math.abs(await center() - initial) > 5, 'kept the custom zoom on return');
     assert.match(await label.innerText(), /Grandchild/);
+    await back();
+    assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
+    await inspect.click();
+    await page.evaluate(() => { window.roster[2].files[0].path = 'renamed/lib.rs'; });
     await back();
     assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
     await inspect.click();

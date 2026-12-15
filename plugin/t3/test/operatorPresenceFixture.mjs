@@ -27,11 +27,6 @@ export async function presenceRemote() {
   return existsSync(join(remote, 'mf-manifest.json')) ? remote : undefined;
 }
 
-export function hasCompatiblePresenceHost() {
-  const host = process.env.T3_ROOT;
-  return !!host && existsSync(join(host, 'apps/web/src/components/plugins/useOperatorPresence.ts'));
-}
-
 export function presenceRoster() {
   const actors = Array.from({ length: 32 }, (_, number) => {
     const threadId = `presence-thread-${number}`;
