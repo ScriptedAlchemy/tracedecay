@@ -109,6 +109,8 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
           fetchEnvelope(strataUrl, StructureReadV12Schema, { signal }),
         ]);
         signal.throwIfAborted();
+        // A newer read may have lost project access while these requests were in flight.
+        if (reading !== request) throw new Error('A newer project survey superseded this request.');
         const graph = currentReading(scope, graphResult);
         if (graph.payload.status !== 'measured') throw new Error(graph.payload.detail);
         const measured = graph.payload.measurement;
@@ -146,7 +148,7 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
           tips: [],
           changes: [],
         };
-        if (reading === request) current = { survey, entries };
+        current = { survey, entries };
         return survey;
       } catch (error) {
         if (reading === request && !signal.aborted) current = undefined;

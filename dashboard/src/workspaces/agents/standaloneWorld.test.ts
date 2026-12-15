@@ -187,6 +187,22 @@ describe('standalone indexed project survey', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('discards a delayed authorized survey after a newer request loses access', async () => {
+    const { readMap, readGraph } = work();
+    const fetch = serve();
+    const first = await readMap!(root, signal());
+    let release!: (response: Response) => void;
+    fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve; }));
+    const pending = readMap!(root, signal());
+    serve({ graph: strata(paths, { authorization: { outcome: 'denied' } }) });
+    await expect(readMap!(root, signal())).rejects.toThrow('no authority');
+    release(Response.json(freshness()));
+    await expect(pending).rejects.toThrow('superseded');
+    await expect(readGraph!({ ...first, paths: ['src'] }, signal())).rejects.toThrow('does not match');
+    serve();
+    await expect(readMap!(root, signal())).resolves.toEqual(first);
+  });
+
   it('preserves cancellation and skips unsupported branch reads', async () => {
     const fetch = serve();
     const controller = new AbortController();
