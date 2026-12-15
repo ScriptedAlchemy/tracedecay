@@ -99,6 +99,7 @@ run_binary(
         "$(execpath :app_dist)",
         "$(RULEDIR)/workspace-package",
         "--directory",
+        "--bazel-tree",
         "--font-dirs",
     ] + ["$(execpath %s)" % target for target in _DASHBOARD_FONT_DIRS],
     out_dirs = ["workspace-package"],
@@ -110,7 +111,7 @@ genrule(
     srcs = _PACKAGE_INPUTS,
     tags = ["manual"],
     outs = ["tracedecay-dashboard.tgz"],
-    cmd = '"$(execpath //scripts:package_dashboard)" . "$(execpath :app_dist)" "$(@D)" --font-dirs ' +
+    cmd = '"$(execpath //scripts:package_dashboard)" . "$(execpath :app_dist)" "$(@D)" --bazel-tree --font-dirs ' +
           " ".join(['"$(execpath %s)"' % target for target in _DASHBOARD_FONT_DIRS]),
     tools = ["//scripts:package_dashboard"],
 )
