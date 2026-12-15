@@ -1,5 +1,7 @@
 import * as T from 'three';
-import { avenue, laneBend, streetHeight, type DistrictSite } from './coastalDistrict.ts';
+import { laneSpacing } from './avenue.ts';
+import { avenueX } from './streetDistance.ts';
+import { laneBend, streetHeight, type DistrictSite } from './coastalDistrict.ts';
 import { ball, batch, beam, disc, group, shape, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
 import type { WorldRoute } from './worldmap.ts';
@@ -64,24 +66,41 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
     const route = group(parent);
     route.name = link.id;
     const bends = [v(a.x, a.y, a.z)];
+    let gap: number | undefined;
     function along(site: DistrictSite, from: number, to: number) {
       const count = Math.max(1, Math.ceil(Math.abs(to - from)));
       for (let i = 0; i <= count; i++) {
         const x = T.MathUtils.lerp(from, to, i / count);
-        bends.push(v(x, site.y, site.lane + laneBend(x)));
+        bends.push(v(x, site.y, site.lane + laneBend(x, site.lane)));
       }
     }
     if (a.lane !== b.lane) {
-      along(a, a.x, avenue);
-      if (Math.min(a.lane, b.lane) < 106 && Math.max(a.lane, b.lane) > 106)
-        bends.push(v(avenue, streetHeight(106), 106));
-      along(b, avenue, b.x);
+      along(a, a.x, avenueX(a.lane));
+      // A distant featured address may be millions of pages ahead. Draw
+      // separate runs on each loaded bank instead of spanning unseen land.
+      const start = a.lane;
+      const direction = Math.sign(b.lane - start);
+      const span = Math.abs(b.lane - a.lane);
+      const reach = 6 * laneSpacing;
+      function trace(from: number, to: number) {
+        for (let d = from; d < to; ++d) {
+          const z = start + direction * d;
+          bends.push(v(avenueX(z), streetHeight(z), z));
+        }
+      }
+      if (span <= 2 * reach) trace(1, span);
+      else {
+        trace(1, reach + 1);
+        gap = bends.length;
+        trace(span - reach, span);
+      }
+      along(b, avenueX(b.lane), b.x);
     } else along(a, a.x, b.x);
     bends.push(v(b.x, b.y, b.z));
     for (const [i, bend] of bends.entries()) {
       bend.y += .012;
       const previous = bends[i - 1];
-      if (previous && !previous.equals(bend)) beam(route, '#d39136', previous, bend, .028);
+      if (previous && i !== gap && !previous.equals(bend)) beam(route, '#d39136', previous, bend, .028);
       ball(route, '!#ffe29e', bend.x, bend.y, bend.z, .066, .032, .066);
     }
   }

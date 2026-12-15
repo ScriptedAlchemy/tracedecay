@@ -173,7 +173,9 @@ it('uses arrow keys to choose a road, walks to its gate and preserves the step t
   expect(first).not.toEqual(other);
   fireEvent.keyDown(region, { key: 'ArrowUp' });
   const start = performance.now();
-  for (let i = 1; i <= 80; i++) step(start + i * 80);
+  const length = streets().find(route => route.path === other)!.length;
+  const framesToGate = Math.ceil(length / (.235 * .08)) + 2;
+  for (let i = 1; i <= framesToGate; i++) step(start + i * 80);
   fireEvent.keyUp(region, { key: 'ArrowUp' });
   expect(region.dataset.zone).toBe('Gate');
   expect(frames.size).toBe(0);
