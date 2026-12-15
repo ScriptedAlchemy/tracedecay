@@ -263,7 +263,7 @@ test('the installed world travels between projects and preserves owning approval
       await exact.focus();
       await page.keyboard.press('Enter');
       await exact.waitFor();
-      assert.deepEqual(approvals, [{ ...child, kind: 'runtime-request', requestId: 'precise-approval' }]);
+      await t.waitFor(() => assert.deepEqual(approvals, [{ ...child, kind: 'runtime-request', requestId: 'precise-approval' }]));
       await page.evaluate(() => window.unmount());
       await attention.waitFor({ state: 'detached' });
       await page.evaluate(() => window.showWorld());
@@ -278,7 +278,7 @@ test('the installed world travels between projects and preserves owning approval
       }
       await inspect.click();
       await inspect.waitFor();
-      assert.equal(opened.length, 1);
+      await t.waitFor(() => assert.equal(opened.length, 1));
       assert.equal(opened[0].location.path, path);
       const impact = await invoke(child, 'impact', '1', { path, symbol: 'greet' }, 30_000);
       assert.equal(impact.ok, true);
