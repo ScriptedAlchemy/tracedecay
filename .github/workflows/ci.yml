@@ -294,6 +294,9 @@ jobs:
       - name: Test bounded commit range linting
         run: python3 scripts/test-lint-commit-range.py
 
+      - name: Test pre-commit formatting preserves staged file boundaries
+        run: python3 scripts/test-pre-commit-hook.py
+
       - name: Test the pull request change-scope decision
         run: python3 scripts/test-ci-change-scope.py
 
