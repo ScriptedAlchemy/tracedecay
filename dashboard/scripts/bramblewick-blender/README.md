@@ -1,6 +1,6 @@
 # Blender assets for the playable town
 
-Bramblewick uses four self-contained GLBs. The street kit supplies six entrances, shared by the file and folder streets and the nearby resident homes. The open-front house and garden frame the current source file. A workshop holds the selected declaration. Source labels, doors, operation benches and controls are mounted by the game using the current checkout and file digest. Keep repository data out of the asset files.
+Bramblewick loads two self-contained GLBs. The street kit supplies six building styles, shared by file and folder streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
 
 ## Editable inputs
 
@@ -19,30 +19,35 @@ The original Blender files are [CC0](https://creativecommons.org/publicdomain/ze
 | AnyRPG, [Medieval Doors Interiors](https://opengameart.org/content/medieval-doors-interiors) | Doors | medievaldoors.blend | Frames and entry details |
 | AnyRPG, [Medieval Windows Interiors](https://opengameart.org/content/medieval-windows-interiors) | Windows | medievalwindows.blend | Glazing and trim |
 
-The garden is original Blender geometry. Its game export culls hidden faces for the cutaway camera. Use the editable volumes when changing the viewpoint. The street generators adapt the buildings to the two alley orientations and rebuild trim, materials and doors in the shared footprint.
+The file house is an intermediate Blender export. The final street pass in `porches.py` cuts the enclosed lower frontage from each street shell, preserving its upper storeys and roof. It fits the study bays, arched door, stairs, planters and timber framing from the file house into that opening. The six styles share one study mesh and the street's existing timber, masonry, plaster and glass finishes. Original vertex-painted piers, tiled porches, flowering trellises and pennants join the rooms to the old walls. Each roof gets a spire or twin chimney pots.
+
+Each `<style>_studies` node has a uniform scale of 0.459 and an offset of (0, 0, 0.99) in game coordinates. Mount the file’s live signs and workbenches with this same transform. Keep the filename plaque at (0, 1.88, 1.85) relative to the building. The generator reimports the finished kit and checks the open frontage, study placement, shared geometry and digests of all four embedded street textures.
 
 ## Rebuild
 
-Run from the dashboard directory with Blender 5.2.3 and Python 3.13. Set MODELS to the downloaded source directory and BUILD to an empty directory outside the checkout. Set BLENDER_BIN if Blender is outside PATH. The generators save packed editable scenes, game GLBs and inspection renders.
+Run from the dashboard directory with Blender 5.2.3 for the source scenes, Blender 4.3.2 for the final street pass and Python 3.13 for packaging. Set MODELS to the downloaded source directory and BUILD to an empty directory outside the checkout. Set BLENDER_BIN and PORCH_BLENDER_BIN to the respective Blender executables. The source generators save packed editable scenes, game GLBs and inspection renders.
 
 ```sh
 set -eu
 export BLENDER_BIN="${BLENDER_BIN:-blender}"
 author_bramblewick_model() {
-  "$BLENDER_BIN" --background --factory-startup --disable-autoexec --python-exit-code 1 \
-    --python "scripts/bramblewick-blender/$1.py" -- "$2" "$3"
+  script="$1"
+  shift
+  "$BLENDER_BIN" --background --threads 2 --factory-startup --disable-autoexec --python-exit-code 1 \
+    --python "scripts/bramblewick-blender/$script.py" -- "$@"
 }
 author_bramblewick_model streets "$MODELS" "$BUILD/streets"
 author_bramblewick_model house "$MODELS" "$BUILD/house"
 author_bramblewick_model workshop "$MODELS" "$BUILD/workshop"
-author_bramblewick_model garden "$BUILD/garden" "$BUILD/house/house.glb"
-python3 scripts/bramblewick-blender/pack.py "$BUILD/streets/streets.glb" \
-  "$BUILD/house/house.glb" "$BUILD/workshop/workshop.glb" "$BUILD/garden/garden.glb"
-node_modules/.bin/vitest run coastalStreets.test.ts world.dom.test.ts fileHouse.test.ts \
+BLENDER_BIN="${PORCH_BLENDER_BIN:-/usr/bin/blender}" author_bramblewick_model porches \
+  "$BUILD/streets/streets.glb" "$BUILD/house/house.glb" "$BUILD/porches"
+python3 scripts/bramblewick-blender/pack.py "$BUILD/porches/streets.glb" "$BUILD/workshop/workshop.glb"
+node_modules/.bin/vitest run coastalStreets.test.ts streetClearance.test.ts coastalOverlook.test.ts \
+  world.dom.test.ts fileHouse.test.ts \
   functionRoom.test.ts CoastalDistrict.dom.test.tsx
 ```
 
-Commit the four compressed assets under `src/workspaces/agents/squad/village/interiors` with any generator changes. Preserve the named roots, embedded textures, vertex colors and ground plane. The street door faces positive Z in the game, with the planks at 1.34. The player's stopping point is 0.70 units from that plane. Reimport the GLB to inspect both orientations, the framing of the cutaway and clearances at the benches.
+Commit the two compressed runtime assets under `src/workspaces/agents/squad/village/interiors` with any generator changes. Preserve the named roots, embedded textures, vertex colors and ground plane. The street faces positive Z. The first stone step reaches Z 1.5516, about 0.488 units from the player's stopping point. Inspect both orientations, sight lines across the alley, and the clearance around each workbench.
 
 ## Verify in the game
 

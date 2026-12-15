@@ -1,9 +1,10 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { avenue, departingLane, districtPlaces, districtRoute, laneSpacing, streetHeight, surveySize } from './coastalDistrict.ts';
+import { avenue, departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, streetHeight, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v } from './models.ts';
 import { river } from './springRoutes.ts';
+import { advance } from './walkRoad.ts';
 
 function distantSite(page: number) {
   const offset = page * surveySize + surveySize - 1;
@@ -53,6 +54,68 @@ it('supports both sides of the avenue through every streamed join, the crest and
         expect((hit?.object as T.Mesh).material).toBe(paving);
       }
     }
+  } finally {
+    close();
+  }
+});
+
+it('keeps the whole walk on cobbles and the gaps between all twelve thresholds unpaved', () => {
+  const { scene, streets, focus, site, down, paving, close } = walk(1_000_000);
+  try {
+    const offset = 1_000_000 * surveySize;
+    const entries = Array.from({ length: surveySize }, (_, i) => ({
+      path: 'file' + i + '.ts', folder: false, files: 1, extension: '.ts', changed: 0,
+    }));
+    const doors = districtPlaces([], { checkoutId: 'local', entries, total: offset + surveySize, largest: [] }, offset);
+    streets.update(doors, []);
+    focus(site.lane);
+    const cobbles: T.Object3D[] = [];
+    scene.traverse(part => {
+      if (part instanceof T.Mesh && part.material === paving) cobbles.push(part);
+    });
+    const paved = (x: number, z: number) => !!down(x, z, cobbles);
+    for (const door of doors) {
+      const route = districtRoute(door);
+      for (const side of [-1, 1]) {
+        for (let distance = route.length; distance >= (door.lane - 1) / 16; distance -= .015) {
+          const pose = advance(route, { path: door.key, side, distance, facing: 1 }, 0, 0, 0);
+          const { at } = route.position(pose);
+          expect(down(at.x, at.z, cobbles)?.point.y, door.label + ' ' + at.toArray()).toBeCloseTo(at.y, 4);
+        }
+      }
+      const x = door.x + 2;
+      expect(paved(x, door.lane + laneBend(x) + door.side * 2.3)).toBe(false);
+      expect((down(door.x, door.z + door.side * .5)?.object as T.Mesh).material).toBe(paving);
+      // Leave the gate resident off the edging stones.
+      expect((down(door.x - door.side * .84, door.z)?.object as T.Mesh).material).toBe(paving);
+    }
+    expect(paved(site.x - 2, site.lane + laneBend(site.x))).toBe(false);
+  } finally {
+    close();
+  }
+});
+
+it('adds and withdraws a doorstep across the lane without paving a vacant plot or reshuffling the terrain', () => {
+  const { streets, focus, site, down, paving, close } = walk(2);
+  try {
+    const opposite = { ...departingLane(site), key: 'opposite', side: -site.side,
+      z: 2 * (site.lane + laneBend(site.x)) - site.z };
+    const road = () => down(site.x, site.z)!.object as T.Mesh;
+    const across = () => (down(opposite.x, opposite.z)!.object as T.Mesh).material;
+    focus(site.lane);
+    const original = road().geometry.getAttribute('position').array.slice();
+    expect(across()).not.toBe(paving);
+    streets.update([departingLane(site), opposite], []);
+    focus(site.lane);
+    expect(across()).toBe(paving);
+    const both = road();
+    streets.update([opposite, departingLane(site)], []);
+    focus(site.lane);
+    expect(road()).toBe(both);
+    streets.update([departingLane(site)], []);
+    focus(site.lane);
+    expect(across()).not.toBe(paving);
+    expect(road().geometry.getAttribute('position').array).toEqual(original);
   } finally {
     close();
   }

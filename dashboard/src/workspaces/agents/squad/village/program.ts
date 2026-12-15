@@ -40,11 +40,12 @@ export type Operation = z.infer<typeof operation>;
 // A verified source directory can name rooms without supplying control flow.
 export type FileView = {
   file: Pick<SourceFile, 'path' | 'digest'>;
-  definitions: readonly (Pick<Definition, 'id' | 'name' | 'kind' | 'line'> & { owner?: string })[];
+  definitions: readonly (Pick<Definition, 'id' | 'name' | 'kind' | 'line'> & { owner?: string; blocks?: Block[] })[];
 };
 export type InteriorView = RoomView | FileView;
 
 export type RoomView = {
+  path?: string | undefined;
   definition: Definition;
   block: number;
   operation: number;

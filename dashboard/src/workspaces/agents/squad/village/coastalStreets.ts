@@ -1,13 +1,13 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
-import { avenue, laneBend, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
-import { ball, batch, beam, box, dispose, group, panel, point, shape, v } from './models.ts';
+import { ball, batch, box, dispose, group, panel, point, shape } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
-import { fileFacade } from './streetHouse.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
+import { conduits } from './streetPipes.ts';
 import { streetTerrain, type MapBounds } from './streetTerrain.ts';
 
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
@@ -121,7 +121,7 @@ function frontage(house: T.Group, site: DistrictSite) {
   for (const side of [-1, 1]) {
     const count = Math.floor((lamps + Number(side > 0)) / 2);
     if (!tiers && !count) continue;
-    const x = side * 1.46;
+    const x = side * 1.74;
     const height = Math.max(.64 + tiers * .27, count ? 1.45 : 0);
     box(house, '#68412c', x, height / 2, 1.86, .072, height, .072);
     for (let i = 0; i < tiers; i++) {
@@ -172,7 +172,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
   const random = brush(stamp);
   const timber = random() < .48;
   for (const sign of [-1, 1]) {
-    const tub = group(house, sign * 1.46, 0, 1.73);
+    const tub = group(house, sign * 1.74, 0, 1.73);
     const height = .2 + random() * .1;
     box(tub, timber ? '#875035' : '#ad9076', 0, height / 2, 0, .76, height, .42);
     box(tub, timber ? '#b27449' : '#d6b998', 0, height, 0, .81, .065, .47);
@@ -190,57 +190,22 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
   frontage(house, site);
   batch(house);
   if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
+  // The visitor owns its overlays and workshop buffers. Detach them before
+  // a streamed parcel retires the rest of its street furniture.
+  const fittings = group(house);
   let building: T.Object3D | undefined;
-  let detailed = false;
-  const entry = site.entry ?? site.region?.entry;
   return {
-    site, title,
-    file: entry && !entry.folder,
-    furnish(facades: Facades, model?: T.Group) {
-      if (building && detailed === !!model) return false;
-      building?.removeFromParent();
-      detailed = !!model;
-      building = model ? fileFacade(model, style, stamp) : facades(style);
+    site, title, fittings, rail: house.getObjectByName('code-lanterns'),
+    furnish(facades: Facades) {
+      building = facades(style);
       house.add(building);
-      return true;
     },
     close() {
+      fittings.clear();
       building?.removeFromParent();
       dispose(house);
     },
   };
-}
-
-export function conduits(parent: T.Group, sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
-  const byPath = new Map(sites.flatMap(site => site.entry ? [[site.entry.path, site] as const] : []));
-  for (const link of links) {
-    const a = byPath.get(link.from), b = byPath.get(link.to);
-    if (!a || !b) continue;
-    const route = group(parent);
-    route.name = link.id;
-    const bends = [v(a.x, a.y, a.z)];
-    function along(site: DistrictSite, from: number, to: number) {
-      const count = Math.max(1, Math.ceil(Math.abs(to - from)));
-      for (let i = 0; i <= count; i++) {
-        const x = T.MathUtils.lerp(from, to, i / count);
-        bends.push(v(x, site.y, site.lane + laneBend(x)));
-      }
-    }
-    if (a.lane !== b.lane) {
-      along(a, a.x, avenue);
-      if (Math.min(a.lane, b.lane) < 106 && Math.max(a.lane, b.lane) > 106)
-        bends.push(v(avenue, streetHeight(106), 106));
-      along(b, avenue, b.x);
-    } else along(a, a.x, b.x);
-    bends.push(v(b.x, b.y, b.z));
-    for (const [i, bend] of bends.entries()) {
-      bend.y += 0.012;
-      const previous = bends[i - 1];
-      if (previous && !previous.equals(bend)) beam(route, '#d39136', previous, bend, 0.028);
-      ball(route, '!#ffe29e', bend.x, bend.y, bend.z, 0.066, 0.032, 0.066);
-    }
-  }
-  batch(parent);
 }
 
 export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material, ready?: (available: boolean) => void,
@@ -250,21 +215,12 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let facades = kit.current;
   let loading = false;
   let released = false;
-  let furnishing = false;
-  const nearby = new Set<string>();
-  async function loadHouse() {
-    furnishing = true;
-    const model = await kit.loadHouse();
-    if (released || !facades) return;
-    if (model) for (const key of nearby) homes.get(key)?.furnish(facades, model);
-    if (nearby.size) ready?.(!!model);
-  }
   async function load() {
     loading = true;
     const models = await kit.load();
     if (released) return;
     facades = models;
-    if (models) for (const [key, home] of homes) home.furnish(models, nearby.has(key) ? kit.house : undefined);
+    if (models) for (const home of homes.values()) home.furnish(models);
     ready?.(!!models);
   }
   function clear() {
@@ -310,11 +266,19 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           home.close();
           homes.delete(key);
         }
-        ground.update(lanes);
+        ground.update(lanes, plots.values());
         visible = '';
       }
       routes = links;
       focus = '';
+    },
+    building(key: string) {
+      return facades ? homes.get(key)?.fittings.parent : undefined;
+    },
+    fittings(key: string, path: string) {
+      const home = homes.get(key);
+      const entry = home?.site.entry ?? home?.site.region?.entry;
+      if (facades && entry && !entry.folder && entry.path === path) return home?.fittings;
     },
     focus(at: T.Vector3, path: string, overview?: MapBounds) {
       let changed = ground.focus(at.z, overview);
@@ -322,34 +286,25 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         overview?.center.x, overview?.center.z, overview?.radius].join(',');
       if (visible !== cell) {
         visible = cell;
-        nearby.clear();
         for (const site of plots.values()) {
           if (site.facade && path !== site.key && !homes.has(site.key)) continue;
-          let model = homes.get(site.key);
+          const model = homes.get(site.key);
           const range = Math.hypot(at.x - site.x, at.z - site.z);
           const mapped = overview && Math.hypot(overview.center.x - site.x, overview.center.z - site.z) <= overview.radius + 5;
           if ((range < 23 || mapped) && !model) {
-            model = parcel(scene, site, seed, signs.get(site.key));
-            homes.set(site.key, model);
-            if (!facades && !loading) void load();
+            const home = parcel(scene, site, seed, signs.get(site.key));
+            homes.set(site.key, home);
+            if (facades) home.furnish(facades);
+            else if (!loading) void load();
             changed = true;
           } else if (model && range > 31 && !mapped) {
             model.close();
             homes.delete(site.key);
             changed = true;
-            continue;
           }
-          if (!model) continue;
-          // A map pan may be many terraces away from the retained walker.
-          // Only the immediate neighbors of either point need furnished bays.
-          const close = model.file && (range < 7.5 || (overview && overview.radius < 26 &&
-            Math.hypot(overview.center.x - site.x, overview.center.z - site.z) < 7.5));
-          if (close) nearby.add(site.key);
-          if (facades && model.furnish(facades, close ? kit.house : undefined)) changed = true;
         }
-        if (nearby.size && !kit.house && !furnishing) void loadHouse();
       }
-      if (focus !== path) {
+      if (focus !== path || (pipes && (changed || !focus))) {
         if (plots.get(focus)?.facade) {
           homes.get(focus)?.close();
           homes.delete(focus);
@@ -359,7 +314,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         const source = plots.get(path)?.entry?.path;
         const links = routes.filter(route => route.from === source || route.to === source);
         pipes = links.length ? group(scene) : undefined;
-        if (pipes) conduits(pipes, [...plots.values()], links);
+        if (pipes) conduits(pipes, plots.values(), links, homes);
         changed = true;
       }
       return changed;

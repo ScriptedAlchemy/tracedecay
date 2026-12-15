@@ -27,7 +27,7 @@ function captureText() {
   const calls: { text: string; width: number }[] = [];
   vi.stubGlobal('document', {
     createElement: () => {
-      const canvas = { width: 0, height: 0, getContext: () => ({ fillText: (text: string) => calls.push({ text, width: canvas.width }) }) };
+      const canvas = { width: 0, height: 0, getContext: () => ({ fillRect: vi.fn(), fillText: (text: string) => calls.push({ text, width: canvas.width }) }) };
       return canvas;
     },
   });
@@ -70,7 +70,7 @@ describe('file house', () => {
     const labels = captureLabels();
     const page = [1, 0, 7, 3, 5, 8].map(i => file.definitions[i]!);
     const root = build(page);
-    expect(labels()).toEqual(['台帳.ts', 'Ledger1.追加', 'Ledger0.追加', ...page.slice(2).map(d => d.name)]);
+    expect(labels()).toEqual(['Ledger1.追加', 'Ledger0.追加', ...page.slice(2).map(d => d.name)]);
     const bays = new Set<T.Object3D>();
     root.traverse(part => { if (part.userData.definitionId) bays.add(part); });
     expect(bays.size).toBe(page.length);
@@ -91,7 +91,7 @@ describe('file house', () => {
     const page = ['Reader', 'Writer', 'Reader', 'Cache'].map((owner, i) =>
       ({ ...file.definitions[i]!, owner, name: i === 3 ? 'save' : 'run', line: i + 10 }));
     const root = build(page);
-    expect(labels()).toEqual(['台帳.ts', 'Reader.run · L10', 'Writer.run', 'Reader.run · L12', 'save']);
+    expect(labels()).toEqual(['Reader.run · L10', 'Writer.run', 'Reader.run · L12', 'save']);
     const single = build([page[0]!]);
     expect(labels().at(-1)).toBe('run');
     dispose(single);
@@ -105,7 +105,7 @@ describe('file house', () => {
     const root = new T.Group();
     fileHouse(root, file, symbols);
     root.updateMatrixWorld(true);
-    expect(labels()).toEqual(['台帳.ts', 'run · L9 #2', 'run · L9 #3', 'run · L9 #1']);
+    expect(labels()).toEqual(['run · L9 #2', 'run · L9 #3', 'run · L9 #1']);
     for (const [i, symbol] of symbols.entries()) {
       expect(pick(root, (i - 1) * 2.16, .249 + 1.39).bay?.userData.definitionId).toBe(symbol.id);
     }
@@ -121,7 +121,7 @@ describe('file house', () => {
       name: i < 2 ? long + name + 'Declaration' : '<callback map #1>',
     }));
     const root = build(page);
-    const titles = labels().slice(1);
+    const titles = labels();
     expect(new Set(titles).size).toBe(4);
     for (const title of titles.slice(0, 2)) expect(title).toMatch(/^(?:👩‍💻)+….* · L41 #[12]$/u);
     expect(titles.slice(2)).toEqual(['map #1 · L41 #1', 'map #1 · L41 #2']);
@@ -143,7 +143,7 @@ describe('file house', () => {
   it('shows a non-interactive empty study for an empty selection', () => {
     const labels = captureLabels();
     const root = build([]);
-    expect(labels()).toEqual(['台帳.ts']);
+    expect(labels()).toEqual([]);
     root.traverse(part => expect(part.userData.definitionId).toBeUndefined());
     expect(pick(root, 0, 1.4).mesh).toBeUndefined();
     dispose(root);
@@ -153,6 +153,7 @@ describe('file house', () => {
     const page = file.definitions.slice(file.definitions.length - count);
     const root = build(page);
     const bounds = new T.Box3().setFromObject(root);
+    if (!count) { expect(root.getObjectByName('file-declaration')).toBeUndefined(); dispose(root); return; }
     const frame = new T.Box3(new T.Vector3(-3.6, 0, -1.4), new T.Vector3(3.6, 4.6, 1.1));
     expect(frame.containsBox(bounds)).toBe(true);
     expect(bounds.min.y).toBeGreaterThanOrEqual(0);
@@ -199,7 +200,7 @@ it('distinguishes same-named callbacks on the actual frontage by their source li
     ...file.definitions[i]!, name: '<callback orElseSucceed #1>', kind: 'callback', line,
   }));
   const root = build(page);
-  expect(labels().slice(1)).toEqual(['orElseSucceed #1 · L29', 'orElseSucceed #1 · L46']);
+  expect(labels()).toEqual(['orElseSucceed #1 · L29', 'orElseSucceed #1 · L46']);
   dispose(root);
 });
 
@@ -305,7 +306,7 @@ describe('file house cutaway', () => {
     ]));
     expect(arrows(root)).toBe(3);
     const bounds = new T.Box3().setFromObject(root);
-    expect(new T.Box3(new T.Vector3(-4.3, 0, -1.4), new T.Vector3(4.3, 4.6, 1.45)).containsBox(bounds)).toBe(true);
+    expect(new T.Box3(new T.Vector3(-4.3, 0, -1.4), new T.Vector3(4.3, 4.6, 1.56)).containsBox(bounds)).toBe(true);
     for (const bay of root.children.filter(part => part.userData.definitionId)) {
       const { x, y } = bay.position;
       expect(pick(root, x, y + 1.39).bay).toBe(bay);

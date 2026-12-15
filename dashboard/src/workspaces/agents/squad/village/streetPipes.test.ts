@@ -1,0 +1,120 @@
+import * as T from 'three';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { districtPlaces, districtRoute, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { coastalStreets } from './coastalStreets.ts';
+import { geometryBytes } from './loadBuilding.testHelper.ts';
+import { dispose, v } from './models.ts';
+import { streetKit } from './streetKit.ts';
+import { worldMap } from './worldmap.ts';
+
+async function mount() {
+  const bytes = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const kit = streetKit();
+  const scene = new T.Scene();
+  const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
+  onTestFinished(() => {
+    street.release();
+    kit.close();
+    dispose(scene);
+    vi.unstubAllGlobals();
+  });
+  await kit.load();
+  return { scene, street };
+}
+
+function survey() {
+  const entries = ['lib', 'main.ts', 'tests', 'shared.ts'].map(path => ({
+    path, files: path.includes('.') ? 1 : 2048, folder: !path.includes('.'), changed: 1, extension: '',
+  }));
+  const identity = { checkoutId: 'home', head: 'rev' };
+  const { routes } = worldMap(entries, identity, {
+    ...identity, state: 'partial', observedAt: 100, generation: 'current',
+    nodes: entries.map(entry => ({ id: entry.path, path: entry.path, kind: 'file' })),
+    edges: [['main.ts', 'lib'], ['lib', 'main.ts'], ['tests', 'lib'], ['tests', 'shared.ts']]
+      .map(([source, target], i) => ({ source: source!, target: target!, id: 'edge-' + i,
+        authority: 'name_resolved', kind: 'calls' })),
+    coverage: { filesIndexed: entries.length, filesListed: entries.length, unresolved: 0, truncated: false, limitations: [] },
+  });
+  const places = (offset: number) => districtPlaces([], { ...identity, entries, total: offset + entries.length, largest: [] }, offset)
+    .map(site => ({ ...site, linkedPlots: routes.filter(r => r.from === site.label || r.to === site.label).length }));
+  return { routes, places };
+}
+
+const standing = (scene: T.Scene) => scene.getObjectsByProperty('name', 'code-standpipe');
+const keys = (scene: T.Scene) => standing(scene).map(fitting => fitting.userData.site).sort();
+const gate = (site: DistrictSite) => v(site.x, site.y, site.z);
+
+it('binds one standpipe to each mounted endpoint of the focused graph, including a bidirectional pair', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const sites = places(4);
+  const [first, second, third, fourth] = sites as [DistrictSite, DistrictSite, DistrictSite, DistrictSite];
+  expect(routes.map(r => r.edges.length).sort()).toEqual([1, 1, 2]);
+  street.update(sites, routes);
+  street.focus(gate(first), first.key);
+  expect(keys(scene)).toEqual([first.key, second.key, third.key].sort());
+  expect(scene.getObjectByName(fourth.key)?.getObjectByName('code-lanterns')).toBeDefined();
+  const old = standing(scene)[0]!.parent!;
+  street.focus(gate(third), third.key);
+  expect(old.parent).toBeNull();
+  expect(keys(scene)).toEqual([first.key, third.key, fourth.key].sort());
+  street.update(sites, []);
+  street.focus(gate(third), '');
+  expect(standing(scene)).toHaveLength(0);
+  street.update([first], routes);
+  street.focus(gate(first), first.key);
+  expect(standing(scene)).toHaveLength(0);
+});
+
+it('withdraws the upright when its rail streams out and mounts the opposite endpoint on the high terrace', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const low = places(0)[0]!, high = places(surveySize * 6)[1]!;
+  street.update([low, high], routes);
+  street.focus(gate(low), low.key);
+  expect(keys(scene)).toEqual([low.key]);
+  street.focus(gate(high), low.key);
+  expect(scene.getObjectByName(low.key)).toBeUndefined();
+  expect(keys(scene)).toEqual([high.key]);
+  expect(standing(scene)[0]!.position.y).toBe(high.y);
+  street.focus(gate(high), 'hall');
+  expect(standing(scene)).toHaveLength(0);
+});
+
+it('joins real lamp rails to inlaid gate runs without obstructing the turn, threshold or sign', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const sites = places(6);
+  street.update(sites, routes);
+  street.focus(gate(sites[0]!), sites[0]!.key);
+  scene.updateMatrixWorld(true);
+  const pipes = standing(scene)[0]!.parent!;
+  const down = v(0, -1, 0);
+  for (const site of sites.slice(0, 3)) {
+    const house = scene.getObjectByName(site.key)!;
+    const rail = house.getObjectByName('code-lanterns')!;
+    const side = Math.sign(rail.position.x);
+    const top = rail.localToWorld(v(side * .20, 0, .066));
+    const foot = house.localToWorld(v(side * 1.94, 0, 2.16));
+    expect(new T.Raycaster(top, down, 0, .05).intersectObject(pipes).length).toBeGreaterThan(0);
+    const wheel = foot.clone().add(v(0, .718, site.side * -.4));
+    expect(new T.Raycaster(wheel, v(0, 0, site.side), 0, .4).intersectObject(pipes).length).toBeGreaterThan(0);
+    for (const point of [foot, foot.clone().lerp(gate(site), .5), gate(site)]) {
+      const hit = new T.Raycaster(point.clone().add(v(0, .18, 0)), down, 0, .18).intersectObject(pipes);
+      expect(hit.length).toBeGreaterThan(0);
+    }
+    const route = districtRoute(site);
+    for (const lateral of [-.02, 0, .02]) {
+      for (let i = 0; i <= 60; i++) {
+        const { at } = route.position({ path: site.key, distance: route.length - i * .1 / 16, side: lateral, facing: 1 });
+        const hit = new T.Raycaster(at.clone().add(v(0, 2.1, 0)), down, 0, 2.04).intersectObject(pipes);
+        expect(hit).toHaveLength(0);
+      }
+    }
+    for (const x of [-.86, 0, .86]) {
+      const towardSign = house.localToWorld(v(x, 1.88, 3.5));
+      expect(new T.Raycaster(towardSign, v(0, 0, site.side), 0, 1.7).intersectObject(pipes)).toHaveLength(0);
+    }
+  }
+});

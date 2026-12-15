@@ -4,8 +4,6 @@ import { dispose } from './models.ts';
 
 const assets = {
   streets: () => new URL('./interiors/streets.glb.gz', import.meta.url),
-  house: () => new URL('./interiors/house.glb.gz', import.meta.url),
-  garden: () => new URL('./interiors/garden.glb.gz', import.meta.url),
   workshop: () => new URL('./interiors/workshop.glb.gz', import.meta.url),
 };
 type Asset = keyof typeof assets;
@@ -29,60 +27,50 @@ export async function readBuilding(asset: Asset, signal: AbortSignal) {
   return scene;
 }
 
-export function interiors(parent: Object3D, height: number, wake: () => void) {
+// File studies are fitted to the street. Only the workshop has a separate shell.
+export function interiors(parent: Object3D, wake: () => void) {
   const controller = new AbortController();
-  const loaded = new Map<Asset, Group>();
-  const pending = new Map<Asset, Promise<Group>>();
   const stage = new Group();
-  stage.position.y = height;
   parent.add(stage);
+  let workshop: Group | undefined;
+  let pending: Promise<Group> | undefined;
   let generation = 0;
   function hide() {
     generation++;
     stage.clear();
   }
-  function model(asset: Asset) {
-    let job = pending.get(asset);
-    if (!job) {
-      job = readBuilding(asset, controller.signal).then(scene => {
-        if (controller.signal.aborted) dispose(scene);
-        else loaded.set(asset, scene);
-        return scene;
-      }, error => {
-        pending.delete(asset);
-        throw error;
-      });
-      pending.set(asset, job);
+  async function load() {
+    try {
+      const shell = await readBuilding('workshop', controller.signal);
+      if (controller.signal.aborted) dispose(shell);
+      else workshop = shell;
+      return shell;
+    } finally {
+      pending = undefined;
     }
-    return job;
   }
   return {
     stage,
     hide,
-    show(assets: Exclude<Asset, 'streets'>[], status?: (value: Loading) => void) {
+    show(status?: (value: Loading) => void) {
+      if (controller.signal.aborted) return;
       const visit = ++generation;
-      // The prior room stays intact while the new GLBs decode. Publish the
-      // shell and its working-file overlays together, before the next draw.
-      function replace(scenes: Group[]) {
+      function publish(shell?: Group) {
         if (visit !== generation) return;
-        stage.clear();
-        if (scenes.length) stage.add(...scenes);
-        status?.(scenes.length ? 'ready' : 'unavailable');
+        if (shell) stage.add(shell);
+        status?.(shell ? 'ready' : 'unavailable');
         wake();
       }
-      if (assets.every(asset => loaded.has(asset))) {
-        replace(assets.map(asset => loaded.get(asset)!));
-        return;
-      }
+      if (workshop) return publish(workshop);
       status?.('loading');
-      void Promise.all(assets.map(model)).then(replace, () => replace([]));
+      pending ??= load();
+      void pending.then(publish, () => publish());
     },
     close() {
       hide();
       controller.abort();
-      for (const scene of loaded.values()) dispose(scene);
-      loaded.clear();
-      pending.clear();
+      if (workshop) dispose(workshop);
+      workshop = undefined;
       stage.removeFromParent();
     },
   };

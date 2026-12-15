@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
-import { departingLane, frameWalk, districtPlaces, districtRoute, regionStreet, streetCamera, surveySize } from './coastalDistrict.ts';
+import { departingLane, frameWalk, districtPlaces, districtRoute, regionStreet, streetCamera, streetStyle, surveySize } from './coastalDistrict.ts';
 import { walkCourse } from './threadTravel.ts';
 import { coastalStreets, streetSigns } from './coastalStreets.ts';
 import { geometryBytes, loadBuilding } from './loadBuilding.testHelper.ts';
@@ -12,9 +12,8 @@ import type { HomeStyle } from './architecture.ts';
 afterEach(() => vi.unstubAllGlobals());
 
 async function streetAssets() {
-  const streets = await geometryBytes('streets'), house = await geometryBytes('house');
+  const streets = await geometryBytes('streets');
   const fetchAsset = vi.fn(async (url: URL) => {
-    if (url.pathname.includes('house.glb')) return new Response(house);
     expect(url.pathname).toContain('streets.glb');
     return new Response(streets);
   });
@@ -100,14 +99,12 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
   await vi.waitFor(() => expect(scene.getObjectByName(sites[0]!.key)?.getObjectByName('mill')).toBeDefined());
   street.update(sites, []);
   street.focus(center, '');
-  await vi.waitFor(() => expect(scene.getObjectByName('furnished-studies')).toBeDefined());
   const geometry = new Set<T.BufferGeometry>();
   for (const [index, site] of sites.entries()) {
     const route = districtRoute(site);
     const { at } = route.position({ distance: route.length, path: site.key, side: 0, facing: 1 });
     street.focus(at, site.key);
     const parcel = scene.getObjectByName(site.key)!;
-    expect(!!parcel.getObjectByName('furnished-studies')).toBe(!site.entry!.folder);
     const model = parcel.getObjectByName(sources[Math.floor(index / 2)]![1])!;
     expect(model, site.label).toBeDefined();
     model.traverse(part => { if (part instanceof T.Mesh) geometry.add(part.geometry); });
@@ -116,14 +113,21 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
     expect(box.min.y).toBeCloseTo(site.y);
     expect(box.max.x - site.x).toBeLessThan(2.2);
     expect(site.x - box.min.x).toBeLessThan(2.2);
-    // Hardware protrudes and plank seams recede. Probe the full aperture and the door plane.
+    // The common threshold projects into the lane. At eye level the open
+    // study has depth, so also check which mesh each ray actually reaches.
+    const studies = model.getObjectByName(model.name + '_studies')!;
+    expect(studies.parent).toBe(model);
+    expect(!!street.fittings(site.key, site.entry!.path)).toBe(!site.entry!.folder);
+    expect(street.fittings(site.key, 'other/path')).toBeUndefined();
     for (const x of [-.279, -.14, 0, .14, .279]) for (const y of [.012, .31, .502, .55, .986]) {
       const ray = new T.Raycaster(at.clone().add(new T.Vector3(x, y, 0)), new T.Vector3(0, 0, site.side));
-      const distance = ray.intersectObject(parcel)[0]?.distance;
+      const hit = ray.intersectObject(parcel)[0]!;
       const point = [site.label, x, y].join(' ');
-      expect(distance, point).toBeGreaterThanOrEqual(.64);
-      expect(distance, point).toBeLessThanOrEqual(.713);
-      if (Math.abs(x) !== .14 && y !== .31 && y !== .55) expect(distance, point).toBeCloseTo(.7, 3);
+      expect(hit.object.parent, point).toBe(studies);
+      expect(hit.distance, point).toBeGreaterThanOrEqual(.488);
+      expect(hit.distance, point).toBeLessThan(1.551);
+      if (y === .012) expect(hit.distance, point).toBeCloseTo(.4884, 3);
+      if (x === 0 && y >= .31 && y <= .55) expect(hit.distance, point).toBeCloseTo(1.0698, 3);
     }
   }
   const original = sites.map(site => scene.getObjectByName(site.key)!.matrixWorld.toArray());
@@ -165,7 +169,7 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
   expect(scene.getObjectByName(sites[0]!.key)).toBeUndefined();
   street.focus(center, '');
   expect(scene.getObjectByName(sites[0]!.key)?.getObjectByName('mill')).toBeDefined();
-  expect(fetchAsset).toHaveBeenCalledTimes(2);
+  expect(fetchAsset).toHaveBeenCalledOnce();
   expect(freed).not.toHaveBeenCalled();
   street.release();
   dispose(scene);
@@ -230,7 +234,6 @@ it('keeps the walker visible past the facing signs throughout both turns into a 
   street.update(sites, []);
   street.focus(new T.Vector3(-15, 0, 12), '');
   await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true));
-  await vi.waitFor(() => expect(scene.getObjectByName('furnished-studies')).toBeDefined());
   scene.updateMatrixWorld(true);
   const ray = new T.Raycaster();
   const obstacles = sites.map(site => scene.getObjectByName(site.key)!);
@@ -272,7 +275,7 @@ it('keeps the walker visible past the facing signs throughout both turns into a 
 it('pans along the street with the player visible while a departing address loses its sign', async () => {
   await streetAssets();
   const kit = streetKit();
-  expect(await kit.loadHouse()).toBeDefined();
+  expect(await kit.load()).toBeDefined();
   const scene = new T.Scene();
   const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
   try {
@@ -377,7 +380,7 @@ it('fills neighboring doors across folder reads while keeping each visiting chec
   }
 });
 
-it('shares the actual cutaway roof and furnished bays between the walker and a distant map neighborhood', async () => {
+it('retains each street roof and the shared furnished bays from walking to remote map views', async () => {
   const fetchAsset = await streetAssets();
   const kit = streetKit();
   const scene = new T.Scene();
@@ -392,31 +395,30 @@ it('shares the actual cutaway roof and furnished bays between the walker and a d
   const door = local[0]!, other = remote[1]!;
   const at = new T.Vector3(door.x, door.y, door.z);
   const center = new T.Vector3(other.x, other.y, other.z);
-  const studies = (key: string) => scene.getObjectByName(key)?.getObjectByName('furnished-studies');
+  const studies = (site: typeof door) => scene.getObjectByName(site.key)?.getObjectByName(streetStyle(site) + '_studies');
   try {
     streets.update([...local, ...remote], []);
     streets.focus(at, door.key);
-    await vi.waitFor(() => expect(studies(door.key)).toBeDefined());
-    const near = studies(door.key)!;
+    await vi.waitFor(() => expect(studies(door)).toBeDefined());
+    const near = studies(door)!;
     streets.focus(at, door.key, { center, radius: 18 });
     scene.updateMatrixWorld(true);
-    expect(studies(door.key)).toBe(near);
-    const mapped = studies(other.key)!;
+    expect(studies(door)).toBe(near);
+    const mapped = studies(other)!;
     expect(mapped).toBeDefined();
     expect(mapped).not.toBe(near);
-    const glaze = (model: T.Object3D) =>
-      (model.getObjectByName('shingles') as T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>).material.color.getHex();
-    expect(glaze(mapped)).not.toBe(glaze(near));
-    expect(studies(remote.at(-1)!.key)).toBeUndefined();
-    expect(studies(local.at(-1)!.key)).toBeUndefined();
+    expect(near.parent?.name).toBe('mill');
+    expect(mapped.parent?.name).toBe('glasshouse');
+    expect(near.children.length).toBeGreaterThan(0);
+    expect(studies(remote.at(-1)!)).toBeUndefined();
+    expect(studies(local.at(-1)!)).toBeUndefined();
     for (const [i, part] of near.children.entries()) {
       expect((mapped.children[i] as T.Mesh).geometry).toBe((part as T.Mesh).geometry);
     }
-    // Compare the depth of both rows of rooms and all three dormers with
-    // the shipped cutaway, through the actual transformed street parcels.
+    // Compare both rows of bays against the source cutaway. The planted
+    // street roofs stay in place even when the camera moves far overhead.
     for (const model of [near, mapped]) {
-      for (const x of [-2.16, 0, 2.16]) for (const y of [.8, 2.55, x ? 4.1 : 4.5]) {
-        if (!x && y === .8) continue; // At street level the full-size entry covers this bay.
+      for (const x of [-2.16, 0, 2.16]) for (const y of [.8, 2.55]) {
         const origin = new T.Vector3(x, y, 3);
         const direction = new T.Vector3(0, 0, -1);
         const source = new T.Raycaster(origin, direction).intersectObject(house)[0]!;
@@ -426,11 +428,13 @@ it('shares the actual cutaway roof and furnished bays between the walker and a d
       }
     }
     streets.focus(at, door.key, { center, radius: 70 });
-    expect(studies(other.key)).toBeUndefined();
-    expect(scene.getObjectByName(other.key)?.getObjectByName('glasshouse')).toBeDefined();
+    expect(studies(other)).toBe(mapped);
+    expect(studies(door)).toBe(near);
+    expect(studies(remote.at(-1)!)).toBeDefined();
+    expect(scene.getObjectByName(other.key)?.getObjectByName('glasshouse')).toBe(mapped.parent);
     streets.focus(at, door.key);
     expect(scene.getObjectByName(other.key)).toBeUndefined();
-    expect(fetchAsset).toHaveBeenCalledTimes(2);
+    expect(fetchAsset).toHaveBeenCalledOnce();
   } finally {
     streets.release();
     kit.close();
@@ -439,10 +443,8 @@ it('shares the actual cutaway roof and furnished bays between the walker and a d
   }
 });
 
-it('keeps a usable street entrance if the detailed model fails', async () => {
-  const streets = await geometryBytes('streets');
-  vi.stubGlobal('fetch', async (url: URL) =>
-    url.pathname.includes('house.glb') ? new Response(null, { status: 404 }) : new Response(streets));
+it('withholds study fittings but preserves the address when the shared street kit fails', async () => {
+  vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
   const entry = { path: 'worker.ts', folder: false, files: 1, changed: 0, extension: '.ts' };
   const sites = districtPlaces([], { checkoutId: 'root', total: 1, entries: [entry], largest: [] });
   const site = sites[0]!;
@@ -457,8 +459,8 @@ it('keeps a usable street entrance if the detailed model fails', async () => {
     scene.updateMatrixWorld(true);
     const home = scene.getObjectByName(site.key)!;
     expect(home.getObjectByName('directory-sign-' + site.key)).toBeDefined();
-    const ray = new T.Raycaster(at.add(new T.Vector3(0, .5, 0)), new T.Vector3(0, 0, site.side));
-    expect(ray.intersectObject(home)[0]?.distance).toBeCloseTo(.7, 3);
+    expect(home.getObjectByName('mill')).toBeUndefined();
+    expect(street.fittings(site.key, entry.path)).toBeUndefined();
   } finally {
     street.release();
     dispose(scene);

@@ -4,7 +4,7 @@ import { cagedLantern } from './craftedProps.ts';
 import { ball, batch, beam, box, disc, group, panel, point, shape, v } from './models.ts';
 import type { Block, Definition, Operation } from './program.ts';
 import { shorten, subject, type BenchOperation } from './operationLabel.ts';
-import { declarationSign } from './fileHouse.ts';
+import { declarationSign } from './declarationSigns.ts';
 import { pegs } from './springJoinery.ts';
 import { archWindow } from './springShopDetails.ts';
 import { finishSurface } from './surfaces.ts';
@@ -132,7 +132,7 @@ function chute(p: T.Group, lowerAt: number, riseAt: number, tint: string) {
   }
 }
 
-function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['binding']) {
+export function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['binding']) {
   switch (kind) {
     case 'input':
       chute(p, 0.06, -0.12, brass);

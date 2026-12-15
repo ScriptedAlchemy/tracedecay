@@ -1,0 +1,100 @@
+import * as T from 'three';
+import { avenue, laneBend, streetHeight, type DistrictSite } from './coastalDistrict.ts';
+import { ball, batch, beam, disc, group, shape, v } from './models.ts';
+import { finishSurface } from './surfaces.ts';
+import type { WorldRoute } from './worldmap.ts';
+
+const copper = '#b05b32', brass = '#efb551', iron = '#413839';
+const wheel = new T.TorusGeometry(.143, .023, 6, 24);
+wheel.userData.shared = true;
+
+// Start at the actual rail on the mounted house. Work in the house frame so
+// the same fitting faces the street on both sides, including on a bend.
+function standpipe(parent: T.Group, site: DistrictSite, rail: T.Object3D) {
+  const house = rail.parent!;
+  const mount = group(parent);
+  mount.name = 'code-standpipe';
+  mount.userData.site = site.key;
+  mount.position.copy(house.position);
+  mount.quaternion.copy(house.quaternion);
+  const side = Math.sign(rail.position.x);
+  const { x, y, z } = rail.position;
+  // Keep the riser outside the study bays, leaving the sign and the center steps clear.
+  const riser = x + side * .20;
+  const depth = z + .22;
+  const foot = v(riser, 0, depth);
+  const socket = v(x + side * .20, y - .026, z + .066);
+  const bends = [foot, v(riser, 1.012, depth), v(socket.x, 1.235, depth), v(socket.x, y - .164, depth), socket];
+  for (let i = 1; i < bends.length; i++) beam(mount, copper, bends[i - 1]!, bends[i]!, .071);
+  for (const at of bends.slice(1, -1)) ball(mount, copper, at.x, at.y, at.z, .074);
+  for (const [height, radius, thickness] of [
+    [.047, .161, .1], [.12, .123, .056], [.258, .095, .054], [.56, .094, .039], [.878, .094, .039],
+  ] as const) {
+    disc(mount, iron, riser, height, depth, radius, thickness);
+    disc(mount, brass, riser, height + thickness * .42, depth, radius + .005, thickness * .4);
+  }
+  disc(mount, brass, socket.x, y - .059, socket.z, .107, .07);
+  const valve = group(mount, riser, .718, depth + .128);
+  beam(valve, iron, v(0, 0, -.143), v(0, 0, .04), .041);
+  shape(valve, wheel, '#b1422b', 0, 0, 0);
+  for (let i = 0; i < 6; i++) {
+    const angle = i * Math.PI / 3;
+    const tip = v(.143 * Math.cos(angle), .143 * Math.sin(angle), 0);
+    beam(valve, brass, v(), tip, .014);
+    ball(valve, brass, tip.x, tip.y, tip.z, .029);
+  }
+  beam(valve, brass, v(0, 0, -.024), v(0, 0, .062), .058);
+  ball(valve, '!#67e7ff', 0, 0, .064, .033, .033, .019);
+  mount.updateMatrix();
+  return foot.applyMatrix4(mount.matrix);
+}
+
+// The two ends of a WorldRoute are sorted addresses. Direction belongs to
+// the individual graph edges. The shared metalwork carries no arrows.
+export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: readonly WorldRoute[],
+  homes: ReadonlyMap<string, { rail: T.Object3D | undefined }>) {
+  const byPath = new Map<string, DistrictSite>();
+  for (const site of sites) if (site.entry) byPath.set(site.entry.path, site);
+  const taps = new Set<DistrictSite>();
+  for (const link of links) {
+    const a = byPath.get(link.from), b = byPath.get(link.to);
+    if (!a || !b || a === b || !link.edges.length) continue;
+    taps.add(a);
+    taps.add(b);
+    const route = group(parent);
+    route.name = link.id;
+    const bends = [v(a.x, a.y, a.z)];
+    function along(site: DistrictSite, from: number, to: number) {
+      const count = Math.max(1, Math.ceil(Math.abs(to - from)));
+      for (let i = 0; i <= count; i++) {
+        const x = T.MathUtils.lerp(from, to, i / count);
+        bends.push(v(x, site.y, site.lane + laneBend(x)));
+      }
+    }
+    if (a.lane !== b.lane) {
+      along(a, a.x, avenue);
+      if (Math.min(a.lane, b.lane) < 106 && Math.max(a.lane, b.lane) > 106)
+        bends.push(v(avenue, streetHeight(106), 106));
+      along(b, avenue, b.x);
+    } else along(a, a.x, b.x);
+    bends.push(v(b.x, b.y, b.z));
+    for (const [i, bend] of bends.entries()) {
+      bend.y += .012;
+      const previous = bends[i - 1];
+      if (previous && !previous.equals(bend)) beam(route, '#d39136', previous, bend, .028);
+      ball(route, '!#ffe29e', bend.x, bend.y, bend.z, .066, .032, .066);
+    }
+  }
+  for (const site of taps) {
+    const rail = homes.get(site.key)?.rail;
+    if (!rail?.parent) continue;
+    const foot = standpipe(parent, site, rail);
+    const inlet = v(site.x, site.y + .012, site.z);
+    foot.y = inlet.y;
+    beam(parent, '#d39136', inlet, foot, .028);
+    const collar = inlet.lerp(foot, .73);
+    disc(parent, brass, collar.x, collar.y, collar.z, .068, .04);
+  }
+  finishSurface(parent, 'metal');
+  batch(parent);
+}
