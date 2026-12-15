@@ -25,7 +25,7 @@ function parts(root: T.Object3D) {
   const found: Part[] = [];
   root.traverse((mesh) => {
     if (!(mesh instanceof T.Mesh)) return;
-    mesh.geometry.computeBoundingBox();
+    if (!mesh.geometry.userData.shared || !mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
     const local = mesh.geometry.boundingBox!;
     const bounds = local.clone().applyMatrix4(mesh.matrixWorld);
     const shape = new OBB().fromBox3(local).applyMatrix4(mesh.matrixWorld);
@@ -49,9 +49,9 @@ const folder = (path: string, extension: string, files: number): RepositoryEntry
   ({ path, extension, files, folder: true, changed: 0 });
 
 describe('street clearance', () => {
-  it('keeps manor gate walls, the plaque, the front annex and a change flag apart', () => {
+  it.each(roles)('keeps %s manor gate walls, the plaque, the front annex and a change flag apart', (path, extension) => {
     const clashes: string[] = [];
-    for (const [path, extension] of roles) for (const files of manors) for (const stamp of [7, 4242, 913_337]) {
+    for (const files of manors) for (const stamp of [7, 4242, 913_337]) {
       const landmark = folderLandmark(folder(path, extension, files));
       expect(landmark.plan.podium, path + ' ' + files).toBeGreaterThan(0);
       const lot = new T.Group();
@@ -69,10 +69,11 @@ describe('street clearance', () => {
       const label = `${path} ${files} #${stamp}`;
       const subjects = all.filter((part) => walls.has(part.mesh) || plaque.has(part.mesh) || !built.has(part.mesh));
       for (const a of subjects) for (const b of all) {
+        if (!touch(a, b)) continue;
         const wallClash = walls.has(a.mesh) && (plaque.has(b.mesh) || annexes.has(b.mesh) || !built.has(b.mesh));
         const plaqueClash = plaque.has(a.mesh) && !plaque.has(b.mesh);
         const flagClash = !built.has(a.mesh) && built.has(b.mesh);
-        if ((wallClash || plaqueClash || flagClash) && touch(a, b))
+        if (wallClash || plaqueClash || flagClash)
           clashes.push(`${label}: ${a.mesh.userData.tint} at ${where(a)} x ${b.mesh.userData.tint} at ${where(b)}`);
       }
       dispose(lot);
@@ -105,9 +106,9 @@ describe('street clearance', () => {
     expect(hidden).toEqual([]);
   });
 
-  it('stands a change flag clear of every file workshop it marks', () => {
-    const pierced: string[] = [];
-    for (const extension of ['.ts', '.rs', '.md', '.json', '.png', '.css', '.yml', '']) {
+  it.each(['.ts', '.rs', '.md', '.json', '.png', '.css', '.yml', ''])(
+    'stands a change flag clear of every workshop for file%s', extension => {
+      const pierced: string[] = [];
       for (let i = 0; i < 40; i++) {
         const stamp = Math.imul(i + 1, 2654435761) >>> 0;
         const lot = new T.Group();
@@ -121,7 +122,7 @@ describe('street clearance', () => {
             pierced.push(`${extension} #${stamp}: ${part.mesh.userData.tint} at ${where(part)}`);
         dispose(lot);
       }
-    }
-    expect(pierced).toEqual([]);
-  });
+      expect(pierced).toEqual([]);
+    },
+  );
 });

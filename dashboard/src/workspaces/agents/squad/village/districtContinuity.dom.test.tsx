@@ -19,6 +19,7 @@ vi.mock('./repositoryScene.ts', { spy: true });
 vi.mock('./estate.ts', { spy: true });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -37,11 +38,11 @@ async function readGraph({ checkoutId, head, paths }: GraphQuery): Promise<Repos
 
 async function places(paths: string[]) {
   const scene = vi.mocked(repositoryScene);
-  await waitFor(() => {
-    const world = scene.mock.lastCall?.[3];
-    expect(world?.generation).toBe('fixture-' + paths.length);
-    expect(world?.routes).toHaveLength(paths.length - 1);
-  });
+  // Flush the survey debounce and the graph response before reading the painted scene.
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  const world = scene.mock.lastCall?.[3];
+  expect(world?.generation).toBe('fixture-' + paths.length);
+  expect(world?.routes).toHaveLength(paths.length - 1);
   const result = scene.mock.results.at(-1);
   if (result?.type !== 'return') throw new Error('Missing repository scene');
   const { sites } = result.value;
@@ -63,6 +64,7 @@ beforeEach(() => {
 });
 
 it('keeps existing buildings and gates in place as a hub gains a neighbor, through search and remount', async () => {
+  vi.useFakeTimers();
   let folders = ['bravo', 'charlie', 'delta'];
   async function readMap({ search }: MapQuery): Promise<RepositorySurvey> {
     const largest = folders.map(path => ({ path, extension: '.ts', files: 9, folder: true, changed: 0 }));
