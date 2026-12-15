@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SourceVerificationError, type ProjectWork, type IndexedSurvey, type VerifiedSource } from '../model.ts';
-import { bays, FileFront, RoomFloors } from './FileFront.tsx';
+import { bays, FileFront, RoomFloors, type PickDeclaration } from './FileFront.tsx';
 import type { FileView } from './program.ts';
 import type { Loading } from './interiors.ts';
 import './Symbols.css';
@@ -40,7 +40,7 @@ export function SourceDirectory({ visit, close, show, pickDefinition }: {
   visit: SourceVisit;
   close: () => void;
   show: (view?: FileView, status?: (value: Loading) => void) => void;
-  pickDefinition: (x: number, y: number) => string | undefined;
+  pickDefinition: PickDeclaration;
 }) {
   const panel = useRef<HTMLElement>(null);
   const picker = useRef<HTMLSelectElement>(null);

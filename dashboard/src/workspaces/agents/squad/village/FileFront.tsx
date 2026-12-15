@@ -1,16 +1,25 @@
 import type { FileView } from './program.ts';
 
+export type PickDeclaration = (x: number, y: number) =>
+  string | { id: string; block: number; index: number; operationId: string } | undefined;
+
 export const bays = 6;
 
 export function FileFront({ house, pickDefinition, choose }: {
   house: FileView;
-  pickDefinition: ((x: number, y: number) => string | undefined) | undefined;
-  choose: (id: string) => void;
+  pickDefinition: PickDeclaration | undefined;
+  choose: (id: string, block?: number, operation?: number) => void;
 }) {
   if (!pickDefinition || !house.definitions.length) return null;
   return <div className="td-file-front" aria-hidden="true" onClick={event => {
-    const id = pickDefinition(event.clientX, event.clientY);
-    if (id && house.definitions.some(item => item.id === id)) choose(id);
+    const hit = pickDefinition(event.clientX, event.clientY);
+    if (!hit) return;
+    const id = typeof hit === 'string' ? hit : hit.id;
+    const definition = house.definitions.find(item => item.id === id);
+    if (!definition) return;
+    if (typeof hit === 'string') choose(id);
+    else if (definition.blocks?.[hit.block]?.operations[hit.index]?.id === hit.operationId)
+      choose(id, hit.block, hit.index);
   }} />;
 }
 

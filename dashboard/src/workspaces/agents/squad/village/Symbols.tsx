@@ -5,7 +5,7 @@ import type { pickWorkshop } from './functionRoom.ts';
 import type { Loading } from './interiors.ts';
 import type { FileObservation, PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
-import { bays, FileFront, RoomFloors } from './FileFront.tsx';
+import { bays, FileFront, RoomFloors, type PickDeclaration } from './FileFront.tsx';
 import './Symbols.css';
 
 type Address = { id: string; block: number; operation: number; frame?: number };
@@ -18,7 +18,7 @@ type Props = {
   revision?: string | null | undefined;
   show: (room?: InteriorView, status?: (value: Loading) => void) => void;
   pickStation?: (x: number, y: number) => ReturnType<typeof pickWorkshop>;
-  pickDefinition?: (x: number, y: number) => string | undefined;
+  pickDefinition?: PickDeclaration;
   inspect?: ProjectWork['inspectPath'];
   checkoutId?: string | undefined;
   observations?: readonly FileObservation[] | undefined;
@@ -145,13 +145,13 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   }
   useLayoutEffect(() => {
     if (open && current && definition && block)
-      show({ definition, block: current.block, operation: current.operation, observed, probes, distance }, setModel);
+      show({ definition, path: file?.path, block: current.block, operation: current.operation, observed, probes, distance }, setModel);
     else if (house) show(house, setModel);
     else {
       setModel('ready');
       show();
     }
-  }, [open, current, definition, block, show, observed, probes, distance, house]);
+  }, [open, current, definition, file, block, show, observed, probes, distance, house]);
   useLayoutEffect(() => () => show(), [show]);
 
   function startRequest() {
@@ -425,6 +425,8 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
             <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · Verified on read</small>
             {!fileHere.definitions.length && <p>{fileHere.limitations.join(' ') || 'No declarations found in this file.'}</p>}
           </>}
+          {house?.definitions.some(item => item.blocks.some(body => body.operations.length)) &&
+            <small>Pick a sign or machine. Brass pipes show resolved calls. Steel pipes show possible calls.</small>}
           {house && !!matches.length && <RoomFloors count={matches.length} start={start} setFloor={setFloor} />}
           <ul>{(house ? matches.slice(start, start + bays) : matches.slice(0, limit)).map(item => <li key={item.id}>
             <button type="button" aria-label={item.name + ' ' + item.detail} onClick={() => enter(item.id)}>
@@ -499,7 +501,10 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
           <button type="button" onClick={() => inspect(file.path)}>Inspect working file</button>
           <small>Working file contents are unverified.</small>
         </>}
-        {file.diagnostics.map((d, i) => <p key={i}>{d.source} · L{d.line} · {d.message}</p>)}
+        {!!file.diagnostics.length && <details>
+          <summary>{file.diagnostics.length} analysis {file.diagnostics.length === 1 ? 'diagnostic' : 'diagnostics'}</summary>
+          {file.diagnostics.map((d, i) => <p key={i}>{d.source} · L{d.line} · {d.message}</p>)}
+        </details>}
         {definition.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
         {!block && <p>Declaration only · No operation interior is available.</p>}
         {block && <>

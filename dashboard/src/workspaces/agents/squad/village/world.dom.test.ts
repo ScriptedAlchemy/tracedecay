@@ -502,9 +502,7 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const streets = await geometryBytes('streets');
-  const house = await geometryBytes('house');
   const fetchAsset = vi.fn(async (url: URL) => {
-    if (url.pathname.includes('house.glb')) return new Response(house);
     expect(url.pathname).toContain('streets.glb');
     return new Response(streets);
   });
@@ -529,7 +527,7 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   const look = { yaw: .18, pitch: -.05 };
   coast.position(pose, 0, look);
   step();
-  expect(await surface.kit.loadHouse()).toBeDefined();
+  expect(await surface.kit.load()).toBeDefined();
   step(2);
   const { scene, camera } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
@@ -545,7 +543,7 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   const planter = scene.getObjectByName('blossom')!.parent!;
   expect(planter.userData.workId).toBe(issue.id);
   expect(planter.position.distanceTo(walker.position)).toBeLessThan(1.5);
-  const studies = building.getObjectByName('furnished-studies')!;
+  const studies = building.getObjectByName(building.name + '_studies')!;
   const mesh = studies.getObjectByProperty('isMesh', true) as T.Mesh;
   const disposed = vi.fn();
   mesh.geometry.addEventListener('dispose', disposed);
@@ -587,8 +585,8 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   expect(walker.matrixWorld).toEqual(feet);
   expect(hull()).toBe(vessel);
   expect(scene.getObjectByName(road.path)).toBe(door);
-  expect(door.getObjectByName('furnished-studies')).toBe(studies);
-  expect(fetchAsset).toHaveBeenCalledTimes(2);
+  expect(door.getObjectByName(studies.name)).toBe(studies);
+  expect(fetchAsset).toHaveBeenCalledOnce();
   expect(disposed).not.toHaveBeenCalled();
   mounted.pop()!.close();
   mounted.pop()!.close();

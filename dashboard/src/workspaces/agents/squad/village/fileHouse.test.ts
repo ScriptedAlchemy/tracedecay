@@ -27,7 +27,7 @@ function captureText() {
   const calls: { text: string; width: number }[] = [];
   vi.stubGlobal('document', {
     createElement: () => {
-      const canvas = { width: 0, height: 0, getContext: () => ({ fillText: (text: string) => calls.push({ text, width: canvas.width }) }) };
+      const canvas = { width: 0, height: 0, getContext: () => ({ fillRect: vi.fn(), fillText: (text: string) => calls.push({ text, width: canvas.width }) }) };
       return canvas;
     },
   });
@@ -57,6 +57,19 @@ function pick(parent: T.Group, x: number, y: number) {
   return { bay: part, mesh: hit?.object };
 }
 
+// Validate separate physical volumes for the bays and the two plaques
+// mounted above the permanent street sign on the lowest row of tiles.
+function galleryBounds(root: T.Group) {
+  const attic = root.getObjectByName('file-facts')!;
+  const parent = attic.parent!;
+  const band = new T.Box3(new T.Vector3(-1.86, 4.68, 1.9), new T.Vector3(1.86, 5.26, 2.02));
+  if (attic.children.length) expect(band.containsBox(new T.Box3().setFromObject(attic))).toBe(true);
+  attic.removeFromParent();
+  const bounds = new T.Box3().setFromObject(root);
+  parent.add(attic);
+  return bounds;
+}
+
 function instanceCount(root: T.Group) {
   let count = 0;
   root.traverse(part => {
@@ -70,7 +83,7 @@ describe('file house', () => {
     const labels = captureLabels();
     const page = [1, 0, 7, 3, 5, 8].map(i => file.definitions[i]!);
     const root = build(page);
-    expect(labels()).toEqual(['台帳.ts', 'Ledger1.追加', 'Ledger0.追加', ...page.slice(2).map(d => d.name)]);
+    expect(labels()).toEqual(['Ledger1.追加', 'Ledger0.追加', ...page.slice(2).map(d => d.name)]);
     const bays = new Set<T.Object3D>();
     root.traverse(part => { if (part.userData.definitionId) bays.add(part); });
     expect(bays.size).toBe(page.length);
@@ -91,7 +104,7 @@ describe('file house', () => {
     const page = ['Reader', 'Writer', 'Reader', 'Cache'].map((owner, i) =>
       ({ ...file.definitions[i]!, owner, name: i === 3 ? 'save' : 'run', line: i + 10 }));
     const root = build(page);
-    expect(labels()).toEqual(['台帳.ts', 'Reader.run · L10', 'Writer.run', 'Reader.run · L12', 'save']);
+    expect(labels()).toEqual(['Reader.run · L10', 'Writer.run', 'Reader.run · L12', 'save']);
     const single = build([page[0]!]);
     expect(labels().at(-1)).toBe('run');
     dispose(single);
@@ -105,7 +118,7 @@ describe('file house', () => {
     const root = new T.Group();
     fileHouse(root, file, symbols);
     root.updateMatrixWorld(true);
-    expect(labels()).toEqual(['台帳.ts', 'run · L9 #2', 'run · L9 #3', 'run · L9 #1']);
+    expect(labels()).toEqual(['run · L9 #2', 'run · L9 #3', 'run · L9 #1']);
     for (const [i, symbol] of symbols.entries()) {
       expect(pick(root, (i - 1) * 2.16, .249 + 1.39).bay?.userData.definitionId).toBe(symbol.id);
     }
@@ -121,7 +134,7 @@ describe('file house', () => {
       name: i < 2 ? long + name + 'Declaration' : '<callback map #1>',
     }));
     const root = build(page);
-    const titles = labels().slice(1);
+    const titles = labels();
     expect(new Set(titles).size).toBe(4);
     for (const title of titles.slice(0, 2)) expect(title).toMatch(/^(?:👩‍💻)+….* · L41 #[12]$/u);
     expect(titles.slice(2)).toEqual(['map #1 · L41 #1', 'map #1 · L41 #2']);
@@ -143,7 +156,7 @@ describe('file house', () => {
   it('shows a non-interactive empty study for an empty selection', () => {
     const labels = captureLabels();
     const root = build([]);
-    expect(labels()).toEqual(['台帳.ts']);
+    expect(labels()).toEqual([]);
     root.traverse(part => expect(part.userData.definitionId).toBeUndefined());
     expect(pick(root, 0, 1.4).mesh).toBeUndefined();
     dispose(root);
@@ -152,7 +165,8 @@ describe('file house', () => {
   it.each([0, 1, 2, 3, 4, 5, 6])('keeps %i choices inside the cutaway and individually reachable', count => {
     const page = file.definitions.slice(file.definitions.length - count);
     const root = build(page);
-    const bounds = new T.Box3().setFromObject(root);
+    const bounds = galleryBounds(root);
+    if (!count) { expect(root.getObjectByName('file-declaration')).toBeUndefined(); dispose(root); return; }
     const frame = new T.Box3(new T.Vector3(-3.6, 0, -1.4), new T.Vector3(3.6, 4.6, 1.1));
     expect(frame.containsBox(bounds)).toBe(true);
     expect(bounds.min.y).toBeGreaterThanOrEqual(0);
@@ -199,7 +213,7 @@ it('distinguishes same-named callbacks on the actual frontage by their source li
     ...file.definitions[i]!, name: '<callback orElseSucceed #1>', kind: 'callback', line,
   }));
   const root = build(page);
-  expect(labels().slice(1)).toEqual(['orElseSucceed #1 · L29', 'orElseSucceed #1 · L46']);
+  expect(labels()).toEqual(['orElseSucceed #1 · L29', 'orElseSucceed #1 · L46']);
   dispose(root);
 });
 
@@ -304,8 +318,8 @@ describe('file house cutaway', () => {
       'declared in', 'Owner', 'declarations shown', '4 of 5',
     ]));
     expect(arrows(root)).toBe(3);
-    const bounds = new T.Box3().setFromObject(root);
-    expect(new T.Box3(new T.Vector3(-4.3, 0, -1.4), new T.Vector3(4.3, 4.6, 1.45)).containsBox(bounds)).toBe(true);
+    const bounds = galleryBounds(root);
+    expect(new T.Box3(new T.Vector3(-4.3, 0, -1.4), new T.Vector3(4.3, 4.6, 1.56)).containsBox(bounds)).toBe(true);
     for (const bay of root.children.filter(part => part.userData.definitionId)) {
       const { x, y } = bay.position;
       expect(pick(root, x, y + 1.39).bay).toBe(bay);

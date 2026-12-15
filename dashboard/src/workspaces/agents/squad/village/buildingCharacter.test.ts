@@ -7,7 +7,6 @@ import { coastalStreets } from './coastalStreets.ts';
 import { streetKit } from './streetKit.ts';
 import { geometryBytes, loadBuilding } from './loadBuilding.testHelper.ts';
 import { batch, dispose, v } from './models.ts';
-import { fileFacade, streetHouse } from './streetHouse.ts';
 import { houseNames } from './history.ts';
 
 const empty: BuildingProfile = {
@@ -50,36 +49,34 @@ it('changes the skyline with code structure even at fixed declaration count and 
   expect(outline({ declarations: 12, functions: 1 })).not.toEqual(outline(functions));
 });
 
-it('keeps the bay visible and the approach clear on every shipped shell and furnished replacement', async () => {
+it('keeps the bay visible and every entrance clear on all furnished shells', async () => {
   const streets = await loadBuilding('streets');
-  const furnished = streetHouse(await loadBuilding('house'), streets.getObjectByName('library')!);
   for (const style of Object.keys(houseNames) as (keyof typeof houseNames)[]) {
     for (const shape of [0, 1]) {
       const house = parcel({ declarations: 30, functions: 4, classes: 2, methods: 12, calls: 48, loops: 2, shape });
       const x = shape ? -1.22 : 1.22;
-      for (const shell of [streets.getObjectByName(style)!.clone(), fileFacade(furnished, style, shape)]) {
-        house.add(shell);
-        house.updateMatrixWorld(true);
-        const bay = new T.Raycaster(v(x, 2.8, 4), v(0, 0, -1)).intersectObject(house)[0]!;
-        expect(bay.object, style).toBeInstanceOf(T.InstancedMesh);
-        for (const dx of [-.27, 0, .27]) {
-          const door = new T.Raycaster(v(dx, .55, 2.04), v(0, 0, -1)).intersectObject(house)[0]!;
-          expect(door.object, style).not.toBeInstanceOf(T.InstancedMesh);
-          expect(door.distance, style).toBeGreaterThanOrEqual(.64);
-          expect(door.distance, style).toBeLessThanOrEqual(.713);
-        }
-        shell.removeFromParent();
+      const shell = streets.getObjectByName(style)!.clone();
+      const studies = shell.getObjectByName(style + '_studies')!;
+      house.add(shell);
+      house.updateMatrixWorld(true);
+      const bay = new T.Raycaster(v(x, 2.8, 4), v(0, 0, -1)).intersectObject(house)[0]!;
+      expect(bay.object, style).toBeInstanceOf(T.InstancedMesh);
+      for (const dx of [-.27, 0, .27]) {
+        const ray = new T.Raycaster(v(dx, .55, 2.04), v(0, 0, -1));
+        const door = ray.intersectObject(house)[0]!;
+        expect(door.object.parent, style).toBe(studies);
+        expect(door.distance, style).toBeCloseTo(ray.intersectObject(shell)[0]!.distance, 5);
       }
+      shell.removeFromParent();
       dispose(house);
     }
   }
   dispose(streets);
-  dispose(furnished);
 });
 
 it('retains the same spire across street detail changes and rebuilds it when the source changes', async () => {
-  const [streets, house] = await Promise.all([geometryBytes('streets'), geometryBytes('house')]);
-  vi.stubGlobal('fetch', async (url: URL) => new Response(url.pathname.includes('house.glb') ? house : streets));
+  const streets = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(streets));
   const kit = streetKit();
   const scene = new T.Scene();
   const entry = { path: 'index.ts', folder: false, files: 1, changed: 0, extension: '.ts' };
@@ -87,13 +84,13 @@ it('retains the same spire across street detail changes and rebuilds it when the
   const profile = { ...empty, classes: 1, methods: 15, declarations: 16 };
   const near = v(site.x, site.y, site.z), far = near.clone().add(v(12, 0, 0));
   try {
-    expect(await kit.loadHouse()).toBeDefined();
+    expect(await kit.load()).toBeDefined();
     const street = coastalStreets(scene, 1, new T.MeshBasicMaterial(), undefined, kit);
-    const probe = (at: T.Vector3, detailed: boolean) => {
-      street.focus(at, site.key);
+    const probe = (at: T.Vector3, map: boolean) => {
+      street.focus(at, site.key, map ? { center: near, radius: 24 } : undefined);
       scene.updateMatrixWorld(true);
       const plot = scene.getObjectByName(site.key)!;
-      expect(!!plot.getObjectByName('furnished-studies')).toBe(detailed);
+      expect(plot.getObjectByName('forge_studies') ?? plot.getObjectByName('mill_studies')).toBeDefined();
       for (const x of [-.82, .82]) for (const y of [1.72, 2.04]) {
         const start = plot.localToWorld(v(x, y, 4));
         const hit = new T.Raycaster(start, v(0, 0, site.side)).intersectObject(plot)[0]!;
@@ -105,11 +102,13 @@ it('retains the same spire across street detail changes and rebuilds it when the
     try {
       street.update([{ ...site, profile }], []);
       const original = probe(far, false);
+      const door = street.building(site.key);
       expect(original.point.y - site.y).toBeGreaterThan(6);
       expect(probe(near, true).object).toBe(original.object);
       expect(probe(far, false).point.y).toBeCloseTo(original.point.y);
       street.update([{ ...site, profile: { ...empty, functions: 16, declarations: 16 } }], []);
       expect(probe(near, true).point.y).toBeLessThan(original.point.y - 1);
+      expect(street.building(site.key)).toBe(door);
     } finally {
       street.release();
     }

@@ -13,6 +13,7 @@ import { readPlace } from '../../../dashboard/src/workspaces/agents/squad/villag
 import { indexRecording } from '../../../dashboard/src/workspaces/agents/squad/village/recording.ts';
 import { hostCode } from './hostCodeFixture.mjs';
 import { openPanel } from './openPanel.mjs';
+import { villageFrames } from './villageFrames.mjs';
 
 const tally = `import { fold } from './bump.mjs';
 export function measure(amount) { return fold(amount); }
@@ -103,8 +104,14 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
   const page = await openPanel(t, { remote, pageOptions: { viewport: { width: 1280, height: 880 } } });
   const errors = [];
   const models = new Set();
+  const requested = new Set();
+  const modelName = url => new URL(url).pathname.match(/\/([^/]+)\.glb(?:\.|$)/)?.[1];
+  page.on('request', request => {
+    const name = modelName(request.url());
+    if (name) requested.add(name);
+  });
   page.on('response', response => {
-    const name = response.url().match(/\/(house|garden|workshop)\.glb/)?.[1];
+    const name = modelName(response.url());
     if (name && response.ok()) models.add(name);
   });
   page.on('pageerror', error => errors.push(error.message));
@@ -146,53 +153,87 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         return readPlace(query => pages.find(p => p.value.offset === (query.offset ?? 0)).value,
           pages[0].input, new AbortController().signal);
       }
-      async function ready(...expected) {
-        await street.getByText('Opening the building…').waitFor({ state: 'detached' });
-        assert.equal(await street.getByText(/Building model unavailable/).count(), 0);
-        for (const name of expected) assert.ok(models.has(name), 'Expected the installed ' + name + ' model');
+      const room = street.getByRole('region', { name: 'Symbol directory' });
+      const operationCode = room.locator('.td-operation-text');
+      const frame = villageFrames(t, page, false);
+      function checkModels(...expected) {
+        // Count even failed requests. A fallback to a detached cutaway would
+        // otherwise go unnoticed if the obsolete asset returned a 404.
+        assert.deepEqual(requested, new Set(expected));
+        assert.deepEqual(models, new Set(expected));
       }
-      const operationCode = street.locator('.td-symbols .td-operation-text');
+      async function ready(kind, state = 'ready') {
+        await room.and(page.locator(`[data-interior="${kind}"][data-model="${state}"]`)).waitFor();
+      }
       async function enter(path) {
         const roads = street.getByRole('combobox', { name: 'Village footpath' });
         await roads.selectOption({ label: path });
         await button('Go to gate').click();
         await street.getByText('Checking connections…').waitFor({ state: 'detached' });
+        await button('Enter building').waitFor();
+        const [kind, , address] = JSON.parse(await street.getAttribute('data-road'));
+        assert.deepEqual([kind, address], ['path', path]);
+        if (path === 'tally.mjs') await frame('tally-gate', 'street');
         await button('Enter building').click();
         await street.getByRole('region', { name: 'Indexed symbols' }).getByText(path, { exact: true }).waitFor();
+        await ready('file');
       }
       try {
-        await page.getByRole('button', { name: 'Walk Bramblewick' }).click();
-        // The street can preload the furnished house before entering.
-        // Delay the garden, which is first requested by the cutaway.
-        const garden = Promise.withResolvers();
-        await page.route(/\/garden\.glb/, async route => {
-          await garden.promise;
+        const start = page.getByRole('button', { name: 'Walk Bramblewick' });
+        await street.or(start).first().waitFor();
+        if (!await street.count()) await start.click();
+        // At the square there is no physical address. The live checkout
+        // offers search only and must never fall back to a local index.
+        await street.getByRole('option', { name: 'tally.mjs', exact: true }).waitFor({ state: 'attached' });
+        await button('Symbols').click();
+        await room.getByLabel('Search this checkout').waitFor();
+        assert.equal(await room.getByLabel('Open local index').count(), 0);
+        assert.equal(await room.getAttribute('data-interior'), null);
+        assert.equal(await room.getAttribute('data-model'), null);
+        await page.locator('.td-town-viewport canvas[data-scene="street"]:not([data-gate]):not([data-building])').waitFor();
+        await button('Street').click();
+
+        await enter('tally.mjs');
+        await frame('tally-studies', 'file');
+        const directorySearch = street.getByLabel('Search definitions');
+        await directorySearch.fill('Ledger.entries');
+        await button(/^Ledger.entries tally/).waitFor();
+        assert.equal(await button(/^measure tally/).count(), 0);
+        await directorySearch.clear();
+        checkModels('streets');
+
+        // The only additional asset is the workshop. Its load may lag the
+        // source controls, which must remain usable at the same address.
+        const workshop = Promise.withResolvers();
+        await page.route(/\/workshop\.glb/, async route => {
+          await workshop.promise;
           await route.fallback();
         }, { times: 1 });
         try {
-          await enter('tally.mjs');
-          await street.getByText('Opening the building…').waitFor();
-          const directorySearch = street.getByLabel('Search definitions');
-          await directorySearch.fill('Ledger.entries');
-          await button(/^Ledger.entries tally/).waitFor();
-          assert.equal(await button(/^measure tally/).count(), 0);
-          assert.equal(models.has('garden'), false);
-          await directorySearch.clear();
+          await button(/^measure tally/).click();
+          await ready('function', 'loading');
+          await button('call · L2').click();
+          await street.getByText('Binding · resolved').waitFor();
+          assert.equal(models.has('workshop'), false);
         } finally {
-          garden.resolve();
+          workshop.resolve();
         }
-        await ready('house', 'garden');
-        await button(/^measure tally/).click();
-        await ready('workshop');
-        await button('call · L2').click();
-        await street.getByText('Binding · resolved').waitFor();
+        await ready('function');
+        await frame('tally-workshop', 'function');
+        checkModels('streets', 'workshop');
         await button('Follow fold').click();
         await street.getByText('bump.mjs · L1–1').waitFor();
-        await ready('workshop');
+        // A source link to another file does not put that file's machine
+        // behind tally's door. Keep its text readable without a 3D target.
+        await ready('function', 'unavailable');
+        assert.equal(await street.locator('.td-workshop-floor').count(), 0);
+        await frame('tally-external-reference', 'street');
         await button('return · L1').click();
         await street.getByText('bump.mjs::fold', { exact: true }).waitFor();
         assert.equal(await operationCode.innerText(), 'return amount * 2;');
         await button('Back').click();
+        await ready('function');
+        await frame('tally-resumed', 'function');
         assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
         assert.equal(await operationCode.innerText(), 'fold(amount)');
         await street.getByText('Static structure · Possible paths', { exact: true }).waitFor();
@@ -330,6 +371,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Street').click();
         assert.equal(await street.evaluate(w => w === document.activeElement && w.dataset.zone === 'Gate'), true);
         await street.getByRole('status').getByText('tally.mjs', { exact: true }).waitFor();
+        await frame('tally-return', 'street');
         await button('Return to square').click();
         await enter('census.py');
         await button(/^Census.enroll census/).click();
@@ -343,6 +385,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         assert.equal(await street.getByLabel('Block').count(), 0);
         await page.close();
         await Promise.all(reads);
+        checkModels('streets', 'workshop');
         assert.deepEqual(errors, []);
       } catch (error) {
         if (!page.isClosed()) console.error(await page.locator('body').innerText(), errors,

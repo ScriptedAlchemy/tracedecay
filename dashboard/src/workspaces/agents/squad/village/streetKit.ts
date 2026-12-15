@@ -3,7 +3,6 @@ import type { HomeStyle } from './architecture.ts';
 import { houseNames } from './history.ts';
 import { readBuilding } from './interiors.ts';
 import { dispose } from './models.ts';
-import { streetHouse } from './streetHouse.ts';
 
 export type StreetKit = ReturnType<typeof streetKit>;
 export type Facades = (style: HomeStyle) => Object3D;
@@ -15,8 +14,6 @@ export function streetKit() {
   let source: Group | undefined;
   let facades: Facades | undefined;
   let pending: Promise<Facades | undefined> | undefined;
-  let house: Group | undefined;
-  let furnishing: Promise<Group | undefined> | undefined;
   function share(models: Group, shared: boolean) {
     models.traverse(part => {
       if (part instanceof Mesh) {
@@ -27,7 +24,8 @@ export function streetKit() {
   }
   async function read() {
     const models = await readBuilding('streets', controller.signal);
-    if (controller.signal.aborted || Object.keys(houseNames).some(name => !models.getObjectByName(name))) {
+    const missing = Object.keys(houseNames).some(name => !models.getObjectByName(name)?.getObjectByName(name + '_studies'));
+    if (controller.signal.aborted || missing) {
       dispose(models);
       return;
     }
@@ -36,29 +34,11 @@ export function streetKit() {
     facades = style => models.getObjectByName(style)!.clone();
     return facades;
   }
-  function load() {
-    if (controller.signal.aborted) return Promise.resolve(undefined);
-    return pending ??= read().catch(() => undefined);
-  }
-  async function readHouse() {
-    if (!await load() || controller.signal.aborted) return;
-    const model = await readBuilding('house', controller.signal);
-    if (!source || controller.signal.aborted || !model.getObjectByName('Study_5_•_Oak')) {
-      dispose(model);
-      return;
-    }
-    house = streetHouse(model, source.getObjectByName('library')!);
-    share(house, true);
-    source.add(house);
-    return house;
-  }
   return {
-    load,
-    loadHouse() {
+    load() {
       if (controller.signal.aborted) return Promise.resolve(undefined);
-      return furnishing ??= readHouse().catch(() => undefined);
+      return pending ??= read().catch(() => undefined);
     },
-    get house() { return house; },
     get current() { return facades; },
     close() {
       controller.abort();
@@ -66,8 +46,6 @@ export function streetKit() {
         share(source, false);
         dispose(source);
       }
-      house = undefined;
-      furnishing = undefined;
       source = undefined;
       facades = undefined;
       pending = undefined;
