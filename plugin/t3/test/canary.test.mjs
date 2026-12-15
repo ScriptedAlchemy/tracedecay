@@ -208,6 +208,12 @@ test('a consumer on another OS cannot install the server package and receives on
         assert.equal(reply.status, 200, file.path);
         assert.equal(reply.digest, file.sha256, file.path);
         assert.ok(!['cffaedfe', '7f454c46'].includes(reply.magic), `${file.path} is a native library`);
+        const artwork = /^web\/static\/image\/(optics|silk)\.[a-f0-9]+\.webp$/.exec(file.path);
+        if (artwork) {
+          const source = artwork[1] === 'optics' ? 'viz/scene/optics.webp' : 'workspaces/loom/art/silk.webp';
+          assert.equal(reply.digest, sha256(await readFile(resolve(import.meta.dirname, '../../../dashboard/src', source))), file.path);
+          continue;
+        }
         assert.match(file.path, /\.(js|css|json|txt)$|\/(LICENSE|NOTICE|LICENSE-APACHE-2\.0)$/);
       }
       for (const path of serverOnly) assert.equal(fetched.get(path).status, 404, path);
