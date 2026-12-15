@@ -1,7 +1,23 @@
 import { CanvasTexture, SRGBColorSpace } from 'three';
 
+function advance(seed: number) {
+  return (Math.imul(1664525, seed) + 1013904223) >>> 0;
+}
+
 export function brush(seed: number) {
-  return () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
+  return () => (seed = advance(seed)) / 4294967296;
+}
+
+function addGrain(data: Uint8ClampedArray, grain: number, seed: number) {
+  for (let p = 0; p < data.length; p += 4) {
+    const first = advance(seed);
+    seed = advance(first);
+    const noise = ((first + seed) / 4294967296 - 1) * grain;
+    data[p] = data[p]! + noise;
+    data[p + 1] = data[p + 1]! + noise;
+    data[p + 2] = data[p + 2]! + noise;
+  }
+  return seed;
 }
 
 type Color = string | CanvasGradient;
@@ -14,7 +30,7 @@ export function paper(width: number, height: number, seed: number) {
   // work on the CPU instead of flushing thousands of queued GPU brush strokes
   // back to the main thread when the village first opens.
   const c = canvas.getContext('2d', { willReadFrequently: true })!;
-  const random = brush(seed);
+  const random = () => (seed = advance(seed)) / 4294967296;
   const dab = (color: Color, x: number, y: number, rx: number, ry = rx, angle = 0) => {
     c.fillStyle = color;
     c.beginPath();
@@ -28,10 +44,7 @@ export function paper(width: number, height: number, seed: number) {
   }
   function finish(grain = 12) {
     const img = c.getImageData(0, 0, width, height);
-    for (let p = 0; p < img.data.length; p += 4) {
-      const noise = (random() + random() - 1) * grain;
-      for (let i = p; i < p + 3; i++) img.data[i] = img.data[i]! + noise;
-    }
+    seed = addGrain(img.data, grain, seed);
     c.putImageData(img, 0, 0);
     const t = new CanvasTexture(canvas);
     t.colorSpace = SRGBColorSpace;

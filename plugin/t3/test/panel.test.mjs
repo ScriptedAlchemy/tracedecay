@@ -115,6 +115,10 @@ test('emitted workspace panel retries an uncertain decision with its original co
           if (operation.localId === 'checkout-graph')
             return { ok: false, code: 'unavailable', retryable: true };
           if (operation.localId === 'checkout-map') {
+            if (input.locate && !window.workshop) {
+              window.workshop = Promise.withResolvers();
+              await window.workshop.promise;
+            }
             const observedAt = Date.parse('2026-12-12T00:00:00Z');
             const entries = input.directory || input.filesOnly || input.search ? [
               { path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' },
@@ -314,9 +318,17 @@ test('emitted workspace panel retries an uncertain decision with its original co
         await zone('Gate').waitFor();
         assert.deepEqual(await address(), ['path', 'one', path]);
       }
-      // A resident's file visit lands at that file's street address.
       await button('Visit workshop').click();
+      await page.waitForFunction(() => !!window.workshop);
+      await walk.getByText('Following src/lib.rs', { exact: true }).waitFor();
+      assert.equal(await walk.getAttribute('data-zone'), 'Market square');
+      assert.equal(await walk.getAttribute('data-follow'), 'finding');
+      assert.equal(await button('Inspect file').count(), 0);
+      assert.deepEqual(await page.evaluate(() => window.reads.find(r => r.input.locate)?.input),
+        { directory: 'src', locate: 'src/lib.rs', branches: false, offset: 0 });
+      await page.evaluate(() => window.workshop.resolve());
       await zone('Gate').waitFor();
+      assert.equal(await walk.getAttribute('data-follow'), 'arrived');
       assert.deepEqual(await address(), ['path', 'one', 'src/lib.rs']);
       assert.equal(await walk.locator('.td-walk-enter').textContent(), 'Inspect file');
       await page.waitForFunction(() => window.reads.some(r => r.operation === 'checkout-graph'));
