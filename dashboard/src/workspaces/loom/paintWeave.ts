@@ -1,6 +1,7 @@
 import type { SceneFrame } from '../../viz/scene/Stage';
 import { xToTime } from '../../viz/temporal/layout.ts';
 import type { JourneyRelation, ScenePoint, SceneWindow, TemporalSceneModel } from '../../viz/temporal/types.ts';
+import { loomBed } from './loomBed.ts';
 import { axisTicks } from './tracks.ts';
 import { forkCurve, type Thread } from './weave.ts';
 
@@ -77,26 +78,6 @@ function ferrule(ctx: Context, atlas: HTMLImageElement | null, x: number, y: num
   ctx.restore();
 }
 
-function bed({ ctx, width, height, light }: SceneFrame) {
-  const field = ctx.createRadialGradient(width * .45, height * .43, 0, width * .45, height * .43, Math.max(width * .6, height * .72));
-  field.addColorStop(0, light ? '#244555' : '#1b3646');
-  field.addColorStop(.55, '#101e29');
-  field.addColorStop(1, '#050b10');
-  ctx.fillStyle = field;
-  ctx.fillRect(0, 0, width, height);
-  const rim = ctx.createLinearGradient(0, 0, 0, height);
-  rim.addColorStop(0, '#aacde700');
-  rim.addColorStop(.34, '#8cb0d126');
-  rim.addColorStop(.78, '#edac5f1c');
-  rim.addColorStop(1, '#edac5f00');
-  for (let x = -6; x < width; x += 6) {
-    ctx.fillStyle = '#02070d44';
-    ctx.fillRect(x, 0, 2, height);
-    ctx.fillStyle = rim;
-    ctx.fillRect(x + 2, 0, .8, height);
-  }
-}
-
 interface WeavePaint {
   model: TemporalSceneModel;
   threads: Thread[];
@@ -147,9 +128,13 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
     const depth = smooth('depth:' + lane.id, direct ? 1 : raised ? .82 : related ? .58 : 0, 210);
     const near = rank < 3 && !folded;
     const diameter = Math.min(small ? 13 : crowded ? 18 : 22, Math.max(9, room * .055));
-    const baseSize = near ? diameter * (1 - rank * .13) : folded ? 2.6 : crowded ? 4.6 : 6.5;
+    // The outer threads share the remaining pitch. Keep their outlines
+    // distinct even when a small panel holds the entire loaded page.
+    const pitch = room * .94 / (threads.length + 6);
+    const baseSize = near ? diameter * (1 - rank * .13) : folded ? 2.6
+      : Math.max(2.4, Math.min(crowded ? 5 : 7.5, pitch * .8));
     const size = baseSize + depth * diameter * (near ? .3 : .68);
-    const labelGap = Math.max(18, baseSize * .5 + 14) + (direct ? 7 : 0);
+    const labelGap = Math.max(22, size * .5 + 17);
     const row = direct ? 1 : near || related || raised ? rank % 3 : 4;
     const alpha = Math.min(1, (focus ? .32 : near ? 1 : folded ? .63 : .86) + depth);
     const start = x(lane.start);
@@ -189,12 +174,14 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
     forks.set(link.id, { origin, join });
   }
   const angle = (s: typeof strands[number], px: number) => Math.atan2(s.y(px + 1) - s.y(px - 1), 2);
-  bed(frame);
+  loomBed(frame, left, bottom, hand);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, width, bottom);
   ctx.clip();
-  const labels: { x: number; y: number; width: number }[] = [];
+  const obstacles: { x: number; y: number; width: number; radius: number }[] = [];
+  const reserve = (x: number, y: number, radius: number) =>
+    obstacles.push({ x: x - radius, y, width: radius * 2, radius });
   const visible = strands.filter(s => s.fiber && s.first <= s.last);
   visible.sort((a, b) => a.depth - b.depth || b.thread.rank - a.thread.rank);
   const laneTargets: Array<() => void> = [];
@@ -208,6 +195,16 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
       const px = first + i / steps * (last - first);
       return { x: px, y: y(px) };
     });
+    // A cropped cable passes through the roller. A recorded endpoint
+    // inside the window stays exactly where the observation was made.
+    for (const edge of [left, right]) {
+      if (edge === left ? s.start >= left : s.end <= right || last < right) continue;
+      const mount = Math.min(size, left * .6);
+      const center = edge + (edge === left ? -1 : 1) * left * .24;
+      ctx.fillStyle = '#627d8d';
+      ctx.fillRect(Math.min(edge, center), y(edge) - mount * .3, left * .24, mount * .6);
+      ferrule(ctx, atlas, center, y(edge), mount, 0);
+    }
     if (lane.end == null) ctx.setLineDash([2, 4]);
     cable(ctx, lane.end == null ? null : atlas, points, row, size, width);
     if (Math.abs(last - s.end) < .01 && lane.endSource === 'last_message') {
@@ -262,17 +259,27 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
     };
     ctx.save();
     ctx.globalAlpha = lit ? 1 : focus ? .35 : fork ? .9 : .72;
-    if (!fork) {
-      if (path.grade === 'inferred') ctx.setLineDash([4, 4]);
+    if (path.grade !== 'exact' && path.grade !== 'explicit') {
+      ctx.setLineDash([4, 4]);
       ctx.strokeStyle = '#efbc78';
       ctx.lineWidth = lit ? 3 : 1.4;
       polyline(ctx, points);
       ctx.stroke();
     } else {
-      cable(ctx, atlas, points, 3, lit ? 6 : to.near ? 5 : small ? 1.9 : 3.4, width);
+      const gauge = lit ? 6 : to.near ? 5 : crowded || small ? 2.6 : 3.8;
+      cable(ctx, atlas, points, 3, gauge, width);
+      if (px >= left && px <= right && (lit || from.near)) {
+        ferrule(ctx, atlas, px, from.y(px), Math.max(gauge * 1.6, from.size), angle(from, px));
+      }
     }
     ctx.restore();
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1]!, b = points[i]!;
+      obstacles.push({ x: Math.min(a.x, b.x) - 4, y: (a.y + b.y) / 2,
+        width: Math.abs(a.x - b.x) + 8, radius: Math.abs(a.y - b.y) / 2 + 4 });
+    }
     if (path.id === hover || path.id === stop) {
+      reserve(mid.x, mid.y, 11);
       sprite('stud', mid.x, mid.y, 22);
       ctx.fillStyle = '#fff0b8';
       ctx.beginPath();
@@ -285,7 +292,7 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   // Undated turns have their own ordinal rail. They cannot move the clock.
   if (orderOnly) {
     ctx.fillStyle = '#08151f';
-    ctx.fillRect(0, bottom - 34, width, 34);
+    ctx.fillRect(left, bottom - 34, right - left, 27);
     ctx.font = '12px "IBM Plex Sans", sans-serif';
     ctx.fillStyle = '#b6d3dd';
     ctx.fillText('Turn order', left, bottom - 13);
@@ -308,9 +315,22 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
     ctx.save();
     ctx.globalAlpha = important ? 1 : Math.max(.55, s.alpha);
     const junction = s.thread.fork && forks.has(s.thread.fork.id);
-    if ((cap || (start && !junction)) && node.grade === 'exact' && s.size >= 4) {
-      ferrule(ctx, atlas, px, py, Math.max(size, s.size * 1.12), angle(s, px));
+    // T3's last dated observation can be a tool or file edit. Use its
+    // existing bead as the anchor without inventing a session-end event.
+    const atStart = !junction && Math.abs(px - s.start) < .01;
+    const atEnd = s.thread.lane.end != null && s.thread.lane.endSource !== 'last_message'
+      && Math.abs(px - s.end) < .01;
+    const mounted = ordinal == null && node.grade === 'exact' && (atStart || atEnd)
+      && !important && (s.near || s.raised);
+    const fitting = Math.max(size, s.size * 1.12);
+    if (mounted) {
+      sprite('socket', px, py, fitting * 1.55);
+      sprite('disc', px, py, fitting * 1.16);
     }
+    if ((cap || (start && !junction)) && node.grade === 'exact' && s.size >= 4) {
+      ferrule(ctx, atlas, px, py, fitting, angle(s, px));
+    }
+    reserve(px, py, important ? 18 : mounted ? fitting * .78 : cap || start ? fitting / 2 : size * .4);
     ctx.fillStyle = important ? '#fff5d6' : start || cap ? '#b3d8e8' : '#ffd597';
     ctx.strokeStyle = '#38251a';
     ctx.lineWidth = 1.2;
@@ -337,8 +357,9 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   ctx.textBaseline = 'middle';
   const priority = (s: typeof strands[number]) =>
     s.raised ? 4 : s.thread.lane.id === focus ? 3 : s.near ? 2 : parents.has(s.thread.lane.id) ? 1 : 0;
+  let labelCount = 0;
   for (const s of visible.reverse().sort((a, b) => priority(b) - priority(a))) {
-    if (labels.length >= Math.min(small ? 3 : 7, Math.max(2, Math.floor(room / 54)))) break;
+    if (labelCount >= Math.min(small ? 3 : 7, Math.max(2, Math.floor(room / 54)))) break;
     if (!s.near && !s.depth && s.last - s.first < (small ? 80 : 110)) continue;
     const { lane } = s.thread;
     const fork = s.thread.fork && forks.get(s.thread.fork.id);
@@ -348,39 +369,54 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
     let label = name.slice(0, 38);
     while (label.length > 2 && ctx.measureText(label + '…').width > limit) label = label.slice(0, -1);
     if (label !== name) label += '…';
-    const w = ctx.measureText(label).width;
+    const w = ctx.measureText(label).width + 14;
+    if (w > right - left) continue;
     // Keep type off the opening fan and prefer a clear patch of the bed.
-    let anchor: { lx: number; ly: number } | undefined;
+    let anchor: { lx: number; ly: number; mid: number } | undefined;
     const fractions = parents.has(lane.id) ? [.19, .78, .35] : [.6, .9, .3];
-    const openTip = s.end === s.last && s.end + w + 20 < width;
+    const openTip = lane.end != null && lane.endSource !== 'last_message' && s.end === s.last && s.end + w + 24 < right;
     if (openTip && s.last - base < w * 2) fractions.unshift(1);
     for (const fraction of fractions) {
       const mid = base + (s.last - base) * fraction;
       const tip = fraction === 1;
-      const lx = tip ? mid + 10 : Math.max(8, Math.min(width - w - 8, mid - w / 2));
+      const lx = tip ? mid + 24 : Math.max(left, Math.min(right - w, mid - w / 2));
       const gap = s.labelGap;
       const offsets = tip ? [0] : s.near ? [-gap, gap, -gap - 12, gap + 12] : [-gap, gap];
       const ly = offsets.map(offset => s.y(mid) + offset).find(y =>
-        y > 10 && y < bottom - (orderOnly ? 46 : 12)
-        && !labels.some(b => Math.abs(y - b.y) < 22 && lx < b.x + b.width + 8 && lx + w > b.x - 8)
-        && (s.raised || lane.id === focus || !visible.some(other => {
+        y > 29 && y < bottom - (orderOnly ? 48 : 22)
+        && !obstacles.some(b => Math.abs(y - b.y) < 13 + b.radius && lx < b.x + b.width + 4 && lx + w > b.x - 4)
+        && !visible.some(other => {
           if (other.last < lx || other.first > lx + w) return false;
           const a = Math.max(lx, other.first), b = Math.min(lx + w, other.last);
-          const clearance = 8 + other.size * .37;
-          const startY = other.y(a), endY = other.y(b);
-          return y > Math.min(startY, endY) - clearance && y < Math.max(startY, endY) + clearance;
-        })));
-      if (ly !== undefined) { anchor = { lx, ly }; break; }
+          const clearance = 12 + other.size * .45;
+          const startY = other.y(a), midY = other.y((a + b) / 2), endY = other.y(b);
+          return y > Math.min(startY, midY, endY) - clearance && y < Math.max(startY, midY, endY) + clearance;
+        }));
+      if (ly !== undefined) { anchor = { lx, ly, mid }; break; }
     }
     if (!anchor) continue;
-    const { lx, ly } = anchor;
-    labels.push({ x: lx, y: ly, width: w });
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#051016ed';
-    ctx.lineWidth = 4;
-    ctx.strokeText(label, lx, ly);
+    const { lx, ly, mid } = anchor;
+    labelCount++;
+    obstacles.push({ x: lx, y: ly, width: w, radius: 10 });
+    const strandY = s.y(mid);
+    ctx.strokeStyle = colours[s.row]! + 'aa';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ly === strandY) {
+      ctx.moveTo(mid + s.size * .35, ly);
+      ctx.lineTo(lx, ly);
+    } else {
+      ctx.moveTo(mid, strandY + Math.sign(ly - strandY) * s.size * .35);
+      ctx.lineTo(Math.max(lx + 5, Math.min(lx + w - 5, mid)), ly);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.roundRect(lx, ly - 10, w, 20, 4);
+    ctx.fillStyle = '#081923';
+    ctx.fill();
+    ctx.stroke();
     ctx.fillStyle = s.depth ? '#96ffeb' : '#e4f3fb';
-    ctx.fillText(label, lx, ly);
+    ctx.fillText(label, lx + 7, ly);
     hit('label:' + lane.id, lane.label, lx, ly - 10, w, 20);
   }
   if (!visible.length && !backdrop.size) {
@@ -390,16 +426,19 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   }
   ctx.restore();
 
-  ctx.fillStyle = '#456171';
-  ctx.fillRect(left, bottom, right - left, 1);
   ctx.font = '11px "IBM Plex Mono", monospace';
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#adc5cf';
+  ctx.fillStyle = '#c3dce5';
+  ctx.textBaseline = 'middle';
+  let labelEnd = left;
   for (const tick of axisTicks(camera, right - left)) {
     const px = tick.x + left;
-    ctx.fillRect(px, bottom, 1, 6);
+    ctx.fillRect(px, bottom + 6, 1, 6);
     const half = ctx.measureText(tick.label).width / 2;
-    if (px > half && px < width - half) ctx.fillText(tick.label, px, bottom + 21);
+    if (px - half >= labelEnd && px + half <= right) {
+      ctx.fillText(tick.label, px, bottom + 21);
+      labelEnd = px + half + 6;
+    }
   }
   // The lower rail always spans the whole loaded page. Keep the position of
   // an off-camera read head visible, even at a very narrow time scale.
@@ -411,7 +450,9 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   for (const fiber of fibers.values()) {
     const a = rail(xToTime(model.viewport, fiber.points[0]!.x));
     const b = rail(xToTime(model.viewport, fiber.points.at(-1)!.x));
-    ctx.fillRect(a, base - 2, fiber.endSource ? Math.max(1, b - a) : 1, 4);
+    // The plugin reports measured spans without claiming a session end.
+    const lane = locations.get(fiber.id)?.thread.lane;
+    ctx.fillRect(a, base - 2, lane?.end != null ? Math.max(1, b - a) : 1, 4);
   }
   ctx.strokeStyle = '#bce4e8aa';
   ctx.lineWidth = 1;
@@ -420,15 +461,5 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   if (time != null) {
     ctx.fillStyle = '#ffce81';
     ctx.fillRect(rail(time) - 1, base - 5, 2, 10);
-  }
-  if (hand != null && hand >= left && hand <= right) {
-    const px = smooth('playhead', hand, 170);
-    ctx.fillStyle = '#ffcb79aa';
-    ctx.fillRect(px, 0, 1, bottom);
-    sprite('stud', px, bottom, 23);
-    ctx.fillStyle = '#ffe9ba';
-    ctx.beginPath();
-    ctx.arc(px, bottom, 3.2, 0, Math.PI * 2);
-    ctx.fill();
   }
 }

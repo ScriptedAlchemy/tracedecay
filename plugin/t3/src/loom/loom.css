@@ -1,0 +1,34 @@
+.td-project-world:has(> .td-thread-loom) > :is(.td-squad, .td-project-world-notice) { display: none; }
+
+.td-project-world > .td-thread-loom {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.td-thread-loom :is(header, footer, .loom-info) { flex-shrink: 0; }
+.td-thread-loom button { background: transparent; border: 0; font: inherit; }
+.td-thread-loom .loom-info { flex-wrap: wrap; gap: 4px; }
+.td-thread-loom .loom-info select {
+  flex: 1 1 12rem;
+  max-width: 100%;
+  border: 1px solid #385665;
+  text-overflow: ellipsis;
+}
+
+.td-thread-loom .loom-field > [role="listbox"] { position: relative; width: 100%; height: 100%; min-height: 0; }
+.td-thread-loom .loom-field canvas { display: block; width: 100%; height: 100%; }
+.td-thread-loom .loom-field .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+
+.td-thread-loom [role="status"] { padding: 8px var(--inset); color: #efbc78; }
+.td-thread-loom .loom-field [role="status"] { text-align: center; margin-block: 4rem; }
+.td-thread-loom .td-thread-coverage { color: #adc5cf; font-size: 12px; }
+.td-thread-loom .td-thread-coverage summary { cursor: pointer; padding-block: 8px; }
+.td-thread-loom p { margin: 0; overflow-wrap: anywhere; }
