@@ -72,7 +72,7 @@ export function peerFixture(options = {}) {
     };
     const links = Layer.mock(Links.PeerLinks)({
       disabled: options.disableOrigin ? 'Denied by policy' : undefined,
-      names: Effect.sync(() => state.linked ? [link] : []),
+      names: Effect.die('A targeted comparison must not enumerate linked environments'),
       get: id => Effect.sync(() => state.linked && id === there ? Option.some(link) : Option.none()),
     });
     const threads = Layer.mock(Threads.ThreadManagementService)({

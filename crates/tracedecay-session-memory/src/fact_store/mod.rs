@@ -827,12 +827,8 @@ impl ProjectMemoryGraphStore for DatabaseFactStore<'_> {
     }
 }
 
-/// The single owned-or-borrowed handle shape for the shared project-memory
-/// database. Every project-memory route, the root crate's `tracedecay::facts`
-/// fact-store accessors and the MCP memory handlers alike, resolves
-/// through this one type and its `db_path() == graph_db_path` routing
-/// predicate, instead of each maintaining its own near-duplicate enum kept in
-/// sync only by hand.
+/// Dashboard and MCP memory handlers share the project store. The active
+/// database can be borrowed when its path matches the project graph path.
 pub enum ProjectMemoryDbHandle<'a> {
     /// The database this instance already serves, when it already is the
     /// shared project store rather than a branch shard.

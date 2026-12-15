@@ -21,6 +21,7 @@ tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false, features = ["lite"] }
 tracedecay-daemon-protocol = { path = "../tracedecay-daemon-protocol" }
 tracedecay-domain = { path = "../tracedecay-domain" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-tool-catalog = { path = "../tracedecay-tool-catalog" }
 tracing.workspace = true

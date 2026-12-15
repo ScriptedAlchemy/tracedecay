@@ -28,7 +28,7 @@ use tracedecay_domain::{
     ObservationSourceGenerationV1, ObservationSourceIdentityV1, ObservationSourceRangeV1,
     ProjectId, ProviderId, RetentionClass, SessionId,
 };
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_store::ParseOffset;
 use tracedecay_store::observation::{
     CursorAdvanceOutcome, ObservationCoverageReason, ObservationCursorAdvance,
@@ -748,7 +748,7 @@ async fn prepared_generation_uses_bounded_parallelism_and_retained_bytes() {
 fn small_lazy_pages_release_build_headroom_for_exact_demand() {
     use std::num::NonZeroU64;
 
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         ProcessResidentMemoryV1, ResidentMemoryComponentIdV1,
     };
 
@@ -849,7 +849,7 @@ async fn lazy_preparation_retains_only_its_measured_memory_charge() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
-        .map(tracedecay_runtime_core::resident_memory::ProcessSharedMemoryReservationV1::reserved_bytes)
+        .map(tracedecay_process_resources::resident_memory::ProcessSharedMemoryReservationV1::reserved_bytes)
         .sum::<u64>();
     assert!(
         lazy_charge > 0,

@@ -28,7 +28,7 @@ use ast_grep_core::{AstGrep, Language, Pattern, PatternError};
 
 use tracedecay_code_extraction::{LanguageExtractor, LanguageRegistry, ts_provider};
 
-use crate::grep_search::MAX_INTERACTIVE_SOURCE_BYTES;
+use crate::MAX_INTERACTIVE_SOURCE_BYTES;
 use crate::source_walk::{forward_slash_relative, source_walk};
 use tracedecay_domain::{IndexPathPolicyV1, repository_path_matches_scope};
 

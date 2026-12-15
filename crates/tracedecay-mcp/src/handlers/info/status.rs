@@ -24,7 +24,7 @@ use tracedecay_contracts::storage::{SchemaConvergenceFindingV1, SchemaConvergenc
 use tracedecay_domain::ProjectId;
 use tracedecay_domain::errors::Result;
 use tracedecay_global_db::{GlobalDbGitCorrelationStore, SessionIngestHealth};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessAdmissionReservationsV1, RESIDENT_OWNER_SHED_ORDER_V1, ResidentMemoryPressureStateV1,
     ResidentMemoryPressureV1, ResidentOwnerKindV1, ResidentOwnersV1,
     process_admission_reservations_v1, process_resident_memory_pressure_v1,
@@ -1272,18 +1272,18 @@ mod tests {
 
     struct HeldDecode;
 
-    impl tracedecay_runtime_core::resident_memory::ResidentOwnerV1 for HeldDecode {
+    impl tracedecay_process_resources::resident_memory::ResidentOwnerV1 for HeldDecode {
         fn sample(
             &self,
-        ) -> Option<tracedecay_runtime_core::resident_memory::ResidentOwnerSampleV1> {
+        ) -> Option<tracedecay_process_resources::resident_memory::ResidentOwnerSampleV1> {
             Some(
-                tracedecay_runtime_core::resident_memory::ResidentOwnerSampleV1 {
+                tracedecay_process_resources::resident_memory::ResidentOwnerSampleV1 {
                     holding:
-                        tracedecay_runtime_core::resident_memory::ResidentHoldingV1::Generation(
+                        tracedecay_process_resources::resident_memory::ResidentHoldingV1::Generation(
                             tracedecay_domain::CodeGenerationId::new("generation.fixture")
                                 .expect("generation id"),
                         ),
-                    bytes: tracedecay_runtime_core::resident_memory::ResidentOwnerBytesV1::Measured(
+                    bytes: tracedecay_process_resources::resident_memory::ResidentOwnerBytesV1::Measured(
                         4_096,
                     ),
                     last_used: std::time::Instant::now(),
@@ -1293,15 +1293,15 @@ mod tests {
             )
         }
 
-        fn release(&self) -> tracedecay_runtime_core::resident_memory::ResidentOwnerReleaseV1 {
-            tracedecay_runtime_core::resident_memory::ResidentOwnerReleaseV1::Busy
+        fn release(&self) -> tracedecay_process_resources::resident_memory::ResidentOwnerReleaseV1 {
+            tracedecay_process_resources::resident_memory::ResidentOwnerReleaseV1::Busy
         }
     }
 
     #[test]
     fn status_memory_reports_the_projects_own_owners_and_daemon_totals() {
         use std::sync::Arc;
-        use tracedecay_runtime_core::resident_memory::{
+        use tracedecay_process_resources::resident_memory::{
             ResidentMemoryPressureV1, ResidentOwnerKindV1, ResidentOwnerScopeV1, ResidentOwnerV1,
             ResidentOwnersV1,
         };
@@ -1335,7 +1335,8 @@ mod tests {
         let memory = super::memory_value(
             &pressure,
             &owners,
-            &tracedecay_runtime_core::resident_memory::ProcessAdmissionReservationsV1::default(),
+            &tracedecay_process_resources::resident_memory::ProcessAdmissionReservationsV1::default(
+            ),
             Some(1.5),
             std::time::Instant::now(),
             &project,
@@ -1376,7 +1377,7 @@ mod tests {
 
     #[test]
     fn status_memory_attributes_resident_bytes_no_owner_holds() {
-        use tracedecay_runtime_core::resident_memory::{
+        use tracedecay_process_resources::resident_memory::{
             ProcessAdmissionReservationsV1, ResidentMemoryComponentIdV1, ResidentMemoryPressureV1,
             ResidentOwnersV1,
         };
@@ -1422,16 +1423,17 @@ mod tests {
 
     #[test]
     fn status_memory_reports_no_remainder_before_resident_memory_is_observed() {
-        let pressure = tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1::new(
+        let pressure = tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1::new(
             std::num::NonZeroU64::new(10_000).expect("limit"),
         );
 
         let memory = super::memory_value(
             &pressure,
-            &tracedecay_runtime_core::resident_memory::ResidentOwnersV1::new(
+            &tracedecay_process_resources::resident_memory::ResidentOwnersV1::new(
                 std::time::Duration::from_mins(10),
             ),
-            &tracedecay_runtime_core::resident_memory::ProcessAdmissionReservationsV1::default(),
+            &tracedecay_process_resources::resident_memory::ProcessAdmissionReservationsV1::default(
+            ),
             None,
             std::time::Instant::now(),
             &tracedecay_domain::ProjectId::new("project.fixture").expect("project id"),
@@ -1442,10 +1444,10 @@ mod tests {
     }
 
     fn assert_status_remainder_uses_process_rss(
-        sample: tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1,
+        sample: tracedecay_process_resources::resident_memory::ProcessResidentSampleV1,
     ) {
         use std::sync::Arc;
-        use tracedecay_runtime_core::resident_memory::{
+        use tracedecay_process_resources::resident_memory::{
             ProcessAdmissionReservationsV1, ResidentMemoryPressureV1, ResidentOwnerKindV1,
             ResidentOwnerScopeV1, ResidentOwnerV1, ResidentOwnersV1,
         };
@@ -1497,7 +1499,7 @@ mod tests {
     fn status_memory_remainder_excludes_shared_cgroup_occupancy() {
         const MIB: u64 = 1024 * 1024;
         assert_status_remainder_uses_process_rss(
-            tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1 {
+            tracedecay_process_resources::resident_memory::ProcessResidentSampleV1 {
                 resident_bytes: 100 * MIB,
                 unreclaimable_bytes: 80 * MIB,
                 swapped_bytes: 0,
@@ -1510,7 +1512,7 @@ mod tests {
     fn status_memory_remainder_excludes_swapped_pages() {
         const MIB: u64 = 1024 * 1024;
         assert_status_remainder_uses_process_rss(
-            tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1 {
+            tracedecay_process_resources::resident_memory::ProcessResidentSampleV1 {
                 resident_bytes: 100 * MIB,
                 unreclaimable_bytes: 80 * MIB,
                 swapped_bytes: 700 * MIB,

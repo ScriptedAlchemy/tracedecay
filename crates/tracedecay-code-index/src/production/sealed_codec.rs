@@ -1137,7 +1137,7 @@ pub(super) struct DecodePeakProbeV1 {
 impl DecodePeakProbeV1 {
     pub(super) fn start() -> Self {
         let start_bytes =
-            tracedecay_runtime_core::resident_memory::sampled_process_resident_bytes_v1();
+            tracedecay_process_resources::resident_memory::sampled_process_resident_bytes_v1();
         Self {
             start_bytes,
             peak_bytes: start_bytes.unwrap_or(0),
@@ -1146,7 +1146,7 @@ impl DecodePeakProbeV1 {
 
     pub(super) fn sample(&mut self) {
         if let Some(bytes) =
-            tracedecay_runtime_core::resident_memory::sampled_process_resident_bytes_v1()
+            tracedecay_process_resources::resident_memory::sampled_process_resident_bytes_v1()
         {
             self.peak_bytes = self.peak_bytes.max(bytes);
         }

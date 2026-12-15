@@ -49,13 +49,3 @@ fn platform_data_dir(home: &Path, product: &str) -> PathBuf {
         home.join(".config").join(product)
     }
 }
-
-/// Parses an ISO 8601 / RFC 3339 timestamp into unix epoch seconds.
-///
-/// Provider record parsers all normalize timestamps through the kernel's
-/// zero-dependency parser; this is the unsigned-seconds shape they want.
-#[must_use]
-pub fn parse_timestamp(ts: &str) -> Option<u64> {
-    let secs = tracedecay_runtime_core::timeutil::parse_rfc3339_timestamp(ts)?;
-    u64::try_from(secs).ok()
-}

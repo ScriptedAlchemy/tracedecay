@@ -181,7 +181,6 @@ pub(crate) fn read(
     prepared: &BTreeMap<String, PreparedFile>,
     control: &Control,
     resolve_imports: bool,
-    test_attribution_limited: bool,
 ) -> Result<Facts> {
     let sealed = &index.sealed;
     let mut bytes = 8_usize * 1024 * 1024;
@@ -213,9 +212,6 @@ pub(crate) fn read(
             }
         }
     }
-    let roots = test_attribution_limited
-        .then(|| crate::generation::potential_test_roots(sealed, control))
-        .transpose()?;
     let mut symbols = Vec::new();
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
         let (path, span) = index
@@ -228,7 +224,10 @@ pub(crate) fn read(
                 + row.signature.as_ref().map_or(0, String::len),
         )?;
         let mut entry = symbol(row, path, span, tests.contains(&row.occurrence));
-        entry.potential_test = roots.as_ref().map(|ids| ids.contains(&row.occurrence));
+        entry.potential_test = index
+            .limited_test_roots
+            .as_ref()
+            .map(|flags| flags[ordinal]);
         symbols.push(entry);
     }
     let mut relations = Vec::new();

@@ -42,18 +42,18 @@ use tracedecay_domain::{
 };
 #[cfg(unix)]
 use tracedecay_domain::{CodeSourceOmissionReasonV1, OmittedCodeSourceV1};
-use tracedecay_query::retrieval::{
-    exact::{CentralExactAdmissionAuthorityV1, ExactAdmissionAuthority, ExactLaneRequest},
-    lexical::LexicalLaneRequest,
-};
-use tracedecay_runtime_core::logging::FormattedTracingCapture;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1, ResidentHoldingV1,
     ResidentMemoryPressureV1, ResidentOwnerBytesV1, ResidentOwnerKindV1, ResidentOwnerReleaseV1,
     ResidentOwnerSampleV1, ResidentOwnerScopeV1, ResidentOwnerV1, ResidentOwnersV1,
     detected_process_resident_memory_limit_v1, sampled_process_resident_bytes_v1,
     sampled_process_resident_v1,
 };
+use tracedecay_query::retrieval::{
+    exact::{CentralExactAdmissionAuthorityV1, ExactAdmissionAuthority, ExactLaneRequest},
+    lexical::LexicalLaneRequest,
+};
+use tracedecay_runtime_core::logging::FormattedTracingCapture;
 
 use super::super::memory_tests::ledger_memory;
 #[cfg(unix)]
@@ -1701,7 +1701,7 @@ fn measure_scale_publication(include_retained_text: bool) {
     let peak_admission = Arc::new(AtomicU64::new(0));
     let peak_process = Arc::new(AtomicU64::new(0));
     let peak_sample = Arc::new(std::sync::Mutex::new(
-        None::<tracedecay_runtime_core::resident_memory::ProcessResidentSampleV1>,
+        None::<tracedecay_process_resources::resident_memory::ProcessResidentSampleV1>,
     ));
     let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(memory_limit, {
         let admission = Arc::clone(&peak_admission);

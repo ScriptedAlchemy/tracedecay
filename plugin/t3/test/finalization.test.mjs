@@ -3,7 +3,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import * as DateTime from 'effect/DateTime';
@@ -117,6 +118,18 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
       assert.deepEqual(yield* read(hostedSummarySourceDefinition, source), { state: 'ready', text: question });
       return { source, turn };
     }), services);
+
+    if (mode === 'generator') {
+      // An existing opt-in can still carry the retired marker after a host restart.
+      const db = new DatabaseSync(join(dirname(host.workspaceRoot), 'host.sqlite'));
+      try {
+        const persisted = db.prepare(`UPDATE plugin_domain_aggregates
+          SET snapshot_json = json_set(snapshot_json, '$.state.tracksLatestAttempt', json('true'))
+          WHERE plugin_id = ? AND domain_id = ? AND thread_id = ?`)
+          .run(identity.pluginId, hostedSummaryDomain.localId, scope.threadId);
+        assert.equal(persisted.changes, 1);
+      } finally { db.close(); }
+    }
 
     await host.run(Effect.gen(function* () {
       const sink = yield* host.Sink.EventSinkV2;

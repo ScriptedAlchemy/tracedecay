@@ -8,7 +8,7 @@ use std::time::Duration;
 use tracedecay_domain::UtcMicros;
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_lsp::typescript_projects;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::test_executable::write_executable_script;
 
 use super::{

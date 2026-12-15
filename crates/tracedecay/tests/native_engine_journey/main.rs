@@ -23,6 +23,9 @@ use tracedecay_domain::{
 };
 use tracedecay_global_db::registered_enrollment_roots;
 use tracedecay_graph_db::NeverCancelled;
+use tracedecay_process_resources::resident_memory::{
+    DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
+};
 use tracedecay_project::config::read_or_initialize_profile_code_index_worker_configuration;
 use tracedecay_project::project::{TraceDecay, TraceDecayOpenOptions};
 use tracedecay_query::code_search::CodeIndexBranchChangeV1;
@@ -33,9 +36,6 @@ use tracedecay_runtime_core::git::try_git_program;
 use tracedecay_runtime_core::lifecycle_lease::{LifecycleLease, acquire_shared_for_profile};
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
-use tracedecay_runtime_core::resident_memory::{
-    DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
-};
 use tracedecay_runtime_core::storage::{claim_repository_identity_marker, registered_project_id};
 use tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1;
 

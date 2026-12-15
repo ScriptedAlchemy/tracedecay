@@ -167,14 +167,6 @@ export function hostedProject() {
         const value = records.get(key);
         return { revision, record: value === undefined ? null : { key, schemaVersion: hostedSummaryCollection.schemaVersion, value: structuredClone(value) } };
       }))),
-      list: (collectionId, { prefix = '' }) => pause({ op: 'list', thread: threadId }).pipe(Effect.andThen(Effect.sync(() => {
-        assert.equal(collectionId, hostedSummaryCollection.localId);
-        return {
-          revision, complete: true,
-          records: [...records].filter(([key]) => key.startsWith(prefix))
-            .map(([key, value]) => ({ key, schemaVersion: hostedSummaryCollection.schemaVersion, value: structuredClone(value) })),
-        };
-      }))),
     };
     const provide = effect => effect.pipe(
       Effect.provideService(FeatureEvidence, evidence),

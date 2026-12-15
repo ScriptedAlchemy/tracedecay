@@ -202,6 +202,7 @@ tracedecay-graph-query = { path = "../tracedecay-graph-query" }
 tracedecay-privacy = { path = "../tracedecay-privacy" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
 # Workspace-versioned like this crate: it owns `version::PACKAGE_VERSION`.
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-project = { path = "../tracedecay-project" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }

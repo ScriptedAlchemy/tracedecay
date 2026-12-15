@@ -23,7 +23,7 @@ use crate::decode_kiro_workspace_path;
 use tracedecay_capture::kiro::{
     KiroSnapshotMessage, snapshot_native_payload, stable_message_id as stable_kiro_message_id,
 };
-use tracedecay_capture::normalize_timestamp_secs;
+use tracedecay_capture::{normalize_timestamp_secs, parse_rfc3339_timestamp};
 
 use crate::admission::HostAdmission;
 use crate::observation::ObservationCancellation;
@@ -795,10 +795,7 @@ fn parse_timestamp_secs(value: &Value) -> Option<i64> {
     if let Some(ts) = value.as_i64() {
         return Some(normalize_timestamp_secs(ts));
     }
-    value
-        .as_str()
-        .and_then(crate::host_ports::parse_timestamp)
-        .map(|secs| secs as i64)
+    value.as_str().and_then(parse_rfc3339_timestamp)
 }
 
 fn string_field(value: &Value, keys: &[&str]) -> Option<String> {

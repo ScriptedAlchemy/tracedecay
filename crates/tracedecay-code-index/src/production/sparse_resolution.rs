@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map};
 use std::sync::{Arc, Mutex};
-use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_code_extraction::{
     ImportModuleKindV1, ImportNamespaceV1, ImportReexportScopeV1, TypeScriptTypeRowV1,
@@ -28,7 +28,6 @@ use tracedecay_domain::{
 };
 
 use crate::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
-use crate::graph_projection::unresolved_call_limitations;
 use crate::lineage::LineageSymbolRecordV1;
 
 use super::helpers::{
@@ -36,6 +35,7 @@ use super::helpers::{
     selected_references, unresolved_import_calls_with_modules,
 };
 use super::resolution_index::{DefinitionPageV1, ResolutionIndexReaderV1, name_segments};
+use super::resolution_outputs::{call_workspace_bytes, unresolved_call_limitations};
 use super::resolution_view::ResolutionMemoryChangeV1;
 use super::resolution_view::{
     NamedSymbolV1, ResolutionFileFactsV1, ResolutionFileV1, SymbolsByNameV1,
@@ -995,70 +995,24 @@ pub(super) fn resolve_edit(
         .into_iter()
         .map(|(file_index, reference)| (files[file_index].logical_path(), reference))
         .collect::<Vec<_>>();
-    let mut sites = HashSet::new();
-    for (_, reference) in &references {
-        if !sites.contains(&site(reference)) {
-            super::resolution_view::reserve_resolution_set(&mut sites, &mut charge)?;
-            sites.insert(site(reference));
-        }
-    }
-    let at_sites = |edge: &&CanonicalRelationEdgeV1| {
-        sites.contains(&(&edge.from_occurrence, edge.evidence_span))
-    };
+    // The resolver filters edges against the selected sites. Borrow each
+    // file's edge slice once instead of materializing its matching edges.
     let mut file_edges = Vec::new();
+    super::resolution_view::reserve_resolution_vec(&mut file_edges, selection.len(), &mut charge)?;
     for (file_index, _) in &selection {
-        for edge in files[*file_index]
-            .binding()?
-            .edges()
-            .iter()
-            .filter(at_sites)
-        {
-            super::resolution_view::reserve_resolution_vec(&mut file_edges, 1, &mut charge)?;
-            file_edges.push(edge);
-        }
+        file_edges.push(files[*file_index].binding()?.edges());
     }
-    let cross_file = || {
-        result
-            .values()
-            .flat_map(|entry| entry.edges.iter().map(|(edge, _, _)| edge))
-            .filter(at_sites)
-    };
-    let edge_count = file_edges.len().saturating_add(cross_file().count());
-    // Admit the canonical projector's site maps and worst-case cloned call
-    // rows before it builds them. Import rows move without cloning their heaps.
-    charge(ResolutionMemoryChangeV1::Retain(
-        super::resident_bytes::btree_bytes(
-            references.len(),
-            std::mem::size_of::<((&SymbolOccurrenceId, SourceSpan), Option<&str>)>(),
-        )
-        .saturating_add(super::resident_bytes::btree_bytes(
-            edge_count,
-            std::mem::size_of::<((&SymbolOccurrenceId, SourceSpan), &str)>(),
-        ))
-        .saturating_add(super::resident_bytes::btree_bytes(
-            edge_count,
-            std::mem::size_of::<(&SymbolOccurrenceId, SourceSpan)>(),
-        ))
-        .saturating_add(
-            references
-                .len()
-                .saturating_add(import_unresolved.len())
-                .saturating_mul(2)
-                .max(4)
-                .saturating_mul(std::mem::size_of::<CodeIndexUnresolvedReferenceV1>()),
-        )
-        .saturating_add(
-            references
-                .iter()
-                .map(|(_, reference)| super::resident_bytes::unresolved_heap_bytes(reference))
-                .sum::<usize>(),
-        ),
-    ))?;
+    let cross_file = result
+        .values()
+        .flat_map(|entry| entry.edges.iter().map(|(edge, _, _)| edge));
+    charge(ResolutionMemoryChangeV1::Retain(call_workspace_bytes(
+        &references,
+        import_unresolved.len(),
+    )))?;
     let rederived = unresolved_call_limitations(
         &references,
-        file_edges.iter().copied().chain(cross_file()),
+        file_edges.into_iter().flatten().chain(cross_file),
         import_unresolved,
-        &|| Ok(()),
     )
     .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
     for call in rederived.into_iter().chain(resolved.gaps) {
@@ -1078,8 +1032,6 @@ pub(super) fn resolve_edit(
         entry.unresolved_calls.dedup();
     }
     drop(charge);
-    drop(file_edges);
-    drop(sites);
     drop(references);
     drop(owner_of);
     drop(targets);

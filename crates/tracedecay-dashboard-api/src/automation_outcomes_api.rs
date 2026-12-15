@@ -21,6 +21,7 @@ use tracedecay_automation_runtime::automation::outcomes::{
 use tracedecay_automation_runtime::automation::skill_usage::summarize_skill_usage;
 use tracedecay_domain::errors::Result;
 use tracedecay_runtime_core::tracedecay::current_timestamp;
+use tracedecay_session_memory::memory::memory_application_for_db;
 use tracedecay_store::FactReadControl;
 
 /// Refresh watermarks of the persisted outcomes snapshot. `available` is
@@ -74,15 +75,12 @@ async fn outcomes_payload(
         .map_err(automation_failure)?;
     let skill_outcomes = compute_skill_outcomes(&summaries, now);
 
-    let memory = crate::tracedecay::facts::memory_application_for_db(
-        state.memory_owner.clone(),
-        state.mem_db.as_ref(),
-    )
-    .map_err(|error| {
-        automation_failure(format!(
-            "could not initialize dashboard memory authority: {error}"
-        ))
-    })?;
+    let memory = memory_application_for_db(state.memory_owner.clone(), state.mem_db.as_ref())
+        .map_err(|error| {
+            automation_failure(format!(
+                "could not initialize dashboard memory authority: {error}"
+            ))
+        })?;
     let fact_outcomes = compute_fact_outcomes(&memory, now, read_control)
         .await
         .map_err(automation_failure)?;

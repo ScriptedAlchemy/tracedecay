@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use tempfile::TempDir;
-use tracedecay_code_index::grep_search::MAX_INTERACTIVE_SOURCE_BYTES;
+use tracedecay_code_index::MAX_INTERACTIVE_SOURCE_BYTES;
 use tracedecay_contracts::git::GIT_HISTORICAL_BLOB_MAX_BYTES;
 use tracedecay_contracts::retrieval::catalog::primitive_read_operation;
 use tracedecay_contracts::retrieval::{

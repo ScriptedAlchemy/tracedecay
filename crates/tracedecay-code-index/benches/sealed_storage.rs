@@ -30,7 +30,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryOperationV1, detected_process_resident_memory_limit_v1,
 };
 

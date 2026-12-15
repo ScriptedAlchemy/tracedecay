@@ -17,8 +17,11 @@ use tracedecay_application::advisory::github_runtime::{
     daemon_owned_github_source_binding_v1, github_repository_from_remote_v1,
 };
 
-use tracedecay_configuration::config::{PinnedRuntimeConfiguration, RuntimeTraceDecayConfig};
-use tracedecay_configuration::{SyncConfig, TelemetryConfig, map_configuration_error};
+use tracedecay_configuration::config::RuntimeTraceDecayConfig;
+use tracedecay_configuration::{
+    PinnedRuntimeConfiguration, PinnedRuntimeConfigurationCachePort, RuntimeConfigurationTarget,
+    SyncConfig, TelemetryConfig, map_configuration_error,
+};
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::configuration::contracts::ports::{
     ConfigurationControlStore, ConfigurationCurrentStateV1,
@@ -26,15 +29,9 @@ use tracedecay_global_db::configuration::contracts::ports::{
 use tracedecay_global_db::configuration::contracts::types::ConfigurationError;
 use tracedecay_global_db::configuration::{
     GlobalDbConfigurationControlStore, ProfileCodeIndexWorkerConfigurationV1,
-    ProfileConfigurationStore, ProfileConfigurationV1,
+    ProfileConfigurationStore, ProfileConfigurationV1, registry, resolver,
 };
 use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
-
-pub use tracedecay_global_db::configuration::{registry, resolver};
-
-/// Typed project route for the configuration daemon boundary. The path is
-/// display/routing context only; [`ProjectId`] remains the authority key.
-pub use tracedecay_configuration::config::RuntimeConfigurationTarget;
 
 /// Process-local, immutable-after-publication lookup cache. The daemon owns
 /// refreshing it when a configuration revision activates; hook paths only
@@ -44,27 +41,12 @@ pub use tracedecay_configuration::config::RuntimeConfigurationTarget;
 /// profiles has one project id, so every entry is keyed by the owning
 /// profile's data directory as well.
 #[derive(Default)]
-pub struct RuntimeConfigurationCache {
+struct RuntimeConfigurationCache {
     by_project: RwLock<BTreeMap<(PathBuf, String), PinnedRuntimeConfiguration>>,
     project_by_root: RwLock<BTreeMap<(PathBuf, PathBuf), String>>,
 }
 
 impl RuntimeConfigurationCache {
-    pub fn insert(&self, configuration: PinnedRuntimeConfiguration) {
-        let target = configuration.target().clone();
-        self.by_project
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                (
-                    target.profile_root.clone(),
-                    target.project_id.as_str().to_owned(),
-                ),
-                configuration,
-            );
-        self.route(&target);
-    }
-
     /// Records the root a published pin is read under without replacing the
     /// pin: a retargeted copy of an older read must never overwrite a
     /// revision published since.
@@ -77,8 +59,26 @@ impl RuntimeConfigurationCache {
                 target.project_id.as_str().to_owned(),
             );
     }
+}
 
-    pub fn for_project(
+impl PinnedRuntimeConfigurationCachePort for RuntimeConfigurationCache {
+    fn publish(&self, configuration: PinnedRuntimeConfiguration) -> Result<()> {
+        let target = configuration.target().clone();
+        self.by_project
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                (
+                    target.profile_root.clone(),
+                    target.project_id.as_str().to_owned(),
+                ),
+                configuration,
+            );
+        self.route(&target);
+        Ok(())
+    }
+
+    fn cached_for_project(
         &self,
         profile_root: &Path,
         project_id: &ProjectId,
@@ -96,7 +96,7 @@ impl RuntimeConfigurationCache {
             })
     }
 
-    pub fn for_root(
+    fn cached_for_root(
         &self,
         profile_root: &Path,
         project_root: &Path,
@@ -131,11 +131,6 @@ impl RuntimeConfigurationCache {
 fn runtime_configuration_cache() -> &'static Arc<RuntimeConfigurationCache> {
     static CACHE: OnceLock<Arc<RuntimeConfigurationCache>> = OnceLock::new();
     CACHE.get_or_init(|| Arc::new(RuntimeConfigurationCache::default()))
-}
-
-/// Publishes one daemon-resolved snapshot for runtime and hook consumers.
-pub fn install_pinned_runtime_configuration(configuration: PinnedRuntimeConfiguration) {
-    runtime_configuration_cache().insert(configuration);
 }
 
 /// Builds a typed target from a resolved store layout. A missing project ID is
@@ -189,7 +184,7 @@ pub fn runtime_configuration_for_layout(
 ) -> Result<PinnedRuntimeConfiguration> {
     let target = runtime_configuration_target_for_layout(project_root, layout)?;
     let configuration = runtime_configuration_cache()
-        .for_project(&target.profile_root, &target.project_id)?
+        .cached_for_project(&target.profile_root, &target.project_id)?
         .with_project_root(&target.project_root);
     runtime_configuration_cache().route(&target);
     Ok(configuration)
@@ -217,7 +212,7 @@ pub async fn resolve_runtime_configuration_for_registered_database(
     let target = runtime_configuration_target_for_layout(project_root, layout)?;
     validate_registered_configuration_database(&target, database.as_ref())?;
     if let Ok(configuration) =
-        runtime_configuration_cache().for_project(&target.profile_root, &target.project_id)
+        runtime_configuration_cache().cached_for_project(&target.profile_root, &target.project_id)
     {
         // The cache already holds a daemon-published pin (possibly a migrated
         // durable revision). Retarget it to this operation's non-authoritative
@@ -267,44 +262,14 @@ impl OpenedRuntimeConfiguration {
     }
 }
 
-/// Root-owned pin cache behind the lower crate's
-/// [`tracedecay_configuration::config::PinnedRuntimeConfigurationCachePort`].
-struct RootPinnedRuntimeConfigurationCache;
-
-impl tracedecay_configuration::config::PinnedRuntimeConfigurationCachePort
-    for RootPinnedRuntimeConfigurationCache
-{
-    fn publish(&self, configuration: PinnedRuntimeConfiguration) -> Result<()> {
-        install_pinned_runtime_configuration(configuration);
-        Ok(())
-    }
-
-    fn cached_for_project(
-        &self,
-        profile_root: &Path,
-        project_id: &ProjectId,
-    ) -> Result<PinnedRuntimeConfiguration> {
-        runtime_configuration_cache().for_project(profile_root, project_id)
-    }
-
-    fn cached_for_root(
-        &self,
-        profile_root: &Path,
-        project_root: &Path,
-    ) -> Result<PinnedRuntimeConfiguration> {
-        runtime_configuration_cache().for_root(profile_root, project_root)
-    }
-}
-
 /// Installs the root-owned pin cache the lower crates (hooks, dashboard,
 /// daemon invocation) reach through the configuration crate's process-global
 /// slot. Idempotent.
 pub fn install_usecase_runtime_configuration_authority() -> Result<()> {
     static INSTALLATION: LazyLock<std::result::Result<(), String>> = LazyLock::new(|| {
-        tracedecay_configuration::config::install_pinned_runtime_configuration_cache(Arc::new(
-            RootPinnedRuntimeConfigurationCache,
-        ))
-        .map_err(|error| error.to_string())
+        let cache = Arc::clone(runtime_configuration_cache());
+        tracedecay_configuration::install_pinned_runtime_configuration_cache(cache)
+            .map_err(|error| error.to_string())
     });
     INSTALLATION
         .as_ref()
@@ -449,7 +414,7 @@ async fn open_runtime_configuration_from_store(
     let current = provision_github_origin_source_binding(store, &target, current).await?;
     let configuration =
         PinnedRuntimeConfiguration::new(target, current.revision_id, current.snapshot)?;
-    install_pinned_runtime_configuration(configuration.clone());
+    runtime_configuration_cache().publish(configuration.clone())?;
     Ok(configuration)
 }
 
@@ -550,7 +515,7 @@ async fn open_runtime_configuration_read_only_from_store(
     let current = store.current().await.map_err(map_configuration_error)?;
     let configuration =
         PinnedRuntimeConfiguration::new(target, current.revision_id, current.snapshot)?;
-    install_pinned_runtime_configuration(configuration.clone());
+    runtime_configuration_cache().publish(configuration.clone())?;
     Ok(configuration)
 }
 
@@ -624,7 +589,7 @@ pub fn cached_runtime_configuration(
     profile_root: &Path,
     project_root: &Path,
 ) -> Result<PinnedRuntimeConfiguration> {
-    runtime_configuration_cache().for_root(profile_root, project_root)
+    runtime_configuration_cache().cached_for_root(profile_root, project_root)
 }
 
 pub fn cached_sync_config(profile_root: &Path, project_root: &Path) -> Result<SyncConfig> {

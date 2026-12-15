@@ -4,9 +4,11 @@ use super::*;
 use crate::project_runtime::ProjectRuntimesStop;
 use crate::shutdown::{ShutdownJoined, ShutdownStatus};
 use tracedecay_lsp::LspRuntimeFailure;
+use tracedecay_process_resources::resident_memory::{
+    ResidentOwnerScopeV1, process_resident_owners_v1,
+};
 use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
-use tracedecay_runtime_core::resident_memory::{ResidentOwnerScopeV1, process_resident_owners_v1};
 
 use super::lsp_residency::LspSessionResidencyV1;
 

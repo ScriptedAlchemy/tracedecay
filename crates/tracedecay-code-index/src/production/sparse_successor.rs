@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
-use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, CodeGenerationManifestV1, FileOccurrenceId,
@@ -19,7 +19,7 @@ use tracedecay_domain::{
 use super::file_evidence_rows::{
     PersistedFileEvidenceV1, compact_one_file_evidence, identity_lineage,
 };
-use super::graph_pages::{CodeGraphPageInputsV1, owned_occurrences, seal_code_graph_page};
+use super::graph_pages::{CodeGraphPageInputsV1, seal_code_graph_page};
 use super::helpers::edge_order;
 use super::partitioned_codec::{
     PartitionedCodeGraphPageDescriptorV1, PartitionedFileEvidenceDescriptorV1,
@@ -552,7 +552,8 @@ impl<'p> SealedSuccessorV1<'p> {
         cross_file: &[(CanonicalRelationEdgeV1, String, SymbolIdentityDigest)],
         unresolved_calls: Vec<crate::chunks::CodeIndexUnresolvedReferenceV1>,
     ) -> Result<CodeGraphPageInputsV1<'f>, CodeIndexProductionErrorV1> {
-        let owned = owned_occurrences(artifacts);
+        let mut owned = BTreeSet::<&_>::new();
+        owned.extend(artifacts.symbol_occurrences());
         let mut edges = artifacts.artifacts.edges.clone();
         let mut target_files = BTreeMap::new();
         for (edge, path, _) in cross_file {

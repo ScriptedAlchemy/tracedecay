@@ -85,8 +85,8 @@ use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tracedecay_private_fs::{ChangeClockReading, ChangeStamp, RewriteWitness};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1,
 };
 use tracedecay_store::ParseOffset;

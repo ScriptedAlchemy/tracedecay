@@ -16,11 +16,11 @@ doctest = false
 napi = { version = "3.15.0", default-features = false, features = ["napi8", "dyn-symbols"] }
 napi-derive = "3.6.13"
 serde_json.workspace = true
-tracedecay-code-index = { path = "../tracedecay-code-index" }
+tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["lite", "medium", "full"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-memory-ranking = { path = "../tracedecay-memory-ranking" }
 tracedecay-privacy = { path = "../tracedecay-privacy" }
-tracedecay-runtime-core = { path = "../tracedecay-runtime-core", default-features = false }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 
 [build-dependencies]
 napi-build = "2.6.0"

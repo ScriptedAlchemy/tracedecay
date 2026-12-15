@@ -13,12 +13,17 @@ read and returns message and run counts capped at 100 each, a revision and
 coverage. Partial counts are lower bounds. Transcripts and stored facts stay
 on their original host. See [hosted evidence](../plugin/t3/HOSTED-EVIDENCE.md).
 
-The Node engine and code index build without the `remote-brain` feature of
-`runtime-core` and `contracts`. This excludes the standalone protocol handlers,
-remote node store and encrypted spool from the engine build. Local status
-types stay in the shared tool catalog. The standalone CLI and daemon enable
-the feature through their default dependencies. A combined workspace build
-can unify those features, so verify the addon as a separate build target.
+The Node engine indexes files supplied by its host. It selects all three
+grammar tiers and leaves the code index's `live-source` feature off. This
+keeps checkout traversal, `runtime-core` and `rusqlite-runtime` outside the
+addon. The engine and daemon share memory and CPU accounting through
+`tracedecay-process-resources`.
+
+The addon also leaves the `remote-brain` feature of `tracedecay-contracts` off.
+The shared tool catalog keeps local status types. The standalone CLI and
+daemon retain the protocol, remote node store and encrypted spool. Verify the
+addon as a separate build target because a combined workspace build can
+unify dependency features.
 
 The Remote Brain TLS listener binds only when the daemon runs with
 `--remote-listen`, `--remote-tls-cert` and `--remote-tls-key`. Stopping it does

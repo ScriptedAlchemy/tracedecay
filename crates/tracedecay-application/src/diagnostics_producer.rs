@@ -64,9 +64,9 @@ mod overlap_tests;
 
 #[cfg(test)]
 pub(crate) fn test_compiler_admission(
-    cpu: std::sync::Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+    cpu: std::sync::Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
 ) -> TypeScriptCompilerAdmission {
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
     };
     TypeScriptCompilerAdmission::new(
@@ -1198,7 +1198,7 @@ mod tests {
 
     use tracedecay_domain::test_fixtures::id;
     #[cfg(unix)]
-    use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+    use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
     #[cfg(unix)]
     use tracedecay_runtime_core::test_executable::write_executable_script;
 
@@ -1793,7 +1793,7 @@ mod tests {
         let mut state = super::TypeScriptProducerStateV1::new(
             status.clone(),
             super::test_compiler_admission(std::sync::Arc::new(
-                tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1::new(
+                tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1::new(
                     std::num::NonZeroUsize::new(1).unwrap(),
                 ),
             )),

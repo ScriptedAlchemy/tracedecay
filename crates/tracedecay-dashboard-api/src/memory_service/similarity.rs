@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
+use tracedecay_session_memory::memory::memory_application_for_db;
 use tracedecay_store::FactReadControl;
 
 use super::super::DashboardState;
@@ -17,7 +18,6 @@ use super::super::memory_analysis::{
 use super::projection::{MemoryDerivedScanV1, vector_rows};
 use crate::read_model::DashboardDomainStateV1;
 use crate::snapshot_cache::DerivedSnapshotCacheState;
-use crate::tracedecay::facts::memory_application_for_db;
 
 /// One scored fact pair above the requested similarity floor.
 #[derive(Clone, Debug, Serialize, JsonSchema)]

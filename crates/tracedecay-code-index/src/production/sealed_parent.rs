@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::mem::{size_of, size_of_val};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
-use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_domain::{
     CodeGenerationId, CodeGenerationManifestV1, FileOccurrenceId, ManifestDigest,

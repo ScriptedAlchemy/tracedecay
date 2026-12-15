@@ -44,10 +44,7 @@ impl Database {
             ),
         )
     }
-}
 
-#[cfg(feature = "remote-brain")]
-impl Database {
     /// Owner-bound Remote Brain storage over this database's canonical runtime.
     pub fn remote_storage(
         &self,

@@ -8,8 +8,7 @@ license = "MIT"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [features]
-default = ["remote-brain"]
-remote-brain = ["tracedecay-rusqlite-runtime/remote-brain"]
+default = []
 # Forwarded from the root package. Gates daemonless fixture runtimes and the
 # in-process transport doubles used by storage-runtime tests.
 test-transport = ["tracedecay-rusqlite-runtime/test-transport"]
@@ -23,11 +22,11 @@ test-helpers = ["dep:tracing-subscriber"]
 [dependencies]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
-tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime", default-features = false }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
+tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
 tracedecay-store = { path = "../tracedecay-store" }
 
 getrandom.workspace = true
@@ -38,7 +37,7 @@ rusqlite = { workspace = true, features = ["backup"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -47,9 +46,6 @@ tracing-subscriber = { version = "0.3", optional = true, default-features = fals
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-mach2 = "0.7"
-
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
@@ -57,9 +53,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Memory",
-    "Win32_System_ProcessStatus",
     "Win32_System_SystemServices",
-    "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
 ] }
 

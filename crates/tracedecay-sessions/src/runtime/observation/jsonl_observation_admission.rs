@@ -39,8 +39,8 @@ use tracedecay_privacy::{
     prepare_observation_record_v1,
 };
 use tracedecay_private_fs::{ChangeClockReading, ChangeStamp, RewriteWitness};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1,
     ResidentMemoryPressureRegistrationFailureV1, ResidentMemoryPressureRegistrationV1,
 };
@@ -549,7 +549,7 @@ pub(crate) fn reserve_shared_jsonl_bytes(
 pub(in crate::runtime) fn install_test_shared_jsonl_preparation_authority() {
     use std::num::NonZeroU64;
     use std::num::NonZeroUsize;
-    use tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1;
+    use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
     // One process-wide budget serves the whole suite, so every test thread
     // holding a `SHARED_JSONL_WORKER_RESERVATION_BYTES` page charges it at

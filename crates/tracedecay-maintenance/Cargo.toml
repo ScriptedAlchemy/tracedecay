@@ -46,4 +46,5 @@ rusqlite.workspace = true
 tracedecay-code-index-retention = { path = "../tracedecay-code-index-retention", features = ["test-helpers"] }
 tracedecay-lcm = { path = "../tracedecay-lcm", features = ["test-helpers"] }
 tracedecay-global-db = { path = "../tracedecay-global-db", features = ["test-helpers"] }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core", features = ["test-helpers"] }

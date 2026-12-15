@@ -1,49 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { pathToFileURL } from 'node:url';
-import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { fixtureHost } from './fixtureHost.mjs';
-import { openTools } from './openPanel.mjs';
-
-async function browserHost(t, web, require) {
-  const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
-  const root = await mkdtemp(join(tmpdir(), 'td-web-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
-  const entry = join(root, 'host.mjs');
-  await writeFile(entry, `
-    import { createInstance } from '@module-federation/runtime';
-    import { makeFeatureHostShares } from '@t3tools/plugin-api/feature-sharing';
-    import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
-    import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
-    import { createElement } from 'react';
-    import { createRoot } from 'react-dom/client';
-    ${featureClientShareKeys.map((key, index) => `import * as m${index} from "${key}";`).join('\n')}
-    const bounds = document.createElement('style');
-    bounds.textContent = 'html, body, #root { height: 100%; margin: 0; } #root { display: flex; min-width: 0; min-height: 0; }';
-    document.head.append(bounds);
-    createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
-      shared: makeFeatureHostShares({${featureClientShareKeys.map((key, index) => `"${key}":m${index}`).join(',')}}) });
-    window.mount = async (client, props) => {
-      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
-      const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
-      const root = createRoot(document.getElementById('root'));
-      root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
-    };
-  `);
-  const builder = await createRsbuild({
-    cwd: root,
-    rsbuildConfig: { source: { entry: { host: entry } }, output: { assetPrefix: '/' } },
-  });
-  await builder.build();
-  return join(root, 'dist');
-}
+import { openPanel, openTools } from './openPanel.mjs';
 
 async function hasEngine(remote) {
   const selection = process.env.TRACEDECAY_INSTALLED_SELECTION;
@@ -56,37 +18,17 @@ async function hasEngine(remote) {
   return true;
 }
 
-async function openPanel(t) {
-  const web = resolve(process.env.T3_ROOT, 'apps/web');
-  const require = createRequire(join(web, 'package.json'));
-  const { chromium } = require('playwright');
-  const host = await browserHost(t, web, require);
+async function openWorkspace(t) {
   const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web');
-  const browser = await chromium.launch({
-    headless: true,
-    args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 460, height: 840 } });
+  const page = await openPanel(t, { remote, pageOptions: { reducedMotion: 'reduce' } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  page.setDefaultTimeout(8000);
-  const origin = 'http://127.0.0.1:41273';
-  await page.route('**/*', route => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    const isRemote = url.pathname.startsWith('/remote/');
-    const root = isRemote ? remote : host;
-    const path = resolve(root, url.pathname.slice(isRemote ? 8 : 1));
-    return path.startsWith(root + sep) ? route.fulfill({ path }) : route.abort();
-  });
-  await page.goto(origin + '/host.html');
   return { page, remote, errors };
 }
 
 test('emitted workspace panel retries an uncertain decision with its original command and loses stale access',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const { page, remote, errors } = await openPanel(t);
+    const { page, remote, errors } = await openWorkspace(t);
     await page.evaluate(async () => {
       const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
       window.saves = [];
@@ -115,8 +57,9 @@ test('emitted workspace panel retries an uncertain decision with its original co
           if (operation.localId === 'checkout-graph')
             return { ok: false, code: 'unavailable', retryable: true };
           if (operation.localId === 'checkout-map') {
-            if (input.locate && !window.workshop) {
-              window.workshop = Promise.withResolvers();
+            // A survey refresh can restart the same lookup before the assertion.
+            if (input.locate === 'src/lib.rs') {
+              window.workshop ??= Promise.withResolvers();
               await window.workshop.promise;
             }
             const observedAt = Date.parse('2026-12-12T00:00:00Z');
@@ -533,7 +476,7 @@ test('Bramblewick replays recorded work from canonical T3 storage',
     });
 
     await t.test('the emitted Chromium panel can play, pause, seek and return to live', async t => {
-      const { page, errors } = await openPanel(t);
+      const { page, errors } = await openWorkspace(t);
       await page.clock.install();
       await page.evaluate(async ({ scope, roster }) => {
         const { revision } = roster.value;
@@ -600,7 +543,7 @@ test('Bramblewick replays recorded work from canonical T3 storage',
 
 test('the emitted summary panel requests consent, retries one change and hides withdrawn evidence',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const { page, errors } = await openPanel(t);
+    const { page, errors } = await openWorkspace(t);
     await page.evaluate(async () => {
       const scope = { environmentId: 'env', projectId: 'project', threadId: 'conversation' };
       const listeners = new Set();

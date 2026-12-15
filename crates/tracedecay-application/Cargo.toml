@@ -44,6 +44,7 @@ url.workspace = true
 zeroize.workspace = true
 tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-automation = { path = "../tracedecay-automation" }
+tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-daemon-protocol = { path = "../tracedecay-daemon-protocol" }
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false }
 # Grammar-free schema-evidence types only: native-integration analysis compares
@@ -60,6 +61,7 @@ tracedecay-lsp = { path = "../tracedecay-lsp" }
 tracedecay-policy = { path = "../tracedecay-policy" }
 tracedecay-privacy = { path = "../tracedecay-privacy" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }

@@ -31,8 +31,8 @@ tracedecay-code-index = { path = "../tracedecay-code-index", default-features = 
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
-# For `git_open`, the one authority that opens a `gix` repository. Already in
-# this crate's tree through `tracedecay-code-index`, so the edge costs no build.
+# Open repositories through the shared `git_open` authority.
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 zeroize.workspace = true
 

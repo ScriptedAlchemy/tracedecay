@@ -68,7 +68,7 @@ use tracedecay_domain::{
     SymbolOccurrenceId, canonical_sha256,
 };
 use tracedecay_private_fs::{RewriteWitness, open_private_file};
-use tracedecay_runtime_core::resident_memory::ResidentMemoryReservationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryReservationV1;
 
 impl LexicalFieldTextV1 for ArtifactRowV1 {
     fn grain(&self) -> CodeSearchChunkGrainV1 {

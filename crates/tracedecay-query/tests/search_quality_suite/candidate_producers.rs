@@ -57,7 +57,7 @@ use tracedecay_query::retrieval::ports::{
 };
 use tracedecay_query::retrieval::{QUERY_EXACT_SCORE_DOMAIN_V1, QUERY_LEXICAL_SCORE_DOMAIN_V1};
 
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessResidentSampleV1, ProcessSharedMemoryReservationV1,
     ResidentMemoryComponentIdV1, ResidentMemoryKeyV1, ResidentMemoryOperationV1,
     ResidentMemoryPressureV1, detected_process_resident_memory_limit_v1,
@@ -473,7 +473,7 @@ pub(crate) fn real_lexical_source_fixture_from_sources(
             .as_ref()
             .map_or(0, |guard| guard.reserved_bytes());
         if let Some(additional) = std::num::NonZeroU64::new(bytes.saturating_sub(held)) {
-            let refused = |error: tracedecay_runtime_core::resident_memory::ResidentMemoryAdmissionFailureV1| {
+            let refused = |error: tracedecay_process_resources::resident_memory::ResidentMemoryAdmissionFailureV1| {
                 CodeIndexProductionErrorV1::Publication(
                     CodeIndexPublicationStoreErrorV1::ResidentMemoryRefused(error.to_string()),
                 )

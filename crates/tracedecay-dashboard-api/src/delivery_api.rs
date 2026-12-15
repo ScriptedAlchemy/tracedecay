@@ -36,6 +36,7 @@ use tracedecay_application::delivery::{
     ProjectDeliveryReviewObservationV1, ProjectDeliverySnapshotV1,
     aggregate_project_delivery_inbox_v1,
 };
+use tracedecay_application::git_query::{GitQueryBounds, GitStatusSummaryV1};
 use tracedecay_contracts::code_index_freshness::CodeIndexWorktreeFreshnessV1;
 use tracedecay_contracts::git::GitReadRequestV1;
 use tracedecay_domain::feedback::{
@@ -51,7 +52,6 @@ use tracedecay_domain::{
 use crate::application::git_reads::{
     GitReadAuthorityV1, GitReadOutcomeV1, GitReadResultV1, execute_git_read,
 };
-use crate::git_query::{GitQueryBounds, GitStatusSummaryV1};
 
 use super::delivery_agent_usage::{DeliveryAgentUsageV1, agent_usage_projection};
 use super::read_model::{

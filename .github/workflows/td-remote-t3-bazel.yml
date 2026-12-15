@@ -10,6 +10,7 @@ on:
       - ".github/actions/setup-pnpm/**"
       - "crates/tracedecay-engine-node/**"
       - "crates/tracedecay-memory-ranking/**"
+      - "crates/tracedecay-process-resources/**"
       - "crates/tracedecay-code-index/**"
       - "crates/tracedecay-code-extraction/**"
       - "crates/tracedecay/tests/native_engine_journey/**"
@@ -80,7 +81,9 @@ jobs:
           bazel build --config=ci //crates/tracedecay-engine-node:addon
           test -s "$TRACEDECAY_ENGINE_ADDON"
           bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
-          bazel test --config=ci --test_output=errors //crates/tracedecay-memory-ranking:unit_test
+          bazel test --config=ci --test_output=errors \
+            //crates/tracedecay-memory-ranking:unit_test \
+            //crates/tracedecay-process-resources:unit_test
           bazel test --config=ci --test_output=errors \
             --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
 

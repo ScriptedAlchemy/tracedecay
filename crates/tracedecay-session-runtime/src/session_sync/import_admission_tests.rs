@@ -11,7 +11,7 @@ use tracedecay_contracts::{
 };
 use tracedecay_domain::{ProjectId, UtcMicros};
 use tracedecay_global_db::tests::harness::{HostAdmissionScope, HostAdmissionTestRuntimeV1};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_sessions::serving::{

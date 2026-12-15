@@ -12,10 +12,8 @@ use tracedecay_domain::{
     SanitizationReceiptId, SanitizationReceiptRefV1, SanitizationReceiptV1, SanitizerDispositionV1,
     SensitivityV1,
 };
-use tracedecay_session_memory::memory::ProjectMemoryFactAddRequest;
+use tracedecay_session_memory::memory::{ProjectMemoryFactAddRequest, memory_application_for_db};
 use tracedecay_store::{ProjectMemoryAutomaticFactEvidenceV1, ProjectMemoryFactAddMaterialV1};
-
-use crate::tracedecay::facts::memory_application_for_db;
 
 use axum::http::StatusCode;
 use axum::response::Response;

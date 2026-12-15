@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use tracedecay_code_index::grep_search::MAX_INTERACTIVE_SOURCE_BYTES;
+use tracedecay_code_index::MAX_INTERACTIVE_SOURCE_BYTES;
 use tracedecay_contracts::git::{
     GIT_HISTORICAL_BLOB_MAX_BYTES, GitHistoricalBlobRequestV1, GitIntelligenceError,
 };

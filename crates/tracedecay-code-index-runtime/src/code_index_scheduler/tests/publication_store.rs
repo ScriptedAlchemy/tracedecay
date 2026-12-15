@@ -37,13 +37,13 @@ use tracedecay_domain::{
     SanitizerRevision, ScoreDomainId, SingleRootScopeV1, TemporalModeV1, UtcMicros,
     VectorWatermark, encode_lowercase_hex, sha256_hex_suffix,
 };
-use tracedecay_query::retrieval::lexical::LexicalLaneRequest;
-use tracedecay_query::retrieval::ports::RetrievalPortError;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessResidentSampleV1,
     RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1, ResidentMemoryComponentIdV1,
     ResidentMemoryPressureV1,
 };
+use tracedecay_query::retrieval::lexical::LexicalLaneRequest;
+use tracedecay_query::retrieval::ports::RetrievalPortError;
 
 use super::super::PendingHintsV1;
 use super::super::publication_store::{

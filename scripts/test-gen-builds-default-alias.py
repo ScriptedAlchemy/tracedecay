@@ -432,6 +432,34 @@ class ProductionDeclarationTests(unittest.TestCase):
                 self.assertEqual(set(root.rglob("BUILD.bazel")), {build})
 
 
+class OptionalDependencyTests(unittest.TestCase):
+    def setUp(self):
+        self.omitted = load_gen_builds().inactive_external_deps
+        self.dep = {"name": "repo", "kind": None, "target": None, "rename": None,
+                    "source": "registry", "optional": True}
+
+    def test_only_inactive_normal_externals_are_removed(self):
+        package = {
+            "dependencies": [
+                self.dep, dict(self.dep, name="member", source=None),
+                dict(self.dep, name="required", optional=False),
+            ],
+            "features": {"live": ["dep:repo"], "full": ["repo/history"],
+                         "weak": ["repo?/history"]},
+        }
+        self.assertEqual(self.omitted(package, set()), ("repo",))
+        self.assertEqual(self.omitted(package, ("weak",)), ("repo",))
+        self.assertEqual(self.omitted(package, frozenset({"live"})), ())
+        self.assertEqual(self.omitted(package, {"full"}), ())
+
+    def test_platform_selects_aliases_and_shared_names_remain_intact(self):
+        for changes in ({"target": "cfg(unix)", "name": "libc"}, {"rename": "local"},
+                        {"kind": "dev"}, {"kind": "build"}):
+            with self.subTest(changes=changes):
+                package = {"dependencies": [self.dep, dict(self.dep, **changes)], "features": {}}
+                self.assertEqual(self.omitted(package, set()), ())
+
+
 class BuildScriptFeatureTests(unittest.TestCase):
     def test_every_consumer_uses_its_resolved_build_script_features(self) -> None:
         gen = load_gen_builds()

@@ -108,6 +108,20 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   engine.close();
 });
 
+test('supplied sources produce symbols across the lite, medium and full grammar tiers', async t => {
+  const engine = new CodeEngine('fixture.grammars', 'fixture.worktree');
+  t.after(() => engine.close());
+  await engine.index([
+    { path: 'package.json', source: '{"name":"fixture"}\n' },
+    { path: 'worker.rb', source: 'def greet\n  42\nend\n' },
+    { path: 'Sample.hs', source: 'module Sample where\nproject x = x\n' },
+  ]);
+  const { symbols } = await engine.facts();
+  for (const [path, name] of [['package.json', 'name'], ['worker.rb', 'greet'], ['Sample.hs', 'project']]) {
+    assert.ok(symbols.some(row => row.path === path && row.name === name), path);
+  }
+});
+
 test('admission rejects invalid and oversized source rosters', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
@@ -149,20 +163,58 @@ test('bounded callers follow source order across project identities', async t =>
   }
 });
 
+test('impact caps displayed symbols without dropping their callers or counting duplicate sites', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  const callers = Array.from({ length: 256 }, (_, i) => ({
+    path, name: 'caller_' + String(255 - i).padStart(3, '0'), line: i + 2,
+  }));
+  const source = ['fn target() {}', ...callers.map(({ name }, i) => (
+    `fn ${name}() { target();${i === 0 ? ' target();' : ''} }`
+  ))].join('\n');
+  await engine.index([{ path, source }]);
+
+  const expected = callers.toReversed();
+  const symbol = await engine.impact(path, 'target');
+  assert.deepEqual(symbol.callers, expected);
+  assert.equal(symbol.coverage.resultLimitReached, false);
+
+  const file = await engine.impact(path);
+  assert.equal(file.symbols.length, 256);
+  assert.ok(!file.symbols.some(row => row.name === 'target'));
+  assert.deepEqual(file.callers, expected);
+  assert.equal(file.coverage.resultLimitReached, true);
+});
+
 test('impact keeps symbol evidence when attribution exceeds the work budget', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
   const source = ['pub fn target() {}', ...Array.from({ length: 520 }, (_, i) => (
     'fn candidate_' + i + '() { target(); }'
   ))].join('\n');
-  const indexed = await engine.index([{ path: 'tests/dense.rs', source }]);
+  const marked = { path: 'src/lib.rs', source: 'fn helper() {}\n#[test]\nfn marked() { helper(); }' };
+  const indexed = await engine.index([{ path: 'tests/dense.rs', source }, marked]);
   assert.equal(indexed.coverage.testAttributionLimited, true);
+  const { symbols } = await engine.facts();
+  for (const [name, candidate] of [['target', true], ['marked', true], ['helper', false]]) {
+    const row = symbols.find(row => row.name === name);
+    assert.equal(row.potentialTest, candidate, name);
+    assert.equal(row.test, false);
+  }
   const impact = await engine.impact('tests/dense.rs', 'target');
   assert.deepEqual(impact.symbols, [{ path: 'tests/dense.rs', name: 'target', line: 1 }]);
   assert.equal(impact.coverage.testAttributionLimited, true);
   assert.deepEqual(impact.tests, []);
-  assert.equal(impact.callers.length, 256);
+  const expected = Array.from({ length: 520 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
+  assert.deepEqual(impact.callers.map(row => row.name), expected);
   assert.equal(impact.coverage.resultLimitReached, true);
+
+  const next = await engine.index([marked]);
+  assert.equal(next.coverage.testAttributionLimited, false);
+  const restored = (await engine.facts()).symbols.find(row => row.name === 'marked');
+  assert.equal(restored.test, true);
+  assert.equal(restored.potentialTest, undefined);
 });
 
 test('sealed facts keep occurrence identities, byte spans and evidence tied to one generation', async t => {
@@ -177,6 +229,7 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   const target = facts.symbols.find(row => row.name === 'target');
   const testCase = facts.symbols.find(row => row.name === 'reaches');
   assert.equal(testCase.test, true);
+  assert.equal(testCase.potentialTest, undefined);
   assert.equal(testCase.startLine, 3);
   const call = facts.relations.find(edge => edge.kind === 'calls' && edge.source === testCase.id);
   assert.equal(call.target, target.id);
