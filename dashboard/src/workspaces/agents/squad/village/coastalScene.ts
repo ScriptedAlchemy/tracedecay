@@ -14,6 +14,7 @@ import { springPier } from './springPier.ts';
 import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
+import { roadPosition } from './threadTravel.ts';
 import type { WalkPose } from './walkRoad.ts';
 import { avenue, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { StreetKit } from './streetKit.ts';
@@ -41,21 +42,15 @@ export interface Frontage {
   growth: 0 | 1 | 2 | 3;
 }
 
-function district(scene: T.Scene, front: Frontage, seed: number, ready: (available: boolean) => void, kit?: StreetKit) {
+function landscape(scene: T.Scene, seed: number) {
   const town = group(scene);
   const paving = promenade(town, seed);
   upperSteps(town, seed, paving);
-  buildHome(group(town, -5.79, summit, -26.7), 'forge', seed, front.growth, false);
-  buildHome(group(town, -10.9, summit, -26.7), 'mill', seed, front.growth, false, 1);
   springBridge(town, seed);
   springGarden(town, seed);
   ridges(town, seed);
   const flow = springFalls(group(town, plunge.x, river.water, plunge.z), seed);
   springPier(group(town, bank(-5.7), 0, -5.7), seed);
-  const shop = group(town, -2.97, 0, -1.73);
-  shop.rotation.y = 0.31;
-  springWorkshop(shop, front.workshop, seed);
-  springHall(group(town, 0, terrace, -18.9), front.hall, seed);
   springObservatory(group(town, 13.84, 0, -13.6));
   springGlasshouse(group(town, 5.7, 0, -15.95));
   const lodge = group(town, 14.8, 5.67, -28);
@@ -68,9 +63,21 @@ function district(scene: T.Scene, front: Frontage, seed: number, ready: (availab
   const cottage = group(town, 15, 0, -7.7);
   cottage.rotation.y = -Math.PI / 2;
   buildHome(cottage, 'cottage', seed, 0, false);
+  lamplight(town, undefined, 1);
+  batch(town, 12);
+  return { paving, flow };
+}
+
+function district(town: T.Group, front: Frontage, seed: number) {
+  buildHome(group(town, -5.79, summit, -26.7), 'forge', seed, front.growth, false);
+  buildHome(group(town, -10.9, summit, -26.7), 'mill', seed, front.growth, false, 1);
+  const shop = group(town, -2.97, 0, -1.73);
+  shop.rotation.y = 0.31;
+  springWorkshop(shop, front.workshop, seed);
+  springHall(group(town, 0, terrace, -18.9), front.hall, seed);
   lamplight(town, shop, 1);
   batch(town, 12);
-  return { shop, flow, streets: coastalStreets(scene, seed, paving, ready, kit) };
+  return shop;
 }
 
 type CoastalRoad = ReturnType<typeof coastalRoute> | ReturnType<typeof districtRoute>;
@@ -90,11 +97,9 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
   return { at, facing, angle: ground.angle };
 }
 
-export function coastalScene(
-  surface: { renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean },
-  front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
-) {
-  const { renderer, seed, kit, singlePass } = surface;
+// Only public geometry and the anonymous player survive an in-page scope change.
+// No project labels, readers, callbacks or survey data belong to this layer.
+function publicCoast(seed: number, singlePass: boolean) {
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
@@ -111,11 +116,40 @@ export function coastalScene(
   scene.fog = haze;
   const sky = springSky();
   scene.background = sky;
+  const water = canal(!singlePass);
+  scene.add(water);
+  const { flow, paving } = landscape(scene, seed);
+  const player = group(scene);
+  return {
+    scene, camera, light, haze, sky, water, flow, paving, player,
+    origin: undefined as ReturnType<typeof roadPosition> | undefined,
+    visitor: undefined as ReturnType<typeof springTraveller> | undefined,
+    dispose() {
+      water.removeFromParent();
+      water.geometry.dispose();
+      water.dispose();
+      dispose(scene);
+      sky.dispose();
+      light.shadow.dispose();
+    },
+  };
+}
+export type PublicCoast = ReturnType<typeof publicCoast>;
+
+export function coastalScene(
+  surface: { renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; coast?: PublicCoast | undefined },
+  front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
+) {
+  const { renderer, seed, kit, singlePass } = surface;
+  const coast = surface.coast ?? publicCoast(seed, singlePass);
+  const { scene, camera, light, haze, sky, water, paving, flow } = coast;
+  const town = group(scene);
+  const shop = district(town, front, seed);
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
   }
-  const { shop, flow, streets } = district(scene, front, seed, available => {
+  const streets = coastalStreets(scene, seed, paving, available => {
     streetReady(available);
     redraw();
   }, kit);
@@ -125,9 +159,6 @@ export function coastalScene(
   );
   const frustum = new T.Frustum();
   const projection = new T.Matrix4();
-  const town = group(scene);
-  const water = canal(!singlePass);
-  scene.add(water);
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
   const port = coastalHarbor(town);
@@ -135,7 +166,8 @@ export function coastalScene(
     0.55, kind => shopkeeper(shop, kind, true));
   // An unstaffed checkout still has a player, without assigning an actor
   // identity, activity, request count or clickable name to the visitor.
-  let visitor: ReturnType<typeof springTraveller> | undefined;
+  let visitor = coast.visitor;
+  coast.visitor = undefined;
   let interior: { view: InteriorView; group: T.Group } | undefined;
   const roomLevel = 180;
   const buildings = interiors(scene, roomLevel, redraw);
@@ -234,7 +266,7 @@ export function coastalScene(
       const previous = actors.traveller ?? visitor;
       const changed = actors.update(people);
       if (!actors.traveller && !visitor) {
-        visitor = springTraveller(town);
+        visitor = springTraveller(coast.player);
         visitor.actor.traverse(part => (part.castShadow = false));
         footShadow(visitor.actor, 1);
       }
@@ -319,6 +351,7 @@ export function coastalScene(
       this.moor([]);
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
+      coast.origin = roadPosition(pose, 'site' in road ? road.site : undefined);
       streets.update('site' in road ? [departingLane(road.site)] : [], []);
       scene.traverse(part => {
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
@@ -349,17 +382,17 @@ export function coastalScene(
       actors.labels(canvas, active);
       return port.sailing;
     },
-    close() {
+    close(keepCoast = false) {
       reduced.removeEventListener('change', wake);
-      water.removeFromParent();
-      water.geometry.dispose();
-      water.dispose();
       buildings.close();
       streets.release();
-      dispose(scene);
-      sky.dispose();
-      light.shadow.dispose();
       renderer.shadowMap.needsUpdate = true;
+      if (keepCoast && visitor) {
+        dispose(town);
+        coast.visitor = visitor;
+        return coast;
+      }
+      coast.dispose();
     },
   };
 }

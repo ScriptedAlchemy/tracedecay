@@ -225,6 +225,10 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             if (camera.isPerspectiveCamera && renderer.domElement.isConnected) {
               frame = scene;
               lens = camera;
+              if (window.crossingFrames) {
+                const pose = window.renderedWalker();
+                if (pose) window.crossingFrames.push(pose);
+              }
             }
           };
         });
@@ -235,6 +239,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           const feet = actor.position.clone().setFromMatrixPosition(actor.matrixWorld).project(lens);
           return { scene: frame.id, actor: actor.id, matrix, feet: feet.toArray(), eye: lens.position.toArray() };
         };
+        window.hasDoor = key => !!frame?.getObjectByName(key);
         window.observeDeparture = () => {
           const id = frame.id;
           frame.background.addEventListener('dispose', () => disposed.add(id));
@@ -418,10 +423,23 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           const located = mapReads(since, project, 'project-map', directory).find(call => call.input.locate === door.path);
           assert.equal(located?.result.value.checkoutId, door.checkoutId);
           assert.equal(located.result.value.head, planted.get(project.id).head);
+          // The gate zone starts just before the last step. Wait for the
+          // renderer to settle at the saved orientation and lateral offset.
+          await page.waitForFunction(expected => {
+            const pose = window.renderedWalker();
+            return !document.querySelector('.td-walk[data-follow="walking"]') &&
+              pose?.matrix.every((v, i) => v === expected[i]);
+          }, door.pose.matrix);
           const returned = await renderedGate();
           assert.equal(await street$.getAttribute('data-zone'), 'Gate');
-          assert.notEqual(returned.scene, door.pose.scene);
-          assert.notEqual(returned.actor, door.pose.actor);
+          if (door.panel) {
+            // The original thread panel and the project page are different host surfaces.
+            assert.notEqual(returned.scene, door.pose.scene);
+            assert.notEqual(returned.actor, door.pose.actor);
+          } else {
+            assert.equal(returned.scene, door.pose.scene);
+            assert.equal(returned.actor, door.pose.actor);
+          }
           assert.deepEqual(returned.matrix, door.pose.matrix);
           t.diagnostic('gate-return ' + JSON.stringify({ project: project.id, checkout: door.checkoutId,
             before: door.pose, after: returned, lateral: door.lateral }));
@@ -504,7 +522,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         t.diagnostic('gate-unloaded ' + door.pose.scene);
       }
 
-      async function visitWorkshop() {
+      async function visitWorkshop(panel = false) {
         const file = (await roads()).find(road => road.path === 'src/app/main.ts');
         assert.ok(file);
         await walkTo(file.value);
@@ -529,7 +547,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await page.evaluate(() => window.observeDeparture());
         await button('Return to square', street$).click();
         await zone('Market square').waitFor();
-        return { ...file, pose, walk, lateral };
+        return { ...file, pose, walk, lateral, panel };
       }
 
       const tour = async () => {
@@ -551,7 +569,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await enterFolder(origin, outer, 'checkout-map');
         await enterFolder(origin, inner, 'checkout-map');
         await shot('origin-inner-folder');
-        const originDoor = worldsFile ? undefined : await visitWorkshop();
+        const originDoor = worldsFile ? undefined : await visitWorkshop(true);
 
         // The gate of the project we stand in offers no visit.
         await walkTo(projectRoad(origin));
@@ -697,10 +715,28 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
         await t.waitFor(() => assert.ok(calls.slice(since).some(call =>
           call.operationId === 'squad' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
+        const leaving = await renderedGate();
+        await page.evaluate(() => { window.crossingFrames = []; });
         await button('Open workspace · ' + origin.label, gate).click();
         await arrived(origin, since, originDoor);
         if (quietDoor) {
-          await leftWorkshop(quietDoor);
+          const frames = await page.evaluate(() => {
+            const frames = window.crossingFrames;
+            delete window.crossingFrames;
+            return frames;
+          });
+          const positions = new Set(frames.map(frame => frame.matrix.slice(12, 15).join()));
+          assert.ok(positions.size > 3, 'the player walks between checkouts');
+          assert.ok(frames.every(frame => frame.scene === leaving.scene && frame.actor === leaving.actor));
+          t.diagnostic('checkout-walk ' + JSON.stringify({ positions: positions.size, scene: leaving.scene, actor: leaving.actor }));
+          const restored = await page.evaluate(() => window.renderedWalker());
+          assert.equal(restored.scene, quietDoor.pose.scene);
+          assert.equal(restored.actor, quietDoor.pose.actor);
+          assert.equal(await quietDoor.walk.evaluate(node => node.isConnected), false);
+          await quietDoor.walk.dispose();
+          assert.equal(await page.evaluate(key => window.hasDoor(key), quietDoor.value), false);
+          assert.equal(await page.evaluate(id => window.sceneDisposed(id), quietDoor.pose.scene), false);
+          t.diagnostic('retained-coast ' + JSON.stringify({ scene: restored.scene, actor: restored.actor }));
           assert.equal(originDoor.checkoutId, originRoot.checkoutId);
           assert.equal(quietDoor.checkoutId, thirdRoot.checkoutId);
           await shot('origin-returned-street');

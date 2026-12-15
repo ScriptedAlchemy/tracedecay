@@ -223,6 +223,7 @@ export interface ProjectWork {
   rememberGate?: (gate: FileGate) => void;
   /** The host is opening the playable village, with its own project or thread checkout. */
   readonly startOnFoot?: boolean;
+  readonly pageBridge?: import('./village/threadTravel.ts').Journey['bridge'];
   readonly journey?: import('./village/threadTravel.ts').Journey;
   readonly followFile?: string;
   readonly source?: 'indexed';

@@ -162,7 +162,7 @@ export function Village({
   }
   const host = useRef<HTMLCanvasElement>(null);
   const canvasSlot = useRef<HTMLDivElement>(null);
-  const [bridge] = useState(() => projectWork?.journey?.bridge);
+  const [bridge] = useState(() => projectWork?.journey?.bridge ?? projectWork?.pageBridge);
   const graphics = useRef<Scene | null>(null);
   const replayWasOpen = useRef(false);
   const openedStreet = useRef<Scene | null>(null);

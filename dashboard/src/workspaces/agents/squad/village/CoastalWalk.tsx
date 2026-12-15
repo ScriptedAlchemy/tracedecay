@@ -40,7 +40,7 @@ const signs: Record<Address, string> = {
 
 type World = ReturnType<typeof mountWorld>;
 
-function streetGraphics(world: World, front: Frontage, ready: (available: boolean) => void, continuous: boolean) {
+function streetGraphics(world: World, front: Frontage, ready: (available: boolean) => void, continuous: boolean, page: boolean) {
   let scene: ReturnType<typeof coastalScene> | undefined;
   let surface: ReturnType<World['streets']> | undefined;
   let interior: InteriorView | undefined;
@@ -99,9 +99,9 @@ function streetGraphics(world: World, front: Frontage, ready: (available: boolea
     overview() {
       clearTimeout(ripple);
       const neutral = !!(continuous && last && scene?.depart?.(last[0]));
-      scene?.close();
+      const coast = scene?.close(page && neutral);
       scene = undefined;
-      surface?.release(neutral);
+      surface?.release(neutral, coast);
       surface = undefined;
     },
   };
@@ -130,8 +130,9 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
 }) {
   const { owner, checkout, doors, neighbors } = useMemo(() => streetResidents(people, ownerId), [people, ownerId]);
   const journey = projectWork?.journey;
+  const [departure] = useState(() => projectWork?.pageBridge && returnGate ? world.departure : undefined);
   const [location, setLocation] = useState<DistrictLocation & { bookmark: WalkBookmark; lane?: DistrictSite }>(() => {
-    const origin = journey?.switched ? journey.origin : undefined;
+    const origin = journey?.switched ? journey.origin : departure;
     return { directory: '', offset: 0, bookmark: origin ? { pose: origin.pose } : {},
       ...(origin?.lane && { lane: origin.lane }) };
   });
@@ -174,11 +175,15 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
     const gate = pendingGate.current(value.checkoutId);
     if (!gate || bookmark.manual || destination || directory || offset || value.source) {
       pendingGate.current = undefined;
+      if (departure && !bookmark.manual && !destination) region.go('hall', 'square');
       return;
     }
     function missed() {
       pendingGate.current = undefined;
-      if (!bookmark.manual) setMissedGate(true);
+      if (!bookmark.manual) {
+        setMissedGate(true);
+        if (departure) region.go('hall', 'square');
+      }
     }
     if (gate.checkoutId !== value.checkoutId || gate.head !== value.head || gate.branch !== value.branch)
       return missed();
@@ -190,8 +195,13 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
       pendingGate.current = undefined;
       trail.current = street.parents;
       survey?.nearby?.adopt(street.query, street.page);
-      setLocation({ directory: street.query.directory, offset: street.query.offset,
-        bookmark: { pose: gate.pose, route: gate.route } });
+      if (departure) {
+        setLocation({ ...location, directory: street.query.directory, offset: street.query.offset });
+        region.go(gate.pose.path, { pose: gate.pose, route: gate.route });
+      } else {
+        setLocation({ directory: street.query.directory, offset: street.query.offset,
+          bookmark: { pose: gate.pose, route: gate.route } });
+      }
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
   }, [read, value, location, directory, offset, destination]);
@@ -275,9 +285,10 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
     return areas.size > 1 ? 3 : files.size > 1 ? 2 : files.size ? 1 : 0;
   }, [owner, neighbors]);
   const [streetReady, setStreetReady] = useState<boolean>();
-  const continuous = !!journey?.bridge;
-  const nextGraphics = useMemo(() => streetGraphics(world, { workshop, hall, growth }, setStreetReady, continuous),
-    [world, workshop, hall, growth, continuous]);
+  const page = !!projectWork?.pageBridge;
+  const continuous = !!journey?.bridge || page;
+  const nextGraphics = useMemo(() => streetGraphics(world, { workshop, hall, growth }, setStreetReady, continuous, page),
+    [world, workshop, hall, growth, continuous, page]);
   const [sailing, setSailing] = useState<{ graphics: typeof nextGraphics; id: string; world: World }>();
   const underway = sailing?.world === world ? sailing.id : undefined;
   // Delay rebuilding the scenery for a frontage refresh until the boat docks.
@@ -491,7 +502,7 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   }
   return <GuidedWalk review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
-    bookmark={location.bookmark} exit={exit} traveller={journey ? undefined : traveller} boats={boats}
+    bookmark={location.bookmark} exit={exit} traveller={continuous ? undefined : traveller} boats={boats}
     village={{ workspace, projects: !!projectTravel, graph: map, journey, follow, region,
       enterRegion(key) {
         if (!projectTravel?.readRegion) return;

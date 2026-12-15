@@ -1,8 +1,8 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { beginVisit } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
+import { beginVisit, crossing as pageCrossing } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
@@ -74,11 +74,12 @@ function savePanelState(panel: string, state: PanelState) {
   }
 }
 
-function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
+function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBridge }: {
   environmentId: string;
   projectId: string;
   workspace?: WorkspacePanelProps;
   pageActions?: PluginPageProps['actions'];
+  pageBridge?: ProjectWork['pageBridge'];
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
@@ -143,10 +144,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   useLayoutEffect(() => { visit?.activate(); }, [visit]);
   const crossing = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const canvas = visit?.journey.bridge?.canvas;
-    if (!model && visit?.journey.switched && canvas && crossing.current)
+    const canvas = pageBridge?.canvas ?? visit?.journey.bridge?.canvas;
+    if (!model && canvas && crossing.current)
       crossing.current.replaceChildren(canvas);
-  }, [model, visit]);
+  }, [model, visit, pageBridge]);
   const [sourceReturn, setSourceReturn] = useState(() => panelStates.get(panel)?.source);
   const [inspection, setInspection] = useState(sourceReturn);
   const [returning, setReturning] = useState<RequestOwner>();
@@ -381,7 +382,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
       tools.current.open = false;
       tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
     }}>
-    {!model && visit?.journey.switched && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
+    {!model && (pageBridge || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
     {!model && utilities}
     {(notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || notice}</p>}
     {model && <SquadView
@@ -394,6 +395,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
           actor={actor} stale={!!notice || model.coverage.stale} />,
       })}
       projectWork={{
+        pageBridge,
         ...(sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
         ...(projectTravel && !notice && !model.coverage.stale && {
           rememberGate: (gate: FileGate) => rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate),
@@ -461,6 +463,10 @@ function Panel(props: WorkspacePanelProps) {
 }
 
 function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
+  // The host keeps this page mounted across project navigation. Bind the
+  // public coast to that page and environment, never to a global project id.
+  const playable = !!environmentId && !!projectId && !!projectNavigation && !resultKey?.startsWith('decision:');
+  const bridge = useMemo(() => playable ? pageCrossing() : undefined, [environmentId, playable]);
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
   return <ProjectNavigation key={JSON.stringify([environmentId, projectId])}
     environmentId={environmentId} projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
@@ -468,7 +474,7 @@ function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey,
       ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
         scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />
       : <p role="status">Open this decision from a thread.</p>
-      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} />}
+      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} pageBridge={bridge} />}
   </ProjectNavigation>;
 }
 export const uiPlugin = {

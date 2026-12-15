@@ -197,6 +197,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   return {
     release() {
       released = true;
+      if (pipes) dispose(pipes);
       clear();
       ground.clear();
       if (!shared) kit.close();

@@ -52,6 +52,8 @@ export function mountWorld(
   const transfer = bridge?.take(canvas);
   const renderer = transfer?.renderer ?? new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
   let neutral = false;
+  let coast = transfer?.coast;
+  let departure = coast?.origin;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
   const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -461,6 +463,9 @@ export function mountWorld(
   }
   function draw(now: number) {
     frame = 0;
+    // React detaches the canvas before passive cleanup. A queued overview
+    // frame must not overwrite the cleared crossing with the old roster.
+    if (neutral && !canvas.isConnected) return;
     if (!visible || doc.hidden || closed || !w || !h) return;
     const elapsedMs = now - last;
     const dt = T.MathUtils.clamp(elapsedMs / 1000, 0, 0.1);
@@ -484,8 +489,8 @@ export function mountWorld(
       schedule();
       return;
     }
-    neutral = false;
     if (streetView) {
+      neutral = false;
       last = now;
       changed = false;
       streetView();
@@ -533,6 +538,7 @@ export function mountWorld(
     const elapsed = paused ? 0 : Math.max(0, (now - actionStart) / 1000);
     const acting = visitor.root.visible && !paused && here?.state === 'composing';
     if (visitor.root.visible && here) visitor.action(here.state, elapsed);
+    neutral = false;
     renderer.render(scene, camera);
     changed = false;
     if (animate || liveWalking || moving || acting) {
@@ -869,14 +875,19 @@ export function mountWorld(
   doc.addEventListener('visibilitychange', wake);
   return {
     update,
+    get departure() { return departure; },
     // Keep one WebGL context and the map camera while the street owns the canvas.
     streets(redraw: () => void) {
+      departure = undefined;
+      const resume = coast;
+      coast = undefined;
       streetView = redraw;
       warmup = initialPaints;
       renderer.shadowMap.enabled = !singlePass;
       return {
-        renderer, seed, wake, kit, singlePass,
-        release(outdoors = false) {
+        renderer, seed, wake, kit, singlePass, coast: resume,
+        release(outdoors = false, retained?: import('./coastalScene.ts').PublicCoast) {
+          coast = retained;
           neutral = outdoors;
           streetView = undefined;
           warmup = 0;
@@ -919,8 +930,9 @@ export function mountWorld(
       if (fence) gl.deleteSync(fence);
       dispose(scene);
       sun.shadow.dispose();
-      if (bridge && neutral && !gl.isContextLost()) bridge.park(renderer, kit);
+      if (bridge && neutral && !gl.isContextLost()) bridge.park(renderer, kit, coast);
       else {
+        coast?.dispose();
         kit.close();
         renderer.dispose();
         renderer.forceContextLoss();

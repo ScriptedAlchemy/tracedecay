@@ -39,9 +39,9 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     walk(undefined);
     tell('');
   }
-  function go(to: string) {
+  function go(to: string, arrival?: Course['arrival']) {
     cancel();
-    walk({ to });
+    walk({ to, ...(arrival && { arrival }) });
   }
   async function enter(project: TravelPlace, directory = '', offset = 0) {
     if (!travel?.readRegion || !projects.some(place => place.id === project.id)) return;

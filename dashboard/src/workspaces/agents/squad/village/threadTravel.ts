@@ -1,8 +1,9 @@
+import type { PublicCoast } from './coastalScene.ts';
 import type { WebGLRenderer } from 'three';
 import type { StreetKit } from './streetKit.ts';
 import type { ProjectWork, RepositorySurvey } from '../model.ts';
 import type { Resident } from './residents.ts';
-import type { WalkPose, Road } from './walkRoad.ts';
+import { restorePose, type WalkPose, type Road, type RoadBounds } from './walkRoad.ts';
 import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { validPath } from './worldmap.ts';
 import { completed, observations } from './history.ts';
@@ -11,24 +12,25 @@ export type RoomAddress = {
   path: string; checkoutId: string; head: string | null; digest: string; definition: string;
 };
 type Position = { pose: WalkPose; lane?: DistrictSite };
-// Transfer only a cleared WebGL surface and the six public Blender meshes.
+// A page may retain its public coast alongside the cleared renderer and street kit.
 // Drop the old redraw callback so it cannot hold the departed world alive.
 export function crossing() {
-  let held: { renderer: WebGLRenderer; kit: StreetKit } | undefined;
+  let held: { renderer: WebGLRenderer; kit: StreetKit; coast?: PublicCoast | undefined } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function release() {
     clearTimeout(timer);
+    held?.coast?.dispose();
     held?.kit.close();
     held?.renderer.dispose();
     held?.renderer.forceContextLoss();
     held = undefined;
   }
   return {
-    park(renderer: WebGLRenderer, kit: StreetKit) {
+    park(renderer: WebGLRenderer, kit: StreetKit, coast?: PublicCoast) {
       release();
       renderer.renderLists.dispose();
       kit.onReady();
-      held = { renderer, kit };
+      held = { renderer, kit, coast };
       timer = setTimeout(release, 20000);
     },
     get canvas() { return held?.renderer.domElement; },
@@ -150,7 +152,7 @@ export async function locateStreet(
   };
 }
 
-export type Course = { via?: string; to: string };
+export type Course = { via?: string; to: string; arrival?: 'square' | { pose: WalkPose; route: RoadBounds } };
 type Leg = { path: string; from: number; to: number; start: number; end: number };
 export type Street = Road & { site?: DistrictSite };
 
@@ -166,6 +168,12 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
     if (total > start) legs.push({ path, from: distance, to, start, end: total });
     distance = to;
   }
+  const target = roads[uniquePathIndex(roads, course.to)];
+  if (!target) return;
+  const arrival = course.arrival;
+  if (arrival && arrival !== 'square' && (arrival.pose.path !== target.path || arrival.route.path !== target.path)) return;
+  const end: WalkPose = arrival && arrival !== 'square' ? restorePose(arrival.pose, arrival.route, target)
+    : { path: target.path, distance: arrival === 'square' ? 0 : target.length, facing: 1, side: 0 };
   for (const path of [course.via, course.to]) {
     if (!path) continue;
     const next = roads[uniquePathIndex(roads, path)];
@@ -175,10 +183,9 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
       leg(road.path, Math.min(distance, fork));
     }
     road = next;
-    leg(next.path, next.length);
+    leg(next.path, next === target ? end.distance : next.length);
   }
   if (!road) return;
-  const end: WalkPose = { path: road.path, distance: road.length, facing: 1, side: 0 };
   // Keep short visits readable and long journeys bounded, even with many projects.
   const duration = Math.min(10500, 1150 + Math.sqrt(total) * 1750 + (course.via ? 1100 : 0));
   return (elapsed: number) => {
@@ -188,7 +195,7 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
     if (!leg) return { pose: end, lift: 0, at: total, done: true };
     const facing = leg.to > leg.from ? 1 : -1;
     const pose: WalkPose = { path: leg.path, distance: leg.from + facing * (at - leg.start),
-      facing, side: here.side * Math.max(0, 1 - at * 10) };
+      facing, side: here.side * Math.max(0, 1 - at * 10) + end.side * Math.max(0, 1 - (total - at) * 10) };
     const ease = Math.min(1, t * 4, (1 - t) * 4);
     return { pose, at, done: false, lift: ease * ease * (3 - 2 * ease) * (course.via ? 1 : .78) };
   };

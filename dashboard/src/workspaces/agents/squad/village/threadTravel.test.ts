@@ -127,3 +127,27 @@ it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
     expect(renderer.forceContextLoss).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
 });
+
+it('walks from the cleared project street to the newly verified gate or back to the square', () => {
+  const [door, gate] = districtPlaces([{ id: 'other', label: 'Other', group: 'demo' }], root, 24).map(districtRoute);
+  const departure = roadPosition({ path: gate!.path, distance: gate!.length, side: 0, facing: 1 }, gate!.site);
+  const from = districtRoute(departure.lane!);
+  const hall = coastalRoute('hall');
+  const roads = [from, door!, hall];
+  const pose = { path: door!.path, distance: door!.length - .006, side: -.012, facing: -1 as const };
+  const arrival = { pose, route: door! };
+  const course = walkCourse(departure.pose, roads, { to: door!.path, arrival })!;
+  let last = from.position(departure.pose).at;
+  for (let t = 0; t <= 11000; t += 10) {
+    const step = course(t);
+    const at = roads.find(road => road.path === step.pose.path)!.position(step.pose).at;
+    expect(at.distanceTo(last)).toBeLessThan(.32);
+    last = at;
+    if (step.done) break;
+  }
+  expect(course(Infinity).pose).toEqual(pose);
+  expect(walkCourse(departure.pose, roads, { to: hall.path, arrival })).toBeUndefined();
+  const square = walkCourse(departure.pose, roads, { to: hall.path, arrival: 'square' })!;
+  expect(square(0).pose.path).toBe(from.path);
+  expect(square(Infinity).pose).toMatchObject({ path: 'hall', distance: 0 });
+});
