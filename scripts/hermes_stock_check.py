@@ -339,6 +339,24 @@ def verify_lcm_aliases(agent, plugin):
     assert all(hit["kind"] == "raw_message" and hit["session_id"] == agent.session_id for hit in native["hits"])
     assert any(hit["session_id"] != agent.session_id for hit in all_sessions["hits"]), all_sessions
 
+    def page(name, **args):
+        raw = model_call(agent, name, {"query": query, "limit": 1, **args})
+        outer = assert_tool_dispatch_success(raw)
+        packet, = plugin._content_json_payloads(outer["content"])
+        return packet["outcome"]["value"]
+
+    # Resume each cursor through the other spelling on a new dispatch. The
+    # prefixed tool needs the native tool's explicit provider and session.
+    current = {"scope": "current", "provider": "hermes", "session_id": agent.session_id}
+    assert len(native["hits"]) >= 2
+    native_page = page("lcm_grep")
+    exact_page = page("tracedecay_lcm_grep", **current)
+    assert native_page["payload"]["hits"] == exact_page["payload"]["hits"] == native["hits"][:1]
+    resumed_exact = page("tracedecay_lcm_grep", **current, cursor=native_page["page"]["cursor"]["cursor"])
+    resumed_native = page("lcm_grep", cursor=exact_page["page"]["cursor"]["cursor"])
+    assert resumed_exact["payload"]["hits"] == resumed_native["payload"]["hits"] == native["hits"][1:2]
+    ok("native and prefixed LCM cursors resume each other at the next matching message")
+
     opts = {"query": query, "include_summaries": True}
     with_bounds = decoded_tool_result(model_call(agent, "lcm_grep", {
         **opts, "time_from": "2100-01-01", "time_to": "2100-01-02",
@@ -731,7 +749,7 @@ def main():
     ok("Hermes home does not select the TraceDecay project", project_root)
 
     provider.sync_turn(
-        "hello", "hi there", session_id="stock-check-session", messages=messages
+        "hello", "hello from the assistant", session_id="stock-check-session", messages=messages
     )
     ingest_deadline = time.time() + 30
     ingest_status = lcm_status()
