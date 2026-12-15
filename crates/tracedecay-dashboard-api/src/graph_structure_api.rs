@@ -40,6 +40,11 @@ const FACT_MATCH_LIMIT: usize = 100;
 const STRATA_MAX_FILES: usize = 50_000;
 const STRATA_MAX_DEPENDENCY_EDGES: usize = 250_000;
 
+#[path = "graph_reachability.rs"]
+mod reachability;
+pub(super) use reachability::ReachabilityMeasurementV1;
+use reachability::reachability;
+
 #[cfg(test)]
 #[path = "graph_structure_api_tests.rs"]
 mod tests;
@@ -267,6 +272,9 @@ contracted_graph_routes! {
     "/api/plugins/graph/node/{node_id}/sessions"
         => node_sessions
         => StructureReadV1<NodeSessionsMeasurementV1>,
+    "/api/plugins/graph/reachability"
+        => reachability
+        => StructureReadV1<ReachabilityMeasurementV1>,
 }
 
 /// `GET /api/plugins/graph/call-chain`

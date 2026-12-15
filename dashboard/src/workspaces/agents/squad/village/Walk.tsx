@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from '
 import { worldSlots, type WorldMap } from './worldmap.ts';
 import type { estate } from './estate.ts';
 import { working, type Resident } from './residents.ts';
+import { CandidateReview, warningLabel, type Review } from './CandidateReview.tsx';
 import type { Plot } from './Repository.tsx';
 import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
@@ -35,6 +36,8 @@ type Props = {
   residents: (plot: Plot) => readonly Resident[];
   visitResident: (id: string) => void;
   inspectable: boolean;
+  review?: Review;
+  inspect?: ((path: string) => void) | undefined;
   back?: (() => void) | undefined;
 };
 
@@ -84,7 +87,7 @@ export function GuidedWalk({
   initial,
   exit,
   visit,
-  inspectable,
+  inspectable, review, inspect,
   back,
   traveller,
   operator,
@@ -107,6 +110,11 @@ export function GuidedWalk({
   const [routeCount, countRoutes] = useState(0);
   const junction = village ? 'Market square' : 'Graph junction';
   const selected = plots.find((p) => p.key === view.path);
+  const warnings = selected?.entry && review?.plots.get(selected.entry.path);
+  function sign(plot: Plot) {
+    const rows = plot.entry && review?.plots.get(plot.entry.path);
+    return rows ? `⚠ ${plot.label} · ${warningLabel(rows)}` : plot.label;
+  }
   const shop = plots.find(p => p.key === origin);
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
   const characters = walkPeople(traveller, village?.shop ?? (shop ? residents(shop) : []), linked, operator);
@@ -425,12 +433,12 @@ export function GuidedWalk({
         Bramblewick
         {village && view.zone === junction ? (
           <label className="td-walk-footpath">
-            <span aria-hidden="true">{selected?.label}</span>
+            <span aria-hidden="true">{selected && sign(selected)}</span>
             <select aria-label="Village footpath" value={view.path} onChange={event => chooseRoad.current(event.target.value)}>
-              {plots.map(plot => <option key={plot.key} value={plot.key}>{plot.label}</option>)}
+              {plots.map(plot => <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
             </select>
           </label>
-        ) : <strong title={selected?.key}>{selected?.label}</strong>}
+        ) : <strong title={selected?.key}>{selected && sign(selected)}</strong>}
         <small>{checking ? 'Checking road…' : paused ? 'Walk paused' : view.zone} · {routeCount} {village ? 'footpaths' : routeCount === 1 ? 'road' : 'roads'}</small>
         {village && view.zone === junction && village.navigation}
         {origin && <small title={origin}>From {plots.find(plot => plot.key === origin)?.label ?? origin}</small>}
@@ -461,6 +469,8 @@ export function GuidedWalk({
         {explore && !checking && !view.camera && view.zone === 'Gate' && selected &&
           <button type="button" onClick={() => explore(selected.key, bookmark.bearing)}>Free roam</button>}
       </div>
+      {!village && review && warnings && selected && !checking && view.zone === 'Gate' &&
+        <div className="td-coast-card"><CandidateReview review={review} path={selected.key} inspect={inspect} /></div>}
       {village && view.camera === 'harbor' && village.harbor}
       {village && !view.camera && view.zone === 'Gate' && village.gate(view.path, present, to => {
         if (!to || !selected?.entry) return;

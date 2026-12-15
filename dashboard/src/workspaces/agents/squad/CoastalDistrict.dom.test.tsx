@@ -347,3 +347,36 @@ it('keeps separate directed file pairs inspectable on a shared folder route', as
     expect(inspectPath.mock.calls.splice(0)).toEqual([[source], [target]]);
   }
 });
+
+it('distinguishes standalone build reachability from incoming references on the owning gate', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head, reviewUnused }) => ({
+    checkoutId, head, generation: 'checked', observedAt: 2, state: 'partial', nodes: [], edges: [],
+    coverage: { filesIndexed: 2, filesListed: 127, truncated: true, unresolved: 0, limitations: ['Only the selected build roots were checked.'] },
+    ...(reviewUnused && { unused: { limited: false,
+      candidates: [{ id: 'fn', path: 'docs/helper.rs', name: 'draft', startLine: 3 }],
+      unmounted: [{ path: 'docs/manual.rs', manifest: 'Cargo.toml', ecosystem: 'cargo', package: 'manual' }],
+    } }),
+  }));
+  const inspectPath = vi.fn();
+  render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath }));
+  const walk = await openWalk();
+  fireEvent.click(await within(walk).findByRole('button', { name: 'Code warnings' }));
+  const sign = '⚠ docs · 1 unused candidate · 1 unmounted file';
+  await within(walk).findByRole('option', { name: sign });
+  expect(within(walk).getByRole('option', { name: 'tests' })).toBeTruthy();
+  chooseFootpath(walk, sign, 'library');
+  walkTo(walk, 'ArrowUp');
+  const gate = within(walk).getByRole('region', { name: 'Doorstep' });
+  fireEvent.click(within(gate).getByText(/1 unused candidate · 1 unmounted file/));
+  expect(gate.textContent).toContain('No indexed incoming references. External or dynamic callers may be missing.');
+  expect(gate.textContent).toContain('No static path from a declared build root · cargo · manual · Cargo.toml');
+  expect(gate.textContent).toContain('Only the selected build roots were checked.');
+  expect(gate.textContent).not.toContain('Git-visible');
+  fireEvent.click(within(gate).getByRole('button', { name: 'Inspect docs/manual.rs' }));
+  fireEvent.click(within(gate).getByRole('button', { name: 'Inspect draft · docs/helper.rs:3' }));
+  expect(inspectPath.mock.calls).toEqual([['docs/manual.rs'], ['docs/helper.rs']]);
+  walkTo(walk, 'ArrowDown');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Code warnings' }));
+  expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
+});

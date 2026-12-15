@@ -11,6 +11,7 @@ import { folderLandmark } from './estateLayout.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
 import { Walk, type WalkBookmark } from './Walk.tsx';
 import type { WalkControl, WalkPose as FreeRoamPose } from './walking.ts';
+import { CandidateReview, ReviewToggle, WarningMark } from './CandidateReview.tsx';
 import { useWorldMap } from './useWorldMap.ts';
 import { graphCoverage, roadNames } from './worldmap.ts';
 import { districtPlaces } from './districtPlaces.ts';
@@ -283,7 +284,7 @@ export function Repository({
   const entries = useMemo(() => plots.flatMap(plot => plot.entry ? [plot.entry] : []), [plots]);
   const address = JSON.stringify([scope, value?.checkoutId, value?.branch, value?.head, query.directory,
     query.branches, query.filesOnly, query.search, offset, overview]);
-  const { graph, world, traffic, readingGraph, graphPending, rechecking, sameReader } = useWorldMap(
+  const { graph, world, traffic, readingGraph, graphPending, rechecking, sameReader, review } = useWorldMap(
     scope, address, value, entries, people, query.branches || stale || snapshot ? undefined : readGraph,
   );
   const provisional = graphPending && !roaming;
@@ -638,7 +639,7 @@ export function Repository({
         >
           File street
         </button>
-        {snapshot !== 'historical' && (
+        {value?.source !== 'index' && snapshot !== 'historical' && (
           <button type="button" aria-pressed={query.branches} onClick={() => travel('', true)}>
             Branches
           </button>
@@ -670,6 +671,7 @@ export function Repository({
             Refresh
           </button>
         )}
+        <ReviewToggle review={review} />
       </nav>
       <form
         role="search"
@@ -702,11 +704,11 @@ export function Repository({
           {stale
             ? 'Project is offline'
             : error
-              ? 'Git map unavailable'
+              ? 'Repository map unavailable'
               : !value
-                ? 'Reading Git…'
+                ? 'Reading repository…'
                 : [
-                    value.branch ?? 'Detached HEAD',
+                    value.source === 'index' ? 'Indexed files' : value.branch ?? 'Detached HEAD',
                     query.branches
                       ? value.total + ' local entries'
                       : value.count.toLocaleString() + (value.count === 1 ? ' file' : ' files'),
@@ -853,7 +855,7 @@ export function Repository({
         }}
       >
         <canvas ref={canvas} aria-hidden="true" />
-        {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots} world={world} places={places} checking={checking}
+        {onFoot && graphics.current && <Walk graphics={graphics.current} review={review} inspect={inspect} plots={plots} world={world} places={places} checking={checking}
           explore={(path, bearing) => {
             arrival.current = { revision: revisionOf(scope, value), path, ...(bearing !== undefined && { bearing }) };
             choose(path);
@@ -880,10 +882,11 @@ export function Repository({
             type="button"
             aria-pressed={spot === plot}
             title={plot.entry?.path ?? plot.label}
-            onClick={() => enter(plot)}
+            onClick={() => review.plots.has(plot.key) && spot !== plot ? choose(plot.key) : enter(plot)}
           >
             <span>
               <strong>
+                <WarningMark rows={review.plots.get(plot.key)} />
                 {plot.label}
                 {plot.entry?.folder ? ' ›' : ''}
               </strong>
@@ -946,7 +949,7 @@ export function Repository({
                   map.current?.focus({ preventScroll: true });
                 }}>
                   <option value="" disabled>Travel to gate</option>
-                  {plots.map(plot => <option key={plot.key} value={plot.key}>{plot.key}</option>)}
+                  {plots.map(plot => <option key={plot.key} value={plot.key}>{review.plots.has(plot.key) && '⚠ '}{plot.key}</option>)}
                 </select>
               )}
               <button type="button" disabled={checkingRoam} onClick={() => graphics.current?.reset()}>Return to gate</button>
@@ -1075,6 +1078,7 @@ export function Repository({
               {!!graph?.coverage.limitations.length && <ul>{graph.coverage.limitations.map(reason => <li key={reason}>{reason}</li>)}</ul>}
             </details>
           )}
+          {!onFoot && spot && <CandidateReview review={review} path={spot.key} inspect={inspect} />}
           {!onFoot && spot && (
             <div className="td-estate-note">
               <strong>
@@ -1156,13 +1160,13 @@ export function Repository({
                   {query.filesOnly
                     ? 'One workshop per file, starting with this folder and continuing into subfolders. '
                     : 'Choose a folder to enter it or a workshop to see its file. '}
-                  {!snapshot &&
+                  {value.source === 'index' ? 'Git history and working tree changes are unavailable.' : !snapshot &&
                     'Gold flags mark changes in the last commit or tracked working files. Find searches paths and moves across the working tree and up to 16 first-parent commits.'}
                 </>
               )}
             </span>
             <small>
-              {snapshot ? 'Saved Git snapshot' : 'Local Git'} · {new Date(value.observedAt).toLocaleString()}
+              {value.source === 'index' ? 'Index read' : snapshot ? 'Saved Git snapshot' : 'Local Git'} · {new Date(value.observedAt).toLocaleString()}
               {value.shallow ? ' · Shallow history' : ''}
               {value.partial ? ' · Some evidence omitted' : ''}
             </small>

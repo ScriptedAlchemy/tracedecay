@@ -45,7 +45,7 @@ const districtSites = {
   glasshouse: { home: [21.7, -10.45, 'mill'], sign: [5.7, 1.75, -14.71, 0] },
 } as const;
 
-function parcelSign(parent: T.Group, site: DistrictAddress, label: string) {
+function parcelSign(parent: T.Group, site: DistrictAddress, label: string, warning: boolean) {
   const [x, y, z, yaw] = districtSites[site].sign;
   const plaque = group(parent, x, y, z);
   plaque.rotation.y = yaw;
@@ -56,7 +56,7 @@ function parcelSign(parent: T.Group, site: DistrictAddress, label: string) {
   if (!ink) return;
   ink.fillStyle = '#402923';
   ink.fillRect(0, 0, canvas.width, canvas.height);
-  ink.strokeStyle = '#d6aa6e';
+  ink.strokeStyle = warning ? '#ffc156' : '#d6aa6e';
   ink.lineWidth = 6;
   ink.strokeRect(12, 12, 616, 120);
   ink.fillStyle = '#ffedc8';
@@ -65,7 +65,18 @@ function parcelSign(parent: T.Group, site: DistrictAddress, label: string) {
   const letters = Array.from(label);
   const name = letters.length > 30 ? letters.slice(0, 29).join('') + '…' : label;
   ink.font = 'bold 76px Georgia, serif';
-  ink.fillText(name, 320, 75, 580);
+  if (warning) {
+    ink.fillStyle = '#ffc156';
+    ink.beginPath();
+    ink.moveTo(78, 24);
+    ink.lineTo(130, 115);
+    ink.lineTo(26, 115);
+    ink.fill();
+    ink.fillStyle = '#402923';
+    ink.fillText('!', 78, 85);
+    ink.fillStyle = '#ffedc8';
+  }
+  ink.fillText(name, warning ? 376 : 320, 75, warning ? 464 : 580);
   const paint = new T.CanvasTexture(canvas);
   paint.colorSpace = T.SRGBColorSpace;
   plaque.name = 'directory-sign-' + site;
@@ -106,7 +117,7 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   lamplight(town, shop, 1);
   batch(town);
   const plots = new Map<DistrictAddress, { key: string; model: T.Group }>();
-  function updateDistrict(entries: CoastalDistrict) {
+  function updateDistrict(entries: CoastalDistrict, warnings?: ReadonlyMap<string, unknown>) {
     let changed = false;
     for (const site of districtAddresses) {
       const entry = entries[site];
@@ -115,7 +126,8 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
       const style = folder?.style ?? (entry ? fileWorkshop(entry.path) : original);
       const growth = folder?.stage ?? (entry ? 0 : front.growth);
       const label = entry?.path.split('/').at(-1);
-      const key = JSON.stringify([style, growth, label]);
+      const warning = !!entry && !!warnings?.has(entry.path);
+      const key = JSON.stringify([style, growth, label, warning]);
       const previous = plots.get(site);
       if (previous?.key === key) continue;
       if (previous) dispose(previous.model);
@@ -124,7 +136,7 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
       home.rotation.y = x < 0 ? 1.07 : -0.83;
       home.scale.setScalar(1.44);
       buildHome(home, style, seed, growth, false);
-      if (label) parcelSign(model, site, label);
+      if (label) parcelSign(model, site, label, warning);
       batch(model);
       plots.set(site, { key, model });
       changed = true;
@@ -173,8 +185,8 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
-    updateDistrict(entries: CoastalDistrict) {
-      if (!updateDistrict(entries)) return false;
+    updateDistrict(entries: CoastalDistrict, warnings?: ReadonlyMap<string, unknown>) {
+      if (!updateDistrict(entries, warnings)) return false;
       renderer.shadowMap.needsUpdate = true;
       return true;
     },

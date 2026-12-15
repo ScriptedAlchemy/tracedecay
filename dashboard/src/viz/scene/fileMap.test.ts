@@ -1,3 +1,4 @@
+import { indexFindings } from './reachability';
 import { expect, it } from 'vitest';
 import { fileTree, partition, type District } from './fileMap';
 
@@ -28,4 +29,19 @@ it('gives the smallest directory a selectable region while conserving the visibl
     expect(Math.min(...rectangles.map(r => Math.min(r.w,r.h)))).toBeGreaterThan(44);
     expect(rectangles.reduce((area, r) => area + r.w*r.h,0)).toBeCloseTo(w*h);
   }
+});
+
+it('counts findings once through address ranges without inventing cells for unindexed paths', () => {
+  const root = fileTree(Array.from({ length: 80 }, (_, i) => file('src/a' + i + '.ts')));
+  const fixture = { package: 'app', manifest: 'package.json', ecosystem: 'typescript' };
+  const report = indexFindings(root, {
+    candidates: [{ path: 'src/a1.ts', id: 'a', name: 'paint', line: 8 }],
+    unmounted: ['src/a1.ts', 'src/a79.ts', 'src/other.ts'].map(path => ({ ...fixture, path })),
+  });
+  expect(report.counts.get(root)).toEqual({ files: 2, symbols: 1 });
+  expect(report.outside).toEqual(new Set(['src/other.ts']));
+  const children = root.children[0]!.children;
+  expect(report.counts.get(children.find(d => d.path === 'src/a1.ts')!)).toEqual({ files: 1, symbols: 1 });
+  expect(report.counts.has(children.find(d => d.path === 'src/a10.ts')!)).toBe(false);
+  expect(children.some(d => !d.file && report.counts.has(d))).toBe(true);
 });

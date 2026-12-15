@@ -494,6 +494,8 @@ import type {
   ProximityCoverageV1,
   ProximityWarningClassV1,
   PublicCodeProject,
+  ReachabilityCandidateV1,
+  ReachabilityMeasurementV1,
   ReconciliationState,
   RefId,
   RegisteredRootLocatorV1,
@@ -610,6 +612,7 @@ import type {
   StructureReadV13,
   StructureReadV14,
   StructureReadV15,
+  StructureReadV16,
   SymbolOccurrenceId,
   TableGrowthDimensionV1,
   TableGrowthOmissionV1,
@@ -621,6 +624,7 @@ import type {
   TestMapMeasurementV1,
   TokenActualV1,
   TokenPairV1,
+  UnmountedFileV1,
   UseCaseId,
   UserProfileId,
   UserSettingsPatch,
@@ -6964,6 +6968,30 @@ export const PublicCodeProjectSchema: z.ZodObject<{
   project_root: z.string(),
 });
 
+export const ReachabilityCandidateV1Schema: z.ZodObject<{
+  id: z.ZodType<string, unknown>;
+  line: z.ZodType<number, unknown>;
+  name: z.ZodType<string, unknown>;
+  path: z.ZodType<string, unknown>;
+}> = z.object({
+  id: z.string(),
+  line: z.number().refine(Number.isInteger).min(1),
+  name: z.string(),
+  path: z.string(),
+});
+
+export const ReachabilityMeasurementV1Schema: z.ZodObject<{
+  candidates: z.ZodType<Array<ReachabilityCandidateV1>, unknown>;
+  graph_generation: z.ZodType<string, unknown>;
+  limitations: z.ZodType<Array<string>, unknown>;
+  unmounted: z.ZodType<Array<UnmountedFileV1>, unknown>;
+}> = z.object({
+  candidates: z.array(z.lazy(() => ReachabilityCandidateV1Schema)),
+  graph_generation: z.string(),
+  limitations: z.array(z.string()),
+  unmounted: z.array(z.lazy(() => UnmountedFileV1Schema)),
+});
+
 /** Reconciliation state retained after an admitted effect. */
 export const ReconciliationStateSchema: z.ZodEnum<{ "failed": "failed"; "pending": "pending"; "reconciled": "reconciled" }> = z.enum(["failed", "pending", "reconciled"]);
 
@@ -8316,6 +8344,20 @@ export const StructureReadV15Schema: z.ZodType<StructureReadV15, unknown> = z.di
   status: z.literal("unmeasured"),
 })]);
 
+export const StructureReadV16Schema: z.ZodType<StructureReadV16, unknown> = z.discriminatedUnion("status", [z.object({
+  code: z.string(),
+  detail: z.string(),
+  retryable: z.boolean(),
+  status: z.literal("failed"),
+}), z.object({
+  measurement: z.lazy(() => ReachabilityMeasurementV1Schema),
+  status: z.literal("measured"),
+}), z.object({
+  detail: z.string(),
+  reason: z.string(),
+  status: z.literal("unmeasured"),
+})]);
+
 /** Strongly typed canonical identity: `SymbolOccurrenceId`. */
 export const SymbolOccurrenceIdSchema: z.ZodType<string, unknown> = z.string();
 
@@ -8459,6 +8501,18 @@ export const TokenPairV1Schema: z.ZodObject<{
 }> = z.object({
   input_tokens: z.number().int(),
   output_tokens: z.number().int(),
+});
+
+export const UnmountedFileV1Schema: z.ZodObject<{
+  ecosystem: z.ZodType<string, unknown>;
+  manifest: z.ZodType<string, unknown>;
+  package: z.ZodType<string, unknown>;
+  path: z.ZodType<string, unknown>;
+}> = z.object({
+  ecosystem: z.string(),
+  manifest: z.string(),
+  package: z.string(),
+  path: z.string(),
 });
 
 /** Stable, canonical catalog identity for `UseCaseId`. */

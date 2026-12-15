@@ -3998,6 +3998,20 @@ export type PublicCodeProject = {
   project_root: string;
 };
 
+export type ReachabilityCandidateV1 = {
+  id: string;
+  line: number;
+  name: string;
+  path: string;
+};
+
+export type ReachabilityMeasurementV1 = {
+  candidates: Array<ReachabilityCandidateV1>;
+  graph_generation: string;
+  limitations: Array<string>;
+  unmounted: Array<UnmountedFileV1>;
+};
+
 export type ReconciliationState = "failed" | "pending" | "reconciled";
 
 export type RefId = string;
@@ -4861,6 +4875,23 @@ export type StructureReadV15 =
     status: "unmeasured";
   };
 
+export type StructureReadV16 =
+  | {
+    code: string;
+    detail: string;
+    retryable: boolean;
+    status: "failed";
+  }
+  | {
+    measurement: ReachabilityMeasurementV1;
+    status: "measured";
+  }
+  | {
+    detail: string;
+    reason: string;
+    status: "unmeasured";
+  };
+
 export type SymbolOccurrenceId = string;
 
 export type TableGrowthDimensionV1 =
@@ -4973,6 +5004,13 @@ export type TokenActualV1 = {
 export type TokenPairV1 = {
   input_tokens: number;
   output_tokens: number;
+};
+
+export type UnmountedFileV1 = {
+  ecosystem: string;
+  manifest: string;
+  package: string;
+  path: string;
 };
 
 export type UseCaseId = string;

@@ -441,7 +441,7 @@ export function Village({
     setVisiting(id);
   };
   function explore() {
-    if (!projectWork) return;
+    if (!projectWork?.readIssues) return;
     const start = navigation.current;
     void orchard.request(projectWork.readIssues, (fresh) => {
       if (orchard.value || navigation.current !== start) return;
