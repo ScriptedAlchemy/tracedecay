@@ -321,6 +321,77 @@ if (process.send) {
     assert.deepEqual(await readdir(join(root, 'test-home/userdata/plugin-artifacts/leases', inventory)), []);
   });
 
+  test('a background worker follows a provider switch and keeps message bodies out of receipts', {
+    skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
+    timeout: 45_000,
+  }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'td-installed-receipts-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const [started, updated] = await Effect.runPromise(Effect.all([Deferred.make(), Deferred.make()]));
+    const monitor = monitorWorker({
+      awaitChange: (projectId, cursor, wait) => Effect.gen(function* () {
+        if (projectId === b && !(yield* Deferred.succeed(started, cursor)))
+          yield* Deferred.succeed(updated, cursor);
+        return yield* wait;
+      }),
+    });
+    const host = await fixtureHost(t, b, await installedRelease(), root, monitor);
+    const recipient = scope(host, b, 'recipient');
+    const thread = host.threadCreated(recipient);
+    const now = thread.occurredAt;
+    const message = (id, senderThreadId, text, eventId = id) => ({
+      id: eventId, type: 'message.updated', threadId: recipient.threadId, occurredAt: now,
+      payload: {
+        id, senderThreadId, threadId: recipient.threadId, text, role: 'user', createdBy: 'agent',
+        creationSource: 'mcp', attachments: [], runId: null, nodeId: null, streaming: false, createdAt: now, updatedAt: now,
+      },
+    });
+    await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      yield* host.createProjectAt(a, join(root, 'elsewhere'));
+      yield* (yield* host.Sink.EventSinkV2).write({ events: [
+        thread, host.threadCreated(scope(host, b, 'peer')), host.threadCreated(scope(host, a, 'foreign-sender')),
+        message('local', 'peer', 'original private text'),
+      ] });
+    }), host.infrastructure);
+    await host.run(Effect.gen(function* () {
+      const evidence = (yield* host.Evidence.FeatureEvidenceHost).bind({
+        scope: recipient, version: '3', isCurrent: Effect.succeed(true),
+      });
+      const read = revision => evidence.readRecord({ kind: 'message', id: 'local', revision, offset: 0, limit: 4000 });
+      const before = yield* Deferred.await(started);
+      const { revision } = yield* evidence.query({ kind: 'message', limit: 10 });
+      assert.equal(JSON.parse((yield* read(revision)).json).text, 'original private text');
+      const initial = readRecords(root, b);
+      assert.equal(initial['thread/recipient'].actors[0].provider, 'codex');
+      assert.doesNotMatch(JSON.stringify(initial), /original private text/);
+
+      yield* (yield* host.Sink.EventSinkV2).write({ events: [
+        { ...thread, id: 'switch', type: 'thread.provider-switched',
+          payload: { ...thread.payload, providerInstanceId: 'claude', modelSelection: { instanceId: 'claude', model: 'sonnet' } } },
+        message('local', 'peer', '[redacted]', 'redact'),
+        message('outside', 'foreign-sender', 'external private text'),
+      ] });
+      const cursor = yield* Deferred.await(updated);
+      assert.notEqual(cursor, before);
+      const records = readRecords(root, b);
+      assert.equal(records.checkpoint.cursor, cursor);
+      assert.doesNotMatch(JSON.stringify(records), /private text|\[redacted\]/);
+      for (const receipt of records['thread/recipient'].deliveries)
+        assert.deepEqual(Object.keys(receipt).sort(), ['at', 'messageId', 'recipientThreadId', 'senderThreadId']);
+      const { outcome } = yield* host.readRoster();
+      assert.equal(outcome.status, 'complete');
+      const row = outcome.threads.find(item => item.threadId === recipient.threadId);
+      assert.equal(row.actors[0].provider, 'claude');
+      assert.deepEqual(row.deliveries.map(item => [item.messageId, item.senderThreadId]), [['local', 'peer']]);
+      assert.match(row.gaps.join(' '), /Message receipts outside the project/);
+      assert.doesNotMatch(JSON.stringify(outcome), /foreign-sender|private text|\[redacted\]/);
+      assert.equal((yield* read(revision).pipe(Effect.flip)).reason, 'stale');
+      const current = yield* evidence.query({ kind: 'message', limit: 10 });
+      assert.equal(JSON.parse((yield* read(current.revision)).json).text, '[redacted]');
+    }));
+  });
+
   test('installed worker recovers from process loss after a partial evidence publication', {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
     timeout: 90_000,

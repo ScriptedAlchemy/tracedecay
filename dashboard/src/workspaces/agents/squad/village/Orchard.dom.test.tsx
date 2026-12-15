@@ -96,7 +96,7 @@ it('keeps the provider’s check target distinct from the PR head across provide
   const checked = 'a'.repeat(39) + 'b';
   const report = {
     state: 'observed', headSha, checksBase: null, pullRequestState: 'open', detailObservedAt: 1000, observedAt: 2000,
-    parts: [{ part: 'detail', state: 'observed' }, { part: 'checks', state: 'observed' }],
+    parts: [{ part: 'detail', state: 'observed', observedAt: 1000 }, { part: 'checks', state: 'observed', observedAt: 2000 }],
     activity: null, counts: [{ status: 'success', count: 1 }], attention: [], approvals: null, incomplete: false,
   } as const;
   const readChecks = vi.fn<NonNullable<ProjectWork['readChecks']>>()
@@ -105,7 +105,21 @@ it('keeps the provider’s check target distinct from the PR head across provide
     .mockResolvedValueOnce({ ...report, checksCommit: null, checksMatchHead: 'unknown' })
     .mockResolvedValueOnce({
       ...report, headSha: null, detailObservedAt: null, checksCommit: checked, checksMatchHead: 'unknown',
-      parts: [{ part: 'detail', state: 'unavailable' }, { part: 'checks', state: 'observed' }], incomplete: true,
+      parts: [{ part: 'detail', state: 'unavailable', observedAt: null }, { part: 'checks', state: 'observed', observedAt: 2000 }],
+      incomplete: true,
+    })
+    .mockResolvedValueOnce({
+      ...report, pullRequestState: null, headSha: null, detailObservedAt: null, observedAt: null,
+      checksCommit: null, checksMatchHead: 'unknown', counts: [], incomplete: true,
+      parts: [
+        { part: 'detail', state: 'unavailable', observedAt: null },
+        { part: 'activity', state: 'observed', observedAt: 3000 },
+        { part: 'checks', state: 'unavailable', observedAt: null },
+      ],
+      activity: {
+        commentsShown: 0, commentCount: 2, commentsTruncated: true, reviewThreadsTruncated: null,
+        commitCount: 9, commits: Array(8).fill(checked),
+      },
     });
   render(view([lower, upper], false, readChecks));
   await user.click(screen.getByText('Explore'));
@@ -137,6 +151,13 @@ it('keeps the provider’s check target distinct from the PR head across provide
   expect(screen.getByText(`Check target ${checked}`, { exact: false })).toBeTruthy();
   expect(screen.queryByText(/not the current PR head|matches PR head/i)).toBeNull();
   expect(readChecks).toHaveBeenCalledTimes(4);
+
+  await user.click(screen.getByRole('button', { name: 'Refresh checks' }));
+  expect(screen.getByText(/PR state unknown · Checks unavailable/)).toBeTruthy();
+  expect(screen.getByText('Activity observed ' + new Date(3000).toLocaleString(), { exact: false })).toBeTruthy();
+  expect(screen.getByText(/Comments truncated/)).toBeTruthy();
+  expect(screen.getByText(/8 of 9 commit IDs included/)).toBeTruthy();
+  expect(screen.queryByText(/1 success|Check target [0-9a-f]{40}/)).toBeNull();
 });
 
 it('restores focus to the current layer when a refresh removes the original route', async () => {

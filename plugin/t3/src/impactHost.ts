@@ -91,8 +91,8 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   const detail = observed.find(row => row.part === 'detail')?.value;
   const activityValue = observed.find(row => row.part === 'activity')?.value;
   const checksValue = observed.find(row => row.part === 'checks')?.value;
-  const pullRequestState = checksValue?.state ?? detail?.state;
-  if (!pullRequestState) return unavailable;
+  if (!detail && !activityValue && !checksValue) return unavailable;
+  const pullRequestState = checksValue?.state ?? detail?.state ?? null;
   const attention: { name: string; status: PullRequestCheckStatus }[] = [];
   const counts = new Map<PullRequestCheckStatus, number>();
   for (const check of checksValue?.checks ?? []) {

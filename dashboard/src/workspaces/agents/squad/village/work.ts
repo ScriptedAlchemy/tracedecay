@@ -1,4 +1,4 @@
-import type { Actor, Issue, LinkedWork, PullRequest } from '../model.ts';
+import type { Actor, BoatReport, Issue, LinkedWork, PullRequest } from '../model.ts';
 import type { Resident } from './residents.ts';
 
 export interface Destination {
@@ -40,6 +40,19 @@ export function destinations(streets: readonly (readonly Resident[])[], issues: 
     places.set(item.id, { item, residents: linked?.residents ?? [] });
   }
   return places;
+}
+
+export function activitySummary({ activity, parts }: Extract<BoatReport, { state: 'observed' }>) {
+  if (!activity) return 'Activity unavailable';
+  const at = parts.find(part => part.part === 'activity')?.observedAt;
+  return [
+    at == null ? 'Activity time unknown' : 'Activity observed ' + new Date(at).toLocaleString(),
+    activity.commentsShown + ' of ' + activity.commentCount + ' comments returned',
+    activity.commentsTruncated && 'Comments truncated',
+    activity.reviewThreadsTruncated === null ? 'Review thread coverage unknown' :
+      activity.reviewThreadsTruncated && 'Review threads truncated',
+    activity.commits.length + ' of ' + activity.commitCount + ' commit IDs included',
+  ].filter(Boolean).join(' · ');
 }
 
 export const failedCI = (item: LinkedWork) =>

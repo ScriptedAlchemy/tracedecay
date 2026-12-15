@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
-import { failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
+import { activitySummary, failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
 
 function useRead<T>(stale: boolean, onStale: 'retain' | 'clear') {
   const [busy, setBusy] = useState(false);
@@ -161,7 +161,7 @@ export function CheckDetails({
         ) : value?.state === 'observed' ? (
           <>
             <strong>
-              Provider report · {value.pullRequestState} ·{' '}
+              Provider report · {value.pullRequestState ?? 'PR state unknown'} ·{' '}
               {value.parts.some((part) => part.part === 'checks' && part.state === 'observed')
                 ? value.counts.map((c) => c.count + ' ' + c.status).join(' · ') || 'No checks reported'
                 : 'Checks unavailable'}
@@ -186,11 +186,9 @@ export function CheckDetails({
               {' · '}Checks observed {observationTime(value.observedAt)}
             </small>
             <small>Base at observation {value.checksBase ?? 'unknown'} · CI checkout unverified</small>
+            <small>{activitySummary(value)}</small>
             <small>
               {value.parts.map(({ part, state }) => part + ' ' + state).join(' · ')} ·{' '}
-              {value.activity?.commentsTruncated && 'Comments truncated · '}
-              {value.activity?.reviewThreadsTruncated && 'Review threads truncated · '}
-              {value.activity?.reviewThreadsTruncated === null && 'Review thread coverage unknown · '}
               {value.incomplete ? 'Incomplete results' : 'Partial coverage'}
             </small>
           </>

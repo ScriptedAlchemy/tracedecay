@@ -31,6 +31,20 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
           checksMatchHead: 'different', incomplete: true }),
         linked({ checksCommit: null, checksBase: null, checksTargetCommit: 'unknown',
           checksMatchHead: 'unknown', incomplete: false }),
+        linked({
+          pullRequestState: null, headSha: null, headRef: null, baseRef: null, counts: [], approvals: null,
+          checksCommit: null, checksBase: null, checksTargetCommit: 'unknown', checksMatchHead: 'unknown',
+          comparedToLocalCommit: 'unknown', observedAt: null, detailObservedAt: null, incomplete: true,
+          parts: [
+            { part: 'detail', state: 'unavailable', observedAt: null },
+            { part: 'activity', state: 'observed', observedAt: 123456789 },
+            { part: 'checks', state: 'unavailable', observedAt: null },
+          ],
+          activity: {
+            commentCount: 2, commentsShown: 0, commentsTruncated: true, reviewThreadsTruncated: null,
+            commitCount: 1, commits: [head],
+          },
+        }),
       ];
       // Boat checks have no local checkout comparison.
       const boatReports = variants.map(report => ({
@@ -120,6 +134,18 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
     // The detail head stays labelled as the pull request head, never as the checks commit.
     assert.match(await section.innerText(), new RegExp(`Pull request head ${head}`));
 
+    const activityTime = await page.evaluate(() => new Date(123456789).toLocaleString());
+    const checkActivity = async container => {
+      await container.getByText(/PR state unknown · Checks unavailable/).waitFor();
+      const text = await container.innerText();
+      assert.ok(text.includes('Activity observed ' + activityTime));
+      assert.match(text, /Comments truncated/);
+      assert.match(text, /Check target unknown/);
+      assert.doesNotMatch(text, /1 success|[0-9a-f]{40}/);
+    };
+    await inspect.click();
+    await checkActivity(section);
+
     await toolsTrigger.click();
     const explore = page.getByText('Explore', { exact: true });
     await explore.click();
@@ -130,7 +156,7 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
     const providerReads = () => page.evaluate(() => window.reads
       .filter(r => ['impact', 'boat-checks', 'open-issues'].includes(r.operation))
       .map(r => r.operation));
-    assert.deepEqual(await providerReads(), ['impact', 'impact'], 'visiting the PR does not read checks');
+    assert.deepEqual(await providerReads(), ['impact', 'impact', 'impact'], 'visiting the PR does not read checks');
 
     await inspectChecks.click();
     const report = page.getByRole('status').filter({ hasText: 'Provider report' });
@@ -141,7 +167,7 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
     assert.match(mismatch, /not the current PR head/);
     assert.match(mismatch, new RegExp(`Base at observation ${base}`));
     assert.match(mismatch, /CI checkout unverified/);
-    assert.deepEqual(await providerReads(), ['impact', 'impact', 'boat-checks']);
+    assert.deepEqual(await providerReads(), ['impact', 'impact', 'impact', 'boat-checks']);
 
     await page.getByRole('button', { name: 'Refresh checks', exact: true }).click();
     await report.getByText(/Check target unknown/).waitFor();
@@ -149,6 +175,8 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
     assert.match(unknown, new RegExp(`PR head ${head}`));
     assert.match(unknown, /Base at observation unknown/);
     assert.doesNotMatch(unknown, /Check target [0-9a-f]{40}|not the current PR head/i);
-    assert.deepEqual(await providerReads(), ['impact', 'impact', 'boat-checks', 'boat-checks']);
+    assert.deepEqual(await providerReads(), ['impact', 'impact', 'impact', 'boat-checks', 'boat-checks']);
+    await page.getByRole('button', { name: 'Refresh checks', exact: true }).click();
+    await checkActivity(report);
     assert.deepEqual(errors, []);
   });

@@ -56,13 +56,18 @@ export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' 
   readonly parts: readonly {
     readonly part: 'detail' | 'activity' | 'checks';
     readonly state: 'observed' | 'unavailable';
+    readonly observedAt: number | null;
   }[];
   readonly activity: {
+    readonly commentCount: number;
+    readonly commentsShown: number;
     readonly commentsTruncated: boolean;
+    readonly commitCount: number;
+    readonly commits: readonly string[];
     readonly reviewThreadsTruncated: boolean | null;
   } | null;
   readonly observedAt: number | null;
-  readonly pullRequestState: string;
+  readonly pullRequestState: string | null;
   readonly counts: readonly { readonly status: string; readonly count: number }[];
   readonly attention: readonly { readonly name: string; readonly status: string }[];
   readonly approvals: number | null;

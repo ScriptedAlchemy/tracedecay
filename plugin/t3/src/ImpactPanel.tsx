@@ -1,4 +1,5 @@
 import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { activitySummary } from '../../../dashboard/src/workspaces/agents/squad/village/work.ts';
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
@@ -256,7 +257,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     {checks && <section>
       <strong>Linked pull request checks</strong>
       {checks.state === 'observed' ? <>
-        <p>{checks.linkKey.repository} #{checks.linkKey.number} · {checks.pullRequestState} · {checks.parts.find(part => part.part === 'checks')?.state === 'observed' ? checks.counts.map(c => c.count + ' ' + c.status).join(' · ') || 'No checks reported' : 'Checks unavailable'}</p>
+        <p>{checks.linkKey.repository} #{checks.linkKey.number} · {checks.pullRequestState ?? 'PR state unknown'} · {checks.parts.find(part => part.part === 'checks')?.state === 'observed' ? checks.counts.map(c => c.count + ' ' + c.status).join(' · ') || 'No checks reported' : 'Checks unavailable'}</p>
         <p>Pull request head <code>{checks.headSha ?? 'Unknown'}</code>{checks.headRef && <> on <code>{checks.headRef}</code></>}{checks.baseRef && <> · base <code>{checks.baseRef}</code></>} · Compared with the local commit {checks.comparedToLocalCommit}</p>
         <p>Checks observed {checks.observedAt !== null ? new Date(checks.observedAt).toLocaleString() : 'time unavailable'} · Detail observed {checks.detailObservedAt !== null ? new Date(checks.detailObservedAt).toLocaleString() : 'time unavailable'}</p>
         {checks.checksCommit === null ? <p>Check target unknown.</p> : (
@@ -267,8 +268,8 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
             {' · '}Compared with the local commit {checks.checksTargetCommit} · CI checkout unverified
           </p>
         )}
-        {checks.activity && <p>Activity · {checks.activity.commentsShown} of {checks.activity.commentCount} comments shown{checks.activity.commentsTruncated && ' · comments truncated'}{checks.activity.reviewThreadsTruncated === null ? ' · review thread coverage not reported' : checks.activity.reviewThreadsTruncated && ' · review threads truncated'} · {checks.activity.commitCount} commits listed</p>}
-        <small>{checks.parts.map(part => part.part + ' ' + part.state + (part.part === 'activity' && part.observedAt !== null ? ' ' + new Date(part.observedAt).toLocaleString() : '')).join(' · ')} · {checks.incomplete ? 'Incomplete results' : 'Partial coverage'}. Uncommitted edits are outside this comparison.</small>
+        <p>{activitySummary(checks)}</p>
+        <small>{checks.parts.map(part => part.part + ' ' + part.state).join(' · ')} · {checks.incomplete ? 'Incomplete results' : 'Partial coverage'}. Uncommitted edits are outside this comparison.</small>
       </> : <p>Checks {checks.state}</p>}
     </section>}
     {report && <section>

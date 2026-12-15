@@ -50,7 +50,7 @@ const checks = Schema.Union([
   Schema.Struct({ state: Schema.Literals(['unavailable', 'unlinked', 'stale']) }),
   Schema.Struct({
     state: Schema.Literal('observed'), linkKey: ThreadPullRequestKey, revision: Schema.String,
-    pullRequestState: PullRequestState, headSha: Schema.NullOr(Schema.String),
+    pullRequestState: Schema.NullOr(PullRequestState), headSha: Schema.NullOr(Schema.String),
     headRef: Schema.NullOr(Schema.String), baseRef: Schema.NullOr(Schema.String),
     observedAt: Schema.NullOr(Schema.Finite), detailObservedAt: Schema.NullOr(Schema.Finite),
     parts: Schema.Array(partCoverage),

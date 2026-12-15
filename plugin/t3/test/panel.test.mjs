@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
-import { fixtureHost } from './fixtureHost.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
 import { openPanel, openTools } from './openPanel.mjs';
 
 async function hasEngine(remote) {
@@ -84,8 +84,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
           } };
           if (operation.localId === 'boat-checks') return {ok:true, value:{
             state:'observed',headSha:'89abcde',observedAt:123,detailObservedAt:99,pullRequestState:'open',
-            parts: ['detail','checks','activity'].map(part => ({part,state:'observed'})),
-            activity: {commentsTruncated:true,reviewThreadsTruncated:true},
+            parts: ['detail','checks','activity'].map(part => ({part,state:'observed',observedAt:123})),
+            activity: {commentsShown:0,commentCount:2,commentsTruncated:true,reviewThreadsTruncated:true,commitCount:0,commits:[]},
             counts:[{count:1,status:'failure'}],attention:[{name:'Bridge tests',status:'failure'}],approvals:1,incomplete:true,
           }};
           if (operation.localId === 'squad' && window.state === 'offline')
@@ -371,7 +371,7 @@ test('Bramblewick replays recorded work from canonical T3 storage',
     const rootNodeId = 'pump-repair-turn';
     const childNodeId = 'pump-repair-delegate';
     const { run, infrastructure, createProject, threadCreated, Sink, readRoster, environmentId, workspaceRoot } =
-      await fixtureHost(t, projectId);
+      await currentFixtureHost(t, projectId);
     const scope = { projectId, threadId, environmentId };
     const at = minute => DateTime.makeUnsafe('2026-12-12T08:0' + minute + ':00Z');
     const event = (type, payload, occurredAt) => ({

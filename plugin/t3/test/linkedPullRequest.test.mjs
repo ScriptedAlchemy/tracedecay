@@ -176,6 +176,29 @@ test('null checks stay visible beside observed detail and activity, and native a
   assert.equal(linked.incomplete, true);
 });
 
+test('activity survives missing detail and checks without supplying a PR head or check target', async () => {
+  const activity = part('activity', activityValue({ activityObservedAt: 122 }));
+  const { analysis, linkedChecks } = await runImpact(serve({
+    detail: fail('unavailable'), activity, checks: part('checks', null),
+  }));
+  assert.deepEqual(analysis.tests.map(item => item.name), ['reaching']);
+  assert.equal(linkedChecks.state, 'observed');
+  assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(linkedChecks), linkedChecks);
+  assert.equal(linkedChecks.pullRequestState, null);
+  assert.equal(linkedChecks.headSha, null);
+  assert.equal(linkedChecks.checksCommit, null);
+  assert.equal(linkedChecks.checksBase, null);
+  assert.deepEqual(linkedChecks.counts, []);
+  assert.deepEqual(linkedChecks.parts, [
+    { part: 'detail', state: 'unavailable', observedAt: null },
+    { part: 'activity', state: 'observed', observedAt: 122 },
+    { part: 'checks', state: 'unavailable', observedAt: null },
+  ]);
+  assert.equal(linkedChecks.activity.commentsTruncated, true);
+  assert.equal(linkedChecks.activity.commits[0], head);
+  assert.equal(linkedChecks.incomplete, true);
+});
+
 test('when every provider part is unavailable the observation is unavailable and native analysis survives', async () => {
   const value = await runImpact(serve({
     detail: fail('unavailable'), activity: fail('unavailable'), checks: part('checks', null),
