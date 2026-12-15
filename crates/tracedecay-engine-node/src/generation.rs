@@ -7,11 +7,9 @@ use napi_derive::napi;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
-    CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
-    MemorySealedPublicationStoreV1,
+    CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1, MemorySealedPublicationStoreV1,
 };
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
-use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
     ChunkerRevision, CommitId, PolicyRevisionId, PrivacyDomainId, ProjectionKeyV1,
     ProjectionKindV1, RelationEdgeKindV1, RepositoryDirtyStateV1, SnapshotFileDispositionV1,
@@ -28,7 +26,6 @@ use crate::selector::GenerationIndex;
 use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
-const MAX_TEST_OCCURRENCE_PAIRS: u64 = 256 * 1024;
 
 #[napi(object, object_from_js = false)]
 #[derive(Clone)]
@@ -57,7 +54,6 @@ pub struct Indexed {
 }
 
 #[napi(object, object_from_js = false)]
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry {
     pub path: String,
     pub name: String,
@@ -191,15 +187,14 @@ pub(crate) fn build_generation(
     drop(owner);
     drop(store);
     control.checkpoint()?;
-    let test_attribution_limited = (potential_test_roots(&sealed, control)?.len() as u64)
-        .saturating_mul(sealed.symbols().symbols.len() as u64)
-        > MAX_TEST_OCCURRENCE_PAIRS;
+    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
+    let test_attribution_limited = index.limited_test_roots.is_some();
     if !test_attribution_limited {
-        sealed
+        index
+            .sealed
             .prepare_test_attribution(control)
             .map_err(production_error)?;
     }
-    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
     let resident_bytes = NonZeroU64::new(
         index.retained_bytes().saturating_add(
             prepared
@@ -276,53 +271,9 @@ pub(crate) fn build_generation(
     ))
 }
 
-pub(crate) fn potential_test_roots<'a>(
-    sealed: &'a CodeIndexPublishedGenerationV1,
-    control: &Control,
-) -> Result<HashSet<&'a SymbolOccurrenceId>> {
-    // Each production test candidate can reach the entire graph. Count the
-    // potential roots using the kernel's test markers and test-file predicate.
-    let test_files = sealed
-        .snapshot()
-        .files
-        .iter()
-        .filter(|file| is_test_file(&file.logical_path))
-        .map(|file| &file.file_occurrence_id)
-        .collect::<HashSet<_>>();
-    let mut roots = HashSet::new();
-    for chunk in sealed.chunks().chunks() {
-        control.checkpoint()?;
-        if test_files.contains(&chunk.anchor.file_occurrence_id)
-            && let Some(symbol) = &chunk.anchor.symbol_occurrence_id
-        {
-            roots.insert(symbol);
-        }
-    }
-    let mut markers = HashSet::new();
-    for symbol in &sealed.symbols().symbols {
-        control.checkpoint()?;
-        if is_test_marker(symbol) {
-            markers.insert(&symbol.occurrence);
-        }
-    }
-    for edge in sealed.edges() {
-        control.checkpoint()?;
-        if edge.kind == RelationEdgeKindV1::Annotates && markers.contains(&edge.from_occurrence) {
-            roots.insert(&edge.to_occurrence);
-        }
-    }
-    Ok(roots)
-}
-
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
-        facts::read(
-            &self.index,
-            &self.prepared,
-            control,
-            resolve_imports,
-            self.coverage.test_attribution_limited,
-        )
+        facts::read(&self.index, &self.prepared, control, resolve_imports)
     }
 
     pub(crate) fn impact(
@@ -332,7 +283,6 @@ impl Generation {
         control: &Control,
     ) -> Result<Impact> {
         let sealed = &self.index.sealed;
-        let files = &sealed.snapshot().files;
         let mut result = Impact {
             generation: sealed.manifest().generation_id.to_string(),
             path: path.to_owned(),
@@ -343,9 +293,12 @@ impl Generation {
             tests: Vec::new(),
             coverage: self.coverage.clone(),
         };
-        let Some(file) = files.iter().find(|file| {
-            file.logical_path == path && file.disposition == SnapshotFileDispositionV1::Present
-        }) else {
+        let Some(file) = self
+            .prepared
+            .get(path)
+            .map(|row| &row.file)
+            .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
+        else {
             return Ok(result);
         };
         result.source_digest = Some(file.content_digest.to_string());

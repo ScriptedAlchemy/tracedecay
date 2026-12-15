@@ -7,6 +7,7 @@ use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
+use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan,
     SymbolOccurrenceId,
@@ -16,6 +17,7 @@ use crate::capture::{PreparedFile, SourceWindow};
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::{Control, native_error};
 
+const MAX_TEST_OCCURRENCE_PAIRS: u64 = 256 * 1024;
 const VISIT_LIMIT: usize = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,6 +152,8 @@ impl AnchoredSymbol {
 pub(crate) struct GenerationIndex {
     // Keep file, symbol and reference ordinals with the generation they address.
     pub(crate) sealed: CodeIndexPublishedGenerationV1,
+    // Only dense generations need conservative candidates in place of full attribution.
+    pub(crate) limited_test_roots: Option<Vec<bool>>,
     files: Vec<(u32, bool)>,
     anchors: Vec<Option<AnchoredSymbol>>,
     bound: Vec<bool>,
@@ -188,7 +192,10 @@ impl GenerationIndex {
                     .as_ref()
                     .ok_or_else(|| native_error("missing file language"))?;
                 indexed_languages.insert(language.to_string());
-                paths.insert(&row.file_occurrence_id, index);
+                paths.insert(
+                    &row.file_occurrence_id,
+                    (index, is_test_file(&row.logical_path)),
+                );
                 unverified |= !view.unchanged;
                 let window = view.window.as_ref();
                 if view.unchanged || window.is_some() {
@@ -216,13 +223,17 @@ impl GenerationIndex {
             sources.push(source);
         }
         let mut spans = HashMap::new();
+        let mut roots = HashSet::new();
         for chunk in sealed.chunks().chunks() {
             control.checkpoint()?;
             let anchor = &chunk.anchor;
             if let Some(id) = &anchor.symbol_occurrence_id {
-                let file = *paths
+                let &(file, test_file) = paths
                     .get(&anchor.file_occurrence_id)
                     .ok_or_else(|| native_error("missing sealed file"))?;
+                if test_file {
+                    roots.insert(id);
+                }
                 let (_, span) = spans.entry(id).or_insert((file, anchor.source_span));
                 span.start_byte = span.start_byte.min(anchor.source_span.start_byte);
                 span.end_byte = span.end_byte.max(anchor.source_span.end_byte);
@@ -230,8 +241,12 @@ impl GenerationIndex {
         }
         let symbols = &sealed.symbols().symbols;
         let mut anchors = Vec::with_capacity(symbols.len());
+        let mut markers = HashSet::new();
         for symbol in symbols {
             control.checkpoint()?;
+            if is_test_marker(symbol) {
+                markers.insert(&symbol.occurrence);
+            }
             anchors.push(spans.get(&symbol.occurrence).map(|&(file, span)| {
                 let display = match &sources[file] {
                     Some(source) if source.contains(span) => source
@@ -246,10 +261,18 @@ impl GenerationIndex {
                 }
             }));
         }
+        // Release per-line source offsets before allocating the edge index.
+        drop(sources);
+        drop(spans);
+        drop(paths);
         let mut bound_keys = HashSet::new();
         for edge in sealed.edges() {
             control.checkpoint()?;
             bound_keys.insert((&edge.from_occurrence, edge.kind, edge.evidence_span));
+            if edge.kind == RelationEdgeKindV1::Annotates && markers.contains(&edge.from_occurrence)
+            {
+                roots.insert(&edge.to_occurrence);
+            }
         }
         let mut pending = 0;
         let mut bound = Vec::new();
@@ -260,6 +283,19 @@ impl GenerationIndex {
             pending += u32::from(!is_bound);
             bound.push(is_bound);
         }
+        drop(bound_keys);
+        // Each root may reach every symbol. Budget and report the same candidates.
+        let pairs = (roots.len() as u64).saturating_mul(symbols.len() as u64);
+        let limited_test_roots = if pairs > MAX_TEST_OCCURRENCE_PAIRS {
+            let mut flags = Vec::with_capacity(symbols.len());
+            for symbol in symbols {
+                control.checkpoint()?;
+                flags.push(roots.contains(&symbol.occurrence));
+            }
+            Some(flags)
+        } else {
+            None
+        };
         let summary = Summary {
             nodes: u32::try_from(symbols.len()).map_err(native_error)?,
             edges: u32::try_from(sealed.edges().len()).map_err(native_error)?,
@@ -269,6 +305,7 @@ impl GenerationIndex {
             unverified,
         };
         Ok(Self {
+            limited_test_roots,
             sealed,
             files,
             anchors,
@@ -282,6 +319,7 @@ impl GenerationIndex {
             (self.files.capacity() * std::mem::size_of::<(u32, bool)>()
                 + self.anchors.capacity() * std::mem::size_of::<Option<AnchoredSymbol>>()
                 + self.bound.capacity()
+                + self.limited_test_roots.as_ref().map_or(0, Vec::capacity)
                 + self.summary.indexed_languages.capacity() * std::mem::size_of::<String>()
                 + self
                     .summary

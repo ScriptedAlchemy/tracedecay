@@ -193,8 +193,15 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   const source = ['pub fn target() {}', ...Array.from({ length: 520 }, (_, i) => (
     'fn candidate_' + i + '() { target(); }'
   ))].join('\n');
-  const indexed = await engine.index([{ path: 'tests/dense.rs', source }]);
+  const marked = { path: 'src/lib.rs', source: 'fn helper() {}\n#[test]\nfn marked() { helper(); }' };
+  const indexed = await engine.index([{ path: 'tests/dense.rs', source }, marked]);
   assert.equal(indexed.coverage.testAttributionLimited, true);
+  const { symbols } = await engine.facts();
+  for (const [name, candidate] of [['target', true], ['marked', true], ['helper', false]]) {
+    const row = symbols.find(row => row.name === name);
+    assert.equal(row.potentialTest, candidate, name);
+    assert.equal(row.test, false);
+  }
   const impact = await engine.impact('tests/dense.rs', 'target');
   assert.deepEqual(impact.symbols, [{ path: 'tests/dense.rs', name: 'target', line: 1 }]);
   assert.equal(impact.coverage.testAttributionLimited, true);
@@ -202,6 +209,12 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   const expected = Array.from({ length: 520 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
   assert.deepEqual(impact.callers.map(row => row.name), expected);
   assert.equal(impact.coverage.resultLimitReached, true);
+
+  const next = await engine.index([marked]);
+  assert.equal(next.coverage.testAttributionLimited, false);
+  const restored = (await engine.facts()).symbols.find(row => row.name === 'marked');
+  assert.equal(restored.test, true);
+  assert.equal(restored.potentialTest, undefined);
 });
 
 test('sealed facts keep occurrence identities, byte spans and evidence tied to one generation', async t => {
@@ -216,6 +229,7 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   const target = facts.symbols.find(row => row.name === 'target');
   const testCase = facts.symbols.find(row => row.name === 'reaches');
   assert.equal(testCase.test, true);
+  assert.equal(testCase.potentialTest, undefined);
   assert.equal(testCase.startLine, 3);
   const call = facts.relations.find(edge => edge.kind === 'calls' && edge.source === testCase.id);
   assert.equal(call.target, target.id);
