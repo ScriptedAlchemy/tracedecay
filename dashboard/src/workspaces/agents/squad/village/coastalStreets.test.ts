@@ -341,6 +341,55 @@ it('pans along the street with the player visible while a departing address lose
   }
 });
 
+it('keeps the lens clear of tall bays and spires on the way to the next door in both directions', async () => {
+  await streetAssets();
+  const kit = streetKit();
+  expect(await kit.load()).toBeDefined();
+  const scene = new T.Scene();
+  const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
+  try {
+    const entries = Array.from({ length: surveySize }, (_, i) => ({
+      path: i + '.ts', folder: false, files: 1, extension: '.ts', changed: 0,
+    }));
+    const sites = districtPlaces([], { checkoutId: 'busy', total: entries.length, entries, largest: [] }, 24)
+      .map((site, i) => ({ ...site, profile: {
+        declarations: 206, functions: 38, classes: 1, methods: 42, types: 3, fields: 42, imports: 42,
+        calls: 250, branches: 62, loops: 8, awaits: 0, writes: 89, exports: 4, shape: 3528186384 + i,
+      } }));
+    street.update(sites, []);
+    const roads = sites.map(districtRoute);
+    const center = new T.Vector3(-15, 0, sites[0]!.lane);
+    street.focus(center, sites[0]!.key, { center, radius: 26 });
+    scene.updateMatrixWorld(true);
+    const houses = sites.map(site => scene.getObjectByName(site.key)!);
+    const ray = new T.Raycaster();
+    const camera = new T.PerspectiveCamera(55, 1.4, .055, 145);
+    for (const dir of [1, -1]) for (const [i, start] of roads.entries()) {
+      const next = roads[i + dir];
+      if (!next) continue;
+      const course = walkCourse({ path: start.path, distance: start.length, facing: 1, side: 0 },
+        roads, { to: next.path })!;
+      for (let t = 0; ; t += 40) {
+        const { pose, lift, done } = course(t);
+        const road = start.path === pose.path ? start : next;
+        const { at, yaw } = road.position(pose);
+        frameWalk(camera, streetCamera(road.site, at, yaw, camera.aspect), at, lift);
+        const eye = at.clone().add(new T.Vector3(0, 1.04, 0));
+        ray.ray.origin.copy(camera.position);
+        ray.far = ray.ray.direction.subVectors(eye, camera.position).length();
+        ray.ray.direction.normalize();
+        const failure = [i, i + dir, t].join(' ');
+        expect(ray.intersectObjects(houses)[0]?.distance, failure).toBeUndefined();
+        if (done) break;
+      }
+    }
+  } finally {
+    street.release();
+    kit.close();
+    dispose(scene);
+  }
+});
+
 it('fills neighboring doors across folder reads while keeping each visiting checkout on its own streets', async () => {
   const project = { id: 'east', label: 'Same', group: 'Team' };
   const west = { ...project, id: 'west' };

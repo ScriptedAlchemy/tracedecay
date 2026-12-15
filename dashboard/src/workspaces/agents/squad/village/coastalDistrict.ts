@@ -189,10 +189,11 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
     const halfHeight = Math.tan(MathUtils.degToRad(camera.fov) / 2);
     camera.fov = Math.min(105, 2 * MathUtils.radToDeg(Math.atan2(halfHeight, fraction)));
   }
-  return camera;
+  return { ...camera, lane: site.lane };
 }
 
-export function frameWalk(camera: PerspectiveCamera, ground: ReturnType<typeof coastalCamera>, at: Vector3, lift: number) {
+export function frameWalk(camera: PerspectiveCamera, ground: ReturnType<typeof coastalCamera> & { lane?: number },
+  at: Vector3, lift: number) {
   const { x, y, z, angle, pitch, fov } = ground;
   camera.position.set(x, y, z);
   camera.rotation.set(pitch, -angle, 0, 'YXZ');
@@ -212,9 +213,14 @@ export function frameWalk(camera: PerspectiveCamera, ground: ReturnType<typeof c
     const lateral = mix(3 + terrace * 1.7, 8.4, street);
     const back = mix(5.6 - terrace * 5, 1.05 + 2.5 * avenueView, street);
     const front = camera.getWorldDirection(new Vector3()).multiplyScalar(3.4).add(camera.position);
-    camera.position.set(mix(x, at.x + lateral * pan, inward) + terrace * (inward - pan) * 1.15,
+    const trackX = at.x + lateral * pan;
+    // A straight offset from the walker can cut across the next spire as
+    // the lane bends. Track the paving under the lens through each turn.
+    const trackZ = ground.lane === undefined ? at.z + back * pan
+      : mix(ground.lane + laneBend(trackX), at.z + back * pan, avenueView);
+    camera.position.set(mix(x, trackX, inward) + terrace * (inward - pan) * 1.15,
       mix(y, at.y + mix(11.5, 8.6, street), rise),
-      mix(z, at.z + back * pan, inward));
+      mix(z, trackZ, inward));
     camera.lookAt(front.lerp(at.clone().setY(at.y + .9), inward));
     camera.fov = mix(fov, camera.aspect < .85 ? 69 : 56, rise);
   }
