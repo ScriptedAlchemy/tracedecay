@@ -2,7 +2,7 @@ import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { districtPlaces, streetStyle } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
-import { houseEvidence } from './fileHouseEvidence.ts';
+import { houseEvidence, type HouseSource } from './fileHouseEvidence.ts';
 import { fileHouse } from './fileHouse.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
@@ -18,9 +18,9 @@ const room = (id: string, ...blocks: Operation[][]) => ({
   blocks: blocks.map((operations, i) => ({ id: id + i, operations, exits: [] })),
 });
 
-function build(definitions: FileView['definitions']) {
+function build(definitions: FileView['definitions'], file: HouseSource = { path: 'module.ts' }) {
   const root = new T.Group();
-  fileHouse(root, { path: 'module.ts' }, definitions);
+  fileHouse(root, file, definitions);
   fitRoom(root, true);
   root.updateMatrixWorld(true);
   onTestFinished(() => dispose(root));
@@ -29,7 +29,7 @@ function build(definitions: FileView['definitions']) {
 
 // Intersect actual transformed faces, including the Blender shell. A hit on
 // the opening behind a cabinet would select the wrong level of detail.
-function surface(root: T.Group, x: number, y: number, z: number, shell: T.Object3D = root,
+function firstHit(root: T.Group, x: number, y: number, z: number, shell: T.Object3D = root,
   size: readonly [number, number] = [1430, 900]) {
   const camera = new T.PerspectiveCamera();
   const view = { file: { path: 'booking.ts', digest: 'test' }, definitions: [] };
@@ -40,9 +40,14 @@ function surface(root: T.Group, x: number, y: number, z: number, shell: T.Object
   ray.setFromCamera(new T.Vector2(point.x, point.y), camera);
   const [hit] = ray.intersectObject(shell);
   expect(hit).toBeDefined();
-  let node: T.Object3D | null = hit!.object;
+  return hit!.object;
+}
+
+function surface(...args: Parameters<typeof firstHit>) {
+  const object = firstHit(...args);
+  let node: T.Object3D | null = object;
   while (node && !node.userData.station && !node.userData.definitionId) node = node.parent;
-  return node?.userData ?? { blocked: hit!.object.name || hit!.object.parent?.name };
+  return node?.userData ?? { blocked: object.name || object.parent?.name };
 }
 
 it('does not manufacture machines for unsupported sources, declarations or opaque expressions', () => {
@@ -113,7 +118,7 @@ it('selects a later resolved call in a real indexed file, joining only its shown
   expect(build([reserve!]).getObjectByName('file-conduits')?.children.length).toBe(0);
 });
 
-it('never joins speculative, external, recursive, off-floor or non-call targets', () => {
+it('never labels speculative, external, recursive, off-floor or non-call targets as resolved links', () => {
   const target = room('target', [step('return', 'finish')]);
   const sources = [
     room('maybe', [step('call', 'ambiguous', { binding: 'candidate', target: target.id })]),
@@ -160,12 +165,37 @@ it('exposes the six signs and station faces on every fitted street shell at desk
     const house = parent.parent!;
     const style = streetStyle(site);
     const shell = house.getObjectByName(style + '_studies')!;
-    const page = Array.from({ length: 6 }, (_, i) => room('room-' + i, [step('write', 'book-' + i)]));
-    const root = build(page);
+    const definitions = Array.from({ length: 7 }, (_, i) => ({
+      ...room('room-' + i, [step('write', 'book-' + i)]),
+      owner: 'Ledger', endLine: 7, exported: false, limitations: [],
+    }));
+    const page = definitions.slice(0, 6);
+    const root = build(page, { path: site.label, definitions });
     parent.add(root);
     scene.updateMatrixWorld(true);
     expect(shell.matrixWorld.elements.map(n => n.toFixed(4))).toEqual(root.matrixWorld.elements.map(n => n.toFixed(4)));
+    // Both brass feet of each plate reach a tile, even on mirrored porches.
+    const facts = root.getObjectByName('file-facts')!;
+    const plates = facts.children.filter(part => part instanceof T.Group);
+    expect(plates).toHaveLength(2);
+    for (const plaque of plates) {
+      const { x, y, z } = plaque.position;
+      for (const dx of [-.63, .63]) {
+        const foot = root.localToWorld(v(x + dx, y - .19, z));
+        const down = new T.Raycaster(foot, v(0, -1, 0), 0, .14 * root.scale.x);
+        const support = down.intersectObject(house.getObjectByName(style)!)[0];
+        expect(support?.object.parent?.name, site.label).toBe(style);
+      }
+    }
     for (const size of [[1430, 900], [390, 844]] as const) {
+      // The eave can obscure the value while leaving its caption visible.
+      for (const plaque of plates) {
+        const { x, y, z } = plaque.position;
+        for (const dy of [-.1, .1]) {
+          const hit = firstHit(root, x, y + dy, z + .026, house, size);
+          if (!facts.getObjectById(hit.id)) hidden.push({ style, x, dy, size, blocker: hit.parent?.name });
+        }
+      }
       for (const [i, definition] of page.entries()) {
         const x = (i % 3 - 1) * 2.16, y = i < 3 ? 1.865 : .249;
         const sign = surface(root, x, y + 1.39, 1.051, house, size);
@@ -178,4 +208,4 @@ it('exposes the six signs and station faces on every fitted street shell at desk
     root.removeFromParent();
   }
   expect(hidden).toEqual([]);
-});
+}, 15_000);

@@ -79,10 +79,16 @@ export function fileHouse(parent: T.Group, file: HouseSource, definitions: reado
   // Two plates above the street sign carry file-level facts: the lexical scope most rooms share,
   // and how much of the analyzed file this floor shows.
   const attic = group(header);
-  if (evidence.owner) plate(attic, evidence.owner, -.94, 4.73, 1.99, 1.78, .34, '#2f2a4a', '#ffe8b8', 'declared in');
+  attic.name = 'file-facts';
+  if (evidence.owner) plate(attic, evidence.owner, -.94, 5.02, 1.96, 1.78, .42, '#2f2a4a', '#ffe8b8', 'declared in');
   if (evidence.total !== undefined && evidence.total > shown.length) {
-    plate(attic, shown.length + ' of ' + evidence.total, .94, 4.73, 1.99, 1.78, .34, '#3b2418', '#ffe8b8',
+    plate(attic, shown.length + ' of ' + evidence.total, .94, 5.02, 1.96, 1.78, .42, '#3b2418', '#ffe8b8',
       'declarations shown');
+  }
+  // Seat the plates on the lowest course of roof tiles, above the eave.
+  for (const plaque of [...attic.children]) {
+    const { x, z } = plaque.position;
+    for (const side of [-1, 1]) box(attic, '#93532a', x + side * .63, 4.76, z, .055, .14, .06);
   }
   batch(attic);
 }
