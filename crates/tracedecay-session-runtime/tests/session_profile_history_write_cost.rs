@@ -51,12 +51,12 @@ use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_global_db::tests::harness::writer_telemetry;
 use tracedecay_host_admission::session_ingest_authority::GlobalDbSessionIngestAuthority;
 use tracedecay_private_fs::RewriteWitness;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::config::ProfileRoot;
-use tracedecay_runtime_core::db::{DaemonDatabaseScope, enter_daemon_database_scope};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::resident_memory::{
     DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
 };
+use tracedecay_runtime_core::config::ProfileRoot;
+use tracedecay_runtime_core::db::{DaemonDatabaseScope, enter_daemon_database_scope};
 use tracedecay_session_runtime::session_temporal_refresh_scheduler::history::{
     ProfileSessionHistoricalIngestor, SessionHistoricalIngestOutcome, SessionHistoricalIngestor,
 };

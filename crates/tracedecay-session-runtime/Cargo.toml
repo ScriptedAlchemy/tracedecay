@@ -35,6 +35,7 @@ tracedecay-global-db = { path = "../tracedecay-global-db" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-host-admission = { path = "../tracedecay-host-admission" }
 tracedecay-lcm = { path = "../tracedecay-lcm" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }

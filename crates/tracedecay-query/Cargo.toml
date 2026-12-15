@@ -32,6 +32,7 @@ tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
 # Open repositories through the shared `git_open` authority.
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 zeroize.workspace = true
 

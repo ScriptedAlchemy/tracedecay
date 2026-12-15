@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tracedecay_domain::{FactOwnerV1, RetrievalAnchorId, UtcMicros};
 use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
 use tracedecay_maintenance::tick::{MaintenanceContinuation, MaintenanceTickOutcome};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::db::append_retrieval_anchor_disposition_on;
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_runtime_core::native_runtime;

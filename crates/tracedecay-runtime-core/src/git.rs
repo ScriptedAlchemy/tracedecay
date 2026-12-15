@@ -35,7 +35,9 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::cancellation::CancellationToken;
 use crate::path_safety::{plain_git_args, plain_host_path};
-use crate::resident_memory::{ProcessResidentMemoryV1, ResidentMemoryComponentIdV1};
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, ResidentMemoryComponentIdV1,
+};
 
 const GIT_LITERAL: &str = "git";
 const GIT_CAPTURE_AT_TIMEOUT: Duration = Duration::from_secs(2);

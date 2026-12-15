@@ -15,11 +15,11 @@ use tracedecay_domain::{
     validate_code_logical_path,
 };
 use tracedecay_privacy::CODE_SOURCE_SANITIZER_VERSION_V1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryReservationV1;
 use tracedecay_query::code_search::CodeIndexSearchUnavailableReasonV1;
 use tracedecay_runtime_core::git_repository::{
     GitNativeCandidateTreeVisitError, GitTreeSubmodulePins, resolve_tree_link,
 };
-use tracedecay_runtime_core::resident_memory::ResidentMemoryReservationV1;
 
 use super::{
     CapturedCandidateV1, CapturedSnapshotV1, CodeIndexSchedulerErrorV1,

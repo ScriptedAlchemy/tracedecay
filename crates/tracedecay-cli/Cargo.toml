@@ -229,6 +229,7 @@ tracedecay-global-db = { path = "../tracedecay-global-db", features = ["test-hel
 # contracts directly since the lcm extraction; CLI test targets compile that
 # fixture via `#[path]` and need the extern.
 tracedecay-lcm = { path = "../tracedecay-lcm" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-project = { path = "../tracedecay-project", features = ["test-helpers"] }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core", features = ["test-helpers"] }
 tracedecay-session-temporal-store = { path = "../tracedecay-session-temporal-store" }

@@ -56,6 +56,7 @@ tracedecay-lsp = { path = "../tracedecay-lsp" }
 tracedecay-maintenance = { path = "../tracedecay-maintenance" }
 tracedecay-mcp-catalog = { path = "../tracedecay-mcp-catalog" }
 tracedecay-privacy = { path = "../tracedecay-privacy" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-project = { path = "../tracedecay-project" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }

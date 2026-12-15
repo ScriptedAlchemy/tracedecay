@@ -32,11 +32,11 @@ use tracedecay_store::{
 pub(crate) static TEST_RUNTIME_NONCE: AtomicU64 = AtomicU64::new(1);
 #[cfg(test)]
 static HOST_ADMISSION_TEST_RESIDENT_MEMORY: OnceLock<
-    Arc<tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1>,
+    Arc<tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1>,
 > = OnceLock::new();
 #[cfg(test)]
 static HOST_ADMISSION_TEST_BACKGROUND_CPU: OnceLock<
-    Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+    Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
 > = OnceLock::new();
 
 pub struct RegisteredGlobalDbHarness {
@@ -569,8 +569,8 @@ impl HostAdmissionTestRuntimeV1 {
         profile_root: impl AsRef<std::path::Path>,
     ) -> tracedecay_domain::errors::Result<Self> {
         use std::num::NonZeroUsize;
-        use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-        use tracedecay_runtime_core::resident_memory::{
+        use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+        use tracedecay_process_resources::resident_memory::{
             DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
         };
 

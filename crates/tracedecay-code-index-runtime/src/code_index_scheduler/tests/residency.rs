@@ -21,17 +21,17 @@ use tracedecay_graph_db::{
     GraphDbOwnerRegistrationV1, GraphDbRegistration, GraphDbRegistry, GraphDbRegistryConfig,
     GraphNamespace, GraphProjectorRevision, NeverCancelled,
 };
-use tracedecay_runtime_core::db::{
-    Database, DatabaseAuthority, TestDatabaseRuntimeMode, TestDatabaseRuntimeScope,
-};
-use tracedecay_runtime_core::path_safety::canonical_existing_identity;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessResidentSampleV1, ProcessSharedMemoryReservationV1,
     ResidentHoldingV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1, ResidentMemoryPressureV1,
     ResidentMemoryReservationV1, ResidentOwnerBytesV1, ResidentOwnerKindV1,
     ResidentOwnerReleaseCauseV1, ResidentOwnerReleaseV1, ResidentOwnerSampleV1,
     ResidentOwnerScopeV1, ResidentOwnerV1, ResidentOwnersReportV1, ResidentOwnersV1,
 };
+use tracedecay_runtime_core::db::{
+    Database, DatabaseAuthority, TestDatabaseRuntimeMode, TestDatabaseRuntimeScope,
+};
+use tracedecay_runtime_core::path_safety::canonical_existing_identity;
 use tracedecay_runtime_core::shard_runtime::registry::{
     LifecycleShardRuntimePublisher, ResolvedStoreLocator, StoreRuntimeKey, StoreRuntimeOpenMode,
     StoreRuntimeRegistry, StoreRuntimeRegistryFailure, StoreRuntimeRegistryFuture,

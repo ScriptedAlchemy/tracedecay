@@ -13,8 +13,8 @@ use tracedecay_contracts::{
 use tracedecay_daemon_identity::profile_identity::LocalProfileIdentityAuthorityV1;
 use tracedecay_dashboard_api::project_graph::RetainedProjectGraphRequest;
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_project::project::TraceDecay;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_sessions::serving::{SessionProjectionServingStatusPort, SessionRefreshWorkerPort};
 

@@ -218,8 +218,8 @@ pub(crate) fn project_retained_owner_transport(
         _ => None,
     };
     let resident_memory = Arc::new(
-        tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1::new(
-            tracedecay_runtime_core::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
+        tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1::new(
+            tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
         ),
     );
     let service = DaemonInvocationService::with_code_index_schedulers(

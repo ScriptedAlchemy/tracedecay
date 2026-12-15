@@ -5,8 +5,8 @@ use std::sync::{Arc, LazyLock};
 
 use tracedecay_code_index::parallelism::install_worker_plan;
 use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
 

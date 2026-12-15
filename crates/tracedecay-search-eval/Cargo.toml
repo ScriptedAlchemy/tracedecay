@@ -20,6 +20,7 @@ tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["eval-helpers"] }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-sessions = { path = "../tracedecay-sessions" }

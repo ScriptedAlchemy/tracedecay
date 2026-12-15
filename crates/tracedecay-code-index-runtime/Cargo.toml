@@ -58,6 +58,7 @@ tracedecay-lsp = { path = "../tracedecay-lsp" }
 tracedecay-policy = { path = "../tracedecay-policy" }
 tracedecay-privacy = { path = "../tracedecay-privacy" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-session-temporal-store = { path = "../tracedecay-session-temporal-store" }

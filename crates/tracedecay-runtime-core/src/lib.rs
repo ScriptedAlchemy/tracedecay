@@ -136,7 +136,6 @@ pub mod tracedecay;
 pub mod weak_registry;
 
 pub use operation_task_owner::RuntimeOperationTaskOwnerV1;
-pub use tracedecay_process_resources::{background_cpu, resident_memory};
 pub mod worktree;
 
 /// Ports the kernel exposes so the root crate can inject subsystems that stay

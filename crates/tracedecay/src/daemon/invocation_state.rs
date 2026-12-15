@@ -11,10 +11,10 @@ use serde_json::Value;
 use tracedecay_code_index_runtime::code_index_scheduler;
 use tracedecay_daemon_identity::profile_identity;
 use tracedecay_lsp::{LspSessionRegistry, TypeScriptCompilerAdmission};
-use tracedecay_runtime_core::cancellation::CancellationToken;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
+use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
 use tracedecay_application::advisory::github_runtime::{

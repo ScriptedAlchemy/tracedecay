@@ -4001,7 +4001,7 @@ impl CodeIndexSchedulerRegistryV1 {
         self.register_worker_shutdown_signal(&shutting_down, &wake, &serving_generation_changed);
         let residency_registration = Arc::clone(&residency).register(
             &self.resident_owners,
-            tracedecay_runtime_core::resident_memory::ResidentOwnerScopeV1 {
+            tracedecay_process_resources::resident_memory::ResidentOwnerScopeV1 {
                 project_id: project_id.clone(),
                 worktree_id: worktree_id.clone(),
             },

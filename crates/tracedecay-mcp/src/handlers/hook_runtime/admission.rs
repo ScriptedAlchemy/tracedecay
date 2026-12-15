@@ -8,8 +8,8 @@ use tracedecay_domain::canonical_text::encode_lowercase_hex;
 use tracedecay_domain::errors::Result;
 use tracedecay_domain::{ProviderId, SessionId, UtcMicros};
 use tracedecay_global_db::RegisteredGlobalDb;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_project::project::TraceDecay;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::logging::log_daemon_event;
 
 use super::context_scout::{

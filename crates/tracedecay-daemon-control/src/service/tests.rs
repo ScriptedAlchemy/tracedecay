@@ -1824,7 +1824,7 @@ fn launchd_plist_hands_the_memory_budget_to_the_daemon_authority() {
     assert_eq!(
         super::unit_file::launchd_plist_env_value(
             &plist,
-            tracedecay_runtime_core::resident_memory::PROCESS_RESIDENT_MEMORY_LIMIT_ENV_V1,
+            tracedecay_process_resources::resident_memory::PROCESS_RESIDENT_MEMORY_LIMIT_ENV_V1,
         ),
         Some((8_u64 << 30).to_string())
     );

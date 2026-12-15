@@ -303,8 +303,8 @@ pub(crate) async fn dashboard_configuration_authorities_for_test(
                 message: format!("dashboard test configuration scope is invalid: {error}"),
             })?;
     let resident_memory = Arc::new(
-        tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1::new(
-            tracedecay_runtime_core::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
+        tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1::new(
+            tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
         ),
     );
     let user_profile_id = cg.store_runtime_registry().profile_id().clone();
