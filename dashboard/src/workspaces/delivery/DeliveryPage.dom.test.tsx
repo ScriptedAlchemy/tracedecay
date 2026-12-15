@@ -208,8 +208,28 @@ describe('DeliveryPage · inbox', () => {
     );
 
     expect(await screen.findByText('Every registered project was omitted')).toBeTruthy();
-    expect(screen.getByText(/carry no indexed head yet/)).toBeTruthy();
+    expect(screen.getByText(/Projects may be unmounted or lack an indexed head/)).toBeTruthy();
     expect(screen.queryByText('No admitted pull requests')).toBeNull();
+  });
+
+  it('treats the registry truncation count as a lower bound without inventing a checkout failure', async () => {
+    renderDelivery({ ...INBOX, registry_state: 'partial', omitted_projects: 1, projects: [], pull_requests: [], membership_edges: [] },
+      { domainState: 'partial' });
+    expect(await screen.findByText('At least 1 project omitted')).toBeTruthy();
+    expect(screen.getByText(/registry read was truncated/)).toBeTruthy();
+    expect(screen.queryByText(/no indexed head/)).toBeNull();
+  });
+
+  it('keeps missing project and PR identities explicit after a changed inbox read', async () => {
+    const user = userEvent.setup();
+    renderDelivery(INBOX, { route: '/delivery?project=old&pr=gone' });
+    const project = await screen.findByRole('combobox', { name: 'Project' }) as HTMLSelectElement;
+    expect(project.value).toBe('old');
+    expect(project.selectedOptions[0]?.textContent).toContain('not in this inbox');
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(screen.getByTestId('location').textContent).toBe('?project=old');
+    await user.selectOptions(project, '');
+    expect(screen.getByTestId('location').textContent).toBe('');
   });
 
   it('renders an unavailable registry distinctly from a complete zero inbox', async () => {

@@ -9,7 +9,9 @@ import type {
 import {
   EVIDENCE_SOURCES,
   SOURCE_IDENTITY,
+  coverageLabel,
   coveragePercent,
+  doctorSummary,
   evidenceStateOf,
   findingsSummary,
   hooksSummary,
@@ -271,6 +273,8 @@ describe('summaries', () => {
     const empty = pipelineSummary(read(envelope({ note: 'live', worktrees: [] })));
     expect(empty.state).toBe('empty');
     expect(empty.stateDetail).toBe('no mounted code-index worktree');
+    const partial = pipelineSummary(read(envelope({ note: 'incomplete', worktrees: [] }, { domain_state: 'partial' })));
+    expect(partial.state).toBe('partial');
 
     const mountFailed = pipelineSummary(
       read(
@@ -315,7 +319,7 @@ describe('summaries', () => {
     expect(summary.affected).toBeNull();
   });
 
-  it('counts real producers as findings coverage and grades a served zero-findings report as empty', () => {
+  it('keeps producer coverage separate from request coverage and unpublished family counts', () => {
     const payload: DoctorFindingsPayloadV1 = {
       entries: [],
       family_filter: 'storage',
@@ -329,19 +333,40 @@ describe('summaries', () => {
       schema_convergences: [],
     };
     const summary = findingsSummary(read(envelope(payload)));
-    expect(summary.state).toBe('empty');
+    expect(doctorSummary(read(envelope(payload))).affected).toContain('family coverage not published');
+    expect(summary.state).toBe('partial');
     expect(summary.coverage).toEqual({
-      completeness: 'complete',
+      completeness: 'partial',
       examined: 1,
       denominator: 2,
       unit: 'producers real',
     });
     expect(coveragePercent(summary.coverage)).toBe(50);
+    const complete = findingsSummary(read(envelope({ ...payload, storage_kind_statuses: payload.storage_kind_statuses.slice(0, 1) })));
+    expect(complete.state).toBe('empty');
+    expect(scopeCoverage(complete)).toBe(100);
+    expect(findingsSummary(read(envelope({ ...payload, storage_kind_statuses: [] }))).coverage).toBeNull();
+  });
+
+  it('does not derive readings or actions from a withheld payload', () => {
+    const hidden = telemetrySummary(read(envelope(telemetryPayload([]), { authorization: { outcome: 'redacted' } })));
+    expect(hidden.state).toBe('restricted');
+    expect(hidden.affected).toBeNull();
+    expect(hidden.observedAtMicros).toBeNull();
+    expect(hidden.refreshOperation).toBeNull();
   });
 
 });
 
 describe('coveragePercent', () => {
+  it('keeps near-zero and near-complete readings distinct from the endpoints', () => {
+    const percent = (examined: number) => coveragePercent({ completeness: 'partial', examined, denominator: 1000, unit: 'rows' });
+    expect(coverageLabel(percent(1)!)).toBe('<1%');
+    expect(coverageLabel(percent(999)!)).toBe('>99%');
+    expect(coverageLabel(percent(1000)!)).toBe('100%');
+    expect(percent(1001)).toBeNull();
+  });
+
   it('refuses to print a percent without both figures', () => {
     expect(coveragePercent(null)).toBeNull();
     expect(

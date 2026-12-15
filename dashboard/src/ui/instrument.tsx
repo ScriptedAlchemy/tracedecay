@@ -14,7 +14,6 @@ import { workspaceNumber } from '../app/workspaceCatalog.ts';
  *   Readout   one measured quantity: legend above, mono value, quiet unit
  *   ReadoutBar a ruled row of readouts divided by hairlines
  *   Lamp      the only element allowed to signal liveness with colour
- *   Ticks     a graduated edge, so a region has a measuring scale
  *
  * Nothing here fabricates a value. Every component renders exactly what it is
  * handed, and renders an em dash when it is handed nothing.
@@ -62,38 +61,6 @@ export function Legend({
       <span aria-hidden className="td-rule" />
       {trailing}
     </div>
-  );
-}
-
-/** A graduated edge: evenly spaced hairline ticks, every fifth one long. Gives
- * a region a measuring scale instead of a blank border. */
-export function Ticks({
-  count = 40,
-  className,
-  edge = 'top',
-}: {
-  count?: number;
-  className?: string;
-  edge?: 'top' | 'bottom';
-}) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        'pointer-events-none absolute inset-x-0 flex items-end justify-between overflow-hidden',
-        edge === 'top' ? 'top-0 items-start' : 'bottom-0 items-end',
-        className,
-      )}
-      style={{ height: 7 }}
-    >
-      {Array.from({ length: count }, (_, index) => (
-        <span
-          key={index}
-          className="w-px shrink-0 bg-edge-strong"
-          style={{ height: index % 5 === 0 ? 6 : 3, opacity: index % 5 === 0 ? 0.85 : 0.45 }}
-        />
-      ))}
-    </span>
   );
 }
 

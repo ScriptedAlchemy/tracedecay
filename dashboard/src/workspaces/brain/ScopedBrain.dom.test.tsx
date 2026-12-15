@@ -195,6 +195,37 @@ describe('ScopedBrain', () => {
     expect(screen.getByRole('link', { name: /Open Code/ }).getAttribute('href')).not.toContain('symbol=');
   });
 
+  it('uses the same editor line in the symbol list and the pin, including row zero', async () => {
+    const node = { ...SUBGRAPH.nodes[0], file_path: 'mod.rs', start_line: 0 };
+    vi.stubGlobal('fetch', serve({
+      '/api/projects/proj_x/plugins/graph/subgraph': {
+        status: 200, body: withEnvelopePayload({ ...SUBGRAPH, nodes: [node], edges: [] }),
+      },
+      '/api/projects/proj_x': { status: 200, body: CONTEXT },
+    }));
+    renderScoped();
+    const symbols = await screen.findByRole('region', { name: 'Returned symbols' });
+    fireEvent.click(within(symbols).getByRole('button'));
+    expect(screen.getAllByText('mod.rs · L1')).toHaveLength(2);
+  });
+
+  it('withholds the field and Code pivot for a stale graph even with a ready payload', async () => {
+    vi.stubGlobal('fetch', serve({
+      '/api/projects/proj_x/plugins/graph/subgraph': {
+        status: 200, body: {
+          ...SUBGRAPH_ENVELOPE,
+          freshness: { state: 'stale', observed_at_micros: null, watermark: null },
+        },
+      },
+      '/api/projects/proj_x': { status: 200, body: CONTEXT },
+    }));
+    renderScoped();
+    expect(await screen.findByText('The symbol slice is stale')).toBeTruthy();
+    expect(screen.queryByTestId('scoped-field')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Returned symbols' })).toBeNull();
+    expect(screen.getByRole('link', { name: /Open Code/ }).getAttribute('href')).not.toContain('symbol=');
+  });
+
   it('shows every schema convergence state for the selected project', async () => {
     const schemaConvergences = [
       'pending',

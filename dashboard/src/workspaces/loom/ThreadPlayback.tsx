@@ -47,7 +47,10 @@ export function ThreadPlayback({
     return (
       <section className="flex flex-col gap-1.5" aria-label="Session replay">
         <Legend>replay</Legend>
-        <StateChip kind="complete_zero_findings" detail="this loaded transcript page holds no raw turns" />
+        <StateChip
+          kind={totalMessages > 0 || hasMoreMessages ? 'partial' : 'complete_zero_findings'}
+          detail="this loaded transcript page holds no raw turns"
+        />
       </section>
     );
   }

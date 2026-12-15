@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { treeAt } from './fileStreet.ts';
+import { treeAt } from '../../../../../stories/bramblewick/streetPreview.ts';
 import { batch, dispose, v } from './models.ts';
 import { region } from './region.ts';
 import { appleTree } from './signals.ts';
@@ -58,7 +58,7 @@ it.each([0, 1, 2])('keeps detailed street species %i grounded, bounded and inexp
     expect(streetEnvelope(kind).containsBox(before.bounds)).toBe(true);
     expect(before.bounds.min.y).toBeCloseTo(0.01, 5);
     expect(before.bounds.max.y).toBeGreaterThan(kind === 2 ? 3.1 : 3);
-    expect(before.triangles).toBeLessThanOrEqual(kind === 1 ? 3000 : 6500);
+    expect(before.triangles).toBeLessThanOrEqual(kind === 1 ? 3000 : 4240);
     expect([...before.materials].map(material => material.name).sort()).toEqual(['bramblewick-foliage', 'bramblewick-timber']);
     batch(tree);
     const after = inspect(tree);

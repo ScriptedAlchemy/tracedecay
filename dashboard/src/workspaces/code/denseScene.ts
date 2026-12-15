@@ -3,6 +3,7 @@ import { editorLocation } from './instrumentGraph';
 import { displayName } from './hubs';
 import { optic, chassis, type Point } from './instrumentOptics';
 import { home, type Camera } from './instrumentScene';
+import type { Junction } from './callFlow';
 import type { DenseGraph } from './denseGraph';
 
 const turn = Math.PI * 2;
@@ -53,7 +54,7 @@ function legend(ctx: CanvasRenderingContext2D, width: number, x: number, y: numb
   ctx.fillText(text, x, y);
 }
 
-export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera) {
+export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera, junction?: Junction) {
   const { width, height, ctx, ease, hover, hit } = frame;
   const { pin, fibers, points, colors, sectors } = graph;
   const zoom = ease('dense-zoom', camera.zoom, 320);
@@ -73,9 +74,23 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
   };
   chassis(frame, (x, y, z = 0) => ({ x: cx + x * rx, y: cy + y * ry - z * .4 }));
   const selected = hover?.startsWith('lens:') ? graph.nodes.get(hover.slice(5)) : undefined;
-  const active = fibers.get(hover ?? '');
-  const attentive = !!active || !!selected && selected !== pin;
   const lookup = new Map(points.map(p => [p.node.id, p]));
+  const elevation = (s: DenseGraph['sectors'][number]) => .024 + (s.outer - .69) * .36;
+  const positions = new Map<string, Point>();
+  for (const p of points) positions.set(p.node.id, polar(p.angle, p.radius, elevation(p.sector)));
+  // Light a long measured connection. Its nameplate opens the same
+  // junction that the overview lever selects.
+  let active = fibers.get(hover ?? '');
+  const attentive = !!active || !!selected && selected !== pin;
+  if (!attentive && !selected && junction && zoom === 1) {
+    let best = 0;
+    for (const link of [...junction.incoming, ...junction.outgoing]) {
+      const a = positions.get(link.from.id), b = positions.get(link.to.id);
+      if (!a || !b) continue;
+      const span = Math.hypot(a.x - b.x, a.y - b.y);
+      if (span > best) { active = link; best = span; }
+    }
+  }
   const focusBank = lookup.get(selected?.id ?? '')?.sector ??
     (active && (lookup.get(active.from.id) ?? lookup.get(active.to.id))?.sector);
   const scale = size / Math.sqrt(Math.max(1, points.length));
@@ -98,7 +113,6 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
   ctx.fillStyle = well; ctx.fill();
   stroke('#010910', 5); stroke(sheen, 1);
 
-  const elevation = (s: DenseGraph['sectors'][number]) => .024 + (s.outer - .69) * .36;
   // Each raised bank holds one sequence of declarations. Its colored stem
   // ends at the hub's socket ring, keeping the lens clear at every tilt.
   for (const s of sectors) {
@@ -123,7 +137,7 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
     finish.addColorStop(.65, '#08131d');
     finish.addColorStop(1, '#152632');
     ctx.fillStyle = finish; ctx.fill(); stroke('#000a11', 3); stroke(sheen, 1);
-    if (s.group === focusBank?.group) stroke(color, 2.2);
+    if (hover && s.group === focusBank?.group) stroke(color, 2.2);
     band(ctx, polar, angle, span * .91, outer - .009, outer, lift);
     ctx.fillStyle = color + 'aa'; ctx.fill();
     if (!s.group.kind) continue;
@@ -139,8 +153,6 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
     stroke(color + '77', .8);
   }
 
-  const positions = new Map<string, Point>();
-  for (const p of points) positions.set(p.node.id, polar(p.angle, p.radius, elevation(p.sector)));
   let readout = selected && [displayName(selected), selected.kind, editorLocation(selected) ?? selected.id].join(' · ');
   // Register in stable order even while the highlighted path is redrawn last.
   const litPaths: Array<() => void> = [];
@@ -178,7 +190,7 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
     });
     const mid = path[8]!;
     const label = displayName(from) + ' → ' + kind + ' → ' + displayName(to);
-    if (active === fiber) readout = label;
+    if (active === fiber) readout = kind === 'calls' ? displayName(from) + ' calls ' + displayName(to) : label;
     hit(id, label, mid.x - 3, mid.y - 3, 6, 6, { points: path, radius: 2 });
     const trace = () => {
       ctx.beginPath(); ctx.moveTo(a.x, a.y);
@@ -188,7 +200,8 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
       hot.add(from.id); hot.add(to.id);
       litPaths.push(() => {
         trace();
-        stroke(color + '55', 7);
+        stroke('#030b12', 9);
+        stroke(color + '66', 7);
         stroke(color, 2.8);
         stroke('#ffffd6', 1.2);
         if (from === to) return;
@@ -201,7 +214,7 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
       });
     } else {
       trace();
-      stroke(color + (attentive ? '16' : direct ? '3d' : '74'), Math.min(2, .8 + Math.log2(sites.length) * .4));
+      stroke(color + (attentive ? '12' : direct ? '30' : 'ad'), Math.min(2, (direct ? .78 : 1.22) + Math.log2(sites.length) * .4));
     }
   }
   for (const paint of litPaths) paint();
@@ -222,7 +235,7 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
     const h = Math.min(11, bead * 1.28);
     hit('lens:' + node.id, [displayName(node), node.kind, editorLocation(node) ?? node.id].join(' · '),
       x - h, y - h, 2 * h, 2 * h);
-    if (node === selected || active && lit) labels.push({ text: displayName(node), x, y: y - radius - 20 });
+    if (node === selected || active && lit || selected && lit && hot.size <= 6) labels.push({ text: displayName(node), x, y });
   }
 
   const r = Math.max(16, size * .17);
@@ -269,12 +282,34 @@ export function denseScene(frame: SceneFrame, graph: DenseGraph, camera: Camera)
       break;
     }
   }
-  if (focusBank) {
+  if (hover && focusBank) {
     const { group, color } = focusBank;
     legend(ctx, width, width / 2, 18, group.title + ' · ' + group.kind + ' · ' + group.rows.length, color, width - 20);
   }
   for (const { text, x, y } of labels) {
-    if (x > 0 && x < width && y > 0 && y < height) legend(ctx, width, x, y, text, '#ffe5b2', 222);
+    if (x < 0 || x > width || y < 0 || y > height) continue;
+    const limit = Math.min(222, width * .46);
+    ctx.font = '600 13px system-ui';
+    const w = Math.min(limit, ctx.measureText(text).width + 16);
+    const tx = Math.max(w / 2 + 4, Math.min(width - w / 2 - 4, x));
+    for (const offset of [-1, 1, -2, 2]) {
+      const ty = y + offset * (bead + 25);
+      if (ty < (hover ? 47 : 16) || ty > height - 46 ||
+        placed.some(p => Math.abs(tx - p.x) < (w + p.w) / 2 + 5 && Math.abs(ty - p.y) < 27)) continue;
+      ctx.beginPath(); ctx.moveTo(x, y + Math.sign(offset) * bead); ctx.lineTo(tx, ty);
+      stroke('#030a10', 3); stroke('#ffe3aa', 1);
+      legend(ctx, width, tx, ty, text, '#ffe5b2', limit);
+      placed.push({ x: tx, y: ty, w });
+      break;
+    }
   }
-  if (readout && selected !== pin) legend(ctx, width, width / 2, height - 18, readout, '#ffe5b2', width - 30);
+  if (readout && selected !== pin) {
+    const trace = !attentive && junction;
+    const label = trace ? readout + '   ›' : readout;
+    legend(ctx, width, width / 2, height - 18, label, '#ffe5b2', width - 30);
+    if (trace) {
+      const span = Math.min(width, ctx.measureText(label).width + 24);
+      hit('trace:' + trace.node.id, 'Follow ' + readout, (width - span) / 2, height - 35, span, 35);
+    }
+  }
 }

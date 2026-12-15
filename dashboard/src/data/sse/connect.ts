@@ -14,7 +14,25 @@ const DASHBOARD_EVENT_NAMES = [
   'session_ingest',
   'code_index_activity',
   'tool_call',
+  // Declared by the daemon's activity enum. An unlisted name is dropped by
+  // EventSource, so subscribe it even though no query reads Work today.
+  'task_activity',
 ] as const;
+
+/**
+ * The durable activity lane. Its revision is the analytics row id of the last
+ * record in a coalesced bucket, shared with every other observability record, so
+ * consecutive frames skip revisions on every flush. Loss on this lane arrives as
+ * a `control` frame instead.
+ */
+const ACTIVITY_STREAM = 'dashboard_activity';
+
+/** The `control` family, if it means the client missed activity it cannot replay. */
+function lossControlFamily(payload: unknown): 'resume_gap' | 'replay_unavailable' | null {
+  if (!isRecord(payload)) return null;
+  const family = payload.family;
+  return family === 'resume_gap' || family === 'replay_unavailable' ? family : null;
+}
 
 export type SseConnectionState = 'connecting' | 'live' | 'offline';
 
@@ -61,10 +79,11 @@ export interface SseConnection {
 
 /** Connects the daemon's /api/events stream to the monotone reducer.
  * Reconnection is EventSource-native; the reducer's per-stream generation
- * gates and gap detection handle replays and missed events (refetch signal).
+ * gates and gap detection handle replays and missed poll events, and the
+ * activity lane's `control` frames report its own loss (refetch signal).
  */
 export function connectEvents(url = '/api/events'): SseConnection {
-  const reducer = createSseReducer();
+  const reducer = createSseReducer({ sparseStreams: new Set([ACTIVITY_STREAM]) });
   const listeners = new Set<() => void>();
   let state: SseConnectionState = 'connecting';
   let lastEventAt: number | null = null;
@@ -115,11 +134,22 @@ export function connectEvents(url = '/api/events'): SseConnection {
       if (isRecord(raw) && typeof raw.delivery_receipt === 'string') {
         void acknowledgeDelivery(deliveryAckUrl, raw.delivery_receipt);
       }
-      if (reducer.ingest(parsed)) recordActivity(parsed);
+      const loss = lossControlFamily(parsed.payload);
+      if (loss !== null) {
+        // Control frames are not a sequence: a replay failure carries revision
+        // 0 under a per-connection run id, a resume gap carries the retained
+        // frontier under the lane's run id. Ordering them would drop one or
+        // the other, so each is taken as the explicit loss signal it is.
+        reducer.requestCanonicalRefresh(loss);
+      } else if (reducer.ingest(parsed)) {
+        recordActivity(parsed);
+      }
       notify();
     } catch {
-      // Malformed frames are dropped; gap detection triggers a canonical
-      // refetch when the next well-formed frame arrives.
+      // Malformed frames are dropped. On a contiguous poll stream, gap
+      // detection triggers a canonical refetch when the next well-formed
+      // frame arrives; the sparse activity lane cannot tell, so a malformed
+      // activity frame costs only its own pulse.
     }
   };
   source.onmessage = receive;

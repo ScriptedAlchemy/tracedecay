@@ -15,6 +15,7 @@ import {
   useProjectionSync,
   type ProjectionSync,
 } from '../../data/sse/useEvents.tsx';
+import { isRecord } from '../../data/query/responseBody.ts';
 import { cn } from '../../ui/cn';
 import { STATE_LAMP } from '../../ui/StateChip.tsx';
 import {
@@ -236,28 +237,16 @@ function WorkspaceRegisters() {
   );
 }
 
-/**
- * Where the readings on screen come from, so the strip cannot lie by
- * omission: a healthy plate over a dead link is a CAPTURED read, not a live
- * one.
- *
- *   LIVE      the event stream is up and the projection is synced.
- *   CAPTURED  observed reads remain available while the connection or
- *             projection is behind.
- *   NO SOURCE the projection is not live and no observed read has landed.
- */
+/** The compact label can disappear on small screens. Keep the transport
+ * qualifier in the value itself, even when all observed reads are fresh. */
 export function SourceProvenance() {
   const { state } = useEventStreamState();
   const sync = useProjectionSync();
-  const hasData = useAnyResolvedRead();
-  // Only a LIVE stream earns the live stamp. A connecting stream is a stream
-  // that is not delivering: whatever the plates show meanwhile is a captured
-  // read, and stamping it anything softer would be the strip vouching for
-  // freshness it cannot see.
+  const reads = useObservedReads();
   const source =
-    state === 'live' && sync.kind === 'synced'
-      ? { value: 'live', tone: 'bg-state-ready', ink: 'text-text-primary' }
-      : hasData
+    reads === 'fresh' && state === 'live' && sync.kind === 'synced'
+      ? { value: 'stream live', tone: 'bg-state-ready', ink: 'text-text-primary' }
+      : reads !== 'none'
         ? { value: 'captured', tone: 'bg-alert', ink: 'text-alert' }
         : { value: 'no source', tone: 'bg-state-offline', ink: 'text-text-muted' };
   return (
@@ -274,26 +263,30 @@ export function SourceProvenance() {
   );
 }
 
-/** Whether any read model on screen has resolved with data, the difference
- * between CAPTURED (plates hold a real read) and NO SOURCE (empty frames). */
-function useAnyResolvedRead(): boolean {
-  const client = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => client.getQueryCache().subscribe(onChange),
-    [client],
-  );
-  return useSyncExternalStore(subscribe, () =>
-    client
-      .getQueryCache()
-      .getAll()
-      .some((query) => {
-        // Transport failures also resolve queries. Only an observed, decoded
-        // read can establish captured data for the currently mounted view.
-        const result = query.state.data;
-        return query.isActive() && typeof result === 'object' && result !== null &&
-          'outcome' in result && (result.outcome === 'envelope' || result.outcome === 'ok');
-      }),
-  );
+function useObservedReads() {
+  const cache = useQueryClient().getQueryCache();
+  const subscribe = useCallback((onChange: () => void) => cache.subscribe(onChange), [cache]);
+  return useSyncExternalStore(subscribe, () => {
+    let decoded = false;
+    let fresh = true;
+    for (const query of cache.getAll()) {
+      if (!query.isActive()) continue;
+      const result = query.state.data;
+      // A transport refusal is a resolved query, but it supplies no reading.
+      if (!isRecord(result) || (result.outcome !== 'envelope' && result.outcome !== 'ok')) {
+        fresh = false;
+        continue;
+      }
+      decoded = true;
+      if (query.isStale() || query.state.status === 'error') return 'captured';
+      const envelope = result.envelope;
+      if (isRecord(envelope) && (envelope.domain_state === 'stale' ||
+          (isRecord(envelope.freshness) && envelope.freshness.state === 'stale'))) {
+        return 'captured';
+      }
+    }
+    return !decoded ? 'none' : fresh ? 'fresh' : 'captured';
+  });
 }
 
 /** Query-aware cell mounted by Shell, which is inside QueryClientProvider.

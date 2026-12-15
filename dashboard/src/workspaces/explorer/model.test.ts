@@ -26,7 +26,8 @@ describe('codeHits', () => {
       ['code:n2', 1],
       ['code:n1', 2],
     ]);
-    expect(hits[0]?.context).toBe('src/dashboard/graph_service.rs:274');
+    expect(hits[0]?.context).toBe('src/dashboard/graph_service.rs:275');
+    expect(hits[0]?.raw.start_line).toBe(274);
     expect(hits[0]?.contextFields).toEqual(['file_path', 'start_line']);
     expect(hits[0]?.matchedIn).toEqual(['name']);
     expect(hits[0]?.orderLabel).toBe('graph endpoint rows');

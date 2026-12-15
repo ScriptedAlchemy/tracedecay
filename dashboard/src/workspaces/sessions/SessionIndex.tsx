@@ -290,6 +290,8 @@ export function SessionIndex({
         {() => null}
       </ReadSection>
     );
+  } else if (store === null && read.value.domain_state === 'loading') {
+    body = <StateChip kind="loading" detail="session store opening" />;
   } else if (store === null) {
     body = (
       <div className="flex flex-col items-start gap-2 p-3">

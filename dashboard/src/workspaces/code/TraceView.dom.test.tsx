@@ -325,6 +325,25 @@ describe('TraceView', () => {
     expect(container.querySelector('[data-node="fresh-hop-two-refetched"]')).not.toBeNull();
   });
 
+  it('removes second-hop links when the root moves to a newer generation', async () => {
+    let refreshed = false;
+    mockFetch((url) => {
+      if (!refreshed || !url.includes('/node/sym-0/neighbors')) return undefined;
+      const { pathname, search } = new URL(url, 'http://localhost');
+      return Response.json({
+        ...(resolveFixture(pathname, search) as object),
+        version: { entity_version: null, graph_version: 'new-generation' },
+      });
+    });
+    const { container } = renderTrace();
+    const secondHop = () => container.querySelector('[data-ring="-2"], [data-ring="2"]');
+    await waitFor(() => expect(secondHop()).not.toBeNull());
+    refreshed = true;
+    await userEvent.setup().click(screen.getByRole('button', { name: /refetch/i }));
+    await waitFor(() => expect(secondHop()).toBeNull());
+    expect(container.querySelector('[data-trace-field="plate"]')).not.toBeNull();
+  });
+
   it('removes an expansion that becomes a typed refusal on refetch', async () => {
     const path = '/api/plugins/graph/node/sym-24/neighbors';
     let generation = 0;

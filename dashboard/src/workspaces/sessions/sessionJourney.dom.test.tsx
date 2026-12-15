@@ -7,9 +7,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { resolveFixture } from '../../../stories/fixtures/data.ts';
 import { fixtureServer } from '../../../stories/fixtures/handlers.ts';
 import { useScope } from '../../data/scope/store.ts';
-import { AgentsPage } from '../agents/AgentsPage.tsx';
-import { LoomPage } from '../loom/LoomPage.tsx';
-import { SessionsPage } from './SessionsPage.tsx';
+import { RouteChunkBoundary } from '../../app/RouteChunkBoundary.tsx';
+import { WORKSPACES } from '../../app/workspaceCatalog.ts';
 
 const server = fixtureServer();
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
@@ -44,9 +43,9 @@ function renderJourney(entry: string) {
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
-          <Route path="/sessions" element={<SessionsPage />} />
-          <Route path="/agents" element={<AgentsPage />} />
-          <Route path="/loom" element={<LoomPage />} />
+          {WORKSPACES.map(({ path, load }) => (
+            <Route key={path} path={path} element={<RouteChunkBoundary load={load} />} />
+          ))}
         </Routes>
         <LocationProbe />
       </MemoryRouter>
@@ -71,7 +70,7 @@ describe('session investigation journey', () => {
     await userEvent.click(within(pivots()).getByRole('link', { name: /Open in Agents/ }));
     expect(address.pathname).toBe('/agents');
     expectScoped();
-    const inAgents = await screen.findByRole('navigation', { name: 'Open this session in' });
+    const inAgents = await screen.findByRole('region', { name: 'Selected session' });
     const sessionLink = within(inAgents).getByRole('link', { name: /Open in Sessions/ });
     const selected = new URL(sessionLink.getAttribute('href')!, 'https://dashboard.test');
     expect(selected.searchParams.get('sessionId')).toBe('session.codex.child');

@@ -2,10 +2,16 @@ import { createHash } from "node:crypto";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { resolveFixture } from "../../../stories/fixtures/data.ts";
+import { KnowledgePage } from "./KnowledgePage.tsx";
 import { useScope } from "../../data/scope/store.ts";
 import { CurationConsole } from "./CurationConsole.tsx";
+
+// The Facts tab uses a canvas chart, which jsdom cannot draw.
+vi.mock("../../viz/chart/Chart.tsx", () => ({ Chart: () => null }));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -77,6 +83,78 @@ describe("curation console", () => {
       fact_review_limit: 24,
       min_confidence_millionths: 720_000,
     });
+  });
+
+  it.each([0, 1])("refreshes memory once on settlement across tabs with %i accepted", async (accepted) => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = stubRoutes({ settlesAfterRunReads: 2, accepted });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const projection = ["memory", "projection", "", 400, "all"];
+      client.setQueryData(projection, { outcome: "ok", data: {} });
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/knowledge?view=curation"]}>
+            <KnowledgePage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      const reads = (path: string) => fetchMock.mock.calls.filter(([url]) => String(url).includes(path)).length;
+      await advance(50);
+      fireEvent.click(screen.getByRole("button", { name: "Run automatic curator now" }));
+      await advance(50);
+      expect(screen.getByText(/waiting for it to settle/)).toBeTruthy();
+      expect(client.getQueryState(projection)?.isInvalidated).toBe(false);
+      expect(reads("/automation/outcomes")).toBe(1);
+      fireEvent.click(screen.getByRole("tab", { name: "Facts" }));
+      await advance(50);
+      expect(reads("/holographic?")).toBe(1);
+      await advance(1_000);
+      await advance(1_000);
+      expect(client.getQueryState(projection)?.isInvalidated).toBe(accepted > 0);
+      expect(reads("/holographic?")).toBe(1 + accepted);
+      expect(reads("/holographic/status")).toBe(1 + accepted);
+      expect(reads("/projection")).toBe(0);
+      fireEvent.click(screen.getByRole("tab", { name: "Curation" }));
+      await advance(50);
+      expect(screen.getByText(/run request\.dashboard\.run settled/)).toBeTruthy();
+      expect(reads("/automation/outcomes")).toBe(1 + accepted);
+      const runReads = reads("/automation/runs");
+      await advance(5_000);
+      expect(reads("/automation/runs")).toBe(runReads);
+      expect(reads("/automation/outcomes")).toBe(1 + accepted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off a missing run and only refreshes the visible ledger and outcomes once a minute", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = stubRoutes();
+      renderConsole();
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      await advance(50);
+      fireEvent.click(screen.getByRole("button", { name: "Run automatic curator now" }));
+      await advance(50);
+      await advance(61_000);
+      expect(screen.getByText(/waiting for it to settle/)).toBeTruthy();
+      fetchMock.mockClear();
+      await advance(60_000);
+      expect(fetchMock.mock.calls.map(([url]) => String(url)).sort()).toEqual([
+        "/api/automation/outcomes",
+        "/api/automation/runs",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects a receipt for a run the request did not admit", async () => {
@@ -403,6 +481,7 @@ function stubRoutes(options?: {
   outcomesError?: string;
   /** Runs-history reads after dispatch before the started run is terminal. */
   settlesAfterRunReads?: number;
+  accepted?: number;
 }) {
   let dispatched = false;
   let runReadsAfterDispatch = 0;
@@ -466,6 +545,9 @@ function stubRoutes(options?: {
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.startsWith("/api/plugins/holographic")) {
+        return Response.json(resolveFixture(url.split("?")[0]!));
+      }
       const isRunDispatch =
         (url === "/api/application/retained/fact_store_curate" ||
           /^\/api\/projects\/[^/]+\/application\/retained\/fact_store_curate$/.test(
@@ -538,8 +620,8 @@ function stubRoutes(options?: {
                         run_id: "request.dashboard.run",
                         trigger: "application",
                         reviewed_count: 1,
-                        accepted_count: 1,
-                        rejected_count: 0,
+                        accepted_count: options.accepted ?? 1,
+                        rejected_count: options.accepted === 0 ? 1 : 0,
                       },
                       ...runs.runs,
                     ],

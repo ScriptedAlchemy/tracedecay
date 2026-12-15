@@ -44,6 +44,7 @@ import { ReadSection, envelopeReadState, type ReadState } from '../../ui/ReadSec
 import { StateChip, type DomainStateKind } from '../../ui/StateChip';
 import { Fact, Legend, Meter, Readout } from '../../ui/instrument.tsx';
 import { formatStamp, splitCount } from '../../ui/format.ts';
+import { SESSION_PAGE_STALE_TIME, sessionReadStatus, useSessionRefresh } from './useSessionRefresh.ts';
 import { SessionPivots } from './SessionPivots.tsx';
 import { formatDurationSeconds } from '../loom/tracks.ts';
 import { tokenCountLabel } from './tokenLabel.ts';
@@ -142,7 +143,11 @@ function resolveIdentity(
     return { kind: 'blocked', state: index.state, detail: index.detail };
   }
   const payload = index.value.payload;
-  if (payload.available === false) return { kind: 'store_unavailable' };
+  if (payload.available === false) {
+    return index.value.domain_state === 'loading'
+      ? { kind: 'blocked', state: 'loading', detail: 'session store opening' }
+      : { kind: 'store_unavailable' };
+  }
   const join = joinIndexRow(payload.sessions, selection);
   switch (join.kind) {
     case 'exact':
@@ -374,6 +379,7 @@ function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
    * exact opaque cursor the server issued for the preceding page. */
   const [cursorStack, setCursorStack] = useState<string[]>([]);
   const cursor = cursorStack.at(-1) ?? null;
+  const [paused, setPaused] = useState<{ cursor: string | null; key: string } | null>(null);
   /**
    * The page a reader asked for, held until it arrives on screen. It lives up
    * here because a new cursor is a new query: the read boundary swings to its
@@ -388,7 +394,10 @@ function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
       cursor == null ? '' : `&cursor=${encodeURIComponent(cursor)}`
     }`,
     LcmSessionPayloadV1Schema,
+    { staleTime: SESSION_PAGE_STALE_TIME },
   );
+  // Continuations belong to the authority's frozen retrieval manifest.
+  useSessionRefresh(session, cursor == null);
 
   return (
     <section aria-label="Transcript" className="flex flex-col gap-2">
@@ -407,8 +416,10 @@ function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
           ) : (
             <SessionBody
               key={cursor}
-              status={envelope.domain_state}
+              status={sessionReadStatus(envelope)}
               initialMessage={initialMessage}
+              cueKey={paused?.cursor === cursor ? paused.key : initialMessage ?? null}
+              onCueChange={key => setPaused({ cursor, key })}
               payload={payload}
               pageNumber={cursorStack.length + 1}
               onPreviousPage={() => {
@@ -430,6 +441,8 @@ function SessionTranscriptPage({ sessionId, initialMessage }: TranscriptProps) {
 
 function SessionBody({
   initialMessage,
+  cueKey,
+  onCueChange,
   status,
   payload,
   pageNumber,
@@ -438,6 +451,8 @@ function SessionBody({
   pageRequest,
 }: {
   initialMessage?: string | null;
+  cueKey: string | null;
+  onCueChange: (key: string) => void;
   status: string;
   payload: LcmSessionPayloadV1;
   pageNumber: number;
@@ -454,7 +469,8 @@ function SessionBody({
         mode="turn"
         page={pageNumber}
         cues={cues}
-        initialKey={initialMessage}
+        cueKey={cueKey}
+        onCueChange={onCueChange}
         status={[status, payload.next_cursor != null ? 'more pages follow' : 'last available page',
           missingHit ? 'Search hit outside this page' : null].filter(Boolean).join(' · ')}
         onOpen={index => reveal(messageList.current?.querySelectorAll('li')[index] ?? null)}

@@ -57,7 +57,8 @@ const peel = new T.MeshStandardMaterial({ roughness: 0.38 });
 peel.userData.shared = true;
 
 function branch(parent: T.Object3D, color: string, start: T.Vector3, end: T.Vector3, radius: number) {
-  const limb = shape(parent, radius < 0.03 ? twig : stem, color,
+  // The thin upper boughs share the twig mesh so a whole tree fits the blossom canopy budget.
+  const limb = shape(parent, radius < 0.055 ? twig : stem, color,
     start.x, start.y, start.z, radius, start.distanceTo(end), radius);
   limb.quaternion.setFromUnitVectors(up, end.clone().sub(start).normalize());
   return limb;

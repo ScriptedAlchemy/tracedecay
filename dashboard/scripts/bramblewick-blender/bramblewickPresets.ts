@@ -4,7 +4,7 @@ import { buildHome, type HomeStyle } from '../../src/workspaces/agents/squad/vil
 import { boatDesigns, gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
 import { creature } from '../../src/workspaces/agents/squad/village/creatures.ts';
 import { folderLandmark } from '../../src/workspaces/agents/squad/village/estateLayout.ts';
-import { fileBuilding, fileStreet, flag, folderBuilding, treeAt } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
+import { fileBuilding, flag, folderBuilding } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
 import { operationBench, operationNames } from '../../src/workspaces/agents/squad/village/functionRoom.ts';
 import { lots } from '../../src/workspaces/agents/squad/village/geography.ts';
 import { houseNames } from '../../src/workspaces/agents/squad/village/history.ts';
@@ -12,7 +12,6 @@ import { courier, journeys } from '../../src/workspaces/agents/squad/village/jou
 import { landmark, landscape } from '../../src/workspaces/agents/squad/village/landscape.ts';
 import type { OperatorAction } from '../../src/workspaces/agents/squad/village/operator.ts';
 import { weather } from '../../src/workspaces/agents/squad/village/overgrowth.ts';
-import { shingles } from '../../src/workspaces/agents/squad/village/paint.ts';
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
 import { appleTree, districtHouses, distress, requestLantern, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
@@ -25,8 +24,10 @@ import { springHall } from '../../src/workspaces/agents/squad/village/springHall
 import { springGlasshouse, springObservatory } from '../../src/workspaces/agents/squad/village/springLandmarks.ts';
 import { glowPost, promenade, springBridge } from '../../src/workspaces/agents/squad/village/springRiver.ts';
 import { springWorkshop } from '../../src/workspaces/agents/squad/village/springWorkshop.ts';
-import { house, post, roofs } from '../../src/workspaces/agents/squad/village/town.ts';
+import { post, roofs } from '../../src/workspaces/agents/squad/village/town.ts';
 import { yard } from '../../src/workspaces/agents/squad/village/workshops.ts';
+import { house, shingles } from './roundHouse.ts';
+import { fileStreet, treeAt } from './streetPreview.ts';
 
 export interface Options {
   model: string;

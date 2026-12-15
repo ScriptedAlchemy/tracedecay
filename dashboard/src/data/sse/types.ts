@@ -35,7 +35,10 @@ interface StreamIdentity {
 
 /** Monotone revision pair carried by every event. */
 interface EventRevision {
-  /** Per-stream event sequence revision. Strictly increases with no gaps. */
+  /**
+   * Per-stream event sequence revision. Strictly increases, with no gaps unless
+   * the reducer was told the stream is sparse.
+   */
   event_revision: number;
   /** Revision of the entity/projection the event mutates. */
   entity_revision: number;
@@ -92,6 +95,10 @@ export type RefetchReason =
   | "revision_gap"
   | "generation_change"
   | "overflow"
+  /** The producer could not replay from the client's cursor: records were lost. */
+  | "resume_gap"
+  /** The producer could not read its replay, so it cannot prove nothing was lost. */
+  | "replay_unavailable"
   /** A refresh the render layer owns rejected, so its slice is not fresh. */
   | "invalidation_failed";
 

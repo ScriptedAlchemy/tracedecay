@@ -344,7 +344,7 @@ export function ScopedField({
       inspectedId={inspectedId}
       onInspect={onInspect}
       onSelect={(id) => { onInspect(id); onSelect(id); }}
-      focus={null}
+      focus={focus}
       activity={false}
       className="flex min-h-0 flex-1 flex-col gap-2"
       ariaLabel={`${label} code graph: ${nodes.length} returned symbols, ${edges.length} returned relations. Open Evidence for the returned symbol list.`}

@@ -200,6 +200,17 @@ describe('absenceVerdict', () => {
     );
   });
 
+  it('requires every unit accounted for and no matches before confirming absence', () => {
+    for (const patch of [{ examined: 4 }, { matched: 1 }, { matched: null }]) {
+      expect(absenceVerdict(run([
+        source('code_graph', { coverage: coverage(patch) }), source('sessions'), source('knowledge'),
+      ])).confirmed).toBe(false);
+    }
+    expect(absenceVerdict(run([
+      source('code_graph', { page: null }), source('sessions'), source('knowledge'),
+    ])).confirmed).toBe(false);
+  });
+
   it('refuses absence until the stream completes', () => {
     const verdict = absenceVerdict(
       run([source('code_graph'), source('sessions'), source('knowledge')], 'partial'),

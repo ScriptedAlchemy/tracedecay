@@ -20,6 +20,7 @@ import { fetchProjectEntry, projectRegistryEntryKey, registryReading, useProject
 import { useSubagentTree } from '../../data/query/sessionReads.ts';
 import { activationFor, scopedQueryKey, scopeKey, useScope, type DashboardScope } from '../../data/scope/store.ts';
 import type { SessionSelection } from '../sessions/model.ts';
+import { useSessionRefresh } from '../sessions/useSessionRefresh.ts';
 import { SessionPivots } from '../sessions/SessionPivots.tsx';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
 import { logFraction } from '../../viz/scale.ts';
@@ -61,6 +62,7 @@ function ScopedAgents({ scope }: { scope: DashboardScope }) {
   const [view, setView] = useAgentsView();
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const tree = useSubagentTree();
+  useSessionRefresh(tree);
   const payload = envelopePayload(tree.data);
   const available = payload?.available ? payload : null;
   const [selection, setSelection] = useAgentsSelection(
@@ -326,6 +328,9 @@ function ClassicAgents({
     `${BASE}/agents`,
     AnalyticsAgentsPayloadV1Schema,
   );
+  // Refresh session counts with the tree. The event folds and the scan of
+  // message text for underused tools stay on their existing read policy.
+  useSessionRefresh(agents);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const field = useRef<HTMLElement>(null);
   const inspector = useRef<HTMLDetailsElement>(null);

@@ -54,7 +54,7 @@ function engrave(ctx: CanvasRenderingContext2D, image: HTMLImageElement): SceneF
   };
 }
 
-type Press = { pointer: number; x: number; y: number; id?: string; moved: boolean };
+type Press = { pointer: number; x: number; y: number; id: string | undefined; moved: boolean };
 
 export function Stage(props: StageProps) {
   const { label, className, style, touchAction = 'pan-y' } = props;
@@ -160,7 +160,7 @@ export function Stage(props: StageProps) {
           sprite: engrave(ctx, image),
           hit(id, label, x, y, w, h, stroke) {
             if (w > 0 && h > 0 && x < width && y < height && x + w > 0 && y + h > 0) {
-              next.push({ id, label, x, y, width: w, height: h, stroke });
+              next.push({ id, label, x, y, width: w, height: h, ...(stroke && { stroke }) });
             }
           },
         });

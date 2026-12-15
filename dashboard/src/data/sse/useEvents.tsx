@@ -24,6 +24,9 @@ import {
   projectRegistryPayload,
 } from '../query/projectRegistry.ts';
 import { codeIndexFreshnessQueryKey } from '../query/codeIndexFreshness.ts';
+import type { EnvelopeResult } from '../query/envelope.ts';
+import type { CodeIndexFreshnessPayloadV1 } from '../../contracts/generated.ts';
+import { scopeKey } from '../scope/store.ts';
 
 /**
  * Period of the render clock. The plan bounds SSE-driven work at "at most ten
@@ -176,6 +179,25 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
       unsubscribe();
     };
   }, [activeProjectId, stream, queryClient]);
+  // Outlives project switches, so a switch is not mistaken for a new seal.
+  const [sealedGenerations] = useState(() => new Map<string, string | null>());
+  useEffect(
+    () =>
+      queryClient.getQueryCache().subscribe((event) => {
+        if (event.type !== 'updated' || event.action.type !== 'success') return;
+        const scopes = sealedGenerationScopes(
+          sealedGenerations,
+          event.query.queryKey,
+          event.query.state.data,
+          activeProjectId,
+        );
+        if (scopes.length === 0) return;
+        void queryClient.invalidateQueries({
+          predicate: (query) => isGraphReadIn(query.queryKey, scopes),
+        });
+      }),
+    [activeProjectId, queryClient, sealedGenerations],
+  );
   return (
     <EventsContext.Provider value={stream?.connection ?? null}>
       <RenderClockContext.Provider value={stream?.clock ?? null}>{children}</RenderClockContext.Provider>
@@ -231,6 +253,55 @@ export function targetedInvalidationKeys(
     }
   }
   return keys;
+}
+
+const FRESHNESS_ROOT = codeIndexFreshnessQueryKey({ kind: 'all' }).slice(0, -1);
+
+/**
+ * Scope tokens whose graph reads a code-index freshness reading has outdated.
+ *
+ * A `code_index_activity` pulse only says paths were queued, and it already
+ * refreshes freshness. The graph changes when a worktree seals a new generation,
+ * which only freshness reports. So graph reads are invalidated on that
+ * transition and nothing else. `sealed` is shared by every freshness query, so
+ * a seal seen by both the project and the all-projects reading invalidates once.
+ * A worktree seen for the first time is a baseline, not a change.
+ */
+export function sealedGenerationScopes(
+  sealed: Map<string, string | null>,
+  queryKey: readonly unknown[],
+  data: unknown,
+  activeProjectId: string | null,
+): string[] {
+  if (
+    queryKey.length !== FRESHNESS_ROOT.length + 1
+    || FRESHNESS_ROOT.some((part, index) => queryKey[index] !== part)
+  ) {
+    return [];
+  }
+  const result = data as EnvelopeResult<CodeIndexFreshnessPayloadV1> | undefined;
+  if (result?.outcome !== 'envelope') return [];
+  const { envelope } = result;
+  let resealed = false;
+  for (const worktree of envelope.payload.worktrees) {
+    const root = worktree.worktree_root;
+    const generation = worktree.latest_generation_id;
+    if (sealed.has(root) && sealed.get(root) !== generation) resealed = true;
+    sealed.set(root, generation);
+  }
+  if (!resealed) return [];
+  // The route serves one project; its envelope names it. Graph routes under the
+  // all-projects scope read the active project, so they share its seal.
+  const projectId = envelope.scope.project_id;
+  if (!projectId) return [String(queryKey[queryKey.length - 1])];
+  const scopes = [scopeKey({ kind: 'project', projectId })];
+  if (projectId === activeProjectId) scopes.push(scopeKey({ kind: 'all' }));
+  return scopes;
+}
+
+/** Graph reads carry their scope token last, see `scopedQueryKey`. */
+function isGraphReadIn(queryKey: readonly unknown[], scopes: readonly string[]): boolean {
+  return queryKey[0] === 'graph' && scopes.includes(String(queryKey[queryKey.length - 1]));
 }
 
 /**
@@ -328,7 +399,7 @@ function syncKey(sync: ProjectionSync): string {
 }
 
 export function useProjectionSync(): ProjectionSync {
-  const connection = useContext(EventsContext);
+  const connection = useEventsConnection();
   const subscribe = useRenderTick();
   const cache = useRef<{ key: string; value: ProjectionSync } | null>(null);
   const getSnapshot = useCallback(() => {
@@ -344,7 +415,7 @@ export function useEventStreamState(): {
   state: SseConnectionState;
   lastEventAt: number | null;
 } {
-  const connection = useContext(EventsContext);
+  const connection = useEventsConnection();
   const subscribe = useRenderTick();
   const state = useSyncExternalStore(subscribe, () =>
     connection ? connection.state() : 'offline',
@@ -363,7 +434,7 @@ export function useLiveActivity(): {
   pulses: readonly LiveActivityPulse[];
   revision: number;
 } {
-  const connection = useContext(EventsContext);
+  const connection = useEventsConnection();
   const subscribe = useRenderTick();
   const revision = useSyncExternalStore(subscribe, () =>
     connection ? connection.activityRevision() : 0,

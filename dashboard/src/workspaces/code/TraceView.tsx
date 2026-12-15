@@ -21,6 +21,7 @@
 import { useEffect, useMemo } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 
+import type { DashboardEnvelopeV1 } from '../../contracts/generated.ts';
 import { CenteredState, ReadSection, envelopeReadState } from '../../ui/ReadSection.tsx';
 import {
   buildTraceModel,
@@ -63,15 +64,19 @@ export interface TraceFocus {
 
 export function TraceView({
   focus,
+  graph,
+  refreshGraph,
   onClose,
   onFocusChange,
 }: {
   focus: TraceFocus;
+  graph?: DashboardEnvelopeV1<unknown>;
+  refreshGraph?: () => Promise<unknown>;
   onClose: () => void;
   /** Re-flood the field on another symbol, from the list below. */
   onFocusChange?: (node: TraceFocus) => void;
 }) {
-  const neighborhood = useTraceNeighborhood(focus.id);
+  const neighborhood = useTraceNeighborhood(focus.id, graph);
   const readState = envelopeReadState(neighborhood.pending, neighborhood.result, {
     loading: 'reading call edges for this symbol',
     transport: 'call edges could not be read',
@@ -108,7 +113,7 @@ export function TraceView({
         </h2>
         <button
           type="button"
-          onClick={() => void neighborhood.refetch()}
+          onClick={() => { void refreshGraph?.(); void neighborhood.refetch(); }}
           disabled={neighborhood.refetching}
           className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-edge-subtle bg-surface-2 px-2 py-1 text-2xs text-text-secondary hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60"
           data-trace-refetch

@@ -193,6 +193,22 @@ describe('laneFromSourceProgress', () => {
     });
   });
 
+  it('keeps a page-limit omission even when the source sent no continuation offset', () => {
+    const source = progress({});
+    const read = laneFromSourceProgress('code', {
+      ...source,
+      page: { ...source.page!, total: null, rows: [{ id: 'n1' }] },
+      coverage: { ...source.coverage, completeness: 'unknown', denominator: null,
+        omission_reasons: ['query page limit'] },
+    }, []);
+    expect(laneStateDetail(read)).toBe('query page limit');
+    expect(laneHits(read)).toHaveLength(1);
+    const partial = laneFromSourceProgress('code', {
+      ...source, coverage: { ...source.coverage, completeness: 'partial', omission_reasons: ['query page limit'] },
+    }, []);
+    expect(partial).toMatchObject({ state: 'partial', detail: 'query page limit' });
+  });
+
   it('carries the source error code and message rather than flattening them', () => {
     expect(
       laneFromSourceProgress(
@@ -538,6 +554,26 @@ describe('browseLane', () => {
 
     expect(read).toMatchObject({ state: 'ready', reportedTotal: null, unreadableRows: 0 });
     expect(laneHits(read)).toHaveLength(1);
+  });
+
+  it('preserves partial overview rows and withholds stale ones', () => {
+    const result = browseAnswered([{ id: 'n1', name: 'browse_row' }]);
+    if (result.outcome !== 'envelope') throw new Error('expected an overview');
+    const { envelope } = result;
+    const rowsOf = (rows: typeof envelope.payload) => rows;
+    const partial = browseLane('code', {
+      outcome: 'envelope',
+      envelope: { ...envelope, domain_state: 'partial',
+        coverage: { ...envelope.coverage, omission_reasons: ['index incomplete'] } },
+    }, false, rowsOf, []);
+    expect(partial).toMatchObject({ state: 'partial', detail: 'index incomplete' });
+    expect(laneHits(partial)).toHaveLength(1);
+    const stale = browseLane('code', {
+      outcome: 'envelope',
+      envelope: { ...envelope, freshness: { ...envelope.freshness, state: 'stale' } },
+    }, false, rowsOf, []);
+    expect(stale.state).toBe('stale');
+    expect(laneHits(stale)).toEqual([]);
   });
 
   it('preserves each canonical transport reading as its own state', () => {

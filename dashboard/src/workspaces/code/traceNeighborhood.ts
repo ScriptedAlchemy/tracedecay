@@ -32,6 +32,7 @@ import { scopedQueryKey, scopedUrl, useScope } from '../../data/scope/store.ts';
 import { TRACE_BUDGET } from '../../viz/trace/model.ts';
 import {
   GraphNeighborsPayloadV1Schema,
+  type DashboardEnvelopeV1,
   type GraphNeighborsPayloadV1,
 } from '../../contracts/generated.ts';
 
@@ -89,29 +90,57 @@ interface TraceNeighborhood {
   readonly refetching: boolean;
 }
 
-/**
- * The focus's neighbourhood plus, for as many of its drawn neighbours as the
- * budget allows, theirs. Expansion is a second wave of independent reads, so a
- * neighbour that fails leaves a hole that gets COUNTED rather than one that
- * takes the surface down.
- */
+/** Only join independent graph requests when they name the same sealed graph. */
+export function sameGraphGeneration(a: DashboardEnvelopeV1<unknown>, b: DashboardEnvelopeV1<unknown>) {
+  return !!a.version.graph_version && a.version.graph_version === b.version.graph_version &&
+    a.scope.project_id === b.scope.project_id &&
+    [a, b].every(read => read.authorization.outcome === 'authorized' &&
+      read.freshness.state !== 'stale' && (read.domain_state === 'ready' || read.domain_state === 'partial'));
+}
+
+function checkedNeighbors(
+  result: EnvelopeResult<GraphNeighborsPayloadV1> | undefined,
+  focusId: string,
+  graph?: DashboardEnvelopeV1<unknown>,
+): EnvelopeResult<GraphNeighborsPayloadV1> | undefined {
+  if (result?.outcome !== 'envelope') return result;
+  const { envelope } = result;
+  if (envelope.authorization.outcome !== 'authorized') {
+    return { outcome: 'transport', state: envelope.authorization.outcome };
+  }
+  if (envelope.domain_state !== 'ready' && envelope.domain_state !== 'partial') {
+    return { outcome: 'transport', state: envelope.domain_state, detail: envelope.coverage.omission_reasons[0] };
+  }
+  if (envelope.payload.node_id !== focusId || envelope.freshness.state === 'stale' ||
+      (graph && !sameGraphGeneration(graph, envelope))) {
+    return { outcome: 'transport', state: 'stale', detail: 'The neighbours do not match the current symbol and graph generation.' };
+  }
+  return result;
+}
+
 /**
  * One symbol's hop-1 neighbourhood: the read the Cortex inspector lists callers
  * and callees from, and the root read Trace expands. Same key and URL, so a
  * symbol pinned in Cortex and then traced costs one request, not two.
  */
-export function useSymbolNeighbors(focusId: string, options?: { enabled?: boolean }) {
-  return useEnvelope(
+export function useSymbolNeighbors(focusId: string, options?: { enabled?: boolean; graph?: DashboardEnvelopeV1<unknown> }) {
+  const query = useEnvelope(
     ['graph', 'neighbors', focusId],
     neighborsUrl(focusId),
     GraphNeighborsPayloadV1Schema,
     { enabled: options?.enabled ?? true },
   );
+  return {
+    data: checkedNeighbors(query.data, focusId, options?.graph),
+    isPending: query.isPending,
+    isFetching: query.isFetching,
+    refetch: query.refetch,
+  };
 }
 
-export function useTraceNeighborhood(focusId: string): TraceNeighborhood {
+export function useTraceNeighborhood(focusId: string, graph?: DashboardEnvelopeV1<unknown>): TraceNeighborhood {
   const scope = useScope((s) => s.scope);
-  const root = useSymbolNeighbors(focusId);
+  const root = useSymbolNeighbors(focusId, { graph });
 
   const hop1 = useMemo<readonly string[]>(() => {
     const payload = envelopePayload(root.data);
@@ -137,12 +166,14 @@ export function useTraceNeighborhood(focusId: string): TraceNeighborhood {
 
   const expanded = useMemo(() => {
     const next = new Map<string, GraphNeighborsPayloadV1>();
+    if (root.data?.outcome !== 'envelope') return next;
+    const reference = root.data.envelope;
     hop1.forEach((id, index) => {
-      const payload = envelopePayload(expansions.data[index]);
+      const payload = envelopePayload(checkedNeighbors(expansions.data[index], id, reference));
       if (payload) next.set(id, payload);
     });
     return next;
-  }, [hop1, expansions.data]);
+  }, [hop1, expansions.data, root.data]);
 
   return {
     pending: root.isPending,

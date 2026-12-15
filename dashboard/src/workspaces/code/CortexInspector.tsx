@@ -59,7 +59,6 @@ import {
   diagnosticsForFile,
   displayName,
   groupNeighbors,
-  locationLabel,
   relationsBetween,
   strataForPath,
   type DistinctNeighbor,
@@ -67,6 +66,7 @@ import {
   type RelationSide,
   type StrataReading,
 } from './cortex.ts';
+import { editorLocation } from './instrumentGraph.ts';
 import { useIndexFreshness } from './IndexFreshness.tsx';
 import { useSymbolNeighbors } from './traceNeighborhood.ts';
 import type { TraceFocus } from './TraceView.tsx';
@@ -111,7 +111,8 @@ export function CortexInspector({
   onClose: () => void;
 }) {
   const subject = pinned ?? preview;
-  const neighbors = useSymbolNeighbors(pinned?.id ?? '', { enabled: pinned !== null });
+  const graphEnvelope = graphResult?.outcome === 'envelope' ? graphResult.envelope : undefined;
+  const neighbors = useSymbolNeighbors(pinned?.id ?? '', { enabled: pinned !== null, graph: graphEnvelope });
   const strata = useStructure<StrataMeasurementV1>(
     ['graph', 'strata'],
     `${BASE}/strata`,
@@ -141,7 +142,6 @@ export function CortexInspector({
                   neighbors.data.envelope.payload.limit,
                 ),
               };
-  const graphEnvelope = graphResult?.outcome === 'envelope' ? graphResult.envelope : undefined;
   const previewShown = preview !== null && preview.id !== pinned?.id;
   /** The symbol the actions and the diagnostics reading apply to. */
   const actionTarget = pinned ?? preview!;
@@ -322,7 +322,7 @@ function SymbolName({ node, tone }: { node: TraceFocus; tone: 'pinned' | 'previe
 }
 
 function IdentitySection({ node }: { node: TraceFocus }) {
-  const location = locationLabel(node);
+  const location = editorLocation(node);
   return (
     <Section label="identity">
       <dl className="grid grid-cols-[minmax(4.5rem,auto)_1fr] gap-x-3 gap-y-1 text-2xs">

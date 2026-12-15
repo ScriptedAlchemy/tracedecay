@@ -2,7 +2,7 @@ import { formatDurationMicros } from './CodeIndexPipeline.tsx';
 import { formatMicrosUtc } from '../../ui/format.ts';
 import type { SceneFrame } from '../../viz/scene/Stage.tsx';
 import {
-  EVIDENCE_SOURCES, coverageSentence, evidenceStateLabel, scopeCoverage, timelineModel,
+  EVIDENCE_SOURCES, coverageLabel, coverageSentence, evidenceStateLabel, scopeCoverage, timelineModel,
   type EvidenceSourceId, type EvidenceState, type EvidenceSummary,
 } from './evidence.ts';
 
@@ -182,7 +182,7 @@ function dial(frame: SceneFrame, r: number, source: EvidenceSummary, sources: Ev
   }
   const small = Math.min(15, Math.max(11, r * 0.06));
   print(ctx, names[source.id], 0, -r * 0.505, small * 1.32, '#d8f1f6', r * 0.91);
-  print(ctx, pct == null ? stateText(source) : `${pct}%`, 0, -r * 0.295,
+  print(ctx, pct == null ? stateText(source) : coverageLabel(pct), 0, -r * 0.295,
     pct == null ? r * 0.14 : r * 0.245, pct == null ? lamp(source) : aqua, 1.14 * r);
   print(ctx, pct == null ? 'No coverage ratio' : 'Coverage', 0, -r * 0.09, small, '#bdd9dd', 1.07 * r, 'center', true);
   trace(frame, r, sources, source.id);

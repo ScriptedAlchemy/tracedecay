@@ -148,6 +148,21 @@ describe("AutomationsPage scheduler bay", () => {
       ),
     ).toBeTruthy();
     expect(within(bay).getByText(/tracedecay wipe --stale --yes/)).toBeTruthy();
+    expect(within(bay).getByText("Scheduler run history unavailable")).toBeTruthy();
+    expect(screen.getByText("task readings unavailable")).toBeTruthy();
+    expect(screen.queryByText(/of 0 due now|of 0 scheduler tasks|0 of 0 tasks due/)).toBeNull();
+    expect(screen.queryByText(/no scheduler-triggered run is recorded/)).toBeNull();
+  });
+
+  it("keeps a manual run out of the last scheduler run column", async () => {
+    stubAutomation({
+      runs: runsBody([{ ...run("manual", { task: "skill_writer", status: "failed" }), trigger: "manual_cli" }]),
+    });
+    renderAutomations();
+    await screen.findByTestId("run-row-manual");
+    const writer = within(screen.getByTestId("task-row-skill_writer"));
+    expect(writer.getByText("none recorded")).toBeTruthy();
+    expect(writer.queryByText("failed")).toBeNull();
   });
 
   it("prints each scheduler task with its due flag, skip reason and last run", async () => {

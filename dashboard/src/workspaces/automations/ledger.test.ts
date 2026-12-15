@@ -218,6 +218,15 @@ describe('schedulerReading', () => {
 });
 
 describe('scheduler task readings', () => {
+  it('does not claim due counts or a completion without the matching evidence', () => {
+    expect(dueSummary([])).toBeNull();
+    const task = { task: 'memory_curator', due: false, skip_reason: null };
+    expect(observedSchedulerActivity([
+      { ...task, last_scheduler_run: ledgerRecord({ run_id: 'open', status: 'running', started_at: '10', completed_at: '20' }) },
+      { ...task, last_scheduler_run: ledgerRecord({ run_id: 'inverted', status: 'failed', started_at: '40', completed_at: '30' }) },
+    ])).toBeNull();
+  });
+
   it('reports the newest readable scheduler completion across tasks', () => {
     const tasks: AutomationTaskStatusV1[] = [
       { task: 'memory_curator', due: false, skip_reason: null, last_scheduler_run: null },

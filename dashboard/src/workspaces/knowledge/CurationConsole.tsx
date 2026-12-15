@@ -1,14 +1,21 @@
 /** Agent-managed curation control plus automation-owned run observability. */
-import type { AutomationOutcomesPayloadV1, AutomationRunsPayloadV1 } from "../../contracts/generated.ts";
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useSessionRefresh as useVisibleRefresh } from "../sessions/useSessionRefresh.ts";
+import type { AutomationOutcomesPayloadV1, AutomationRunRowV1, AutomationRunsPayloadV1 } from "../../contracts/generated.ts";
 import type { PayloadResult } from "../../data/query/payload.ts";
 import { useAutomaticCurator, useAutomationOutcomes, useAutomationRuns, type AutomaticCuratorReceipt, type AutomaticCuratorResult } from "../../data/query/automation.ts";
 import { PayloadBoundary } from "../../ui/ReadSection.tsx";
 import { Panel, Readout } from "../../ui/instrument.tsx";
 import { RunHistory } from "../automations/RunHistory.tsx";
 
-export function CurationConsole() {
+export function CurationConsole({ active = true }: { active?: boolean }) {
   const curator = useAutomaticCurator();
-  const outcomes = useAutomationOutcomes();
+  const runId = curator.data?.outcome === "started" ? curator.data.receipt.run_id : undefined;
+  const settled = useCuratorSettlement(runId, curator.submittedAt, active);
+  const outcomes = useAutomationOutcomes(active);
+  useVisibleRefresh(outcomes, active);
+  if (!active) return null;
 
   return (
     <div
@@ -18,12 +25,7 @@ export function CurationConsole() {
       className="flex h-full flex-col gap-3 overflow-auto p-3"
     >
       <Panel legend="Automatic memory curator" elevation="well">
-        <AutomaticCuratorControl
-          result={curator.data}
-          pending={curator.isPending}
-          writability={curator.writability}
-          run={() => curator.mutate()}
-        />
+        <AutomaticCuratorControl curator={curator} settled={settled} />
       </Panel>
       <Panel legend="Automatic run history" elevation="well">
         <RunHistory />
@@ -42,16 +44,13 @@ export function CurationConsole() {
 }
 
 function AutomaticCuratorControl({
-  result,
-  pending,
-  writability,
-  run,
+  curator,
+  settled,
 }: {
-  result: AutomaticCuratorResult | undefined;
-  pending: boolean;
-  writability: ReturnType<typeof useAutomaticCurator>["writability"];
-  run: () => void;
+  curator: ReturnType<typeof useAutomaticCurator>;
+  settled: AutomationRunRowV1 | undefined;
 }) {
+  const { data: result, isPending: pending, writability } = curator;
   const unavailableReason =
     writability.state === "writable" ? null : writability.reason;
   return (
@@ -65,7 +64,7 @@ function AutomaticCuratorControl({
         <button
           type="button"
           disabled={pending || unavailableReason !== null}
-          onClick={run}
+          onClick={() => curator.mutate()}
           className="border border-edge-strong bg-surface-2 px-2.5 py-1.5 text-2xs font-medium text-text-secondary disabled:cursor-not-allowed disabled:opacity-50"
         >
           {pending ? "Running automatic curator…" : "Run automatic curator now"}
@@ -81,19 +80,21 @@ function AutomaticCuratorControl({
           {unavailableReason}
         </p>
       ) : null}
-      {result ? <AutomaticCuratorSettlement result={result} /> : null}
+      {result ? <AutomaticCuratorSettlement result={result} settled={settled} /> : null}
     </div>
   );
 }
 
 function AutomaticCuratorSettlement({
   result,
+  settled,
 }: {
   result: AutomaticCuratorResult;
+  settled: AutomationRunRowV1 | undefined;
 }) {
   switch (result.outcome) {
     case "started":
-      return <StartedCuratorRun receipt={result.receipt} />;
+      return <StartedCuratorRun receipt={result.receipt} settled={settled} />;
     case "partial_effect": {
       const receipt = result.problem.problem.committed_receipt;
       if (receipt === null) {
@@ -134,6 +135,7 @@ function AutomaticCuratorSettlement({
 }
 
 const STARTED_RUN_POLL_MILLIS = 1_000;
+const FAST_POLL_WINDOW_MILLIS = 60_000;
 
 /** The started run's ledger row, or `undefined` while it is still running. */
 function settledRow(
@@ -148,17 +150,37 @@ function settledRow(
     : undefined;
 }
 
-/**
- * `fact_store_curate` answers when the run is admitted. The run settles on the
- * daemon; this follows its ledger row, the same read the run history renders,
- * until the row is terminal.
- */
-function StartedCuratorRun({ receipt }: { receipt: AutomaticCuratorReceipt }) {
+/** Keep following an admitted run across Knowledge tabs. A missing row in
+ * the bounded ledger cannot justify polling every second indefinitely. */
+function useCuratorSettlement(runId: string | undefined, submittedAt: number, active: boolean) {
+  const client = useQueryClient();
+  const [terminal, setTerminal] = useState<AutomationRunRowV1>();
+  const settled = terminal?.run_id === runId ? terminal : undefined;
+  const waiting = runId !== undefined && settled === undefined;
   const runs = useAutomationRuns({
+    enabled: active || waiting,
     refetchInterval: (latest) =>
-      settledRow(latest, receipt.run_id) === undefined ? STARTED_RUN_POLL_MILLIS : false,
+      waiting && Date.now() - submittedAt < FAST_POLL_WINDOW_MILLIS && latest?.outcome === "ok" &&
+      settledRow(latest, runId) === undefined ? STARTED_RUN_POLL_MILLIS : false,
   });
-  const settled = settledRow(runs.data, receipt.run_id);
+  useVisibleRefresh(runs, active || waiting);
+  useEffect(() => {
+    if (!waiting) return;
+    const row = settledRow(runs.data, runId);
+    if (!row) return;
+    setTerminal(row);
+    if (row.accepted_count <= 0) return;
+    void client.invalidateQueries({ queryKey: ["memory"] });
+    void client.invalidateQueries({ queryKey: ["automation", "outcomes"] });
+    void client.invalidateQueries({ queryKey: ["automation", "automatic-fact-receipts"] });
+  }, [client, waiting, runs.data, runId]);
+  return settled;
+}
+
+function StartedCuratorRun({ receipt, settled }: {
+  receipt: AutomaticCuratorReceipt;
+  settled: AutomationRunRowV1 | undefined;
+}) {
   if (settled === undefined) {
     return (
       <p role="status" className="text-2xs leading-relaxed text-text-secondary">

@@ -289,8 +289,9 @@ export function observedSchedulerActivity(
   for (const task of tasks) {
     const run = task.last_scheduler_run;
     if (run == null) continue;
-    const completedAt = epochSeconds(run.completed_at);
-    if (completedAt === null) continue;
+    const timing = runTiming(run);
+    if (timing.kind !== 'measured') continue;
+    const { completedAt } = timing;
     if (newest === null || completedAt > newest.completedAt) {
       newest = { runId: run.run_id, task: task.task, completedAt };
     }
@@ -306,7 +307,9 @@ interface DueSummary {
 
 /** How many scheduler tasks the daemon marked due right now, and how many it
  * gave a skip reason. A task can be neither (not due, no reason recorded). */
-export function dueSummary(tasks: readonly AutomationTaskStatusV1[]): DueSummary {
+export function dueSummary(tasks: readonly AutomationTaskStatusV1[]): DueSummary | null {
+  // A reset refusal returns no task readings, including no due flags.
+  if (tasks.length === 0) return null;
   let due = 0;
   let skipped = 0;
   for (const task of tasks) {

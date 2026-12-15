@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import type { Plot } from './Repository.tsx';
 import { estate } from './estate.ts';
-import { fileStreet } from './fileStreet.ts';
+import { fileStreet } from '../../../../../stories/bramblewick/streetPreview.ts';
 import { FLOOR } from './folderComplex.ts';
 import { dispose } from './models.ts';
 import { sharedSurface } from './surfaces.ts';
@@ -76,7 +76,6 @@ vi.mock('./paint.ts', async (importOriginal) => {
       };
     },
     leaves: () => new T.Texture(),
-    shingles: () => new T.Texture(),
     skyline: () => new T.Texture(),
   };
 });

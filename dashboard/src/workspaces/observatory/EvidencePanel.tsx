@@ -2,7 +2,8 @@ import type { KeyboardEvent, ReactNode } from 'react';
 import { cn } from '../../ui/cn.ts';
 import { Corners } from '../../ui/instrument.tsx';
 import {
-  coveragePercent,
+  coverageLabel,
+  scopeCoverage,
   evidenceStateLabel,
   evidenceTone,
   type EvidenceSourceId,
@@ -53,8 +54,10 @@ export function EvidenceChip({
 /** Coverage as the header prints it: a percent only when the authority gave
  * both figures; otherwise the completeness word or a stated absence. */
 function coverageLegend(summary: EvidenceSummary): string {
-  const percent = coveragePercent(summary.coverage);
-  if (percent != null) return `coverage ${percent}%`;
+  const percent = scopeCoverage(summary);
+  if (percent != null) return `coverage ${coverageLabel(percent)}`;
+  if (summary.state === 'unavailable' || summary.state === 'failed' || summary.state === 'denied' ||
+      summary.state === 'restricted') return 'coverage unavailable';
   if (summary.coverage) return `coverage ${summary.coverage.completeness}`;
   return 'coverage absent';
 }
