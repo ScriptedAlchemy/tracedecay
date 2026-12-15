@@ -79,6 +79,10 @@ function install({ scope, threads, request }) {
       log.inputAt = e.timeStamp;
     }, true);
   }
+  log.requestPath = [];
+  addEventListener('focusin', ({ target }) => {
+    if (log.eventAt && !log.clickAt) log.requestPath.push(target.getAttribute('aria-label') || target.textContent.trim());
+  });
   addEventListener('click', e => { log.clickAt = performance.now(); }, true);
   let revision = 1;
   const client = {
@@ -176,28 +180,21 @@ async function exercise(page, cdp, result, native) {
   await page.waitForFunction(native => window.log.draws && (!native ||
     window.log.reads.some(r => r.localId === 'checkout-map')), native);
   result.mountToDrawMs = await page.evaluate(() => window.log.frames[0] - window.log.mountAt);
-  assert.equal((await button('Agents').textContent()).trim(), 'Agents ' + size);
+  assert.equal((await button('Residents').textContent()).trim(), 'Residents ' + size);
   assert.equal((await requests.textContent()).trim(), 'Requests ' + initial);
   result.scene = await canvas.evaluate(node => {
     const gl = node.getContext('webgl2');
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     return { ...node.dataset, renderer: gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) };
   });
-  result.counts = await page.locator('.td-town-map-counts').textContent();
-  const detail = Number(result.scene.detail);
-  const rest = result.scene.level === 'home' ? 'outside view' : 'folded';
-  assert.ok(detail >= 0 && detail <= Math.min(16, size), result.counts);
-  assert.equal(result.counts, detail + ' visible · ' + (size - detail) + ' ' + rest + ' · 0 omitted');
-  if (size >= 50) assert.ok(['street', 'district'].includes(result.scene.level), 'expected grouped view');
+  function checkDetail(scene) {
+    const detail = Number(scene.detail);
+    assert.ok(detail >= 0 && detail <= Math.min(16, size), 'unexpected resident detail count ' + detail);
+    return detail;
+  }
+  checkDetail(result.scene);
   result.individualLabel = await page.locator('.td-town-label').getByText('Resident ' + size, { exact: true }).isVisible();
 
-  if (size >= 50) {
-    const streets = page.locator('.td-streets-row button');
-    assert.ok(await streets.count() > 0, 'missing street directory');
-    const titles = await streets.evaluateAll(nodes => nodes.map(node => node.title));
-    result.outsideDirectoryPage = titles.every(title => !title.includes('Resident ' + size));
-    assert.ok(result.outsideDirectoryPage, 'target already present on current directory page');
-  }
   result.phase = 'arrival';
   await page.evaluate(() => window.change(true));
   result.emitted = true;
@@ -211,10 +208,10 @@ async function exercise(page, cdp, result, native) {
   }, initial + 1);
   result.phase = 'open';
   await activate(page, cdp, requests, result);
-  const tabsToRequests = result.tabs;
+  result.tabsToRequests = result.tabs;
   await open.waitFor();
   if (!touch) {
-    assert.ok(tabsToRequests <= 5, 'Requests must be reachable within the display and HUD controls');
+    result.requestPath = await page.evaluate(() => window.log.requestPath);
     const attention = page.getByRole('heading', { name: 'Attention', exact: true });
     assert.ok(await attention.evaluate(node => node.matches(':focus')), 'Requests did not focus Attention');
     assert.deepEqual(await page.evaluate(() => window.log.opened), [], 'opening the drawer dispatched a request');
@@ -225,7 +222,7 @@ async function exercise(page, cdp, result, native) {
   await page.waitForFunction(() => window.log.opened.length);
   const { opened, eventAt, badgeAt, inputAt, clickAt, input, openAt, reads } = await page.evaluate(() => window.log);
   result.tabsToOpen = result.tabs;
-  if (!touch) assert.ok(result.tabsToOpen - tabsToRequests <= 2 * (initial + 1), 'Tab traversed controls outside the request list');
+  if (!touch) assert.ok(result.tabsToOpen - result.tabsToRequests <= 2 * (initial + 1), 'Tab traversed controls outside the request list');
   assert.deepEqual(opened, [{ kind: 'runtime-request', environmentId, threadId, requestId }]);
   assert.equal(input, touch ? 'touch' : 'Enter');
   const readAt = reads.find(r => r.localId === 'squad' && r.revision === 2 && r.state === 'ready').at;
@@ -246,6 +243,27 @@ async function exercise(page, cdp, result, native) {
   await activate(page, cdp, button('Close details'), result);
   await canvas.waitFor();
   if (native) await page.waitForFunction(() => window.log.reads.filter(r => r.localId === 'checkout-map').length >= 2);
+  // Inspect the directory after returning so Explore cannot change the initial Tab path.
+  result.phase = 'directory';
+  await activate(page, cdp, button('Explore'), result);
+  // Mount may have sampled an earlier frame of the camera's move to the current street.
+  await page.locator('.td-town-map-counts').waitFor();
+  result.directoryScene = await canvas.evaluate(node => ({
+    detail: node.dataset.detail, level: node.dataset.level,
+    counts: node.closest('.td-town').querySelector('.td-town-map-counts').textContent,
+  }));
+  result.counts = result.directoryScene.counts;
+  const detail = checkDetail(result.directoryScene);
+  const rest = result.directoryScene.level === 'home' ? 'outside view' : 'folded';
+  assert.equal(result.counts, detail + ' visible · ' + (size - detail) + ' ' + rest + ' · 0 omitted');
+  if (size >= 50) {
+    const streets = page.locator('.td-streets-row button');
+    assert.ok(await streets.count() > 0, 'missing street directory');
+    const titles = await streets.evaluateAll(nodes => nodes.map(node => node.title));
+    result.outsideDirectoryPage = titles.every(title => !title.includes('Resident ' + size));
+    assert.ok(result.outsideDirectoryPage, 'target already present on current directory page');
+  }
+  await activate(page, cdp, button('Explore'), result);
   result.phase = 'frames';
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await button('Resume animation').waitFor();
@@ -260,8 +278,11 @@ async function exercise(page, cdp, result, native) {
     }, before);
     result.zoomInputToDrawMs.push(await page.evaluate(() => window.log.frames.at(-1) - window.log.inputAt));
   }
-  result.phase = 'idle';
   await page.waitForFunction(() => performance.now() - window.log.frames.at(-1) >= 200);
+  // The initial camera follows the current resident. Reset frames the entire settlement.
+  result.resetLevel = await canvas.getAttribute('data-level');
+  if (size >= 50) assert.ok(['street', 'district'].includes(result.resetLevel), 'expected grouped view after reset');
+  result.phase = 'idle';
   const before = await sample(cdp);
   const n = await page.evaluate(() => window.log.frames.length);
   await delay(500);
@@ -295,6 +316,8 @@ async function exercise(page, cdp, result, native) {
   await dispose(canvas, page, 2);
   result.afterDisposeHeapBytes = (await sample(cdp)).JSHeapUsedSize;
   result.phase = 'disposed';
+  if (!touch) assert.ok(result.tabsToRequests <= 5,
+    'Requests must be reachable within the display and HUD controls, got ' + result.tabsToRequests + ' Tabs');
 }
 
 function machine() {
