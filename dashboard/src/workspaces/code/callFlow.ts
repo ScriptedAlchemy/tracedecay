@@ -20,6 +20,15 @@ export function callJunctions(graph: DenseGraph) {
     get(beam.from).outgoing.push(beam);
     if (beam.from !== beam.to) get(beam.to).incoming.push(beam);
   }
+  // A new index may emit the same edges in a different order. Keep
+  // sockets in source order rather than moving a target under the pointer.
+  const compare = (a: Beam['from'], b: Beam['from']) =>
+    (a.file_path ?? '').localeCompare(b.file_path ?? '') ||
+    (a.start_line ?? Infinity) - (b.start_line ?? Infinity) || a.id.localeCompare(b.id);
+  for (const junction of byId.values()) {
+    junction.incoming.sort((a,b) => compare(a.from,b.from));
+    junction.outgoing.sort((a,b) => compare(a.to,b.to));
+  }
   // Open on a through path if one exists. A recursive call is a single
   // outgoing site, never a second caller.
   function rank(j: Junction) {
