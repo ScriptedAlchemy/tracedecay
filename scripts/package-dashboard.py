@@ -24,14 +24,32 @@ FONT_LICENSES = {
 }
 
 
-def bundle_inventory(bundle: Path) -> set[str]:
+def bundle_inventory(bundle: Path, *, bazel_tree: bool) -> set[str]:
+    # A local Bazel sandbox projects the tree as one link per file. Remote
+    # actions can receive ordinary files instead. Never follow directory links
+    # or a projected file that redirects to another name or tree.
+    manifest = bundle / ASSET_MANIFEST
+    origin = None
+    if bazel_tree and manifest.is_symlink():
+        origin = manifest.readlink().parent.resolve(strict=True)
     files = set()
     for entry in bundle.rglob("*"):
         relative = entry.relative_to(bundle).as_posix()
-        if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
+        if entry.is_dir() and not entry.is_symlink():
+            continue
+        if not entry.is_file():
             raise ValueError(f"Unsupported dashboard bundle entry {relative}")
-        if entry.is_file():
-            files.add(relative)
+        if origin is not None:
+            expected = origin / relative
+            if (
+                not entry.is_symlink()
+                or entry.readlink() != expected
+                or entry.resolve(strict=True) != expected
+            ):
+                raise ValueError(f"Invalid Bazel dashboard input {relative}")
+        elif entry.is_symlink():
+            raise ValueError(f"Unsupported dashboard bundle entry {relative}")
+        files.add(relative)
     return files
 
 
@@ -42,11 +60,12 @@ def pack(
     font_dirs: list[Path] | None,
     *,
     directory: bool = False,
+    bazel_tree: bool = False,
 ) -> Path:
     if output.is_relative_to(bundle):
         raise ValueError("The package output must be outside the dashboard bundle")
 
-    actual = bundle_inventory(bundle)
+    actual = bundle_inventory(bundle, bazel_tree=bazel_tree)
     checker = Path(__file__).with_name("check-dashboard-bundle.py")
     digest = subprocess.check_output(
         [sys.executable, str(checker), str(bundle), "--print-digest"], text=True
@@ -134,7 +153,14 @@ def main() -> None:
         metavar=("ARCHIVO", "IBM_PLEX_SANS", "IBM_PLEX_MONO"),
         help="font package directories when not using the checkout's node_modules",
     )
-    parser.add_argument("--directory", action="store_true", help="stage an unpacked workspace package")
+    parser.add_argument(
+        "--directory", action="store_true", help="stage an unpacked workspace package"
+    )
+    parser.add_argument(
+        "--bazel-tree",
+        action="store_true",
+        help="accept a sandbox projection of one Bazel tree artifact",
+    )
     args = parser.parse_args()
     try:
         print(
@@ -144,6 +170,7 @@ def main() -> None:
                 args.output_dir.resolve(),
                 args.font_dirs,
                 directory=args.directory,
+                bazel_tree=args.bazel_tree,
             )
         )
     except subprocess.CalledProcessError as error:

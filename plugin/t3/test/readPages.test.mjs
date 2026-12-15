@@ -76,6 +76,16 @@ test('restarts from page zero after a conflict and never mixes revisions', async
   assert.equal(calls[2].knownRevision, undefined);
 });
 
+test('carries the replay window from the settled revision only', async () => {
+  const lastReplayGap = { afterSequence: 8, throughSequence: 15 };
+  const lost = page({ revision: 1, next: { revision: 1, afterKey: 'old' } });
+  lost.value.lastReplayGap = { afterSequence: 1, throughSequence: 5 };
+  const fresh = page({ revision: 2 });
+  fresh.value.lastReplayGap = lastReplayGap;
+  assert.deepEqual((await run([lost, pluginConflict(), fresh])).result.lastReplayGap, lastReplayGap);
+  assert.equal((await run([lost, pluginConflict(), page({ revision: 2 })])).result.lastReplayGap, undefined);
+});
+
 test('detects a response that changes revision without a transport conflict', async () => {
   const { result, calls } = await run([
     page({ revision: 1, threads: [thread('old')], next: { revision: 1 } }),

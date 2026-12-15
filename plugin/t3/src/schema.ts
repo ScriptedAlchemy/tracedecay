@@ -106,14 +106,20 @@ export const ThreadSummary = Schema.Struct({
 });
 export type ThreadSummary = typeof ThreadSummary.Type;
 
+const sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequence });
+export type ReplayGap = typeof ReplayGap.Type;
+
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,
   cursor: Schema.NullOr(Schema.String),
+  watermark: Schema.optionalKey(sequence),
+  lastReplayGap: Schema.optionalKey(ReplayGap),
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v33', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v34', hostApiVersion: '1',
 } as const;
 
 export const generationModels = defineFeatureOperation({
@@ -144,6 +150,7 @@ export const readSquad = defineFeatureOperation({
     revision: Schema.Int,
     state: Schema.Literals(['ready', 'updating', 'unchanged', 'retrying']),
     threads: Schema.Array(ThreadSummary),
+    lastReplayGap: Schema.optionalKey(ReplayGap),
     actorCount: Schema.optionalKey(Schema.Int),
     next: Schema.NullOr(FeatureProjectStorageCursor),
   }),

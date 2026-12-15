@@ -20,7 +20,7 @@ interface Options {
 }
 
 type Outcome =
-  | { status: 'complete'; revision: number; threads: ThreadSummary[]; truncated: boolean; actorCount?: number; attempts: number; pages: number }
+  | { status: 'complete'; revision: number; threads: ThreadSummary[]; truncated: boolean; actorCount?: number; lastReplayGap?: Page['lastReplayGap']; attempts: number; pages: number }
   | { status: 'unchanged'; revision: number }
   | { status: 'busy'; state: 'updating' | 'retrying' }
   | { status: 'cancelled' }
@@ -109,6 +109,7 @@ export async function readPages(options: Options): Promise<Outcome> {
       threads.push(...page.threads);
       if (next === null || pages >= maxPages)
         return { status: 'complete', revision, threads, truncated: next !== null, attempts, pages,
+          ...(page.lastReplayGap && { lastReplayGap: page.lastReplayGap }),
           ...(next && page.actorCount !== undefined && { actorCount: page.actorCount }) };
       visited.add(next.afterKey);
       input = { cursor: next };
