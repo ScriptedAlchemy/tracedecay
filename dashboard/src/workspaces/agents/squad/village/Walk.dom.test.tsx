@@ -30,7 +30,7 @@ function mount(start = streets) {
       frames.clear();
       callbacks.forEach((fn) => fn(time));
     });
-  const graphics = { overview: vi.fn(), step: vi.fn(() => 0), cast: vi.fn() };
+  const graphics = { release: vi.fn(), step: vi.fn(() => 0), cast: vi.fn() };
   const bookmark: WalkBookmark = {};
   const visit = vi.fn();
   const props = {
@@ -69,9 +69,9 @@ it('releases the scene on unmount even when no footpaths were available', () => 
   expect(bookmark.pose).toBeUndefined();
   fireEvent.keyDown(region, { key: 'ArrowUp' });
   expect(frames.size).toBe(0);
-  expect(graphics.overview).not.toHaveBeenCalled();
+  expect(graphics.release).not.toHaveBeenCalled();
   unmount();
-  expect(graphics.overview).toHaveBeenCalledOnce();
+  expect(graphics.release).toHaveBeenCalledOnce();
 });
 
 it('shows code warnings for the entry at the footpath and gate, then clears them on refresh', () => {
@@ -98,7 +98,7 @@ it('switches between the harbor and overlook without moving and returns to the s
   const overlook = screen.getByRole('button', { name: 'Overlook' });
   fireEvent.click(harbor);
   expect(harbor.getAttribute('aria-pressed')).toBe('true');
-  expect(graphics.step).toHaveBeenLastCalledWith(start, 0, { view: 'harbor', yaw: 0, pitch: 0 });
+  expect(graphics.step).toHaveBeenLastCalledWith(start, 0, { view: 'harbor', yaw: 0, pitch: 0 }, false);
   fireEvent.click(overlook);
   expect(bookmark.look?.view).toBe('overlook');
   expect(bookmark.pose).toBe(start);
@@ -227,7 +227,7 @@ it('keeps a held arrow moving on a refreshed road without switching to the overv
   rerender(<><GuidedWalk {...props} plots={[...plots].reverse()} start={() => streets().reverse()} /><input /></>);
   step(performance.now() + 60);
   expect(bookmark.pose!.distance).toBeGreaterThan(start);
-  expect(graphics.overview).not.toHaveBeenCalled();
+  expect(graphics.release).not.toHaveBeenCalled();
   fireEvent.keyUp(region, { key: 'ArrowUp' });
 });
 

@@ -4,8 +4,10 @@ import type { Operation } from '../model.ts';
 import type * as paint from './paint.ts';
 import type { Resident } from './residents.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
-import { addressOf, lots } from './geography.ts';
-import * as terrain from './landscape.ts';
+import { districtPlaces, districtRoute, streetStyle } from './coastalDistrict.ts';
+import { coastalScene } from './coastalScene.ts';
+import { coastalRoute } from './coastalRoutes.ts';
+import { group, dispose } from './models.ts';
 import { mountWorld } from './world.ts';
 
 const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; camera: T.Camera }>());
@@ -23,6 +25,7 @@ vi.mock('three', async (importOriginal) => {
       constructor({ canvas }: { canvas: HTMLCanvasElement }) {
         this.canvas = canvas;
       }
+      get domElement() { return this.canvas; }
       getContext = () => ({
         getExtension: () => adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
         getParameter: () => adapter,
@@ -47,7 +50,7 @@ vi.mock('./paint.ts', async (importOriginal) => {
     ...original,
     paper: (_width: number, _height: number, seed: number) => ({
       c: {
-        save() {}, restore() {}, setTransform() {}, resetTransform() {}, rect() {}, strokeRect() {}, clip() {},
+        save() {}, restore() {}, arc() {}, rotate() {}, roundRect() {}, setLineDash() {}, setTransform() {}, resetTransform() {}, rect() {}, strokeRect() {}, clip() {},
         bezierCurveTo() {}, ellipse() {}, fillRect() {}, translate() {}, scale() {}, stroke() {}, beginPath() {},
         moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {}, fill() {}, fillText() {},
         createLinearGradient: gradient, createRadialGradient: gradient,
@@ -72,6 +75,8 @@ beforeEach(() => {
   frames = [];
   hidden = false;
   rendered.clear();
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  vi.stubGlobal('Path2D', class { lineTo() {} moveTo() {} closePath() {} quadraticCurveTo() {} });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
   vi.stubGlobal('cancelAnimationFrame', () => {});
   vi.stubGlobal('ResizeObserver', class {
@@ -121,8 +126,19 @@ function mount() {
 }
 
 function world(row: Resident, options: Options = {}) {
-  vi.spyOn(terrain, 'landscape').mockImplementation(() => new T.Group());
   const { canvas, scene } = mount();
+  const view = new T.Scene();
+  const camera = new T.PerspectiveCamera(50, 4 / 3, .055, 145);
+  const surface = scene.streets(() => {
+    surface.map.frame(camera, 'library', now, false, new Map(), new Map());
+    surface.renderer.render(view, camera);
+  });
+  mounted.push({ close() { dispose(view); } });
+  surface.map.attach(group(view));
+  const road = coastalRoute('library');
+  const gate = road.position({ path: road.path, distance: road.length, side: 0, facing: 1 });
+  surface.map.plan(new Map([[road.path, gate]]), new Map([[row.actor.id, road.path]]));
+  surface.map.position(camera, gate.at, true);
   const update = (next: Resident, { id = null, paused = false }: Options = {}) => {
     const replay = next.recorded ? { moment: { time: 0, records: [] }, reducedMotion: true } : undefined;
     scene.update([[next]], id, false, paused, false, new Map(), null, replay);
@@ -188,33 +204,6 @@ function alongside(subject: ReturnType<typeof world>, control: ReturnType<typeof
   }
 }
 
-it('builds only the current overview when a street returns the canvas', () => {
-  const terrainFor = vi.spyOn(terrain, 'landscape').mockImplementation(() => new T.Group());
-  const { scene } = mount();
-  const show = (lot: number) =>
-    scene.update([[{ ...lead(), lot }]], null, false, true, false, new Map(), null);
-  show(0);
-  const street = scene.streets(vi.fn());
-  show(2);
-  step();
-  expect(terrainFor).not.toHaveBeenCalled();
-  street.release();
-  step(2);
-  expect(terrainFor).toHaveBeenCalledOnce();
-  expect(terrainFor.mock.calls[0]![0]).toHaveLength(3);
-  const first = terrainFor.mock.results[0]!.value as T.Group;
-  expect(first.parent).not.toBeNull();
-  show(2);
-  step();
-  expect(terrainFor).toHaveBeenCalledOnce();
-  show(3);
-  show(4);
-  step(2);
-  expect(first.parent).toBeNull();
-  expect(terrainFor).toHaveBeenCalledTimes(2);
-  expect(terrainFor.mock.calls[1]![0]).toHaveLength(5);
-});
-
 it('leaves room for input after a slow draw and resumes with the latest activity', () => {
   const subject = world(lead('file_search'));
   step();
@@ -267,23 +256,14 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
   canvas.remove();
 });
 
-it('projects resident controls before building terrain on a software renderer', () => {
+it('leaves the software warmup paints free for input before the first shared frame', () => {
   adapter = 'SwiftShader';
   vi.spyOn(performance, 'now').mockImplementation(() => now);
-  const landscape = vi.spyOn(terrain, 'landscape').mockImplementation(() => new T.Group());
-  const { scene, show, canvas } = mount();
-  scene.update([[lead()]], null, false, true, false, new Map(), null);
+  const subject = world(lead());
   step(2);
-  expect(show).toHaveBeenCalledWith(expect.objectContaining({
-    tags: expect.arrayContaining([expect.objectContaining({ key: 'lead' })]),
-  }));
-  expect(landscape).not.toHaveBeenCalled();
-  expect(rendered.has(canvas)).toBe(false);
-  expect(canvas.dataset.level).toBeUndefined();
+  expect(rendered.size).toBe(0);
   step();
-  expect(landscape).toHaveBeenCalledOnce();
-  expect(rendered.has(canvas)).toBe(true);
-  expect(canvas.dataset.level).toBe('home');
+  expect(subject.resident.userData.actorId).toBe('lead');
 });
 
 it('allows input between slow software frames and coalesces pending street draws', () => {
@@ -475,108 +455,135 @@ it('walks a travelling resident back to the yard when it is selected', () => {
   expect(largestStride([before, ...trace(subject, 40)])).toBeLessThan(walkingStride);
 });
 
-it('uses the shipped street geometry for nearby residents and retains it through a change of work', async () => {
+it('picks a grouped request and frames its occupied door even when the survey continues far inland', () => {
+  const { scene, canvas, show, walk } = mount();
+  const rows = Array.from({ length: 14 }, (_, i) => {
+    const row = lead();
+    const id = 'resident-' + i;
+    return { ...row, actor: { ...row.actor, id, threadId: id }, district: id, requests: i === 5 ? 1 : 0 };
+  });
+  const homes = rows.map(({ actor }, slot) => ({
+    id: actor.id, slot, label: actor.name, style: 'library' as const,
+  }));
+  const roads = [coastalRoute('hall'), ...districtPlaces([], undefined, 0, homes).map(districtRoute)];
+  const gates = new Map(roads.map(road => [road.path,
+    road.position({ path: road.path, distance: road.length, side: 0, facing: 1 })]));
+  const camera = new T.PerspectiveCamera(50, 4 / 3, .055, 145);
+  const surface = scene.streets(() => surface.map.frame(camera, 'hall', now, false, new Map(), new Map()));
+  surface.map.plan(gates, new Map(rows.map(({ actor }) => [actor.id, actor.id])));
+  surface.map.position(camera, new T.Vector3(), true);
+  const streets = rows.map(row => [row]);
+  const selected = homes[5]!.id;
+  scene.update(streets, null, false, true, false, new Map(), null);
+  step();
+  expect(canvas.dataset.level).toBe('district');
+  const pin = show.mock.lastCall![0].tags.find((p: { key: string }) => p.key === 'street:5');
+  expect(pin).toBeDefined();
+  canvas.setPointerCapture = vi.fn();
+  const event = { button: 0, pointerId: 1, clientX: pin.x, clientY: pin.y } as PointerEvent;
+  canvas.onpointerdown!(event);
+  canvas.onpointerup!(event);
+  expect(walk).toHaveBeenCalledWith(5, true);
+  scene.visit(5, true);
+  step();
+  const gate = gates.get(selected)!.at;
+  expect(scene.viewpoint()).toMatchObject({ x: gate.x, z: gate.z });
+  expect(canvas.dataset.level).toBe('home');
+  scene.update(streets, selected, false, true, false, new Map(), null);
+  step();
+  const label = () => show.mock.lastCall![0].tags.find((p: { key: string }) => p.key === selected);
+  const initial = label().y;
+  scene.zoom(1.25);
+  step();
+  expect(initial - label().y).toBeGreaterThan(5);
+});
+
+it('pulls the same lens above a surveyed gate and lands at the exact pose without replacing a mesh or boat', async () => {
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const bytes = await geometryBytes('streets');
   const fetchAsset = vi.fn(async () => new Response(bytes));
   vi.stubGlobal('fetch', fetchAsset);
-  const subject = world(lead('file_search'));
-  step();
-  expect(fetchAsset).toHaveBeenCalledOnce();
-  const buildingMeshes = () => {
-    const meshes = new Set<T.BufferGeometry>();
-    subject.view.traverse(part => {
-      if (part instanceof T.Mesh && part.geometry.getAttribute('color') && part.geometry.userData.shared)
-        meshes.add(part.geometry);
-    });
-    return meshes;
-  };
-  await vi.waitFor(() => {
-    step();
-    expect(buildingMeshes().size).toBeGreaterThanOrEqual(7);
-  });
-  const before = buildingMeshes();
-  const released = vi.fn();
-  for (const geometry of before) geometry.addEventListener('dispose', released);
-  subject.update(lead('test'));
-  step();
-  expect(buildingMeshes()).toEqual(before);
-  expect(released).not.toHaveBeenCalled();
-  expect(fetchAsset).toHaveBeenCalledOnce();
-  mounted.pop()!.close();
-  expect(released).toHaveBeenCalledTimes(before.size);
-});
-
-it('frames a sparse street around the occupied doorstep when paging to the current thread', () => {
+  const { scene: world, canvas, show } = mount();
+  const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
+  const entries = ['src/worker.ts', 'src/app.tsx'].map(path =>
+    ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));
+  const sites = districtPlaces([], { checkoutId: 'local', total: 2, entries, largest: [] });
+  const road = districtRoute(sites[0]!);
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict(sites, [], front, new Map([['lead', road.path]]));
   const row = lead('test');
-  const other = { ...row, actor: { ...row.actor, id: 'other', threadId: 'other-thread' } };
-  const subject = world(other);
-  subject.scene.update([[other], [row]], null, false, false, false, new Map(), null);
-  subject.scene.visit(1);
+  const issue = { kind: 'issue' as const, id: 'issue-1', key: '#1', scope: 'local', title: 'Help' };
+  const places = new Map([[issue.id, { item: issue, residents: [row.actor] }]]);
+  world.update([[row]], null, false, false, false, places, null);
+  coast.cast([]);
+  coast.moor([{ id: 'pr-3', label: 'PR #3', state: 'open', scale: 1 }]);
+  const pose = { path: road.path, distance: road.length - .005, side: .008, facing: -1 } as const;
+  const look = { yaw: .18, pitch: -.05 };
+  coast.position(pose, 0, look);
+  step();
+  expect(await surface.kit.load()).toBeDefined();
+  step(2);
+  const { scene, camera } = rendered.get(canvas)!;
+  const walker = scene.getObjectByName('actor')!;
+  const door = scene.getObjectByName(road.path)!;
+  const building = door.getObjectByName(streetStyle(sites[0]!))!;
+  const hull = () => {
+    let found: T.Object3D | undefined;
+    scene.traverse(part => { if (part.userData.workId === 'pr-3') found = part; });
+    return found;
+  };
+  const vessel = hull();
+  expect(vessel).toBeDefined();
+  const planter = scene.getObjectByName('blossom')!.parent!;
+  expect(planter.userData.workId).toBe(issue.id);
+  expect(planter.position.distanceTo(walker.position)).toBeLessThan(1.5);
+  const mesh = building.getObjectByProperty('isMesh', true) as T.Mesh;
+  const disposed = vi.fn();
+  mesh.geometry.addEventListener('dispose', disposed);
+  const before = camera.matrixWorld.clone(), projection = camera.projectionMatrix.clone();
+  const feet = walker.matrixWorld.clone();
+  expect(walker.position).toEqual(road.position(pose).at);
+  coast.position(pose, 0, look, true);
+  surface.wake();
+  step(2);
+  const middle = camera.position.y;
+  expect(middle).toBeGreaterThan(before.elements[13]!);
+  step(6);
+  expect(camera.position.y).toBeGreaterThan(middle);
+  expect(canvas.dataset.view).toBe('map');
+  expect(rendered.get(canvas)!.scene).toBe(scene);
+  expect(rendered.get(canvas)!.camera).toBe(camera);
+  expect(door.parent).toBe(scene);
+  expect(door.getObjectByName(streetStyle(sites[0]!))).toBe(building);
+  expect(hull()).toBe(vessel);
+  expect(scene.getObjectByName('blossom')!.parent).toBe(planter);
+  expect(walker.matrixWorld).toEqual(feet);
+  const gate = road.position({ ...pose, distance: road.length, side: 0 }).at;
+  const p = gate.clone().add(new T.Vector3(0, .1, 0)).project(camera);
+  expect(show.mock.lastCall![0].tags).toContainEqual({
+    key: 'gate:' + road.path, x: Math.round((1 + p.x) * 400), y: Math.round((1 - p.y) * 300),
+  });
+  world.zoom(1.25);
+  step();
+  world.update([[lead('file_change')]], null, false, false, false, new Map(), null);
+  step();
+  expect(planter.parent).toBeNull();
+  coast.position(pose, 0, look);
+  surface.wake();
   step(8);
-  const { x, z, width } = subject.scene.viewpoint();
-  const { house, at } = addressOf(row, lots(2)[1]!);
-  expect(x).toBeCloseTo((house.x + at.x) / 2);
-  expect(z).toBeCloseTo((house.z + at.z) / 2);
-  expect(width).toBeLessThan(20);
-});
-
-it('keeps district and street picks on occupied lots across the same resident landscape', () => {
-  vi.stubGlobal('Path2D', class { lineTo() {} });
-  const { canvas, scene, walk } = mount();
-  canvas.setPointerCapture = () => {};
-  walk.mockImplementation(scene.visit);
-  const row = lead();
-  const street = (lot: number, district: string, requests = 0) => [{
-    ...row, lot, district, requests,
-    actor: { ...row.actor, id: 'resident-' + lot, threadId: 'thread-' + lot },
-  }];
-  // The two central streets share a district across the river. Only the second has a request.
-  const streets = [street(30, 'north'), street(1, 'center'), street(0, 'center', 1), street(42, 'south')];
-  scene.update(streets, null, false, true, false, new Map(), null);
-  scene.reset();
-  step();
-  const { scene: view, camera } = rendered.get(canvas)!;
-  const garden = view.getObjectByName('agent-hub-garden')!;
-  const centers = lots(43);
-  function pickRequest(lot: number) {
-    expect(garden.parent).toBe(view);
-    expect(garden.visible).toBe(true);
-    expect(canvas.dataset.detail).toBe('0');
-    const lanterns: T.Object3D[] = [];
-    view.traverseVisible(part => {
-      if (part.name === 'request-lantern') lanterns.push(part);
-    });
-    expect(lanterns).toHaveLength(1);
-    const lantern = lanterns[0]!;
-    expect(lantern.parent!.getWorldPosition(new T.Vector3())).toEqual(centers[lot]);
-    const point = lantern.getWorldPosition(new T.Vector3()).project(camera);
-    const tap = { pointerId: 1, button: 0, clientX: (1 + point.x) * 400, clientY: (1 - point.y) * 300 };
-    const calls = walk.mock.calls.length;
-    canvas.dispatchEvent(new PointerEvent('pointerdown', { ...tap, clientX: tap.clientX + 30 }));
-    canvas.dispatchEvent(new PointerEvent('pointerup', tap));
-    expect(walk).toHaveBeenCalledTimes(calls);
-    canvas.dispatchEvent(new PointerEvent('pointerdown', tap));
-    canvas.dispatchEvent(new PointerEvent('pointerup', tap));
-  }
-  expect(canvas.dataset.level).toBe('district');
-  for (const [resident] of streets) {
-    const edge = centers[resident!.lot]!.clone().project(camera);
-    expect(Math.max(Math.abs(edge.x), Math.abs(edge.y))).toBeLessThan(1);
-  }
-  pickRequest(1);
-  expect(walk).toHaveBeenLastCalledWith(1, true);
-  step();
-  expect(canvas.dataset.level).toBe('street');
-  pickRequest(0);
-  expect(walk).toHaveBeenLastCalledWith(2, false);
-  step();
-  expect(canvas.dataset.level).toBe('home');
-  expect(garden.visible).toBe(true);
-  const { house, at } = addressOf(streets[2]![0]!, centers[0]!);
-  expect(scene.viewpoint().x).toBeCloseTo((house.x + at.x) / 2);
-  expect(scene.viewpoint().z).toBeCloseTo((house.z + at.z) / 2);
-  scene.reset();
-  step();
-  pickRequest(1);
-  expect(walk).toHaveBeenCalledTimes(3);
+  expect(canvas.dataset.view).toBe('walk');
+  expect(rendered.get(canvas)!.camera).toBe(camera);
+  expect(camera.matrixWorld).toEqual(before);
+  expect(camera.projectionMatrix).toEqual(projection);
+  expect(walker.matrixWorld).toEqual(feet);
+  expect(hull()).toBe(vessel);
+  expect(scene.getObjectByName(road.path)).toBe(door);
+  expect(fetchAsset).toHaveBeenCalledOnce();
+  expect(disposed).not.toHaveBeenCalled();
+  mounted.pop()!.close();
+  mounted.pop()!.close();
+  expect(disposed).toHaveBeenCalledOnce();
 });

@@ -2,28 +2,31 @@ import type { Vector3, Group } from 'three';
 import { squadHash } from '../layout.ts';
 import type { Checkout, PullRequest } from '../model.ts';
 import { boatDesign, riverboat } from './crafts.ts';
-import { batch, dispose, group } from './models.ts';
+import { batch, box, dispose, group } from './models.ts';
+import { weather } from './overgrowth.ts';
+import { boatWear, type Wear } from './wear.ts';
 import type { Resident } from './residents.ts';
 import { boatScales, boatState, destinations, workName, workScope } from './work.ts';
 
-export type Vessel = { id: string; state: ReturnType<typeof boatState>; label: string; scale: number };
+export type Vessel = { id: string; state: ReturnType<typeof boatState>; label: string; scale: number; wear?: Wear; layer?: number | undefined };
 
 export const capacity = 3;
 export type Berth = { readonly position: Vector3; readonly yaw: number; readonly scale: number };
 
-export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'>,
+export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined,
   visiting?: string): Vessel[] {
   const work = destinations([people]);
   const scale = boatScales(work.values());
   const items = [...work.values()].filter(({ residents }) => residents.some(actor =>
-    actor.threadId && actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch)).map(d => d.item)
+    actor.threadId && (!checkout || actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch))).map(d => d.item)
     .filter((item): item is PullRequest => item.kind === 'pr')
     .sort((a, b) => Number(b.id === visiting) - Number(a.id === visiting) ||
       Number(b.snapshot?.state === 'open') - Number(a.snapshot?.state === 'open') ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const names = new Map<string, number>();
   for (const item of items) names.set(item.key, (names.get(item.key) ?? 0) + 1);
-  return items.map(item => ({ id: item.id, state: boatState(item),
+  return items.map(item => ({ id: item.id, state: boatState(item), wear: boatWear(item).level,
+    layer: item.stack?.layers.find(l => l.id === item.id)?.position,
     label: names.get(item.key)! > 1 ? workName(item) + ' · ' + workScope(item) : workName(item),
     scale: scale(item.id) }));
 }
@@ -62,6 +65,16 @@ export function harbor(parent: Group, berths: readonly Berth[]) {
       const stamp = squadHash(vessel.id);
       const boat = riverboat(flotilla, vessel.state, stamp, vessel.label, boatDesign(stamp));
       boat.userData.workId = vessel.id;
+      weather(boat, vessel.wear ?? 0, 'boat');
+      // Mark verified stack layers beneath the pennant, within the measured
+      // rigging envelope. Another mast above it would hit the bridge.
+      if (vessel.layer) {
+        const mast = boat.getObjectByName('pennant')!;
+        const ribbons = group(mast, 0, -.34, 0);
+        ribbons.name = 'stack-ribbons';
+        for (let i = 0; i < Math.min(vessel.layer, 4); i++)
+          box(ribbons, '!#9582ff', .18, -.085 * i, 0, .36, .055, .024);
+      }
       boat.position.copy(berth.position);
       boat.rotation.y = berth.yaw;
       boat.scale.setScalar(vessel.scale * berth.scale);

@@ -278,9 +278,16 @@ test('emitted workspace panel retries an uncertain decision with its original co
       assert.deepEqual(await page.evaluate(() => window.reads.find(r => r.operation === 'checkout-graph').scope),
         { environmentId: 'env', projectId: 'project', threadId: 'thread' });
       assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
-      // The same address is reachable on foot from the project root.
+      // Map keeps the current address. Walk out through the hall to revisit it from the root.
       await button('Map overview').click();
+      await page.locator('.td-town canvas[data-view="map"]').waitFor();
       await button('Walk Bramblewick').click();
+      await zone('Gate').waitFor();
+      assert.deepEqual(await address(), ['path', 'one', 'src/lib.rs']);
+      await button('Return to square').click();
+      await footpath.selectOption('hall');
+      await button('Go to gate').click();
+      await button('Parent folder').click();
       await footpath.getByRole('option', {name:'Guild hall · Project root'}).waitFor({state:'attached'});
       await walkTo('src');
       await button('Enter folder').click();

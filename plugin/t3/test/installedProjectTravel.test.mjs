@@ -215,7 +215,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       });
       const install = () => page.evaluate(() => {
         const disposed = new Set();
-        let frame, lens;
+        let frame, rendered;
         window.__THREE_DEVTOOLS__ = new EventTarget();
         window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
           if (!scene.isScene) return;
@@ -224,22 +224,27 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             after.call(this, renderer, world, camera);
             if (camera.isPerspectiveCamera && renderer.domElement.isConnected) {
               frame = scene;
-              lens = camera;
-              if (window.crossingFrames) {
-                const pose = window.renderedWalker();
-                if (pose) window.crossingFrames.push(pose);
-              }
+              // A key event can already have moved the actor and lens while
+              // the next GPU submission waits. Compare one completed draw.
+              const actor = scene.getObjectByName('actor');
+              rendered = actor && {
+                scene: scene.id, actor: actor.id, matrix: actor.matrixWorld.toArray(),
+                feet: actor.position.clone().setFromMatrixPosition(actor.matrixWorld).project(camera).toArray(),
+                eye: camera.position.toArray(), camera: camera.id,
+                world: camera.matrixWorld.toArray(), projection: camera.projectionMatrix.toArray(),
+              };
+              if (rendered && window.crossingFrames) window.crossingFrames.push(rendered);
             }
           };
         });
-        window.renderedWalker = () => {
-          const actor = frame?.getObjectByName('actor');
-          if (!actor || disposed.has(frame.id)) return;
-          const matrix = actor.matrixWorld.toArray();
-          const feet = actor.position.clone().setFromMatrixPosition(actor.matrixWorld).project(lens);
-          return { scene: frame.id, actor: actor.id, matrix, feet: feet.toArray(), eye: lens.position.toArray() };
-        };
+        window.renderedWalker = () => rendered && !disposed.has(rendered.scene) ? rendered : undefined;
         window.hasDoor = key => !!frame?.getObjectByName(key);
+        window.renderedGate = key => {
+          const building = frame?.getObjectByName(key);
+          const sign = building?.getObjectByName('directory-sign-' + key);
+          const walker = window.renderedWalker();
+          if (walker && sign) return { ...walker, door: building.id, sign: sign.id, foundation: building.matrixWorld.toArray() };
+        };
         window.observeDeparture = () => {
           const id = frame.id;
           frame.background.addEventListener('dispose', () => disposed.add(id));
@@ -548,6 +553,24 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.ok(Math.abs(lateral) > 0.15);
         assert.equal(await street$.getAttribute('data-zone'), 'Gate');
         const walk = await street$.elementHandle();
+        const canvas = town.locator('canvas');
+        const before = await page.evaluate(key => window.renderedGate(key), file.value);
+        assert.ok(before, 'the occupied building and its sign are mounted');
+        await street$.focus();
+        await page.keyboard.press('m');
+        await town.locator('canvas[data-view="map"]').waitFor();
+        const above = await page.evaluate(key => window.renderedGate(key), file.value);
+        assert.ok(above.eye[1] > before.eye[1] + 3);
+        for (const key of ['scene', 'camera', 'actor', 'matrix', 'door', 'sign', 'foundation'])
+          assert.deepEqual(above[key], before[key], key + ' is unchanged from the street');
+        assert.ok(above.feet.every(n => Math.abs(n) < 1), 'the map frames the walker');
+        await button('Zoom in').click();
+        await button('Walk Bramblewick').click();
+        await town.locator('canvas[data-view="walk"]').waitFor();
+        assert.equal(await canvas.count(), 1);
+        assert.equal(await street$.getAttribute('data-road'), file.value);
+        assert.deepEqual(await page.evaluate(key => window.renderedGate(key), file.value), before);
+        assert.ok(await walk.evaluate(node => node.isConnected && node === document.activeElement));
         await page.evaluate(() => window.observeDeparture());
         await button('Return to square', street$).click();
         await zone('Market square').waitFor();

@@ -2,31 +2,26 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { creature } from './creatures.ts';
 import { dispose, v } from './models.ts';
-import { traveller } from './operator.ts';
+import type { springTraveller } from './springCast.ts';
 import type { WalkCharacter } from './walkPeople.ts';
 
 type Role = WalkCharacter['role'];
 type Figure = {
   actor: T.Group;
   height: number;
-  step?: ReturnType<typeof traveller>['step'];
-  action?: ReturnType<typeof traveller>['action'];
 };
 
 export function walkCharacters(
   scene: T.Scene,
-  makeTraveller: () => Figure,
+  player: ReturnType<typeof springTraveller>,
   gateScale: number,
   makeKeeper?: (role: 'fox' | 'rabbit') => Figure,
 ) {
   const figures = new Map<Role, Figure>();
   function make(person: WalkCharacter): Figure | undefined {
     if (person.role === 'traveller') {
-      if (!person.action) return makeTraveller();
-      const figure = traveller(scene);
-      figure.root.scale.setScalar(0.78 * gateScale);
-      figure.action(person.action);
-      return { actor: figure.root, height: 2.42, step: figure.step, action: figure.action };
+      player.action(person.action ?? 'focused');
+      return player;
     }
     if (person.role !== 'gate') return makeKeeper?.(person.role);
     const seed = squadHash(person.actorId);
@@ -42,16 +37,18 @@ export function walkCharacters(
       const owner = figure.actor.userData;
       const person = people.find(p => p.role === role);
       if (person && person.actorId === owner.actorId && person.threadId === owner.threadId &&
-        !!person.action === !!figure.action &&
         (role !== 'gate' || (person.active === owner.active && person.requests === owner.requests))) {
-        if (person.action && person.action !== owner.action) {
-          figure.action?.(person.action);
+        if (role === 'traveller' && person.action !== owner.action) {
+          player.action(person.action ?? 'focused');
           changed = true;
         }
-        Object.assign(owner, person);
+        figure.actor.userData = { ...person };
         continue;
       }
-      dispose(figure.actor);
+      if (role === 'traveller') {
+        player.actor.userData = {};
+        player.action('focused');
+      } else dispose(figure.actor);
       figures.delete(role);
       changed = true;
     }
@@ -81,7 +78,25 @@ export function walkCharacters(
   }
   return {
     update, labels,
-    get traveller() { return figures.get('traveller'); },
+    get positions() {
+      const points = new Map<string, T.Vector3>();
+      for (const { actor } of figures.values()) {
+        if (actor.visible) points.set(actor.userData.actorId, actor.getWorldPosition(v()));
+      }
+      return points;
+    },
+    moveKeepers(shop: T.Group) {
+      for (const role of ['fox', 'rabbit'] as const) {
+        const keeper = figures.get(role);
+        if (keeper) shop.add(keeper.actor);
+      }
+    },
+    showLive(live: boolean) {
+      player.actor.visible = live;
+      for (const [role, { actor }] of figures) {
+        if (role !== 'gate') actor.visible = live;
+      }
+    },
     get gate() { return figures.get('gate')?.actor; },
   };
 }

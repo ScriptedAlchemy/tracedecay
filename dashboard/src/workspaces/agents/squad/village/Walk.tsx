@@ -23,10 +23,11 @@ export type WalkBookmark = {
 
 type GuidedProps = {
   plots: readonly Plot[];
+  overview?: boolean;
   graphics: {
-    step(pose: WalkPose, phase: number, look?: Look): number | undefined;
+    step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean): number | undefined;
     cast(people: readonly WalkCharacter[], boats: readonly Vessel[]): void;
-    overview(): void;
+    release(): void;
   };
   start: () => Street[];
   bookmark: WalkBookmark;
@@ -68,10 +69,11 @@ const arrows = [
 ] as const;
 
 export function GuidedWalk({
-  start, village, plots, graphics, bookmark, exit, visit, inspectable, review,
+  start, village, plots, graphics, bookmark, exit, visit, inspectable, review, overview = false,
   traveller, operator, boats, residents, visitResident,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
+  const wasOverview = useRef(overview);
   const move = useRef<(key: string, down: boolean, source?: string | number) => void>(() => {});
   const switchView = useRef<(view: Look['view']) => void>(() => {});
   const chooseRoad = useRef<(path: string) => void>(() => {});
@@ -121,7 +123,7 @@ export function GuidedWalk({
   const characters = walkPeople(traveller, village.shop, linked, operator);
   const guest = characters.find(person => person.role === 'gate');
   const present = linked.find(r => r.actor.id === guest?.actorId) ?? linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
-  const arrival = !follow && !view.camera && view.zone === 'Gate' ? present?.actor.id : undefined;
+  const arrival = !overview && !follow && !view.camera && view.zone === 'Gate' ? present?.actor.id : undefined;
   const arrive = useRef(village.arrive);
   useLayoutEffect(() => { arrive.current = village.arrive; });
   useLayoutEffect(() => {
@@ -130,13 +132,15 @@ export function GuidedWalk({
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
     (selected.entry.folder || (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
+    const returning = wasOverview.current;
+    wasOverview.current = overview;
+    if (overview) return;
     const target = root.current!;
-    if (
-      (!journey?.switched && document.activeElement === document.body) ||
-      target.closest('.td-town')?.contains(document.activeElement)
-    )
+    const doc = target.ownerDocument;
+    if (((returning || !journey?.switched) && doc.activeElement === doc.body) ||
+        target.closest('.td-town')?.contains(doc.activeElement))
       target.focus({ preventScroll: true });
-  }, [bookmark, journey?.switched, region?.course]);
+  }, [bookmark, journey?.switched, region?.course, overview]);
   useLayoutEffect(() => {
     const target = root.current!;
     const doc = target.ownerDocument;
@@ -182,16 +186,16 @@ export function GuidedWalk({
       shown = '';
     function paint(lift = 0) {
       bookmark.pose = pose;
-      if (journey) {
+      if (journey && !overview) {
         journey.remember(roadPosition(pose, road.site));
         target.dataset.distance = pose.distance.toFixed(4);
       }
-      const angle = graphics.step(pose, phase, lift ? { yaw: 0, pitch: 0, lift } : bookmark.look);
+      const angle = graphics.step(pose, phase, lift ? { yaw: 0, pitch: 0, lift } : bookmark.look, overview);
       if (compass.current && typeof angle === 'number')
         compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
       const zone = walkZone(road, pose.distance);
       const entry = road.site?.entry;
-      if (zone === 'Gate' && entry && !entry.folder && bookmark.route)
+      if (!overview && zone === 'Gate' && entry && !entry.folder && bookmark.route)
         rememberGate.current?.(entry.path, pose, bookmark.route);
       const camera = bookmark.look?.view;
       const key = (camera ?? 'street') + ':' + zone + ':' + pose.path;
@@ -199,6 +203,12 @@ export function GuidedWalk({
         update({ path: pose.path, zone, camera });
         shown = key;
       }
+    }
+    if (overview) {
+      pressed.clear();
+      drag.current = undefined;
+      paint();
+      return;
     }
     function grab(event: PointerEvent) {
       if (event.target !== target || event.button !== 0 || drag.current) return;
@@ -446,8 +456,10 @@ export function GuidedWalk({
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, course, journey]);
+  }, [start, graphics, bookmark, course, journey, overview]);
   useLayoutEffect(() => {
+    if (overview) return;
+    visible.current = true;
     const target = root.current!;
     const doc = target.ownerDocument;
     const win = doc.defaultView!;
@@ -472,11 +484,12 @@ export function GuidedWalk({
       target.removeEventListener('focusout', leaveWalk);
       observer?.disconnect();
     };
-  }, []);
-  useLayoutEffect(() => () => graphics.overview(), [graphics]);
+  }, [overview]);
+  useLayoutEffect(() => () => graphics.release(), [graphics]);
   useLayoutEffect(() => {
     graphics.cast(characters, boats);
   }, [graphics, characters, boats]);
+  if (overview) return <div hidden ref={root} />;
   return (
     <div
       ref={root}
@@ -509,9 +522,14 @@ export function GuidedWalk({
         } else if (event.key === 'Escape' || event.key === 'm' || event.key === 'M') {
           event.preventDefault();
           event.stopPropagation();
-          exit();
+          if (!event.repeat) exit();
         } else if (event.key === 'Enter' && !event.repeat && event.target === event.currentTarget) {
-          if (canVisit) {
+          const entrance = !course && !view.camera && view.zone === 'Gate' &&
+            event.currentTarget.querySelector<HTMLButtonElement>('.td-symbol-open[aria-keyshortcuts="Enter"]');
+          if (entrance) {
+            event.preventDefault();
+            entrance.click();
+          } else if (canVisit) {
             event.preventDefault();
             visit(selected);
           } else if (!course && !view.camera && view.zone === 'Gate' && region) {
@@ -672,7 +690,7 @@ export function GuidedWalk({
           ))}
         </div>
         <div className="td-walk-look"><i /> Drag to look</div>
-        <button type="button" onClick={exit} aria-label="Map overview" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
+        <button type="button" onClick={exit} aria-label="Map overview" aria-keyshortcuts="M Escape" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
       </div>
       {canVisit && (
         <button className="td-walk-enter" type="button" onClick={() => visit(selected)}>

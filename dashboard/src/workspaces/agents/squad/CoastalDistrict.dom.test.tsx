@@ -7,18 +7,26 @@ import {
 } from './model.ts';
 import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
+import type { WorldView } from './village/world.ts';
+
+const position = vi.hoisted(() => vi.fn());
+const close = vi.hoisted(() => vi.fn());
+let project: (view: WorldView) => void;
 
 vi.mock('./village/world.ts', () => ({
-  mountWorld: () => ({
-    update() {}, reset() {}, presence() {}, visit() {}, close() {},
-    streets: () => ({ seed: 12, renderer: {}, wake() {}, release() {} }),
-    viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
-  }),
+  mountWorld: (_: HTMLCanvasElement, show: typeof project) => {
+    project = show;
+    return {
+      update() {}, reset() {}, presence() {}, visit() {}, close() {},
+      streets: () => ({ seed: 12, renderer: {}, wake() {}, release() {} }),
+      viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
+    };
+  },
 }));
 vi.mock('./village/coastalScene.ts', () => ({
   coastalScene: () => ({
     updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
-    room() {}, step() {}, position() {}, cast() {}, moor() {}, close() {},
+    room() {}, position, cast() {}, moor() {}, close,
   }),
 }));
 
@@ -37,6 +45,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   frames.clear();
+  position.mockClear();
+  close.mockClear();
 });
 
 const live: Squad = {
@@ -101,6 +111,72 @@ function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
   });
   expect(walk.dataset.zone).toBe(turn ? 'Approach' : key === 'ArrowUp' ? 'Gate' : 'Market square');
 }
+
+it('keeps the surveyed street, sidestep, facing and look through the map and walks to another projected gate', async () => {
+  const readMap = vi.fn(async ({ directory }: MapQuery) => projectMap(directory
+    ? [entry('lib/left.ts'), entry('lib/right.ts')] : [entry('lib', true)]));
+  const inspectPath = vi.fn();
+  const view = render(squad({ startOnFoot: true, readMap, inspectPath }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lib' });
+  chooseFootpath(walk, 'lib');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByText('Enter folder'));
+  await ui.findByRole('option', { name: 'lib/left.ts' });
+  const left = chooseFootpath(walk, 'lib/left.ts');
+  walkTo(walk, 'ArrowUp');
+  for (const key of ['ArrowRight', 'ArrowDown']) {
+    fireEvent.keyDown(walk, { key });
+    fireEvent.keyUp(walk, { key });
+  }
+  fireEvent.click(ui.getByText('Overlook'));
+  const [pose, , look] = position.mock.lastCall!;
+  expect(pose).toMatchObject({ path: left, facing: -1 });
+  expect(pose.side).not.toBe(0);
+  expect(look.view).toBe('overlook');
+  fireEvent.keyDown(walk, { key: 'm' });
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, true);
+  const resume = screen.getByRole('button', { name: 'Walk Bramblewick' });
+  expect(document.activeElement).toBe(resume);
+  fireEvent.keyDown(resume, { key: 'm', repeat: true });
+  expect(document.activeElement).toBe(resume);
+  fireEvent.keyDown(resume, { key: 'M' });
+  expect(document.activeElement).toBe(walk);
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
+  expect(ui.getByText('Overlook').getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(ui.getByRole('button', { name: 'Map overview' }));
+  const right = JSON.stringify(['path', 'project', 'lib/right.ts']);
+  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:' + right, x: 200, y: 130 }] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Walk to lib/right.ts' }));
+  runFrames(3);
+  expect(walk.dataset.road).toBe(right);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'lib']);
+  expect(inspectPath).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  view.unmount();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('discards a mapped directory when the survey reader changes and reopens at the new root', async () => {
+  const first = vi.fn(async ({ directory }: MapQuery) => projectMap(directory
+    ? [entry('lib/private.ts')] : [entry('lib', true)]));
+  const view = render(squad({ startOnFoot: true, readMap: first }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'lib' });
+  chooseFootpath(walk, 'lib');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByText('Enter folder'));
+  await within(walk).findByRole('option', { name: 'lib/private.ts' });
+  fireEvent.keyDown(walk, { key: 'm' });
+  const next = vi.fn(async (_query: MapQuery) => projectMap([entry('new.ts')], 0, { checkoutId: 'next', branch: 'other' }));
+  view.rerender(squad({ startOnFoot: true, readMap: next }));
+  const resumed = await openWalk();
+  await within(resumed).findByRole('option', { name: 'new.ts' });
+  expect(within(resumed).queryByRole('option', { name: 'lib/private.ts' })).toBeNull();
+  expect(next.mock.calls.map(([query]) => query.directory)).toEqual(['']);
+});
 
 it('takes a project with no residents into a real folder and back, and inspects the selected file', async () => {
   const readMap = vi.fn(async ({ directory, offset }: MapQuery) => projectMap(
@@ -960,7 +1036,9 @@ it('walks between checkout-specific doors without opening a page or using the or
   runFrames(240);
   expect(walk.dataset.road).toBe(JSON.stringify(['region', 'second', 'second-tree', 'src/index.ts']));
   expect(ui.queryByText('Inspect file')).toBeNull();
-  await act(async () => { fireEvent.click(ui.getByText('Symbols')); });
+  expect(ui.getByText('Enter building').getAttribute('aria-keyshortcuts')).toBe('Enter');
+  expect(placesRead).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.keyDown(walk, { key: 'Enter' }); });
   expect(regionPlaces).toHaveBeenCalledWith('second');
   expect(placesRead).toHaveBeenCalledExactlyOnceWith(
     { path: 'src/index.ts', checkoutId: 'second-tree', head: 'head' }, expect.any(AbortSignal));

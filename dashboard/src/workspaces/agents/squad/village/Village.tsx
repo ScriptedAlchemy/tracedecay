@@ -152,9 +152,10 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined; file?: string | undefined; gate?: ProjectWork['returnGate'] } | null>(() =>
+  const [outing, setOuting] = useState<{ owner: string | undefined; file?: string | undefined; gate?: ProjectWork['returnGate'] } | null>(() =>
     live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
-      ? { scope, owner: projectWork.currentActorId, gate: projectWork.returnGate } : null);
+      ? { owner: projectWork.currentActorId, gate: projectWork.returnGate } : null);
+  const [overview, setOverview] = useState(!outing);
   const [exploring, setExploring] = useState(false);
   function closeExplore() {
     setExploring(false);
@@ -254,10 +255,10 @@ export function Village({
   const [links, toggleLinks] = useState(false);
   const [loaded, setLoaded] = useState<Scene | null>(null);
   const ready = loaded !== null;
-  const onFoot = !!outing && !stale && live && outing.scope === scope;
+  const onFoot = !overview && !stale && live;
   const walking = onFoot && ready;
   useEffect(() => {
-    if (stale) setOuting(null);
+    if (stale) { setOuting(null); setOverview(true); }
   }, [stale]);
   useLayoutEffect(() => {
     if (!walking && returnToWalk.current) {
@@ -267,22 +268,23 @@ export function Village({
   }, [walking]);
   function leaveStreet() {
     returnToWalk.current = true;
-    setOuting(null);
-    survey?.reset();
+    setOverview(true);
   }
-  function enterStreet(file?: string) {
+  function streetOwner() {
     const rows = people.filter(r => r.actor.threadId);
     const checkout = survey?.projectCheckout;
     const local = checkout ? rows.filter(({ actor }) =>
       actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch) : rows;
-    const owner = rows.find(r => r.actor.id === selectedId) ?? local.find(r => r.requests) ??
+    return rows.find(r => r.actor.id === selectedId) ?? local.find(r => r.requests) ??
       local.find(r => r.actor.id === projectWork?.currentActorId) ?? local.find(working) ?? local[0];
+  }
+  function enterStreet(file?: string) {
     watch.stop();
     setExploring(false);
     onDismissDrawer?.();
     rewind(null);
-    survey?.reset();
-    setOuting({ scope, owner: owner?.actor.id, file });
+    if (!outing || file) setOuting({ owner: streetOwner()?.actor.id, file });
+    setOverview(false);
   }
   const focus = streets.findIndex((rows) => rows.some((r) => r.actor.id === selectedId));
   const page = streets.findIndex((rows) => rows.some((r) => r.actor.id === anchor));
@@ -565,11 +567,19 @@ export function Village({
         data-ready={ready}
         data-world="true"
         onKeyDown={(e) => {
+          if (!onFoot && (e.key === 'm' || e.key === 'M') && !e.altKey && !e.ctrlKey && !e.metaKey &&
+              !e.nativeEvent.isComposing && !(e.target as Element).closest('input, textarea, select, [contenteditable]') &&
+              live && ready && !stale && !replay && !drawerOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) enterStreet();
+            return;
+          }
           if (e.key !== 'Escape') return;
           if (walking) leaveStreet();
           else if (exploring) closeExplore();
           else {
-  if (captionHeading.current?.parentElement?.contains(e.target as Node)) resetButton.current?.focus();
+            if (captionHeading.current?.parentElement?.contains(e.target as Node)) resetButton.current?.focus();
             reset();
           }
         }}
@@ -642,8 +652,11 @@ export function Village({
           onWheel={() => navigation.current++}
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
-          {walking && <Suspense fallback={<button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} ownerId={outing.owner} destination={outing.file} returnGate={outing.gate}
+          {loaded && <Suspense fallback={onFoot && <button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
+            <CoastalWalk world={loaded} people={people} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+              outing={outing} returnGate={outing?.gate} overview={!walking}
+              mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
+              resume={enterStreet} visiting={spot?.item.id} replay={!!replay}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
@@ -689,7 +702,7 @@ export function Village({
           </div>
           <div className="td-town-tools">
             {!replay && live && ready && !stale && <button type="button" ref={walkButton}
-              onClick={() => enterStreet()} aria-label="Walk Bramblewick">Walk</button>}
+              onClick={() => enterStreet()} aria-label="Walk Bramblewick" title="Walk (M)" aria-keyshortcuts="M">Walk</button>}
             {!replay && (
               <button
                 type="button"

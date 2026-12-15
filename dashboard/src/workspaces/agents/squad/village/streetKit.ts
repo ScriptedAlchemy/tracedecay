@@ -10,7 +10,6 @@ export type Facades = (style: HomeStyle) => Object3D;
 // A resident and a file can use the same mesh. Replacing a resident, changing a
 // street or switching cameras must never retire the other view's GPU buffers.
 export function streetKit() {
-  let wake: (() => void) | undefined;
   const controller = new AbortController();
   let source: Group | undefined;
   let facades: Facades | undefined;
@@ -32,18 +31,15 @@ export function streetKit() {
     share(models, true);
     source = models;
     facades = style => models.getObjectByName(style)!.clone();
-    wake?.();
     return facades;
   }
   return {
-    onReady(callback?: () => void) { wake = callback; },
     load() {
       if (controller.signal.aborted) return Promise.resolve(undefined);
       return pending ??= read().catch(() => undefined);
     },
     get current() { return facades; },
     close() {
-      wake = undefined;
       controller.abort();
       if (source) {
         share(source, false);

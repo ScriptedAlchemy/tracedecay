@@ -132,7 +132,7 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       await reach('src');
       await street.getByRole('button', { name: 'Enter folder' }).click();
       await reach(path);
-      await street.getByRole('button', { name: 'Symbols' }).click();
+      await street.getByRole('button', { name: 'Enter building' }).click();
       const directory = street.getByRole('region', { name: 'Indexed symbols' });
       await directory.getByRole('button', { name: /^separate/ }).waitFor({ timeout: 15_000 });
       await directory.getByRole('button', { name: /^greet/ }).click();

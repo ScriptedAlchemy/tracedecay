@@ -24,6 +24,7 @@ import { functionRoom } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
 import { fileHouse } from './fileHouse.ts';
 import type { InteriorView } from './program.ts';
+import type { coastalMap } from './coastalMap.ts';
 import type { WorldRoute } from './worldmap.ts';
 
 // Standing room beside each doorway, independent of the traveller's sidestep.
@@ -122,11 +123,12 @@ function publicCoast(seed: number, singlePass: boolean) {
   scene.add(water);
   const { flow, paving, town } = landscape(scene, seed);
   const details = singlePass ? staticDetails(town) : undefined;
-  const player = group(scene);
+  const player = springTraveller(group(scene));
+  player.actor.traverse(part => (part.castShadow = false));
+  footShadow(player.actor, 1);
   return {
     scene, camera, light, haze, sky, water, flow, paving, player, details,
     origin: undefined as ReturnType<typeof roadPosition> | undefined,
-    visitor: undefined as ReturnType<typeof springTraveller> | undefined,
     dispose() {
       water.removeFromParent();
       water.geometry.dispose();
@@ -140,15 +142,19 @@ function publicCoast(seed: number, singlePass: boolean) {
 export type PublicCoast = ReturnType<typeof publicCoast>;
 
 export function coastalScene(
-  surface: { renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; readonly neutralFrame: boolean; coast?: PublicCoast | undefined },
+  surface: { map: ReturnType<typeof coastalMap>; renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; readonly neutralFrame: boolean; coast?: PublicCoast | undefined },
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
 ) {
-  const { renderer, seed, kit, singlePass } = surface;
+  const { renderer, seed, kit, singlePass, map } = surface;
   const coast = surface.coast ?? publicCoast(seed, singlePass);
   const { scene, camera, light, haze, sky, water, paving, flow } = coast;
   const town = group(scene);
-  const shop = district(town, front, seed);
-  const details = singlePass ? staticDetails(town) : undefined;
+  let frontage = group(town);
+  let shop = district(frontage, front, seed);
+  let details = singlePass ? staticDetails(frontage) : undefined;
+  const residents = group(town);
+  map.attach(residents);
+  let outdoors: { at: T.Vector3; path: string; retreat: number } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
@@ -165,13 +171,17 @@ export function coastalScene(
   const projection = new T.Matrix4();
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
+  let districtSites: readonly DistrictSite[] | undefined;
+  let connections: readonly WorldRoute[] | undefined;
+  let addressesByResident: ReadonlyMap<string, string> | undefined;
+  let gateVisible = false;
   const port = coastalHarbor(town);
-  const actors = walkCharacters(scene, () => ({ ...springTraveller(town), height: 1.04 }),
-    0.55, kind => shopkeeper(shop, kind, true));
-  // An unstaffed checkout still has a player, without assigning an actor
-  // identity, activity, request count or clickable name to the visitor.
-  let visitor = coast.visitor;
-  coast.visitor = undefined;
+  const { player } = coast;
+  const actors = walkCharacters(scene, player, 0.55, kind => shopkeeper(shop, kind, true));
+  const presence = new T.Mesh(new T.RingGeometry(.48, .61, 48), new T.MeshBasicMaterial({ color: 0xffe28d }));
+  presence.rotation.x = -Math.PI / 2;
+  presence.visible = false;
+  residents.add(presence);
   let interior: { view: InteriorView; group: T.Group } | undefined;
   const roomLevel = 180;
   const buildings = interiors(scene, roomLevel, redraw);
@@ -229,9 +239,26 @@ export function coastalScene(
   reduced.addEventListener('change', wake);
   renderer.shadowMap.needsUpdate = true;
   return {
-    updateDistrict(sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
+    updateDistrict(sites: readonly DistrictSite[], links: readonly WorldRoute[], next: Frontage,
+      doors: ReadonlyMap<string, string>) {
+      if (next.workshop !== front.workshop || next.hall !== front.hall || next.growth !== front.growth) {
+        const previous = frontage;
+        front = next;
+        frontage = group(town);
+        shop = district(frontage, front, seed);
+        details = singlePass ? staticDetails(frontage) : undefined;
+        actors.moveKeepers(shop);
+        dispose(previous);
+      }
+      if (districtSites === sites && connections === links && addressesByResident === doors) return roads;
+      districtSites = sites;
+      connections = links;
+      addressesByResident = doors;
       streets.update(sites, links);
       roads = [...civic, ...sites.map(districtRoute)];
+      map.plan(new Map(roads.filter(road => road.path !== 'departure').map(road => [
+        road.path, road.position({ path: road.path, distance: road.length, side: 0, facing: 1 }),
+      ])), doors);
       renderer.shadowMap.needsUpdate = true;
       return roads;
     },
@@ -266,38 +293,21 @@ export function coastalScene(
       if (changed) renderer.shadowMap.needsUpdate = true;
       return changed;
     },
-    cast(people: Parameters<typeof actors.update>[0]) {
-      const previous = actors.traveller ?? visitor;
-      const changed = actors.update(people);
-      if (!actors.traveller && !visitor) {
-        visitor = springTraveller(coast.player);
-        visitor.actor.traverse(part => (part.castShadow = false));
-        footShadow(visitor.actor, 1);
-      }
-      if (actors.traveller && visitor) {
-        dispose(visitor.actor);
-        visitor = undefined;
-      }
-      if (actors.traveller && actors.traveller !== previous) footShadow(actors.traveller.actor, 1);
-      return changed || previous !== (actors.traveller ?? visitor);
-    },
-    position(pose: WalkPose, phase: number, look?: Look, departing = false) {
+    cast: actors.update,
+    position(pose: WalkPose, phase: number, look?: Look, overview = false, departing = false) {
       const canvas = renderer.domElement;
       camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-      const player = actors.traveller ?? visitor;
       if (interior) {
         if ('file' in interior.view) {
-          if (player) player.actor.position.y = 0;
+          player.actor.position.y = 0;
           frameHouse(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight));
           return;
         }
         const distance = interior.view.distance;
         const z = 3 - distance;
-        if (player) {
-          player.actor.position.set(-0.42, roomLevel, z);
-          player.actor.rotation.y = Math.PI;
-          player.step?.(reduced.matches ? 0 : distance * 5, () => roomLevel);
-        }
+        player.actor.position.set(-0.42, roomLevel, z);
+        player.actor.rotation.y = Math.PI;
+        player.step(reduced.matches ? 0 : distance * 5, () => roomLevel);
         camera.position.set(0, roomLevel + 1.76, z + 2.55);
         camera.lookAt(0, roomLevel + 1.05, -1.5);
         const width = Math.max(1, canvas.clientWidth), height = Math.max(1, canvas.clientHeight);
@@ -311,7 +321,10 @@ export function coastalScene(
       const road = roads.find(r => r.path === pose.path);
       if (!road) return;
       const { at, facing, angle } = frameRoute(camera, road, pose, look);
-      if (streets.focus(at, departing ? 'departure' : road.path)) renderer.shadowMap.needsUpdate = true;
+      if (departing) {
+        streets.focus(at, 'departure');
+        outdoors = undefined;
+      } else map.position(camera, at, overview);
       // Move the shadow frustum in street-sized steps, keeping the sun direction
       // fixed and the waterfront lit whenever Harbor is selected.
       const inland = 'site' in road && at.z > 6 && look?.view !== 'harbor';
@@ -327,19 +340,18 @@ export function coastalScene(
       // Keep the upper terraces as legible as they are from the square.
       const lift = look?.lift ?? 0;
       const retreat = look?.view === 'overlook' ? 19 : 16 * lift;
+      if (!departing) outdoors = { at, path: road.path, retreat };
       haze.near = 19 + retreat;
       haze.far = 67 + retreat;
-      if (player) {
-        player.actor.position.copy(at);
-        player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
-        player.step?.(reduced.matches ? 0 : phase, road.floor);
-      }
+      player.actor.position.copy(at);
+      player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
+      player.step(reduced.matches ? 0 : phase, road.floor);
       const resident = actors.gate;
       if (resident) {
         const spot = 'site' in road
           ? [road.site.x - road.site.side * 0.84, road.site.y, road.site.z, road.site.side > 0 ? 2.1 : -0.9] as const
           : visitors[road.path];
-        resident.visible = !!spot;
+        gateVisible = !!spot;
         if (spot) {
           const [x, y, z, angle] = spot;
           resident.position.set(x, y, z);
@@ -352,6 +364,8 @@ export function coastalScene(
     depart(pose: WalkPose) {
       this.room();
       this.cast([]);
+      player.actor.visible = true;
+      player.action('focused');
       this.moor([]);
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
@@ -363,7 +377,8 @@ export function coastalScene(
       scene.traverse(part => {
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
       });
-      this.position(pose, 0, undefined, true);
+      residents.visible = false;
+      this.position(pose, 0, undefined, false, true);
       this.render();
       return true;
     },
@@ -372,16 +387,33 @@ export function coastalScene(
       return camera.aspect !== canvas.clientWidth / Math.max(1, canvas.clientHeight);
     },
     get flowing() {
-      if (interior || reduced.matches) return false;
+      if (interior || reduced.matches || map.frozen) return false;
       // Read the matrices updated by the last render, including a dragged camera.
       frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      return frustum.intersectsBox(channel);
+      return map.operator?.state === 'composing' || frustum.intersectsBox(channel);
     },
     render() {
       const canvas = renderer.domElement;
       const now = performance.now();
       if (port.advance(now, reduced.matches)) renderer.shadowMap.needsUpdate = true;
-      const time = reduced.matches ? 0 : (now / 1000) % (Math.PI * 2);
+      if (outdoors && !interior) {
+        const { at, path, retreat } = outdoors;
+        actors.showLive(!map.replay);
+        if (actors.gate) actors.gate.visible = gateVisible && !map.replay;
+        const action = map.operator?.state ?? 'focused';
+        player.action(action, reduced.matches || map.frozen ? 0 : now / 1000);
+        presence.visible = !!map.operator;
+        presence.position.copy(at);
+        presence.position.y += .04;
+        presence.material.color.setHex(action === 'composing' ? 0x8cf6ff : 0xffe28d);
+        const overview = map.frame(camera, path, now, reduced.matches, actors.positions, port.positions);
+        presence.scale.setScalar(overview ? Math.max(1, overview.radius / 18) : 1);
+        if (streets.focus(at, path, overview)) renderer.shadowMap.needsUpdate = true;
+        const distance = camera.position.distanceTo(at);
+        haze.near = overview ? camera.position.y + overview.radius * .55 : Math.max(19 + retreat, distance);
+        haze.far = haze.near + 48;
+      }
+      const time = reduced.matches || map.frozen ? 0 : (now / 1000) % (Math.PI * 2);
       flow(time);
       (water.material as T.ShaderMaterial).uniforms.flow!.value = time;
       const active = interior && 'file' in interior.view ? frontCamera : camera;
@@ -400,9 +432,8 @@ export function coastalScene(
       buildings.close();
       streets.release();
       renderer.shadowMap.needsUpdate = true;
-      if (keepCoast && visitor) {
+      if (keepCoast) {
         dispose(town);
-        coast.visitor = visitor;
         return coast;
       }
       coast.dispose();

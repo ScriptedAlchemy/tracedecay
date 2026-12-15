@@ -124,7 +124,7 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.equal(await address(), target.path);
 
-  await choose(button('Symbols', walk));
+  await choose(button('Enter building', walk));
   const room = walk.getByRole('region', { name: 'Symbol directory' });
   await choose(room.getByRole('button', { name: /^Reader[.]run / }));
   const inspect = button('Inspect impact', room);
@@ -143,6 +143,23 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   await choose(button('Street', room));
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.equal(await address(), target.path);
+
+  const canvas = page.locator('.td-town canvas');
+  const surface = await canvas.elementHandle();
+  if (touch) await choose(button('Map overview', walk));
+  else {
+    await walk.focus();
+    await page.keyboard.press('m');
+  }
+  await page.locator('.td-town canvas[data-view="map"]').waitFor();
+  if (touch) await choose(start);
+  else await page.keyboard.press('m');
+  await page.locator('.td-town canvas[data-view="walk"]').waitFor();
+  assert.ok(await surface.evaluate(node => node === document.querySelector('.td-town canvas')));
+  await surface.dispose();
+  assert.equal(await address(), target.path);
+  assert.equal(await walk.getAttribute('data-zone'), 'Gate');
+  assert.ok(await walk.evaluate(node => node === document.activeElement));
 
   // Walk back out through each folder to its gate on the parent street.
   for (const folder of folders.toReversed()) {

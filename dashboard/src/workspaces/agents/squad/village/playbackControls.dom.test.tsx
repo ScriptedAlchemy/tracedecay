@@ -11,6 +11,7 @@ const scene = vi.hoisted(() => ({
   reset: vi.fn(),
   close: vi.fn(),
 }));
+vi.mock('./CoastalWalk.tsx', () => ({ default: () => null }));
 vi.mock('./world.ts', () => ({ mountWorld: () => scene }));
 
 afterEach(() => {

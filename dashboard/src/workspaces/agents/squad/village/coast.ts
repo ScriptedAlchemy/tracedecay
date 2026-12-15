@@ -38,7 +38,7 @@ export function homeGates(people: readonly Resident[], local: readonly Resident[
   const doors = new Map<string, string>();
   const homes: HomeGate[] = [];
   const visible = new Set(local);
-  const occupants = people.filter(row => row.actor.threadId).sort((a, b) =>
+  const occupants = [...people].sort((a, b) =>
     (a.lot ?? 0) - (b.lot ?? 0) || a.place - b.place || a.actor.id.localeCompare(b.actor.id));
   let slot = 0;
   for (const row of occupants) {
@@ -46,7 +46,7 @@ export function homeGates(people: readonly Resident[], local: readonly Resident[
     const style = (row.home ?? homeFor(actor)).style;
     if (!claimed.has(style)) {
       claimed.add(style);
-      doors.set(actor.id, style);
+      if (visible.has(row)) doors.set(actor.id, style);
       continue;
     }
     const id = JSON.stringify(['home', actor.checkout?.id, actor.id]);

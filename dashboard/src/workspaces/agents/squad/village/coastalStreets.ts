@@ -7,7 +7,7 @@ import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
-import { streetTerrain } from './streetTerrain.ts';
+import { streetTerrain, type MapBounds } from './streetTerrain.ts';
 
 function parcelSign(parent: T.Group, site: string, label: string, warning: boolean) {
   const plaque = group(parent, 0, 1.88, 1.85);
@@ -237,22 +237,24 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       routes = links;
       focus = '';
     },
-    focus(at: T.Vector3, path: string) {
-      let changed = ground.focus(at.z);
-      const cell = Math.round(at.x / 5) + ',' + Math.round(at.z / laneSpacing);
+    focus(at: T.Vector3, path: string, overview?: MapBounds) {
+      let changed = ground.focus(at.z, overview);
+      const cell = [Math.round(at.x / 5), Math.round(at.z / laneSpacing),
+        overview?.center.x, overview?.center.z, overview?.radius].join(',');
       if (visible !== cell) {
         visible = cell;
         for (const site of plots.values()) {
           if (site.facade && path !== site.key && !homes.has(site.key)) continue;
           const model = homes.get(site.key);
           const range = Math.hypot(at.x - site.x, at.z - site.z);
-          if (range < 23 && !model) {
+          const mapped = overview && Math.hypot(overview.center.x - site.x, overview.center.z - site.z) <= overview.radius + 5;
+          if ((range < 23 || mapped) && !model) {
             const home = parcel(scene, site, seed);
             homes.set(site.key, home);
             if (facades) home.furnish(facades);
             else if (!loading) void load();
             changed = true;
-          } else if (model && range > 31) {
+          } else if (model && range > 31 && !mapped) {
             model.close();
             homes.delete(site.key);
             changed = true;

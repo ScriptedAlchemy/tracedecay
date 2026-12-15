@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Issue, LinkedWork, ProjectWork, PullRequest } from '../model.ts';
 import { Village } from './Village.tsx';
 
+vi.mock('./CoastalWalk.tsx', () => ({ default: () => null }));
 vi.mock('./world.ts', () => ({
   mountWorld: () => ({ update: vi.fn(), close: vi.fn(), reset: vi.fn() }),
 }));

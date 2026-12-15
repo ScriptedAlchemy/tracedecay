@@ -84,7 +84,7 @@ it('opens a checkout room on demand, ignores late replies and returns to its fil
   const props = { readPlaces, inspect, show, revision: 'rev', checkoutId: address.checkoutId };
   const view = render(<Symbols {...props} path="old.ts" />);
   expect(readPlaces).not.toHaveBeenCalled();
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   expect(screen.queryByLabelText('Open local index')).toBeNull();
   view.rerender(<Symbols {...props} path={file.path} />);
   expect(readPlaces.mock.calls[0]![1].aborted).toBe(true);
@@ -115,7 +115,7 @@ async function openMethod(path: string, owner: string) {
       { ...update, path: 'elsewhere.ts', status: 'failed' },
       { ...update, checkoutId: 'other', status: 'cancelled' }]}
     readPlaces={async () => page} show={vi.fn()} inspect={inspect} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: new RegExp('^' + owner + '[.]run ') }));
   return inspect;
 }
@@ -182,7 +182,7 @@ it('removes the previous file when its refresh fails', async () => {
   const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>()
     .mockResolvedValueOnce(placePage(program)).mockResolvedValueOnce({ state: 'stale' });
   render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={vi.fn()} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: 'Refresh file' }));
   expect((await screen.findByRole('alert')).textContent).toMatch(/checkout changed/);
   expect(screen.queryByRole('region', { name: 'Indexed symbols' })).toBeNull();
@@ -195,7 +195,7 @@ it('withdraws the room, working-file actions and checkout evidence when the read
   const props = { path: file.path, checkoutId: 'fixture', revision: 'rev', inspect: vi.fn(), show };
   const readPlaces = vi.fn(async () => placePage(program));
   const view = render(<Symbols {...props} readPlaces={readPlaces} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
   expect(button('Inspect impact')).toBeTruthy();
   expect(show.mock.lastCall?.[0]?.definition.id).toBe('main');
@@ -257,7 +257,7 @@ it('binds each sign to its visible floor, keeps the floor on return and removes 
   const pick = vi.fn().mockReturnValueOnce('bay-0').mockReturnValue('bay-7');
   const view = render(<Symbols path={file.path} checkoutId="fixture" revision="rev"
     readPlaces={readPlaces} show={show} pickDefinition={pick} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: 'Next rooms' }));
   expect(show.mock.lastCall?.[0].definitions).toHaveLength(2);
   const front = view.container.querySelector('.td-file-front')!;

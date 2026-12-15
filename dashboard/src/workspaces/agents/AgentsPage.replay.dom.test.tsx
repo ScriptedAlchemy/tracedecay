@@ -9,6 +9,7 @@ import { AgentsPage } from './AgentsPage.tsx';
 import type { Squad } from './squad/model.ts';
 
 const { decode } = vi.hoisted(() => ({ decode: vi.fn<(file: Blob, signal: AbortSignal) => Promise<Squad>>() }));
+vi.mock('./squad/village/CoastalWalk.tsx', () => ({ default: () => null }));
 vi.mock('./squad/codexReplay.ts', () => ({ readCodexReplay: decode }));
 vi.mock('./squad/village/world.ts', () => ({
   mountWorld: () => ({ visit() {}, update() {}, reset() {}, zoom() {}, close() {} }),

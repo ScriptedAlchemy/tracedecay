@@ -37,7 +37,7 @@ export function coastalHarbor(town: Group) {
       carrier.rotation.y = Math.atan2(heading.x, heading.z) + rotation;
     }
     position(0, 0);
-    return { position, approach, build, boat: undefined as Vessel | undefined };
+    return { carrier, position, approach, build, boat: undefined as Vessel | undefined };
   });
   let trip: { berth: typeof berths[number]; last: number; elapsed: number; mode?: 'sail' | 'stills' | 'hold' } | undefined;
 
@@ -94,6 +94,9 @@ export function coastalHarbor(town: Group) {
         trip.berth.position(returning ? 1 - t : t, returning ? Math.PI + rotation : rotation);
       }
       return true;
+    },
+    get positions() {
+      return new Map(berths.flatMap(({ boat, carrier }) => boat ? [[boat.id, carrier.position] as const] : []));
     },
     get sailing() { return trip !== undefined; },
   };

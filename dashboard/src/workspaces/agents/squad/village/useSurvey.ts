@@ -29,7 +29,8 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
     }
   }
   useEffect(() => {
-    // Switching back before the next read starts must not revive an old checkout.
+    // Re-establish root authority before reading paths from a new checkout.
+    go(root);
     save(undefined);
     saveRoot(undefined);
     saveProject(undefined);
@@ -90,7 +91,6 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
     } : undefined,
     rootData: !stale && rootData?.read === read ? rootData?.value : undefined,
     projectCheckout: !stale && project?.read === read ? project : undefined,
-    reset: () => go(root),
     refresh: () => refresh((r) => r + 1),
     busy: current === 'busy',
     error: current === 'error',

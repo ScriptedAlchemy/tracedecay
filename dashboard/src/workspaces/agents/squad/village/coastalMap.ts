@@ -1,0 +1,382 @@
+import * as T from 'three';
+import type { OperatorVisit, VillageViewpoint } from '../model.ts';
+import { coastalResidents, type Gate } from './coastalResidents.ts';
+import { failedCI, type Destination } from './work.ts';
+import { neighborhoods, type Resident } from './residents.ts';
+import type { Moment } from './playback.ts';
+import type { Tag, WorldView } from './world.ts';
+import { v } from './models.ts';
+
+type CameraPose = { position: T.Vector3; rotation: T.Quaternion; fov: number };
+function capture(camera: T.PerspectiveCamera): CameraPose {
+  return { position: camera.position.clone(), rotation: camera.quaternion.clone(), fov: camera.fov };
+}
+
+// The lens, walker and projected controls all use the mounted roads' transforms.
+// The map owns only a camera target. It never stores a second walker pose.
+export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) => void,
+  select: (id: string) => void, visitWork: (id: string) => void,
+  walk: (index: number, district: boolean) => void, wake: () => void) {
+  let residents: ReturnType<typeof coastalResidents> | undefined;
+  let pages: ReturnType<typeof neighborhoods> = [];
+  let people: Resident[] = [];
+  let chosen: string | null = null, visiting: string | null = null;
+  let places: ReadonlyMap<string, Destination> = new Map();
+  let paused = false, stale = false, links = false;
+  let recording: { moment: Moment; reducedMotion: boolean } | undefined;
+  let here: OperatorVisit | undefined;
+  let affected = new Set<string>();
+  let doors = new Map<string, Gate>();
+  let gates = new Map<string, Gate>();
+  let cast: ReadonlyMap<string, T.Vector3> = new Map(), boats: ReadonlyMap<string, T.Vector3> = new Map();
+  let flowers: ReadonlyMap<string, T.Vector3> = new Map();
+  const bounds = new T.Box3();
+  let active: boolean | undefined;
+  let pending: 'selection' | 'walker' | 'fit' | { index: number; district: boolean } | undefined = 'fit';
+  let lens: T.PerspectiveCamera | undefined;
+  let street: CameraPose | undefined, drawn: CameraPose | undefined;
+  let transition: { from: CameraPose; start: number } | undefined;
+  const target = v(), walker = v();
+  let width = 36, fit = 36, last = 0, previousTags = '';
+  let full = false, dirty = true;
+  const picks: Tag[] = [];
+  let level: WorldView['level'] = 'home';
+  const pointers = new Map<number, T.Vector2>();
+  const origin = new T.Vector2();
+  let drag = false;
+
+  function plan(roads: Map<string, Gate>, homes: ReadonlyMap<string, string>) {
+    gates = roads;
+    bounds.makeEmpty();
+    for (const { at } of gates.values()) bounds.expandByPoint(at);
+    doors = new Map();
+    for (const [id, key] of homes) {
+      const gate = gates.get(key);
+      if (gate) doors.set(id, gate);
+    }
+    dirty = true;
+  }
+  function update(streets: readonly (readonly Resident[])[], id: string | null, connections: boolean,
+    freeze: boolean, outdated: boolean, work: ReadonlyMap<string, Destination>, destination: string | null,
+    replay?: { moment: Moment; reducedMotion: boolean }) {
+    const first = !pages.length;
+    pages = neighborhoods(streets);
+    if (first && !id && !destination && pages.length && pages.length <= 12) {
+      pending = { index: Math.max(0, pages.findIndex(page => page.requests > 0)), district: false };
+    }
+    // Reserve label space for waiting requests when adjacent doors overlap.
+    people = streets.flat().sort((a, b) => b.requests - a.requests);
+    if (chosen !== id || visiting !== destination) {
+      if (destination || id) pending = 'selection';
+      else if (visiting) pending = 'fit';
+    }
+    chosen = id;
+    visiting = destination;
+    recording = replay;
+    places = work;
+    paused = freeze;
+    stale = outdated;
+    links = connections;
+    affected = new Set([...work.values()].flatMap(d => failedCI(d.item) ? d.residents.map(r => r.id) : []));
+    dirty = true;
+    wake();
+  }
+  function reset() { pending = 'fit'; wake(); }
+  function visit(index: number, district = false) { pending = { index, district }; wake(); }
+  function resident(id: string) { return cast.get(id) ?? doors.get(id)?.at; }
+  function workAt(id: string) {
+    const place = places.get(id);
+    if (!place) return;
+    if (place.item.kind === 'pr') return boats.get(id);
+    return flowers.get(id);
+  }
+  function frameTarget(aspect: number) {
+    const size = bounds.getSize(v());
+    // Keep distant pages streamed. Panning or visiting a street can reach any
+    // surveyed address without loading the entire registry in a single draw.
+    fit = Math.min(Math.max(52, 74 * aspect), Math.max(size.x + 14, (size.z + 14) * aspect));
+    if (!pending && !full) return;
+    const request = pending ?? 'fit';
+    pending = undefined;
+    full = request === 'fit';
+    if (request === 'fit') {
+      bounds.getCenter(target);
+      width = fit;
+      if (size.z * aspect > fit) target.z = bounds.min.z + fit / aspect * .45;
+    } else if (request === 'walker') {
+      target.copy(walker);
+      width = Math.min(fit, Math.max(22, 27 * aspect));
+    } else if (request === 'selection') {
+      const at = visiting ? workAt(visiting) : chosen ? resident(chosen) : undefined;
+      if (!at) return;
+      target.copy(at);
+      width = Math.max(10, 12 * aspect);
+      // Leave room for the sheet and the activity label below the subject.
+      const narrow = canvas.clientWidth < 700;
+      target.z += width / aspect * (narrow ? .22 : .08);
+      if (!narrow) target.x -= 175 * width / canvas.clientWidth;
+    } else {
+      const page = pages[request.index];
+      if (!page) return;
+      function frameRows(rows: readonly Resident[]) {
+        const occupied = new T.Box3();
+        for (const row of rows) {
+          const at = resident(row.actor.id);
+          if (at) occupied.expandByPoint(at);
+        }
+        if (occupied.isEmpty()) return false;
+        occupied.getCenter(target);
+        const size = occupied.getSize(v());
+        width = Math.max(10 + size.x, (size.z + 9) * aspect);
+        return true;
+      }
+      // A neighborhood can span more than the current terrain window.
+      // Its pin must still take us closer to an occupied street.
+      if (request.district) {
+        const rows = pages.filter(p => p.area === page.area).flatMap(p => p.rows);
+        if (!frameRows(rows)) return;
+        if (width >= fit * .8) frameRows(page.rows);
+      } else if (!frameRows(page.rows)) return;
+      width = Math.min(fit, width);
+    }
+    target.y += .9;
+  }
+  function position(camera: T.PerspectiveCamera, at: T.Vector3, overview: boolean) {
+    lens = camera;
+    walker.copy(at);
+    street = capture(camera);
+    if (active === overview) return;
+    pointers.clear();
+    if (active !== undefined && drawn) {
+      transition = { from: drawn, start: performance.now() };
+      if (overview) pending = 'walker';
+    }
+    active = overview;
+    previousTags = '';
+  }
+  function project(camera: T.Camera, path: string, detailed: number) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const tags: Tag[] = [];
+    picks.length = 0;
+    const rects: { x: number; y: number; half: number }[] = [];
+    function tag(key: string, at: T.Vector3, half: number, height = 1, person = false) {
+      const p = at.clone();
+      p.y += height;
+      p.project(camera);
+      if (Math.abs(p.z) >= 1) return;
+      const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
+      if (!key.startsWith('gate:')) picks.push({ key, x, y });
+      if (x < half + 3 || x > w - half - 3) return;
+      for (const top of person ? [y, y - 44, y + 44] : [y]) {
+        if (top < 52 || top > h - 85 ||
+          rects.some(r => Math.abs(x - r.x) < r.half + half + 5 && Math.abs(top - r.y) < 44)) continue;
+        tags.push({ key, x, y: top });
+        rects.push({ x, y: top, half });
+        return;
+      }
+    }
+    const focused = gates.get(path);
+    if (focused && !visiting && !recording && focused.at.distanceTo(walker) < 1)
+      tag('gate:' + path, focused.at, 62, .1);
+    if (visiting) {
+      const at = workAt(visiting);
+      if (at) tag('work:' + visiting, at, 39);
+    } else {
+      if (level === 'home' || chosen) {
+        for (const row of people) {
+          const id = row.actor.id;
+          const at = resident(id);
+          if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, true);
+        }
+      } else {
+        const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;
+        for (const page of [...pages].sort((a, b) => requests(b) - requests(a))) {
+          if (level === 'district' && page.area.first !== page.index) continue;
+          const at = page.rows.map(row => resident(row.actor.id)).find(Boolean);
+          if (at) tag('street:' + page.index, at, 47);
+        }
+      }
+      if (!chosen && !recording) {
+        for (const [id, at] of boats) tag('work:' + id, at, 39);
+        for (const [id, at] of flowers) tag('work:' + id, at, 39, .15);
+      }
+    }
+    if (!recording) {
+      if (focused && focused.at.distanceTo(walker) >= 1) tag('gate:' + path, focused.at, 62, .1);
+      for (const [key, gate] of gates) {
+        if (key !== path) tag('gate:' + key, gate.at, 62, .1);
+      }
+    }
+    const view = { tags, level, detailed, residents: people.length };
+    const stamp = JSON.stringify(view);
+    if (stamp !== previousTags) {
+      previousTags = stamp;
+      show(view);
+    }
+  }
+  function frame(camera: T.PerspectiveCamera, path: string, now: number, reduced: boolean,
+    actors: ReadonlyMap<string, T.Vector3>, vessels: ReadonlyMap<string, T.Vector3>) {
+    if (!street) return;
+    const dt = T.MathUtils.clamp((now - last) / 1000, 0, .1);
+    last = now;
+    cast = actors;
+    boats = vessels;
+    if (dirty) {
+      const positions = new Map<string, T.Vector3>();
+      for (const row of people) {
+        const at = resident(row.actor.id);
+        if (at) positions.set(row.actor.id, at);
+      }
+      if (residents) flowers = residents.plant(places, doors, gates.get('cottage'), visiting);
+      residents?.update(people, positions, chosen, links, paused || stale,
+        recording?.moment, recording?.reducedMotion || paused);
+      dirty = false;
+    }
+    const aspect = camera.aspect;
+    let radius = 0;
+    if (active) {
+      frameTarget(aspect);
+      const pitch = 1.12;
+      const distance = width / aspect / (2 * Math.tan(Math.PI / 9));
+      camera.position.set(target.x, target.y + Math.sin(pitch) * distance, target.z + Math.cos(pitch) * distance);
+      camera.lookAt(target);
+      camera.fov = 40;
+      radius = Math.hypot(width, width / aspect) * .64;
+    } else {
+      camera.position.copy(street.position);
+      camera.quaternion.copy(street.rotation);
+      camera.fov = street.fov;
+    }
+    if (transition) {
+      const u = reduced || paused ? 1 : T.MathUtils.smootherstep(now - transition.start, 0, 560);
+      if (u === 1) transition = undefined;
+      else {
+        const { from } = transition;
+        camera.position.lerp(from.position, 1 - u);
+        camera.position.y += 3 * Math.sin(u * Math.PI);
+        camera.quaternion.slerp(from.rotation, 1 - u);
+        camera.fov = T.MathUtils.lerp(from.fov, camera.fov, u);
+        wake();
+      }
+    }
+    camera.far = active || transition ? Math.max(145, camera.position.y + 2 * radius + 40) : 145;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    drawn = capture(camera);
+    level = width > 68 && pages.length > 12 ? 'district' : width > 40 && people.length > 12 ? 'street' : 'home';
+    const center = active ? target : walker;
+    const nearby = people.flatMap(row => {
+      const gate = doors.get(row.actor.id);
+      if (!gate) return [];
+      const distance = gate.at.distanceTo(center);
+      return distance < Math.max(19, radius) ? [{ row, distance }] : [];
+    }).sort((a, b) => a.distance - b.distance).slice(0, 16).map(({ row }) => row);
+    if (residents?.draw(nearby, doors, cast, chosen, affected, dt, paused || stale)) wake();
+    if (active) {
+      project(camera, path, nearby.length);
+      canvas.dataset.span = width.toFixed(2);
+      canvas.dataset.level = level;
+      canvas.dataset.detail = String(nearby.length);
+    }
+    canvas.dataset.view = transition ? 'moving' : active ? 'map' : 'walk';
+    return active ? { center: target, radius } : undefined;
+  }
+
+  function zoom(factor: number, x = 0, z = 0) {
+    if (!active) return;
+    const next = T.MathUtils.clamp(width / factor, 6, fit);
+    if (next >= fit) return reset();
+    full = false;
+    pending = undefined;
+    target.x += (width - next) * x;
+    target.z += (width - next) * z;
+    width = next;
+    wake();
+  }
+  function groundAt(x: number, y: number) {
+    if (!lens) return;
+    const rect = canvas.getBoundingClientRect();
+    const ray = new T.Raycaster();
+    ray.setFromCamera(new T.Vector2((x - rect.left) * 2 / rect.width - 1, 1 - (y - rect.top) * 2 / rect.height), lens);
+    return ray.ray.intersectPlane(new T.Plane(v(0, 1, 0), -target.y), v());
+  }
+  canvas.onpointerdown = e => {
+    if (!active || e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, new T.Vector2(e.clientX, e.clientY));
+    origin.set(e.clientX, e.clientY);
+    drag = pointers.size > 1;
+  };
+  canvas.onpointermove = e => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const point = new T.Vector2(e.clientX, e.clientY);
+    if (origin.distanceTo(point) > 4) drag = true;
+    const other = [...pointers.values()].find(p => p !== prev);
+    if (other) zoom(point.distanceTo(other) / Math.max(1, prev.distanceTo(other)));
+    else if (drag) {
+      const a = groundAt(prev.x, prev.y), b = groundAt(point.x, point.y);
+      if (a && b) {
+        full = false;
+        target.add(a.sub(b));
+        target.x = T.MathUtils.clamp(target.x, bounds.min.x - 4, bounds.max.x + 4);
+        target.z = T.MathUtils.clamp(target.z, bounds.min.z - 4, bounds.max.z + 4);
+        wake();
+      }
+    }
+    prev.copy(point);
+  };
+  canvas.onpointerup = e => {
+    if (!pointers.delete(e.pointerId) || drag || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 4) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const distance = (p: Tag) => Math.hypot(x - p.x, y - p.y);
+    const pin = picks.filter(p => distance(p) < 24).sort((a, b) => distance(a) - distance(b))[0];
+    if (pin?.key.startsWith('street:')) walk(Number(pin.key.slice(7)), level === 'district');
+    else if (pin?.key.startsWith('work:')) visitWork(pin.key.slice(5));
+    else if (pin) select(pin.key);
+    else {
+      const at = groundAt(e.clientX, e.clientY);
+      if (!at) return;
+      full = false;
+      target.copy(at);
+      width = Math.min(width, 15);
+      wake();
+    }
+  };
+  canvas.onpointercancel = canvas.onlostpointercapture = e => { pointers.delete(e.pointerId); };
+  function wheel(e: WheelEvent) {
+    if (!active) return;
+    e.preventDefault();
+    const point = groundAt(e.clientX, e.clientY);
+    if (point) zoom(Math.exp(-T.MathUtils.clamp(e.deltaY, -120, 120) * .003),
+      (point.x - target.x) / width, (point.z - target.z) / width);
+  }
+  canvas.addEventListener('wheel', wheel, { passive: false });
+  return {
+    update, reset, visit, zoom, plan, position, frame,
+    attach(root: T.Group) {
+      residents = coastalResidents(root);
+      dirty = true;
+    },
+    presence(visit?: OperatorVisit) {
+      here = visit;
+      wake();
+    },
+    get operator() { return here; },
+    get frozen() { return paused || stale; },
+    get replay() { return !!recording; },
+    viewpoint() { return { x: target.x, y: target.y, z: target.z, width }; },
+    restore(view: VillageViewpoint) {
+      full = false;
+      pending = undefined;
+      target.set(view.x, view.y, view.z);
+      width = view.width;
+      wake();
+    },
+    close() {
+      canvas.removeEventListener('wheel', wheel);
+      canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = null;
+    },
+  };
+}

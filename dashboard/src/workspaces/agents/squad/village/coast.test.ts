@@ -196,7 +196,7 @@ it('sails every fully rigged PR design both ways without touching the bridge or 
   const fleet = new Group();
   const port = coastalHarbor(fleet);
   expect(port.sail('missing', 0)).toBe(false);
-  const vessel = (id: string) => ({ id, label: 'PR #12345', state: 'open' as const, scale: 1.14 });
+  const vessel = (id: string) => ({ id, label: 'PR #12345', state: 'open' as const, scale: 1.14, wear: 3 as const, layer: 4 });
   for (const design of boatDesigns) {
     const boats = [];
     for (let n = 0; boats.length < 3 && n < 1000; n++) {

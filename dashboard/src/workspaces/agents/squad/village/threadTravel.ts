@@ -13,7 +13,6 @@ export type RoomAddress = {
 };
 type Position = { pose: WalkPose; lane?: DistrictSite };
 // A page may retain its public coast alongside the cleared renderer and street kit.
-// Drop the old redraw callback so it cannot hold the departed world alive.
 export function crossing() {
   let held: { renderer: WebGLRenderer; kit: StreetKit; coast?: PublicCoast | undefined } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -29,7 +28,6 @@ export function crossing() {
     park(renderer: WebGLRenderer, kit: StreetKit, coast?: PublicCoast) {
       release();
       renderer.renderLists.dispose();
-      kit.onReady();
       held = { renderer, kit, coast };
       timer = setTimeout(release, 20000);
     },

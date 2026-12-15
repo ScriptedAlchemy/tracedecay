@@ -147,11 +147,13 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
   batch(orchards);
 }
 
+export type MapBounds = { center: T.Vector3; radius: number };
+
 export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) {
   let streets = new Map<number, Map<number, number>>();
   const mounted = new Map<number, T.Group>();
   const section = (z: number) => Math.floor((z - quay) / span);
-  let last = quay, current: number | undefined;
+  let last = quay, current: string | undefined;
   function clear() {
     for (const ground of mounted.values()) dispose(ground);
     mounted.clear();
@@ -192,17 +194,24 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         }
       }
     },
-    focus(z: number) {
+    focus(z: number, overview?: MapBounds) {
       const index = section(z);
-      if (!streets.size || current === index) return false;
-      current = index;
-      // Two sections in either direction cover the far fog plane, even during a lift.
+      // Keep the two neighborhoods separate when the camera pans far away.
+      // No intermediate tiles need to be generated to return to the walker.
+      const first = overview ? section(overview.center.z - overview.radius) : index;
+      const end = overview ? section(overview.center.z + overview.radius) : index;
+      const key = [index, first, end].join(',');
+      if (!streets.size || current === key) return false;
+      current = key;
+      const wanted = new Set<number>();
+      for (let i = Math.max(0, index - 2); i <= index + 2; i++) wanted.add(i);
+      for (let i = Math.max(0, first); i <= end; i++) wanted.add(i);
       for (const [i, ground] of mounted) {
-        if (Math.abs(i - index) <= 2) continue;
+        if (wanted.has(i)) continue;
         dispose(ground);
         mounted.delete(i);
       }
-      for (let i = Math.max(0, index - 2); i <= index + 2; i++) {
+      for (const i of wanted) {
         if (mounted.has(i)) continue;
         const start = quay + i * span;
         const ground = group(scene, 0, 0, start);

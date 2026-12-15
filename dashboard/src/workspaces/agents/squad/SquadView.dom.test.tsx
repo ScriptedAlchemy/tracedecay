@@ -7,6 +7,7 @@ import { SquadView } from './SquadView.tsx';
 import { mountWorld } from './village/world.ts';
 import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
 
+vi.mock('./village/CoastalWalk.tsx', () => ({ default: () => null }));
 vi.mock('./village/world.ts', () => ({
   mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), presence: vi.fn(), close: vi.fn() })),
 }));

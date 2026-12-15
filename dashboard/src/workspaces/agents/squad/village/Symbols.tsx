@@ -326,7 +326,8 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     </>}
   </div>;
   return <>
-    <button ref={button} type="button" className="td-symbol-open" aria-expanded={open} onClick={() => {
+    <button ref={button} type="button" className="td-symbol-open" aria-expanded={open}
+      aria-keyshortcuts={connected && path ? 'Enter' : undefined} onClick={() => {
       returning.current = undefined;
       here(!!path && !!fileHere);
       setFloor(0);
@@ -334,7 +335,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       remember([]);
       replay(undefined);
       toggle(true);
-    }}>Symbols</button>
+    }}>{connected && path ? 'Enter building' : 'Symbols'}</button>
     {house && !current && pickDefinition && house.definitions.length > 0 &&
       <div className="td-file-front" aria-hidden="true" onClick={event => {
         const id = pickDefinition(event.clientX, event.clientY);

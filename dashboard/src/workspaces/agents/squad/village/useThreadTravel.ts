@@ -15,6 +15,7 @@ type Guidance = {
 type Location = { directory: string; offset: number };
 type Input = {
   destination?: string | undefined;
+  suspended: boolean;
   work: ProjectWork | undefined;
   owner: Resident | undefined;
   neighbors: readonly Resident[];
@@ -26,7 +27,7 @@ type Input = {
   enter: (page: RepositorySurvey, query: MapQuery, parents: Location[]) => void;
 };
 
-export function useThreadTravel({ destination, work, owner, neighbors, survey, value, travel, names, homes, enter }: Input) {
+export function useThreadTravel({ destination, suspended, work, owner, neighbors, survey, value, travel, names, homes, enter }: Input) {
   const journey = work?.journey;
   const signal = work?.operator;
   const lastWork = owner && observedDestination(owner);
@@ -82,7 +83,7 @@ export function useThreadTravel({ destination, work, owner, neighbors, survey, v
   const read = survey?.nearby?.read;
   const error = survey?.error;
   const enabled = !!destination || (!!journey && !!owner && owner.actor.id === work?.currentActorId);
-  const pending = enabled && automatic && !paused && !current;
+  const pending = !suspended && enabled && automatic && !paused && !current;
   useLayoutEffect(() => {
     if (!pending) return;
     const blocked = () => guide({ id, phase: 'blocked' });

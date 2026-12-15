@@ -11,7 +11,7 @@ export function springTraveller(parent: T.Group) {
   actor.name = 'actor';
   const figure = traveller(actor);
   figure.root.scale.setScalar(0.49);
-  return { actor, step: figure.step };
+  return { actor, step: figure.step, action: figure.action, height: 1.04 };
 }
 
 export function springKeeper(parent: T.Group, kind: 'fox' | 'rabbit') {

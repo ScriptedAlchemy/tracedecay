@@ -62,7 +62,7 @@ export function parcel(scene: T.Object3D) {
 
 // A parent and a newly observed, running child give us two real endpoints.
 // Snapshots on mount or after a gap cannot prove a new dispatch.
-export function parcels(scene: T.Scene) {
+export function parcels(scene: T.Object3D) {
   const flights: { body: T.Group; wings: T.Object3D[]; path: T.QuadraticBezierCurve3; start: number }[] = [];
   let previous: Set<string> | undefined;
   function finish(index: number) {

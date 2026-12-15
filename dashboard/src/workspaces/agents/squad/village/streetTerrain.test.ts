@@ -179,3 +179,26 @@ it('grows low flower terraces beside the avenue and yields the land to a surveye
     close();
   }
 });
+
+it('streams distant map terrain alongside the retained walk without filling the gap', () => {
+  const { scene, site, streets, down, close } = walk(1_000_000);
+  try {
+    const at = v(avenue, streetHeight(12), 12);
+    streets.focus(at, '');
+    scene.updateMatrixWorld(true);
+    const shore = down(avenue, 12)?.object;
+    expect(shore).toBeDefined();
+    const overview = { center: v(site.x, site.y, site.lane), radius: 42 };
+    streets.focus(at, '', overview);
+    scene.updateMatrixWorld(true);
+    expect(down(avenue, 12)?.object).toBe(shore);
+    expect(down(avenue, site.lane)?.point.y).toBeCloseTo(site.y);
+    expect(down(avenue, site.lane / 2)).toBeUndefined();
+    expect(streets.focus(at, '', overview)).toBe(false);
+    streets.focus(at, '');
+    expect(down(avenue, site.lane)).toBeUndefined();
+    expect(down(avenue, 12)?.object).toBe(shore);
+  } finally {
+    close();
+  }
+});
