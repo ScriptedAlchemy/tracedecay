@@ -60,73 +60,83 @@ function styleSourceDialog(page) {
   ` });
 }
 
+async function openThreadPanel(t, host, readSource, readOperation) {
+  const { target, scope, release, entry, workspaceRoot, permissions } = host;
+  const { pluginId, releaseId, hostApiVersion } = release;
+  const identity = { pluginId, releaseId, hostApiVersion };
+  const touch = process.env.TOUCH === '1';
+  const remote = dirname(join(host.destination, 'public', release.artifacts.web.entry));
+  const page = await openPanel(t, { remote, configureHost, pageOptions: {
+    viewport: { width: touch ? 390 : 1300, height: 900 }, hasTouch: touch, reducedMotion: 'reduce',
+  } });
+  const errors = [];
+  const reads = [];
+  page.on('pageerror', error => { errors.push(error.message); console.error(error); });
+  await styleSourceDialog(page);
+  await page.exposeFunction('villageRpc', async (tag, input) => {
+    if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
+      assert.equal(input.threadId, scope.threadId);
+      return host.readProjection();
+    }
+    assert.equal(tag, WS_METHODS.projectsReadFile);
+    assert.equal(input.relativePath, target.path);
+    assert.equal(input.includeSourceIdentity, true);
+    return readSource(input, page);
+  });
+  await page.exposeFunction('villageRead', async (received, id, input, requestedScope) => {
+    try {
+      assert.deepEqual(received, identity);
+      const operation = release.operations.find(row => row.localId === id);
+      assert.deepEqual(requestedScope, operation.scope === 'project'
+        ? { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId } : scope);
+      const read = readOperation ? readOperation(id, input, page) : host.read(id, input);
+      reads.push(read);
+      return { ok: true, value: await read };
+    } catch (error) {
+      errors.push(error.message);
+      console.error('Read failed', id, error);
+      throw error;
+    }
+  });
+  await page.evaluate(options => window.startVillage(options), {
+    scope, workspaceRoot, permissions, projection: await host.readProjection(),
+    entry,
+  });
+  return { page, touch, errors, reads };
+}
+
 test('installed village verifies a definition and restores request focus on browser Back in the fixture host', async t => {
   for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
     'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
     assert.equal(process.env[name], undefined);
   await withVillageHost(t, async host => {
-    const { target, request, scope, release, entry, workspaceRoot, permissions } = host;
-    const { pluginId, releaseId, hostApiVersion } = release;
-    const identity = { pluginId, releaseId, hostApiVersion };
-    const touch = process.env.TOUCH === '1';
-    const remote = dirname(join(host.destination, 'public', release.artifacts.web.entry));
-    const page = await openPanel(t, { remote, configureHost, pageOptions: {
-      viewport: { width: touch ? 390 : 1300, height: 900 }, hasTouch: touch, reducedMotion: 'reduce',
-    } });
-    const errors = [];
-    page.on('pageerror', error => { errors.push(error.message); console.error(error); });
-    await styleSourceDialog(page);
+    const { target, request, scope, workspaceRoot, permissions } = host;
     const readFileAt = await workspaceReader(workspaceRoot);
     let checkout = workspaceRoot;
     let linkedSource;
-    await page.exposeFunction('villageRpc', async (tag, input) => {
-      if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
-        assert.equal(input.threadId, scope.threadId);
-        return host.readProjection();
-      }
-      assert.equal(tag, WS_METHODS.projectsReadFile);
+    const rosters = [];
+    let graphIdentity;
+    let refreshed = false;
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, async input => {
       assert.equal(input.cwd, checkout);
-      assert.equal(input.relativePath, target.path);
-      assert.equal(input.includeSourceIdentity, true);
       const file = await readFileAt(input);
       if (input.cwd === host.otherRoot) linkedSource = file.sourceIdentity;
       return file;
-    });
-    const rosters = [];
-    const reads = [];
-    let graphIdentity;
-    let refreshed = false;
-    await page.exposeFunction('villageRead', async (received, id, input, requestedScope) => {
-      try {
-        assert.deepEqual(received, identity);
-        const operation = release.operations.find(row => row.localId === id);
-        assert.deepEqual(requestedScope, operation.scope === 'project'
-          ? { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId } : scope);
-        const reread = id === 'checkout-graph' && rosters.length > 1 && !refreshed;
-        if (reread)
-          assert.ok(await page.locator('.td-walk').evaluate(walk => walk.contains(document.activeElement)));
-        const pending = host.read(id, input);
-        reads.push(pending);
-        const value = await pending;
-        if (id === 'checkout-graph') {
-          assert.ok(value.edges.length > 0);
-          assert.ok(input.checkoutId);
-          graphIdentity ??= input.checkoutId;
-          assert.equal(input.checkoutId, graphIdentity);
-          console.log('Native graph', input.paths, value.state, input.checkoutId);
-          if (reread) refreshed = true;
-        }
-        if (id === 'squad' && value.state === 'ready') rosters.push(value);
-        return { ok: true, value };
-      } catch (error) {
-        errors.push(error.message);
-        console.error('Read failed', id, error);
-        throw error;
+    }, async (id, input, panel) => {
+      const reread = id === 'checkout-graph' && rosters.length > 1 && !refreshed;
+      if (reread)
+        assert.ok(await panel.locator('.td-walk').evaluate(walk => walk.contains(document.activeElement)));
+      const value = await host.read(id, input);
+      if (id === 'checkout-graph') {
+        assert.ok(value.edges.length > 0);
+        assert.ok(input.checkoutId);
+        graphIdentity ??= input.checkoutId;
+        assert.equal(input.checkoutId, graphIdentity);
+        console.log('Native graph', input.paths, value.state, input.checkoutId);
+        if (reread) refreshed = true;
       }
-    });
-    await page.evaluate(options => window.startVillage(options), {
-      scope, workspaceRoot, permissions, projection: await host.readProjection(),
-      entry,
+      if (id === 'squad' && value.state === 'ready') rosters.push(value);
+      return value;
     });
     const panelUrl = page.url();
     const { path, line, checkoutDigest, sha256 } = target;
@@ -297,6 +307,80 @@ test('installed village verifies a definition and restores request focus on brow
         focus: document.activeElement?.outerHTML.slice(0, 150),
         sources: window.sources, destinations: window.destinations })));
       throw error;
+    }
+  });
+});
+
+test('Map refuses a late method read and opens a fresh inspection in the moved thread', async t => {
+  await withVillageHost(t, async host => {
+    const { scope, target, workspaceRoot, otherRoot } = host;
+    const { path, sha256, checkoutDigest } = target;
+    const linked = createHash('sha256').update(otherRoot).digest('hex');
+    assert.notEqual(linked, checkoutDigest);
+    const read = await workspaceReader(workspaceRoot);
+    const checkouts = [];
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, async (input, panel) => {
+      assert.equal(input.cwd, checkouts.length ? otherRoot : workspaceRoot);
+      const file = await read(input);
+      checkouts.push(input.cwd);
+      assert.equal(file.sourceIdentity.sha256, sha256);
+      if (checkouts.length === 1) {
+        const moved = await host.moveToLinkedWorktree();
+        await panel.evaluate(owner => window.updateOwner(owner), moved);
+      } else {
+        assert.equal(file.sourceIdentity.checkoutDigest, linked);
+      }
+      return file;
+    });
+    const choose = control => touch ? control.tap() : control.press('Enter');
+    const button = name => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const location = { kind: 'workspace', ...scope, path, line: 2, sha256, checkoutDigest };
+    const stale = { location, result: { status: 'refused', reason: 'scope-mismatch' } };
+    try {
+      const overview = button('Map overview');
+      await overview.or(button('Walk Bramblewick')).first().waitFor();
+      if (await overview.isVisible()) await choose(overview);
+      await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
+      await page.getByText(/3D is unavailable/).waitFor();
+      assert.equal(await button('Map').getAttribute('aria-pressed'), 'true');
+      await choose(page.locator('.td-world-tools > summary'));
+      const impact = page.locator('.td-impact').filter({ has: page.getByText('Code impact and decisions', { exact: true }) });
+      if (!await impact.evaluate(node => node.open)) await choose(impact.locator(':scope > summary'));
+      await impact.getByLabel('Repository path').fill(path);
+      const writer = button('Open ' + path + '::Writer::run at line 2');
+      const mismatch = page.getByText('T3 could not verify the inspected checkout.');
+      const inspect = async () => {
+        await choose(button('Inspect'));
+        await mismatch.waitFor({ state: 'hidden' });
+        await button('Open ' + path + '::Reader::run at line 6').waitFor();
+        assert.equal(await impact.getByLabel('Symbol (optional)').inputValue(), '');
+        await choose(writer);
+      };
+      await inspect();
+      await mismatch.waitFor();
+      assert.deepEqual(await page.evaluate(() => window.sources), [stale]);
+      assert.equal(await dialog.count(), 0);
+      await choose(writer);
+      await page.waitForFunction(() => window.sources.length === 2);
+      await mismatch.waitFor();
+      assert.deepEqual(await page.evaluate(() => window.sources), [stale, stale]);
+      assert.equal(await dialog.count(), 0);
+      assert.deepEqual(checkouts, [workspaceRoot, otherRoot]);
+      await inspect();
+      await page.waitForFunction(() => window.sources.length === 3);
+      assert.deepEqual(await page.evaluate(() => window.sources.at(-1)), {
+        location: { ...location, checkoutDigest: linked }, result: { status: 'completed' },
+      });
+      const highlight = dialog.locator('[data-file-link-reveal]');
+      await highlight.waitFor();
+      assert.equal(await highlight.getAttribute('data-line'), '2');
+      assert.equal(await highlight.textContent(), (await readFile(join(otherRoot, path), 'utf8')).split('\n')[1]);
+      assert.ok(checkouts.length > 2);
+      await Promise.all(reads);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
     }
   });
 });
