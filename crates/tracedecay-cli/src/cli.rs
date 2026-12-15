@@ -693,8 +693,8 @@ pub enum RemoteAction {
         json: bool,
     },
     /// Write every Remote Brain record this daemon holds to a new JSON Lines
-    /// file: each node store table verbatim and each replayed project's full
-    /// observation ledger. Encrypted spool frames stay encrypted; drain and
+    /// file with profile deletion records, each node store table verbatim and
+    /// each project's observation ledger. Encrypted frames stay encrypted. Drain and
     /// replay pending frames first. Needs no Remote Brain listener.
     Export {
         /// New file to create; an existing file is refused
