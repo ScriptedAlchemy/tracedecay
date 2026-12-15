@@ -19,6 +19,8 @@
 !/.agents/skills/
 /.agents/skills/*
 !/.agents/skills/bramblewick-blender
+!/.agents/skills/navigate-bramblewick
+!/.agents/skills/verify-bramblewick
 .rtk/
 .sentrux/
 cache/

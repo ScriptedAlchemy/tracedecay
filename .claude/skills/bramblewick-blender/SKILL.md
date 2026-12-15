@@ -11,7 +11,7 @@ For buildings, interiors and their surroundings, start with the packed Blender s
 
 The street, house, garden and workshop GLBs are loaded by the production game. Edit the owning generator, reimport its GLB, check the intended player and cutaway cameras, then run `pack.py` and the geometry tests in the guide. Preserve the street kit's six named roots, gate plane and vertex colors. The game owns all checkout identities, room labels, analysis, picking and travel.
 
-Verify the packaged plugin in T3 Code on real working files. Enter each changed building on foot, check the overview at the same scale and location, select a real declaration, inspect its source and walk back. Record any difference between views, missing graph evidence and limited support. Keep asset inspection, automated fixtures and installed gameplay results separate.
+Use [verify-bramblewick](../verify-bramblewick/SKILL.md) for installed regression checks and [navigate-bramblewick](../navigate-bramblewick/SKILL.md) for a walkthrough in T3 Code on real working files. Enter each changed building on foot, check the overview at the same scale and location, select a real declaration, inspect its source and walk back. Record any difference between views, missing graph evidence and limited support. Keep asset inspection, automated fixtures and installed gameplay results separate.
 
 ## Export a game-built model
 

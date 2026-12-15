@@ -1,0 +1,4 @@
+interface:
+  display_name: "Navigate Bramblewick"
+  short_description: "Walk to a file and trace a call back to its gate"
+  default_prompt: "Use $navigate-bramblewick to walk to a real file, follow a verified call and retrace the route."
