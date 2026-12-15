@@ -120,6 +120,8 @@ describe('civic house', () => {
     const rooms: string[] = [];
     root.traverse(part => { if (typeof part.userData.civicRoom === 'string') rooms.push(part.userData.civicRoom); });
     expect(rooms).toEqual(plan.rooms.map(room => room.id));
+    const facts = root.getObjectByName('civic-facts')!;
+    expect(new T.Box3().setFromObject(facts, true).min.y).toBeGreaterThan(4.5);
     dispose(root);
     const vacant = new T.Group();
     civicHouse(vacant, civicPage(civicPlan({ kind: 'home', key: 'h', home: { id: 'h', label: 'Home', style: 'mill', slot: 0 },
@@ -131,6 +133,7 @@ describe('civic house', () => {
     });
     expect(meshes).toBeGreaterThan(0);
     expect(picks).toBe(0);
+    expect(vacant.getObjectByName('civic-vacant')!.position.y).toBeGreaterThan(1.6);
     dispose(vacant);
   });
 });

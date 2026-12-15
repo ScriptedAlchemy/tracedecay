@@ -69,6 +69,16 @@ export function fileHouse(parent: T.Group, file: HouseSource, definitions: reado
     }
   }
   conduits(parent, evidence, slots);
+  galleryLights(header);
+  const facts: RoofFact[] = [];
+  if (evidence.owner) facts.push({ title: evidence.owner, caption: 'declared in' });
+  if (evidence.total !== undefined && evidence.total > shown.length) {
+    facts.push({ title: shown.length + ' of ' + evidence.total, caption: 'declarations shown' });
+  }
+  roofFacts(header, facts).name = 'file-facts';
+}
+
+export function galleryLights(header: T.Group) {
   // Keep one fixed light budget across floors. Scale distances and intensity
   // with the Blender gallery so changing its scale cannot bleach the labels.
   for (const x of [-2.16, 0, 2.16]) for (const y of [.249, 1.865]) {
@@ -76,19 +86,23 @@ export function fileHouse(parent: T.Group, file: HouseSource, definitions: reado
     lamp.position.set(x, y + .95, 1.2);
     header.add(lamp);
   }
-  // Two plates above the street sign carry file-level facts: the lexical scope most rooms share,
-  // and how much of the analyzed file this floor shows.
+}
+
+type RoofFact = { title: string; caption?: string };
+
+// The street sign occupies the same space in all six shells. Mount the
+// short facts above its roof so they remain legible from the lane.
+export function roofFacts(header: T.Group, facts: readonly RoofFact[]) {
   const attic = group(header);
-  attic.name = 'file-facts';
-  if (evidence.owner) plate(attic, evidence.owner, -.94, 5.02, 1.96, 1.78, .42, '#2f2a4a', '#ffe8b8', 'declared in');
-  if (evidence.total !== undefined && evidence.total > shown.length) {
-    plate(attic, shown.length + ' of ' + evidence.total, .94, 5.02, 1.96, 1.78, .42, '#3b2418', '#ffe8b8',
-      'declarations shown');
-  }
+  facts.slice(0, 2).forEach(({ title, caption }, index) => {
+    const x = facts.length === 1 ? 0 : index ? .94 : -.94;
+    plate(attic, title, x, 5.02, 1.96, 1.78, .42, index ? '#3b2418' : '#2f2a4a', '#ffe8b8', caption);
+  });
   // Seat the plates on the lowest course of roof tiles, above the eave.
   for (const plaque of [...attic.children]) {
     const { x, z } = plaque.position;
     for (const side of [-1, 1]) box(attic, '#93532a', x + side * .63, 4.76, z, .055, .14, .06);
   }
   batch(attic);
+  return attic;
 }

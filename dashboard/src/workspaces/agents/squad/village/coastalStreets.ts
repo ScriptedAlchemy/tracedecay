@@ -57,7 +57,10 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
     const start = first[shared - 1] === '/' ? shared : shared - 2;
     let number = 1;
     for (const { site, text } of rows) {
-      const visible = !identical && start > 1 ? ['…', ...text.slice(start)] : text;
+      // A project ID can be a prefix of another (harbor, harbor-retired).
+      // Keep the human name even when the distinguishing suffix is empty.
+      const visible = site.project ? letters(site.project.label + ' · ' + site.project.id)
+        : !identical && start > 1 ? ['…', ...text.slice(start)] : text;
       let title = fit(visible, site);
       while (taken.has(title)) title = fit(visible, site, ' · ' + number++);
       taken.add(title);

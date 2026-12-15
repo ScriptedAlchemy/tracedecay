@@ -45,6 +45,15 @@ it('keeps distinct street signs for long filenames, lookalike paths and complete
   expect(sites.map(site => site.label)).toEqual(paths);
 });
 
+it('keeps duplicate project names readable when one identifier prefixes another', () => {
+  const sites = districtPlaces(['harbor', 'harbor-retired'].map(id => ({ id, label: 'Harbor', group: 'Work' })));
+  const signs = streetSigns(sites);
+  const titles = sites.map(site => signs.get(site.key));
+  expect(titles[0]).toBe('Harbor · harbor');
+  expect(titles[1]).toMatch(/^Harbor .*retired$/);
+  expect(streetSigns([...sites].reverse())).toEqual(signs);
+});
+
 it('repaints a retained door when an offscreen neighbor shares its basename and when it leaves', async () => {
   const entries = ['src/ui/index.ts', 'src/api/index.ts'].map(path =>
     ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));

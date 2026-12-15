@@ -1,8 +1,8 @@
 import * as T from 'three';
 import { boundBook, cagedLantern, clothFlag, turned } from './craftedProps.ts';
-import type { CivicRoom, CivicTheme, CivicView } from './civicInterior.ts';
+import { civicBuilding, type CivicRoom, type CivicTheme, type CivicView } from './civicInterior.ts';
 import { bayAt } from './fileHouseConduits.ts';
-import { studySlots } from './fileHouse.ts';
+import { galleryLights, roofFacts, studySlots } from './fileHouse.ts';
 import { brass, brassLight, iron, oak, oakDark, oakLight, plate, walnut } from './fileHouseRooms.ts';
 import { ball, batch, beam, box, disc, group, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
@@ -208,10 +208,14 @@ const furnish: { [K in CivicRoom['kind']]: (p: T.Object3D, room: Extract<CivicRo
 export function civicHouse(parent: T.Group, view: CivicView) {
   const header = group(parent);
   header.name = 'civic-house';
-  plate(header, view.civic.title.split('/').filter(Boolean).at(-1) ?? view.civic.title, 0, 3.736, 0.896, 2.89, 0.356);
+  // Street parcels already carry their disambiguated address. Only the
+  // original landmarks need a new lintel above their rooms.
+  const landmark = civicBuilding(view.civic.key);
+  if (landmark) plate(header, view.civic.title, 0, 3.84, 1.08, 2.89, 0.356);
   const finish = themes[view.civic.theme];
   const shown = view.rooms.slice(0, 6);
-  const slots = studySlots[shown.length - 1] ?? [];
+  // Leave the ground-floor entrance open while the other five bays suffice.
+  const slots = shown.length === 1 ? [1] : shown.length === 3 ? [0, 1, 2] : studySlots[shown.length - 1] ?? [];
   for (const [i, room] of shown.entries()) {
     const { x, y } = bayAt(slots[i]!);
     const bay = group(parent, x, y);
@@ -221,27 +225,25 @@ export function civicHouse(parent: T.Group, view: CivicView) {
     shell(fittings, finish);
     fixtures[view.civic.theme](fittings);
     (furnish[room.kind] as (p: T.Object3D, room: CivicRoom) => void)(fittings, room);
-    plate(fittings, room.title.length > 34 ? '…' + room.title.slice(-33) : room.title, 0, 1.165, 0.93, 1.36, 0.15);
+    plate(fittings, room.title.length > 34 ? '…' + room.title.slice(-33) : room.title, 0, 1.39, 1.04, 1.85, .285);
     finishSurface(fittings, 'timber', mesh => [oak, oakDark, oakLight, walnut].includes(mesh.userData.tint));
     finishSurface(fittings, 'metal', mesh => [iron, brass, brassLight].includes(mesh.userData.tint));
     finishSurface(fittings, 'plaster', mesh => mesh.userData.tint === finish.wall);
     batch(fittings);
   }
   if (!shown.length) {
-    const bay = group(parent, bayAt(4).x, bayAt(4).y);
+    const bay = group(parent, bayAt(1).x, bayAt(1).y);
     bay.name = 'civic-vacant';
     const fittings = group(bay);
     shell(fittings, finish);
     fixtures[view.civic.theme](fittings);
+    desk(fittings, .18, .9);
+    lantern(fittings, .46, .46, false);
     batch(fittings);
   }
-  for (const x of [-2.16, 0, 2.16]) for (const y of [0.249, 1.865]) {
-    const lamp = new T.PointLight(0xffb45c, 1.1, 2.4, 1.6);
-    lamp.position.set(x, y + 0.95, 1.2);
-    header.add(lamp);
-  }
-  const attic = group(header);
-  view.civic.facts.slice(0, 2).forEach((fact, i) =>
-    plate(attic, fact, i ? 2.16 : -2.16, 3.99, 1.02, 1.5, 0.3, '#2f2a4a', '#ffe8b8'));
-  batch(attic);
+  galleryLights(header);
+  const facts = view.civic.facts.slice(0, 2);
+  if (landmark) {
+    facts.forEach((fact, i) => plate(header, fact, i ? 2.16 : -2.16, 3.84, 1.08, 1.26, .3, '#2f2a4a'));
+  } else roofFacts(header, facts.map(title => ({ title }))).name = 'civic-facts';
 }
