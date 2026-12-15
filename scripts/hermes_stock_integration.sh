@@ -5,11 +5,12 @@
 #
 #   git clone https://github.com/NousResearch/hermes-agent.git /tmp/hermes-upstream
 #   git -C /tmp/hermes-upstream checkout <pinned ref>
-#   bazel build //crates/tracedecay-cli:tracedecay
+#   bazel build //crates/tracedecay-cli:tracedecay //dashboard:npm_package
 #   scripts/hermes_stock_integration.sh
 #
 # Environment:
 #   TRACEDECAY_BIN        tracedecay binary to install/test (default: bazel-bin/crates/tracedecay-cli/tracedecay)
+#   TRACEDECAY_DASHBOARD_TARBALL   local npm archive (default: bazel-bin/dashboard/tracedecay-dashboard.tgz)
 #   HERMES_UPSTREAM_DIR  stock hermes-agent checkout (default: /tmp/hermes-upstream)
 #   HERMES_VENV          existing Hermes environment (also accepts a stock wheel install)
 #
@@ -28,6 +29,7 @@ STAGE=""
 run_integration() {
     local project="$1"
     local hermes_python="$HERMES_VENV/bin/python"
+    : "${HERMES_UPSTREAM_DIR:?missing Hermes working directory}"
     local plugins_list doctor_out doctor_status
 
     (cd "$project" && "$TRACEDECAY_BIN" init)
@@ -49,16 +51,41 @@ run_integration() {
     "$HERMES_VENV/bin/hermes" config set memory.provider tracedecay
 
     echo "== dashboard wrapper loads under the Hermes interpreter"
+    local archive="${TRACEDECAY_DASHBOARD_TARBALL:-$REPO_ROOT/bazel-bin/dashboard/tracedecay-dashboard.tgz}"
+    npm install --prefix "$TRACEDECAY_DATA_DIR/dashboard" --offline --ignore-scripts \
+        --omit=dev --no-audit --no-fund "$archive"
     "$hermes_python" -m unittest discover -s "$REPO_ROOT/dashboard/hermes-wrapper" -p 'test_*.py'
     (
         cd "$HERMES_UPSTREAM_DIR" &&
+            TRACEDECAY_DASHBOARD_PROJECT="$project" TRACEDECAY_DASHBOARD_URL="" \
             PYTHONPATH="$HERMES_UPSTREAM_DIR" "$hermes_python" -c '
+import re
 import sys
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pathlib import Path
 import hermes_cli.web_server
 plugin = sys.modules["hermes_dashboard_plugin_tracedecay"]
 loaded = plugin.dashboard_upstream.__code__.co_filename
 assert loaded == str(Path(plugin.__file__).with_name("embed_proxy.py")), loaded
+app = FastAPI()
+prefix = "/api/plugins/tracedecay"
+app.include_router(plugin.router, prefix=prefix)
+with TestClient(app) as client:
+    discovery = client.get(prefix + "/dashboard-url")
+    discovery.raise_for_status()
+    mount = discovery.json()["url"]
+    assert mount == prefix + "/embed/"
+    page = client.get(mount)
+    page.raise_for_status()
+    script = re.search(r"<script[^>]+src=\"([^\"]+\.js)\"", page.text)
+    assert script and script[1].startswith(mount)
+    asset = client.get(script[1])
+    asset.raise_for_status()
+    assert "javascript" in asset.headers["content-type"] and asset.content
+    caps = client.get(mount + "api/capabilities")
+    caps.raise_for_status()
+    assert caps.json()["name"] == "tracedecay-dashboard"
 '
     )
     echo "ok - stock Hermes mounts the deployed dashboard api with its embed helpers"
@@ -141,7 +168,8 @@ main() {
     # install over a cargo-target current_exe when CARGO_TARGET_DIR is set, so
     # isolate PATH and drop that var or the generated plugin stamps the
     # operator binary (the eight-check stale-binary failure mode).
-    export PATH="$(dirname "$tracedecay_bin"):$PATH"
+    PATH="$(dirname "$tracedecay_bin"):$PATH"
+    export PATH
     echo "== tracedecay install --agent hermes"
     HOME="$fake_home" \
         HERMES_HOME="$hermes_home" \
