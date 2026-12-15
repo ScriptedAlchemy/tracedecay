@@ -161,9 +161,8 @@ async function child(root, mode) {
     }
     const status = workers.statuses().find(entry => entry.projectId === b);
     assert.equal(status?.status, 'running');
-    const squad = mode === 'interrupt' ? undefined :
-      yield* invoke('squad', { environmentId: host.environmentId, projectId: b }, {});
-    if (mode !== 'interrupt') assert.equal(squad?.state, 'ready');
+    const squad = mode === 'interrupt' ? undefined : (yield* host.readRoster()).outcome;
+    if (mode !== 'interrupt') assert.equal(squad.status, 'complete');
     yield* Effect.promise(() => new Promise((resolve, reject) => process.send({
       lastReplayGap: squad?.lastReplayGap,
       cursor, workerGeneration: status.generation, nativeGeneration: result.index.generation,
