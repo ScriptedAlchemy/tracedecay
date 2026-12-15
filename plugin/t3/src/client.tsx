@@ -95,7 +95,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const notice = warning ?? (paging ? 'Refreshing project evidence…' : null);
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
   const operator = workspace && current && model && !notice && !model.coverage.stale
-    ? operatorVisit(current, model.actors, workspace)
+    ? operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity)
     : undefined;
   const threadId = workspace?.scope.threadId;
   const readMap = useCallback(async (query: MapQuery, signal: AbortSignal) => {

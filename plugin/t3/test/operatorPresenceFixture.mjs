@@ -54,7 +54,13 @@ export function installPresencePage(page) {
   return page.evaluate(roster => {
     window.presenceRoster = roster;
     const { first, harbor } = roster;
-    const activity = { subscribe(refresh) { window.refreshPresence = refresh; return () => {}; } };
+    const subscribers = new Set();
+    const activity = {
+      subscribe(refresh) {
+        subscribers.add(refresh);
+        return () => subscribers.delete(refresh);
+      },
+    };
     const actions = { openResource() { return { status: 'unavailable' }; } };
     window.presenceState = 'complete';
     window.presenceRevision = 1;
@@ -73,14 +79,14 @@ export function installPresencePage(page) {
         return { ok: true, value: { revision: window.presenceRevision, state: 'ready', next: null, threads } };
       },
     };
-    window.presenceShow = (scope = first, generation = 'reconnect', hidden = false) =>
-      window.mountPresence(client, { scope, activity, actions }, 'workspace.panel', generation, hidden);
+    window.presenceShow = (scopes = [first], generation = 'reconnect', hidden = false) =>
+      window.mountPresence(client, scopes.map(scope => ({ scope, activity, actions })), generation, hidden);
     window.presenceShowAbsent = (scope = first) =>
       window.mount(client, { scope, activity, actions }, 'workspace.panel');
     window.presenceEvidence = state => {
       window.presenceState = state;
       window.presenceRevision += 1;
-      window.refreshPresence?.();
+      for (const refresh of subscribers) refresh();
     };
   }, presenceRoster());
 }

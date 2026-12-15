@@ -43,14 +43,14 @@ export async function openPanel(t, {
     function InstrumentedPanel({ Panel, props, generation }) {
       const { environmentId, threadId, projectId } = props.scope;
       const signals = useOperatorPresenceSnapshot(window, scopeThreadRef(environmentId, threadId), projectId, generation);
-      return createElement(Panel, { ...props, operatorPresence: signals.value, operatorActivity: signals.activity });
+      return createElement(Panel, { ...props, operatorActivity: signals.activity });
     }
-    window.mountPresence = async (client, props, kind = 'workspace.panel', generation = 'first', hidden = false) => {
+    window.mountPresence = async (client, panels, generation, hidden) => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
-      const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
+      const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
       root.render(createElement(FeatureClientProvider, { client },
         createElement(HiddenThreadContext.Provider, { value: hidden },
-          createElement(InstrumentedPanel, { Panel: Component, props, generation }))));
+          ...panels.map(props => createElement(InstrumentedPanel, { Panel: Component, props, generation })))));
     };
   ` : '';
   const entry = join(root, 'host.mjs');
