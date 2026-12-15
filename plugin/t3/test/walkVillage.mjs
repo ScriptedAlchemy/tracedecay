@@ -107,25 +107,40 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   assert.equal(await address(), target.path);
   await choose(button('Inspect file', walk));
 
-  const impact = page.locator('.td-impact');
-  await impact.getByText('File SHA-256', { exact: false }).first().waitFor({ state: 'attached' });
-  const symbol = impact.getByLabel('Symbol (optional)');
-  await symbol.fill(target.qualifiedName);
-  await choose(button('Inspect', impact));
+  const drawer = page.locator('.td-world-tools');
+  async function closeTools() {
+    if (touch) await drawer.locator(':scope > summary').tap();
+    else {
+      await drawer.locator(':focus').waitFor();
+      await page.keyboard.press('Escape');
+    }
+  }
+  const impact = drawer.locator('.td-impact[open]');
+  const snapshot = impact.getByText('File SHA-256', { exact: false }).first();
+  await snapshot.waitFor({ state: 'attached' });
+  await closeTools();
+  await walk.locator('.td-walk-enter:focus').waitFor();
+  assert.equal(await walk.locator('.td-walk-enter').textContent(), 'Inspect file');
+  assert.equal(await walk.getAttribute('data-zone'), 'Gate');
+  assert.equal(await address(), target.path);
+
+  await choose(button('Symbols', walk));
+  const room = walk.getByRole('region', { name: 'Symbol directory' });
+  await choose(room.getByRole('button', { name: /^Reader[.]run / }));
+  const inspect = button('Inspect impact', room);
+  await choose(inspect);
+  await snapshot.waitFor({ state: 'attached' });
+  assert.equal(await impact.getByLabel('Symbol (optional)').inputValue(), target.qualifiedName);
   const definition = impact.locator('button.td-impact-entry').filter({ hasText: target.path + ':' + target.line });
   await definition.waitFor();
   assert.equal(await impact.locator('button.td-impact-entry').filter({ hasText: target.path + ':' }).count(), 1);
   await choose(definition);
   await checkSource(definition);
 
-  const drawer = page.locator('.td-world-tools');
-  if (touch) await drawer.locator(':scope > summary').tap();
-  else {
-    await drawer.locator(':focus').waitFor();
-    await page.keyboard.press('Escape');
-  }
-  await walk.locator('.td-walk-enter:focus').waitFor();
-  assert.equal(await walk.locator('.td-walk-enter').textContent(), 'Inspect file');
+  await closeTools();
+  await inspect.and(page.locator(':focus')).waitFor();
+  await room.getByText('Reader · method', { exact: true }).waitFor();
+  await choose(button('Street', room));
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.equal(await address(), target.path);
 
