@@ -319,6 +319,7 @@ test('Map refuses a late method read and opens a fresh inspection in the moved t
     assert.notEqual(linked, checkoutDigest);
     const read = await workspaceReader(workspaceRoot);
     const checkouts = [];
+    let surveyed = false;
     const { page, touch, errors, reads } = await openThreadPanel(t, host, async (input, panel) => {
       assert.equal(input.cwd, checkouts.length ? otherRoot : workspaceRoot);
       const file = await read(input);
@@ -331,6 +332,10 @@ test('Map refuses a late method read and opens a fresh inspection in the moved t
         assert.equal(file.sourceIdentity.checkoutDigest, linked);
       }
       return file;
+    }, async (id, input) => {
+      const result = await host.read(id, input);
+      if (id === 'checkout-map') surveyed = true;
+      return result;
     });
     const choose = control => touch ? control.tap() : control.press('Enter');
     const button = name => page.getByRole('button', { name, exact: true });
@@ -340,6 +345,9 @@ test('Map refuses a late method read and opens a fresh inspection in the moved t
     try {
       const overview = button('Map overview');
       await overview.or(button('Walk Bramblewick')).first().waitFor();
+      // Let the initial directory read finish in its own checkout. The move
+      // below deliberately interrupts the method read while it is in flight.
+      await t.waitFor(() => assert.ok(surveyed), { timeout: 30000 });
       if (await overview.isVisible()) await choose(overview);
       await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
       await page.getByText(/3D is unavailable/).waitFor();
