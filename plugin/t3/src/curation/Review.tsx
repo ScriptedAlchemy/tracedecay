@@ -47,16 +47,20 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
     return binding && item.source === 'matching' && item.path === binding.path &&
       item.worktree === binding.worktree && item.digest === binding.digest;
   }
-  const canRead = report.decisions.some(matches) &&
+  // The impact page is project-wide. Another checkout may have displaced a local decision.
+  const widerReview = report.more && report.decisions.some(item => item.source === 'other-worktree');
+  const visible = report.decisions.filter(matches);
+  const canRead = !!binding && (widerReview || visible.length > 0) &&
     client.availability?.(identity, readDecisionCuration, scope).available === true;
   const canWrite = canRead &&
     client.commandAvailability(identity, decisionCurationDomain.localId, recordDecisionFeedback, scope).available;
   const canAssist = canRead && client.availability?.(identity, readModelReview, scope).available === true;
   const current = canRead && !disabled ? review : undefined;
   const feedback = new Map(current?.feedback.map(row => [row.decisionRevision, row.verdict]));
+  const decisions = [...report.decisions, ...(current?.matches ?? [])];
   const queue = current?.review.flatMap(({ decisionRevision }) =>
-    report.decisions.filter(item => item.revision === decisionRevision && feedback.has(item.revision) && matches(item))) ?? [];
-  const remaining = report.decisions.filter(item => !queue.includes(item));
+    decisions.filter(item => item.revision === decisionRevision && feedback.has(item.revision) && matches(item))) ?? [];
+  const remaining = decisions.filter(item => !queue.includes(item));
 
   useEffect(() => {
     const details = container.current;
@@ -91,16 +95,28 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
     setNotice(saved + 'Loading decision review…');
     const unavailable = saved + 'Decision review is unavailable. Inspect the file again.';
     try {
-      const result = await client.invoke(identity, readDecisionCuration, binding, { scope, signal });
+      const input = widerReview ? { ...binding, projectRevision: report.projectRevision } : binding;
+      const result = await client.invoke(identity, readDecisionCuration, input, { scope, signal });
       if (signal.aborted || !container.current?.open) return;
       if (result.ok && result.value.state === 'ready') {
         const verified = new Set(result.value.feedback.map(item => item.decisionRevision));
-        if (!report.decisions.some(item => matches(item) && verified.has(item.revision)) ||
-            review?.feedback.some(item => !verified.has(item.decisionRevision))) {
+        const additional = new Map<number, Decision>();
+        if (widerReview) {
+          for (const item of result.value.matches ?? []) {
+            if (matches(item) && verified.has(item.revision) && item.revision <= report.projectRevision &&
+                !report.decisions.some(existing => existing.revision === item.revision))
+              additional.set(item.revision, item);
+          }
+        }
+        const stale = widerReview
+          ? !result.value.matches || visible.some(item => !verified.has(item.revision)) ||
+            visible.length + additional.size !== verified.size
+          : !visible.some(item => verified.has(item.revision));
+        if (stale || review?.feedback.some(item => !verified.has(item.decisionRevision))) {
           invalidateInspection(saved + 'The review is out of date. Inspect the file again to review its decisions.');
           return;
         }
-        setReview(result.value);
+        setReview({ ...result.value, matches: [...additional.values()] });
         setNotice(saved.trim());
       } else if (result.ok && result.value.state === 'stale') {
         invalidateInspection(saved + 'The review is out of date. Inspect the file again to review its decisions.');
@@ -200,6 +216,8 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
     </section>}
     {report.decisions.length === 0 && <p>No saved decisions for this path.</p>}
     {remaining.map(decision)}
-    {report.more && <p>Showing the four most recent decisions.</p>}
+    {report.more && <p>{current?.matches?.length
+      ? 'Showing recent project decisions and matches from this worktree.'
+      : 'Showing the four most recent decisions.'}</p>}
   </>;
 }

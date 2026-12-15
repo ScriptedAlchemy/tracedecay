@@ -100,11 +100,17 @@ test('curation reads past newer decisions from another worktree', async () => {
     [5, 4, 3, 2].map(revision => [revision, 'other-worktree']));
   assert.deepEqual(encode(await run(decisionCurationReader, decode(binding))),
     ready(1, [row(1, 'unhelpful')], [row(1, 'unhelpful')]));
+  const review = () => run(decisionCurationReader, decode({ ...binding, projectRevision: inspected.projectRevision }));
+  assert.deepEqual(encode(await review()), {
+    ...ready(1, [row(1, 'unhelpful')], [row(1, 'unhelpful')]),
+    matches: [{ ...records.at(-1).value, source: 'matching' }],
+  });
 
   records.unshift(...[9, 8, 7, 6].map(revision => ({
     key: decisionKey(path, revision), schemaVersion: decisions.schemaVersion,
     value: { ...records[0].value, revision },
   })));
+  assert.deepEqual(encode(await review()), { state: 'stale' });
   for (const record of records.slice(4)) record.value.worktree = binding.worktree;
   assert.deepEqual(encode(await run(decisionCurationReader, decode(binding))),
     ready(1, [5, 4, 3, 2].map(revision => row(revision, null)), [], true));

@@ -188,7 +188,7 @@ To remove a decision, choose **Retract decision**, check the path and note, then
 
 ## Review a decision
 
-Inspect a file and select **Review decisions**. You can mark a verified decision **Helpful**, **Unhelpful** or **Irrelevant**, or clear the vote. One current verdict is shared by the project. A changed citation or a competing update requires a fresh read. Review covers the four most recent decisions for the path. Saving or clearing feedback always leaves the original note intact.
+Inspect a file and select **Review decisions**. You can mark a verified decision **Helpful**, **Unhelpful** or **Irrelevant**, or clear the vote. One current verdict is shared by the project. A changed citation or a competing update requires a fresh read. Inspection shows the four most recent decisions for the path across the project. Review looks through up to 64 decisions for the four most recent in this worktree and shows feedback only for matching file contents. Saving or clearing feedback always leaves the original note intact.
 
 **Assisted review (optional)** appears for a verified decision you marked unhelpful. Opening it reads the current review and lists eligible models when you can request one. Check the note, choose a provider and model, then select **Request review**. The provider may charge for the request. The prompt contains the note and instructions for reviewing an unhelpful decision. T3 supplies no file, path, chat history or T3 tools. A provider can still load its own settings or built-in tools. Check the note itself for private information before submitting it.
 
