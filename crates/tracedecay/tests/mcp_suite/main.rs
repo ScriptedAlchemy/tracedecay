@@ -18,6 +18,8 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/dashboard_package.rs"]
+mod dashboard_package;
 
 mod analytics_test;
 #[cfg(feature = "test-transport")]

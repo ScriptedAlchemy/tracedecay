@@ -895,5 +895,17 @@ class RuntimeBinaryReachTests(unittest.TestCase):
         self.assertFalse(self.reaches("fn spawn_daemon() {}\nfn t() { temp_home(); }"))
 
 
+class DashboardPackageRunfiles(unittest.TestCase):
+    def test_only_the_suite_with_the_package_module_gets_the_workspace_directory(self):
+        includes = load_gen_builds().includes_dashboard_package
+        for directory in ("tests", "benches"):
+            entry = Path(directory, "standalone.rs")
+            consumer = Path(directory, "suite", "main.rs")
+            sources = ((entry, "fn main() {}"), (consumer, "mod dashboard_package;"))
+            self.assertFalse(includes(entry, sources))
+            self.assertTrue(includes(consumer, sources))
+        self.assertTrue(includes(Path("src/lib.rs"), ((Path("src/tests.rs"), "mod dashboard_package;"),)))
+
+
 if __name__ == "__main__":
     unittest.main()

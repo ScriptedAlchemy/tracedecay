@@ -724,6 +724,7 @@ async fn operation_history_keeps_an_admitted_test_run_across_a_peer_composition_
 const RECORDED_SESSION: &str = "production-codex-reopen-000";
 
 async fn start_dashboard(fixture: &ProductionCompositionFixture) -> String {
+    crate::dashboard_package::install_dashboard_package(fixture.harness.profile_root());
     let started = parse_tool_json(
         "tracedecay_dashboard",
         &call_tool(

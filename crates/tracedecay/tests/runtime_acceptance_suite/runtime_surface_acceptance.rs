@@ -1711,6 +1711,7 @@ async fn mcp_configuration_write_persists_and_rejects_stale_cas() {
 /// to serve, so the dashboard shares the daemon's process and its application
 /// authorities instead of dialing back over a socket.
 async fn start_daemon_hosted_dashboard(fixture: &RuntimeFixture) -> String {
+    crate::dashboard_package::install_dashboard_package(fixture.profile().data_dir());
     let started = call_default_tool(
         fixture.profile(),
         &fixture.handshake,

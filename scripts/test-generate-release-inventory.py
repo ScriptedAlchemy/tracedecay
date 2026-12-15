@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
 import tarfile
 import tempfile
@@ -96,10 +98,6 @@ def main() -> None:
         root = Path(directory)
         source = root / "source"
         output_base = root / "bazel"
-        dashboard = root / "app-dist"
-        dashboard.mkdir(parents=True)
-        (dashboard / "index.js").write_bytes(b"bundled npm")
-        (dashboard / "archivo-latin.woff2").write_bytes(b"font bytes")
         (source / "crates/tracedecay-cli").mkdir(parents=True)
         (source / "crates/tracedecay/vendor/sample-vendor").mkdir(parents=True)
         (source / "crates/tracedecay-session-memory/src/memory").mkdir(parents=True)
@@ -237,7 +235,6 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
             scope,
             "x86_64-linux",
             "a" * 40,
-            dashboard,
             graph,
             kinds,
             output_base,
@@ -260,6 +257,130 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
             "scripts/bazel/patches/asupersync-test.patch"
         )
 
+        binary = b"release-binary"
+        archive = root / "tracedecay-v1.2.3-x86_64-linux.tar.gz"
+        make_archive(archive, binary)
+        mcpb = root / "tracedecay-v1.2.3-x86_64-linux.mcpb"
+        with zipfile.ZipFile(mcpb, "w") as bundle:
+            bundle.writestr("manifest.json", "{}")
+            bundle.writestr("server/tracedecay", binary)
+        inventory = root / "inventory.spdx.json"
+        arguments = (
+            source,
+            scope,
+            archive,
+            mcpb,
+            "v1.2.3",
+            "a" * 40,
+            1_700_000_000,
+            "ScriptedAlchemy/tracedecay",
+            inventory,
+        )
+        INVENTORY.release_inventory(*arguments)
+        first = inventory.read_bytes()
+        INVENTORY.release_inventory(*arguments)
+        assert inventory.read_bytes() == first
+
+        document = json.loads(first)
+        assert document["spdxVersion"] == "SPDX-2.3"
+        packages = {package["name"]: package for package in document["packages"]}
+        assert all(
+            not ref["referenceLocator"].startswith("pkg:npm/")
+            for package in document["packages"]
+            for ref in package.get("externalRefs", [])
+        )
+        assert all(not item["fileName"].startswith("dashboard/") for item in document["files"])
+        assert packages["tracedecay"]["versionInfo"] == "1.2.3"
+        assert packages["tracedecay"]["externalRefs"][0]["referenceLocator"] == (
+            "pkg:cargo/tracedecay@1.2.3"
+        )
+        assert packages["asupersync"]["sourceInfo"].startswith("git+https://github.com/vendor/")
+        assert packages["tokensave-medium-treesitters"]["licenseDeclared"] == "NOASSERTION"
+        assert packages["sample-vendor"]["licenseDeclared"] == "MIT"
+        assert packages["mnemon adapted content cues"]["licenseDeclared"] == "Apache-2.0"
+        assert any("tokensave-medium-treesitters" in item["comment"] for item in document["annotations"])
+        artifact_checksums = {
+            package["name"]: package["checksums"][0]["checksumValue"]
+            for package in document["packages"]
+            if package["SPDXID"] in {"SPDXRef-Archive", "SPDXRef-MCPB"}
+        }
+        assert artifact_checksums[archive.name] == INVENTORY.sha256(archive)
+        assert artifact_checksums[mcpb.name] == INVENTORY.sha256(mcpb)
+        INVENTORY.verify_inventory(inventory, archive, mcpb)
+        with tempfile.TemporaryDirectory() as tampered_dir:
+            tampered_archive = Path(tampered_dir) / archive.name
+            tampered_archive.write_bytes(archive.read_bytes() + b"changed")
+            try:
+                INVENTORY.verify_inventory(inventory, tampered_archive, mcpb)
+            except ValueError as error:
+                assert "digest does not match" in str(error)
+            else:
+                raise AssertionError("inventory accepted a different package digest")
+
+        (source / "Cargo.lock").write_text(
+            (source / "Cargo.lock").read_text(encoding="utf-8").replace(
+                "rev=abc#abc", "rev=def#def"
+            ),
+            encoding="utf-8",
+        )
+        INVENTORY.scope_inventory(
+            source,
+            scope,
+            "x86_64-linux",
+            "a" * 40,
+            graph,
+            kinds,
+            output_base,
+        )
+        assert scope.read_bytes() != scope_bytes
+
+        write_package(source / "crates/tracedecay-sdk-node/Cargo.toml", "tracedecay-sdk-node", "0.1.0", "MIT")
+        scoped = json.loads(scope.read_bytes())
+        scoped["sdk_rust_components"] = [scoped["rust_components"][0], {
+            "name": "napi",
+            "version": "3.0.0",
+            "purl": "pkg:cargo/napi@3.0.0",
+            "license": "MIT",
+            "downloadLocation": "https://crates.io/crates/napi/3.0.0",
+        }]
+        scope.write_bytes(INVENTORY.canonical_json(scoped))
+        try:
+            INVENTORY.release_inventory(*arguments)
+        except KeyError:
+            pass
+        else:
+            raise AssertionError("inventory accepted a release missing its SDK addon")
+        make_archive(archive, binary, b"native-sdk-addon")
+        INVENTORY.release_inventory(*arguments)
+        native_document = json.loads(inventory.read_bytes())
+        native_packages = {package["name"]: package for package in native_document["packages"]}
+        napi_id = native_packages["napi"]["SPDXID"]
+        assert "tracedecay_sdk_node.node" in native_packages
+        native_relationships = native_document["relationships"]
+        assert len(native_relationships) == len({
+            (item["spdxElementId"], item["relationshipType"], item["relatedSpdxElement"])
+            for item in native_relationships
+        })
+        assert {"spdxElementId": "SPDXRef-SDK-Addon", "relationshipType": "DEPENDS_ON", "relatedSpdxElement": napi_id} in native_relationships
+        assert {"spdxElementId": "SPDXRef-CLI-Binary", "relationshipType": "DEPENDS_ON", "relatedSpdxElement": napi_id} not in native_relationships
+        assert {"spdxElementId": "SPDXRef-MCPB", "relationshipType": "CONTAINS", "relatedSpdxElement": napi_id} not in native_relationships
+        INVENTORY.verify_inventory(inventory, archive, mcpb)
+        native_packages["tracedecay_sdk_node.node"]["checksums"][0]["checksumValue"] = "0" * 64
+        inventory.write_bytes(INVENTORY.canonical_json(native_document))
+        try:
+            INVENTORY.verify_inventory(inventory, archive, mcpb)
+        except ValueError as error:
+            assert "native SDK addon" in str(error)
+        else:
+            raise AssertionError("inventory accepted a different native SDK addon digest")
+
+    dashboard_inventory_follows_the_npm_archive()
+    print("release component inventory tests passed")
+
+
+def dashboard_inventory_follows_the_npm_archive() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        source = Path(temporary)
         npm_lock = {
             "importers": {
                 "dashboard": {
@@ -299,154 +420,79 @@ rust_library rule @@c__build-tool-1.0.0//:build_tool
                 "playwright@1.0.0": {},
             },
         }
-        binary = b"release-binary"
-        archive = root / "tracedecay-v1.2.3-x86_64-linux.tar.gz"
-        make_archive(archive, binary)
-        mcpb = root / "tracedecay-v1.2.3-x86_64-linux.mcpb"
-        with zipfile.ZipFile(mcpb, "w") as bundle:
-            bundle.writestr("manifest.json", "{}")
-            bundle.writestr("server/tracedecay", binary)
-        inventory = root / "inventory.spdx.json"
-        arguments = (
-            source,
-            scope,
-            archive,
-            mcpb,
-            "v1.2.3",
-            "a" * 40,
-            1_700_000_000,
-            "ScriptedAlchemy/tracedecay",
-            inventory,
-        )
-        npm_components = INVENTORY.npm_components
-        INVENTORY.npm_components = lambda _source_root, platform: (
-            INVENTORY.npm_components_from_lock(npm_lock, platform)
-        )
-        npm_roots = INVENTORY.npm_components_from_lock(npm_lock, "x86_64-linux")
-        npm_lock["importers"]["dashboard"]["devDependencies"]["playwright"] = {
-            "version": "1.0.0"
+        version = "1.2.3-beta.1"
+        bundle_digest = "a" * 64
+        metadata = {
+            "name": "@tracedecay/dashboard", "version": version, "license": "MIT",
+            "tracedecayDashboard": {"formatVersion": 1, "bundleSha256": bundle_digest},
         }
-        npm_lock["packages"]["dev-only@2.0.0"] = {
-            "resolution": {"integrity": "sha512-ZGV2"}
+        files = {
+            "package.json": json.dumps(metadata).encode(),
+            "app-dist/asset-manifest.json": b'{"allFiles": ["index.js", "archivo-latin.woff2"]}',
+            "app-dist/index.js": b"bundled npm",
+            "app-dist/archivo-latin.woff2": b"font bytes",
+            "licenses/archivo.txt": b"font notice",
+            "licenses/ibm-plex-mono.txt": b"font notice",
+            "licenses/ibm-plex-sans.txt": b"font notice",
+            "LICENSE": b"MIT License",
         }
-        npm_lock["snapshots"]["dev-only@2.0.0"] = {}
-        npm_lock["importers"]["dashboard"]["devDependencies"]["dev-only"] = {
-            "version": "2.0.0"
-        }
-        assert INVENTORY.npm_components_from_lock(npm_lock, "x86_64-linux") == npm_roots
-        INVENTORY.release_inventory(*arguments)
-        first = inventory.read_bytes()
-        INVENTORY.release_inventory(*arguments)
-        assert inventory.read_bytes() == first
-
-        document = json.loads(first)
-        assert document["spdxVersion"] == "SPDX-2.3"
-        packages = {package["name"]: package for package in document["packages"]}
-        assert "react" in packages
-        assert "react-dom" in packages
-        assert "scheduler" in packages
-        assert "@fontsource-variable/archivo" in packages
-        assert "playwright" not in packages
-        assert packages["tracedecay"]["versionInfo"] == "1.2.3"
-        assert packages["tracedecay"]["externalRefs"][0]["referenceLocator"] == (
-            "pkg:cargo/tracedecay@1.2.3"
-        )
-        assert packages["asupersync"]["sourceInfo"].startswith("git+https://github.com/vendor/")
-        assert packages["tokensave-medium-treesitters"]["licenseDeclared"] == "NOASSERTION"
-        assert packages["sample-vendor"]["licenseDeclared"] == "MIT"
-        assert packages["mnemon adapted content cues"]["licenseDeclared"] == "Apache-2.0"
-        assert any("tokensave-medium-treesitters" in item["comment"] for item in document["annotations"])
-        assert any(item["fileName"].endswith("archivo-latin.woff2") for item in document["files"])
-        assert any(
-            "dashboard/app-dist/index.js" in item["comment"]
-            for item in document["annotations"]
-        )
-        artifact_checksums = {
-            package["name"]: package["checksums"][0]["checksumValue"]
-            for package in document["packages"]
-            if package["SPDXID"] in {"SPDXRef-Archive", "SPDXRef-MCPB"}
-        }
-        assert artifact_checksums[archive.name] == INVENTORY.sha256(archive)
-        assert artifact_checksums[mcpb.name] == INVENTORY.sha256(mcpb)
-        INVENTORY.verify_inventory(inventory, archive, mcpb)
-        npm_lock["packages"]["react@19.0.0"]["resolution"]["integrity"] = (
-            "sha512-cmVhY3Qx"
-        )
-        INVENTORY.release_inventory(*arguments)
-        INVENTORY.npm_components = npm_components
-        assert inventory.read_bytes() != first
-        with tempfile.TemporaryDirectory() as tampered_dir:
-            tampered_archive = Path(tampered_dir) / archive.name
-            tampered_archive.write_bytes(archive.read_bytes() + b"changed")
+        archive = source / "tracedecay-dashboard.tgz"
+        with tarfile.open(archive, "w:gz") as packed:
+            for name, contents in files.items():
+                entry = tarfile.TarInfo(f"package/{name}")
+                entry.size = len(contents)
+                packed.addfile(entry, io.BytesIO(contents))
+        output = source / "tracedecay-dashboard.spdx.json"
+        original_components = INVENTORY.npm_components
+        INVENTORY.npm_components = lambda _: INVENTORY.npm_components_from_lock(npm_lock)
+        arguments = (source, archive, "v" + version, "b" * 40, 1_700_000_000, output)
+        try:
+            INVENTORY.dashboard_inventory(*arguments)
+            first = output.read_bytes()
+            INVENTORY.dashboard_inventory(*arguments)
+            assert output.read_bytes() == first
+            document = json.loads(first)
+            packages = {package["name"]: package for package in document["packages"]}
+            assert set(packages) == {
+                "@tracedecay/dashboard", "@fontsource-variable/archivo", "react", "react-dom", "scheduler",
+            }
+            package = packages["@tracedecay/dashboard"]
+            assert package["versionInfo"] == version
+            assert package["checksums"][0]["checksumValue"] == INVENTORY.sha256(archive)
+            assert bundle_digest in package["sourceInfo"]
+            assert package["downloadLocation"] == "NOASSERTION"
+            assert {
+                entry["fileName"]: entry["checksums"][0]["checksumValue"]
+                for entry in document["files"]
+            } == {name: hashlib.sha256(contents).hexdigest() for name, contents in files.items()}
+            assert {
+                item["relatedSpdxElement"] for item in document["relationships"]
+                if item["spdxElementId"] == package["SPDXID"] and item["relationshipType"] == "GENERATED_FROM"
+            } == {component["SPDXID"] for name, component in packages.items() if name != "@tracedecay/dashboard"}
+            npm_lock["packages"]["react@19.0.0"]["resolution"]["integrity"] = "sha512-cmVhY3Qx"
+            INVENTORY.dashboard_inventory(*arguments)
+            assert output.read_bytes() != first
             try:
-                INVENTORY.verify_inventory(inventory, tampered_archive, mcpb)
+                INVENTORY.dashboard_inventory(source, archive, "v1.2.3", "b" * 40, 1_700_000_000, output)
             except ValueError as error:
-                assert "digest does not match" in str(error)
+                assert "release identity" in str(error)
             else:
-                raise AssertionError("inventory accepted a different package digest")
-
-        (dashboard / "index.js").write_bytes(b"changed bundled npm")
-        (source / "Cargo.lock").write_text(
-            (source / "Cargo.lock").read_text(encoding="utf-8").replace(
-                "rev=abc#abc", "rev=def#def"
-            ),
-            encoding="utf-8",
-        )
-        INVENTORY.scope_inventory(
-            source,
-            scope,
-            "x86_64-linux",
-            "a" * 40,
-            dashboard,
-            graph,
-            kinds,
-            output_base,
-        )
-        assert scope.read_bytes() != scope_bytes
-
-        write_package(source / "crates/tracedecay-sdk-node/Cargo.toml", "tracedecay-sdk-node", "0.1.0", "MIT")
-        scoped = json.loads(scope.read_bytes())
-        scoped["sdk_rust_components"] = [scoped["rust_components"][0], {
-            "name": "napi",
-            "version": "3.0.0",
-            "purl": "pkg:cargo/napi@3.0.0",
-            "license": "MIT",
-            "downloadLocation": "https://crates.io/crates/napi/3.0.0",
-        }]
-        scope.write_bytes(INVENTORY.canonical_json(scoped))
-        INVENTORY.npm_components = lambda _source_root, platform: INVENTORY.npm_components_from_lock(npm_lock, platform)
-        try:
-            INVENTORY.release_inventory(*arguments)
-        except KeyError:
-            pass
-        else:
-            raise AssertionError("inventory accepted a release missing its SDK addon")
-        make_archive(archive, binary, b"native-sdk-addon")
-        INVENTORY.release_inventory(*arguments)
-        native_document = json.loads(inventory.read_bytes())
-        native_packages = {package["name"]: package for package in native_document["packages"]}
-        napi_id = native_packages["napi"]["SPDXID"]
-        assert "tracedecay_sdk_node.node" in native_packages
-        native_relationships = native_document["relationships"]
-        assert len(native_relationships) == len({
-            (item["spdxElementId"], item["relationshipType"], item["relatedSpdxElement"])
-            for item in native_relationships
-        })
-        assert {"spdxElementId": "SPDXRef-SDK-Addon", "relationshipType": "DEPENDS_ON", "relatedSpdxElement": napi_id} in native_relationships
-        assert {"spdxElementId": "SPDXRef-CLI-Binary", "relationshipType": "DEPENDS_ON", "relatedSpdxElement": napi_id} not in native_relationships
-        assert {"spdxElementId": "SPDXRef-MCPB", "relationshipType": "CONTAINS", "relatedSpdxElement": napi_id} not in native_relationships
-        INVENTORY.verify_inventory(inventory, archive, mcpb)
-        native_packages["tracedecay_sdk_node.node"]["checksums"][0]["checksumValue"] = "0" * 64
-        inventory.write_bytes(INVENTORY.canonical_json(native_document))
-        try:
-            INVENTORY.verify_inventory(inventory, archive, mcpb)
-        except ValueError as error:
-            assert "native SDK addon" in str(error)
-        else:
-            raise AssertionError("inventory accepted a different native SDK addon digest")
-        INVENTORY.npm_components = npm_components
-
-    print("release component inventory tests passed")
+                raise AssertionError("beta dashboard tarball accepted as a stable release")
+            with tarfile.open(archive, "w:gz") as packed:
+                for name, contents in files.items():
+                    if name == "app-dist/index.js":
+                        continue
+                    entry = tarfile.TarInfo(f"package/{name}")
+                    entry.size = len(contents)
+                    packed.addfile(entry, io.BytesIO(contents))
+            try:
+                INVENTORY.dashboard_inventory(*arguments)
+            except ValueError as error:
+                assert "missing files" in str(error)
+            else:
+                raise AssertionError("inventory accepted a tarball missing a declared asset")
+        finally:
+            INVENTORY.npm_components = original_components
 
 
 if __name__ == "__main__":

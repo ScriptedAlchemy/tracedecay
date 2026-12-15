@@ -285,7 +285,7 @@ def _phase_label(name: str, index: int) -> str:
 def run_phase(
     *, repo: Path, binary: Path, out: Path, deadline: WholeRunDeadline, label: str,
     phase: str, read: str | None = None, effect: str | None = None,
-    catalog: Path | None = None,
+    catalog: Path | None = None, dashboard_package: Path | None = None,
 ) -> PhaseResult:
     root = out / "phases" / label
     root.mkdir(parents=True, exist_ok=False)
@@ -315,6 +315,12 @@ def run_phase(
         profile = Path(raw_tmp) / "profile"
         profile.mkdir()
         environment["TRACEDECAY_DAEMON_HARNESS_PROFILE_DIR"] = str(profile)
+        if effect == "tracedecay_dashboard":
+            if dashboard_package is None or not (dashboard_package / "package.json").is_file():
+                return PhaseResult(label, root, CommandOutcome(
+                    None, launch_error=f"build //dashboard:workspace_package first: {dashboard_package}",
+                ))
+            shutil.copytree(dashboard_package, profile / "dashboard/node_modules/@tracedecay/dashboard")
         prepare = [
             *launcher, "--lifecycle-label", f"MCP catalog sweep {label} setup",
             "--", *runner_base, "--phase", "prepare",
@@ -488,6 +494,7 @@ def run(args: argparse.Namespace) -> int:
                 phase = run_phase(
                     repo=args.repo, binary=args.bin, out=args.out, deadline=deadline,
                     label=_phase_label(name, index), phase="effect", effect=name, catalog=catalog,
+                    dashboard_package=args.dashboard_package,
                 )
                 phases.append(phase)
                 effect_reports[name] = _read_phase_report(phase)
@@ -512,11 +519,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the negotiated production MCP surface sweep.")
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--dashboard-package", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--whole-run-deadline-ms", type=int, required=True)
     args = parser.parse_args(argv)
     args.repo = args.repo.resolve()
     args.bin = args.bin.resolve()
+    args.dashboard_package = (
+        args.dashboard_package or args.repo / "bazel-bin/dashboard/workspace-package"
+    ).resolve()
     args.out = args.out.resolve()
     if not (args.repo / "scripts/with-isolated-tracedecay-daemon.sh").is_file():
         parser.error("--repo must contain the isolated daemon harness")

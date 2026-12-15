@@ -2,7 +2,7 @@ pub(crate) use std::fs;
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use std::process::Command;
 pub(crate) use std::sync::Arc;
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 pub(crate) use std::thread;
 pub(crate) use std::time::{Duration, Instant};
 
@@ -29,6 +29,22 @@ pub(crate) use tracedecay_runtime_core::config::ProfileRoot;
 pub(crate) use tracedecay_runtime_core::path_safety::canonical_existing_identity;
 pub(crate) use tracedecay_sessions::admission::HostAdmissionScope;
 pub(crate) use tracedecay_sessions::runtime::{SessionMessageRecord, SessionRecord};
+
+pub(crate) fn dashboard_asset_router() -> axum::Router {
+    static ROUTER: OnceLock<axum::Router> = OnceLock::new();
+    ROUTER
+        .get_or_init(|| {
+            let profile = tempfile::tempdir().expect("isolated dashboard package profile");
+            crate::dashboard_package::install_dashboard_package(profile.path());
+            let assets = tracedecay_api::DashboardAssets::load(
+                profile.path(),
+                tracedecay_project::version::PACKAGE_VERSION,
+            )
+            .expect("verified npm dashboard assets");
+            tracedecay_api::static_dashboard_router(assets)
+        })
+        .clone()
+}
 
 pub(crate) fn trace_dashboard_requests() {
     static INITIALIZED: Once = Once::new();
@@ -480,9 +496,7 @@ fn spawn_dashboard_server_with_runner(
                 endpoint,
                 tracedecay_project::product_runtime::register_fixture_product_runtime()
                     .build_version(),
-                tracedecay_api::static_dashboard_router(
-                    tracedecay_project::product_runtime::FIXTURE_DASHBOARD_ASSETS,
-                ),
+                crate::dashboard_api_support::dashboard_asset_router(),
                 async move {
                     let _ = shutdown_rx.await;
                 },

@@ -5,12 +5,12 @@
 #
 #   git clone https://github.com/NousResearch/hermes-agent.git /tmp/hermes-upstream
 #   git -C /tmp/hermes-upstream checkout <pinned ref>
-#   bazel build //crates/tracedecay-cli:tracedecay //dashboard:npm_package
+#   bazel build //crates/tracedecay-cli:tracedecay //dashboard:workspace_package
 #   scripts/hermes_stock_integration.sh
 #
 # Environment:
 #   TRACEDECAY_BIN        tracedecay binary to install/test (default: bazel-bin/crates/tracedecay-cli/tracedecay)
-#   TRACEDECAY_DASHBOARD_TARBALL   local npm archive (default: bazel-bin/dashboard/tracedecay-dashboard.tgz)
+#   TRACEDECAY_DASHBOARD_TARBALL   optional distribution archive for installed-package CI
 #   HERMES_UPSTREAM_DIR  stock hermes-agent checkout (default: /tmp/hermes-upstream)
 #   HERMES_VENV          existing Hermes environment (also accepts a stock wheel install)
 #
@@ -51,9 +51,15 @@ run_integration() {
     "$HERMES_VENV/bin/hermes" config set memory.provider tracedecay
 
     echo "== dashboard wrapper loads under the Hermes interpreter"
-    local archive="${TRACEDECAY_DASHBOARD_TARBALL:-$REPO_ROOT/bazel-bin/dashboard/tracedecay-dashboard.tgz}"
-    npm install --prefix "$TRACEDECAY_DATA_DIR/dashboard" --offline --ignore-scripts \
-        --omit=dev --no-audit --no-fund "$archive"
+    if [[ -n ${TRACEDECAY_DASHBOARD_TARBALL:-} ]]; then
+        npm install --prefix "$TRACEDECAY_DATA_DIR/dashboard" --offline --ignore-scripts \
+            --omit=dev --no-audit --no-fund "$TRACEDECAY_DASHBOARD_TARBALL"
+    else
+        local scope="$TRACEDECAY_DATA_DIR/dashboard/node_modules/@tracedecay"
+        mkdir -p "$scope"
+        cp -R "$REPO_ROOT/bazel-bin/dashboard/workspace-package" "$scope/dashboard"
+        chmod -R u+w "$scope/dashboard"
+    fi
     "$hermes_python" -m unittest discover -s "$REPO_ROOT/dashboard/hermes-wrapper" -p 'test_*.py'
     (
         cd "$HERMES_UPSTREAM_DIR" &&
