@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import type { DoctorReportEntryV1 } from '../../contracts/generated.ts';
 import { useScope } from '../../data/scope/store.ts';
-import { WorkspaceHeader } from '../../ui/instrument.tsx';
+import { DiagnosticScope } from './DiagnosticScope.tsx';
 import { EvidenceInspector, type InspectorMode } from './EvidenceInspector.tsx';
 import { EvidencePanel, panelRovingKeyDown } from './EvidencePanel.tsx';
 import {
@@ -31,19 +31,13 @@ import { useObservatoryReads, type ObservatoryReads } from './useObservatoryRead
 const OBSERVATORY_INSPECT_PARAM = 'inspect';
 const OBSERVATORY_FINDING_PARAM = 'finding';
 
-/**
- * Observatory: system evidence from independent authorities on one time
- * context.
- *
- * Ten sources, the canonical observations horizon, Doctor, adoption,
- * retrieval, the code-index pipeline, hook hints, performance budgets,
- * analytics controls, store telemetry, and storage findings, each report
- * their own typed state, coverage, and observation time. Nothing here
- * averages them into a health grade. Hovering a panel or a
- * timeline mark previews its evidence in the inspector; selecting it opens the
- * exact read model beneath the grid. Every read is requested once and shared
- * by the timeline, the grid, the inspector, and the exact evidence.
- */
+type View = 'scope' | 'compare' | 'evidence';
+
+function supportsScope() {
+  return typeof CanvasRenderingContext2D !== 'undefined' && typeof ResizeObserver !== 'undefined'
+    && document.createElement('canvas').getContext('2d') != null;
+}
+
 export function ObservatoryPage() {
   const reads = useObservatoryReads();
   const scope = useScope((state) => state.scope);
@@ -55,6 +49,26 @@ export function ObservatoryPage() {
     findingParam != null && /^\d+$/.test(findingParam) ? Number(findingParam) : null;
   const [previewed, setPreviewed] = useState<EvidenceSourceId | null>(null);
   const root = useRef<HTMLDivElement>(null);
+
+  const [graphical] = useState(supportsScope);
+  const [view, setView] = useState<View>(() => {
+    if (!graphical) return 'compare';
+    return selected ? 'evidence' : 'scope';
+  });
+  const previous = useRef(view);
+  const active = selected ?? 'observations';
+  useLayoutEffect(() => {
+    if (previous.current === view) return;
+    previous.current = view;
+    const target = view === 'scope' ? '[role="listbox"]' : '[data-return-to-scope]';
+    root.current?.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+    root.current?.scrollIntoView?.({ block: 'start' });
+  }, [view]);
+
+  const returnToScope = () => {
+    setPreviewed(null);
+    setView('scope');
+  };
 
   const select = useCallback(
     (id: EvidenceSourceId) => {
@@ -87,7 +101,11 @@ export function ObservatoryPage() {
   // on the selected panel's control, so the keyboard reader is back where the
   // inspector says they are.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (graphical && (view === 'evidence' || !previewed || previewed === selected)) {
+      returnToScope();
+      return;
+    }
     setPreviewed(null);
     if (selected) {
       root.current
@@ -111,6 +129,50 @@ export function ObservatoryPage() {
   const mode: InspectorMode = previewed && previewed !== selected ? 'preview' : shown ? 'selected' : 'none';
   const shownSummary = shown ? reads.summaries[shown] : null;
 
+  const inspector = (
+    <EvidenceInspector
+      className="min-w-0 self-start"
+      summary={shownSummary}
+      mode={mode}
+      finding={mode === 'selected' ? finding : null}
+      scope={scope}
+      refreshing={shown ? reads.refreshing(shown) : false}
+      onRefresh={() => {
+        if (shown) reads.refresh(shown);
+      }}
+      onClearFinding={clearFinding}
+    />
+  );
+  const report = findingSource(selected);
+  const focusInspector = useCallback(() => {
+    const detail = root.current?.querySelector<HTMLElement>('[data-inspector-mode] [role="region"]');
+    detail?.focus({ preventScroll: true });
+    detail?.scrollIntoView?.({ block: 'start' });
+  }, []);
+  const findingIndex = finding?.index;
+  useLayoutEffect(() => {
+    if (view === 'evidence' && findingIndex != null) focusInspector();
+  }, [view, selected, findingIndex, focusInspector]);
+
+  const exact = selected ? <ExactEvidence id={selected} reads={reads} /> : null;
+
+  if (view === 'scope') {
+    return (
+      <div ref={root} className="h-full min-w-0" data-observatory-selected={active}>
+        <DiagnosticScope
+          reads={reads}
+          active={active}
+          onTune={select}
+          onCompare={() => setView('compare')}
+          onInspect={() => {
+            if (!selected) select(active);
+            setView('evidence');
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       ref={root}
@@ -119,72 +181,86 @@ export function ObservatoryPage() {
       data-observatory-previewed={previewed ?? 'none'}
       onKeyDown={onKeyDown}
     >
-      <WorkspaceHeader
-        path="observatory"
-        title="Observatory"
-        note="system evidence · independent authorities · one time context · no aggregate health"
-      />
-      <ObservationTimeline
-        summaries={EVIDENCE_SOURCES.map((id) => reads.summaries[id])}
-        observatory={reads.observatory}
-        selected={selected}
-        previewed={previewed}
-        onSelect={select}
-        onPreview={preview}
-        onPreviewEnd={previewEnd}
-      />
-      <div className="grid gap-2 p-2 xl:grid-cols-[minmax(0,1fr)_21rem]">
-        <div
-          role="group"
-          aria-label="System evidence panels"
-          className="td-stagger grid min-w-0 gap-2 md:grid-cols-2 xl:grid-cols-3"
-          onKeyDown={panelRovingKeyDown}
-        >
-          {GRID_ORDER.map((id) => (
-            <EvidencePanel
-              key={id}
-              summary={reads.summaries[id]}
-              selected={selected === id}
-              previewed={previewed === id}
-              onSelect={select}
-              onPreview={preview}
-              onPreviewEnd={previewEnd}
-              className={id === 'pipeline' ? 'md:col-span-2 xl:col-span-3' : undefined}
+      <header className="sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b border-edge-subtle bg-surface-1 px-3">
+        {graphical && (
+          <button type="button" data-return-to-scope className="td-hit text-body text-accent" onClick={returnToScope}>
+            ← Back to scope
+          </button>
+        )}
+        <h1 className="py-2 text-body font-semibold text-text-primary">
+          {view === 'evidence' && selected ? reads.summaries[selected].title : 'Compare diagnostics'}
+        </h1>
+        {view === 'evidence' && selected && (
+          <button type="button" className="td-hit ml-auto text-body text-accent" onClick={focusInspector}>
+            Source details
+          </button>
+        )}
+      </header>
+      {view === 'evidence' && selected ? (
+        <div className="td-diagnostic-evidence grid gap-2 p-2 lg:grid-cols-[minmax(0,1fr)_21rem]">
+          <div className="min-w-0">
+            {report && (
+              <div className="min-w-0 p-2">
+                <PanelBody
+                  id={report}
+                  reads={reads}
+                  selectedFinding={selectedFinding}
+                  onSelectFinding={(index) => selectFinding(report, index)}
+                />
+              </div>
+            )}
+            {exact}
+          </div>
+          {inspector}
+        </div>
+      ) : (
+        <>
+          <ObservationTimeline
+            summaries={EVIDENCE_SOURCES.map((id) => reads.summaries[id])}
+            observatory={reads.observatory}
+            selected={selected}
+            previewed={previewed}
+            onSelect={select}
+            onPreview={preview}
+            onPreviewEnd={previewEnd}
+          />
+          <div className="grid gap-2 p-2 xl:grid-cols-[minmax(0,1fr)_21rem]">
+            <div
+              role="group"
+              aria-label="System evidence panels"
+              className="td-stagger grid min-w-0 gap-2 md:grid-cols-2 2xl:grid-cols-3"
+              onKeyDown={panelRovingKeyDown}
             >
-              <PanelBody
-                id={id}
-                reads={reads}
-                selectedFinding={findingSource(selected) === id ? selectedFinding : null}
-                onSelectFinding={(index) => selectFinding(id, index)}
-              />
-            </EvidencePanel>
-          ))}
-        </div>
-        <EvidenceInspector
-          className="xl:sticky xl:top-2 xl:max-h-[calc(100dvh-7rem)] xl:self-start"
-          summary={shownSummary}
-          mode={mode}
-          finding={mode === 'selected' ? finding : null}
-          scope={scope}
-          refreshing={shown ? reads.refreshing(shown) : false}
-          onRefresh={() => {
-            if (shown) reads.refresh(shown);
-          }}
-          onClearFinding={clearFinding}
-        />
-      </div>
-      {selected ? (
-        <div className="px-2 pb-2">
-          <ExactEvidence id={selected} reads={reads} />
-        </div>
-      ) : null}
+              {GRID_ORDER.map((id) => (
+                <EvidencePanel
+                  key={id}
+                  summary={reads.summaries[id]}
+                  selected={selected === id}
+                  previewed={previewed === id}
+                  onSelect={select}
+                  onPreview={preview}
+                  onPreviewEnd={previewEnd}
+                  className={id === 'pipeline' ? 'md:col-span-2 2xl:col-span-3' : undefined}
+                >
+                  <PanelBody
+                    id={id}
+                    reads={reads}
+                    selectedFinding={findingSource(selected) === id ? selectedFinding : null}
+                    onSelectFinding={(index) => selectFinding(id, index)}
+                  />
+                </EvidencePanel>
+              ))}
+            </div>
+            {inspector}
+          </div>
+          {exact && <div className="px-2 pb-2">{exact}</div>}
+        </>
+      )}
     </div>
   );
 }
 
-/** The grid, row by row: the pipeline spans the middle row on its own, the
- * way the plate lays it out; the timeline is the eleventh source and lives
- * above the grid. */
+/** The canonical observation source lives on the timeline above the comparison. */
 const GRID_ORDER: readonly Exclude<EvidenceSourceId, 'observations'>[] = [
   'doctor',
   'adoption',

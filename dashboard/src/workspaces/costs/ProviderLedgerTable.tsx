@@ -159,12 +159,14 @@ export function ProviderLedgerTable({
           ? 'The total has no denominator: no usage events were observed in this range.'
           : ledger.complete
             ? `The total covers every one of ${ledger.usageEvents.toLocaleString()} observed usage events (${formatShare(ledger.coverage)} pricing coverage).`
-            : `The total includes ${ledger.pricedEvents.toLocaleString()} of ${ledger.usageEvents.toLocaleString()} observed usage events (${formatShare(ledger.coverage)} pricing coverage); the other ${ledger.unpricedEvents.toLocaleString()} are unpriced and contribute no dollars.`}
+            : `The total includes ${ledger.pricedEvents.toLocaleString()} of ${ledger.usageEvents.toLocaleString()} observed usage events (${formatShare(ledger.coverage)} pricing coverage). Of the excluded events, ${ledger.unpricedEvents.toLocaleString()} are unpriced and contribute no dollars.`}
+        {ledger.pricedEvents + ledger.unpricedEvents < ledger.usageEvents &&
+          ' The estimate also excludes the rest of each incompletely priced model group.'}
         {tokens.unreported > 0
           ? ` ${tokens.unreported.toLocaleString()} of ${rows.length.toLocaleString()} providers reported no token total, so the token columns sum the other ${tokens.reported.toLocaleString()}.`
           : ''}
         {canonicalTotalUsd !== null
-          ? ` The canonical all-time projection agrees: ${formatUsd(canonicalTotalUsd)}.`
+          ? ` The all-time overview reports ${formatUsd(canonicalTotalUsd)}.`
           : ''}
         {' '}Sessions are distinct per provider and are not summed.
       </p>

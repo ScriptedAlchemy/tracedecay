@@ -1,0 +1,103 @@
+.td-diagnostic-scope {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  background: #071217;
+  color: #e1edf0;
+}
+
+.td-diagnostic-field {
+  flex: 1 0 360px;
+  min-height: 360px;
+  background: radial-gradient(ellipse at 37% 8%, #27404c, #12212e 40%, #061016 88%);
+}
+
+.td-diagnostic-field [role="listbox"]:focus-visible {
+  outline: 2px solid #80eddd;
+  outline-offset: -3px;
+}
+
+.td-diagnostic-scope footer {
+  display: flex;
+  flex: none;
+  min-height: 134px;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 14px clamp(14px, 3cqw, 36px) 18px;
+  border-top: 1px solid #66838b;
+  box-shadow: inset 0 4px 1px #060c12, inset 0 5px 1px #263d48;
+  background: linear-gradient(125deg, #172932, #081318 80%);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.td-diagnostic-scope h1 {
+  font-size: 18px;
+  font-weight: 550;
+}
+
+.td-diagnostic-scope h1 span, .td-diagnostic-scope .td-diagnostic-time {
+  color: #b3c8cd;
+  font-size: 12px;
+  font-family: 'IBM Plex Mono', monospace;
+}
+
+.td-diagnostic-scope button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 12px;
+  font-weight: 550;
+  font-size: 13px;
+  border-radius: 5px;
+  border: 1px solid #485d65;
+  background: linear-gradient(#233943, #101b24);
+  box-shadow: inset 0 1px #ffffff17, 0 3px 4px #0009;
+  cursor: pointer;
+}
+
+.td-diagnostic-scope button:last-child {
+  color: #ffda9c;
+  border-color: #ab8350;
+}
+
+.td-diagnostic-scope button:is(:hover, :focus-visible) {
+  color: #99ffee;
+  border-color: currentColor;
+}
+
+.td-diagnostic-scope button:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 3px 5px #000a;
+}
+
+@container (width < 700px) {
+  .td-diagnostic-field {
+    min-height: 540px;
+    flex-basis: 540px;
+  }
+
+  .td-diagnostic-scope footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.td-diagnostic-evidence [data-inspector-mode] [role="region"] {
+  scroll-margin-top: 8rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .td-diagnostic-evidence {
+    transform-origin: center top;
+    animation: td-diagnostic-focus 230ms cubic-bezier(.2,.75,.3,1);
+  }
+
+  @keyframes td-diagnostic-focus {
+    from { opacity: .45; transform: translateY(8px) scale(.985); }
+  }
+}

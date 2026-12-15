@@ -151,14 +151,14 @@ export function EvidencePanel({
       {selected ? (
         <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-accent" />
       ) : null}
-      <header className="flex h-8 shrink-0 items-center gap-2 border-b border-edge-subtle px-2.5">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-edge-subtle px-2.5 py-1.5">
         <button
           type="button"
           id={titleId}
           data-evidence-panel-button={summary.id}
           aria-pressed={selected}
           aria-controls={EVIDENCE_INSPECTOR_ID}
-          className="td-title -my-[8px] min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)] truncate text-left text-text-primary after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
+          className="td-title -my-1.5 min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)] text-left leading-snug text-text-primary after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
           onClick={() => onSelect(summary.id)}
           onFocus={() => onPreview(summary.id)}
           onBlur={onPreviewEnd}

@@ -70,6 +70,7 @@ export function ScopeUrlSync() {
       scope.kind !== 'project' || searchParams.get('scopeLabel') === scope.label;
     if (current === next && labelSettled) return;
     const params = new URLSearchParams(searchParams);
+    if (current !== next) params.delete('brainSymbol');
     if (scope.kind === 'project') {
       params.set('scope', scope.projectId);
       params.set('scopeLabel', scope.label);

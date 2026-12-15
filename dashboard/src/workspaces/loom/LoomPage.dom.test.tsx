@@ -4,6 +4,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoomPage } from './LoomPage.tsx';
+import { LoomTemporalPayloadV1Schema } from '../../contracts/generated.ts';
+import { projectJourney } from '../../viz/temporal/journey.ts';
+import { datedStops, panToTime, supportedJourney, threadWindow, weaveThreads } from './weave.ts';
 import { sessionHref } from '../sessions/SessionPivots.tsx';
 import { useScope } from '../../data/scope/store.ts';
 import { applicationSuccess } from '../../test/applicationEnvelope.ts';
@@ -1207,5 +1210,57 @@ describe('LoomPage', () => {
       expect(screen.getByText(grade)).toBeTruthy();
     }
     expect(screen.getByText('NOW = newest record in this loaded page · not a live stream')).toBeTruthy();
+  });
+});
+
+describe('Loom recording projection', () => {
+  function pageWithDelegation() {
+    const page = LoomTemporalPayloadV1Schema.parse(linkedTemporal(true).payload);
+    const child = page.sessions[1]!;
+    child.parent_session_id = 'sess-open';
+    child.parent_tool_use_id = 'tool-parent-7';
+    page.events = [{
+      provider: 'cursor', session_id: 'sess-open', kind: 'tool_call',
+      message_id: 'fork', ordinal: 5, recorded_at: NOW - 6800,
+      label: 'Delegate', tool_use_id: child.parent_tool_use_id,
+    }];
+    return projectJourney({
+      temporal: page, hierarchy: null, hierarchyState: 'unavailable',
+      selected: null, encounters: [],
+    });
+  }
+
+  it('keeps recorded fork positions and never merges on an overlapping lifetime', () => {
+    const projection = pageWithDelegation();
+    const inferred = projection.relations.find(link => link.kind === 'rejoin')!;
+    expect(inferred.grade).toBe('inferred');
+    const page = supportedJourney(projection);
+    expect(page.relations).toHaveLength(1);
+    expect(page.relations[0]).toMatchObject({ kind: 'spawn', grade: 'exact', time: NOW - 6800 });
+    const child = weaveThreads(page).find(thread => thread.lane.sessionId === 'sess-closed');
+    expect(child?.fork?.fromEventId).toBe('msg:' + LANE('cursor', 'sess-open') + ':fork');
+    const receipt = { ...inferred, kind: 'result' as const, grade: 'explicit' as const };
+    expect(supportedJourney({ ...page, relations: [...page.relations, receipt] }).relations).toContain(receipt);
+  });
+
+  it('keeps the field in time order across lanes and leaves undated records out of the clock', () => {
+    const page = pageWithDelegation();
+    const undated = { ...page.events[0]!, id: 'undated', time: null };
+    const stops = datedStops({ ...page, events: [undated, ...page.events] });
+    expect(stops.map(stop => stop.id)).not.toContain(undated.id);
+    expect(stops.map(stop => stop.time)).toEqual(stops.map(stop => stop.time).sort((a, b) => a - b));
+    expect(stops.find(stop => stop.ref === 'fork')?.time).toBe(NOW - 6800);
+  });
+
+  it('frames a delegation, retaining the camera scale as the cursor moves off screen', () => {
+    const threads = weaveThreads(pageWithDelegation());
+    const focus = threadWindow(threads, null, { start: NOW - 86400, end: NOW });
+    expect(focus.start).toBeLessThan(NOW - 7200);
+    expect(focus.end).toBeGreaterThan(NOW - 5400);
+    expect(focus.end - focus.start).toBeLessThan(3600);
+    expect(panToTime(focus, NOW - 6800)).toBe(focus);
+    const shifted = panToTime(focus, NOW);
+    expect(shifted.end - shifted.start).toBeCloseTo(focus.end - focus.start);
+    expect((shifted.start + shifted.end) / 2).toBeCloseTo(NOW);
   });
 });

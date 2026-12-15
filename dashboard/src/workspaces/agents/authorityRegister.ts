@@ -95,6 +95,14 @@ export function hierarchyAuthority(
       source: payload?.source ?? null,
     };
   }
+  const stale = envelope?.domain_state === 'stale' || envelope?.freshness.state === 'stale';
+  // Only session coverage describes the population drawn in this field.
+  const partial = payload.truncated || envelope?.domain_state === 'partial' ||
+    (envelope?.coverage.unit === 'subagent_sessions' && envelope.coverage.completeness !== 'complete');
+  const kind = stale ? 'stale' : partial ? 'partial' : 'ready';
+  if (payload.nodes.length === 0 && kind !== 'ready') {
+    return { ...base, kind, detail: 'No sessions returned in this reading', source: payload.source };
+  }
   if (payload.nodes.length === 0) {
     return { ...base, kind: 'complete_zero_findings', detail: 'empty store · no session', source: payload.source };
   }
@@ -108,7 +116,7 @@ export function hierarchyAuthority(
       : `${payload.edge_count.toLocaleString()} edges · ${payload.sessions_read.toLocaleString()} sessions`;
   return {
     ...base,
-    kind: payload.truncated ? 'partial' : 'ready',
+    kind,
     detail: [figure, payload.truncated ? 'scan ceiling' : null, ...caveats].filter(Boolean).join(' · '),
     source: payload.source,
   };

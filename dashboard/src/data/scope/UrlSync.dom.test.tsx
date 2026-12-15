@@ -123,6 +123,15 @@ describe('ScopeUrlSync', () => {
     await waitFor(() => expect(currentSearch).not.toContain('scope='));
   });
 
+  it('drops the pinned Brain symbol when leaving its project', async () => {
+    mount('/brain?scope=proj_abc&scopeLabel=project&brainSymbol=record&field=atlas');
+    await waitFor(() => expect(useScope.getState().scope).toMatchObject({ projectId: 'proj_abc' }));
+    expect(currentSearch).toContain('brainSymbol=record');
+    act(() => useScope.getState().selectAllProjects());
+    await waitFor(() => expect(currentSearch).not.toContain('brainSymbol='));
+    expect(currentSearch).toContain('field=atlas');
+  });
+
   it('defaults a scopeless URL to all-projects', async () => {
     useScope.setState({
       scope: { kind: 'project', projectId: 'proj_old', label: 'old', activation: 'active' },

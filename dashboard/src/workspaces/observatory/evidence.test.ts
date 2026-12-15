@@ -15,6 +15,7 @@ import {
   hooksSummary,
   pipelineSummary,
   relativeTickLabel,
+  scopeCoverage,
   telemetrySummary,
   timelineModel,
   type EvidenceRead,
@@ -168,6 +169,25 @@ describe('summaries', () => {
       read(envelope(telemetryPayload([]), { domain_state: 'partial' })),
     );
     expect(summary.state).toBe('partial');
+  });
+
+  it('keeps a failed source dark even when its request had full coverage and a timestamp', () => {
+    const summary = hooksSummary(read(envelope({
+      available: false, by_category: [], error: 'unreadable', source: 'hook analytics',
+    })));
+    expect(coveragePercent(summary.coverage)).toBe(100);
+    expect(scopeCoverage(summary)).toBeNull();
+    expect(timelineModel([summary]).marks[0]?.observedAtMicros).toBe(NOW);
+  });
+
+  it('distinguishes partial, measured zero, absent and withheld dial readings', () => {
+    const partial = telemetrySummary(read(envelope(telemetryPayload([]), { domain_state: 'partial' })));
+    const coverage = { ...partial.coverage!, examined: 1, denominator: 4 };
+    expect(scopeCoverage({ ...partial, coverage })).toBe(25);
+    expect(scopeCoverage({ ...partial, coverage: { ...coverage, examined: 0 } })).toBe(0);
+    expect(scopeCoverage({ ...partial, coverage: { ...coverage, denominator: null } })).toBeNull();
+    expect(scopeCoverage({ ...partial, authorization: 'redacted' })).toBeNull();
+    expect(scopeCoverage({ ...partial, state: 'denied' })).toBeNull();
   });
 
   it('grades an in-flight code-index build as building and an unmounted scope as empty', () => {

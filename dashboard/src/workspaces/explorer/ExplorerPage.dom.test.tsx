@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FIXTURES } from '../../../stories/fixtures/data.ts';
 import { useScope } from '../../data/scope/store.ts';
@@ -46,6 +46,11 @@ function LocationProbe() {
   return <output data-testid="location">{location.search}</output>;
 }
 
+function ReturnToSearch() {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(-1)}>Back</button>;
+}
+
 function mount(fetchImpl: unknown, initialEntry = '/explorer') {
   vi.stubGlobal('fetch', fetchImpl);
   const client = new QueryClient({
@@ -55,6 +60,7 @@ function mount(fetchImpl: unknown, initialEntry = '/explorer') {
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
+          <Route path="/code" element={<ReturnToSearch />} />
           <Route
             path="/explorer"
             element={
@@ -686,5 +692,81 @@ describe('ExplorerPage filters and address', () => {
     const created = fetchImpl.mock.calls.find(([, init]) => init?.method === 'POST');
     expect(JSON.parse(String(created?.[1]?.body))).toMatchObject({ query: 'graph' });
     expect(screen.getByTestId('location').textContent).toContain('q=graph');
+  });
+});
+
+describe('Explorer source navigation', () => {
+  it('restores the selected symbol by identity after Back, even when its rank changed', async () => {
+    const routes = { ...SEARCH_ROUTES };
+    renderExplorer(routes, '/explorer?q=graph&lane=code');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /graph_search/ }));
+    await user.click(screen.getByRole('link', { name: 'Open symbol in Code' }));
+    routes['/api/explorer/queries'] = {
+      status: 200,
+      body: streamFixture([source('code_graph', [
+        { ...CODE_ROW, name: 'new_first_result', id: 'node-2' },
+        CODE_ROW,
+      ], 2)]),
+    };
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    const inspector = await screen.findByRole('complementary', { name: 'Inspector' });
+    expect(within(inspector).getByText('#2 in graph endpoint rows')).toBeTruthy();
+    expect(within(inspector).getByRole('link').getAttribute('href')).toBe('/code?symbol=node-1');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'graph');
+    expect(screen.queryByRole('region', { name: 'Sessions lane' })).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /graph_search/ }));
+  });
+
+  it('does not reopen a different record at the old position', async () => {
+    const routes = { ...SEARCH_ROUTES };
+    renderExplorer(routes, '/explorer?q=graph');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /graph_search/ }));
+    await user.click(screen.getByRole('link', { name: 'Open symbol in Code' }));
+    routes['/api/explorer/queries'] = {
+      status: 200,
+      body: streamFixture([source('code_graph', [
+        { ...CODE_ROW, name: 'new_first_result', id: 'node-2' },
+      ], 1)]),
+    };
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('button', { name: /new_first_result/ });
+    expect(screen.queryByRole('complementary', { name: 'Inspector' })).toBeNull();
+  });
+
+  it('keeps session providers and fact ids in their source links', async () => {
+    renderExplorer(SEARCH_ROUTES, '/explorer?q=graph');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /Using graph search/ }));
+    expect(screen.getByRole('link').getAttribute('href')).toBe(
+      '/sessions?sessionId=session-1&sessionProvider=cursor',
+    );
+    await user.click(screen.getByRole('button', { name: /Graph route investigation/ }));
+    expect(screen.queryByRole('link')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /Graph search is bounded/ }));
+    expect(screen.getByRole('link').getAttribute('href')).toBe(`/knowledge?fact=${FACT_ROW.fact_id}`);
+  });
+
+  it('picks the right transcript when two providers return the same message id', async () => {
+    renderExplorer({
+      ...SEARCH_ROUTES,
+      '/api/explorer/queries': {
+        status: 200,
+        body: streamFixture([source('sessions', [
+          MESSAGE_ROW,
+          { ...MESSAGE_ROW, source: 'codex', snippet: 'Second provider' },
+        ], 2)]),
+      },
+    });
+    const user = userEvent.setup();
+    await user.type(screen.getByRole('searchbox'), 'graph');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: /Second provider/ }));
+    expect(screen.getByRole('button', { name: /Using graph search/ }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('link').getAttribute('href')).toBe(
+      '/sessions?sessionId=session-1&sessionProvider=codex',
+    );
   });
 });

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -84,6 +84,48 @@ describe('SessionsPage typed authorities', () => {
 });
 
 describe('SessionsPage index, selection and URL state', () => {
+  it('plays the loaded page without opening a transcript, then scrubs and restores the exact session', async () => {
+    const fetchMock = stubRoutes();
+    renderPage();
+    const slider = await screen.findByRole('slider', { name: 'Scrub sessions' });
+    const play = screen.getByRole('button', { name: 'Play sessions on this page' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(play);
+      act(() => { vi.advanceTimersToNextTimer(); });
+      expect(slider.getAttribute('aria-valuetext')).toContain('Session 2 / 25');
+      fireEvent.change(slider, { target: { value: '7' } });
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(slider.getAttribute('aria-valuetext')).toContain('70 messages');
+      expect(currentSearch()).not.toContain('sessionId');
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/hermes-lcm/session/'))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    fireEvent.change(slider, { target: { value: '2' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Transcript' }));
+    expect(currentSearch()).toContain('sessionProvider=codex');
+    expect(currentSearch()).toContain('sessionId=sess-2');
+    expect(document.activeElement).toBe(screen.getByRole('complementary', { name: 'Inspector' }));
+    const playback = await screen.findByRole('region', { name: 'Transcript playback' });
+    // This authority reads by ID. Preserve the returned source even when it differs from the row.
+    expect(playback.textContent).toContain('claude / assistant');
+    await userEvent.click(within(playback).getByRole('button', { name: 'Read turn' }));
+    expect(document.activeElement?.getAttribute('data-message')).toBe('m-1');
+    await userEvent.keyboard('{Escape}');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Transcript' }));
+    expect(screen.getByRole('slider', { name: 'Scrub sessions' }).getAttribute('aria-valuetext')).toContain('Session 2 / 25');
+  });
+
+  it('keeps time evidence and search available without inventing a recording for an empty index', async () => {
+    stubRoutes({ sessions: [], total: 0 });
+    renderPage();
+    expect(await screen.findByText(/the session store holds no sessions/)).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Session recordings' })).toBeNull();
+    expect(screen.getByRole('searchbox', { name: 'Search transcripts' })).toBeTruthy();
+    expect(await screen.findByRole('group', { name: 'Message volume field' })).toBeTruthy();
+  });
+
   it('reads the deep-linked page, rows, bucket and window and opens the selected session', async () => {
     const fetchMock = stubRoutes();
     renderPage(
@@ -119,6 +161,7 @@ describe('SessionsPage index, selection and URL state', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Close inspector' }));
     expect(screen.queryByText('Session provenance')).toBeNull();
+    expect(document.activeElement).toBe(rows[0]);
     expect(screen.getByText('LCM overview')).toBeTruthy();
     expect(currentSearch()).not.toContain('sessionId=');
     expect(currentSearch()).toContain('sessionsPage=2');
@@ -340,7 +383,7 @@ function sessionPayload(sessionId: string) {
     path: 'daemon://session-temporal',
     storage_scope: 'project',
     limit: 100,
-    counts: { message_count: 1, source_token_count: 0, summary_node_count: 0, summary_token_count: 0 },
+    counts: { message_count: 1, unpublished_message_count: 0, source_token_count: 0, summary_node_count: 0, summary_token_count: 0 },
     messages: [
       {
         content: 'the scheduler was verified',
@@ -388,7 +431,7 @@ function searchPayload(query: string) {
   };
 }
 
-function stubRoutes() {
+function stubRoutes(overrides: Partial<ReturnType<typeof indexPayload>> = {}) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://daemon.test');
     const path = url.pathname;
@@ -401,7 +444,7 @@ function stubRoutes() {
       const id = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
       return jsonResponse(fixtureEnvelope(sessionPayload(id)));
     }
-    if (path.endsWith('/loom/temporal')) return jsonResponse(fixtureEnvelope(indexPayload(url), 'partial'));
+    if (path.endsWith('/loom/temporal')) return jsonResponse(fixtureEnvelope({ ...indexPayload(url), ...overrides }, 'partial'));
     return jsonResponse(TEMPORAL_RETRIEVAL_UNAVAILABLE);
   });
   vi.stubGlobal('fetch', fetchMock);

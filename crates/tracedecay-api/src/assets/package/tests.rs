@@ -95,6 +95,14 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn optical_atlas_uses_its_image_type() {
+    assert_eq!(
+        super::content_type("static/image/optics.a1234567.webp"),
+        "image/webp"
+    );
+}
+
+#[test]
 fn profile_without_npm_install_reports_missing() {
     let profile = TempDir::new().unwrap();
     assert!(matches!(

@@ -85,7 +85,7 @@ export function FactCameras({
 
   return (
     <figure
-      className="td-optic td-grain relative flex min-h-0 flex-col lg:h-full"
+      className="td-optic td-grain relative flex flex-col"
       data-testid="fact-constellation"
       data-camera-mode={layout.mode}
     >
@@ -113,7 +113,7 @@ export function FactCameras({
         role="region"
         aria-label="Provenance camera field"
         tabIndex={layout.height > box.height ? 0 : -1}
-        className="relative z-10 min-h-0 flex-1 overflow-auto max-lg:h-[22rem] max-lg:flex-none"
+        className="relative z-10 h-[24rem] shrink-0 overflow-auto"
       >
         <svg
           role="img"

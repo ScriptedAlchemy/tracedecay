@@ -320,6 +320,22 @@ export function coveragePercent(coverage: EvidenceCoverage | null): number | nul
   return Math.max(0, Math.min(100, Math.round((examined / denominator) * 100)));
 }
 
+/** A transport can describe how much of its request it covered even when
+ * the payload itself is unavailable. Never light the dial from that ratio. */
+export function scopeCoverage(summary: EvidenceSummary): number | null {
+  if (summary.authorization !== 'authorized') return null;
+  switch (summary.state) {
+    case 'building':
+    case 'partial':
+    case 'measured':
+    case 'empty':
+    case 'stale':
+      return coveragePercent(summary.coverage);
+    default:
+      return null;
+  }
+}
+
 export function coverageSentence(coverage: EvidenceCoverage | null): string {
   if (!coverage) return 'no coverage statement published';
   const unit = coverage.unit ?? 'units';

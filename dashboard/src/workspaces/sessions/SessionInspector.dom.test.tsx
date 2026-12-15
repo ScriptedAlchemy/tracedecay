@@ -128,6 +128,23 @@ describe('Session transcript drill-down', () => {
     );
   });
 
+  it('scrubs across undated turns and opens the exact body, including an unavailable one', async () => {
+    renderTranscript(fixtureEnvelope(sessionPage({
+      messages: [
+        message('first turn'),
+        { ...message('second turn'), content: null, storage_kind: 'offloaded' },
+      ],
+    })));
+    const slider = await screen.findByRole('slider', { name: 'Scrub transcript' });
+    await userEvent.click(screen.getByRole('button', { name: 'Next turn' }));
+    expect(slider.getAttribute('aria-valuetext')).toContain('Time unrecorded');
+    expect(slider.getAttribute('aria-valuetext')).toContain('Token count unavailable');
+    expect(slider.getAttribute('aria-valuetext')).toContain('Body not held');
+    await userEvent.click(screen.getByRole('button', { name: 'Read turn' }));
+    expect(document.activeElement?.getAttribute('data-message')).toBe('second turn');
+    expect(document.activeElement?.textContent).toContain('body not held by the store (offloaded)');
+  });
+
   it('follows opaque cursors forward and its cursor stack backward', async () => {
     const first = fixtureEnvelope(
       sessionPage({

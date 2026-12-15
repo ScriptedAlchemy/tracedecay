@@ -24,6 +24,7 @@ import type {
 import { scopedWorkspacePath, useScope } from '../../data/scope/store.ts';
 import { compactRelativeAge } from '../../ui/time.ts';
 import { writeCodeLocation } from '../code/codeView.ts';
+import { writeSessionSelection } from '../sessions/model.ts';
 import { useExplorerSessionContext } from './controller.ts';
 import { hitEvidence } from './evidence.ts';
 import { LANE_BY_ID, LANE_ICON } from './laneChrome.ts';
@@ -61,6 +62,7 @@ export function HitInspector({
       onClose={mode === 'selected' ? onClose : undefined}
     >
       <div className="flex flex-col gap-4" data-inspect-mode={mode}>
+        {mode === 'selected' ? <SourcePivot hit={hit} /> : null}
         <section className="flex flex-col gap-1.5">
           <MetaLabel>Source identity</MetaLabel>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-body">
@@ -187,7 +189,6 @@ export function HitInspector({
         <section className="flex flex-col gap-1.5">
           <MetaLabel>Provenance</MetaLabel>
           <p className="text-body leading-relaxed text-text-muted">{evidence.basis}</p>
-          <CodePivot hit={hit} />
           {sessionId ? (
             <SessionContextDetails
               sessionId={sessionId}
@@ -233,34 +234,43 @@ function sessionIdOf(hit: Hit): string | undefined {
   if (hit.lane !== 'sessions') return undefined;
   const raw = hit.raw['session_id'];
   if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  return trimmed === '' ? undefined : trimmed;
+  return raw.trim() === '' ? undefined : raw;
 }
 
-/**
- * The one pivot a result can make today: a code row's graph node id is the
- * same identity the Code workspace focuses on, so the link is exact. Session
- * and fact rows have no deep-link target in their workspaces yet and get no
- * link, a control to nowhere would be worse than none.
- */
-function CodePivot({ hit }: { hit: Hit }) {
+/** Session links address the containing conversation, not a guessed turn. */
+function SourcePivot({ hit }: { hit: Hit }) {
   const scope = useScope((s) => s.scope);
-  if (hit.lane !== 'code') return null;
-  const id = hit.raw['id'];
-  if (typeof id !== 'string' || id === '') return null;
-  const base = scopedWorkspacePath(scope, 'code');
-  const [pathname, search = ''] = base.split('?');
-  const params = writeCodeLocation(new URLSearchParams(search), {
-    view: 'cortex',
-    focusId: id,
-  });
+  const [pathname, search] = scopedWorkspacePath(scope, hit.lane).split('?');
+  let params = new URLSearchParams(search);
+  let label: string;
+  switch (hit.lane) {
+    case 'code': {
+      const id = hit.raw['id'];
+      if (typeof id !== 'string' || !id.trim()) return null;
+      params = writeCodeLocation(params, { view: 'cortex', focusId: id });
+      label = 'Open symbol in Code';
+      break;
+    }
+    case 'sessions': {
+      const sessionId = sessionIdOf(hit);
+      const provider = hit.raw['source'] ?? hit.raw['provider'];
+      if (!sessionId || typeof provider !== 'string' || !provider.trim()) return null;
+      params = writeSessionSelection(params, { sessionId, provider });
+      label = 'Open in Sessions';
+      break;
+    }
+    case 'knowledge': {
+      const id = hit.raw['fact_id'];
+      if (typeof id !== 'string' || !id.trim()) return null;
+      params.set('fact', id);
+      label = 'Open fact in Knowledge';
+      break;
+    }
+  }
   return (
-    <Link
-      to={`${pathname}?${params.toString()}`}
-      className="td-hit inline-flex w-fit items-center gap-1.5 border border-edge-subtle px-2 text-body text-text-secondary hover:border-accent hover:text-text-primary"
-    >
-      Open symbol in Code
-      <ArrowUpRight aria-hidden size={11} />
+    <Link to={`${pathname}?${params.toString()}`} className="td-optics-pivot">
+      {label}
+      <ArrowUpRight aria-hidden size={16} />
     </Link>
   );
 }

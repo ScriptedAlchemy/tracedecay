@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Pause, Play } from 'lucide-react';
 
 import type {
@@ -46,6 +46,7 @@ export function SchedulerBay({
 }: {
   status: AutomationSchedulerStatusV1;
   control: {
+    target: string | null;
     pending: boolean;
     failure: string | null;
     writability: ScopeWritability;
@@ -71,7 +72,11 @@ export function SchedulerBay({
               <ToneWord tone={reading.tone} word={reading.word} className="text-base font-medium" />
               <span className="text-sm leading-relaxed text-text-muted">{reading.sentence}</span>
             </div>
-            <SchedulerControl paused={status.paused} {...control} />
+            <SchedulerControl
+              key={JSON.stringify([control.target, control.writability.state, status.paused, status.configuration_revision_id])}
+              paused={status.paused}
+              {...control}
+            />
           </div>
           <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-edge-subtle pt-2 sm:grid-cols-3 xl:grid-cols-2">
             <Term label="automation">{status.enabled ? 'enabled' : 'disabled'}</Term>
@@ -217,48 +222,87 @@ function LastRunStamp({ completedAt }: { completedAt: string }) {
  * it would be a no-op the daemon still answers. Both disable when the scope
  * refuses writes, with the reason printed beside them. */
 function SchedulerControl({
+  target,
   paused,
   pending,
   failure,
   writability,
   onToggle,
 }: {
+  target: string | null;
   paused: boolean;
   pending: boolean;
   failure: string | null;
   writability: ScopeWritability;
   onToggle: (paused: boolean) => void;
 }) {
-  const blocked = writability.state !== 'writable';
+  const [confirming, setConfirming] = useState(false);
+  const group = useRef<HTMLDivElement>(null);
+  const blocked = writability.state !== 'writable' || !target;
+  const action = paused ? 'Resume' : 'Pause';
+  function cancel() {
+    setConfirming(false);
+    group.current?.querySelector<HTMLButtonElement>('button:enabled')?.focus();
+  }
   return (
     <div className="flex min-w-0 flex-col items-end gap-1">
-      <div className="flex items-center gap-1" role="group" aria-label="Scheduler control">
+      <div ref={group} className="flex flex-wrap items-center gap-1" role="group" aria-label="Scheduler control">
         <ControlButton
           label="Pause scheduler"
           icon={<Pause aria-hidden size={11} />}
           active={!paused}
           disabled={pending || blocked || paused}
-          onClick={() => onToggle(true)}
+          onClick={() => setConfirming(true)}
         />
         <ControlButton
           label="Resume scheduler"
           icon={<Play aria-hidden size={11} />}
           active={paused}
           disabled={pending || blocked || !paused}
-          onClick={() => onToggle(false)}
+          onClick={() => setConfirming(true)}
         />
       </div>
       <span
         id="scheduler-control-scope"
         data-scope-writability={writability.state}
-        className="max-w-[16rem] text-right text-sm leading-relaxed text-text-muted"
+        className="max-w-[16rem] [overflow-wrap:anywhere] text-right text-sm leading-relaxed text-text-muted"
       >
         {pending
           ? 'waiting for the daemon to re-read the scheduler…'
-          : scopeWriteSentence(writability, { writable: (target) => `Applies to ${target}.` })}
+          : scopeWriteSentence(writability, {
+              writable: () => target ? `Applies to ${target}.` : 'Select the active project to confirm the write target.',
+            })}
       </span>
+      {confirming && !blocked && !pending && (
+        <div
+          role="group"
+          aria-label="Confirm scheduler change"
+          className="max-w-[22rem] border border-accent/50 bg-surface-0 p-3 text-body [overflow-wrap:anywhere]"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              cancel();
+            }
+          }}
+        >
+          <p>{action} all scheduled tasks for <strong>{target}</strong>?</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" autoFocus className="td-hit px-2" onClick={cancel}>Keep current state</button>
+            <button
+              type="button"
+              className="td-hit border border-accent px-2 text-accent"
+              onClick={() => {
+                setConfirming(false);
+                onToggle(!paused);
+              }}
+            >
+              Confirm {action.toLowerCase()} for {target}
+            </button>
+          </div>
+        </div>
+      )}
       {failure ? (
-        <span role="status" className="max-w-[16rem] text-right text-sm leading-relaxed text-text-secondary">
+        <span role="status" className="max-w-[16rem] [overflow-wrap:anywhere] text-right text-sm leading-relaxed text-text-secondary">
           {failure}
         </span>
       ) : null}

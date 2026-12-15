@@ -1,7 +1,9 @@
+import { IdleInstrument } from '../../viz/scene/IdleInstrument';
 import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -29,6 +31,8 @@ import {
 import { CurationConsole } from './CurationConsole.tsx';
 import { MemoryGeometry } from './MemoryGeometry.tsx';
 import { MemoryOplog } from './MemoryOplog.tsx';
+import { FactArchive } from './FactArchive.tsx';
+import { canDrawRead } from './archive.ts';
 import { FactCameras } from './FactCameras.tsx';
 import { FactInspector } from './FactInspector.tsx';
 import { FactLedger, FactSortControl, MemoryCoverageNotices } from './FactLedger.tsx';
@@ -50,6 +54,8 @@ import {
   trustSourceNote,
   type TrustDistribution,
 } from './trust.ts';
+
+import './KnowledgeArchive.css';
 
 const BASE = '/api/plugins/holographic';
 
@@ -76,20 +82,14 @@ export function KnowledgePage() {
   // facts, so a linked position can be read off the screen from any camera.
   usePublishStatusRegisters('knowledge', [cameraRegister(view)]);
   return (
-    // Below `lg` the Facts camera is a vertical stack and the column has to be
-    // allowed its natural height: pinned to the viewport it squeezed the
-    // aperture and the ledger to nothing and painted them through the summary
-    // bay beneath. The shell's `main` is the scroll container, so giving the
-    // stack its real height makes the page scroll; from `lg` the panes
-    // split the viewport and each owns its overflow again.
-    <div className="flex min-h-full flex-col lg:h-full lg:min-h-0">
+    <div className={view === 'facts' ? 'td-knowledge-page' : 'flex min-h-full flex-col lg:h-full lg:min-h-0'}>
       {/* `flex-wrap`, because the note under the camera is prose and the
        * switcher is four 44px targets: held on one row they laid the note
        * past the right edge at 320 CSS px and at 400% zoom. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-edge-subtle bg-surface-1 px-4 py-2">
         <h1 className="text-sm font-semibold tracking-tight">Knowledge</h1>
         <KnowledgeViewSwitcher active={view} onSelect={selectView} />
-        <p className="min-w-0 text-2xs text-text-muted">{knowledgeViewNote(view)}</p>
+        {view !== 'facts' ? <p className="min-w-0 text-2xs text-text-muted">{knowledgeViewNote(view)}</p> : null}
       </div>
       {/* The element `aria-controls` names, present for as long as the switcher
        * is, a reference to an element that was never drawn is an invalid one,
@@ -98,7 +98,7 @@ export function KnowledgePage() {
         id={KNOWLEDGE_PANEL_ID}
         role="tabpanel"
         aria-labelledby={knowledgeTabId(view)}
-        className="flex min-h-0 flex-1 flex-col"
+        className={view === 'facts' ? 'td-knowledge-panel' : 'flex min-h-0 flex-1 flex-col'}
       >
         <KnowledgeView kind={view} onSelectView={selectView} />
       </div>
@@ -132,10 +132,10 @@ function KnowledgeView({
 }
 
 /**
- * The Facts camera: the provenance cameras over the ledger, with the
- * inspector beside them.
+ * The archive and ledger share a search result and selected identity. The
+ * archive opens retained evidence and its inspector on demand.
  *
- * Three verbs, kept apart. INSPECT is the fact under the pointer or under
+ * In the ledger, INSPECT is the fact under the pointer or under
  * keyboard focus, on a camera row or a ledger row, and it previews
  * the bounded overview row without a fetch; it is sticky until Escape so a
  * reader can move into the inspector. SELECT is a click or Enter, lives in
@@ -149,6 +149,21 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
   const { selectedFactId, selectFact, query: applied, applyQuery, sort, setSort } =
     useFactsAddress();
   const [query, setQuery] = useState(applied);
+  const [ledger, setLedger] = useState(false);
+  // Search changes the visible slice without discarding a linked selection.
+  const [parked, setParked] = useState<string | null>(null);
+  const search = (value: string) => {
+    setParked(selectedFactId);
+    applyQuery(value);
+  };
+  const dialog = useRef<HTMLDialogElement>(null);
+  const showDialog = useCallback((node: HTMLDialogElement | null) => {
+    dialog.current = node;
+    if (node && !node.open) node.showModal();
+  }, []);
+  const [inspecting, setInspecting] = useState(false);
+  const [canvas] = useState(() => typeof CanvasRenderingContext2D !== 'undefined' &&
+    Boolean(document.createElement('canvas').getContext('2d')));
   const [inspectedFactId, setInspectedFactId] = useState<string | null>(null);
 
   const overview = useEnvelope(
@@ -189,6 +204,7 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
   useEffect(() => {
     setInspectedFactId(null);
   }, [currentScopeKey, applied]);
+  useEffect(() => setParked(null), [currentScopeKey, selectedFactId]);
 
   const select = useCallback(
     (factId: string) => {
@@ -228,8 +244,36 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
     graphRegister(overview.isPending, overview.data),
   ]);
 
+  const hasRows = sorted.length > 0 && canDrawRead(reads?.facts);
+  const emptyArchive = !hasRows && !selectedFactId && canDrawRead(reads?.facts);
+  const available = canvas && holographic && !holographic.error && (hasRows || emptyArchive);
+  const archive = available && !ledger;
+  const canonicalPayload = envelopePayload(detail.data);
+  const canonical = canonicalPayload?.fact;
+  const detailState = detail.isPending
+    ? 'Loading detail'
+    : detail.data?.outcome === 'transport'
+      ? detail.data.state.replaceAll('_', ' ')
+      : canonicalPayload?.error || (canonical ? '' : 'Detail unavailable');
+  const browsing = selectedFactId !== null && selectedFactId === parked;
+  const inspector = shownFactId ? (
+    <FactInspector
+      key={shownFactId}
+      factId={shownFactId}
+      mode={mode}
+      row={shownRow}
+      detail={mode === 'selected' ? detail.data : undefined}
+      detailPending={mode === 'selected' && detail.isPending}
+      relations={shownRelations}
+      graphRead={reads?.graph}
+      onSelect={select}
+      onDismiss={archive ? () => dialog.current?.close() : dismiss}
+      onOpenGeometry={onOpenGeometry}
+    />
+  ) : null;
+
   return (
-    <div className="flex flex-col lg:h-full lg:min-h-0" data-testid="knowledge-facts">
+    <div className="td-knowledge-facts" data-testid="knowledge-facts">
       {overviewEnvelope ? (
         <EnvelopeTruth
           envelope={overviewEnvelope}
@@ -237,10 +281,10 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
           onRefresh={() => void overview.refetch()}
         />
       ) : null}
-      <div className="flex flex-col lg:min-h-0 lg:flex-1 lg:flex-row">
+      <div className={archive ? 'td-archive-layout' : 'td-ledger-layout'}>
         <section
           aria-label="Facts camera"
-          className="flex min-w-0 flex-col lg:min-h-0 lg:flex-1"
+          className="td-knowledge-camera"
         >
           <ReadSection title="Memory" state={overviewState} chrome="centered">
             {(envelope) => {
@@ -258,82 +302,119 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
                     * boundary on purpose: a search box over a store the browser
                     * never reached would invite a reader to read its empty
                     * answer as "no matches". */}
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-edge-subtle bg-surface-1 px-3 py-2">
+                  <div className="td-knowledge-search">
                     <div className="min-w-0 flex-1 basis-64">
                       <SearchField
                         value={query}
                         onChange={setQuery}
-                        onSubmit={() => applyQuery(query)}
+                        onSubmit={() => search(query)}
                         onClear={() => {
                           setQuery('');
-                          applyQuery('');
+                          search('');
                         }}
                         label="Search facts"
                         placeholder="Search facts"
-                        hint="press / to focus, Esc to clear · the store answers a bounded, trust-ranked slice"
                         submitted={applied}
                       />
                     </div>
-                    <StoreReadouts summary={data.overview} statusMemory={statusMemory} />
+                    {archive && browsing ? (
+                      <button type="button" className="td-archive-mode" onClick={() => setParked(null)}>
+                        Selected fact
+                      </button>
+                    ) : null}
+                    {available ? (
+                      <button type="button" className="td-archive-mode" onClick={() => {
+                        setLedger(!ledger);
+                        setParked(null);
+                        setInspectedFactId(null);
+                      }}>
+                        {ledger ? 'View archive' : 'Ledger & graph'}
+                      </button>
+                    ) : null}
                   </div>
-                  <div className="flex min-w-0 flex-col lg:min-h-0 lg:flex-1">
-                    <Aperture
+                  {archive && emptyArchive ? (
+                    <IdleInstrument station="knowledge" title={applied ? 'No matching facts' : 'No facts loaded'}>
+                      {data.facts_coverage.completeness === 'complete'
+                        ? applied ? 'Try another search.' : 'Recorded claims and their sources will appear here.'
+                        : 'Fact coverage is incomplete.'}
+                    </IdleInstrument>
+                  ) : archive ? (
+                    <FactArchive
+                      key={JSON.stringify([currentScopeKey, applied])}
                       data={data}
-                      scene={scene}
-                      inspectedFactId={inspectedFactId}
-                      selectedFactId={selectedFactId}
-                      onInspect={setInspectedFactId}
-                      onSelect={select}
+                      rows={sorted}
+                      selectionId={browsing ? null : selectedFactId}
+                      selection={browsing ? undefined : canonical?.fact_id === selectedFactId ? canonical : shownRow}
+                      detailState={detailState}
+                      onSelect={id => {
+                        setParked(null);
+                        selectFact(id);
+                      }}
+                      onInspect={() => setInspecting(true)}
                     />
-                    <LedgerBay
-                      data={data}
-                      trust={trust}
-                      applied={applied}
-                      sorted={sorted}
-                      sort={sort}
-                      onSort={setSort}
-                      selectedFactId={selectedFactId}
-                      inspectedFactId={inspectedFactId}
-                      onInspect={setInspectedFactId}
-                      onSelect={select}
-                    />
-                  </div>
+                  ) : (
+                    <div className="td-knowledge-exact" data-empty={!hasRows}>
+                      <StoreReadouts summary={data.overview} statusMemory={statusMemory} />
+                      <Aperture
+                        data={data}
+                        scene={scene}
+                        inspectedFactId={inspectedFactId}
+                        selectedFactId={selectedFactId}
+                        onInspect={setInspectedFactId}
+                        onSelect={select}
+                      />
+                      <LedgerBay
+                        data={data}
+                        trust={trust}
+                        applied={applied}
+                        sorted={sorted}
+                        sort={sort}
+                        onSort={setSort}
+                        selectedFactId={selectedFactId}
+                        inspectedFactId={inspectedFactId}
+                        onInspect={setInspectedFactId}
+                        onSelect={select}
+                      />
+                    </div>
+                  )}
                 </>
               );
             }}
           </ReadSection>
         </section>
-        <aside
-          aria-label="Inspector"
-          className="flex w-full shrink-0 flex-col border-t border-edge-subtle bg-surface-1 lg:min-h-0 lg:w-[24rem] lg:overflow-auto lg:border-l lg:border-t-0 xl:w-[26rem]"
-          data-testid="knowledge-inspector-bay"
-        >
-          {shownFactId ? (
-            <FactInspector
-              key={shownFactId}
-              factId={shownFactId}
-              mode={mode}
-              row={shownRow}
-              detail={mode === 'selected' ? detail.data : undefined}
-              detailPending={mode === 'selected' && detail.isPending}
-              relations={shownRelations}
-              graphRead={reads?.graph}
-              onSelect={select}
-              onDismiss={dismiss}
-              onOpenGeometry={onOpenGeometry}
-            />
-          ) : overviewState.kind === 'blocked' ? (
-            // The summary bay hangs off the same read as the field: it reports
-            // the same failure rather than a store with no distribution.
-            <ReadModelState kind={overviewState.state} detail={overviewState.detail} />
-          ) : (
-            <StoreSummary
-              summary={holographic?.overview ?? null}
-              statusMemory={statusMemory}
-              distribution={trust}
-            />
-          )}
-        </aside>
+        {archive ? (
+          inspecting && inspector ? (
+            <dialog
+              ref={showDialog}
+              onClose={() => setInspecting(false)}
+              className="td-archive-inspector"
+              aria-label="Fact inspector"
+            >
+              {inspector}
+            </dialog>
+          ) : null
+        ) : (
+          <aside
+            data-inspecting={!!shownFactId}
+            aria-label="Inspector"
+            className="td-knowledge-side border-edge-subtle bg-surface-1"
+            data-testid="knowledge-inspector-bay"
+          >
+            {shownFactId ? (
+              inspector
+            ) : overviewState.kind === 'blocked' ? (
+              // The summary bay hangs off the same read as the field: it reports
+              // the same failure rather than a store with no distribution.
+              <ReadModelState kind={overviewState.state} detail={overviewState.detail} />
+            ) : (
+              <StoreSummary
+                summary={holographic?.overview ?? null}
+                statusMemory={statusMemory}
+                distribution={trust}
+              />
+            )}
+          </aside>
+        )}
       </div>
     </div>
   );
@@ -341,8 +422,7 @@ function KnowledgeFacts({ onOpenGeometry }: { onOpenGeometry: () => void }) {
 
 /** The provenance cameras, or the typed reason the graph is not drawn. The
  * graph is its own sub-read; a failed or refused graph must not render as an
- * empty field over a healthy ledger. From `lg` the aperture holds 45% of the
- * column and the ledger the rest, so the exact rows stay the larger share. */
+ * empty field over a healthy ledger. */
 function Aperture({
   data,
   scene,
@@ -359,14 +439,10 @@ function Aperture({
   onSelect: (factId: string) => void;
 }) {
   const graphRead = data.reads?.graph;
-  const drawable =
-    graphRead === undefined ||
-    graphRead.state === 'ready' ||
-    graphRead.state === 'partial' ||
-    graphRead.state === 'complete_zero_findings';
+  const drawable = canDrawRead(graphRead);
   return (
     <div
-      className="relative flex shrink-0 flex-col border-b border-edge-subtle p-1.5 lg:h-[45%] lg:min-h-0"
+      className="relative flex shrink-0 flex-col border-b border-edge-subtle p-1.5"
       data-testid="knowledge-aperture"
     >
       {drawable && scene ? (
@@ -388,7 +464,7 @@ function Aperture({
           />
           <p className="max-w-md text-body leading-relaxed text-text-muted">
             The memory graph sub-read did not serve a topology, so no field is drawn. The ledger
-            below is read separately and stands on its own.
+            is read separately.
           </p>
         </div>
       )}
@@ -435,12 +511,7 @@ function LedgerBay({
     />
   );
   let body: ReactNode;
-  if (
-    factsRead &&
-    factsRead.state !== 'ready' &&
-    factsRead.state !== 'partial' &&
-    factsRead.state !== 'complete_zero_findings'
-  ) {
+  if (factsRead && !canDrawRead(factsRead)) {
     body = (
       <p
         role="status"
@@ -482,13 +553,9 @@ function LedgerBay({
     );
   }
   return (
-    // From `lg` the ledger takes whatever the aperture leaves and scrolls its
-    // rows inside; below `lg` the page scrolls, so the ledger takes a fixed,
-    // readable height of its own rather than a share of a viewport it is no
-    // longer pinned to.
     <section
       aria-label="Fact ledger"
-      className="flex min-w-0 flex-col overflow-hidden max-lg:h-[30rem] lg:min-h-[var(--pane-min-height)] lg:flex-1"
+      className="flex min-w-0 flex-col h-[34rem] shrink-0"
       onKeyDown={(event) => rovingRowsKeyDown(event.currentTarget, event, 'button[aria-pressed]')}
     >
       <div className="flex min-h-[var(--touch-target-min)] shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-edge-subtle px-3">
@@ -523,7 +590,7 @@ function StoreReadouts({
   const factCount = splitCount(summary?.facts);
   const entityCount = splitCount(summary?.entities);
   return (
-    <div className="flex flex-wrap items-end gap-4 border-l border-edge-subtle pl-4">
+    <div className="flex flex-wrap items-end gap-4 p-3">
       <Readout
         label="facts"
         size="md"
@@ -759,7 +826,7 @@ function CategoryBar({ row, ceiling }: { row: MemoryCategoryCountV1; ceiling: nu
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-baseline gap-2">
-        <span className="min-w-0 flex-1 truncate text-2xs text-text-secondary">{row.category}</span>
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-2xs text-text-secondary">{row.category}</span>
         <span className="td-value text-2xs text-text-primary" data-cell="numeric">
           {formatCount(row.count)}
         </span>
