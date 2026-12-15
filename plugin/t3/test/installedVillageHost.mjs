@@ -173,13 +173,13 @@ export async function withVillageHost(t, visit) {
     const projection = yield* host.Projection.ProjectionStoreV2;
     const execute = Effect.runPromiseWith(yield* Effect.context());
     let reads = 0;
-    const read = async (localId, input) => {
+    const read = async (localId, input, project = projectId) => {
       const operation = release.operations.find(row => row.localId === localId);
       assert.equal(operation?.access, 'read', localId);
       const result = await execute(runtime.invoke({
         pluginId, releaseId, hostApiVersion, generation: active.generation,
         operationId: localId, operationVersion: operation.version, requestId: 'village-' + ++reads,
-        scope: operation.scope === 'project' ? { type: 'project', environmentId, projectId } : scope,
+        scope: operation.scope === 'project' ? { type: 'project', environmentId, projectId: project } : scope,
         input, deadlineMs: 30000,
       }, host.principal));
       return result.value;
@@ -216,8 +216,9 @@ export async function withVillageHost(t, visit) {
       assert.equal(analysis.selection, 'symbol');
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
-        scope, workspaceRoot, otherRoot, destination, release, generation: active.generation, read, advance, expire,
+        scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
         target, request, requestStatus, readProjection, permissions: host.principal.scopes,
+        membership: ids => execute(projection.getThreadLinkMetadata(ids)),
       });
     });
   }));
