@@ -59,16 +59,15 @@ test('a refusal or connection failure never falls back to an unbound file', asyn
   }
   const rejected = { openResource, async openSource() { throw new Error('disconnected'); } };
   assert.deepEqual(await openImpactSource(rejected, scope, analysis, symbol), { status: 'failed' });
-  assert.deepEqual(await openImpactSource({ openResource }, scope, analysis, { path, current: true }), { status: 'failed' });
   assert.deepEqual(legacy, []);
 });
 
-test('older panels open a thread file and pending file actions report their final result', async () => {
+test('inspection stays read-only without checkout-bound source navigation', async () => {
   const opened = [];
   const actions = { openResource(source) { opened.push(source); return completed; } };
-  assert.deepEqual(await openImpactSource(actions, scope, analysis, symbol), completed);
-  assert.deepEqual(opened, [{ kind: 'file', environmentId: 'env', threadId: 'thread', path }]);
-  const failed = { status: 'refused', reason: 'unavailable' };
-  const pending = { openResource: () => ({ status: 'pending', result: Promise.resolve(failed) }) };
-  assert.deepEqual(await openImpactSource(pending, scope, analysis, symbol), failed);
+  for (const target of [symbol, { path }, { path, current: true }]) {
+    assert.deepEqual(await openImpactSource(actions, scope, analysis, target),
+      { status: 'refused', reason: 'unavailable' });
+  }
+  assert.deepEqual(opened, []);
 });

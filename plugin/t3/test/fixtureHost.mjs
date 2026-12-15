@@ -17,7 +17,7 @@ import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { readPages } from '../src/readPages.ts';
 
-const dist = process.env.TRACEDECAY_TEST_DIST ?? resolve(import.meta.dirname, '../dist');
+const dist = process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../dist');
 let server;
 let manifest;
 after(async () => {

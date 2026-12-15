@@ -16,7 +16,12 @@ bash .github/tools/remote-canary/node-test.sh \
 Set `TRACEDECAY_BIN` to an already built CLI when the default Bazel output is
 not current. The portable standalone case copies the minimum Effect and core
 files into a temporary directory. Use `TD_CALLER_MATRIX_RESOURCE_DIR` to point
-at a verified `engine.mjs` and `engine.node.gz` resource pair. The Hermes case
+at a verified `engine.mjs` and `engine.node.gz` resource pair. When
+`T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` is set, the portable CLI, worker tests
+and host comparisons use the pair selected by the installed lock. Without
+either setting the portable CLI uses the source tree and its Bazel addon.
+
+The Hermes case
 needs a Python that can import PyYAML while the test's isolated `HOME` is in
 effect. Set `TD_HERMES_PYTHON` to a Python executable with PyYAML, or run the test
 inside the Hermes workflow’s `uv run --no-project --with PyYAML==6.0.3` environment.
