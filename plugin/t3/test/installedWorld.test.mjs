@@ -112,7 +112,7 @@ test('the installed world preserves the selected child across approval, source a
         return invoke(scope, op, version, input, deadlineMs);
       });
       await page.exposeFunction('openExactApproval', owner => execute(Effect.gen(function* () {
-        assert.deepEqual(owner, { ...child, requestId: 'precise-approval' });
+        assert.deepEqual(owner, { ...child, kind: 'runtime-request', requestId: 'precise-approval' });
         assert.equal(yield* projection.getRuntimeRequest(root.threadId, owner.requestId), undefined);
         assert.equal((yield* projection.getRuntimeRequest(child.threadId, owner.requestId))?.status, 'pending');
         const approval = yield* projection.getTurnItem({ threadId: child.threadId, itemId: 'item-' + owner.requestId });
@@ -141,7 +141,7 @@ test('the installed world preserves the selected child across approval, source a
             options.scope, operation.localId, operation.version, input, options.deadlineMs),
         };
         window.showWorld = () => window.mount(client, { scope: projectScope,
-          openRuntimeRequest: window.openExactApproval, openSource: window.openOwningFile }, 'navigation.page');
+          actions: { openRuntimeRequest: window.openExactApproval, openSource: window.openOwningFile } }, 'navigation.page');
         window.showSavedDecision = resultKey => window.mount(client, { scope: child, resultKey }, 'navigation.page');
       }, { projectScope, child });
       await page.evaluate(() => window.showWorld());
@@ -161,7 +161,7 @@ test('the installed world preserves the selected child across approval, source a
       await exact.focus();
       await page.keyboard.press('Enter');
       await exact.waitFor();
-      assert.deepEqual(approvals, [{ ...child, requestId: 'precise-approval' }]);
+      assert.deepEqual(approvals, [{ ...child, kind: 'runtime-request', requestId: 'precise-approval' }]);
       await page.evaluate(() => window.unmount());
       await attention.waitFor({ state: 'detached' });
       await page.evaluate(() => window.showWorld());

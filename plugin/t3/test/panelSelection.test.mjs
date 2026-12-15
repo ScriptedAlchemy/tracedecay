@@ -111,7 +111,7 @@ test('the project page opens the exact owning request and restores only its own 
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     await attention(page).getByRole('button', { name: 'Open request' }).click();
     assert.deepEqual(await page.evaluate(() => window.opened), [
-      { kind: 'runtime-request', environmentId: 'env', threadId: 'grandchild', requestId: 'deep-request' },
+      { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'grandchild', requestId: 'deep-request' },
     ]);
     assert.ok((await page.evaluate(() => window.readScopes)).every(value =>
       value.type === 'project' && value.environmentId === 'env' && value.projectId === 'project' && !('threadId' in value)));
@@ -353,7 +353,7 @@ test('the project page opens the exact owner and restores the selected agent and
     await page.evaluate(() => {
       window.show = () => window.mount(window.client, {
         scope: { environmentId: 'env', projectId: 'project' },
-        ...(window.navigate && { openRuntimeRequest: window.navigate }),
+        ...(window.navigate && { actions: { openRuntimeRequest: window.navigate } }),
       }, 'navigation.page');
       return window.show();
     });
@@ -378,7 +378,7 @@ test('the project page opens the exact owner and restores the selected agent and
     await page.evaluate(() => { window.refuse = false; });
     await open.focus();
     await page.keyboard.press('Enter');
-    const owner = { environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' };
+    const owner = { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' };
     assert.deepEqual(await page.evaluate(() => window.opened), [owner, owner]);
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
@@ -534,9 +534,12 @@ test('a threadless project page opens the selected resident’s current file in 
       };
       window.show = () => window.mount(window.client, {
         scope: { environmentId: 'env', projectId: 'project' },
-        openSource: async destination => {
-          window.opened.push(destination);
-          return window.allow ? { status: 'completed' } : { status: 'refused', reason: 'scope-mismatch' };
+        actions: {
+          async openRuntimeRequest() { throw new Error('Unexpected request'); },
+          async openSource(destination) {
+            window.opened.push(destination);
+            return window.allow ? { status: 'completed' } : { status: 'refused', reason: 'scope-mismatch' };
+          },
         },
       }, 'navigation.page');
       return window.show();
@@ -629,7 +632,7 @@ test('the village walk reaches a real doorstep without graph coverage and opens 
       };
       return window.mount(window.client, {
         scope: { environmentId: 'env', projectId: 'project' },
-        openSource: open, actions: { openRuntimeRequest: open },
+        actions: { openSource: open, openRuntimeRequest: open },
       }, 'navigation.page');
     });
     const start = page.getByRole('button', { name: 'Walk Bramblewick' });
@@ -650,7 +653,7 @@ test('the village walk reaches a real doorstep without graph coverage and opens 
     assert.deepEqual(await page.evaluate(() => window.opened), [
       { kind: 'workspace', environmentId: 'env', projectId: 'project', threadId: 'grandchild',
         checkoutDigest: 'b'.repeat(64), path: 'src/shore.ts' },
-      { kind: 'runtime-request', environmentId: 'env', threadId: 'lead', requestId: 'root-approval' },
+      { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' },
     ]);
     await page.keyboard.press('Escape');
     await street.getByRole('button', { name: 'Map overview' }).click();
