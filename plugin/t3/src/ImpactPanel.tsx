@@ -39,11 +39,17 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile | unde
         {group === 'tests' && coverage.testAttributionLimited
           ? <p>Test attribution exceeded its work budget.</p>
           : entries.length === 0 ? <p>No candidates in this snapshot.</p>
-          : <ul>{entries.map(row => <li key={JSON.stringify(row)}>
-            <button type="button" className="td-impact-entry" disabled={!open} onClick={() => open?.(row.path, row.line, row.sha256)}>
-              {row.name} <code>{row.path}:{row.line}</code>
-            </button>
-          </li>)}</ul>}
+          : <ul>{entries.map(row => {
+            const qualified = 'qualifiedName' in row ? row.qualifiedName : undefined;
+            return <li key={JSON.stringify(row)}>
+              {qualified && <code>{qualified}</code>}{' '}
+              <button type="button" className="td-impact-entry" disabled={!open}
+                aria-label={qualified ? 'Open ' + qualified + ' at line ' + row.line : undefined}
+                onClick={() => open?.(row.path, row.line, row.sha256)}>
+                {qualified ? 'Open line ' + row.line : <>{row.name} <code>{row.path}:{row.line}</code></>}
+              </button>
+            </li>;
+          })}</ul>}
       </section>;
     })}
     {!!analysis.importers?.length && <section>

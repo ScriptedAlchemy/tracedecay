@@ -477,7 +477,8 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
       journey={journey} resume={follow?.room} path={path} workspace={workspace}
       allowLocalIndex={value?.source === 'indexed'} revision={value?.head} inspect={inspectPath}
       show={graphics.room} pickDefinition={graphics.pickDefinition}
-      checkoutId={value?.checkoutId} readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
+      observations={owner?.actor.files} checkoutId={value?.checkoutId}
+      readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
   }
   return <GuidedWalk review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
