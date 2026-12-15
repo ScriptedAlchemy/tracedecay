@@ -14382,7 +14382,7 @@ mod diagnostic_authority {
                 ),
                 scope.clone(),
                 access,
-                Arc::new(tracedecay_application::diagnostics_publication::NoCurrentCodeIndexV1),
+                std::sync::Arc::new(registry.clone()),
             )
             .await
             .unwrap(),

@@ -788,7 +788,7 @@ pub mod application_feedback_expand {
     pub type Result = tracedecay_contracts::feedback::FeedbackExpandResultV1;
 }
 typed_operation!(
-    ApplicationFeedbackExpand, application_feedback_expand, "operation.application.feedback_expand", OperationTransport::Http { route: "/application/feedback/expand" }, "binding.http.feedback_expand.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 15000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.feedback.expand.result", 1
+    ApplicationFeedbackExpand, application_feedback_expand, "operation.application.feedback_expand", OperationTransport::Http { route: "/application/feedback/expand" }, "binding.http.feedback_expand.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 15000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.feedback.expand.result", 2
 );
 
 pub mod application_feedback_get {
@@ -796,7 +796,7 @@ pub mod application_feedback_get {
     pub type Result = tracedecay_contracts::feedback::FeedbackGetResultV1;
 }
 typed_operation!(
-    ApplicationFeedbackGet, application_feedback_get, "operation.application.feedback_get", OperationTransport::Http { route: "/application/feedback/get" }, "binding.http.feedback_get.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 15000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.feedback.get.result", 1
+    ApplicationFeedbackGet, application_feedback_get, "operation.application.feedback_get", OperationTransport::Http { route: "/application/feedback/get" }, "binding.http.feedback_get.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 15000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.feedback.get.result", 2
 );
 
 pub mod application_feedback_impact {
@@ -812,7 +812,7 @@ pub mod application_feedback_list {
     pub type Result = tracedecay_contracts::feedback::FeedbackListResultV1;
 }
 typed_operation!(
-    ApplicationFeedbackList, application_feedback_list, "operation.application.feedback_list", OperationTransport::Http { route: "/application/feedback/list" }, "binding.http.feedback_list.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 15000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.feedback.list.result", 1
+    ApplicationFeedbackList, application_feedback_list, "operation.application.feedback_list", OperationTransport::Http { route: "/application/feedback/list" }, "binding.http.feedback_list.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 15000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.feedback.list.result", 2
 );
 
 pub mod application_feedback_proximity {

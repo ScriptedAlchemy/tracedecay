@@ -28,6 +28,7 @@ use gix::bstr::BStr;
 use gix::dir::walk::{Action, Delegate, ForDeletionMode};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
+use tracedecay_code_index::grep_search::MAX_INTERACTIVE_SOURCE_BYTES;
 use tracedecay_code_index::production::{
     CodeIndexIgnoredSourceAdmissionV1, CodeIndexProductionErrorV1,
 };
@@ -36,6 +37,7 @@ use tracedecay_domain::{
     CodeSourceOmissionReasonV1, ContentDigest, IndexPathPolicyV1, LanguageId,
     SanitizedCodeSnapshotV1, SnapshotFileDispositionV1, validate_code_logical_path,
 };
+use tracedecay_private_fs::capability_dir::open_regular_relative_nofollow;
 use tracedecay_private_fs::{ChangeClockReading, ChangeStamp, RewriteWitness};
 use tracedecay_runtime_core::git_repository::GIT_STATUS_MODIFICATION_CHECK_THREADS;
 
@@ -1005,7 +1007,13 @@ pub fn sealed_source_bytes(
     let Some((root, relative)) = boundaries.resolve(Path::new(logical_path))? else {
         return Ok(None);
     };
-    let raw = ignored_dependencies::read_bounded_snapshot_source(&root.join(&relative), None)?;
+    let mut raw = Vec::new();
+    open_regular_relative_nofollow(&root, &relative)?
+        .take(MAX_INTERACTIVE_SOURCE_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_INTERACTIVE_SOURCE_BYTES {
+        return Ok(None);
+    }
     let (sanitized, _, _) = privacy::sanitize_code_file(language, &raw)?;
     if content_digest(&sanitized) == *sealed {
         return Ok(Some(sanitized));

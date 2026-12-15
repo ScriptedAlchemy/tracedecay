@@ -380,7 +380,7 @@ fn http_concealment_omits_binding_identity() {
     let result = Err(tracedecay_contracts::ApplicationProblemEnvelope::new(
         ResultContractRef::new(
             SchemaId::new("schema.application.feedback.get.result").expect("schema id"),
-            1,
+            2,
         )
         .expect("result contract"),
         RequestId::new("request.feedback-concealment").expect("request id"),

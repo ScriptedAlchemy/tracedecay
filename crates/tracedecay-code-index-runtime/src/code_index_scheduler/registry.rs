@@ -4440,6 +4440,55 @@ impl tracedecay_application::diagnostics_publication::CodeIndexPublicationIdenti
                 .await
         })
     }
+
+    fn read_current_file_for_scope(
+        &self,
+        project_root: PathBuf,
+        scope: tracedecay_contracts::ResolvedScope,
+        file: tracedecay_domain::FileOccurrenceId,
+    ) -> tracedecay_application::diagnostics_publication::IndexedFileSourceFuture<'_> {
+        let registry = self.clone();
+        Box::pin(async move {
+            let project_root = canonical_existing_identity(&project_root).ok()?;
+            {
+                let mounted = registry.mounted.lock().await;
+                let (mounted_root, _) = unique_mounted_for_scope(&mounted, &scope).unique()?;
+                if mounted_root != &project_root {
+                    return None;
+                }
+            }
+            let generation = registry.latest_text_serving_for_scope(&scope).await?;
+            let snapshot_file = generation
+                .metadata()
+                .snapshot()
+                .files
+                .iter()
+                .find(|candidate| candidate.file_occurrence_id == file)?
+                .clone();
+            let language = snapshot_file.language.clone()?;
+            let logical_path = snapshot_file.logical_path.clone();
+            let read_path = logical_path.clone();
+            let sealed = snapshot_file.content_digest.clone();
+            let boundaries =
+                tracedecay_code_index::source_walk::submodules::LiveSourceBoundaries::open(
+                    &project_root,
+                    false,
+                )
+                .ok()?;
+            let bytes = tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
+                super::sealed_source_bytes(&boundaries, &read_path, &language, &sealed)
+            })
+            .await
+            .ok()?
+            .ok()??;
+            Some(
+                tracedecay_application::diagnostics_publication::IndexedFileSourceV1 {
+                    logical_path,
+                    bytes,
+                },
+            )
+        })
+    }
 }
 
 impl tracedecay_code_index::provider::GenerationTestAttributionJoinReadPort

@@ -61,9 +61,7 @@ use super::owner::{
     FeedbackReadRequestAuthority, FeedbackReadRequestAuthorityFuture,
     FeedbackReadRequestResolutionV1, FeedbackReadRequestV1,
 };
-use crate::diagnostics_publication::{
-    CodeIndexPublicationIdentityPortV1, CodeIndexPublicationIdentityV1, read_current_indexed_file,
-};
+use crate::diagnostics_publication::{CodeIndexPublicationIdentityPortV1, IndexedFileSourceV1};
 use crate::diagnostics_store::DiagnosticsStore;
 use crate::project_open_authorization::mounted_grant_expires_at;
 use crate::source_authorization::ProjectSourceAccessSnapshot;
@@ -94,8 +92,7 @@ const OBSERVATION_SHUTDOWN_CLEAN: u8 = 0;
 const OBSERVATION_SHUTDOWN_STORE_FAILED: u8 = 1;
 const OBSERVATION_SHUTDOWN_WORKER_FAILED: u8 = 2;
 
-/// Digest-verified source bytes reused across findings in one feedback read.
-type IndexedFeedbackFiles = BTreeMap<FileOccurrenceId, Option<(String, Vec<u8>)>>;
+type FeedbackFileReadCache = BTreeMap<FileOccurrenceId, Option<IndexedFileSourceV1>>;
 
 pub type ConcreteFeedbackOwner = DaemonFeedbackReadOwnerV1<
     ProjectFeedbackRequestAuthority,
@@ -1073,14 +1070,12 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                 let Some((publication, finding)) = selected else {
                     return unavailable(finished_at, domains);
                 };
-                let code_index = self.location_index(context.request).await;
                 let mut indexed_files = BTreeMap::new();
                 let Ok(view) = self
                     .finding_view(
                         context.request,
                         publication,
                         finding,
-                        code_index.as_ref(),
                         &mut indexed_files,
                         finished_at,
                     )
@@ -1205,14 +1200,12 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                     );
                     return interrupted;
                 }
-                let code_index = self.location_index(context.request).await;
                 let mut indexed_files = BTreeMap::new();
                 let Ok(view) = self
                     .finding_view(
                         context.request,
                         publication,
                         finding,
-                        code_index.as_ref(),
                         &mut indexed_files,
                         finished_at,
                     )
@@ -1324,14 +1317,6 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                     .saturating_add(request.page.page_size as usize)
                     .min(records.len());
                 let selected = &records[start..end];
-                let code_index = if selected
-                    .iter()
-                    .any(|(_, (_, finding))| finding.diagnostic_projection.is_some())
-                {
-                    self.location_index(context.request).await
-                } else {
-                    None
-                };
                 let mut indexed_files = BTreeMap::new();
                 let mut views = Vec::with_capacity(selected.len());
                 let mut authorities = Vec::new();
@@ -1342,7 +1327,6 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                             context.request,
                             publication,
                             finding,
-                            code_index.as_ref(),
                             &mut indexed_files,
                             finished_at,
                         )
@@ -1612,8 +1596,7 @@ impl ProjectFeedbackStore {
         context: &RequestContext,
         publication: &FeedbackPublicationV1,
         finding: &FeedbackFindingV1,
-        code_index: Option<&CodeIndexPublicationIdentityV1>,
-        indexed_files: &mut IndexedFeedbackFiles,
+        indexed_files: &mut FeedbackFileReadCache,
         observed_at: UtcMicros,
     ) -> Result<FeedbackFindingReadV1, FeedbackRuntimeError> {
         let get_handle = store_request_handle(
@@ -1660,51 +1643,36 @@ impl ProjectFeedbackStore {
             finding: finding.clone(),
             get_handle: OpaqueCursor::new(get_handle)?,
             expand_handle: expand_handle.map(OpaqueCursor::new).transpose()?,
-            location: self
-                .finding_location(finding, code_index, indexed_files)
-                .await,
+            location: self.finding_location(context, finding, indexed_files).await,
         })
     }
 
-    /// The code-index generation that resolves finding locations for this
-    /// request, or `None` when locations cannot be disclosed or resolved.
-    /// Paths and lines are source evidence, so a grant below `Evidence`
-    /// receives none, exactly as `source_lines` withholds the path.
-    async fn location_index(
+    async fn finding_location(
         &self,
         context: &RequestContext,
-    ) -> Option<CodeIndexPublicationIdentityV1> {
+        finding: &FeedbackFindingV1,
+        indexed_files: &mut FeedbackFileReadCache,
+    ) -> Option<FeedbackFindingLocationV1> {
         if context.grant().disclosure < DisclosureClass::Evidence {
             return None;
         }
-        self.code_index_identity
-            .resolve_current_for_scope(self.project_root.clone(), context.scope().clone())
-            .await
-    }
-
-    /// Resolves the finding's diagnostic file occurrence to a repository path
-    /// and turns its byte span into lines. The file must still hold the
-    /// content the occurrence names, or the span would point at other text.
-    async fn finding_location(
-        &self,
-        finding: &FeedbackFindingV1,
-        code_index: Option<&CodeIndexPublicationIdentityV1>,
-        indexed_files: &mut IndexedFeedbackFiles,
-    ) -> Option<FeedbackFindingLocationV1> {
         let projection = finding.diagnostic_projection.as_ref()?;
         let source = match indexed_files.entry(projection.file.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                read_current_indexed_file(&self.project_root, code_index?, &projection.file)
-                    .await
-                    .ok()
-                    .map(|(path, bytes)| (path.to_owned(), bytes)),
+                self.code_index_identity
+                    .read_current_file_for_scope(
+                        self.project_root.clone(),
+                        context.scope().clone(),
+                        projection.file.clone(),
+                    )
+                    .await,
             ),
         };
-        let (path, source) = source.as_ref()?;
+        let source = source.as_ref()?;
         FeedbackFindingLocationV1::from_span(
-            path.clone(),
-            source,
+            source.logical_path.clone(),
+            &source.bytes,
             projection.span.start_byte,
             projection.span.end_byte,
         )

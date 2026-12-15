@@ -171,9 +171,9 @@ pub struct FeedbackFindingReadV1 {
     pub expand_handle: Option<OpaqueCursor>,
     /// Where the diagnostic sits in the worktree, resolved from
     /// `finding.diagnostic_projection.file` through the current code index.
-    /// Absent when the finding has no diagnostic projection, the caller's
-    /// grant does not disclose evidence, or the file changed since the
-    /// diagnostic was recorded.
+    /// Absent when there is no diagnostic projection, the caller cannot
+    /// access evidence, the source authority is unavailable, the source is
+    /// unreadable or stale, or the span cannot be mapped to valid lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<FeedbackFindingLocationV1>,
 }
@@ -191,8 +191,9 @@ pub struct FeedbackFindingLocationV1 {
 }
 
 impl FeedbackFindingLocationV1 {
-    /// Converts a byte span inside `source` into one-based lines. Returns
-    /// `None` when the span is inverted or ends past `source`.
+    /// Maps an end-exclusive byte span to one-based lines using LF, CRLF,
+    /// and lone CR line endings. An empty span uses the line at its offset.
+    /// Returns `None` for out-of-bounds or inverted spans and line overflow.
     #[must_use]
     pub fn from_span(path: String, source: &[u8], start_byte: u64, end_byte: u64) -> Option<Self> {
         let start = usize::try_from(start_byte).ok()?;
@@ -203,7 +204,10 @@ impl FeedbackFindingLocationV1 {
         let line_at = |offset: usize| -> Option<u32> {
             let newlines = source[..offset]
                 .iter()
-                .filter(|byte| **byte == b'\n')
+                .enumerate()
+                .filter(|&(index, byte)| {
+                    *byte == b'\n' || (*byte == b'\r' && source.get(index + 1) != Some(&b'\n'))
+                })
                 .count();
             u32::try_from(newlines).ok()?.checked_add(1)
         };
@@ -784,9 +788,8 @@ mod invocation_tests {
                 end_line: 3,
             }
         );
-        // A span ending just after a newline stays on the newline's line.
-        let multi = FeedbackFindingLocationV1::from_span("a".to_owned(), source, 0, 2).unwrap();
-        assert_eq!((multi.start_line, multi.end_line), (1, 1));
+        let first = FeedbackFindingLocationV1::from_span("a".to_owned(), source, 0, 2).unwrap();
+        assert_eq!((first.start_line, first.end_line), (1, 1));
         let whole =
             FeedbackFindingLocationV1::from_span("a".to_owned(), source, 0, source.len() as u64)
                 .unwrap();
@@ -799,6 +802,30 @@ mod invocation_tests {
             FeedbackFindingLocationV1::from_span("a".to_owned(), source, 0, 1_000).is_none(),
             "a span past the file has no location"
         );
+    }
+
+    #[test]
+    fn finding_location_maps_mixed_line_endings() {
+        let source = b"a\rb\r\nc\n\r";
+        for (start, end, lines) in [
+            (1, 2, (1, 1)),
+            (2, 3, (2, 2)),
+            (3, 4, (2, 2)),
+            (4, 5, (2, 2)),
+            (2, 5, (2, 2)),
+            (3, 6, (2, 3)),
+            (5, 7, (3, 3)),
+            (7, 8, (4, 4)),
+            (8, 8, (5, 5)),
+        ] {
+            let location =
+                FeedbackFindingLocationV1::from_span("a".to_owned(), source, start, end).unwrap();
+            assert_eq!(
+                (location.start_line, location.end_line),
+                lines,
+                "byte span {start}..{end}"
+            );
+        }
     }
 
     #[test]
