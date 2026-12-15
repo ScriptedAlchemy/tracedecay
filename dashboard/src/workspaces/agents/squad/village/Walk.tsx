@@ -601,12 +601,18 @@ export function GuidedWalk({
                 if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
                 if (event.key !== ' ' && event.key !== 'Enter') return;
                 event.preventDefault();
-                if (!event.repeat) move.current(key, true, event.code || event.key);
+                if (!event.repeat) move.current(key, true, `button:${event.code || event.key}`);
               }}
               onKeyUp={(event) => {
                 if (event.key !== ' ' && event.key !== 'Enter') return;
                 event.preventDefault();
-                move.current(key, false, event.code || event.key);
+                move.current(key, false, `button:${event.code || event.key}`);
+              }}
+              onBlur={() => {
+                // After tabbing within the walk, keyup goes to the new control.
+                for (const source of keys.current.get(key) ?? []) {
+                  if (typeof source === 'string' && source.startsWith('button:')) move.current(key, false, source);
+                }
               }}
               onClick={(event) => {
                 if (event.detail !== 0) return;

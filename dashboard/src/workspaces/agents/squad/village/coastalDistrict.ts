@@ -38,6 +38,7 @@ export const surveySize = 12;
 export const laneSpacing = 11;
 export const avenue = -0.4;
 export const turn = 1.7;
+const laneEdge = avenue - 0.8;
 const firstLane = 12;
 const parcelX = (slot: number) => -4.6 - 5 * Math.floor(slot % surveySize / 2);
 
@@ -116,7 +117,7 @@ export function districtRoute(site: DistrictSite) {
   const { x, lane, side, key: path } = site;
   const span = lane + avenue - x + turn;
   const length = span / 16;
-  const floor = (px: number, z: number) => px < avenue - 0.8 ? streetHeight(lane) : streetHeight(z);
+  const floor = (px: number, z: number) => px < laneEdge ? streetHeight(lane) : streetHeight(z);
   function point(distance: number) {
     const z = Math.min(distance, lane) + Math.max(0, distance - span + turn) * side;
     const px = avenue * MathUtils.smoothstep(distance, 0, 4) - MathUtils.clamp(distance - lane, 0, avenue - x);
@@ -138,8 +139,13 @@ export function districtRoute(site: DistrictSite) {
 
 export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspect: number, look?: Look) {
   const view = coastalCamera(at, yaw, aspect, look);
-  if (at.x >= avenue - .8) return view;
-  const doorstep = at.x > site.x + 1 ? 0 : MathUtils.smoothstep((at.z - site.lane) * site.side, 0, turn);
+  if (at.x >= laneEdge) return view;
+  // Off-center walkers cross a small step from the ramp to the flat lane.
+  // Ease the camera onto the terrace and into its narrower sight line together.
+  const lane = MathUtils.smoothstep(laneEdge - at.x, 0, 1);
+  if (lane < 1) view.y += (streetHeight(at.z) - at.y) * (1 - lane);
+  const doorstep = MathUtils.smoothstep(site.x + 1 - at.x, 0, .5)
+    * MathUtils.smoothstep((at.z - site.lane) * site.side, 0, turn);
   const narrow = MathUtils.smoothstep(1.22 - aspect, 0, .76);
   const angle = yaw + (look?.yaw ?? 0) * .55;
   const back = 3.26;
@@ -148,7 +154,7 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
     y: MathUtils.lerp(view.y, at.y + 1.98, doorstep),
     z: MathUtils.lerp(view.z, at.z + Math.cos(angle) * back, doorstep),
     angle: MathUtils.lerp(view.angle, angle, doorstep),
-    pitch: MathUtils.lerp(view.pitch, .042 - narrow * .23 + (look?.pitch ?? 0), doorstep),
+    pitch: MathUtils.lerp(view.pitch, -.025 - narrow * .26 + (look?.pitch ?? 0), doorstep),
     fov: MathUtils.lerp(view.fov, 72 + narrow * 28, doorstep),
   };
   // The turn swings the camera behind the opposite sign before the walker
@@ -157,10 +163,10 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   const clearance = back - turn;
   if (Math.abs(offset) > clearance) {
     const edge = site.lane + Math.sign(offset) * clearance;
-    const fraction = MathUtils.clamp((edge - at.z) / (camera.z - at.z), 0, 1);
+    const fraction = MathUtils.lerp(1, MathUtils.clamp((edge - at.z) / (camera.z - at.z), 0, 1), lane);
     camera.x = MathUtils.lerp(at.x, camera.x, fraction);
     camera.y = MathUtils.lerp(at.y + 1.04, camera.y, fraction);
-    camera.z = edge;
+    camera.z = MathUtils.lerp(camera.z, edge, lane);
     const halfHeight = Math.tan(MathUtils.degToRad(camera.fov) / 2);
     camera.fov = Math.min(105, 2 * MathUtils.radToDeg(Math.atan2(halfHeight, fraction)));
   }

@@ -2,10 +2,10 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { avenue, laneSpacing, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
-import { ball, batch, beam, box, dispose, group, panel, shape, v } from './models.ts';
+import { ball, batch, beam, box, dispose, group, panel, v } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { flag } from './fileStreet.ts';
-import { glowPost } from './springRiver.ts';
+import { streetTerrain } from './streetTerrain.ts';
 
 function parcelSign(parent: T.Group, site: string, label: string, warning: boolean) {
   const plaque = group(parent, 0, 1.88, 1.85);
@@ -77,40 +77,6 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
   };
 }
 
-export function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, paving: T.Material) {
-  const last = Math.max(6, ...lanes.keys()) + 1.5;
-  const paint = (width: number, length: number) => {
-    const surface = new T.PlaneGeometry(width, length);
-    const uv = surface.attributes.uv!;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * width / 20, uv.getY(i) * length / 32);
-    return surface;
-  };
-  for (const [lane, left] of lanes) {
-    const y = streetHeight(lane);
-    const edge = avenue - 0.8;
-    const width = edge - left + 2.75;
-    const x = edge - width / 2;
-    box(parent, '#8e8058', x, (y - 1.36) / 2, lane, width, y + 1.32, laneSpacing);
-    shape(parent, paint(width, laneSpacing), paving, x, y, lane).rotation.x = -Math.PI / 2;
-    for (let at = left - 2.28; at < edge - 0.7; at += 5) {
-      for (const side of [-1, 1]) glowPost(parent, at, y, lane + side * 1.94, 1.14);
-    }
-  }
-  for (const [from, to] of [[6, Math.min(106, last)], [106, last]] as const) {
-    if (to <= from) continue;
-    const rise = streetHeight(to) - streetHeight(from);
-    const z = (to + from) / 2;
-    const length = Math.hypot(to - from, rise);
-    const slope = Math.atan2(rise, to - from);
-    const ramp = group(parent, avenue + 0.18, streetHeight(z), z);
-    ramp.rotation.x = -slope;
-    shape(ramp, paint(1.96, length), paving, 0, 0, 0).rotation.x = -Math.PI / 2;
-    box(ramp, '#907e67', 0, -0.72, 0, 1.96, 1.4, length);
-    box(ramp, '#d9b98b', 0.91, 0.055, 0, 0.14, 0.11, length);
-  }
-  batch(parent);
-}
-
 export function conduits(parent: T.Group, sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
   const byPath = new Map(sites.flatMap(site => site.entry ? [[site.entry.path, site] as const] : []));
   for (const link of links) {
@@ -156,7 +122,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     homes.clear();
   }
   const plots = new Map<string, DistrictSite>();
-  let ground: T.Group | undefined;
+  const ground = streetTerrain(scene, seed, paving);
   let pipes: T.Group | undefined;
   let routes: readonly WorldRoute[] = [];
   let layout = '', visible = '', focus = '';
@@ -165,6 +131,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     release() {
       released = true;
       clear();
+      ground.clear();
       if (!shared) kit.close();
       paving.userData.shared = false;
     },
@@ -182,16 +149,14 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           lanes.set(site.lane, Math.min(lanes.get(site.lane) ?? 0, site.x));
         }
         clear();
-        if (ground) dispose(ground);
-        ground = group(scene);
-        if (sites.length) terraces(ground, lanes, paving);
+        ground.update(lanes);
         visible = '';
       }
       routes = links;
       focus = '';
     },
     focus(at: T.Vector3, path: string) {
-      let changed = false;
+      let changed = ground.focus(at.z);
       const cell = Math.round(at.x / 5) + ',' + Math.round(at.z / laneSpacing);
       if (visible !== cell) {
         visible = cell;

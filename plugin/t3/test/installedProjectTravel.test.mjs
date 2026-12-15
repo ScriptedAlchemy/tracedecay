@@ -215,21 +215,25 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       });
       const install = () => page.evaluate(() => {
         const disposed = new Set();
-        let frame;
+        let frame, lens;
         window.__THREE_DEVTOOLS__ = new EventTarget();
         window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
           if (!scene.isScene) return;
           const after = scene.onAfterRender;
           scene.onAfterRender = function (renderer, world, camera) {
             after.call(this, renderer, world, camera);
-            if (camera.isPerspectiveCamera && renderer.domElement.isConnected) frame = scene;
+            if (camera.isPerspectiveCamera && renderer.domElement.isConnected) {
+              frame = scene;
+              lens = camera;
+            }
           };
         });
         window.renderedWalker = () => {
           const actor = frame?.getObjectByName('actor');
           if (!actor || disposed.has(frame.id)) return;
           const matrix = actor.matrixWorld.toArray();
-          return { scene: frame.id, actor: actor.id, matrix };
+          const feet = actor.position.clone().setFromMatrixPosition(actor.matrixWorld).project(lens);
+          return { scene: frame.id, actor: actor.id, matrix, feet: feet.toArray(), eye: lens.position.toArray() };
         };
         window.observeDeparture = () => {
           const id = frame.id;
@@ -588,6 +592,20 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.deepEqual(JSON.parse(await street$.getAttribute('data-road')),
           ['region', second.id, arrival.checkoutId, arrival.entries[0].path]);
         assert.equal(await street$.locator('.td-walk-enter').count(), 0, 'no source action from the previous checkout');
+        const overlook = button('Overlook', street$);
+        await overlook.click();
+        await page.waitForFunction(eye => {
+          const pose = window.renderedWalker();
+          return pose && pose.eye[1] > eye[1] && pose.feet.every(axis => Math.abs(axis) < 1);
+        }, across.eye);
+        const above = await renderedGate();
+        assert.equal(above.scene, across.scene);
+        assert.equal(above.actor, across.actor);
+        assert.deepEqual(above.matrix, across.matrix);
+        await overlook.click();
+        await page.waitForFunction(eye => window.renderedWalker()?.eye.every((axis, i) =>
+          Math.abs(axis - eye[i]) < 0.001), across.eye);
+        assert.deepEqual((await renderedGate()).matrix, across.matrix);
         await button('Walk back to gate', street$).click();
         await gate.waitFor();
         assert.equal(await street$.getAttribute('data-road'), projectRoad(second));

@@ -45,6 +45,10 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   async function enter(project: TravelPlace, directory = '', offset = 0) {
     if (!travel?.readRegion || !travel.places?.some(place => place.id === project.id)) return;
     cancel();
+    function invalidate(message: string) {
+      setWorld(previous => ({ ...previous, streets: previous.streets.filter(street => street.project.id !== project.id) }));
+      tell(message);
+    }
     const controller = new AbortController();
     active.current = controller;
     tell('Reading ' + project.label + '…');
@@ -54,12 +58,14 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (survey.source === 'indexed' && survey.projectId !== project.id) throw new Error('Wrong project');
       const prior = streets.filter(street => street.project.id === project.id);
       if (prior.some(street => !sameCheckout(street.survey, survey))) {
-        tell('Checkout changed. Reopen the walk to refresh these streets.');
+        invalidate('Checkout changed. Re-enter the project to refresh its streets.');
         return;
       }
       const known = prior.find(street => street.directory === directory && street.offset === offset);
-      if (known && JSON.stringify(known.survey.entries) !== JSON.stringify(survey.entries)) {
-        tell('Directory changed. Reopen the walk to refresh these streets.');
+      // A changed directory size can shift a retried offset even at the same HEAD.
+      if (prior.some(street => street.directory === directory && street.survey.total !== survey.total) ||
+          (known && JSON.stringify(known.survey.entries) !== JSON.stringify(survey.entries))) {
+        invalidate('Directory changed. Re-enter the project to refresh its streets.');
         return;
       }
       // Each project owns a lane in each block, regardless of which gate is visited first.
@@ -68,13 +74,13 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const next = known?.sites ?? regionStreet(project, survey.checkoutId, survey.entries, row);
       if (!next.length) return tell('No surveyed doors here.');
       if (!known && next.some(site => sites.some(other => other.key === site.key))) {
-        tell('Directory changed. Reopen the walk to refresh these streets.');
+        invalidate('Directory changed. Re-enter the project to refresh its streets.');
         return;
       }
       if (!known) setWorld({ registry, streets: [...streets, { project, directory, offset, survey, sites: next }] });
       go(next[0]!.key);
     } catch {
-      if (!controller.signal.aborted) tell('Project streets unavailable. Try again.');
+      if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');
     }
   }
   function gate(site: DistrictSite) {
@@ -86,10 +92,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       <strong>{project.label} · {entry.path}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {street.survey.partial && ' · Partial survey'}</small>
-      {entry.folder && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
-      {next < street.survey.total && <button type="button"
-        onClick={() => void enter(project, street.directory, next)}>Walk to next street</button>}
-      <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
+      <div>
+        {entry.folder && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
+        {next < street.survey.total && <button type="button"
+          onClick={() => void enter(project, street.directory, next)}>Walk to next street</button>}
+        <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
+      </div>
       {notice && <small role="status">{notice}</small>}
     </section>;
   }

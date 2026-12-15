@@ -4,7 +4,7 @@ import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { batch, dispose, group } from './models.ts';
 import { footShadow, lamplight, shopkeeper } from './streetDetails.ts';
-import { addresses, coastalRoute, coastalCamera, type Address } from './coastalRoutes.ts';
+import { addresses, coastalRoute, coastalCamera, districtOverlook, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
 import { ridges, springGarden, springSky } from './springGarden.ts';
 import { springHall } from './springHall.ts';
@@ -15,7 +15,7 @@ import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
-import { frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
+import { avenue, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { StreetKit } from './streetKit.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom } from './functionRoom.ts';
@@ -73,6 +73,23 @@ function district(scene: T.Scene, front: Frontage, seed: number, ready: (availab
   return { shop, flow, streets: coastalStreets(scene, seed, paving, ready, kit) };
 }
 
+type CoastalRoad = ReturnType<typeof coastalRoute> | ReturnType<typeof districtRoute>;
+
+export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose: WalkPose, look?: Look) {
+  const { at, yaw, facing } = road.position(pose);
+  let ground;
+  if ('site' in road && !look?.view) {
+    ground = streetCamera(road.site, at, yaw, camera.aspect, look);
+  } else if ('site' in road && look?.view === 'overlook' && pose.distance > 0) {
+    const offset = at.x < avenue - .8 ? at.z - road.site.lane : 0;
+    ground = districtOverlook(at, offset, camera.aspect, look);
+  } else {
+    ground = coastalCamera(at, yaw, camera.aspect, look, T.MathUtils.smoothstep(pose.distance / road.length, 0.74, 1));
+  }
+  frameWalk(camera, ground, at, look?.lift ?? 0);
+  return { at, facing, angle: ground.angle };
+}
+
 export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage, wake?: () => void,
   streetReady?: (available: boolean) => void, kit?: StreetKit) {
   const scene = new T.Scene();
@@ -109,7 +126,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   const water = canal();
   scene.add(water);
   const civic = addresses.map(coastalRoute);
-  let roads: (ReturnType<typeof coastalRoute> | ReturnType<typeof districtRoute>)[] = civic;
+  let roads: CoastalRoad[] = civic;
   const port = coastalHarbor(town);
   const actors = walkCharacters(scene, () => ({ ...springTraveller(town), height: 1.04 }),
     0.55, kind => shopkeeper(shop, kind, true));
@@ -254,8 +271,19 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       if (camera.view?.enabled) camera.clearViewOffset();
       const road = roads.find(r => r.path === pose.path);
       if (!road) return;
-      const { at, yaw, facing } = road.position(pose);
+      const { at, facing, angle } = frameRoute(camera, road, pose, look);
       if (streets.focus(at, departing ? 'departure' : road.path)) renderer.shadowMap.needsUpdate = true;
+      // Move the shadow frustum in street-sized steps, keeping the sun direction
+      // fixed and the waterfront lit whenever Harbor is selected.
+      const inland = 'site' in road && at.z > 6 && look?.view !== 'harbor';
+      const x = inland ? Math.round(at.x / 10) * 10 : 2;
+      const z = inland ? Math.round(at.z / 10) * 10 : -7;
+      if (light.target.position.x !== x || light.target.position.z !== z) {
+        const y = inland ? at.y : 0;
+        light.target.position.set(x, y, z);
+        light.position.set(x + 13, y + 11, z + 9);
+        renderer.shadowMap.needsUpdate = true;
+      }
       // Overlook pulls the camera back past the near fog boundary.
       // Keep the upper terraces as legible as they are from the square.
       const lift = look?.lift ?? 0;
@@ -279,11 +307,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
           resident.rotation.y = angle;
         }
       }
-      const ground = 'site' in road && !look?.view
-        ? streetCamera(road.site, at, yaw, camera.aspect, look)
-        : coastalCamera(at, yaw, camera.aspect, look, T.MathUtils.smoothstep(pose.distance / road.length, 0.74, 1));
-      frameWalk(camera, ground, at, lift);
-      return ground.angle;
+      return angle;
     },
     // Only public scenery and the anonymous operator remain during admission.
     depart(pose: WalkPose) {

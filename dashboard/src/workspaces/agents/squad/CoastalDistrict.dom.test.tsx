@@ -970,6 +970,32 @@ it('walks between checkout-specific doors without opening a page or using the or
   expect(ui.queryByRole('option', { name: 'second · src' })).toBeNull();
 });
 
+it.each(['empty', 'failed'])('withdraws stale doors after a region refresh is %s and admits a retry', async state => {
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
+  const readRegion = vi.fn(async () => projectMap([entry('old.ts')]));
+  render(<SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Projects', places, currentId: 'home', visit: vi.fn(), readRegion, picker: null }} />);
+  const walk = await openWalk();
+  const ui = within(walk);
+  chooseFootpath(walk, 'Project · away');
+  walkTo(walk, 'ArrowUp');
+  async function enter() {
+    await act(async () => { fireEvent.click(ui.getByText('Walk into away')); });
+    runFrames(240);
+  }
+  await enter();
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'old.ts']));
+  fireEvent.click(ui.getByText('Walk back to gate'));
+  runFrames(240);
+  if (state === 'empty') readRegion.mockResolvedValueOnce(projectMap([]));
+  else readRegion.mockRejectedValueOnce(new Error('unavailable'));
+  await enter();
+  expect(ui.queryByText('away · old.ts')).toBeNull();
+  readRegion.mockResolvedValueOnce(projectMap([entry('new.ts')]));
+  await enter();
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'new.ts']));
+});
+
 it('aborts a withdrawn project survey before a late response can start walking', async () => {
   const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
   let resolve!: (survey: RepositorySurvey) => void;

@@ -158,7 +158,7 @@ export function worldMap(
   }
   return { state, generation: usable ? graph.generation : null, unresolvedByPlot, unassigned, omissions,
     routes: [...routes].sort(([a], [b]) => pathOrder(a, b)).map(([id, route]) => {
-      const traversals = route.direct + route.inferred;
+      const traversals = route.direct;
       return { id, ...route, traversals, grade: roadGrade(traversals) };
     }),
   };

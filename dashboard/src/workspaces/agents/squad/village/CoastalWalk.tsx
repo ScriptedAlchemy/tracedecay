@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
@@ -14,7 +14,7 @@ import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import { coastalScene, type Frontage } from './coastalScene.ts';
 import { addresses, type Address } from './coastalRoutes.ts';
 import { doorstepFile, homeGates, streetResidents } from './coast.ts';
-import { harborFleet, type Vessel } from './harbor.ts';
+import { capacity, harborManifest, type Vessel } from './harbor.ts';
 import type { Resident } from './residents.ts';
 import type { WalkCharacter } from './walkPeople.ts';
 import type { Look } from './springRoutes.ts';
@@ -124,7 +124,7 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   exit: () => void;
   visit: (id: string) => void;
   inspect?: SquadViewProps['onInspectFile'];
-  requests?: MouseEventHandler<HTMLButtonElement> | undefined;
+  requests?: ((trigger: HTMLButtonElement, actorId?: string) => void) | undefined;
   visitBoat: (id: string) => void;
   discriminators: ReadonlyMap<string, string>;
 }) {
@@ -276,7 +276,9 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   const graphics = sailing?.world === world ? sailing.graphics : nextGraphics;
   const start = useCallback(() => graphics.start(location.lane ? [...sites, location.lane] : sites, map.routes),
     [graphics, sites, map.routes, location.lane]);
-  const boats = checkout ? harborFleet(people, checkout, underway) : [];
+  const [priority, prioritize] = useState<string>();
+  const manifest = checkout ? harborManifest(people, checkout, underway ?? priority) : [];
+  const boats = manifest.slice(0, capacity);
   function residents({ key, entry }: Plot) {
     if (follow?.target && follow.destination === key) return [follow.target];
     if (housing && owner && !entry) {
@@ -332,12 +334,14 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
           <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
           <div>
             {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world.viewpoint())}>Open source</button>}
-            {!!row.requests && requests && <button type="button" onClick={requests}>Show requests</button>}
+            {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
         </>}
         {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
-        {showGraph && (graphPending ? <small>Checking connections…</small>
+        {showGraph && !entries.some(item => item.path === plot.path)
+          ? <small>Outside this street’s graph sample.</small>
+          : showGraph && (graphPending ? <small>Checking connections…</small>
           : !map.generation || !graph ? <>
               <small>{map.state === 'stale' ? 'Graph changed. Links hidden until refreshed.' : 'Graph unavailable. You can still explore.'}</small>
               {survey && <button type="button" disabled={survey.busy || rechecking} onClick={event => {
@@ -396,6 +400,10 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   const harbor = boats.length > 0 && (
     <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
       <strong>{checkout?.name} · Harbor</strong>
+      {manifest.length > capacity && <select aria-label="Bring pull request to berth"
+        disabled={!!underway} value={boats[0]?.id} onChange={event => prioritize(event.currentTarget.value)}>
+        {manifest.map(boat => <option key={boat.id} value={boat.id}>{boat.label}</option>)}
+      </select>}
       {boats.map(boat => (
         <div key={boat.id}>
           <button type="button" onClick={() => visitBoat(boat.id)}>{boat.label}</button>
@@ -428,7 +436,8 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
       <ReviewToggle review={review} />
       {offset > 0 && <button type="button" onClick={() => travel({ directory, offset: offset - surveySize })}>Previous street</button>}
       {offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
-      {value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
+      {!entries.length && <small role="status">{offset ? 'This street is no longer available.' : 'No surveyed doors here.'}</small>}
+      {!!entries.length && value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
       {graphPending && <small>Reading links…</small>}
       {streetReady === false && <small role="alert">Building models unavailable. Gates still work.</small>}
       {workspace ? <small>Workspace · Visible entries only</small> : value.source === 'indexed' ? (
@@ -485,7 +494,7 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? (path, pose, route) => projectWork.rememberGate?.({ path, pose, route,
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
-      requests: requests && <button type="button" onClick={requests}>Requests</button>,
+      requests: requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>,
       shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, symbols }}
     residents={residents} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;
 }

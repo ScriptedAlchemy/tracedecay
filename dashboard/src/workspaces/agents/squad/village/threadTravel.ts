@@ -112,6 +112,17 @@ export function observedDestination(resident: Resident) {
   return { path: latest.path, reason: latest.reason, at: latest.at };
 }
 
+// A path must identify one gate regardless of survey or road order.
+function uniquePathIndex(rows: readonly { path: string }[], path: string) {
+  let index = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]!.path !== path) continue;
+    if (index !== -1) return -1;
+    index = i;
+  }
+  return index;
+}
+
 export async function locateStreet(
   path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal,
 ) {
@@ -124,12 +135,15 @@ export async function locateStreet(
       page.head !== root.head || page.source !== root.source) return;
   if (root.source === 'indexed' && (page.source !== 'indexed' ||
       root.projectId !== page.projectId || root.generation !== page.generation)) return;
-  const index = page.entries.findIndex(item => item.path === path && !item.folder);
-  const ordinal = page.entries[index]?.ordinal;
+  const index = uniquePathIndex(page.entries, path);
+  const entry = page.entries[index];
+  if (!entry || entry.folder) return;
+  const ordinal = entry.ordinal;
   if (ordinal === undefined || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= page.total ||
       ordinal % surveySize !== index) return;
   const offset = ordinal - index;
   if (!Number.isSafeInteger(page.total) || page.entries.length !== Math.min(surveySize, page.total - offset)) return;
+  if (page.largest.some(item => item.path === path && (item.folder || item.ordinal !== ordinal))) return;
   return {
     page, query: { directory, offset, branches: false },
     parents: parts.slice(0, -1).map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),
@@ -144,7 +158,7 @@ export type Street = Road & { site?: DistrictSite };
 // Reaching a registered project gate is a waypoint, never a second host visit.
 export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   const legs: Leg[] = [];
-  let road = roads.find(r => r.path === here.path);
+  let road = roads[uniquePathIndex(roads, here.path)];
   let distance = here.distance, total = 0;
   function leg(path: string, to: number) {
     const start = total;
@@ -154,7 +168,7 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   }
   for (const path of [course.via, course.to]) {
     if (!path) continue;
-    const next = roads.find(r => r.path === path);
+    const next = roads[uniquePathIndex(roads, path)];
     if (!road || !next) return;
     if (next !== road) {
       const fork = road.site && next.site ? streetFork(road.site, next.site) : 0;

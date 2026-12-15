@@ -36,11 +36,16 @@ export function useThreadTravel({ destination, work, owner, neighbors, survey, v
     if (work?.followFile && owner) return { actor: owner.actor.id, file: work.followFile, at: lastWork?.at };
   });
   const [paused, pause] = useState(false);
-  useLayoutEffect(() => {
-    if (destination) pause(false);
-  }, [destination]);
   const [guidance, guide] = useState<Guidance>();
   const [attempt, retry] = useState(0);
+  // After manual movement even the same address needs a new course.
+  function resume() {
+    retry(n => n + 1);
+    pause(false);
+  }
+  useLayoutEffect(() => {
+    if (destination && paused) resume();
+  }, [destination]);
   const enterStreet = useRef(enter);
   useLayoutEffect(() => { enterStreet.current = enter; });
 
@@ -50,7 +55,7 @@ export function useThreadTravel({ destination, work, owner, neighbors, survey, v
   useLayoutEffect(() => {
     if (!journey || !owner || (!subagent && !file)) return;
     setVisit({ actor: subagent ?? owner.actor.id, file, at: lastWork?.at });
-    pause(false);
+    if (paused) resume();
   }, [journey, owner?.actor.id, subagent, file]);
 
   const target = !visit || visit.actor === owner?.actor.id
@@ -111,7 +116,7 @@ export function useThreadTravel({ destination, work, owner, neighbors, survey, v
     destination: !paused ? current?.course?.to : undefined,
     room: phase === 'arrived' ? current?.room : undefined,
     cancel() { pause(true); },
-    resume() { retry(n => n + 1); pause(false); },
+    resume,
     finish(success: boolean) {
       guide(before => before?.id === id && before.phase === 'walking'
         ? { ...before, phase: success ? 'arrived' : 'blocked' } : before);

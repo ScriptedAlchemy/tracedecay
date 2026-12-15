@@ -1,0 +1,117 @@
+import * as T from 'three';
+import { expect, it, vi } from 'vitest';
+import { avenue, departingLane, districtPlaces, districtRoute, streetHeight, surveySize } from './coastalDistrict.ts';
+import { coastalStreets } from './coastalStreets.ts';
+import { dispose, v } from './models.ts';
+import { river } from './springRoutes.ts';
+
+function distantSite(page: number) {
+  const offset = page * surveySize + surveySize - 1;
+  const entries = [{ path: 'inland.ts', folder: false, files: 1, extension: '.ts', changed: 0 }];
+  return districtPlaces([], { checkoutId: 'local', entries, total: offset + 1, largest: [] }, offset)[0]!;
+}
+
+function walk(page: number) {
+  const scene = new T.Scene();
+  const paving = new T.MeshBasicMaterial();
+  const streets = coastalStreets(scene, 17, paving);
+  const site = distantSite(page);
+  // A departing street keeps its full footprint without loading another facade.
+  streets.update([departingLane(site)], []);
+  const ray = new T.Raycaster(v(), v(0, -1, 0));
+  return {
+    scene, site, streets, paving,
+    focus(z: number) {
+      streets.focus(v(avenue, streetHeight(z), z), '');
+      scene.updateMatrixWorld(true);
+    },
+    down(x: number, z: number, objects = scene.children) {
+      ray.ray.origin.set(x, 48, z);
+      return ray.intersectObjects(objects)[0];
+    },
+    close() {
+      streets.release();
+      dispose(scene);
+      paving.dispose();
+    },
+  };
+}
+
+it('supports both sides of the avenue through every streamed join, the crest and the turn to a file', () => {
+  const { site, focus, down, paving, close } = walk(12);
+  try {
+    const route = districtRoute(site);
+    const samples = [6.25, 105.99, 106.01];
+    for (let d = 8; d < site.lane - 1; d += 2) samples.push(d);
+    for (let d = site.lane - 1; d < route.length * 16; d += 0.5) samples.push(d);
+    for (const distance of [...samples, route.length * 16]) {
+      for (const side of [-0.012, 0.012]) {
+        const { at } = route.position({ path: site.key, side, distance: distance / 16, facing: 1 });
+        focus(at.z);
+        const hit = down(at.x, at.z);
+        expect(hit?.point.y, at.toArray().join(', ')).toBeCloseTo(at.y, 4);
+        expect((hit?.object as T.Mesh).material).toBe(paving);
+      }
+    }
+  } finally {
+    close();
+  }
+});
+
+it('keeps the harbor open and streams continuous planted ground even on a sparse millionth page', () => {
+  const { scene, site, streets, focus, down, close } = walk(1_000_000);
+  try {
+    focus(0);
+    for (const z of [-6, 0, 6, 12, 19]) {
+      expect(down((river.left + river.right) / 2, z)).toBeUndefined();
+    }
+    const hills = () => scene.getObjectsByProperty('name', 'street-hillside') as T.Mesh[];
+    const shore = hills()[0]!;
+    const released = vi.fn();
+    shore.geometry.addEventListener('dispose', released);
+    focus(60);
+    expect(hills()).toContain(shore);
+    expect(released).not.toHaveBeenCalled();
+    focus(site.lane / 2);
+    expect(released).toHaveBeenCalledOnce();
+    expect(down(avenue, site.lane / 2)?.point.y).toBeCloseTo(streetHeight(site.lane / 2));
+    expect(down(avenue, site.lane)).toBeUndefined();
+    focus(site.lane);
+    const slopes = hills();
+    const extent = new T.Box3().setFromObject(scene);
+    expect(extent.max.z - extent.min.z).toBeLessThan(260);
+    const ridge = [-56, -48, -42, 20, 28, 36].map(x => down(x, site.lane, slopes)!.point.y);
+    expect(Math.max(...ridge)).toBeGreaterThan(site.y + 2);
+    for (const dz of [-72, -30, -8, 0, 8, 30, 72]) {
+      for (const x of [site.x - 8, site.x, -12, avenue, 4, 22]) {
+        const soil = down(x, site.lane + dz, slopes);
+        expect(soil, [x, dz].join(', ')).toBeDefined();
+        if (x >= site.x && x <= avenue) {
+          expect(soil!.point.y).toBeLessThan(site.y);
+          expect(soil!.point.y).toBeGreaterThan(site.y - 1);
+        }
+      }
+    }
+    expect(down(site.x, site.z)?.point.y).toBeCloseTo(site.y);
+    const roots: T.Vector3[] = [];
+    scene.traverse(part => {
+      if (!(part instanceof T.InstancedMesh) || part.material.name !== 'bramblewick-timber') return;
+      for (let i = 0; i < part.count; i++) {
+        const matrix = new T.Matrix4();
+        part.getMatrixAt(i, matrix);
+        if (new T.Vector3().setFromMatrixScale(matrix).x < 0.1) continue;
+        roots.push(v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
+      }
+    });
+    expect(roots.length).toBeGreaterThan(0);
+    for (const root of roots) {
+      const soil = down(root.x, root.z, slopes)!;
+      expect(soil.point.y - root.y).toBeGreaterThanOrEqual(0);
+      expect(soil.point.y - root.y).toBeLessThan(0.15);
+    }
+    streets.update([], []);
+    expect(hills()).toHaveLength(0);
+  } finally {
+    close();
+  }
+});

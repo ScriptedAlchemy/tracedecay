@@ -391,6 +391,37 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     }
   }
 
+  // Step the borders away from the dock walk and leave the bridge axis open.
+  r = brush(seed ^ 0xbed);
+  for (const [x, north, south, height] of [
+    [17.7, -3.4, 1.3, 0.32], [19.5, -5.1, 2.1, 0.64],
+    [21.3, -5.6, 3.2, 0.96], [23.1, -4.7, 3.9, 1.28],
+    [19.5, -16.2, -11, 0.32], [21.3, -17.5, -10.2, 0.64], [23.1, -16.7, -9.8, 0.96],
+  ] as const) {
+    const blocks = Math.ceil((south - north) / 1.2);
+    const depth = (south - north) / blocks;
+    for (let i = 0; i < blocks; i++) {
+      const z = north + (i + 0.5) * depth;
+      stone(parent, i % 3 ? '#aa907c' : '#bca084', x, height / 2, z, 1.8, height, depth);
+      stone(parent, '#ead2a9', x, height, z, 1.83, 0.12, depth);
+      stone(parent, '#587335', x, height + 0.07, z, 1.62, 0.09, depth);
+      const hue = ['#ff7796', '#fff4ce', '#ffbf39', '#ffabc2'][Math.floor((z + x) * 0.7) % 4]!;
+      for (let k = 0; k < 4; k++) {
+        const xx = x + (k % 2 ? 0.37 : -0.37) + 0.18 * (r() - 0.5);
+        const zz = z + (k < 2 ? -0.25 : 0.25) * depth;
+        const h = 0.23 + r() * 0.34;
+        shape(parent, cluster, greens[1 + (i + k) % 3]!, xx, height + 0.13, zz, 0.58, h, 0.51);
+        for (let j = 0; j < 3; j++) {
+          const a = j * tau / 3 + k;
+          const bloom = shape(parent, blossom.bloom, blossom.material,
+            xx + 0.19 * Math.sin(a), height + 0.13 + h * 0.83, zz + 0.19 * Math.cos(a), 0.11 + 0.06 * r());
+          bloom.userData.tint = j === 0 && k === 1 ? '#fff8eb' : hue;
+          bloom.rotation.set(-1.08, a, a, 'YXZ');
+        }
+      }
+    }
+  }
+
   r = brush(seed ^ 0x51ee);
   const coast = group(parent);
   coast.name = 'foreshore';
