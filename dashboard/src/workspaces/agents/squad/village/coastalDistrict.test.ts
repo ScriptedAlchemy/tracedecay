@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { avenue, districtPlaces, districtRoute } from './coastalDistrict.ts';
 import type { RepositoryEntry } from '../model.ts';
 
 function entries(start: number, count: number): RepositoryEntry[] {
@@ -44,4 +44,19 @@ it('walks from the square to each distinct door and follows the rendered grade',
     expect(end.z).toBeCloseTo(site.z);
     expect(end.y).toBeCloseTo(site.y);
   }
+});
+
+it('winds past the same plots on a shared street before turning into opposite gates', () => {
+  const sites = districtPlaces([], first);
+  const a = districtRoute(sites[10]!);
+  const b = districtRoute(sites[11]!);
+  const offsets = [];
+  for (let x = -5; x >= -29; x -= .25) {
+    const pose = { distance: (a.site.lane + avenue - x) / 16, side: 0, facing: 1 as const };
+    const at = a.position({ ...pose, path: a.path }).at;
+    expect(b.position({ ...pose, path: b.path }).at).toEqual(at);
+    offsets.push(at.z - a.site.lane);
+  }
+  expect(Math.max(...offsets)).toBeGreaterThan(1);
+  expect(Math.min(...offsets)).toBeLessThan(-1);
 });

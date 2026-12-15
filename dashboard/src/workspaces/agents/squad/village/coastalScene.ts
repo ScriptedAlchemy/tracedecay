@@ -17,7 +17,7 @@ import { springWorkshop } from './springWorkshop.ts';
 import { staticDetails } from './staticDetails.ts';
 import { roadPosition } from './threadTravel.ts';
 import type { WalkPose } from './walkRoad.ts';
-import { avenue, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
+import { avenue, laneBend, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { StreetKit } from './streetKit.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom } from './functionRoom.ts';
@@ -89,8 +89,9 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
   if ('site' in road && !look?.view) {
     ground = streetCamera(road.site, at, yaw, camera.aspect, look);
   } else if ('site' in road && look?.view === 'overlook' && pose.distance > 0) {
-    const offset = at.x < avenue - .8 ? at.z - road.site.lane : 0;
-    ground = districtOverlook(at, offset, camera.aspect, look);
+    const offset = at.x < avenue - .8 ? at.z - road.site.lane - laneBend(at.x) : 0;
+    const bend = (laneBend(at.x + 4) - laneBend(at.x)) / 4;
+    ground = districtOverlook(at, offset, camera.aspect, { ...look, pitch: look.pitch - Math.abs(bend) * .72 });
   } else {
     ground = coastalCamera(at, yaw, camera.aspect, look, T.MathUtils.smoothstep(pose.distance / road.length, 0.74, 1));
   }

@@ -435,24 +435,25 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
       ))}
     </section>
   );
+  const search = value && survey?.nearby && !workspace && <details className="td-street-search">
+    <summary>Find file</summary>
+    <form onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
+      onSubmit={event => {
+        event.preventDefault();
+        const path = String(new FormData(event.currentTarget).get('path'));
+        if (path === destination) follow?.resume();
+        else setDestination(path);
+        event.currentTarget.closest('details')?.removeAttribute('open');
+        event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+      }}>
+      <input required name="path" aria-label="Project file path" placeholder="Path from project root" maxLength={360} />
+      <button type="submit">Walk to file</button>
+    </form>
+  </details>;
   const navigation = value ? (
     <nav className="td-coast-pages" aria-label="Repository streets">
       {missedGate && <small role="status">The previous file gate could not be verified.</small>}
-      {survey?.nearby && !workspace && <details className="td-street-search">
-        <summary>Find file</summary>
-        <form onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
-          onSubmit={event => {
-            event.preventDefault();
-            const path = String(new FormData(event.currentTarget).get('path'));
-            if (path === destination) follow?.resume();
-            else setDestination(path);
-            event.currentTarget.closest('details')?.removeAttribute('open');
-            event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
-          }}>
-          <input required name="path" aria-label="Project file path" placeholder="Path from project root" maxLength={360} />
-          <button type="submit">Walk to file</button>
-        </form>
-      </details>}
+      {search}
       <ReviewToggle review={review} />
       {offset > 0 && <button type="button" onClick={() => travel({ directory, offset: offset - surveySize })}>Previous street</button>}
       {offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
@@ -516,6 +517,6 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
         ? (path, pose, route) => projectWork.rememberGate?.({ path, pose, route,
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
       requests: requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>,
-      shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, symbols }}
+      shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, search, symbols }}
     residents={residents} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;
 }

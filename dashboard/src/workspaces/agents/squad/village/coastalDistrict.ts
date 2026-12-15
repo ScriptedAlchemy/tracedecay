@@ -43,6 +43,13 @@ const laneEdge = avenue - 0.8;
 const firstLane = 12;
 const parcelX = (slot: number) => -4.6 - 5 * Math.floor(slot % surveySize / 2);
 
+// A shared contour keeps adjacent terraces parallel, including streets
+// streamed later. Leave the junction and first pair of doors level.
+export function laneBend(x: number) {
+  const run = MathUtils.clamp(parcelX(0) - x, 0, 25);
+  return 1.48 * Math.sin(run * Math.PI / 13) * MathUtils.smoothstep(run, 0, 5);
+}
+
 export function streetClearance(x: number, z: number) {
   const distance = Math.max(parcelX(surveySize - 1) - x, x - avenue, firstLane - z);
   return 1 - MathUtils.smoothstep(distance, laneSpacing * 0.75, laneSpacing * 1.65);
@@ -70,7 +77,7 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
     const lane = firstLane + laneSpacing * row;
     const side = slot % 2 ? 1 : -1;
     places.push({ key, label, ...source, x: parcelX(slot),
-      lane, side, z: lane + side * turn, y: streetHeight(lane) });
+      lane, side, z: lane + laneBend(parcelX(slot)) + side * turn, y: streetHeight(lane) });
   }
   if (census) {
     const add = (entry: RepositoryEntry, slot: number) =>
@@ -109,7 +116,7 @@ export function regionStreet(project: TravelPlace, checkoutId: string, entries: 
     const side = slot % 2 ? 1 : -1;
     return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
       label: project.label + ' · ' + entry.path, region: { project, entry },
-      x: parcelX(slot), lane, side, z: lane + side * turn, y: streetHeight(lane) };
+      x: parcelX(slot), lane, side, z: lane + laneBend(parcelX(slot)) + side * turn, y: streetHeight(lane) };
   });
 }
 
@@ -126,7 +133,7 @@ export function districtRoute(site: DistrictSite) {
   function point(distance: number) {
     const z = Math.min(distance, lane) + Math.max(0, distance - span + turn) * side;
     const px = avenue * MathUtils.smoothstep(distance, 0, 4) - MathUtils.clamp(distance - lane, 0, avenue - x);
-    return new Vector3(px, floor(px, z), z);
+    return new Vector3(px, floor(px, z), z + laneBend(px));
   }
   return {
     path, length, near: length, far: length, floor, site,
@@ -149,8 +156,9 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   // Ease the camera onto the terrace and into its narrower sight line together.
   const lane = MathUtils.smoothstep(laneEdge - at.x, 0, 1);
   if (lane < 1) view.y += (streetHeight(at.z) - at.y) * (1 - lane);
+  const center = site.lane + laneBend(site.x);
   const doorstep = MathUtils.smoothstep(site.x + 1 - at.x, 0, .5)
-    * MathUtils.smoothstep((at.z - site.lane) * site.side, 0, turn);
+    * MathUtils.smoothstep((at.z - center) * site.side, 0, turn);
   const narrow = MathUtils.smoothstep(1.22 - aspect, 0, .76);
   // Approach the sign at a slight angle so the walker leaves the door visible.
   const angle = yaw + site.side * (.44 - narrow * .22) * doorstep + (look?.yaw ?? 0) * .55;
@@ -165,10 +173,11 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   };
   // The turn swings the camera behind the opposite sign before the walker
   // reaches the door. Keep the boom within the final gate's clear corridor.
-  const offset = camera.z - site.lane;
-  const clearance = back - turn;
+  const offset = camera.z - center;
+  // A pan can swing the boom into the next pair of houses on a bend.
+  const clearance = Math.max(.62, back - turn - Math.abs(laneBend(camera.x) - laneBend(site.x)));
   if (Math.abs(offset) > clearance) {
-    const edge = site.lane + Math.sign(offset) * clearance;
+    const edge = center + Math.sign(offset) * clearance;
     const fraction = MathUtils.lerp(1, MathUtils.clamp((edge - at.z) / (camera.z - at.z), 0, 1), lane);
     camera.x = MathUtils.lerp(at.x, camera.x, fraction);
     camera.y = MathUtils.lerp(at.y + 1.04, camera.y, fraction);

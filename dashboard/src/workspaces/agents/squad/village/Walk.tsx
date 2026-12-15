@@ -55,6 +55,7 @@ type GuidedProps = {
     arrive: (id: string) => void;
     harbor: ReactNode;
     navigation?: ReactNode;
+    search?: ReactNode;
     shop: readonly Resident[];
   };
 };
@@ -576,6 +577,8 @@ export function GuidedWalk({
           </label>
         )}
         {view.zone === square && village.navigation}
+        {view.zone === 'Gate' && !course && !view.camera && selected?.entry && !village.enterRegion?.(view.path) &&
+          village.search && <div className="td-coast-pages">{village.search}</div>}
         {view.zone === square && warning && <div className="td-coast-pages">
           <button type="button" onClick={() => jump.current(true, warning.key)}>Find warning</button>
         </div>}

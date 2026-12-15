@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { avenue, laneSpacing, streetClearance, streetHeight } from './coastalDistrict.ts';
+import { avenue, laneBend, laneSpacing, streetClearance, streetHeight } from './coastalDistrict.ts';
 import { batch, box, dispose, group, shape } from './models.ts';
 import { brush } from './paint.ts';
 import { region } from './region.ts';
@@ -20,13 +20,13 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, paving: T
   // Bake adjoining edges in section coordinates. Rotating separately rounded
   // planes can leave a crack at the crest or at a streaming boundary.
   function pave(left: number, right: number, from: number, to: number, floor: (z: number) => number) {
-    const tile = new T.PlaneGeometry();
+    const tile = new T.PlaneGeometry(1, 1, right === westEdge ? Math.ceil(right - left) : 1);
     const position = tile.getAttribute('position'), uv = tile.getAttribute('uv');
-    for (let i = 0; i < 4; i++) {
-      const x = uv.getX(i) ? right : left;
+    for (let i = 0; i < position.count; i++) {
+      const x = T.MathUtils.lerp(left, right, uv.getX(i));
       const z = uv.getY(i) ? from : to;
       const local = z - start;
-      position.setXYZ(i, x, floor(z), local);
+      position.setXYZ(i, x, floor(z), local + laneBend(x));
       uv.setXY(i, (x - left) / 20, -(start % 32 + local) / 32);
     }
     tile.computeVertexNormals();
@@ -36,10 +36,15 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, paving: T
     const y = streetHeight(lane);
     const width = westEdge - left + margin;
     const x = westEdge - width / 2;
-    box(parent, '#8e8058', x, (y - 1.36) / 2, lane - start, width, y + 1.32, laneSpacing);
+    const base = new T.BoxGeometry(width, y + 1.32, laneSpacing, Math.ceil(width));
+    const points = base.getAttribute('position');
+    for (let i = 0; i < points.count; i++)
+      points.setZ(i, points.getZ(i) + laneBend(x + points.getX(i)));
+    base.computeVertexNormals();
+    shape(parent, base, '#8e8058', x, (y - 1.36) / 2, lane - start);
     pave(left - margin, westEdge, lane - laneSpacing / 2, lane + laneSpacing / 2, () => y);
     for (let at = left - 2.28; at < westEdge - 0.7; at += 5) {
-      for (const side of [-1, 1]) glowPost(parent, at, y, lane - start + side * 1.94, 1.14);
+      for (const side of [-1, 1]) glowPost(parent, at, y, lane - start + laneBend(at) + side * 1.94, 1.14);
     }
   }
   for (const [from, to] of [[start, Math.min(106, end)], [Math.max(106, start), end]] as const) {

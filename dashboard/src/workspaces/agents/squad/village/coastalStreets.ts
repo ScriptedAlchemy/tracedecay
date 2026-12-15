@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
-import { avenue, laneSpacing, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
+import { avenue, laneBend, laneSpacing, streetHeight, streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, beam, box, dispose, group, panel, point, shape, v } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
@@ -104,7 +104,7 @@ function frontage(house: T.Group, site: DistrictSite) {
 function parcel(parent: T.Object3D, site: DistrictSite, seed: number) {
   const { project, key, x, y, lane, side } = site;
   const stamp = seed ^ squadHash(key);
-  const house = group(parent, x, y, lane + side * 3.74);
+  const house = group(parent, x, y, lane + laneBend(x) + side * 3.74);
   house.name = key;
   if (side > 0) house.rotation.y = Math.PI;
   const style = streetStyle(site);
@@ -151,14 +151,21 @@ export function conduits(parent: T.Group, sites: readonly DistrictSite[], links:
     if (!a || !b) continue;
     const route = group(parent);
     route.name = link.id;
-    const bends = [v(a.x, a.y, a.z), v(a.x, a.y, a.lane)];
+    const bends = [v(a.x, a.y, a.z)];
+    function along(site: DistrictSite, from: number, to: number) {
+      const count = Math.max(1, Math.ceil(Math.abs(to - from)));
+      for (let i = 0; i <= count; i++) {
+        const x = T.MathUtils.lerp(from, to, i / count);
+        bends.push(v(x, site.y, site.lane + laneBend(x)));
+      }
+    }
     if (a.lane !== b.lane) {
-      bends.push(v(avenue, a.y, a.lane));
+      along(a, a.x, avenue);
       if (Math.min(a.lane, b.lane) < 106 && Math.max(a.lane, b.lane) > 106)
         bends.push(v(avenue, streetHeight(106), 106));
-      bends.push(v(avenue, b.y, b.lane));
-    }
-    bends.push(v(b.x, b.y, b.lane), v(b.x, b.y, b.z));
+      along(b, avenue, b.x);
+    } else along(a, a.x, b.x);
+    bends.push(v(b.x, b.y, b.z));
     for (const [i, bend] of bends.entries()) {
       bend.y += 0.012;
       const previous = bends[i - 1];
