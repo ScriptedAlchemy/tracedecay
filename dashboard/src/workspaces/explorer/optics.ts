@@ -140,6 +140,7 @@ export function reading({ read, rows }: Track) {
   if (read.state === 'pending') return 'Reading';
   if (read.state !== 'ready' && read.state !== 'partial') return read.state.replaceAll('_', ' ');
   if (read.state === 'partial' || read.unreadableRows) return `Partial · ${rows.length} shown`;
+  if (read.coverageNote) return `${rows.length} shown · ${read.coverageNote}`;
   if (rows.length < read.hits.length) return `${rows.length} shown · ${read.hits.length} loaded`;
   if (!rows.length) return 'Served empty';
   return read.reportedTotal != null

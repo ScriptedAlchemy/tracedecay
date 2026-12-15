@@ -11,7 +11,7 @@ import { usePublishStatusRegisters } from '../../data/shell/statusRegisters.ts';
 import { scopeKey, useScope } from '../../data/scope/store.ts';
 import { useActivationField } from '../../viz/graph/useActivationField.ts';
 import { ProjectMap, useProjectMap } from '../../viz/scene/ProjectMap';
-import { useSymbolNeighbors } from './traceNeighborhood';
+import { sameGraphGeneration, useSymbolNeighbors } from './traceNeighborhood';
 import { CodeInstrument } from './CodeInstrument.tsx';
 import { CodeDiagnostics } from './CodeDiagnostics.tsx';
 import { CortexRelief } from './CortexRelief.tsx';
@@ -149,12 +149,9 @@ export function CodePage() {
   const map = useProjectMap(scene && !focusId);
   const files = mode?.scope === scopeToken ? mode.files : (map?.files.length ?? 0) > 80;
   const showMap = scene && !focusId && files && map && !(showMatches && submitted);
-  const neighborhood = useSymbolNeighbors(focusId ?? '', { enabled: scene && !!focusId });
-  const links = neighborhood.data?.outcome === 'envelope' ? neighborhood.data.envelope : undefined;
   const slice = subgraph.data?.outcome === 'envelope' ? subgraph.data.envelope : undefined;
-  const incident = links && links.payload.node_id === focusId && links.version.graph_version &&
-    links.version.graph_version === slice?.version.graph_version && links.scope.project_id === slice.scope.project_id
-    ? links.payload.edges : undefined;
+  const neighborhood = useSymbolNeighbors(focusId ?? '', { enabled: scene && !!focusId, graph: slice });
+  const incident = slice && focusId ? envelopePayload(neighborhood.data)?.edges : undefined;
   const authoritativeFocus =
     subgraphPayload?.nodes.find((node) => node.id === focusId) ?? null;
   const memberFile = authoritativeFocus?.file_path ?? '';
@@ -167,8 +164,7 @@ export function CodePage() {
   );
   const extraMembers = useMemo(() => {
     const page = members.data?.outcome === 'envelope' ? members.data.envelope : undefined;
-    if (!incident || !slice || !page || page.version.graph_version !== slice.version.graph_version ||
-        page.scope.project_id !== slice.scope.project_id) return undefined;
+    if (!incident || !slice || !page || !sameGraphGeneration(slice, page)) return undefined;
     const ids = new Set(incident.filter(edge => edge.source === focusId && edge.kind === 'contains')
       .map(edge => edge.target));
     for (const node of slice.payload.nodes) ids.delete(node.id);
@@ -178,18 +174,15 @@ export function CodePage() {
   // immediate-click bridge for the same request scope and URL identity; a
   // same-ID switch into another project must never borrow the prior row.
   const pinnedPreview =
-    selected !== null && selected.scopeKey === scopeToken && selected.focus.id === focusId
+    subgraph.isPending && selected !== null && selected.scopeKey === scopeToken && selected.focus.id === focusId
       ? selected.focus
       : null;
   const resolvedFocus = authoritativeFocus ?? pinnedPreview;
 
-  // Once the scoped slice contains the same identity, the authoritative row
-  // owns it and the immediate-click bridge can be retired.
+  // A completed lookup also retires the preview when the symbol disappeared.
   useEffect(() => {
-    if (authoritativeFocus !== null && selected?.scopeKey === scopeToken) {
-      setSelected(null);
-    }
-  }, [authoritativeFocus, scopeToken, selected]);
+    if (!subgraph.isPending && selected?.focus.id === focusId) setSelected(null);
+  }, [focusId, selected, subgraph.isPending]);
 
   useEffect(() => {
     setSelected(null);
@@ -527,6 +520,8 @@ export function CodePage() {
                   >
                     <TraceView
                       focus={resolvedFocus}
+                      graph={slice}
+                      refreshGraph={subgraph.refetch}
                       onClose={() => navigateView('cortex')}
                       onFocusChange={(node) => {
                         setSelected({ scopeKey: scopeToken, focus: node });

@@ -1,6 +1,6 @@
 import type { GraphNodeV1, GraphEdgeV1, GraphSubgraphPayloadV1 } from '../../contracts/generated';
 type Endpoint = Pick<GraphNodeV1, 'id' | 'name' | 'kind' | 'file_path' | 'start_line' | 'end_line'> & { qualified_name?: string | null };
-type Beam = { id: string; from: Endpoint; to: Endpoint; sites: GraphEdgeV1[] };
+export type Beam = { id: string; from: Endpoint; to: Endpoint; sites: GraphEdgeV1[] };
 
 function mergeEdges(slice: GraphEdgeV1[], incident: GraphEdgeV1[], pin: string) {
   if (!incident.length) return slice;

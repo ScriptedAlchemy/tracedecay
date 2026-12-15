@@ -1,7 +1,7 @@
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentsPage } from './AgentsPage.tsx';
 import type {
@@ -115,6 +115,48 @@ describe('AgentsPage read coverage', () => {
 
     expect(await screen.findByText(/recent suffix · 10,000 rows scanned/i)).toBeTruthy();
     expect(screen.queryByText(/all time, hook log/i)).toBeNull();
+  });
+
+  it('refreshes visible session data without repeatedly folding analytics or scanning messages', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = { agent: 'Codex', sessions: 42 };
+      stubAnalytics({
+        'subagent-tree': subagentTree(),
+        agents: { available: true, source: 'sessions', by_agent: [agent] },
+        usage: usageSummary({ message_count: 2 }),
+        diagnostics: diagnosticsPayload({ available: false }),
+        underused: underusedPayload(),
+      });
+      const { unmount } = renderAgents();
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      await advance(50);
+      expect(screen.getByText('42')).toBeTruthy();
+      const initial = vi.mocked(fetch).mock.calls.length;
+      agent.sessions = 43;
+      await advance(59_000);
+      expect(vi.mocked(fetch).mock.calls).toHaveLength(initial);
+      await advance(1_000);
+      expect(screen.getByText('43')).toBeTruthy();
+      const refreshed = () => vi.mocked(fetch).mock.calls.slice(initial).map(([url]) => String(url)).sort();
+      expect(refreshed()).toEqual(['/api/plugins/analytics/agents', '/api/plugins/analytics/subagent-tree']);
+      act(() => focusManager.setFocused(false));
+      await advance(65_000);
+      expect(refreshed()).toHaveLength(2);
+      act(() => focusManager.setFocused(true));
+      await advance(50);
+      expect(refreshed().filter(url => url.endsWith('/subagent-tree'))).toHaveLength(2);
+      unmount();
+      const count = refreshed().length;
+      await advance(65_000);
+      expect(refreshed()).toHaveLength(count);
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
   });
 
   it('renders subagent delegation counts from the session store', async () => {

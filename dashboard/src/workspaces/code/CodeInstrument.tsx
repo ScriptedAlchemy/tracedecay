@@ -8,10 +8,12 @@ import { displayName } from './hubs';
 import { editorLocation, instrumentGraph, shortAddress } from './instrumentGraph';
 import { clamp, drawInstrument, home, type Camera } from './instrumentScene';
 import { denseGraph } from './denseGraph';
+import { callJunctions, callPages } from './callFlow';
+import { callScene } from './callScene';
 import { denseScene } from './denseScene';
 import './CodeInstrument.css';
 
-type Stop = { focus: string | null; camera: Camera; page: number; paged?: boolean };
+type Stop = { focus: string | null; camera: Camera; page: number; paged?: boolean; calls?: string[]; callPage?: number };
 type Reader = 'Members' | 'Symbols' | 'Source' | 'Relations' | 'Inspector' | 'Matches';
 interface Props {
   focus: string | null;
@@ -54,22 +56,30 @@ export function CodeInstrument({ focus, pending, incident, extraMembers, result,
     if (!payload || !extraMembers?.length) return payload;
     return { ...payload, nodes: [...payload.nodes, ...extraMembers] };
   }, [envelope, extraMembers]);
-  const model = useMemo(() => data && instrumentGraph(data, focus), [data, focus]);
-  const page = Math.min(stop.page, Math.max(0, (model?.boards.length ?? 0) - 1));
-  const pin = focus === null ? undefined : model?.nodes.get(focus);
-  const board = focus !== null && !pin ? undefined : model?.boards[page];
+  const pin = data?.nodes.find(node => node.id === focus);
   const neighborhood = useMemo(() =>
     pin && data && (data.nodes.length > 10 || (incident?.length ?? 0) > 10)
       ? denseGraph(data, pin.id, incident) : null, [pin, data, incident]);
+  // The paged layout and both readers must use the same reconciled sites as the overview.
+  const edges = neighborhood?.edges ?? data?.edges;
+  const model = useMemo(() => data && edges && instrumentGraph({ nodes: data.nodes, edges }, focus),
+    [data, edges, focus]);
+  const page = Math.min(stop.page, Math.max(0, (model?.boards.length ?? 0) - 1));
+  const board = focus !== null && !pin ? undefined : model?.boards[page];
   const dense = stop.paged ? null : neighborhood;
+  const calls = useMemo(() => dense && callJunctions(dense), [dense]);
+  const flow = calls?.byId.get(stop.calls?.at(-1) ?? '');
+  const current = flow ?? calls?.order[0];
+  const pages = useMemo(() => flow && callPages(flow), [flow]);
+  const callPage = Math.min(stop.callPage ?? 0, (pages?.length ?? 1) - 1);
   const fiber = dense ? dense.fibers.get(route ?? '') : board?.fibers.find(candidate => candidate.id === route);
   const members = useMemo(() => {
     if (!pin || !model) return [];
-    const ids = new Set((neighborhood?.edges ?? data?.edges ?? [])
+    const ids = new Set((edges ?? [])
       .filter(e => e.source === pin.id && e.kind === 'contains').map(e => e.target));
     return [...ids].map(id => ({ id, row: model.nodes.get(id) })).sort((a,b) =>
       (a.row?.start_line ?? Infinity) - (b.row?.start_line ?? Infinity));
-  }, [pin, model, neighborhood, data]);
+  }, [pin, model, edges]);
   const maxZoom = dense ? 5 : 2.5;
   const panel = matches ? 'Matches' : reader;
   const showingLink = panel === 'Relations' && !!route;
@@ -93,6 +103,10 @@ export function CodeInstrument({ focus, pending, incident, extraMembers, result,
     else onPin(node);
   }
   function back() {
+    if (flow && stop.calls) {
+      move({ calls: stop.calls.length > 1 ? stop.calls.slice(0, -1) : undefined, callPage: 0 });
+      return;
+    }
     if (focus !== null) onBack(trail.at(-2)?.focus ?? null);
   }
   function move(change: Partial<Stop>) {
@@ -127,7 +141,14 @@ export function CodeInstrument({ focus, pending, incident, extraMembers, result,
     }
   }
   function pick(id: string) {
-    if (id.startsWith('link:')) {
+    if (id.startsWith('trace:')) {
+      const key = id.slice(6);
+      if (calls?.byId.has(key)) move({ calls: [key], callPage: 0 });
+    } else if (id.startsWith('in:') || id.startsWith('out:')) {
+      const key = id.slice(id.indexOf(':') + 1);
+      if (key === flow?.node.id) visit(key);
+      else if (calls?.byId.has(key)) move({ calls: [...(stop.calls ?? []), key], callPage: 0 });
+    } else if (id.startsWith('link:')) {
       if (dense ? !dense.fibers.has(id) : !board?.fibers.some(candidate => candidate.id === id)) return;
       setRoute(id);
       setReader('Relations');
@@ -150,19 +171,20 @@ export function CodeInstrument({ focus, pending, incident, extraMembers, result,
           {members.length} members
         </button>}
         {data && <button type="button" onClick={() => setReader('Symbols')}>
-          {dense?.nodes.size ?? data.nodes.length} symbols
+          {neighborhood?.nodes.size ?? data.nodes.length} symbols
         </button>}
         {data && <button type="button" onClick={() => setReader('Relations')}>
-          {dense?.edges.length ?? data.edges.length} links
+          {edges?.length} links
         </button>}
         {alerts && <span className="code-optics-alert">{alerts}</span>}
       </div>
       <div className="code-optics-field" ref={field}>
-        <Stage label={board ? 'Code graph. Select a lens to pin, or a link to read its source.' : 'Code graph'}
+        <Stage label={flow ? 'Calls among neighbors. Follow a symbol, open the center, or inspect an arrow.' : board ? 'Code graph. Select a lens to pin, or a link to read its source.' : 'Code graph'}
           style={!board && !pending ? { visibility: 'hidden' } : undefined}
-          selectedId={pin ? 'lens:' + pin.id : null}
-          draw={frame => dense ? denseScene(frame, dense, camera) : drawInstrument(frame, board, camera, focus, showingLink ? fiber?.id : undefined)}
-          onPick={pick} onBack={back} onDrag={board ? drag : undefined}
+          selectedId={pin ? 'lens:' + (flow?.node.id ?? pin.id) : null}
+          draw={frame => flow && pages ? callScene(frame, flow, pages[callPage]!, callPage, pages.length)
+            : dense ? denseScene(frame, dense, camera, current) : drawInstrument(frame, board, camera, focus, showingLink ? fiber?.id : undefined)}
+          onPick={pick} onBack={back} onDrag={board && !flow ? drag : undefined}
           touchAction={board ? 'none' : 'pan-y'} />
         {!board && <div className="code-optics-state">
           {state.kind !== 'ready' ? (
@@ -176,7 +198,10 @@ export function CodeInstrument({ focus, pending, incident, extraMembers, result,
       </div>
       {board && model && (
         <div className="code-optics-strip code-optics-controls">
-          {neighborhood && <button type="button" onClick={() => move({ paged: !!dense, camera: home })}>
+          {current && <button type="button" className="code-flow-lever" onClick={() => move({ calls: flow ? undefined : [current.node.id], callPage: 0 })}>
+            {flow ? 'All links' : 'Follow calls'}
+          </button>}
+          {neighborhood && !flow && <button type="button" onClick={() => move({ paged: !!dense, camera: home })}>
             {dense ? 'Pages' : 'Overview'}
           </button>}
           {dense && <div className="code-density">
@@ -193,10 +218,25 @@ export function CodeInstrument({ focus, pending, incident, extraMembers, result,
             <button type="button" aria-label="Next symbols" disabled={page >= model.boards.length - 1}
               onClick={() => move({ page: page + 1, camera: home })}><ChevronRight size={18} /></button>
           </>}
+          {flow && calls ? <>
+            <button type="button" aria-label="Previous connected symbol" onClick={() => move({
+              calls: [calls.order[(calls.order.indexOf(flow) + calls.order.length - 1) % calls.order.length]!.node.id],
+              callPage: 0,
+            })}><ChevronLeft size={16} /></button>
+            <output>{calls.order.indexOf(flow) + 1} / {calls.order.length}</output>
+            <button type="button" aria-label="Next connected symbol" onClick={() => move({
+              calls: [calls.order[(calls.order.indexOf(flow) + 1) % calls.order.length]!.node.id],
+              callPage: 0,
+            })}><ChevronRight size={16} /></button>
+            {pages && pages.length > 1 && <button type="button" onClick={() => move({ callPage: (callPage + 1) % pages.length })}>
+              More calls
+            </button>}
+          </> : <>
           <span>{!dense && board.fibers.length === 0 ? 'No links on this page' : camera.zoom > 1 ? 'Drag to pan' : 'Drag to tilt'}</span>
           <button type="button" aria-label="Zoom out" disabled={camera.zoom <= 1} onClick={() => zoom(-.5)}><Minus size={16} /></button>
           <button type="button" aria-label="Reset camera" onClick={() => move({ camera: home })}><Scan size={17} /></button>
           <button type="button" aria-label="Zoom in" disabled={camera.zoom >= maxZoom} onClick={() => zoom(.5)}><Plus size={16} /></button>
+          </>}
         </div>
       )}
       {panel && <ReaderDialog key={panel} title={panel} onClose={close}>
@@ -211,17 +251,17 @@ export function CodeInstrument({ focus, pending, incident, extraMembers, result,
               </button>)}
             {panel === 'Source' && pin && <Declaration node={pin} />}
             {panel === 'Symbols' && data && <>
-              <p>{pin ? 'Pinned symbol and direct neighbours' : 'Ranked by degree'} · {dense?.nodes.size ?? data.nodes.length} symbols</p>
-              {dense && <p>{dense.members} outgoing contains links · {dense.nodes.size - data.nodes.length} additional endpoints without declaration details (square sockets)</p>}
-              {dense && [...dense.nodes.values()].filter(n => !model?.nodes.has(n.id)).map(n =>
+              <p>{pin ? 'Pinned symbol and direct neighbours' : 'Ranked by degree'} · {neighborhood?.nodes.size ?? data.nodes.length} symbols</p>
+              {neighborhood && <p>{neighborhood.members} outgoing contains links · {neighborhood.nodes.size - data.nodes.length} additional endpoints without declaration details{dense && ' (square sockets)'}</p>}
+              {neighborhood && [...neighborhood.nodes.values()].filter(n => !model?.nodes.has(n.id)).map(n =>
                 <button key={n.id} type="button" onClick={() => visit(n.id)}>{displayName(n)} · {n.kind}<code>{n.id}</code></button>)}
               {data.nodes.map(node => <button key={node.id} type="button" onClick={() => select(node)}>
                 <b>{displayName(node)}</b> {node.kind} <code>{editorLocation(node) ?? node.id}</code>
               </button>)}
             </>}
-            {panel === 'Relations' && data && model && (
+            {panel === 'Relations' && edges && model && (
               route && !fiber ? <p>This link is no longer on the board.</p> :
-                <Relations edges={fiber?.sites ?? dense?.edges ?? data.edges} nodes={model.nodes} select={select} visit={dense ? visit : undefined} expanded={!!fiber} />
+                <Relations edges={fiber?.sites ?? edges} nodes={model.nodes} select={select} visit={neighborhood ? visit : undefined} expanded={!!fiber} />
             )}
             {envelope?.version.graph_version && <p>Graph version {envelope.version.graph_version}</p>}
           </div>

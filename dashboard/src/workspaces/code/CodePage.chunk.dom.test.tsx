@@ -9,7 +9,7 @@
  *   1. rendering the Code page does not request the trace module at all, and
  *      the page is fully interactive in that state;
  *   2. while the chunk is in flight the surface says so, and says nothing else:
- *      no field, no plate, no figure, because no call edge has been read.
+ *      no field, no plate, no figure, even if the inspector has already read a hop.
  *
  * The module is mocked behind a gate that is released by hand, which is what
  * makes "was it requested" and "what is on screen before it resolves"
@@ -25,7 +25,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 
 import { CodePage } from './CodePage.tsx';
-import { resolveFixture } from '../../../stories/fixtures/data.ts';
+import { resolveCodeFixture } from './test/codeFixture.ts';
 
 /** Held open until a test releases it, so the Suspense fallback can be read. */
 const chunk = vi.hoisted(() => {
@@ -67,7 +67,7 @@ function mockFetch() {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const { pathname, search } = new URL(String(input), 'http://localhost');
-      return new Response(JSON.stringify(resolveFixture(pathname, search)), {
+      return new Response(JSON.stringify(resolveCodeFixture(pathname, search)), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -153,7 +153,8 @@ describe('Code page trace chunk', () => {
     // Says loading, and says outright that this is not an empty neighbourhood.
     const status = within(fallback).getByRole('status');
     expect(status.textContent).toMatch(/loading the trace view/i);
-    expect(status.textContent).toMatch(/no call edge has been requested yet/i);
+    expect(status.textContent).toMatch(/the neighbourhood is not displayed yet/i);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/neighbors'))).toBe(true);
 
     // Nothing that reads as a measurement: no readout plate, no canvas, no
     // described field, and not a single numeric cell anywhere in the pane.

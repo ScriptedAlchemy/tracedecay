@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router';
 import { CodePage } from './CodePage.tsx';
 import { useStatusRegistersStore } from '../../data/shell/statusRegisters.ts';
-import { resolveFixture } from '../../../stories/fixtures/data.ts';
+import { resolveCodeFixture } from './test/codeFixture.ts';
 
 function jsonOk(body: unknown) {
   return { ok: true, status: 200, json: async () => body } as Response;
@@ -29,7 +29,7 @@ type Patch = (pathname: string, search: string, fixture: Record<string, unknown>
 function serve(patch?: Patch) {
   return vi.fn(async (input: RequestInfo | URL) => {
     const { pathname, search } = new URL(String(input), 'http://localhost');
-    const fixture = resolveFixture(pathname, search) as Record<string, unknown>;
+    const fixture = resolveCodeFixture(pathname, search) as Record<string, unknown>;
     return jsonOk(patch ? patch(pathname, search, fixture) : fixture);
   });
 }
@@ -175,6 +175,30 @@ describe('hover inspects, click pins', () => {
     expect(registers[2]).toMatchObject({ value: 'find_direct_child_by_kind', state: 'identity' });
   });
 
+  it('retires a clicked row when the scoped graph no longer resolves the pin', async () => {
+    vi.stubGlobal('fetch', serve((path, search, fixture) =>
+      path.endsWith('/subgraph') && search.includes('node_id=')
+        ? { ...fixture, payload: { ...(fixture.payload as object), nodes: [], edges: [] } }
+        : fixture));
+    renderCode();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /find_direct_child_by_kind/ }));
+    await waitFor(() => expect(screen.getByTestId('url').textContent).toContain('symbol='));
+    await waitFor(() => expect(screen.queryByText('pinned · url identity')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Trace' })).toHaveProperty('disabled', true);
+  });
+
+  it('withholds callers from another generation of the pinned graph', async () => {
+    vi.stubGlobal('fetch', serve((path, _search, fixture) =>
+      path.endsWith('/neighbors')
+        ? { ...fixture, version: { entity_version: null, graph_version: 'other' } }
+        : fixture));
+    renderCode('/code?symbol=sym-0');
+    const callers = await screen.findByRole('region', { name: 'callers' });
+    await waitFor(() => expect(callers.getAttribute('data-relation-state')).toBe('blocked'));
+    expect(callers.querySelector('[data-neighbor]')).toBeNull();
+  });
+
   it('stacks a preview above the pinned selection and keeps its callers listed', async () => {
     vi.stubGlobal('fetch', serve());
     const user = userEvent.setup();
@@ -255,7 +279,7 @@ describe('typed absences on the inspector', () => {
         if (pathname.includes('/neighbors')) {
           return { ok: false, status: 500, json: async () => ({}) } as Response;
         }
-        return jsonOk(resolveFixture(pathname, search));
+        return jsonOk(resolveCodeFixture(pathname, search));
       }),
     );
     renderCode('/code?symbol=sym-0');

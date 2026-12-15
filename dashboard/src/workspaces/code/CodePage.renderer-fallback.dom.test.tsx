@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveFixture } from '../../../stories/fixtures/data.ts';
+import { resolveCodeFixture } from './test/codeFixture.ts';
 import { CodePage } from './CodePage.tsx';
 
 /**
@@ -24,7 +24,7 @@ function mockFetch() {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const { pathname, search } = new URL(String(input), 'http://localhost');
-      return new Response(JSON.stringify(resolveFixture(pathname, search)), {
+      return new Response(JSON.stringify(resolveCodeFixture(pathname, search)), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });

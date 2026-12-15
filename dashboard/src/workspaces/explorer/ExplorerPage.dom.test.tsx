@@ -56,7 +56,7 @@ function mount(fetchImpl: unknown, initialEntry = '/explorer') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
@@ -74,6 +74,7 @@ function mount(fetchImpl: unknown, initialEntry = '/explorer') {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...view, client };
 }
 
 function renderExplorer(routes: Record<string, Route>, initialEntry?: string) {
@@ -451,6 +452,22 @@ describe('ExplorerPage scope truth', () => {
 });
 
 describe('ExplorerPage inspection', () => {
+  it('drops the inspector and the Code link when a refreshed overview loses the selected row', async () => {
+    const routes = { ...SEARCH_ROUTES };
+    const { client } = renderExplorer(routes);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /find_direct_child_by_kind/ }));
+    expect(screen.getByRole('link', { name: 'Open symbol in Code' })).toBeTruthy();
+    const overview = routes['/api/plugins/graph/overview'].body as { payload: object };
+    routes['/api/plugins/graph/overview'] = {
+      status: 200, body: { ...overview, payload: { ...overview.payload, top_connected: [] } },
+    };
+    await act(async () => { await client.invalidateQueries(); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: /find_direct_child_by_kind/ })).toBeNull());
+    expect(screen.queryByRole('link', { name: 'Open symbol in Code' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Inspector' })).toBeNull();
+  });
+
   it('hover inspects without selecting, and click selects', async () => {
     const fetchImpl = serve(SEARCH_ROUTES);
     mount(fetchImpl);

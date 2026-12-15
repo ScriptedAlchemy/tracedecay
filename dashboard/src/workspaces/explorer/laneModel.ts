@@ -72,6 +72,7 @@ export type ExplorerLaneReadModel =
   | {
       readonly state: 'ready';
       readonly lane: LaneId;
+      readonly coverageNote?: string;
       readonly hits: readonly Hit[];
       /** The size of the matching set the source reported, or `null` when it
        * reported none. Never 0 as a stand-in for "unreported". */
@@ -293,8 +294,8 @@ export function laneFromSourceProgress(
         };
       }
       const hits = hitsForLane(lane, narrowPageRows(page), terms);
-      return {
-        state: 'ready',
+      const note = source.coverage.omission_reasons.join(' ');
+      const reading = {
         lane,
         hits,
         reportedTotal: page.total,
@@ -303,6 +304,11 @@ export function laneFromSourceProgress(
         freshness: source.freshness,
         watermark: source.watermark,
       };
+      // The coordinator can finish a page successfully while reporting a
+      // coverage limit separately, even without a continuation offset.
+      return source.coverage.completeness === 'partial'
+        ? { ...reading, state: 'partial', errorCode: source.error_code, detail: source.message ?? (note || null) }
+        : { ...reading, state: 'ready', ...(note ? { coverageNote: note } : {}) };
     }
     case 'partial': {
       const page = source.page;
@@ -317,7 +323,7 @@ export function laneFromSourceProgress(
         freshness: source.freshness,
         watermark: source.watermark,
         errorCode: source.error_code,
-        detail: source.message,
+        detail: source.message ?? source.coverage.omission_reasons[0] ?? null,
       };
     }
     case 'stale':
@@ -434,13 +440,20 @@ export function browseLane<T>(
   if (result.outcome === 'transport') {
     return laneFromTransport(lane, result.state, result.detail ?? null);
   }
-  const rows = rowsOf(result.envelope.payload);
+  const { authorization, coverage, domain_state, freshness, payload } = result.envelope;
+  const detail = coverage.omission_reasons[0] ?? null;
+  if (authorization.outcome !== 'authorized') {
+    return laneFromTransport(lane, authorization.outcome, detail);
+  }
+  if (domain_state === 'stale' || freshness.state === 'stale') {
+    return { state: 'stale', lane, errorCode: null, detail };
+  }
+  if (domain_state !== 'ready' && domain_state !== 'complete_zero_findings' && domain_state !== 'partial') {
+    return laneFromTransport(lane, domain_state, detail);
+  }
+  const rows = rowsOf(payload);
   const hits = hitsForLane(lane, rows, terms);
-  // The overview carries no per-source freshness; the envelope's own
-  // freshness reading is the daemon's statement about this read.
-  const freshness = result.envelope.freshness;
-  return {
-    state: 'ready',
+  const reading = {
     lane,
     hits,
     reportedTotal: null,
@@ -449,6 +462,9 @@ export function browseLane<T>(
     freshness: freshness.state,
     watermark: freshness.watermark,
   };
+  return domain_state === 'partial' || coverage.completeness === 'partial'
+    ? { ...reading, state: 'partial', errorCode: null, detail }
+    : { ...reading, state: 'ready' };
 }
 
 /** Rows the lane delivered. Empty for every state but `ready` and
@@ -552,7 +568,7 @@ export function laneStateDetail(read: ExplorerLaneReadModel): string | undefined
     case 'pending':
       return undefined;
     case 'ready':
-      return undefined;
+      return read.coverageNote;
     case 'partial':
       return read.errorCode ?? read.detail ?? undefined;
     case 'stale':
