@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, type CSSProperties } from 'react';
-import { Motion, navigate, pick, type Target } from './motion';
+import { Motion, navigate, pick, type Target } from './motion.ts';
 
 const tiles = ['lens', 'stud', 'reel', 'prism', 'gear', 'disc', 'socket', 'knob', 'crystal'] as const;
 type Tile = (typeof tiles)[number];
