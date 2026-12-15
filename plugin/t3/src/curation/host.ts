@@ -75,7 +75,7 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
     const storage = yield* FeatureProjectStorage;
-    const history = yield* projectDecisionHistory();
+    const history = yield* projectDecisionHistory(input.worktree);
     const decided = yield* history.read(input.path);
     if (decided.items.length > maxFeedbackRows) return yield* invalid();
     const collectionId = decisionFeedbackCollection.localId;

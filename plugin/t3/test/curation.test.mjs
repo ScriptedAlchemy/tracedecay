@@ -44,6 +44,72 @@ test('feedback accepts only an exact citation, revision and explicit verdict', (
   assert.throws(() => decode({ ...binding, projectId: 'elsewhere' }));
 });
 
+test('curation reads past newer decisions from another worktree', async () => {
+  const scope = { environmentId: 'fixture', projectId: 'project', threadId: 'thread' };
+  const workspace = {
+    scope, cwd: '/fixture', workspaceRoot: '/fixture', worktreePath: null, revision: 'current',
+    projectArchived: false, threadArchived: false, projectDeleted: false, threadDeleted: false,
+  };
+  const binding = { path, worktree: 'a'.repeat(64), digest: 'b'.repeat(64) };
+  const other = 'c'.repeat(64);
+  const analysis = {
+    ...binding, state: 'ready', sourceDigest: binding.digest, generation: 'fixture', head: null, reused: false,
+    selection: 'file', symbols: [], callers: [], tests: [], omitted: 0,
+    coverage: {
+      state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
+      filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0,
+      edgeAbstentions: 0, testProviderState: 'absent', testAttributionLimited: false, resultLimitReached: false,
+    },
+  };
+  const records = [5, 4, 3, 2, 1].map(revision => ({
+    key: decisionKey(path, revision), schemaVersion: decisions.schemaVersion,
+    value: { ...binding, worktree: revision === 1 ? binding.worktree : other,
+      note, revision, threadId: scope.threadId, authoredAt: '2026-12-14T00:00:00Z' },
+  }));
+  const saved = {
+    key: decisionKey(path, 1), schemaVersion: decisionFeedbackStorage.declaration.schemaVersion,
+    value: { ...binding, ...row(1, 'unhelpful'), feedbackRevision: 1 },
+  };
+  const feedbackId = decisionFeedbackStorage.declaration.localId;
+  const storage = FeatureProjectStorage.of({
+    read: (collection, key) => Effect.sync(() => {
+      assert.equal(collection, feedbackId);
+      return { revision: 1, record: key === saved.key ? saved : null };
+    }),
+    list: (collection, { prefix, limit, cursor }) => Effect.sync(() => {
+      const feedback = collection === feedbackId;
+      assert(feedback || collection === decisions.localId);
+      const matching = (feedback ? [saved] : records)
+        .filter(record => record.key.startsWith(prefix) && (!cursor || record.key > cursor.afterKey));
+      const revision = feedback ? 1 : records.length;
+      const complete = matching.length <= limit;
+      const page = matching.slice(0, limit);
+      return { revision, records: page, complete,
+        nextCursor: complete ? null : { revision, afterKey: page.at(-1).key } };
+    }),
+  });
+  const run = (handler, input) => Effect.runPromise(handler.handle(input).pipe(
+    Effect.provideService(FeatureInvocation, { scope, queryProjectWorker: () => Effect.succeed(analysis) }),
+    Effect.provideService(FeatureEvidence, { readWorkspace: Effect.succeed(workspace) }),
+    Effect.provideService(FeatureServiceInvocation, { scope: { type: 'thread', ...scope } }),
+    Effect.provideService(FeatureProjectStorage, storage),
+  ));
+
+  const inspected = await run(impact, { path });
+  assert.deepEqual(inspected.decisions.map(({ revision, source }) => [revision, source]),
+    [5, 4, 3, 2].map(revision => [revision, 'other-worktree']));
+  assert.deepEqual(encode(await run(decisionCurationReader, decode(binding))),
+    ready(1, [row(1, 'unhelpful')], [row(1, 'unhelpful')]));
+
+  records.unshift(...[9, 8, 7, 6].map(revision => ({
+    key: decisionKey(path, revision), schemaVersion: decisions.schemaVersion,
+    value: { ...records[0].value, revision },
+  })));
+  for (const record of records.slice(4)) record.value.worktree = binding.worktree;
+  assert.deepEqual(encode(await run(decisionCurationReader, decode(binding))),
+    ready(1, [5, 4, 3, 2].map(revision => row(revision, null)), [], true));
+});
+
 test('the T3 command persists idempotent feedback and reviews fresh decisions', {
   skip: !process.env.T3_ROOT, timeout: 60_000,
 }, async t => {
