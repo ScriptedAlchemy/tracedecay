@@ -124,3 +124,83 @@ test('emitted decision review recovers a lost feedback receipt and withholds sta
     assert.equal(await page.getByText('Keep the public interface stable').count(), 0);
     assert.deepEqual(errors, []);
   });
+
+test('review reaches a matching decision behind four newer decisions from another worktree',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const page = await openPanel(t);
+    const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+    const binding = { path: 'src/lib.rs', digest: 'a'.repeat(64), worktree: 'b'.repeat(64) };
+    await page.evaluate(async ({ scope, binding }) => {
+      const decision = { ...binding, revision: 1, source: 'matching', note: 'Preserve the fallback',
+        authoredAt: '2026-12-12T00:00:00Z', threadId: 'author' };
+      let verdict = 'unhelpful';
+      let feedbackRevision = 1;
+      await window.mount({
+        availability: (_identity, operation) => ({ available: operation.localId === 'decision-curation' }),
+        commandAvailability: (_identity, _domain, command) => ({ available: command.localId === 'decision-feedback' }),
+        async command(_identity, domain, command, input, { commandId, scope }) {
+          window.vote = { scope, input };
+          verdict = input.verdict;
+          feedbackRevision++;
+          return { ok: true, commandId, replayed: false, revision: feedbackRevision,
+            value: { decisionRevision: input.decisionRevision, feedbackRevision, verdict } };
+        },
+        async invoke(_identity, operation, input, { scope }) {
+          if (operation.localId === 'squad') return { ok: true, value: {
+            revision: 1, state: 'ready', threads: [], next: null,
+          } };
+          if (operation.localId === 'decision-curation') {
+            window.read = { scope, input };
+            if (window.removed) return { ok: true, value: {
+              state: 'ready', feedbackRevision, more: false, feedback: [], review: [], matches: [],
+            } };
+            const row = { decisionRevision: 1, verdict };
+            return { ok: true, value: {
+              state: 'ready', feedbackRevision, more: false, feedback: [row], review: verdict ? [row] : [],
+              matches: [window.changed ? { ...decision, digest: 'd'.repeat(64) } : decision],
+            } };
+          }
+          if (operation.localId !== 'impact') return { ok: false, code: 'unavailable', retryable: false };
+          return { ok: true, value: { projectRevision: 5, more: true,
+            decisions: [5, 4, 3, 2].map(revision => window.removed && revision === 2
+              ? { ...decision, revision }
+              : { ...decision, revision, worktree: 'c'.repeat(64), source: 'other-worktree', note: 'Other checkout ' + revision }),
+            analysis: { state: 'ready', ...binding, selection: 'file', generation: 'snapshot', head: null,
+              sourceDigest: 'sanitized', reused: false, omitted: 0, symbols: [], callers: [], tests: [],
+              coverage: { filesListed: 1, filesIndexed: 1, edgeAbstentions: 0, testProviderState: 'ready' } },
+          } };
+        },
+      }, { scope, activity: { subscribe: () => () => {} }, actions: {} });
+    }, { scope, binding });
+
+    await openTools(page);
+    await page.getByText('Code impact and decisions', { exact: true }).click();
+    await page.getByLabel('Repository path').fill(binding.path);
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page.getByText('Other checkout 5').waitFor();
+    assert.equal(await page.getByText('Preserve the fallback').count(), 0);
+    await page.getByRole('button', { name: 'Review decisions', exact: true }).click();
+    const queue = page.getByRole('region', { name: 'Decisions to review' });
+    await queue.getByText('Preserve the fallback').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.read), { scope, input: { ...binding, projectRevision: 5 } });
+    assert.equal(await page.getByText(/^Other checkout/).count(), 4);
+    assert.equal(await page.getByRole('group', { name: /Feedback for decision/ }).count(), 1);
+    await queue.getByRole('button', { name: 'Clear feedback' }).click();
+    await queue.getByText('No flagged decisions in this inspection.').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.vote), {
+      scope, input: { ...binding, decisionRevision: 1, feedbackRevision: 1, verdict: null },
+    });
+    assert.equal(await page.getByText('Preserve the fallback').count(), 1);
+    await page.evaluate(() => { window.changed = true; });
+    await page.getByRole('button', { name: 'Refresh decision review' }).click();
+    await page.getByText(/The review is out of date/).waitFor();
+    assert.equal(await page.getByText('Preserve the fallback').count(), 0);
+
+    // A previously visible matching revision must still be present in the worktree read.
+    await page.evaluate(() => { window.removed = true; });
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page.getByText('Preserve the fallback').waitFor();
+    await page.getByRole('button', { name: 'Review decisions', exact: true }).click();
+    await page.getByText(/The review is out of date/).waitFor();
+    assert.equal(await page.getByText('Preserve the fallback').count(), 0);
+  });

@@ -174,15 +174,10 @@ impl HookTimingSpan {
     }
 
     pub(crate) fn note_timed_out(&self, timed_out: bool) {
-        let mut state = self.state();
         if timed_out {
-            state.timed_out = Some(true);
-            merge_disposition(
-                &mut state.disposition,
-                HookDispositionTelemetry::timeout("hook_timeout"),
-            );
-        } else if state.timed_out.is_none() {
-            state.timed_out = Some(false);
+            self.note_disposition(HookDispositionTelemetry::timeout("hook_timeout"));
+        } else {
+            self.state().timed_out.get_or_insert(false);
         }
     }
 
@@ -216,7 +211,11 @@ impl HookTimingSpan {
     }
 
     pub(crate) fn note_disposition(&self, disposition: HookDispositionTelemetry) {
-        merge_disposition(&mut self.state().disposition, disposition);
+        let mut state = self.state();
+        if disposition.class == HookDispositionClass::Timeout {
+            state.timed_out = Some(true);
+        }
+        merge_disposition(&mut state.disposition, disposition);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, HookTimingState> {
@@ -345,25 +344,26 @@ fn merge_disposition(
 
 fn disposition_severity(disposition: &HookDispositionTelemetry) -> u8 {
     match disposition.class {
-        HookDispositionClass::Timeout => 6,
-        HookDispositionClass::Cancellation => 5,
-        HookDispositionClass::Transport => 4,
+        HookDispositionClass::Timeout => 7,
+        HookDispositionClass::Cancellation => 6,
+        HookDispositionClass::Transport => 5,
         HookDispositionClass::Application
             if disposition.reason_code.as_deref() == Some(STORE_RESET_REQUIRED) =>
         {
-            3
+            4
         }
         HookDispositionClass::Application
-            if disposition.reason_code.is_some()
-                || matches!(
-                    disposition.status,
-                    HostAdmissionStatus::Degraded
-                        | HostAdmissionStatus::Unavailable
-                        | HostAdmissionStatus::Backpressured
-                ) =>
+            if matches!(
+                disposition.status,
+                HostAdmissionStatus::Degraded
+                    | HostAdmissionStatus::Unavailable
+                    | HostAdmissionStatus::Backpressured
+            ) =>
         {
-            2
+            3
         }
+        // Native success also carries a reason. A later refusal still wins.
+        HookDispositionClass::Application if disposition.reason_code.is_some() => 2,
         // Typed success outranks provisional Unknown so later Supported wins.
         HookDispositionClass::Application => 1,
         HookDispositionClass::Unknown => 0,

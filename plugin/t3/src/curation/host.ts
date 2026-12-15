@@ -75,8 +75,10 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
     const storage = yield* FeatureProjectStorage;
-    const history = yield* projectDecisionHistory();
+    const history = yield* projectDecisionHistory(input.worktree);
     const decided = yield* history.read(input.path);
+    if (input.projectRevision !== undefined && input.projectRevision !== decided.revision)
+      return { state: 'stale' } as const;
     if (decided.items.length > maxFeedbackRows) return yield* invalid();
     const collectionId = decisionFeedbackCollection.localId;
     let feedbackRevision: number | undefined;
@@ -111,7 +113,8 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
     if (analysis.state === 'unavailable' || analysis.state === 'unindexed') return { state: 'unavailable' } as const;
     if (analysis.state !== 'ready' || !sameCitation(input, analysis)) return { state: 'stale' } as const;
 
-    const feedback = result.decisions.filter(item => item.source === 'matching').map(item => ({
+    const matches = result.decisions.filter(item => item.source === 'matching');
+    const feedback = matches.map(item => ({
       decisionRevision: item.revision, verdict: verdicts.get(item.revision) ?? null,
     }));
     const order = planMemory({ operation: 'curation', candidates: feedback.map(({ verdict }) => ({
@@ -125,6 +128,7 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
         ? [{ decisionRevision: item.decisionRevision, verdict: item.verdict }]
         : [];
     });
-    return { state: 'ready', feedbackRevision: currentFeedbackRevision, more: result.more, feedback, review } as const;
+    return { state: 'ready', feedbackRevision: currentFeedbackRevision, more: result.more, feedback, review,
+      ...(input.projectRevision !== undefined && { matches }) } as const;
   }),
 );

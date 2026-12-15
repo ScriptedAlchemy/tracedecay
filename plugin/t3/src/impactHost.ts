@@ -178,13 +178,14 @@ export const projectDecisionHistory = Effect.fn('TraceDecay.projectDecisionHisto
         }).pipe(Effect.provideService(FeatureServiceInvocation, invocation));
         if (cursor && page.revision !== cursor.revision)
           return yield* new FeatureProjectStorageError({ reason: 'stale' });
-        for (const record of page.records) {
+        for (const [index, record] of page.records.entries()) {
           const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
           if (item.path !== path || record.key !== decisionKey(path, item.revision)) return yield* invalid();
           if (worktree === undefined || item.worktree === worktree) items.push(item);
-          if (items.length === 4) break;
+          if (items.length === 4)
+            return { revision: page.revision, items, more: !page.complete || index + 1 < page.records.length };
         }
-        if (worktree === undefined || items.length === 4 || page.complete)
+        if (worktree === undefined || page.complete)
           return { revision: page.revision, items, more: !page.complete };
         if (!page.nextCursor || !page.records.length || page.nextCursor.afterKey === cursor?.afterKey)
           return yield* invalid();

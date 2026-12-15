@@ -234,9 +234,11 @@ declared Node-API level against the addon build. It refuses an indeterminate lib
 It checks the inventory digest, both worker files against their declarations
 and the addon header against the target. It then starts the shipped `engine.mjs`
 with `PATH=/usr/bin:/bin`, no global Git configuration and a temporary home, and
-requests symbols from a synthetic Git repository over `query-v1`. The receipt
-records the inventory, descriptor, companion pin, runtime versions and the
-verified source digest.
+queries two synthetic Git repositories concurrently over `query-v1`. The workers
+share a read-only stage and use separate homes. The receipt records the
+inventory, descriptor, companion pin, runtime versions and both verified source
+digests. The checker rejects an isolation claim without a matching peer query.
+Older receipts that omit both the claim and the peer evidence remain valid.
 
 Before publishing, check each advertised runtime against the receipts from trusted runners.
 

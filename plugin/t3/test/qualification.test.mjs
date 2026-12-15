@@ -58,6 +58,25 @@ test('only targets with a host-native receipt for their exact inventory can be a
   refused({ ...receiptFor(linux), runtime: undefined }, 'no runtime');
 });
 
+test('a receipt claiming project isolation must identify the independent peer query', () => {
+  const linux = variant('linux', 'x64', 'glibc', 'b');
+  const legacy = receiptFor(linux);
+  const peer = { operation: 'symbols', name: 'refund', path: 'src/refund.ts',
+    sourceDigest: sha256('export function refund(order: number[]) {\n  return order.length;\n}\n'), ms: 3 };
+  const isolation = { projects: 2, sharedStage: true, peer };
+  const receipt = { ...legacy, checks: [...requiredChecks, isolationCheck], isolation };
+  const check = record => requireQualified([linux], [record], 'node');
+  assert.deepEqual(check(receipt), check(legacy));
+  for (const invalid of [
+    { ...receipt, isolation: undefined },
+    { ...legacy, isolation },
+    { ...receipt, isolation: { ...isolation, projects: 1 } },
+    { ...receipt, isolation: { ...isolation, sharedStage: false } },
+    { ...receipt, isolation: { ...isolation, peer: legacy.query } },
+    { ...receipt, isolation: { ...isolation, peer: { ...peer, sourceDigest: legacy.query.sourceDigest } } },
+  ]) assert.throws(() => check(invalid), /Unqualified/);
+});
+
 const distribution = process.env.TD_QUALIFY_DISTRIBUTION;
 const pin = process.env.TD_QUALIFY_SHA256;
 

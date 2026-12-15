@@ -51,10 +51,8 @@ const fixture = 'export function checkout(cart: number[]) {\n  return total(cart
 export const expectedQuery = Object.freeze({ operation: 'symbols', name: 'checkout', path: 'src/checkout.ts', sourceDigest: sha256(fixture) });
 // A second project runs at the same time from the same staged files. Neither may see the other's symbols.
 const peerFixture = 'export function refund(order: number[]) {\n  return order.length;\n}\n';
-const projects = [
-  { ...expectedQuery, source: fixture },
-  { operation: 'symbols', name: 'refund', path: 'src/refund.ts', sourceDigest: sha256(peerFixture), source: peerFixture },
-];
+const expectedPeer = { operation: 'symbols', name: 'refund', path: 'src/refund.ts', sourceDigest: sha256(peerFixture) };
+const projects = [{ ...expectedQuery, source: fixture }, { ...expectedPeer, source: peerFixture }];
 
 async function syntheticRepository(directory, { path, source }) {
   await mkdir(join(directory, 'src'), { recursive: true });
@@ -172,6 +170,15 @@ function validRuntime(runtime) {
   return runtime.kind === 'electron' && typeof runtime.electron === 'string' && runtime.electron.length > 0;
 }
 
+const matchesQuery = (query, expected) => Object.entries(expected).every(([key, value]) => query?.[key] === value);
+
+function validIsolation({ checks, isolation }) {
+  // Receipts from before the paired smoke carry neither the claim nor the evidence.
+  if (!checks.includes(isolationCheck)) return isolation === undefined;
+  return isolation?.projects === projects.length && isolation.sharedStage === true
+    && matchesQuery(isolation.peer, expectedPeer);
+}
+
 const passes = (receipt, variant) => receipt?.format === 1 && receipt.kind === receiptKind && receipt.result === 'pass'
   && receipt.pluginId === variant.release.pluginId && receipt.releaseId === variant.release.releaseId
   && receipt.target === targetKey(variant) && receipt.inventorySha256 === variant.inventorySha256
@@ -179,9 +186,10 @@ const passes = (receipt, variant) => receipt?.format === 1 && receipt.kind === r
   && receipt.minNapi === variant.minNapi
   && validRuntime(receipt.runtime) && targetKey(receipt.runtime) === targetKey(variant)
   && workerResources(variant.release).every(file => receipt.resources?.[file.localId] === file.sha256)
-  && Object.entries(expectedQuery).every(([key, value]) => receipt.query?.[key] === value)
+  && matchesQuery(receipt.query, expectedQuery)
   && Number.isSafeInteger(receipt.runtime.napi) && receipt.runtime.napi >= variant.minNapi
-  && Array.isArray(receipt.checks) && requiredChecks.every(check => receipt.checks.includes(check));
+  && Array.isArray(receipt.checks) && requiredChecks.every(check => receipt.checks.includes(check))
+  && validIsolation(receipt);
 
 // Refuse to advertise any variant without a passing host-native receipt for its exact bytes.
 export function requireQualified(variants, receipts, runtimeKind) {

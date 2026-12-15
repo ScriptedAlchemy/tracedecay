@@ -2,7 +2,7 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { defineFeatureCommand } from '@t3tools/plugin-api/feature-domain';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { Decision } from '../impact.ts';
+import { Decision, ImpactResult } from '../core/impact.ts';
 
 const { path, worktree, digest, revision } = Decision.fields;
 const binding = { path, worktree, digest };
@@ -13,7 +13,7 @@ const receipt = Schema.Struct({ ...feedback, feedbackRevision: decisionRevision 
 const command = Schema.Struct({
   ...binding, ...feedback, feedbackRevision: revision.check(Schema.isLessThan(Number.MAX_SAFE_INTEGER)),
 });
-const review = Schema.Struct(binding);
+const review = Schema.Struct({ ...binding, projectRevision: Schema.optionalKey(revision) });
 export const maxFeedbackRows = 4;
 
 export const DecisionFeedback = Schema.Struct({ ...binding, ...receipt.fields });
@@ -42,6 +42,7 @@ export const readDecisionCuration = defineFeatureOperation({
     Schema.Struct({ state: Schema.Literals(['unavailable', 'stale']) }),
     Schema.Struct({
       state: Schema.Literal('ready'), feedbackRevision: revision, more: Schema.Boolean,
+      matches: Schema.optionalKey(ImpactResult.fields.decisions.check(Schema.isMaxLength(maxFeedbackRows))),
       feedback: Schema.Array(Schema.Struct(feedback)).check(Schema.isMaxLength(maxFeedbackRows)),
       review: Schema.Array(Schema.Struct({ decisionRevision, verdict: Schema.Literal('unhelpful') }))
         .check(Schema.isMaxLength(maxFeedbackRows)),

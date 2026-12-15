@@ -1593,7 +1593,7 @@ fn update_retires_receipt_owned_skills_and_still_refuses_foreign_entrypoints() {
     let update = codex_core_request(HostBundleLifecycleOpV1::Update);
     let mut writer = HostBundleWriterV1::open_with_lifecycle_root(
         home.path(),
-        &resolved_host_bundle_lifecycle_root(profile.data_dir()),
+        resolved_host_bundle_lifecycle_root(profile.data_dir()),
     )
     .unwrap();
     let preview = HostComponentSetTransactionV1::new(&mut writer)
