@@ -1,4 +1,4 @@
-import type { Ref } from 'react';
+import { useRef, type Ref } from 'react';
 import { actorLabel, type Actor, type FileObservation } from '../model.ts';
 import { activities, occupations } from './activity.ts';
 import { homeFor, houseNames, neighbors, lineCounts } from './history.ts';
@@ -29,6 +29,7 @@ export function Doorstep({
   inspect?: ((actor: Actor, path: string) => void) | undefined;
   stale: boolean;
 }) {
+  const slider = useRef<HTMLInputElement>(null);
   const { actor } = row;
   const home = count === history.length && row.home ? row.home : homeFor(actor, history.slice(0, count));
   const file = history[count - 1];
@@ -72,7 +73,10 @@ export function Doorstep({
             <label>
               House history · {count}/{history.length}
               <input
+                ref={slider}
                 type="range"
+                aria-label="House history"
+                aria-valuetext={file ? `${count} of ${history.length}, ${file.path}` : 'Before the first available record'}
                 min={0}
                 max={history.length}
                 value={count}
@@ -80,7 +84,13 @@ export function Doorstep({
               />
             </label>
             {!current && (
-              <button type="button" onClick={() => seek(history.length)}>
+              <button
+                type="button"
+                onClick={() => {
+                  seek(history.length);
+                  slider.current?.focus({ preventScroll: true });
+                }}
+              >
                 Latest
               </button>
             )}

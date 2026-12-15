@@ -1,4 +1,4 @@
-import { MathUtils } from 'three';
+import { CatmullRomCurve3, MathUtils, Vector3 } from 'three';
 
 export const river = { left: 2.25, right: 10.45, crossing: -7.7, width: 2.12, water: -0.65 };
 export const stairs = { first: 10.6, depth: 0.34, nosing: 0.0115, height: 0.143, count: 12 };
@@ -7,6 +7,24 @@ export const hallLanding = 3.1;
 export const upper = { x: -6.35, first: 17.4, count: 16 };
 export const summit = terrace + stairs.height * upper.count;
 export const plaza = upper.first + upper.count * stairs.depth;
+
+// The same spline sets the walking direction, cobbled ribbon and border stones.
+export const millSteps = -11.65;
+export const millLane = new CatmullRomCurve3([
+  new Vector3(), new Vector3(-.34, 0, 2.6), new Vector3(-2.7, 0, 4.18),
+  new Vector3(-6.1, 0, 4.36), new Vector3(-9.2, 0, 3.15),
+  new Vector3(-11.85, 0, .48), new Vector3(-12.35, 0, -2.68),
+  new Vector3(-11.1, 0, -6.4), new Vector3(millSteps, 0, -stairs.first),
+  new Vector3(millSteps, 0, -stairs.first - stairs.depth * stairs.count),
+  new Vector3(millSteps, 0, -upper.first), new Vector3(millSteps, 0, -plaza),
+  new Vector3(-10.9, 0, -24.5),
+]);
+
+// Align the arc-length samples with every knot, including the first riser.
+const samplesPerSpan = 32;
+millLane.arcLengthDivisions = samplesPerSpan * (millLane.points.length - 1);
+const firstRiser = millLane.points.findIndex(point => point.z === -stairs.first);
+export const millPavingLength = millLane.getLengths()[firstRiser * samplesPerSpan]!;
 
 // Three courses of the east parapet open onto a flush timber apron.
 export const landing = { edge: 8.15, center: 3.46, half: 2.16, opening: 0.81 };

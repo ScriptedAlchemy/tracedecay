@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import type { TravelPlace } from '../model.ts';
 import type { WorldMap } from './worldmap.ts';
 import { working, type Resident } from './residents.ts';
 import { warningLabel, type Review } from './CandidateReview.tsx';
@@ -8,6 +9,7 @@ import type { Plot } from './useSurvey.ts';
 import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, walkCourse, type Journey, type Street } from './threadTravel.ts';
+import type { useRegionWalk } from './RegionWalk.tsx';
 import type { useThreadTravel } from './useThreadTravel.ts';
 import { walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
@@ -43,9 +45,11 @@ type GuidedProps = {
     requests?: ReactNode;
     journey?: Journey | undefined;
     rememberGate?: ((path: string, pose: WalkPose, route: RoadBounds) => void) | undefined;
+    region?: ReturnType<typeof useRegionWalk>;
+    enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
     graph: WorldMap;
-    symbols: (path?: string) => ReactNode;
+    symbols: (path?: string, road?: string, atGate?: boolean) => ReactNode;
     guide: (from: string, to: string) => { path: string; fork: number } | undefined;
     gate: (key: string, resident: Resident | undefined, guide: (path: string) => void) => ReactNode;
     arrive: (id: string) => void;
@@ -82,14 +86,21 @@ export function GuidedWalk({
   }, [guide, destination]);
   const { follow, journey } = village;
   const warning = review.plots.size ? plots.find(plot => plot.entry && review.plots.has(plot.entry.path)) : undefined;
-  const course = follow?.course;
+  const region = village.region;
+  const driver = region?.course ? region : follow;
+  const course = driver?.course;
   const rememberGate = useRef(village.rememberGate);
   useLayoutEffect(() => { rememberGate.current = village.rememberGate; });
-  const tracking = useRef(follow);
-  useLayoutEffect(() => { tracking.current = follow; });
+  const tracking = useRef(driver);
+  const passage = useRef(village.enterRegion);
+  useLayoutEffect(() => { passage.current = village.enterRegion; });
+  const walking = useRef(region);
+  useLayoutEffect(() => { tracking.current = driver; walking.current = region; });
   const motion = useRef<{ course: NonNullable<typeof course>; sample: NonNullable<ReturnType<typeof walkCourse>>;
     elapsed: number } | undefined>(undefined);
   const interrupt = useRef<() => void>(() => {});
+  // Interrupting a course replaces the frame effect while the pointer is still captured.
+  const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const keys = useRef(new Map<string, Set<string | number>>());
   const visible = useRef(true);
 
@@ -124,7 +135,7 @@ export function GuidedWalk({
       target.closest('.td-town')?.contains(document.activeElement)
     )
       target.focus({ preventScroll: true });
-  }, [bookmark, journey?.switched]);
+  }, [bookmark, journey?.switched, region?.course]);
   useLayoutEffect(() => {
     const target = root.current!;
     const doc = target.ownerDocument;
@@ -188,10 +199,8 @@ export function GuidedWalk({
         shown = key;
       }
     }
-    let pointer: number | undefined;
-    let x = 0, y = 0;
     function grab(event: PointerEvent) {
-      if (event.target !== target || event.button !== 0 || pointer !== undefined) return;
+      if (event.target !== target || event.button !== 0 || drag.current) return;
       const panel = target.querySelector<HTMLElement>('.td-symbols');
       if (panel) {
         panel.focus({ preventScroll: true });
@@ -199,17 +208,16 @@ export function GuidedWalk({
       }
       interrupt.current();
       target.setPointerCapture(event.pointerId);
-      pointer = event.pointerId;
-      x = event.clientX;
-      y = event.clientY;
+      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
     }
     function turn(event: PointerEvent) {
-      if (pointer === undefined || event.pointerId !== pointer) return;
+      const pointer = drag.current;
+      if (!pointer || event.pointerId !== pointer.id) return;
       const prior = bookmark.look ?? { yaw: 0, pitch: 0 };
-      const yaw = prior.yaw - (event.clientX - x) * 0.004;
-      const pitch = prior.pitch + (event.clientY - y) * 0.002;
-      x = event.clientX;
-      y = event.clientY;
+      const yaw = prior.yaw - (event.clientX - pointer.x) * 0.004;
+      const pitch = prior.pitch + (event.clientY - pointer.y) * 0.002;
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
       bookmark.look = {
         ...prior,
         yaw: Math.max(-0.63, Math.min(0.63, yaw)),
@@ -218,9 +226,29 @@ export function GuidedWalk({
       paint();
     }
     function release(event: PointerEvent) {
-      if (event.pointerId === pointer) pointer = undefined;
+      if (event.pointerId === drag.current?.id) drag.current = undefined;
+    }
+    // A brief stop leaves time to read the sign or release forward at the gate.
+    // Continuing on foot may survey a street, but never changes the host workspace.
+    let hold: number | undefined;
+    function cancelHold() {
+      win.clearTimeout(hold);
+      hold = undefined;
+    }
+    function continueThroughGate() {
+      if (!passage.current?.(road.path)) return;
+      hold = win.setTimeout(() => {
+        hold = undefined;
+        if (pressed.size !== 1 || !pressed.has('ArrowUp') || doc.hidden ||
+            !visible.current || !target.contains(doc.activeElement)) return;
+        const door = passage.current?.(road.path);
+        if (!door || !walking.current) return;
+        stop();
+        void walking.current.enter(door.project, door.directory);
+      }, 650);
     }
     function cancelFrame() {
+      cancelHold();
       if (frame !== undefined) win.cancelAnimationFrame(frame);
       frame = undefined;
     }
@@ -231,7 +259,7 @@ export function GuidedWalk({
       if (target.isConnected) paint();
     }
     function suspend() {
-      pointer = undefined;
+      drag.current = undefined;
       stop();
       pause(true);
     }
@@ -248,8 +276,14 @@ export function GuidedWalk({
       }
       const forward = Number(pressed.has('ArrowUp')) - Number(pressed.has('ArrowDown'));
       const right = Number(pressed.has('ArrowRight')) - Number(pressed.has('ArrowLeft'));
-      const next = advance(road, pose, forward, right, (now - last) / 1000);
+      // Walk a slow frame in short steps so each one observes the railings.
+      // Drop older time after a stall and paint only the resulting pose.
+      let next = pose;
+      for (let ms = Math.min(320, now - last); ms > 0; ms -= 80) {
+        next = advance(road, next, forward, right, ms / 1000);
+      }
       last = now;
+      if (forward > 0 && !right && next.distance === road.length) continueThroughGate();
       if (next === pose) return;
       phase += Math.hypot(next.distance - pose.distance, next.side - pose.side) * 135;
       const turn = turnAt.current;
@@ -277,10 +311,12 @@ export function GuidedWalk({
       travelFrame = undefined;
     }
     interrupt.current = () => {
+      cancelHold();
       bookmark.manual = true;
       cancelTravel();
       motion.current = undefined;
-      tracking.current?.cancel();
+      walking.current?.cancel();
+      if (tracking.current !== walking.current) tracking.current?.cancel();
     };
     switchView.current = (view) => {
       interrupt.current();
@@ -317,6 +353,7 @@ export function GuidedWalk({
     move.current = (key, down, source = -1) => {
       if (!down) {
         if (!releaseKey(key, source)) return;
+        if (key === 'ArrowUp') cancelHold();
         if (!pressed.size) stop();
         else if (frame === undefined) {
           last = win.performance.now();
@@ -397,6 +434,7 @@ export function GuidedWalk({
     }
     target.addEventListener('pointerdown', grab);
     target.addEventListener('pointermove', turn);
+    target.addEventListener('pointercancel', release);
     target.addEventListener('lostpointercapture', release);
     suspendWalk.current = suspend;
     return () => {
@@ -404,6 +442,7 @@ export function GuidedWalk({
       cancelTravel();
       target.removeEventListener('pointerdown', grab);
       target.removeEventListener('pointermove', turn);
+      target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
   }, [start, graphics, bookmark, course, journey]);
@@ -445,7 +484,8 @@ export function GuidedWalk({
       aria-label="Walk Bramblewick"
       tabIndex={0}
       data-zone={view.zone}
-      data-follow={follow?.phase}
+      data-follow={region?.course ? 'walking' : follow?.phase}
+      data-road={view.path}
       onClickCapture={e => {
         if (follow && (e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
           interrupt.current();
@@ -469,9 +509,17 @@ export function GuidedWalk({
           event.preventDefault();
           event.stopPropagation();
           exit();
-        } else if (event.key === 'Enter' && event.target === event.currentTarget && canVisit) {
-          event.preventDefault();
-          visit(selected);
+        } else if (event.key === 'Enter' && !event.repeat && event.target === event.currentTarget) {
+          if (canVisit) {
+            event.preventDefault();
+            visit(selected);
+          } else if (!course && !view.camera && view.zone === 'Gate' && region) {
+            const door = village.enterRegion?.(view.path);
+            if (!door) return;
+            event.preventDefault();
+            interrupt.current();
+            void region.enter(door.project, door.directory);
+          }
         }
       }}
       onKeyUp={(event) => {
@@ -484,7 +532,7 @@ export function GuidedWalk({
         }
       }}
     >
-      {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined)}
+      {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined, view.path, view.zone === 'Gate')}
       <div className="td-walk-sign" role="status">
         Bramblewick
         {view.zone === square ? (
@@ -509,6 +557,24 @@ export function GuidedWalk({
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
         </div>}
+        {region?.course && <div className="td-coast-pages">
+          <button type="button" onClick={() => interrupt.current()}>Stop walking</button>
+        </div>}
+        {region && village.projects && !course && !view.camera && view.zone === 'Gate' && (
+          <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
+            <select aria-label="Walk to another door" value="" onChange={event => {
+              const path = event.currentTarget.value;
+              if (!path) return;
+              interrupt.current();
+              root.current?.focus({ preventScroll: true });
+              region.go(path);
+            }}>
+              <option value="">Choose a door</option>
+              {plots.filter(plot => plot.key !== view.path).map(plot =>
+                <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
+            </select>
+          </label>
+        )}
         {view.zone === square && village.navigation}
         {view.zone === square && warning && <div className="td-coast-pages">
           <button type="button" onClick={() => jump.current(true, warning.key)}>Find warning</button>
@@ -566,12 +632,18 @@ export function GuidedWalk({
                 if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
                 if (event.key !== ' ' && event.key !== 'Enter') return;
                 event.preventDefault();
-                if (!event.repeat) move.current(key, true, event.code || event.key);
+                if (!event.repeat) move.current(key, true, `button:${event.code || event.key}`);
               }}
               onKeyUp={(event) => {
                 if (event.key !== ' ' && event.key !== 'Enter') return;
                 event.preventDefault();
-                move.current(key, false, event.code || event.key);
+                move.current(key, false, `button:${event.code || event.key}`);
+              }}
+              onBlur={() => {
+                // After tabbing within the walk, keyup goes to the new control.
+                for (const source of keys.current.get(key) ?? []) {
+                  if (typeof source === 'string' && source.startsWith('button:')) move.current(key, false, source);
+                }
               }}
               onClick={(event) => {
                 if (event.detail !== 0) return;
@@ -585,7 +657,8 @@ export function GuidedWalk({
           ))}
         </div>
         <div className="td-walk-hint">
-          {destination ? '↓ Take the turning · ↑ Continue' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
+          {destination ? '↓ Take the turning · ↑ Continue' : view.zone === 'Gate' && village.enterRegion?.(view.path)
+            ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>
         <div className="td-walk-views" role="group" aria-label="Viewpoints">
           {(['harbor', 'overlook'] as const).map((camera) => (

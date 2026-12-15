@@ -9,6 +9,7 @@ import * as terrain from './landscape.ts';
 import { mountWorld } from './world.ts';
 
 const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; camera: T.Camera }>());
+let adapter: string | undefined;
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof T>();
@@ -22,7 +23,11 @@ vi.mock('three', async (importOriginal) => {
       constructor({ canvas }: { canvas: HTMLCanvasElement }) {
         this.canvas = canvas;
       }
-      getContext = () => ({ fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync() {} });
+      getContext = () => ({
+        getExtension: () => adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
+        getParameter: () => adapter,
+        fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync() {},
+      });
       setPixelRatio() {}
       setSize() {}
       render(scene: T.Scene, camera: T.Camera) {
@@ -62,6 +67,7 @@ let hidden = false;
 const mounted: { close(): void }[] = [];
 
 beforeEach(() => {
+  adapter = undefined;
   now = 0;
   frames = [];
   hidden = false;
@@ -193,6 +199,55 @@ it('leaves room for input after a slow draw and resumes with the latest activity
   step();
   expect(subject.stations).toContain('test');
   expect(subject.stations).not.toContain('file_search');
+});
+
+it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer)'])('keeps the full street view on %s', name => {
+  adapter = name;
+  const { scene } = world(lead());
+  const redraw = vi.fn();
+  const view = scene.streets(redraw);
+  expect(view.singlePass).toBe(false);
+  expect(view.renderer.shadowMap.enabled).toBe(true);
+  view.wake();
+  step();
+  expect(redraw).toHaveBeenCalledOnce();
+  step();
+  expect(frames).toHaveLength(0);
+  now += 1000;
+  view.wake();
+  step();
+  expect(redraw).toHaveBeenCalledTimes(2);
+});
+
+it('allows input between slow software frames and coalesces pending street draws', () => {
+  adapter = 'ANGLE (Google, Vulkan 1.3 (SwiftShader Device (Subzero)))';
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const { scene } = world(lead());
+  const redraw = vi.fn();
+  const view = scene.streets(redraw);
+  expect(view.singlePass).toBe(true);
+  expect(view.renderer.shadowMap.enabled).toBe(false);
+  view.wake();
+  step();
+  // Asset preparation consumes 200 ms after the frame timestamp is taken.
+  clock.mockReturnValueOnce(now + frameMs + 200);
+  step();
+  now += 200 - frameMs;
+  step();
+  expect(redraw).not.toHaveBeenCalled();
+  step();
+  expect(redraw).toHaveBeenCalledOnce();
+  now += 1000;
+  view.wake();
+  step();
+  view.wake();
+  expect(redraw).toHaveBeenCalledOnce();
+  step(3);
+  expect(redraw).toHaveBeenCalledTimes(2);
+  view.release();
+  step(2);
+  expect(redraw).toHaveBeenCalledTimes(2);
+  expect(view.renderer.shadowMap.enabled).toBe(false);
 });
 
 it('keeps simultaneous stations visible and holds a repeated edit at its own station', () => {
@@ -429,6 +484,10 @@ it('keeps district and street picks on occupied lots across the same resident la
     expect(lantern.parent!.getWorldPosition(new T.Vector3())).toEqual(centers[lot]);
     const point = lantern.getWorldPosition(new T.Vector3()).project(camera);
     const tap = { pointerId: 1, button: 0, clientX: (1 + point.x) * 400, clientY: (1 - point.y) * 300 };
+    const calls = walk.mock.calls.length;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { ...tap, clientX: tap.clientX + 30 }));
+    canvas.dispatchEvent(new PointerEvent('pointerup', tap));
+    expect(walk).toHaveBeenCalledTimes(calls);
     canvas.dispatchEvent(new PointerEvent('pointerdown', tap));
     canvas.dispatchEvent(new PointerEvent('pointerup', tap));
   }

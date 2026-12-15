@@ -5,7 +5,7 @@ import { ball, box, disc, group, point, shape } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { loadingDock } from './springPier.ts';
 import { archBridge } from './springBridge.ts';
-import { bank, deck, landing, quay, river, plunge, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
+import { millLane, millPavingLength, millSteps, bank, deck, landing, quay, river, plunge, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
 import { finishSurface } from './surfaces.ts';
 
 const dressed = new RoundedBoxGeometry(1, 1, 1, 1, 0.083);
@@ -252,7 +252,7 @@ function stairFlight(parent: T.Group, tint: () => string, { first, count }: Pick
   for (let i = 0; i < count; i++) {
     const z = -first - (i + 0.5) * stairs.depth;
     const y = (i + 1) * stairs.height;
-    box(parent, '#907261', 0, y / 2 - 0.05, z, 2.36, y, stairs.depth);
+    shape(parent, new T.BoxGeometry(2.36, y, stairs.depth + 2 * stairs.nosing), '#907261', 0, y / 2 - 0.015, z);
     for (let j = -2; j <= 2; j++)
       stone(parent, j % 2 ? '#cbad92' : '#d9c2a8', j * 0.474, y - 0.08, z, 0.47, 0.16, stairs.depth + 2 * stairs.nosing);
     // A dark joint under the lip keeps the risers legible from the street.
@@ -289,9 +289,57 @@ export function hallStairs(parent: T.Group, tint: () => string) {
   }
 }
 
+function millApproach(parent: T.Group, paved: T.Material, tint: () => string) {
+  const lane = group(parent);
+  lane.name = 'mill-approach';
+  const length = millLane.getLength();
+  const points: number[] = [], uv: number[] = [], faces: number[] = [];
+  const segments = 88;
+  // End the ribbon underneath the first nosing. The near end overlaps
+  // the level market paving, with matching world-space cobblestone UVs.
+  const stop = millPavingLength;
+  const start = 6;
+  for (let i = 0; i <= segments; i++) {
+    const d = T.MathUtils.lerp(start, stop + .2, i / segments);
+    const center = millLane.getPointAt(d / length);
+    const tangent = millLane.getTangentAt(d / length);
+    for (const side of [-1, 1]) {
+      const x = center.x - tangent.z * side * 1.18;
+      const z = center.z + tangent.x * side * 1.18;
+      points.push(x, .006, z);
+      uv.push((x + 10) / 20, (6 - z) / 32);
+      if (i % 3 === 0 && d > 9 && d < stop - .32) {
+        const curb = stone(lane, tint(), x, .026, z, .19, .13, .56);
+        curb.rotation.y = Math.atan2(tangent.x, tangent.z);
+        if (i % 18 === 0) glowPost(lane, x, .09, z, .78);
+      }
+    }
+    const j = 2 * i;
+    if (i) faces.push(j - 2, j - 1, j, j, j - 1, j + 1);
+  }
+  const strip = new T.BufferGeometry();
+  strip.setAttribute('position', new T.Float32BufferAttribute(points, 3));
+  strip.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  strip.setIndex(faces);
+  strip.computeVertexNormals();
+  shape(lane, strip, paved, 0, 0, 0);
+  stairFlight(group(lane, millSteps, 0, 0), tint, stairs);
+  const foot = stairs.first + stairs.depth * stairs.count;
+  const depth = upper.first - foot;
+  // Continue the hall terrace west beneath the landing and planted upper flight.
+  box(lane, '#927865', -11.3, terrace / 2 - .08, -(foot + plaza) / 2, 5.4, terrace, plaza - foot);
+  box(lane, '#759042', -11.3, terrace - .045, -(foot + plaza) / 2, 5.4, .09, plaza - foot);
+  for (let i = 0; i < 5; i++) {
+    const z = -foot - (i + .5) * depth / 5;
+    stone(lane, coping, millSteps, terrace - .08, z, 2.82, .16, depth / 5 + .01);
+  }
+  stairFlight(group(lane, millSteps, terrace, 0), tint, upper);
+}
+
 export function upperSteps(parent: T.Group, seed: number, paved: T.Material) {
   const random = brush(seed);
   const tint = () => stones[Math.floor(random() * stones.length)]!;
+  millApproach(parent, paved, tint);
   stairFlight(group(parent, upper.x, terrace, 0), tint, upper);
   shape(parent, new T.BoxGeometry(11, summit + 0.99, 7), '#8a7265', -8.5, (summit - 1) / 2 - 0.005, -plaza - 3.5);
   {
@@ -302,7 +350,7 @@ export function upperSteps(parent: T.Group, seed: number, paved: T.Material) {
   }
   for (let row = 0; row < 15; row++) for (let col = 0; col < 14; col++) {
     const x = -13.66 + col * 0.776 + (row % 2) * 0.22;
-    if (Math.abs(x - upper.x) < 1.62) continue;
+    if (Math.min(Math.abs(x - upper.x), Math.abs(x - millSteps)) < 1.62) continue;
     stone(parent, tint(), x, summit - 0.145 - row * 0.29, -plaza, 0.777, 0.29, 0.36);
     if (!row) stone(parent, coping, x, summit + 0.07, -plaza, 0.78, 0.14, 0.45);
   }
@@ -317,7 +365,7 @@ export function springBridge(parent: T.Group, seed: number) {
     for (const side of [-1, 1]) glowPost(bridge, x, deck(x) + 0.09, side * river.width / 2, 1.04);
 }
 
-export function canal() {
+export function canal(reflections = true) {
   const water = new Reflector(new T.PlaneGeometry(64, 78), {
     textureWidth: 640, textureHeight: 384, multisample: 0,
     shader: {
@@ -363,16 +411,19 @@ export function canal() {
           vec3 n=normalize(vec3(-w.x,1.,w.y));
           vec3 v=normalize(cameraPosition-world);
           float facing=max(dot(v,n),0.);
-          float fresnel=mix(.3,.78,pow(1.-facing,3.));
-          vec2 uv=projection.xy/projection.w+vec2(n.x*.035,n.z*.09);
-          vec3 reflection=texture2D(tDiffuse,uv).rgb*vec3(.58,.82,1.);
           float swell=.5+.5*sin(plane.x*.21+sin(plane.y*.13)*2.)*sin(plane.y*.17+1.1);
           vec3 deep=mix(vec3(.004,.05,.13),vec3(.017,.18,.27),swell);
           vec3 body=mix(deep,vec3(.035,.29,.45),smoothstep(.1,.75,1.-facing));
           float crest=w.z/.04;
           body=mix(body*.72,body+vec3(.04,.17,.25),smoothstep(-.6,.85,crest+dot(n.xz,v.xz)*2.5));
-          float distanceFade=smoothstep(24.,43.,length(cameraPosition-world));
-          vec3 rgb=mix(body,reflection,fresnel*(1.-.73*distanceFade));
+          vec3 rgb=body;
+          #ifndef SINGLE_PASS
+            float fresnel=mix(.3,.78,pow(1.-facing,3.));
+            vec2 uv=projection.xy/projection.w+vec2(n.x*.035,n.z*.09);
+            vec3 reflection=texture2D(tDiffuse,uv).rgb*vec3(.58,.82,1.);
+            float distanceFade=smoothstep(24.,43.,length(cameraPosition-world));
+            rgb=mix(body,reflection,fresnel*(1.-.73*distanceFade));
+          #endif
           vec3 sun=normalize(vec3(15.,11.,2.));
           float glint=pow(max(dot(n,normalize(v+sun)),0.),260.)*2.;
           float sparkle=smoothstep(.88,1.,crest)*pow(max(dot(reflect(-v,n),normalize(vec3(sun.x,4.,sun.z))),0.),12.);
@@ -392,6 +443,11 @@ export function canal() {
         }`,
     },
   });
+  if (!reflections) {
+    // Reflector draws the entire scene again from the mirrored camera.
+    water.onBeforeRender = () => {};
+    (water.material as T.ShaderMaterial).defines.SINGLE_PASS = 1;
+  }
   water.rotation.x = -Math.PI / 2;
   water.position.set(3, river.water, -19);
   return water;
