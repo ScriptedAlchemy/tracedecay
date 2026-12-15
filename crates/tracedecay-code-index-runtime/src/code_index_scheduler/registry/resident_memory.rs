@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-pub use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 #[cfg(any(test, feature = "test-helpers"))]
 use tracedecay_process_resources::resident_memory::{
     DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, RESIDENT_OWNER_IDLE_WINDOW_V1,
     ResidentMemoryPressureV1,
 };
-use tracedecay_process_resources::resident_memory::{ResidentOwnersV1, process_resident_owners_v1};
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, ResidentOwnersV1, process_resident_owners_v1,
+};
 
 use super::CodeIndexSchedulerRegistryV1;
 

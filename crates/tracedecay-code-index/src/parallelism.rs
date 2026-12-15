@@ -16,7 +16,7 @@ use tracedecay_domain::configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
 };
 use tracedecay_domain::process_heap::collect_calling_thread_allocator_v1;
-pub use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 
 /// Operator override for the indexing width. It has higher precedence than
 /// the profile setting and must be a positive `u16`.

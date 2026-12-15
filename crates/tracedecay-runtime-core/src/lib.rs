@@ -1,13 +1,13 @@
 //! `TraceDecay` runtime kernel.
 //!
 //! This crate provides shared runtime services: cancellation and task ownership,
-//! process and profile leases, resource accounting (resident memory, background CPU),
+//! process and profile leases,
 //! the storage layout and store-identity resolver with the repository and
 //! worktree reads it depends on, the `SQLite` database facade with its
 //! migrations and read snapshots, and the per-shard runtime registry.
 //!
-//! The daemon and in-process index share memory and CPU accounting through
-//! the re-exported `tracedecay-process-resources` modules.
+//! The daemon and in-process index use `tracedecay-process-resources`
+//! directly for shared memory and CPU accounting.
 //!
 //! ## Dependent crates
 //!
