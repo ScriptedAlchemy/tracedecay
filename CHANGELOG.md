@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.140](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.139...v1.0.0-beta.140) (2026-12-15)
+
+
+### Bug Fixes
+
+* **analysis:** keep data and constants out of dead code ([#5272](https://github.com/ScriptedAlchemy/tracedecay/issues/5272)) ([2dd661f](https://github.com/ScriptedAlchemy/tracedecay/commit/2dd661f845374fcbbd9a55cb4f69692db0d844c8))
+* **daemon:** bound late readiness by process identity ([#5273](https://github.com/ScriptedAlchemy/tracedecay/issues/5273)) ([c1fed23](https://github.com/ScriptedAlchemy/tracedecay/commit/c1fed23e44af971c1a9aaac48dfcfe6194ba2083))
+* **daemon:** refresh advisory scope before serving feedback ([#5274](https://github.com/ScriptedAlchemy/tracedecay/issues/5274)) ([b6c3194](https://github.com/ScriptedAlchemy/tracedecay/commit/b6c31947efe6fd517ea56c8dcdf2414efb6be9e3))
+* **deps:** update dependency @openai/mcp-extensions to ^0.3.0 ([#5313](https://github.com/ScriptedAlchemy/tracedecay/issues/5313)) ([e3a3099](https://github.com/ScriptedAlchemy/tracedecay/commit/e3a30995db6af2d06bfa0a16082476c6c36b0451))
+* **hermes:** scope fact actions and preserve session retrieval ([#5262](https://github.com/ScriptedAlchemy/tracedecay/issues/5262)) ([42ae0f0](https://github.com/ScriptedAlchemy/tracedecay/commit/42ae0f055e77bedd3d7742aea0d5cdd76cb0badd))
+* **hooks:** run the pre-commit hook under macOS bash 3.2 ([#5300](https://github.com/ScriptedAlchemy/tracedecay/issues/5300)) ([111d047](https://github.com/ScriptedAlchemy/tracedecay/commit/111d04705920f11d779129ecd7a34f0e1d2e6e2e))
+* **index:** release parked graph owners when readers finish ([#5276](https://github.com/ScriptedAlchemy/tracedecay/issues/5276)) ([dda3588](https://github.com/ScriptedAlchemy/tracedecay/commit/dda358894ae30bbd3c6f929846241433058d813c))
+* **mcp:** bound project discovery across concurrent callers ([#5275](https://github.com/ScriptedAlchemy/tracedecay/issues/5275)) ([e06c88d](https://github.com/ScriptedAlchemy/tracedecay/commit/e06c88d4b2f903c187385c7e975fd4f3c393a25a))
+* **storage:** preserve profile history when removing retired tables ([#5278](https://github.com/ScriptedAlchemy/tracedecay/issues/5278)) ([50910e2](https://github.com/ScriptedAlchemy/tracedecay/commit/50910e2cc8a04b7247448624070ae095ff9c3f0d))
+
 ## [1.0.0-beta.139](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.138...v1.0.0-beta.139) (2026-12-13)
 
 
