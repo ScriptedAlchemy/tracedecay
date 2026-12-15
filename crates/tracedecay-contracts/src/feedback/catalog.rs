@@ -51,6 +51,7 @@ struct FeedbackSurfaceSpec {
     use_case: &'static str,
     request_schema: &'static str,
     result_schema: &'static str,
+    result_revision: u32,
     operation: &'static str,
     summary: &'static str,
     description: &'static str,
@@ -108,6 +109,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: FEEDBACK_DIAGNOSTICS_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.diagnostics.request",
         result_schema: "schema.application.feedback.diagnostics.result",
+        result_revision: 1,
         operation: "feedback_diagnostics",
         summary: "Read feedback diagnostics",
         description: "Read the canonical completed feedback cycle for the authorized branch head.",
@@ -120,6 +122,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: FEEDBACK_GET_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.get.request",
         result_schema: "schema.application.feedback.get.result",
+        result_revision: 2,
         operation: "feedback_get",
         summary: "Get a feedback finding",
         description: "Fetch one authorized feedback finding by durable identity.",
@@ -132,6 +135,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: FEEDBACK_EXPAND_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.expand.request",
         result_schema: "schema.application.feedback.expand.result",
+        result_revision: 2,
         operation: "feedback_expand",
         summary: "Expand feedback evidence",
         description: "Expand authorized anchors and evidence for one feedback finding.",
@@ -144,6 +148,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: FEEDBACK_LIST_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.list.request",
         result_schema: "schema.application.feedback.list.result",
+        result_revision: 2,
         operation: "feedback_list",
         summary: "List feedback findings",
         description: "List authorized feedback findings with stable cursors.",
@@ -156,6 +161,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: "use-case.application.feedback.impact",
         request_schema: "schema.application.feedback.impact.request",
         result_schema: "schema.application.feedback.impact.result",
+        result_revision: 1,
         operation: "feedback_impact",
         summary: "Read feedback impact",
         description: "Project the canonical impact and affected-test state from an authorized completed feedback cycle.",
@@ -168,6 +174,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: "use-case.application.feedback.affected-tests",
         request_schema: "schema.application.feedback.affected-tests.request",
         result_schema: "schema.application.feedback.affected-tests.result",
+        result_revision: 1,
         operation: "affected_tests",
         summary: "Read affected tests",
         description: "Project affected-test state from an authorized completed feedback cycle.",
@@ -180,6 +187,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: "use-case.application.feedback.test-results",
         request_schema: "schema.application.feedback.test-results.request",
         result_schema: "schema.application.feedback.test-results.result",
+        result_revision: 1,
         operation: "test_results",
         summary: "Read recent test results",
         description: "Read the latest daemon-retained managed test result for the admitted project root.",
@@ -192,6 +200,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: ADVISORY_CYCLE_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.advisory-cycle.request",
         result_schema: "schema.application.feedback.advisory-cycle.result",
+        result_revision: 1,
         operation: "feedback_advisory_cycle",
         summary: "Run the advisory feedback cycle",
         description: "Run one authorized four-pillar feedback cycle and return a daemon-minted canonical read handle.",
@@ -204,6 +213,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: GITHUB_REVIEW_INGEST_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.github-review-ingest.request",
         result_schema: "schema.application.feedback.github-review-ingest.result",
+        result_revision: 1,
         operation: "github_review_ingest",
         summary: "Ingest existing GitHub review evidence",
         description: "Contribute allowlisted existing GitHub review comments and threads to feedback_advisory_cycle without an independent write or orchestration path.",
@@ -216,6 +226,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: CI_FAILURE_LOCALIZE_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.ci-failure-localize.request",
         result_schema: "schema.application.feedback.ci-failure-localize.result",
+        result_revision: 1,
         operation: "ci_failure_localize",
         summary: "Localize a reported CI failure",
         description: "Contribute anchored CI localization to feedback_advisory_cycle without running CI or exposing an independent orchestration path.",
@@ -228,6 +239,7 @@ const FEEDBACK_SPECS: [FeedbackSurfaceSpec; 11] = [
         use_case: PROXIMITY_USE_CASE_ID_V1,
         request_schema: "schema.application.feedback.proximity.request",
         result_schema: "schema.application.feedback.proximity.result",
+        result_revision: 1,
         operation: "feedback_proximity",
         summary: "Inspect advisory concurrent-work proximity",
         description: "Contribute immediate or configured-threshold proximity evidence to feedback_advisory_cycle without locks, scheduling, continuation, or an independent orchestration path.",
@@ -406,8 +418,8 @@ fn capability(
                 spec.description,
                 vec![spec.example.to_owned()],
             )?,
-            request_schema: schema(spec.request_schema)?,
-            result_schema: schema(spec.result_schema)?,
+            request_schema: schema(spec.request_schema, 1)?,
+            result_schema: schema(spec.result_schema, spec.result_revision)?,
             effect: EffectClass::Read,
             scope: ScopeRequirement::new(vec![ScopeDimension::Project, ScopeDimension::Branch])?,
             denied_disclosure: DeniedDisclosurePolicy::Indistinguishable,
@@ -462,7 +474,7 @@ fn capability(
 fn handler_descriptor(
     spec: &FeedbackSurfaceSpec,
 ) -> Result<ApplicationHandlerDescriptor, ApplicationContractError> {
-    let result_schema = schema(spec.result_schema)?;
+    let result_schema = schema(spec.result_schema, spec.result_revision)?;
     ApplicationHandlerDescriptor::for_catalog_operation(
         spec.operation,
         if spec.operation == "test_results" {
@@ -471,7 +483,7 @@ fn handler_descriptor(
             "service.application.feedback"
         },
         application_operation(spec)?,
-        schema(spec.request_schema)?,
+        schema(spec.request_schema, 1)?,
         result_schema,
     )
 }
@@ -479,7 +491,7 @@ fn handler_descriptor(
 fn application_operation(
     spec: &FeedbackSurfaceSpec,
 ) -> Result<ApplicationOperation, ApplicationContractError> {
-    let result_schema = schema(spec.result_schema)?;
+    let result_schema = schema(spec.result_schema, spec.result_revision)?;
     Ok(ApplicationOperation::new(
         CapabilityId::new(spec.capability)?,
         UseCaseId::new(spec.use_case)?,
@@ -488,8 +500,8 @@ fn application_operation(
     ))
 }
 
-fn schema(id: &str) -> Result<SchemaRef, ApplicationContractError> {
-    Ok(SchemaRef::new(SchemaId::new(id)?, 1)?)
+fn schema(id: &str, revision: u32) -> Result<SchemaRef, ApplicationContractError> {
+    Ok(SchemaRef::new(SchemaId::new(id)?, revision)?)
 }
 
 #[cfg(test)]

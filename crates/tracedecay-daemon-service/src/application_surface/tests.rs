@@ -925,7 +925,7 @@ async fn feedback_get_accepts_the_daemon_returned_evidence_envelope() {
     let envelope = serde_json::from_value::<ApplicationEnvelope<Value>>(json!({
         "contract": {
             "schema_id": "schema.application.feedback.get.result",
-            "schema_revision": 1
+            "schema_revision": 2
         },
         "request_id": request_id,
         "scope": {

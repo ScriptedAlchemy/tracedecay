@@ -135,7 +135,7 @@ fn assert_unknown_handle_denied(body: &Value) {
         body["contract"]["schema_id"], "schema.application.feedback.get.result",
         "{body}"
     );
-    assert_eq!(body["contract"]["schema_revision"], 1_i64, "{body}");
+    assert_eq!(body["contract"]["schema_revision"], 2_i64, "{body}");
     assert_eq!(body["problem"]["revision"], 1_i64, "{body}");
     assert_eq!(
         body["problem"]["kind"], "not_found_or_not_authorized",
@@ -162,7 +162,7 @@ fn assert_published_finding(body: &Value, finding_id: &str, cycle_id: &str) {
         body["contract"]["schema_id"], "schema.application.feedback.get.result",
         "{body}"
     );
-    assert_eq!(body["contract"]["schema_revision"], 1_i64, "{body}");
+    assert_eq!(body["contract"]["schema_revision"], 2_i64, "{body}");
     assert_eq!(body["outcome"]["outcome"], "evidence", "{body}");
     assert_eq!(
         body["outcome"]["value"]["execution"]["termination"], "completed",

@@ -36,6 +36,7 @@ use tracedecay_domain::{
     CodeSourceOmissionReasonV1, ContentDigest, IndexPathPolicyV1, LanguageId,
     SanitizedCodeSnapshotV1, SnapshotFileDispositionV1, validate_code_logical_path,
 };
+use tracedecay_private_fs::capability_dir::open_regular_relative_nofollow;
 use tracedecay_private_fs::{ChangeClockReading, ChangeStamp, RewriteWitness};
 use tracedecay_runtime_core::git_repository::GIT_STATUS_MODIFICATION_CHECK_THREADS;
 
@@ -1008,7 +1009,7 @@ pub fn read_sealed_source_bytes(
     let Some((root, relative)) = boundaries.resolve(Path::new(logical_path))? else {
         return Ok(None);
     };
-    let raw = read_source_input(std::fs::File::open(root.join(&relative))?, max_bytes)?;
+    let raw = read_source_input(open_regular_relative_nofollow(&root, &relative)?, max_bytes)?;
     let (sanitized, _, _) = privacy::sanitize_code_file(language, &raw)?;
     if content_digest(&sanitized) == *sealed {
         check_display_size(sanitized.len(), max_bytes)?;
