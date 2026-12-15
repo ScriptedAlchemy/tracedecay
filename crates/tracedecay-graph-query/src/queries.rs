@@ -178,6 +178,41 @@ impl<'a> GraphQueryManager<'a> {
         path_prefix: Option<&str>,
         limit: Option<usize>,
     ) -> Result<Vec<CodeGraphSymbolSummaryV1>> {
+        let (mut dead, candidates) =
+            self.dead_code_candidates(kinds, include_public, path_prefix)?;
+        // An unbound call anywhere in the graph can still reach a candidate
+        // by name. Resolve the entire candidate set before limiting the page.
+        let unresolved_reached = self
+            .reader
+            .targets_with_unresolved_callers(&candidates, Arc::clone(&self.cancellation))
+            .map_err(GraphQueryError::from)?;
+        dead.retain(|symbol| !unresolved_reached.contains(&symbol.occurrence));
+        dead.sort_by(|left, right| {
+            let left_binding = left.binding.as_ref();
+            let right_binding = right.binding.as_ref();
+            left_binding
+                .and_then(|binding| binding.logical_path.as_deref())
+                .cmp(&right_binding.and_then(|binding| binding.logical_path.as_deref()))
+                .then_with(|| {
+                    left.metadata
+                        .as_ref()
+                        .map(|metadata| metadata.start_line)
+                        .cmp(&right.metadata.as_ref().map(|metadata| metadata.start_line))
+                })
+                .then_with(|| left.occurrence.cmp(&right.occurrence))
+        });
+        if let Some(limit) = limit {
+            dead.truncate(limit);
+        }
+        Ok(dead)
+    }
+
+    fn dead_code_candidates(
+        &self,
+        kinds: &[NodeKind],
+        include_public: bool,
+        path_prefix: Option<&str>,
+    ) -> Result<(Vec<CodeGraphSymbolSummaryV1>, Vec<SymbolOccurrenceId>)> {
         if let Some(kind) = kinds
             .iter()
             .find(|kind| !dead_code_supports_kind(kind.as_str()))
@@ -214,22 +249,18 @@ impl<'a> GraphQueryManager<'a> {
                 )
             }
         }?;
-        let occurrences = symbols
+        if symbols
             .iter()
-            .map(|symbol| symbol.occurrence.clone())
-            .collect::<Vec<_>>();
-        if symbols.iter().any(|symbol| {
-            symbol.metadata.is_none()
-                || symbol
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.logical_path.as_ref())
-                    .is_none()
-        }) {
+            .any(|symbol| classified_symbol(symbol).is_none())
+        {
             return Err(unavailable(
                 "verified dead-code evidence is incomplete for one or more symbols",
             ));
         }
+        let occurrences = symbols
+            .iter()
+            .map(|symbol| symbol.occurrence.clone())
+            .collect::<Vec<_>>();
         let edges = {
             let _span = tracing::trace_span!("usecases.graph.dead_code.edges").entered();
             {
@@ -252,32 +283,17 @@ impl<'a> GraphQueryManager<'a> {
             edges.iter().chain(&contained),
         );
         let live_targets = edges
-            .iter()
+            .into_iter()
             .filter(|edge| edge.kind != RelationEdgeKindV1::Annotates)
-            .map(|edge| edge.to_occurrence.clone())
+            .map(|edge| edge.to_occurrence)
             .collect::<HashSet<_>>();
         let kind_filter = kinds.iter().map(NodeKind::as_str).collect::<HashSet<_>>();
-        // A call the seal could not bind to a target (an untyped receiver, a
-        // call through an interface) may still reach a symbol it names. No
-        // incoming edge is proof of death only when no such call exists.
-        let unresolved_reached = {
-            let candidates = symbols
-                .iter()
-                .filter(|symbol| {
-                    !live_targets.contains(&symbol.occurrence)
-                        && symbol.metadata.as_ref().is_some_and(|metadata| {
-                            kind_filter.is_empty() || kind_filter.contains(metadata.kind.as_str())
-                        })
-                })
-                .map(|symbol| symbol.occurrence.clone())
-                .collect::<Vec<_>>();
-            self.reader
-                .targets_with_unresolved_callers(&candidates, Arc::clone(&self.cancellation))
-                .map_err(GraphQueryError::from)?
-        };
-        let mut dead = symbols
+        // Reuse the census IDs for the unresolved-call lookup. Only targets
+        // that could still appear in the report need that lookup.
+        Ok(symbols
             .into_iter()
-            .filter(|symbol| {
+            .zip(occurrences)
+            .filter(|(symbol, occurrence)| {
                 let Some((path, metadata)) = classified_symbol(symbol) else {
                     return false;
                 };
@@ -290,29 +306,10 @@ impl<'a> GraphQueryManager<'a> {
                         .is_some_and(|binding| !data_files.contains(&binding.file))
                     && (include_public || metadata.visibility != "public")
                     && metadata.simple_name != "main"
+                    && !live_targets.contains(occurrence)
                     && !classification.is_test_entrypoint(path, metadata)
-                    && !live_targets.contains(&symbol.occurrence)
-                    && !unresolved_reached.contains(&symbol.occurrence)
             })
-            .collect::<Vec<_>>();
-        dead.sort_by(|left, right| {
-            let left_binding = left.binding.as_ref();
-            let right_binding = right.binding.as_ref();
-            left_binding
-                .and_then(|binding| binding.logical_path.as_deref())
-                .cmp(&right_binding.and_then(|binding| binding.logical_path.as_deref()))
-                .then_with(|| {
-                    left.metadata
-                        .as_ref()
-                        .map(|metadata| metadata.start_line)
-                        .cmp(&right.metadata.as_ref().map(|metadata| metadata.start_line))
-                })
-                .then(left.occurrence.cmp(&right.occurrence))
-        });
-        if let Some(limit) = limit {
-            dead.truncate(limit);
-        }
-        Ok(dead)
+            .unzip())
     }
 
     #[tracing::instrument(name = "usecases.graph.file_dependents", level = "trace", skip_all)]
@@ -1196,6 +1193,46 @@ mod dead_code_scope_tests {
             vec!["crates/product/src/lib.rs"],
             "the prefix must be applied before the limit truncates the page"
         );
+    }
+
+    #[tokio::test]
+    async fn unresolved_lookup_only_checks_reportable_targets_before_paging() {
+        let mut symbols = (0..128)
+            .map(|_| FixtureSymbol {
+                path: "crates_extra/other.rs",
+                name: "other",
+                kind: NodeKind::Function,
+            })
+            .collect::<Vec<_>>();
+        for name in ["called", "main", "first", "second"] {
+            symbols.push(FixtureSymbol {
+                path: "crates/app.rs",
+                name,
+                kind: NodeKind::Function,
+            });
+        }
+        let reader = fixture_reader(&symbols, &[(0, 128)]);
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+        let kinds = &[NodeKind::Function];
+        let (candidates, targets) = manager
+            .dead_code_candidates(kinds, false, Some("crates"))
+            .expect("scoped unresolved-call candidates");
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|symbol| symbol.metadata.as_ref().unwrap().simple_name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"],
+            "only the two uncalled non-entrypoints need unresolved-call lookup"
+        );
+        assert!(candidates.iter().map(|s| &s.occurrence).eq(&targets));
+
+        let page = manager
+            .find_dead_code(kinds, false, Some("crates"), Some(1))
+            .await
+            .expect("scoped dead-code page");
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].metadata.as_ref().unwrap().simple_name, "first");
     }
 
     /// Scoping the report must not turn an outside caller into no caller.
