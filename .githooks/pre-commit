@@ -13,12 +13,19 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-mapfile -d '' staged < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs')
+# macOS ships bash 3.2: no mapfile, and "${empty[@]}" trips set -u.
+staged=()
+while IFS= read -r -d '' file; do
+    staged+=("$file")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs')
 if [[ ${#staged[@]} -eq 0 ]]; then
     exit 0
 fi
 
-mapfile -d '' partial < <(git diff --name-only -z -- "${staged[@]}")
+partial=()
+while IFS= read -r -d '' file; do
+    partial+=("$file")
+done < <(git --literal-pathspecs diff --name-only -z -- "${staged[@]}")
 if [[ ${#partial[@]} -gt 0 ]]; then
     unformatted=()
     for file in "${partial[@]}"; do
@@ -31,18 +38,23 @@ if [[ ${#partial[@]} -gt 0 ]]; then
     if [[ ${#unformatted[@]} -gt 0 ]]; then
         echo "pre-commit: these files are partially staged and their staged content is not rustfmt-clean:" >&2
         printf '  %s\n' "${unformatted[@]}" >&2
-        echo "stage the whole file or run \`cargo fmt --all\` first" >&2
+        echo "stage the whole file or format the staged Rust content first" >&2
         exit 1
     fi
 fi
 
 fully_staged=()
 for file in "${staged[@]}"; do
-    if [[ ! " ${partial[*]} " == *" $file "* ]]; then
-        fully_staged+=("$file")
+    if [[ ${#partial[@]} -gt 0 ]]; then
+        for partial_file in "${partial[@]}"; do
+            if [[ "$file" == "$partial_file" ]]; then
+                continue 2
+            fi
+        done
     fi
+    fully_staged+=("$file")
 done
 if [[ ${#fully_staged[@]} -gt 0 ]]; then
     rustfmt --edition 2024 -- "${fully_staged[@]}"
-    git add -- "${fully_staged[@]}"
+    git --literal-pathspecs add -- "${fully_staged[@]}"
 fi
