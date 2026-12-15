@@ -101,7 +101,7 @@ export type RepositorySurvey = {
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
 } & (
   | { readonly source?: 'workspace' }
-  | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string }
+  | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string; readonly omitted?: number }
 );
 export interface MapQuery {
   locate?: string;

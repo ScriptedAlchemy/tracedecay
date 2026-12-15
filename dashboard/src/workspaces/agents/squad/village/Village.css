@@ -702,6 +702,13 @@
   letter-spacing: normal;
 }
 .td-street-search summary { cursor: pointer; }
+.td-street-coverage > div {
+  max-block-size: 22vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.td-street-coverage small { margin-block: .4rem; }
 .td-street-search form { display: flex; flex-wrap: wrap; gap: .4rem; padding-block: .4rem; }
 .td-street-search input {
   min-width: 0;

@@ -153,7 +153,22 @@ describe('standalone indexed project survey', () => {
     await expect(readMap!(root, signal())).rejects.toThrow('conflicting');
   });
 
+  it('shows only indexed streets when the ready generation documents omitted sources', async () => {
+    serve({ index: freshness({
+      coverage: 'partial_omitted_sources',
+      omitted_sources: { count: 1, sources: [{
+        display_path: 'withheld/file.json', git_path_bytes: [], reason: { kind: 'privacy_withheld', detail: 'withheld' },
+      }] },
+    }) });
+    const { readMap } = work();
+    const page = await readMap!(root, signal());
+    expect(page).toMatchObject({ partial: true, omitted: 1, count: paths.length });
+    expect(JSON.stringify(page)).not.toContain('withheld');
+    await expect(readMap!({ ...root, directory: 'withheld' }, signal())).rejects.toThrow('absent');
+  });
+
   it.each([
+    ['undocumented omissions', { index: freshness({ coverage: 'partial_omitted_sources' }) }],
     ['wrong project graph', { graph: strata(paths, { scope: { project_id: 'wrong', storage_mode: 'local', store_root: '/store/a' } }) }],
     ['wrong project index', { index: freshness({}, { scope: { project_id: 'wrong', storage_mode: 'local', store_root: '/store/a' } }) }],
     ['denied graph', { graph: strata(paths, { authorization: { outcome: 'denied' } }) }],

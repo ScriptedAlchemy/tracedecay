@@ -115,9 +115,12 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
         const index = currentReading(scope, indexResult);
         const [worktree] = index.payload.worktrees;
         const generation = graph.version.graph_version;
+        // Match CodeIndexFreshnessCoverageV1::covers_indexable_sources. A
+        // sealed graph may explicitly omit sources it cannot represent.
+        const omitted = worktree?.coverage === 'partial_omitted_sources' ? (worktree.omitted_sources?.count ?? 0) : 0;
         if (!worktree || index.payload.worktrees.length !== 1 || index.payload.refusal || index.payload.mount_failure ||
             graph.scope.store_root !== index.scope.store_root || graph.scope.storage_mode !== index.scope.storage_mode ||
-            worktree.coverage !== 'complete' ||
+            (worktree.coverage !== 'complete' && omitted <= 0) ||
             worktree.staleness_state !== 'fresh' || worktree.code_graph_serving?.state !== 'ready' ||
             !worktree.worktree_id || !generation || measured.graph_generation !== generation ||
             worktree.latest_generation_id !== generation || measured.granularity !== 'file' ||
@@ -138,6 +141,7 @@ export function makeStandaloneProjectWork(scope: DashboardScope): SquadViewProps
           baseline: null,
           shallow: false,
           partial: true,
+          ...(omitted > 0 && { omitted }),
           count,
           total: matching.length,
           entries: matching.slice(offset, offset + surveySize)

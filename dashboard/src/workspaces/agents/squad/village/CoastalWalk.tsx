@@ -365,9 +365,15 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
       {value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
       {graphPending && <small>Reading links…</small>}
       {streetReady === false && <small role="alert">Building models unavailable. Gates still work.</small>}
-      {workspace ? <small>Workspace · Visible entries only</small> : value.source === 'indexed' ? <small>Indexed files · Partial directory</small>
-        : value.partial && <small>Partial directory</small>}
-      {value.source === 'indexed' && graph?.coverage.limitations.map(reason => <small key={reason}>{reason}</small>)}
+      {workspace ? <small>Workspace · Visible entries only</small> : value.source === 'indexed' ? (
+        <details className="td-street-search td-street-coverage">
+          <summary>Indexed files · {value.omitted ? value.omitted + ' omitted' : 'Partial directory'}</summary>
+          <div>
+            <small>Only indexed files appear on these streets.</small>
+            {graph?.coverage.limitations.map(reason => <small key={reason}>{reason}</small>)}
+          </div>
+        </details>
+      ) : value.partial && <small>Partial directory</small>}
     </nav>
   ) : survey?.busy ? <small>Reading directory…</small>
     : survey?.value && expected && !matchesCheckout(survey.value, expected)
