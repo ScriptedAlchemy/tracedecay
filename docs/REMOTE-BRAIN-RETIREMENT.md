@@ -100,9 +100,14 @@ the operator's normal profile). Request files are typed
    Compare its length with `profile_deletion_tombstones` in the summary.
    Version 1 archives have no record of these decisions.
 
-   Node-store cells
-   are copied as stored. Spool nonces and ciphertext are hex and are never
-   decrypted. Each ledger observation carries its stored JSON with
+   If an account deletion was recorded, export while the original daemon
+   is still running. On restart it resumes account cleanup and exits before
+   it can serve export requests. A project deletion alone does not stop the
+   daemon from serving other projects.
+
+   Node-store cells are copied as stored. The export encodes spool nonces
+   and ciphertext as hex without decrypting frames. Each ledger observation
+   carries its stored JSON with
    content-addressed bodies inlined and verified, its sanitization receipt,
    the replay event (event ID, frame digest, enrollment and revision, node,
    policy revision, capture sequence, predecessor, writer fence, capture time,
@@ -169,14 +174,15 @@ captures two observations offline, one with a body large enough for the
 content-addressed body table, then drains and replays them. It restarts the
 authority without the listener and reads each observation exactly with
 `remote ledger`, including its replay event and writer fence. It exports the
-profile record, node tables and project ledgers and checks the trailer digest. It also checks that a second export to
-the same path is refused. It then re-enables the listener. A replay resend
+profile record, node tables and project ledgers and checks the trailer digest.
+It also checks that a second export to the same path is refused. It then
+re-enables the listener. A replay resend
 commits nothing, and the ledger and the remote exact query agree with what
 the retired daemon returned.
 
-A second production-daemon test submits a project deletion with the
-listener disabled. It compares the sealed record with the daemon's
-receipt, including the cleanup state and any retryable failure.
+Separate tests submit project and account deletions with the listener
+disabled. Before shutdown, each compares the sealed record with the
+daemon's receipt, including the cleanup state and any retryable failure.
 
 The loopback rehearsal used two disposable profiles with the installed
 binary, per-process loopback-only sandboxes and the repository test TLS
