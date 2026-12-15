@@ -723,11 +723,11 @@ it('travels between observed stack layers and separately lists issues linked to 
   expect(screen.queryByRole('group', { name: 'Stack layers' })).toBeNull();
 });
 
-it('updates an open issue when the missing resident arrives independently of list coverage', async () => {
+it.each([false, true])('updates an open issue as residents arrive (partial list %s)', async partial => {
   const props = villageFixture();
   const issue = { id: 'paving', key: '#8', title: 'Paving', scope: 'town', kind: 'issue' as const };
   const readIssues = vi.fn(async () => ({
-    issues: [issue], partial: true, observedAt: '2026-12-11T00:00:00Z',
+    issues: [issue], partial, observedAt: '2026-12-11T00:00:00Z',
   }));
   const projectWork = { readIssues };
   const { container, rerender } = render(<Village {...props} projectWork={projectWork} partialRoster />);
@@ -735,19 +735,25 @@ it('updates an open issue when the missing resident arrives independently of lis
   click('Explore');
   click('Explore open issues');
   const caption = () => container.querySelector('.td-town-destination')?.textContent;
-  await waitFor(() => expect(caption()).toContain('No link observed · incomplete roster'));
+  await waitFor(() => expect(caption()).toContain('No link observed in loaded residents'));
+  const issuePanel = container.querySelector('.td-town-destination');
+  rerender(<Village {...props} projectWork={projectWork} stale />);
+  expect(caption()).toContain('Stale');
+  expect(caption()).toContain('No link observed in loaded residents');
   rerender(<Village {...props} projectWork={projectWork} />);
   expect(caption()).toContain('No link in this squad');
-  expect(container.textContent).toContain('Partial list');
+  expect(caption()?.includes('Partial list')).toBe(partial);
   const streets = props.streets.map(rows => rows.map(row => ({
     ...row, actor: { ...row.actor, work: row.actor.id === 'Basil' ? [issue] : [] },
   })));
   rerender(<Village {...props} projectWork={projectWork} streets={streets} />);
   expect(caption()).toContain('Paving');
+  expect(container.querySelector('.td-town-destination')).toBe(issuePanel);
+  expect(caption()).not.toContain('Stale');
   expect(caption()).toContain('Linked in this squad');
   expect(caption()).toContain('Basil');
   click('Explore');
-  expect(screen.getByRole('region', { name: 'Explore' }).textContent).toContain('Partial list');
+  expect(screen.getByRole('region', { name: 'Explore' }).textContent?.includes('Partial list')).toBe(partial);
   expect(readIssues).toHaveBeenCalledOnce();
 });
 

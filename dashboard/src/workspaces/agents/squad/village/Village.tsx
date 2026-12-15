@@ -865,8 +865,11 @@ export function Village({
             )}
             {spot.item.kind === 'issue' && (
               <span>
-                {spot.residents.length ? 'Linked in this squad' : partialRoster || stale
-                            ? 'No link observed · incomplete roster' : 'No link in this squad'}
+                {spot.residents.length
+                  ? 'Linked in this squad'
+                  : partialRoster || stale
+                    ? 'No link observed in loaded residents'
+                    : 'No link in this squad'}
                 {orchard.value?.partial && ' · Partial list'}
                 {spot.item.stateName && orchard.value && (
                   <>
