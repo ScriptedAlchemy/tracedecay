@@ -736,6 +736,10 @@ it.each([false, true])('updates an open issue as residents arrive (partial list 
   click('Explore open issues');
   const caption = () => container.querySelector('.td-town-destination')?.textContent;
   await waitFor(() => expect(caption()).toContain('No link observed in loaded residents'));
+  const issuePanel = container.querySelector('.td-town-destination');
+  rerender(<Village {...props} projectWork={projectWork} stale />);
+  expect(caption()).toContain('Stale');
+  expect(caption()).toContain('No link observed in loaded residents');
   rerender(<Village {...props} projectWork={projectWork} />);
   expect(caption()).toContain('No link in this squad');
   expect(caption()?.includes('Partial list')).toBe(partial);
@@ -744,6 +748,8 @@ it.each([false, true])('updates an open issue as residents arrive (partial list 
   })));
   rerender(<Village {...props} projectWork={projectWork} streets={streets} />);
   expect(caption()).toContain('Paving');
+  expect(container.querySelector('.td-town-destination')).toBe(issuePanel);
+  expect(caption()).not.toContain('Stale');
   expect(caption()).toContain('Linked in this squad');
   expect(caption()).toContain('Basil');
   click('Explore');

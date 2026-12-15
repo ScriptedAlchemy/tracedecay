@@ -2,19 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
 import { failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
 
-function useRead<T>(stale: boolean) {
+function useRead<T>(stale: boolean, onStale: 'retain' | 'clear') {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [value, setValue] = useState<T>();
   const active = useRef<AbortController | null>(null);
   useEffect(() => {
     if (stale) {
-      setValue(undefined);
+      if (onStale === 'clear') setValue(undefined);
       setBusy(false);
       setError(false);
     }
     return () => active.current?.abort();
-  }, [stale]);
+  }, [stale, onStale]);
   async function request(load: (signal: AbortSignal) => Promise<T>, onLoad?: (fresh: T) => void) {
     active.current?.abort();
     const task = (active.current = new AbortController());
@@ -38,7 +38,7 @@ function useRead<T>(stale: boolean) {
   return { value, busy, error, request };
 }
 
-export const useOrchard = (stale: boolean) => useRead<OpenIssues>(stale);
+export const useOrchard = (stale: boolean) => useRead<OpenIssues>(stale, 'retain');
 
 export function Excursions({
   places,
@@ -145,7 +145,7 @@ export function CheckDetails({
   item: PullRequest;
   stale: boolean;
 }) {
-  const { value, busy, error, request } = useRead<BoatReport>(stale);
+  const { value, busy, error, request } = useRead<BoatReport>(stale, 'clear');
   const read = source.readChecks;
   if (stale) return null;
   if (!read || !source.linkedHere?.includes(item.id))
