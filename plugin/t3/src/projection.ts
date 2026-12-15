@@ -1,5 +1,5 @@
 import type { Actor, AttentionRequest, DeliveryReceipt, FileObservation, Operation, Squad, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import type { ThreadSummary } from './schema.ts';
+import type { ReplayGap, ThreadSummary } from './schema.ts';
 
 export const threadKey = (id: string) => JSON.stringify(['thread', id]);
 export function sourceOwner(actor: Actor) {
@@ -39,7 +39,9 @@ function newer(a: Observation, b: Observation) {
   return a.thread < b.thread;
 }
 
-export function squadForProject(scope: string, threads: readonly ThreadSummary[], incomplete: boolean, actorCount?: number): Squad {
+export function squadForProject(
+  scope: string, threads: readonly ThreadSummary[], incomplete: boolean, actorCount?: number, lastReplayGap?: ReplayGap,
+): Squad {
   const profiles = new Map<string, Observation>();
   const statuses = new Map<string, Observation>();
   const threadOwners = new Map<string, Observation>();
@@ -135,6 +137,10 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   }
   deliveries.sort(deliveryOrder);
   const coverage = incomplete || [...reasons].some(reason => !reason.startsWith('Message receipts')) ? 'partial' : 'complete';
+  if (lastReplayGap) {
+    const { afterSequence, throughSequence } = lastReplayGap;
+    reasons.add(`The last recovery rebuilt current state without replaying events ${afterSequence + 1}–${throughSequence}. Some earlier activity may be missing.`);
+  }
   return {
     scope,
     actors,

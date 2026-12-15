@@ -468,8 +468,9 @@ function workerStore() {
           if (cursor === 'broken') yield* new FeatureEvidenceError({ reason: 'invalid-input' });
           const failure = failures.readChanges?.shift();
           if (failure) yield* new FeatureEvidenceError({ reason: failure });
-          if (options.window) return options.window(cursor);
+          if (options.window) return { watermark: 1, ...options.window(cursor) };
           return {
+            watermark: 1,
             cursor: 'checkpoint-1', completeness: cursor ? 'complete' : 'resync-required',
             items: options.changes ?? [],
           };
@@ -610,6 +611,28 @@ test('a reader sees retrying while a pass is in flight and never a false unchang
     assert.equal((await readSquadPage(store, { knownRevision: settled.revision })).state, 'unchanged');
   } });
   await assert.rejects(readSquadPage(store), { reason: 'unavailable' });
+});
+
+test('only an unreplayed window is reported after snapshot recovery, including on the next restart', async () => {
+  const store = workerStore();
+  async function observe(cursor, watermark, completeness, expected) {
+    await store.run(['one'], undefined, {
+      window: () => ({ cursor, watermark, completeness, items: [] }),
+      onReady: async () => {
+        const page = await readSquadPage(store);
+        assert.deepEqual(page.lastReplayGap, expected);
+        const { coverage } = squadForProject('project', page.threads, false, undefined, page.lastReplayGap);
+        assert.equal(coverage.reasons.some(reason => reason.includes('events 13–17')), Boolean(expected));
+      },
+    });
+  }
+  await observe('initial', 9, 'resync-required', undefined);
+  await observe('advanced', 12, 'complete', undefined);
+  const gap = { afterSequence: 12, throughSequence: 17 };
+  await observe('rebuilt', 17, 'resync-required', gap);
+  await observe('current', 20, 'complete', gap);
+  await observe('again', 20, 'resync-required', gap);
+  await observe('new-history', 3, 'resync-required', undefined);
 });
 
 test('a failed wake pauses reads until the same worker has caught up again', async () => {
