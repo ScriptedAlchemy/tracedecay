@@ -9,7 +9,7 @@ import { identity } from '../src/schema.ts';
 import { engineResourceDirectory } from './engineResources.mjs';
 
 const here = import.meta.dirname;
-const dist = process.env.TRACEDECAY_TEST_DIST ?? resolve(here, '../dist');
+const dist = process.env.TD_BUILD_DIST ?? resolve(here, '../dist');
 const staged = engineResourceDirectory() ?? join(dist, 'resources', featureResourceDirectory(identity.pluginId, identity.releaseId));
 const timeoutMs = 20_000;
 const unavailable = { state: 'unavailable' };

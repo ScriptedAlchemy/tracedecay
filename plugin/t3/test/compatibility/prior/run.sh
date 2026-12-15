@@ -51,7 +51,7 @@ for (const directory of ['node', 'resources']) symlinkSync(join(installed, 'file
 JS
 
 # This rehearsal must load the verified v2 bytes even from a newer SDK build shell.
-export TRACEDECAY_TEST_DIST="$mirror/dist"
+export TD_BUILD_DIST="$mirror/dist"
 unset T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE
 export T3_ROOT HOME="$stage/home" TD_ADOPTION_CURRENT="$remote"
 cd "$mirror"
