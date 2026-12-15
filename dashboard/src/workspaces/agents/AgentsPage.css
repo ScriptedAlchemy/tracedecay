@@ -319,21 +319,3 @@
 }
 .td-agents-inspector [data-agent-inspector] > :is(header, nav) { grid-column: 1 / -1; }
 .td-agents-key > summary, .td-agents-inspector > summary { line-height: 1.3; }
-
-@container agents (width < 25rem) {
-  /* Keep the resident controls on one row above playback, including when
-     selecting a resident adds the details button. */
-  .td-agents .td-town-dock[data-replay='false'] nav:not(:empty) {
-    width: 100%;
-    flex-wrap: nowrap;
-    gap: .2rem;
-  }
-  .td-agents .td-town-dock[data-replay='false'] nav button {
-    flex: 1 1 0;
-    flex-direction: column;
-    padding: 0 .12rem;
-    gap: 0;
-    font-size: .75rem;
-    white-space: normal;
-  }
-}
