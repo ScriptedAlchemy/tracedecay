@@ -69,7 +69,14 @@ def canonical_digest(value: object) -> str:
 
 
 def parse_status(raw: bytes) -> object:
-    data = json.loads(raw.decode("utf-8"))
+    # A later field must never conceal an earlier pending count or incomplete coverage.
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate field in remote status")
+        return fields
+
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
     # Reject escaped unpaired surrogates before computing the canonical UTF-8 digest.
     json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return data
