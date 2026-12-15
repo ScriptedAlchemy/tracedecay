@@ -12,7 +12,9 @@ use std::time::Duration;
 use tracedecay_code_index::graph_projection::{
     CodeGraphProjectionStore, InteractiveCatalogReaderLeaseV1,
 };
+use tracedecay_code_index::source_walk::submodules::LiveSourceBoundaries;
 use tracedecay_contracts::{Deadline, ResolvedScope, now_micros};
+use tracedecay_domain::{SanitizedCodeFileV1, SnapshotFileDispositionV1};
 use tracedecay_graph_query::{
     CodeGraphOpenPolicy, CodeGraphReadError, CodeGraphReadRequest, VerifiedCodeGraphRead,
 };
@@ -21,8 +23,44 @@ use tracedecay_runtime_core::native_runtime;
 
 use crate::code_index_scheduler::{
     CodeIndexAutomaticAdmissionV1, CodeIndexSchedulerRegistryV1, LatestCodeTextGenerationV1,
-    LatestCompleteCodeIndexV1, ServingReadLeaseV1,
+    LatestCompleteCodeIndexV1, ServingReadLeaseV1, read_sealed_source_bytes,
 };
+
+const VERIFIED_SOURCE_MAX_BYTES: usize = 256 * 1024;
+
+fn checkout_source(
+    project_root: &std::path::Path,
+    file: SanitizedCodeFileV1,
+) -> Result<String, CodeGraphReadError> {
+    let language = file
+        .language
+        .as_ref()
+        .filter(|_| file.disposition == SnapshotFileDispositionV1::Present)
+        .ok_or_else(|| CodeGraphReadError::Refused {
+            detail: "the verified generation does not cover source for this file".to_owned(),
+        })?;
+    let boundaries = LiveSourceBoundaries::open(project_root, false).map_err(|_| {
+        CodeGraphReadError::Unavailable {
+            detail: "the registered checkout source boundary could not be opened".to_owned(),
+        }
+    })?;
+    let source = read_sealed_source_bytes(
+        &boundaries,
+        &file.logical_path,
+        language,
+        &file.content_digest,
+        Some(VERIFIED_SOURCE_MAX_BYTES),
+    )
+    .map_err(|error| CodeGraphReadError::Unavailable {
+        detail: error.to_string(),
+    })?
+    .ok_or_else(|| CodeGraphReadError::Stale {
+        detail: "the checkout no longer supplies this occurrence's sealed source".to_owned(),
+    })?;
+    String::from_utf8(source).map_err(|_| CodeGraphReadError::Corrupt {
+        detail: "verified sanitized source is not UTF-8".to_owned(),
+    })
+}
 
 /// Whether this route's code index is disabled by contract, so no generation
 /// will ever be published for it.
@@ -431,12 +469,25 @@ impl tracedecay_graph_query::CodeGraphProjectionReadPort for ProjectCodeGraphPro
                     .map_err(tracedecay_graph_query::map_projection_error)?,
             };
             refuse_projection_wait(&request)?;
+            let root = self.authority.project_root.clone();
             VerifiedCodeGraphRead::new(
                 self.authority.scope.clone(),
                 projection.store,
                 projection.freshness,
                 Some(catalog_retain),
             )
+            .map(|read| {
+                read.with_sanitized_source(Arc::new(move |file| {
+                    let root = root.clone();
+                    Box::pin(async move {
+                        native_runtime::spawn_blocking(move || checkout_source(&root, file))
+                            .await
+                            .map_err(|error| CodeGraphReadError::Unavailable {
+                                detail: format!("verified source read could not run: {error}"),
+                            })?
+                    })
+                }))
+            })
         })
     }
 }

@@ -13,6 +13,7 @@ export function useWorldMap(
   const enabled = !!readGraph && !!value && owner === reviewScope;
   const graphQuery = useMemo(() => value && entries.length ? {
     paths: entries.map(entry => entry.path), checkoutId: value.checkoutId, head: value.head,
+    ...(value.source === 'indexed' && { projectId: value.projectId, generation: value.generation }),
     ...(enabled && { reviewUnused: true }),
   } : undefined, [value, entries, enabled]);
   const graphRequest = useMemo(() => readGraph && graphQuery

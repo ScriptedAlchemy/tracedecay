@@ -286,6 +286,15 @@ impl<K: Ord, V> SortedMap<K, V> {
         self.0[start..].iter().map(|(key, value)| (key, value))
     }
 
+    pub(super) fn starting_at<Q>(&self, key: &Q) -> impl Iterator<Item = (&K, &V)>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let start = self.0.partition_point(|(entry, _)| entry.borrow() < key);
+        self.0[start..].iter().map(|(key, value)| (key, value))
+    }
+
     pub(in crate::graph_projection) fn values(&self) -> impl Iterator<Item = &V> {
         self.0.iter().map(|(_, value)| value)
     }

@@ -10,13 +10,25 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::tracedecay::DashboardProjectContext;
+
+pub struct RetainedProjectGraph {
+    pub context: Arc<DashboardProjectContext>,
+    pub admission: Option<Arc<dyn crate::graph::CodeGraphReadAdmissionPort>>,
+    pub projection: Option<Arc<dyn crate::graph::CodeGraphProjectionReadPort>>,
+    pub route_live: Option<Arc<AtomicBool>>,
+}
+
+pub(crate) fn retained_route_is_live(live: Option<&Arc<AtomicBool>>) -> bool {
+    live.is_none_or(|live| live.load(Ordering::Acquire))
+}
 
 pub type RetainedProjectGraphFuture = std::pin::Pin<
     Box<
         dyn std::future::Future<
-                Output = tracedecay_domain::errors::Result<Option<Arc<DashboardProjectContext>>>,
+                Output = tracedecay_domain::errors::Result<Option<RetainedProjectGraph>>,
             > + Send
             + 'static,
     >,

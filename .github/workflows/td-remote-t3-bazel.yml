@@ -40,7 +40,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: 59253826cfbea91ac5c13e6a6d91d88b8ea001f9
+      T3_PIN_SHA: 809ad3a0514ecb84b81e582f5f90c024a5efe5c5
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:

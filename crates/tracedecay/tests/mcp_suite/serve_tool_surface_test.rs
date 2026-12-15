@@ -204,6 +204,14 @@ async fn default_serve_stubs_deferred_tools_and_keeps_every_name() {
     for tool in &stubbed_list.tools {
         let name = tool["name"].as_str().expect("name");
         let full_tool = tool_named(&full_list.tools, name);
+        assert!(
+            full_tool["_meta"]["tracedecay/dispatch"].is_object(),
+            "--full-tool-list must carry the dispatch contract for {name}"
+        );
+        assert_eq!(
+            tool["annotations"], full_tool["annotations"],
+            "stubbing must preserve approval hints for {name}"
+        );
         if always_loaded(full_tool) {
             assert_eq!(
                 tool, full_tool,
@@ -318,9 +326,14 @@ async fn plain_mcp_client_calls_a_stub_and_receives_its_schema() {
         !has_full_schema(impact),
         "uncalled stubs stay stubs: {impact}"
     );
+    assert!(
+        impact["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("Errors include full input schema")),
+        "the listing must explain recovery without initialize instructions: {impact}"
+    );
 
-    // A host that never re-lists only sees the stub, so the first rejected
-    // guess must carry the schema the model needs to correct it.
+    // Recover the exact schema using only the stub and the rejected response.
     let guessed = client.request(tool_call(5, "tracedecay_impact", &json!({})));
     assert_eq!(guessed["result"]["isError"], json!(true), "{guessed}");
     let schema_text = guessed["result"]["content"]
@@ -329,16 +342,18 @@ async fn plain_mcp_client_calls_a_stub_and_receives_its_schema() {
             content.iter().find_map(|block| {
                 block["text"]
                     .as_str()
-                    .filter(|text| text.starts_with("Full input schema for tracedecay_impact: "))
+                    .and_then(|text| text.strip_prefix("Full input schema for tracedecay_impact: "))
             })
         })
         .unwrap_or_else(|| panic!("a rejected stub call must return its schema: {guessed}"));
-    assert!(schema_text.contains(r#""node_id""#), "{schema_text}");
+    let recovered: Value = serde_json::from_str(schema_text).expect("recovered schema JSON");
+    assert_eq!(recovered["properties"]["node_id"]["type"], "string");
     let third = client.request(tools_list(6));
-    assert!(has_full_schema(tool_named(
+    let promoted = tool_named(
         third["result"]["tools"].as_array().expect("tools"),
         "tracedecay_impact",
-    )));
+    );
+    assert_eq!(promoted["inputSchema"], recovered);
 }
 
 fn removed_orchestration_names() -> [&'static str; 6] {

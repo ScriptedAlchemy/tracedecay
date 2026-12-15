@@ -142,11 +142,10 @@ describe('agents views', () => {
     vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
     let survey: AbortSignal | undefined;
     server.use(
-      faultHandler('*/api/projects/tracedecay/code-index/freshness', 'forbidden'),
-      http.get('*/api/projects/tracedecay/plugins/graph/strata', async ({ request }) => {
+      http.get('*/api/projects/tracedecay/plugins/graph/verified-directory', async ({ request }) => {
         survey = request.signal;
         await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }));
-        return HttpResponse.json(resolveFixture('/api/plugins/graph/strata') as JsonBodyType);
+        return new HttpResponse(null, { status: 403 });
       }),
     );
     useScope.getState().selectProject('tracedecay', 'Current checkout', 'active');

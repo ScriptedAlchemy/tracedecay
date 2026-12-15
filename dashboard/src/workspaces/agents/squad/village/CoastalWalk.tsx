@@ -8,6 +8,7 @@ import { graphCoverage, roadNames, type WorldRoute } from './worldmap.ts';
 import type { Loading } from './interiors.ts';
 import type { InteriorView } from './program.ts';
 import { Symbols } from './Symbols.tsx';
+import { SourceDirectory, type SourceVisit } from './SourceDirectory.tsx';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import { coastalScene, type Frontage } from './coastalScene.ts';
 import { addresses, type Address } from './coastalRoutes.ts';
@@ -140,8 +141,10 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
     !query.search && !query.filesOnly && matchesCheckout(survey?.value, expected) ? survey.value : undefined;
   const entries = value?.entries ?? noEntries;
   const workspace = value?.source === 'workspace';
+  const [withdrawn, withdraw] = useState<typeof value>();
+  const rechecking = withdrawn && withdrawn === value;
   const { world: map, graph, graphPending, review } = useWorldMap(scope, directory, value, entries, people,
-    workspace ? undefined : projectWork?.readGraph);
+    workspace || rechecking ? undefined : projectWork?.readGraph);
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => journey && owner ? homeGates(people, [owner, ...neighbors], discriminators) : undefined,
     [journey, owner, people, neighbors, discriminators]);
@@ -165,7 +168,23 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
     },
   });
   const nodePaths = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node.path])), [graph]);
-  const inspectPath = workspace ? undefined : projectWork?.inspectPath;
+  const [source, setSource] = useState<SourceVisit>();
+  const readSource = workspace ? undefined : projectWork?.readSource;
+  const inspectFile = readSource && value?.source === 'indexed' && !rechecking ? (path: string) => setSource({
+    scope, survey: value, readSource, path, pinSymbol: projectWork?.pinSymbol,
+    invalidate() {
+      withdraw(value);
+      survey?.refresh();
+    },
+  }) : undefined;
+  const inspectPath = workspace ? undefined : readSource ? inspectFile : projectWork?.inspectPath;
+  // Only the refusal message may survive a refresh, and only in the same checkout.
+  const visiting = source && source.scope === scope && source.readSource === readSource &&
+    (source.survey === value || (source.survey === withdrawn && source.survey.checkoutId === value?.checkoutId));
+  useLayoutEffect(() => {
+    if (source && !visiting) setSource(undefined);
+    if (withdrawn && !rechecking && source?.survey !== withdrawn) withdraw(undefined);
+  }, [source, visiting, withdrawn, rechecking]);
   const stops: Plot[] = addresses.map(key => ({
     key,
     label: key === 'hall' && projectTravel ? 'Guild hall · Projects'
@@ -384,15 +403,23 @@ export default function CoastalWalk({ world, destination: initialFile, people, o
         <button type="button" onClick={survey.refresh}>Retry directory</button>
       </nav>
     ) : undefined;
+  function symbols(path?: string) {
+    if (visiting) return <SourceDirectory key={source.path} visit={source} close={() => setSource(undefined)} />;
+    if (rechecking) return <small className="td-symbol-open" role="status">Rechecking the directory…</small>;
+    if (path && inspectFile) {
+      return <button type="button" className="td-symbol-open" onClick={() => inspectFile(path)}>Symbols</button>;
+    }
+    return <Symbols key={JSON.stringify([scope, expected?.id, expected?.branch, value?.head])}
+      journey={journey} resume={follow?.room} path={path} workspace={workspace}
+      allowLocalIndex={value?.source === 'indexed'} revision={value?.head} inspect={inspectPath}
+      show={graphics.room} pickDefinition={graphics.pickDefinition}
+      checkoutId={value?.checkoutId} readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
+  }
   return <GuidedWalk review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={journey ? undefined : traveller} boats={boats}
     village={{ workspace, projects: !!projectTravel, graph: map, journey, follow,
       requests: requests && <button type="button" onClick={requests}>Requests</button>,
-      shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation,
-      symbols: path => <Symbols key={JSON.stringify([scope, expected?.id, expected?.branch, value?.head])}
-        journey={journey} resume={follow?.room}
-        path={path} workspace={workspace} allowLocalIndex={value?.source === 'indexed'} revision={value?.head} inspect={inspectPath} show={graphics.room} pickDefinition={graphics.pickDefinition}
-        checkoutId={value?.checkoutId} readPlaces={workspace ? undefined : projectWork?.readPlaces} /> }}
+      shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, symbols }}
     residents={residents} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;
 }

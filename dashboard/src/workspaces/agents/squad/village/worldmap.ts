@@ -90,14 +90,15 @@ function uniquePath(from: string, to: string, adjacency: ReadonlyMap<string, rea
 /** Pure view projection: neither layout nor traffic creates a graph relation. */
 export function worldMap(
   entries: readonly RepositoryEntry[],
-  survey: Pick<RepositorySurvey, 'checkoutId' | 'head'> | undefined,
+  survey: (Pick<RepositorySurvey, 'checkoutId' | 'head'> & { generation?: string }) | undefined,
   graph: RepositoryGraph | undefined,
   travel?: TravelSummary,
   scope = '',
 ): WorldMap {
   const sorted = [...entries].filter(entry => validPath(entry.path)).sort((a, b) => pathOrder(a.path, b.path));
   const keys = new Set(sorted.map(entry => entry.path));
-  const matches = !!survey && graph?.checkoutId === survey.checkoutId && graph.head === survey.head;
+  const matches = !!survey && graph?.checkoutId === survey.checkoutId && graph.head === survey.head &&
+    (survey.generation === undefined || graph.generation === null || survey.generation === graph.generation);
   const state = graph && !matches ? 'stale' : graph?.state ?? 'unavailable';
   const usable = matches && state === 'partial' && !!graph?.generation;
   let omissions = 0;

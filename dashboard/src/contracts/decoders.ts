@@ -236,6 +236,7 @@ import type {
   DoctorReportCoverageV1,
   DoctorReportEntryV1,
   DoctorStorageFindingKindV1,
+  EdgeAuthorityV1,
   EffectClass,
   EffectReceipt,
   EffectResult,
@@ -613,6 +614,8 @@ import type {
   StructureReadV14,
   StructureReadV15,
   StructureReadV16,
+  StructureReadV17,
+  StructureReadV18,
   SymbolOccurrenceId,
   TableGrowthDimensionV1,
   TableGrowthOmissionV1,
@@ -630,6 +633,14 @@ import type {
   UserSettingsPatch,
   UserSettingsPayloadV1,
   UtcMicros,
+  VerifiedDirectoryFileV1,
+  VerifiedDirectoryMeasurementV1,
+  VerifiedDirectoryParamsV1,
+  VerifiedFileCallV1,
+  VerifiedFileMeasurementV1,
+  VerifiedFileParamsV1,
+  VerifiedFileSymbolV1,
+  VerifiedFileUnresolvedCallV1,
   VersionSettingsPayloadV1,
   WorktreeId,
 } from "./types.ts";
@@ -3650,6 +3661,12 @@ observable retention/size condition Doctor surfaces over canonical size
 observability read models. The set is closed and grows only through a future
 versioned enum, never by widening an existing subclass. */
 export const DoctorStorageFindingKindV1Schema: z.ZodUnion<[z.ZodLiteral<"over_budget_store">, z.ZodLiteral<"orphan_store">, z.ZodLiteral<"incident_debris_present">, z.ZodLiteral<"retention_backlog">, z.ZodLiteral<"table_growth">, z.ZodLiteral<"schema_convergence_incomplete">, z.ZodLiteral<"wal_checkpoint_pinned">]> = z.union([z.literal("over_budget_store"), z.literal("orphan_store"), z.literal("incident_debris_present"), z.literal("retention_backlog"), z.literal("table_growth"), z.literal("schema_convergence_incomplete"), z.literal("wal_checkpoint_pinned")]);
+
+/** Edge-authority classes recorded on every extracted relationship
+(`syntax_exact | name_resolved | compiler_or_lsp_resolved |
+dynamic_observed | heuristic_candidate | unknown_unsupported`). Every
+graph path preserves its weakest edge authority. */
+export const EdgeAuthorityV1Schema: z.ZodEnum<{ "compiler_or_lsp_resolved": "compiler_or_lsp_resolved"; "dynamic_observed": "dynamic_observed"; "heuristic_candidate": "heuristic_candidate"; "name_resolved": "name_resolved"; "syntax_exact": "syntax_exact"; "unknown_unsupported": "unknown_unsupported" }> = z.enum(["compiler_or_lsp_resolved", "dynamic_observed", "heuristic_candidate", "name_resolved", "syntax_exact", "unknown_unsupported"]);
 
 /** The stable effect classification of one application operation.
 
@@ -8358,6 +8375,34 @@ export const StructureReadV16Schema: z.ZodType<StructureReadV16, unknown> = z.di
   status: z.literal("unmeasured"),
 })]);
 
+export const StructureReadV17Schema: z.ZodType<StructureReadV17, unknown> = z.discriminatedUnion("status", [z.object({
+  code: z.string(),
+  detail: z.string(),
+  retryable: z.boolean(),
+  status: z.literal("failed"),
+}), z.object({
+  measurement: z.lazy(() => VerifiedFileMeasurementV1Schema),
+  status: z.literal("measured"),
+}), z.object({
+  detail: z.string(),
+  reason: z.string(),
+  status: z.literal("unmeasured"),
+})]);
+
+export const StructureReadV18Schema: z.ZodType<StructureReadV18, unknown> = z.discriminatedUnion("status", [z.object({
+  code: z.string(),
+  detail: z.string(),
+  retryable: z.boolean(),
+  status: z.literal("failed"),
+}), z.object({
+  measurement: z.lazy(() => VerifiedDirectoryMeasurementV1Schema),
+  status: z.literal("measured"),
+}), z.object({
+  detail: z.string(),
+  reason: z.string(),
+  status: z.literal("unmeasured"),
+})]);
+
 /** Strongly typed canonical identity: `SymbolOccurrenceId`. */
 export const SymbolOccurrenceIdSchema: z.ZodType<string, unknown> = z.string();
 
@@ -8558,6 +8603,124 @@ export const UserSettingsPayloadV1Schema: z.ZodObject<{
 
 /** UTC timestamp represented as microseconds from the Unix epoch. */
 export const UtcMicrosSchema: z.ZodType<number, unknown> = z.number().int();
+
+export const VerifiedDirectoryFileV1Schema: z.ZodObject<{
+  content_digest: z.ZodType<string | null, unknown>;
+  disposition: z.ZodType<string, unknown>;
+  file_occurrence_id: z.ZodType<string | null, unknown>;
+  path: z.ZodType<string, unknown>;
+}> = z.object({
+  content_digest: z.string().nullable(),
+  disposition: z.string(),
+  file_occurrence_id: z.string().nullable(),
+  path: z.string(),
+});
+
+export const VerifiedDirectoryMeasurementV1Schema: z.ZodObject<{
+  directory: z.ZodType<string, unknown>;
+  files: z.ZodType<Array<VerifiedDirectoryFileV1>, unknown>;
+  graph_generation: z.ZodType<string, unknown>;
+  next_after: z.ZodType<string | null, unknown>;
+  omitted_sources: z.ZodType<number, unknown>;
+  revision: z.ZodType<string, unknown>;
+  source_reference: z.ZodType<string | null, unknown>;
+  worktree_id: z.ZodType<string, unknown>;
+}> = z.object({
+  directory: z.string(),
+  files: z.array(z.lazy(() => VerifiedDirectoryFileV1Schema)),
+  graph_generation: z.string(),
+  next_after: z.string().nullable(),
+  omitted_sources: z.number().int().min(0),
+  revision: z.string(),
+  source_reference: z.string().nullable(),
+  worktree_id: z.string(),
+});
+
+export const VerifiedDirectoryParamsV1Schema: z.ZodObject<{
+  after: z.ZodType<string | null, unknown>;
+  directory: z.ZodType<string, unknown>;
+  graph_generation: z.ZodType<string | null, unknown>;
+  worktree_id: z.ZodType<string | null, unknown>;
+}> = z.object({
+  after: z.string().nullable(),
+  directory: z.string(),
+  graph_generation: z.string().nullable(),
+  worktree_id: z.string().nullable(),
+});
+
+export const VerifiedFileCallV1Schema: z.ZodObject<{
+  authority: z.ZodType<EdgeAuthorityV1, unknown>;
+  evidence_span: z.ZodType<SourceSpan, unknown>;
+  from_occurrence_id: z.ZodType<string, unknown>;
+  kind: z.ZodType<string, unknown>;
+  target_path: z.ZodType<string | null, unknown>;
+  to_occurrence_id: z.ZodType<string, unknown>;
+}> = z.object({
+  authority: z.lazy(() => EdgeAuthorityV1Schema),
+  evidence_span: z.lazy(() => SourceSpanSchema),
+  from_occurrence_id: z.string(),
+  kind: z.string(),
+  target_path: z.string().nullable(),
+  to_occurrence_id: z.string(),
+});
+
+export const VerifiedFileMeasurementV1Schema: z.ZodObject<{
+  calls: z.ZodType<Array<VerifiedFileCallV1>, unknown>;
+  content_digest: z.ZodType<string, unknown>;
+  file_occurrence_id: z.ZodType<string, unknown>;
+  graph_generation: z.ZodType<string, unknown>;
+  path: z.ZodType<string, unknown>;
+  revision: z.ZodType<string, unknown>;
+  source: z.ZodType<string | null, unknown>;
+  symbols: z.ZodType<Array<VerifiedFileSymbolV1>, unknown>;
+  unresolved_calls: z.ZodType<Array<VerifiedFileUnresolvedCallV1>, unknown>;
+  worktree_id: z.ZodType<string, unknown>;
+}> = z.object({
+  calls: z.array(z.lazy(() => VerifiedFileCallV1Schema)),
+  content_digest: z.string(),
+  file_occurrence_id: z.string(),
+  graph_generation: z.string(),
+  path: z.string(),
+  revision: z.string(),
+  source: z.string().nullable(),
+  symbols: z.array(z.lazy(() => VerifiedFileSymbolV1Schema)),
+  unresolved_calls: z.array(z.lazy(() => VerifiedFileUnresolvedCallV1Schema)),
+  worktree_id: z.string(),
+});
+
+export const VerifiedFileParamsV1Schema: z.ZodObject<{
+  include_source: z.ZodType<boolean, unknown>;
+  path: z.ZodType<string, unknown>;
+}> = z.object({
+  include_source: z.boolean(),
+  path: z.string(),
+});
+
+export const VerifiedFileSymbolV1Schema: z.ZodObject<{
+  identity: z.ZodType<string, unknown>;
+  kind: z.ZodType<string, unknown>;
+  line_span: z.ZodType<number, unknown>;
+  occurrence_id: z.ZodType<string, unknown>;
+  qualified_name: z.ZodType<string, unknown>;
+  source_span: z.ZodType<SourceSpan, unknown>;
+  start_line: z.ZodType<number, unknown>;
+}> = z.object({
+  identity: z.string(),
+  kind: z.string(),
+  line_span: z.number().refine(Number.isInteger).min(0),
+  occurrence_id: z.string(),
+  qualified_name: z.string(),
+  source_span: z.lazy(() => SourceSpanSchema),
+  start_line: z.number().refine(Number.isInteger).min(0),
+});
+
+export const VerifiedFileUnresolvedCallV1Schema: z.ZodObject<{
+  evidence_span: z.ZodType<SourceSpan, unknown>;
+  from_occurrence_id: z.ZodType<string, unknown>;
+}> = z.object({
+  evidence_span: z.lazy(() => SourceSpanSchema),
+  from_occurrence_id: z.string(),
+});
 
 export const VersionSettingsPayloadV1Schema: z.ZodObject<{
   cached_latest_version: z.ZodType<string | null, unknown>;

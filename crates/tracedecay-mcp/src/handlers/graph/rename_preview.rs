@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tracedecay_code_index::source_walk::submodules::LiveSourceBoundaries;
-use tracedecay_code_index_runtime::code_index_scheduler::sealed_source_bytes;
+use tracedecay_code_index_runtime::code_index_scheduler::read_sealed_source_bytes;
 use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1};
 use tracedecay_contracts::retrieval::{
     RenamePreviewNodeV1, RenamePreviewPrimitiveOutcomeV1, RenamePreviewPrimitiveRequestV1,
@@ -234,11 +234,12 @@ impl PreviewFileWalk {
             // `core.autocrlf=true`) still holds them; once the file changes
             // after the seal only its current text remains to map against.
             let sealed = match self.sealed_files.get(&file) {
-                Some((language, digest)) => sealed_source_bytes(
+                Some((language, digest)) => read_sealed_source_bytes(
                     &boundaries,
                     &file,
                     language,
                     digest,
+                    None,
                 )
                 .map_err(|error| {
                     TraceDecayError::project_route(

@@ -12,20 +12,63 @@ use std::path::Path;
 use std::process::Command;
 
 use tempfile::TempDir;
+use tracedecay_code_index::intake::content_digest;
 use tracedecay_contracts::{
     CancellationContext, CapabilityGrantId, CapabilityGrantSnapshot, Deadline, DisclosureClass,
     RequestContext, RequestId, ResolvedScope,
 };
-use tracedecay_domain::{ActorId, ManifestDigest, ProjectId, RefId, UtcMicros, WorktreeId};
+use tracedecay_domain::{
+    ActorId, FileOccurrenceId, LanguageId, ManifestDigest, ProjectId, RefId, SanitizedCodeFileV1,
+    SnapshotFileDispositionV1, UtcMicros, WorktreeId,
+};
 use tracedecay_graph_query::{CodeGraphOpenPolicy, CodeGraphReadError, CodeGraphReadRequest};
 use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 
-use super::project_code_graph_projection_read_port;
+use super::{VERIFIED_SOURCE_MAX_BYTES, checkout_source, project_code_graph_projection_read_port};
 use crate::code_index_scheduler::{
     CodeIndexOwnerSignalsV1, CodeIndexSchedulerRegistryV1, LatestCompleteCodeIndexV1,
 };
 
 const PROJECT_ID: &str = "project.project-open-code-graph-scope";
+
+#[test]
+fn checkout_source_refuses_changed_and_oversized_file_bytes() {
+    let root = TempDir::new().expect("fixture root");
+    git(root.path(), &["init", "-q"]);
+    let original = b"pub fn scope_anchor() -> u32 { 7 }\n";
+    write(root.path(), "src/lib.rs", original);
+    git(root.path(), &["add", "src/lib.rs"]);
+    let occurrence = SanitizedCodeFileV1 {
+        file_occurrence_id: FileOccurrenceId::new("file.source-proof").expect("file occurrence"),
+        logical_path: "src/lib.rs".to_owned(),
+        language: Some(LanguageId::new("rust").expect("language")),
+        content_digest: content_digest(original),
+        disposition: SnapshotFileDispositionV1::Present,
+    };
+    assert_eq!(
+        checkout_source(root.path(), occurrence.clone())
+            .expect("sealed source")
+            .as_bytes(),
+        original
+    );
+    write(
+        root.path(),
+        "src/lib.rs",
+        b"pub fn scope_anchor() -> u32 { 8 }\n",
+    );
+    assert!(matches!(
+        checkout_source(root.path(), occurrence.clone()),
+        Err(CodeGraphReadError::Stale { .. })
+    ));
+    write(
+        root.path(),
+        "src/lib.rs",
+        &vec![b' '; VERIFIED_SOURCE_MAX_BYTES + 1],
+    );
+    assert!(
+        matches!(checkout_source(root.path(), occurrence), Err(CodeGraphReadError::Unavailable { detail }) if detail.contains("byte limit"))
+    );
+}
 
 struct Fixture {
     root: TempDir,

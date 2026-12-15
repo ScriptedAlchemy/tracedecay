@@ -34,6 +34,14 @@ describe('codebase world evidence', () => {
     }
   });
 
+  it('withholds routes from another index generation on the same revision', () => {
+    const reading = graph(['a', 'b'], [['a', 'b']]);
+    const fresh = { ...survey, generation: 'native-generation' };
+    expect(worldMap(entries, fresh, reading).routes).toHaveLength(1);
+    const stale = worldMap(entries, { ...fresh, generation: 'later-generation' }, reading);
+    expect(stale).toMatchObject({ state: 'stale', generation: null, routes: [] });
+  });
+
   it('retains graph identity and direction while upgrading only the measured connection', () => {
     const source = graph(['a', 'b', 'c'], [['a', 'b'], ['b', 'a'], ['b', 'c']]);
     const world = worldMap(entries, survey, source, travel([['a', 'b', 25]]));

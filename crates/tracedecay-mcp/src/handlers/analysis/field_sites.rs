@@ -1,7 +1,7 @@
 //! `tracedecay_field_sites`, read and write references to a named field.
 
 use tracedecay_code_index::source_walk::submodules::LiveSourceBoundaries;
-use tracedecay_code_index_runtime::code_index_scheduler::sealed_source_bytes;
+use tracedecay_code_index_runtime::code_index_scheduler::read_sealed_source_bytes;
 use tracedecay_contracts::retrieval::{
     FieldSiteV1, FieldSitesResultV1, FieldSitesSurfaceRequestV1,
 };
@@ -217,7 +217,7 @@ fn sealed_field_source(
             ),
         ));
     };
-    let bytes = sealed_source_bytes(boundaries, file, language, digest)
+    let bytes = read_sealed_source_bytes(boundaries, file, language, digest, None)
         .map_err(|error| {
             TraceDecayError::project_route(
                 "verified-field-source-unavailable",

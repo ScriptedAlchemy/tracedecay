@@ -980,6 +980,36 @@ impl CodeGraphInteractiveReader {
         Ok(catalog.files.values().cloned().collect())
     }
 
+    /// Bounded, ordered scan of sealed file rows beneath a logical directory.
+    pub fn files_under_directory(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+        request_cancellation: Arc<dyn GraphCancellation>,
+    ) -> Result<Vec<SanitizedCodeFileV1>, CodeGraphProjectionError> {
+        require_positive(limit, "code graph directory page limit")?;
+        let cancellation = self.read_cancellation(request_cancellation)?;
+        let catalog = self.catalog(Arc::clone(&cancellation))?;
+        catalog
+            .by_logical_path
+            .starting_at(after.unwrap_or(prefix).max(prefix))
+            .take_while(|(path, _)| path.starts_with(prefix))
+            .filter(|(path, _)| after != Some(path.as_str()))
+            .take(limit)
+            .map(|(_, id)| {
+                if cancellation.is_cancelled() {
+                    return Err(CodeGraphProjectionError::Cancelled);
+                }
+                catalog.files.get(id).cloned().ok_or_else(|| {
+                    CodeGraphProjectionError::Contract(
+                        "directory row has no sealed file occurrence".to_owned(),
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// Hydrates the summary of the symbol one relation key names; `Ok(None)`
     /// means no symbol entity carries that identity in this generation.
     pub fn symbol_summary_for(

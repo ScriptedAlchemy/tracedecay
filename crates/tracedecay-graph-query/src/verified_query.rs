@@ -16,9 +16,10 @@ use tracedecay_code_index::graph_projection::{
     CodeGraphSymbolPageV1, CodeGraphSymbolPredicate, CodeGraphSymbolSearchPageV1,
     CodeGraphSymbolSummaryV1, CodeGraphUnresolvedCallSitesV1,
 };
+use tracedecay_contracts::retrieval::callable_code_operation;
 use tracedecay_contracts::{
-    ApplicationOperation, CancellationSignal, Deadline, RequestContext, RequestCostReceiptV1,
-    RequestId,
+    ApplicationOperation, CallableCodeOperationKind, CancellationSignal, Deadline, RequestContext,
+    RequestCostReceiptV1, RequestId,
 };
 use tracedecay_domain::code_intelligence::NodeKind;
 use tracedecay_domain::{
@@ -28,6 +29,7 @@ use tracedecay_domain::{
 use tracedecay_graph_db::GraphCancellation;
 use tracedecay_runtime_core::path_safety::plain_host_path;
 
+use super::projection::SanitizedGraphSourceReader;
 use super::queries::{FileDependentsV1, GraphQueryManager};
 use super::source_authority::AdmittedSourceAuthority;
 use super::{
@@ -151,6 +153,7 @@ pub struct VerifiedGraphQuery {
     cancellation: Arc<dyn GraphCancellation>,
     request_context: RequestContext,
     source: Option<AdmittedSourceAuthority>,
+    sanitized_source: Option<SanitizedGraphSourceReader>,
     live_cancellation: CancellationSignal,
     freshness: super::CodeGraphReadFreshnessV1,
 }
@@ -199,6 +202,7 @@ impl VerifiedGraphQuery {
             cancellation,
             request_context,
             source,
+            sanitized_source: None,
             live_cancellation,
             freshness,
         }
@@ -400,11 +404,39 @@ impl VerifiedGraphQuery {
             .map_err(GraphQueryError::from)
     }
 
+    pub fn files_under_directory(
+        &self,
+        prefix: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SanitizedCodeFileV1>> {
+        self.refuse_if_bound_closed()?;
+        self.reader
+            .files_under_directory(prefix, after, limit, Arc::clone(&self.cancellation))
+            .map_err(GraphQueryError::from)
+    }
+
     pub fn file_by_logical_path(&self, path: &str) -> Result<Option<SanitizedCodeFileV1>> {
         self.refuse_if_bound_closed()?;
         self.reader
             .file_by_logical_path(path, Arc::clone(&self.cancellation))
             .map_err(GraphQueryError::from)
+    }
+
+    /// Read only source whose sanitized bytes still match a file in this
+    /// admitted generation. The source reader is attached to the checkout.
+    pub async fn sanitized_file(&self, path: &str) -> Result<String> {
+        let read = self
+            .sanitized_source
+            .as_ref()
+            .ok_or(CodeGraphReadError::Denied)?;
+        let file = self
+            .file_by_logical_path(path)?
+            .ok_or_else(|| CodeGraphReadError::Refused {
+                detail: "source has no sealed file occurrence".to_owned(),
+            })?;
+        self.await_bound(async { read(file).await.map_err(GraphQueryError::from) })
+            .await
     }
 
     /// Generation-wide counts with the `largest_files` most symbol-dense
@@ -840,14 +872,20 @@ pub async fn open_verified_graph_query(
         Arc::clone(&graph_cancellation),
     )?;
     refuse_if_query_closed(&context, &request.deadline, request.cancellation)?;
-    Ok(VerifiedGraphQuery::from_admitted_parts(
+    let mut graph = VerifiedGraphQuery::from_admitted_parts(
         reader,
         graph_cancellation,
         context,
         source,
         request.cancellation.clone(),
         verified.freshness(),
-    ))
+    );
+    if callable_code_operation(CallableCodeOperationKind::SourceMetadata)
+        .is_ok_and(|operation| &operation == request.operation)
+    {
+        graph.sanitized_source = verified.sanitized_source;
+    }
+    Ok(graph)
 }
 
 async fn await_graph_port_wait<T>(

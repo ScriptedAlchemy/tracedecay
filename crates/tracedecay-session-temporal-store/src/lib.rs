@@ -81,13 +81,15 @@ use tracedecay_sessions::runtime::git_correlation::{
 };
 use tracedecay_store::{SessionMessageRecord, SessionRecord};
 use tracedecay_temporal_query::context::VersionedTokenEstimator;
-use tracedecay_temporal_query::cursor::{CursorError, StableSortKey, encode_cursor, verify_cursor};
-use tracedecay_temporal_query::execute_temporal_kernel;
+use tracedecay_temporal_query::cursor::{
+    CursorError, StableSortKey, encode_cursor, verify_cursor, verify_cursor_request,
+};
 use tracedecay_temporal_query::execution::{BindingDigest, ExecutionControl};
 use tracedecay_temporal_query::hydration::hydrate_selected_with_previews;
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
 use tracedecay_temporal_query::snapshot::TemporalRetrievalScope;
 use tracedecay_temporal_query::snapshot::{KernelVersions, TemporalExecutionSnapshot};
+use tracedecay_temporal_query::{TemporalKernelError, execute_temporal_kernel};
 
 pub use self::cursor_keys::{
     SessionTemporalCursorKeyProvider, SessionTemporalCursorKeyProviderError,
@@ -972,15 +974,12 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
         control.checkpoint().map_err(map_control_error)?;
         let read = self.open_read_snapshot().await?;
         let temporal_read = TemporalSqlRead::registered(&read);
-        let (participants, watermarks, cursor_key, prepared, readiness) = match request
-            .snapshot_request()
-            .retrieval_scope()
-        {
-            TemporalRetrievalScope::Session(_) => {
-                let (participants, watermarks, cursor_key) =
-                    freeze_participants(&temporal_read, request).await?;
-                (participants, watermarks, cursor_key, None, None)
-            }
+        let frozen = match request.snapshot_request().retrieval_scope() {
+            TemporalRetrievalScope::Session(_) => freeze_participants(&temporal_read, request)
+                .await
+                .map(|(participants, watermarks, cursor_key)| {
+                    (participants, watermarks, cursor_key, None, None)
+                }),
             TemporalRetrievalScope::AllSessionsInAuthorizedRoot => {
                 let relation_authority = self.db.session_relation_store().ok();
                 let candidate_read = match &relation_authority {
@@ -1015,21 +1014,52 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
                 let prepared = prepared_cohort.await.map_err(map_control_error)?;
                 let readiness = root_readiness(&temporal_read, request).await?;
                 if prepared.candidates().is_empty() {
-                    return Err(SessionTemporalExecutionError::Empty {
+                    Err(SessionTemporalExecutionError::Empty {
                         freshness: readiness,
-                    });
-                }
-                let (participants, watermarks, cursor_key) =
+                    })
+                } else {
                     freeze_prepared_candidate_participants(&temporal_read, request, &prepared)
-                        .await?;
-                (
-                    participants,
-                    watermarks,
-                    cursor_key,
-                    Some(prepared),
-                    Some(readiness),
-                )
+                        .await
+                        .map(|(participants, watermarks, cursor_key)| {
+                            (
+                                participants,
+                                watermarks,
+                                cursor_key,
+                                Some(prepared),
+                                Some(readiness),
+                            )
+                        })
+                }
             }
+        };
+        let (participants, watermarks, cursor_key, prepared, readiness) = match frozen {
+            Err(SessionTemporalExecutionError::Empty { .. })
+                if let Some(cursor) = request.cursor() =>
+            {
+                control.checkpoint().map_err(map_control_error)?;
+                let authenticator = SessionTemporalCursorKeyProvider::from_registered_active(&read)
+                    .await
+                    .map_err(|error| {
+                        SessionTemporalExecutionError::storage(
+                            "resolve cursor signing authority",
+                            error,
+                        )
+                    })?;
+                verify_cursor_request(
+                    cursor,
+                    request.snapshot_request(),
+                    authenticator.active_key_ref(),
+                    request.cursor_binding(),
+                    &authenticator,
+                )
+                .map_err(|error| {
+                    SessionTemporalExecutionError::Kernel(TemporalKernelError::Cursor(error))
+                })?;
+                return Err(SessionTemporalExecutionError::Kernel(
+                    TemporalKernelError::Cursor(CursorError::CandidateCohortMismatch),
+                ));
+            }
+            frozen => frozen?,
         };
         control.checkpoint().map_err(map_control_error)?;
         let mut snapshot = TemporalExecutionSnapshot::new_authorized(
@@ -1116,7 +1146,6 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
 fn map_kernel_execution_error(
     error: tracedecay_temporal_query::TemporalKernelError,
 ) -> SessionTemporalExecutionError {
-    use tracedecay_temporal_query::TemporalKernelError;
     use tracedecay_temporal_query::context::ContextError;
     use tracedecay_temporal_query::hydration::HydrationError;
 

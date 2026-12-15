@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracedecay_code_index::graph_projection::CodeGraphSymbolSummaryV1;
 use tracedecay_code_index::source_walk::submodules::LiveSourceBoundaries;
-use tracedecay_code_index_runtime::code_index_scheduler::sealed_source_bytes;
+use tracedecay_code_index_runtime::code_index_scheduler::read_sealed_source_bytes;
 use tracedecay_contracts::code_index_freshness::CodeIndexFreshnessPayloadV1;
 use tracedecay_contracts::retrieval::{
     ContextCallPathEdgeV1, ContextCallPathLimitV1, ContextCallPathNodeV1, ContextCallPathOutcomeV1,
@@ -475,7 +475,7 @@ fn sealed_path_source(
     let language = file.language.as_ref().ok_or_else(|| {
         graph_symbol_corrupt(format!("call-path file '{path}' has no indexed language"))
     })?;
-    let source = sealed_source_bytes(boundaries, path, language, &file.content_digest)
+    let source = read_sealed_source_bytes(boundaries, path, language, &file.content_digest, None)
         .map_err(|error| {
             TraceDecayError::project_route(
                 "context-call-path-source-unavailable",
