@@ -20,7 +20,7 @@
     "@modelcontextprotocol/ext-apps": "^2.0.3",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
-    "@openai/mcp-extensions": "^0.2.0",
+    "@openai/mcp-extensions": "^0.3.0",
     "@tracedecay/sdk": "workspace:*",
     "zod": "^4.4.3"
   },
