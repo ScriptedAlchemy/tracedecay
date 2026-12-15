@@ -163,6 +163,30 @@ test('bounded callers follow source order across project identities', async t =>
   }
 });
 
+test('impact caps displayed symbols without dropping their callers or counting duplicate sites', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  const callers = Array.from({ length: 256 }, (_, i) => ({
+    path, name: 'caller_' + String(255 - i).padStart(3, '0'), line: i + 2,
+  }));
+  const source = ['fn target() {}', ...callers.map(({ name }, i) => (
+    `fn ${name}() { target();${i === 0 ? ' target();' : ''} }`
+  ))].join('\n');
+  await engine.index([{ path, source }]);
+
+  const expected = callers.toReversed();
+  const symbol = await engine.impact(path, 'target');
+  assert.deepEqual(symbol.callers, expected);
+  assert.equal(symbol.coverage.resultLimitReached, false);
+
+  const file = await engine.impact(path);
+  assert.equal(file.symbols.length, 256);
+  assert.ok(!file.symbols.some(row => row.name === 'target'));
+  assert.deepEqual(file.callers, expected);
+  assert.equal(file.coverage.resultLimitReached, true);
+});
+
 test('impact keeps symbol evidence when attribution exceeds the work budget', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
@@ -175,7 +199,8 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   assert.deepEqual(impact.symbols, [{ path: 'tests/dense.rs', name: 'target', line: 1 }]);
   assert.equal(impact.coverage.testAttributionLimited, true);
   assert.deepEqual(impact.tests, []);
-  assert.equal(impact.callers.length, 256);
+  const expected = Array.from({ length: 520 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
+  assert.deepEqual(impact.callers.map(row => row.name), expected);
   assert.equal(impact.coverage.resultLimitReached, true);
 });
 

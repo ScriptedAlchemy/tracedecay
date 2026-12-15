@@ -351,24 +351,43 @@ impl Generation {
         result.source_digest = Some(file.content_digest.to_string());
 
         let symbols = &sealed.symbols().symbols;
+        let entry = |ordinal: usize| {
+            let (path, _) = self.index.location(ordinal)?;
+            let row = &symbols[ordinal];
+            Some((
+                path,
+                row.simple_name.as_str(),
+                row.start_line.saturating_add(1),
+            ))
+        };
+        let related = |id: &SymbolOccurrenceId| {
+            self.index.ordinal(id).and_then(entry).ok_or_else(|| {
+                native_error("sealed relation references an unavailable symbol anchor")
+            })
+        };
+        // Only bound the display rows. All matching occurrences still participate
+        // in ambiguity checks, incoming calls and test attribution.
+        let mut keep = |rows: &mut BTreeSet<_>, row| {
+            rows.insert(row);
+            if rows.len() > RESULT_LIMIT {
+                rows.pop_last();
+                result.coverage.result_limit_reached = true;
+            }
+        };
+        let mut selected = BTreeSet::new();
         let mut targets = HashSet::new();
         for (ordinal, symbol) in symbols.iter().enumerate() {
             control.checkpoint()?;
-            if self
-                .index
-                .location(ordinal)
-                .is_some_and(|(symbol_path, _)| path == symbol_path)
+            if let Some(row) = entry(ordinal)
+                && path == row.0
                 && name
                     .is_none_or(|name| name == symbol.simple_name || name == symbol.qualified_name)
             {
                 targets.insert(&symbol.occurrence);
-                result.symbols.push(Entry {
-                    path: path.to_owned(),
-                    name: symbol.simple_name.clone(),
-                    line: symbol.start_line.saturating_add(1),
-                });
+                keep(&mut selected, row);
             }
         }
+        result.symbols = entries(selected);
         result.selection = match (name, targets.len()) {
             (None, _) => "file",
             (Some(_), 0) => "symbol_not_found",
@@ -377,31 +396,17 @@ impl Generation {
         }
         .to_owned();
         if targets.is_empty() || (name.is_some() && targets.len() > 1) {
-            result.coverage.result_limit_reached = limit(&mut result.symbols);
             return Ok(result);
         }
-        let entry = |id: &SymbolOccurrenceId| -> Result<Entry> {
-            let missing =
-                || native_error("sealed relation references an unavailable symbol anchor");
-            let ordinal = self.index.ordinal(id).ok_or_else(missing)?;
-            let (path, _) = self.index.location(ordinal).ok_or_else(missing)?;
-            let symbol = &symbols[ordinal];
-            Ok(Entry {
-                path: path.to_owned(),
-                name: symbol.simple_name.clone(),
-                line: symbol.start_line.saturating_add(1),
-            })
-        };
-        let mut callers = HashSet::new();
+        let mut callers = BTreeSet::new();
         for edge in sealed.edges() {
             control.checkpoint()?;
-            if edge.kind == RelationEdgeKindV1::Calls
-                && targets.contains(&edge.to_occurrence)
-                && callers.insert(&edge.from_occurrence)
-            {
-                result.callers.push(entry(&edge.from_occurrence)?);
+            if edge.kind == RelationEdgeKindV1::Calls && targets.contains(&edge.to_occurrence) {
+                keep(&mut callers, related(&edge.from_occurrence)?);
             }
         }
+        result.callers = entries(callers);
+        let mut tests = BTreeSet::new();
         let attribution = sealed.test_attribution_read();
         if let Some(join) = &attribution.evidence {
             for record in &join.records {
@@ -413,9 +418,7 @@ impl Generation {
                     for covered in &record.covered_occurrences {
                         control.checkpoint()?;
                         if targets.contains(&covered.occurrence_id) {
-                            result
-                                .tests
-                                .push(entry(&record.attribution.test_occurrence)?);
+                            keep(&mut tests, related(&record.attribution.test_occurrence)?);
                             break;
                         }
                     }
@@ -424,16 +427,17 @@ impl Generation {
         } else if !self.coverage.test_attribution_limited {
             return Err(native_error("generation test attribution unavailable"));
         }
-        result.coverage.result_limit_reached =
-            limit(&mut result.symbols) | limit(&mut result.callers) | limit(&mut result.tests);
+        result.tests = entries(tests);
         Ok(result)
     }
 }
 
-fn limit(entries: &mut Vec<Entry>) -> bool {
-    entries.sort_unstable();
-    entries.dedup();
-    let capped = entries.len() > RESULT_LIMIT;
-    entries.truncate(RESULT_LIMIT);
-    capped
+fn entries(rows: BTreeSet<(&str, &str, u32)>) -> Vec<Entry> {
+    rows.into_iter()
+        .map(|(path, name, line)| Entry {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            line,
+        })
+        .collect()
 }
