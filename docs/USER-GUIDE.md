@@ -349,7 +349,7 @@ MCP registration or native plugin tools, with permissions where available.
 - Devin registers the `tracedecay serve` stdio MCP server in
   `~/.config/devin/mcp_config.json`, preserving other Devin MCP entries and
   leaving Devin's permission policy unchanged.
-- Codex uses Codex's plugin source, marketplace, and installed-cache flow: TraceDecay stages the source bundle and marketplace entry, then drives `codex plugin add tracedecay@personal` to install Codex's cache from that source. The plugin owns MCP, hooks, and skills. TraceDecay does not write `~/.codex/AGENTS.md`, `~/.codex/hooks.json`, or `[hooks.state]` trust hashes. Codex still asks you to trust new command hooks via `/hooks`.
+- Codex loads MCP, hooks, and skills from its installed plugin cache. TraceDecay records command hashes for its managed hooks in `[hooks.state]` in `~/.codex/config.toml`. Codex checks plugin content separately. [Review the hooks after an update](#checking-codex-hooks-after-an-update).
 - Kimi Code CLI stages its plugin source at `~/.tracedecay/host-bundle-stage/kimi/tracedecay`; for the first install, run the printed `/plugins install <staged-path>` command in Kimi Code (it asks you to trust the plugin), then rerun TraceDecay so it can record the staged source. Later installs and updates refresh that plugin without a Kimi step: TraceDecay briefly starts `kimi web` on a loopback port and asks Kimi's own installer to reinstall it. Kimi owns `~/.kimi-code/plugins/installed.json` and its managed/cache paths.
 - ChatGPT stages its portable plugin bundle at `~/.tracedecay/host-bundle-stage/chatgpt/tracedecay`. Successful staging exits 0; registration inside ChatGPT is reported as unverifiable with installation guidance. `uninstall --agent chatgpt` removes the receipt-owned staged bytes. The same explorer is also included in the local Codex plugin, which launches it over stdio.
 
@@ -473,21 +473,12 @@ stages the plugin source bundle and marketplace entry, then drives
 `~/.codex/plugins/cache/personal/tracedecay/<version>` and records
 `[plugins."tracedecay@personal"] enabled = true`. First install writes
 `~/.codex/plugins/tracedecay/` and `~/.agents/plugins/marketplace.json`.
-`tracedecay update-plugin --agent codex` is owned by the receipt-backed
-component-set transaction, which restages the source and drives `plugin add`
-again.
 
-Skill visibility follows Codex's plugin model. `codex plugin list` and
-`codex plugin add` inspect the marketplace source bundle. Active Codex sessions
-load skills, MCP config, and bundled hooks from the installed cache, not directly
-from `~/plugins/tracedecay`; start a new Codex session after adding the plugin or
-recopying it. Codex also skips new or changed command hooks until you trust them,
-so run `/hooks` inside Codex after install or recopy.
-
-Current Codex limitations: TraceDecay drives `codex plugin add` / `remove` but
-cannot reload an active Codex session or trust plugin command hooks for you
-(use `/hooks` after install or recopy). Uninstall drives `codex plugin remove
-tracedecay@personal` and then removes the staged source.
+`codex plugin list` shows the marketplace source. Codex sessions load
+skills, MCP configuration, and hooks from the installed cache.
+Run `tracedecay update-plugin --agent codex` to refresh the installed
+plugin. Uninstall runs `codex plugin remove tracedecay@personal` and
+removes the staged source.
 
 Kimi's first global install is also two-step: TraceDecay stages source, then
 Kimi Code's `/plugins install <staged-path>` registers it after Kimi's trust
@@ -516,6 +507,24 @@ removal is performed inside ChatGPT. The local Codex plugin includes the
 same code explorer and launches it over stdio.
 
 The generated MCP entries use the resolved absolute path to the current `tracedecay` executable.
+
+#### Checking Codex hooks after an update
+
+An update can change the plugin fingerprint even when every hook command
+stays the same. Codex can then skip all six hooks while the plugin remains
+enabled. TraceDecay preserves disabled hooks and leaves content approval to
+Codex.
+
+1. Start Codex again so it loads the updated plugin from its installed cache.
+2. Open `/hooks`. Review any TraceDecay hooks marked `modified`. Approve only
+   the changes you trust and leave deliberately disabled hooks off.
+3. Start a new session in the registered project so `SessionStart` can run.
+   Submit a prompt to exercise `UserPromptSubmit`.
+
+Run `tracedecay doctor --json` from that project to check the installation
+and daemon. If you see `Codex admission is unverified`, check `/hooks` even
+if Doctor exited successfully. Matching command hashes alone cannot tell
+Doctor whether Codex will run the hooks.
 
 #### Config edits
 

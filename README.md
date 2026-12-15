@@ -112,9 +112,10 @@ tracedecay install --local --agent devin
 
 After setup, restart the agent so it loads the MCP server, plugin, hooks, or rules written for that host.
 
-Codex first-time installs drive `codex plugin add tracedecay@personal` themselves.
-Trust new command hooks inside Codex with `/hooks`, then start a new session so
-the installed cache is loaded.
+TraceDecay runs `codex plugin add tracedecay@personal` on first install.
+After installing or updating the plugin, open `/hooks` in Codex and review
+the TraceDecay hooks. Codex can skip hooks marked `modified` even when
+the commands are unchanged. Start a new session after review.
 
 ## Common commands
 
