@@ -165,7 +165,7 @@ fn parse_offset_component(
 mod tests {
     use serde_json::json;
 
-    use super::{parse_cursor_human_timestamp, parse_cursor_utc_offset};
+    use super::{parse_cursor_human_timestamp, parse_cursor_utc_offset, parse_rfc3339_timestamp};
 
     const NOON_UTC: &str = "Jun 10, 2026, 12:00 PM";
     const NOON_UTC_UNIX: i64 = 1_781_092_800;
@@ -274,6 +274,75 @@ mod tests {
         assert_eq!(
             crate::cursor::timestamp_tag_from_record(&record("(UTC+-2)")),
             None
+        );
+    }
+
+    #[test]
+    fn applies_timezone_offsets() {
+        assert_eq!(
+            parse_rfc3339_timestamp("1970-01-01T02:00:00+02:00"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_rfc3339_timestamp("1969-12-31T22:30:00-01:30"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_rfc3339_timestamp("1970-01-01T23:59:00+23:59"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_rfc3339_timestamp("1969-12-31T00:01:00-23:59"),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_malformed_timezone() {
+        assert!(parse_rfc3339_timestamp("2026-01-01T00:00:00").is_none());
+        assert!(parse_rfc3339_timestamp("2026-01-01T00:00:00+0200").is_none());
+        assert!(parse_rfc3339_timestamp("2026-01-01T00:00:00Zjunk").is_none());
+        assert!(parse_rfc3339_timestamp("2026-01-01T00:00:00.Z").is_none());
+        assert_eq!(
+            parse_rfc3339_timestamp("2026-01-01T00:00:00+02:00"),
+            Some(1_767_218_400)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_calendar_and_clock_fields() {
+        assert!(parse_rfc3339_timestamp("2026-13-01T00:00:00Z").is_none());
+        assert!(parse_rfc3339_timestamp("2026-02-29T00:00:00Z").is_none());
+        assert_eq!(
+            parse_rfc3339_timestamp("2024-02-29T00:00:00Z"),
+            Some(1_709_164_800)
+        );
+        assert!(parse_rfc3339_timestamp("2026-01-00T00:00:00Z").is_none());
+        assert!(parse_rfc3339_timestamp("2026-01-01T24:00:00Z").is_none());
+        assert!(parse_rfc3339_timestamp("2026-01-01T00:60:00Z").is_none());
+        assert!(parse_rfc3339_timestamp("2026-01-01T00:00:60Z").is_none());
+    }
+
+    #[test]
+    fn rejects_pre_epoch_and_garbage() {
+        assert!(parse_rfc3339_timestamp("1969-12-31T23:59:59Z").is_none());
+        assert!(parse_rfc3339_timestamp("bad").is_none());
+        assert!(parse_rfc3339_timestamp("").is_none());
+        assert_eq!(parse_rfc3339_timestamp("1970-01-01T00:00:00Z"), Some(0));
+    }
+
+    #[test]
+    fn cursor_human_timestamp_rejects_garbage() {
+        assert!(parse_cursor_human_timestamp("").is_none());
+        assert!(parse_cursor_human_timestamp("…").is_none());
+        assert!(parse_cursor_human_timestamp("Jun 10, 2026").is_none());
+        assert!(parse_cursor_human_timestamp("Foo 10, 2026, 9:11 AM (UTC+2)").is_none());
+        assert!(parse_cursor_human_timestamp("Jun 32, 2026, 9:11 AM (UTC+2)").is_none());
+        assert!(parse_cursor_human_timestamp("Jun 10, 2026, 13:11 PM (UTC+2)").is_none());
+        assert!(parse_cursor_human_timestamp("Jun 10, 2026, 9:11 AM (GMT+2)").is_none());
+        assert_eq!(
+            parse_cursor_human_timestamp("Jun 10, 2026, 9:11 AM (UTC+2)"),
+            Some(1_781_075_460)
         );
     }
 }

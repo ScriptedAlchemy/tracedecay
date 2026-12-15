@@ -8,9 +8,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::mem::size_of;
-use std::sync::Arc;
 
-use tracedecay_domain::{CodeSearchChunkV1, SanitizedCodeFileV1, SnapshotFileDispositionV1};
+use tracedecay_domain::{SanitizedCodeFileV1, SnapshotFileDispositionV1};
 use tracedecay_graph_db::{
     GRAPH_ROW_SPILL_RUN_BYTES, GraphEntityId, GraphSpillRowFootprint, graph_stable_identity,
 };
@@ -303,12 +302,12 @@ impl<'a> FileGraphCost<'a> {
                     .fold(0_usize, usize::saturating_add),
             )
             .saturating_add(symbol_records);
-        let binding_count = binding_count(chunks);
-        let bound = chunks
+        let mut bound = chunks
             .iter()
             .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
-            .chain(symbols.iter().map(|symbol| &symbol.occurrence))
             .collect::<HashSet<_>>();
+        let binding_count = bound.len();
+        bound.extend(symbols.iter().map(|symbol| &symbol.occurrence));
         Self {
             file,
             snapshot,
@@ -367,18 +366,6 @@ fn sum(footprints: &[GraphSpillRowFootprint]) -> GraphSpillRowFootprint {
                 resident: total.resident.saturating_add(row.resident),
             }
         })
-}
-
-/// Distinct symbols a file's chunks bind.
-fn binding_count(chunks: &[Arc<CodeSearchChunkV1>]) -> usize {
-    let mut seen = HashSet::new();
-    for chunk in chunks {
-        let Some(occurrence) = chunk.anchor.symbol_occurrence_id.as_ref() else {
-            continue;
-        };
-        seen.insert(occurrence);
-    }
-    seen.len()
 }
 
 /// Two spill buffers, one per row kind, each written out as a run once its

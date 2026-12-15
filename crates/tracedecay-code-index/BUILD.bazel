@@ -3,10 +3,14 @@
 
 package(default_visibility = ["//visibility:public"])
 
-load("@c//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@c//:crates.bzl", "aliases", "all_crate_deps", "crate_edition", "crate_deps")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
 load("//scripts:bazel/rust_test.bzl", "perf_rustc_flags", "rust_test")
+
+_DEPS_0_OMITTED = crate_deps(["ast-grep-core", "gix", "ignore", "regex"])
+_DEPS_0 = [d for d in all_crate_deps(normal = True) if d not in _DEPS_0_OMITTED]
+_DEPS_0_MACROS = [d for d in all_crate_deps(proc_macro = True) if d not in _DEPS_0_OMITTED]
 
 rust_library(
     name = "tracedecay-code-index",
@@ -41,7 +45,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-code-index__+eval-helpers_-default_-full_-lang-json_-lang-markdown_-lang-toml_-lite_-live-source_-medium__d16f2241986",
+    name = "tracedecay-code-index__+eval-helpers_-default_-full_-lang-json_-lang-markdown_-lang-toml_-lite_-live-source_-medium__dd1fee1dff0",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -49,15 +53,15 @@ rust_library(
     compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__bare__de7622026f6", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db__+eval-helpers__d73c9d40925", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__d48ed7182e9"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = _DEPS_0 + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__bare__de7622026f6", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db__+eval-helpers__d73c9d40925", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__dbe89c64087"],
+    proc_macro_deps = _DEPS_0_MACROS,
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(2),
     crate_features = ["eval-helpers"],
 )
 
 rust_library(
-    name = "tracedecay-code-index__+test-helpers_-default_-full__dbd9d5a50ca__dev",
+    name = "tracedecay-code-index__+test-helpers_-default_-full__d96d2498e73__dev",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -65,7 +69,7 @@ rust_library(
     compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_0337364c__d43c44aaccc__dev", "//crates/tracedecay-contracts:tracedecay-contracts__dev", "//crates/tracedecay-domain:tracedecay-domain__dev", "//crates/tracedecay-graph-db:tracedecay-graph-db__+test-helpers__d56232f5837__dev", "//crates/tracedecay-process-resources:tracedecay-process-resources__dev", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__+test-helpers__d3edc631461__dev"],
+    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_0337364c__d43c44aaccc__dev", "//crates/tracedecay-contracts:tracedecay-contracts__dev", "//crates/tracedecay-domain:tracedecay-domain__dev", "//crates/tracedecay-graph-db:tracedecay-graph-db__+test-helpers__d56232f5837__dev", "//crates/tracedecay-process-resources:tracedecay-process-resources__dev", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__+test-helpers__dfe3053b4fe__dev"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(2),
@@ -73,7 +77,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-code-index__-default_-full_-lang-json_-lang-markdown_-lang-toml_-lite_-medium__d155185c503",
+    name = "tracedecay-code-index__-default_-full_-lang-json_-lang-markdown_-lang-toml_-lite_-medium__d089146f2e3",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -89,7 +93,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-code-index__-default_-full_-live-source__db9a563a4c0",
+    name = "tracedecay-code-index__-default_-full_-live-source__dd8ee5e1194",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -97,15 +101,15 @@ rust_library(
     compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_fee579c7__d0987b3264e", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = _DEPS_0 + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_fee579c7__d0987b3264e", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core"],
+    proc_macro_deps = _DEPS_0_MACROS,
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(2),
     crate_features = ["lang-json", "lang-markdown", "lang-toml", "lite", "medium"],
 )
 
 rust_library(
-    name = "tracedecay-code-index__-default_-full_-medium__dbee2a73b8d",
+    name = "tracedecay-code-index__-default_-full_-medium__d03f0f4de6f",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -121,7 +125,7 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-code-index__-default_-full__d00f72dda6e",
+    name = "tracedecay-code-index__-default_-full__d70e76f1174",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -145,15 +149,15 @@ rust_library(
     compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction", "//crates/tracedecay-contracts:tracedecay-contracts__bare__dfd8c352ad8", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = _DEPS_0 + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction", "//crates/tracedecay-contracts:tracedecay-contracts__bare__dfd8c352ad8", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources"],
+    proc_macro_deps = _DEPS_0_MACROS,
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(2),
     crate_features = ["full", "lang-json", "lang-markdown", "lang-toml", "lite", "medium"],
 )
 
 rust_library(
-    name = "tracedecay-code-index__bare__de072d9f671",
+    name = "tracedecay-code-index__bare__d3a2b4c567e",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -161,15 +165,15 @@ rust_library(
     compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_ada1ae63__dc82e5a9163", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = _DEPS_0 + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_ada1ae63__dc82e5a9163", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core"],
+    proc_macro_deps = _DEPS_0_MACROS,
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(2),
     crate_features = [],
 )
 
 rust_library(
-    name = "tracedecay-code-index__bare__dffe9503876",
+    name = "tracedecay-code-index__bare__d6b7077b896",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_name = "tracedecay_code_index",
@@ -177,8 +181,8 @@ rust_library(
     compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
         + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__bare__de7622026f6", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
+    deps = _DEPS_0 + ["//crates/tracedecay-code-extraction:tracedecay-code-extraction__bare__de7622026f6", "//crates/tracedecay-contracts:tracedecay-contracts", "//crates/tracedecay-domain:tracedecay-domain", "//crates/tracedecay-graph-db:tracedecay-graph-db", "//crates/tracedecay-process-resources:tracedecay-process-resources", "//crates/tracedecay-runtime-core:tracedecay-runtime-core"],
+    proc_macro_deps = _DEPS_0_MACROS,
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(2),
     crate_features = [],
@@ -190,7 +194,7 @@ rust_test(
     crate_root = "tests/code_index_suite/main.rs",
     edition = crate_edition(),
     version = "0.1.0",
-    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/tracedecay-code-index:tracedecay-code-index__+test-helpers_-default_-full__dbd9d5a50ca__dev", "//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_0337364c__d43c44aaccc__dev", "//crates/tracedecay-contracts:tracedecay-contracts__dev", "//crates/tracedecay-domain:tracedecay-domain__dev", "//crates/tracedecay-graph-db:tracedecay-graph-db__+test-helpers__d56232f5837__dev", "//crates/tracedecay-privacy:tracedecay-privacy__df11f17dd58__dev", "//crates/tracedecay-process-resources:tracedecay-process-resources__dev", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__+test-helpers__d3edc631461__dev", "//crates/tracedecay-rusqlite-runtime:tracedecay-rusqlite-runtime__d1d12f39a97__dev", "//crates/tracedecay-store:tracedecay-store__d7547c5d340__dev"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/tracedecay-code-index:tracedecay-code-index__+test-helpers_-default_-full__d96d2498e73__dev", "//crates/tracedecay-code-extraction:tracedecay-code-extraction__cfg_0337364c__d43c44aaccc__dev", "//crates/tracedecay-contracts:tracedecay-contracts__dev", "//crates/tracedecay-domain:tracedecay-domain__dev", "//crates/tracedecay-graph-db:tracedecay-graph-db__+test-helpers__d56232f5837__dev", "//crates/tracedecay-privacy:tracedecay-privacy__df11f17dd58__dev", "//crates/tracedecay-process-resources:tracedecay-process-resources__dev", "//crates/tracedecay-runtime-core:tracedecay-runtime-core__+test-helpers__dfe3053b4fe__dev", "//crates/tracedecay-rusqlite-runtime:tracedecay-rusqlite-runtime__d1d12f39a97__dev", "//crates/tracedecay-store:tracedecay-store__d7547c5d340__dev"],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     aliases = aliases(normal = True, normal_dev = True),
     rustc_flags = perf_rustc_flags(2),

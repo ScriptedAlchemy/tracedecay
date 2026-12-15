@@ -25,6 +25,7 @@ sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
+tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false }
 tracedecay-code-index-runtime = { path = "../tracedecay-code-index-runtime", default-features = false }

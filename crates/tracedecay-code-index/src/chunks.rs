@@ -1925,6 +1925,18 @@ impl DeterministicCodeChunker {
     }
 }
 
+/// Chunks can repeat a symbol across retrieval grains. Borrow each ID so
+/// callers can deduplicate before taking ownership, if they need to.
+pub(crate) fn published_symbol_occurrences<'a>(
+    chunks: &'a [Arc<CodeSearchChunkV1>],
+    symbols: &'a [Arc<LineageSymbolRecordV1>],
+) -> impl Iterator<Item = &'a SymbolOccurrenceId> {
+    chunks
+        .iter()
+        .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
+        .chain(symbols.iter().map(|symbol| &symbol.occurrence))
+}
+
 /// Canonical source span recorded for each published symbol.
 ///
 /// Retrieval grains may expand to absorb adjacent whitespace, so both symbol

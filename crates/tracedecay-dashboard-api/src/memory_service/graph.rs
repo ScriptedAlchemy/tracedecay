@@ -12,7 +12,7 @@ use tracedecay_domain::{
     FactAssertionId, FactCategoryV1, FactId, PayloadAccessState, ProjectMemoryGraphRelationKindV1,
     RetrievalAnchorId,
 };
-use tracedecay_session_memory::memory::MemoryApplicationError;
+use tracedecay_session_memory::memory::{MemoryApplicationError, memory_application_for_db};
 use tracedecay_store::{
     FactReadControl, FactStoreError, MAX_PROJECT_MEMORY_GRAPH_RELATIONS,
     ProjectMemoryDashboardEntityV1, ProjectMemoryFactProjectionV1, ProjectMemoryGraphPageV1,
@@ -22,7 +22,6 @@ use tracedecay_store::{
 use super::super::read_model::{DashboardCoverageV1, DashboardDomainStateV1};
 use super::super::{DashboardHttpRequestControlV1, DashboardState};
 use super::facts::dashboard_overview;
-use crate::tracedecay::facts::memory_application_for_db;
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

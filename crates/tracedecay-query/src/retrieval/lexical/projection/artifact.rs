@@ -383,7 +383,7 @@ fn with_builder_sorter_cpu_admission<T>(
 mod tests {
     use std::num::NonZeroUsize;
 
-    use tracedecay_code_index::parallelism::ProcessBackgroundCpuV1;
+    use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 
     use super::{
         ARTIFACT_SQLITE_CACHE_BYTES, BuilderDurabilityV1,
