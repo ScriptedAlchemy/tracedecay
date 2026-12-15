@@ -107,10 +107,13 @@ acrossHosts('refuses an incompatible activity operation version before executing
   assert.deepEqual(fixture.remoteReads, []);
 }), { version: '2' });
 
-acrossHosts('discards a result when the caller run changes during the peer read', fixture => Effect.gen(function* () {
+for (const [event, revoke] of [
+  ['the caller run changes', fixture => { fixture.state.caller = { ...fixture.shell, activeRunId: 'fixture:replacement-run' }; }],
+  ['the peer is unlinked', fixture => { fixture.state.linked = false; }],
+]) acrossHosts('discards a result when ' + event + ' during the peer read', fixture => Effect.gen(function* () {
   const pending = yield* Effect.forkChild(fixture.run());
   yield* Deferred.await(fixture.started);
-  fixture.state.caller = { ...fixture.shell, activeRunId: 'fixture:replacement-run' };
+  revoke(fixture);
   yield* Deferred.succeed(fixture.resume, undefined);
   expectFailure(yield* Fiber.join(pending), 'unavailable');
 }), { pause: true });
@@ -133,7 +136,6 @@ function compare({ workspace = {}, page = () => ({}), reply = () => peer } = {})
   return Effect.runPromise(peerActivity.handle(input).pipe(
     Effect.provideService(FeatureInvocation, {
       scope,
-      listPeers: () => Effect.succeed([{ environmentId: target.environmentId, label: 'Fixture' }]),
       readPeer: () => Effect.sync(reply),
     }),
     Effect.provideService(FeatureEvidence, {
@@ -145,6 +147,10 @@ function compare({ workspace = {}, page = () => ({}), reply = () => peer } = {})
     }),
   ));
 }
+
+test('compares a specific thread without peer discovery', async () => {
+  assert.deepEqual(await compare(), { local, peer });
+});
 
 test('refuses a malformed payload even when the invocation API supplies it directly', async () => {
   await assert.rejects(compare({ reply: () => ({ ...peer, revision: '' }) }),
@@ -159,7 +165,10 @@ test('rejects mixed local revisions and inconsistent counts before querying the 
       [{ items: [{ id: 'one' }, { id: 'one' }] }, 'internal'],
     ]) {
       await assert.rejects(compare({
-        page: current => current === kind ? change : {},
+        page: current => {
+          if (kind === 'message') assert.equal(current, 'message', 'Invalid message evidence must stop before querying runs');
+          return current === kind ? change : {};
+        },
         reply: () => assert.fail('Invalid local evidence must stop before forwarding'),
       }), error => error instanceof FeatureEvidenceError && error.reason === reason);
     }
@@ -167,7 +176,6 @@ test('rejects mixed local revisions and inconsistent counts before querying the 
 });
 
 test('discards peer comparisons if the local scope or revision changes while waiting', async () => {
-  assert.deepEqual(await compare(), { local, peer });
   for (const [change, reason] of [
     [{ revision: 'new' }, 'stale'],
     [{ scope: { environmentId: 'local', projectId: 'other', threadId: target.threadId } }, 'invalid-scope'],
