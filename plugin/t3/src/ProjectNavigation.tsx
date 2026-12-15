@@ -28,19 +28,16 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
   const labels = new Map<string, number>();
   for (const project of projects) labels.set(project.label, (labels.get(project.label) ?? 0) + 1);
   const [choice, setChoice] = useState({ navigation, projectId, id: projectId });
-  const requested = choice.navigation === navigation && choice.projectId === projectId ? choice.id : projectId;
+  const [result, setResult] = useState<WorkspaceActionResult | 'pending'>();
+  const sameOwner = choice.navigation === navigation && choice.projectId === projectId;
+  const requested = sameOwner ? choice.id : projectId;
   const selectedId = projects.some(project => project.projectId === requested) ? requested
     : projects.some(project => project.projectId === projectId) ? projectId : '';
-  if (choice.navigation !== navigation || choice.projectId !== projectId || choice.id !== selectedId)
-    setChoice({ navigation, projectId, id: selectedId });
+  if (!sameOwner || choice.id !== selectedId) setChoice({ navigation, projectId, id: selectedId });
+  // Removing the capability ends the visit even if T3 later restores the same controller.
+  if (!sameOwner) setResult(undefined);
 
   const active = useRef<object | undefined>(undefined);
-  const [visit, setVisit] = useState<{
-    navigation: PluginProjectNavigation;
-    projectId: string;
-    result: WorkspaceActionResult | 'pending';
-  }>();
-  const result = visit && visit.navigation === navigation && visit.projectId === projectId ? visit.result : undefined;
   const pending = result === 'pending';
   useLayoutEffect(() => () => { active.current = undefined; }, [navigation, projectId]);
 
@@ -49,17 +46,17 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
     // independently revalidates access and owns the destination's clean scope.
     if (!navigation || pending || active.current || !destination || destination === projectId) return;
     if (!navigation.getSnapshot().some(project => project.projectId === destination)) {
-      setVisit({ navigation, projectId, result: { status: 'refused', reason: 'unavailable' } });
+      setResult({ status: 'refused', reason: 'unavailable' });
       return;
     }
     const attempt = {};
     active.current = attempt;
-    setVisit({ navigation, projectId, result: 'pending' });
+    setResult('pending');
     try {
-      const result = await navigation.openProject(destination, projectPage);
-      if (active.current === attempt) setVisit({ navigation, projectId, result });
+      const outcome = await navigation.openProject(destination, projectPage);
+      if (active.current === attempt) setResult(outcome);
     } catch {
-      if (active.current === attempt) setVisit({ navigation, projectId, result: { status: 'failed' } });
+      if (active.current === attempt) setResult({ status: 'failed' });
     } finally {
       if (active.current === attempt) active.current = undefined;
     }
@@ -87,7 +84,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       <select ref={selector} value={selectedId} disabled={projects.length === 0 || pending}
         onChange={event => {
           setChoice({ navigation, projectId, id: event.currentTarget.value });
-          setVisit(undefined);
+          setResult(undefined);
         }}>
         {!selectedId && <option value="">{projects.length ? 'Choose a project' : 'Project unavailable'}</option>}
         {projects.map(project => <option key={project.projectId} value={project.projectId}>

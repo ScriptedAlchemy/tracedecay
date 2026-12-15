@@ -228,6 +228,29 @@ test('controller replacement and unmount ignore late project-navigation completi
     assert.deepEqual(current.calls, [['beta', pageId]]);
   });
 
+test('restoring the same controller after removal permits a fresh visit and ignores the old result',
+  { skip, timeout: 30000 }, async t => {
+    const pending = [];
+    const host = destinations(projects, () => new Promise(resolve => pending.push(resolve)));
+    const props = { scope: origin, projectNavigation: host.navigation };
+    const panel = await mount(t, 'navigation.page', props);
+    await panel.select('beta');
+    await panel.click();
+    await panel.render({ scope: origin });
+    await panel.render(props);
+    assert.equal(panel.selector().value, 'alpha');
+    assert.equal(panel.selector().disabled, false);
+    await panel.select('beta');
+    await panel.click();
+    assert.deepEqual(host.calls, [['beta', pageId], ['beta', pageId]]);
+    await panel.act(() => pending[0]({ status: 'failed' }));
+    assert.match(panel.container.textContent, /Opening project/);
+    await panel.act(() => pending[1]({ status: 'completed' }));
+    assert.equal(panel.selector().disabled, false);
+    assert.doesNotMatch(panel.container.textContent, /Opening project|could not open/);
+    assert.equal(panel.calls.length, 1, 'Restoring navigation does not restart the current project read');
+  });
+
 test('a selected decision can travel without forwarding its thread, result or source actions',
   { skip, timeout: 30000 }, async t => {
     const { decisionResultKey } = await load();
