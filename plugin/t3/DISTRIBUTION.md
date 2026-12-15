@@ -237,8 +237,8 @@ with `PATH=/usr/bin:/bin`, no global Git configuration and a temporary home, and
 queries two synthetic Git repositories concurrently over `query-v1`. The workers
 share a read-only stage and use separate homes. The receipt records the
 inventory, descriptor, companion pin, runtime versions and both verified source
-digests. The checker rejects an isolation claim without a matching peer query.
-Older receipts that omit both the claim and the peer evidence remain valid.
+digests. Every target requires both queries and the project isolation check.
+Run the smoke again for any receipt that lacks evidence from the second project.
 
 Before publishing, check each advertised runtime against the receipts from trusted runners.
 

@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use tree_sitter::{Node as TsNode, Tree};
 
+use crate::c_extractor::{is_conditional, visit_conditional_items};
 use crate::common::local_node_id;
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind};
 use crate::types::{
@@ -128,7 +129,7 @@ impl CppExtractor {
         state.node_stack.push((file_path.to_string(), file_node_id));
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-            Self::visit_node(&mut state, child);
+            visit_conditional_items(child, |item| Self::visit_node(&mut state, item));
         });
 
         state.node_stack.pop();
@@ -145,7 +146,7 @@ impl CppExtractor {
         if cursor.goto_first_child() {
             loop {
                 let child = cursor.node();
-                Self::visit_node(state, child);
+                visit_conditional_items(child, |item| Self::visit_node(state, item));
                 if !cursor.goto_next_sibling() {
                     break;
                 }
@@ -280,40 +281,47 @@ impl CppExtractor {
         Self::extract_annotations(state, node, &id);
         Self::extract_base_classes(state, node, &id);
 
-        let old_access = state.access_specifier.clone();
-        let old_depth = state.class_depth;
-
-        state.access_specifier = default_access;
-        state.class_depth += 1;
-
-        state.node_stack.push((name.to_string(), id.clone()));
         if let Some(body) = find_direct_child_by_kind(node, "field_declaration_list") {
-            Self::visit_class_body(state, body);
+            Self::visit_record_members(state, body, name.to_owned(), id, default_access);
         }
-        state.node_stack.pop();
+    }
 
+    fn visit_record_members(
+        state: &mut ExtractionState,
+        body: TsNode<'_>,
+        name: String,
+        id: String,
+        default_access: Visibility,
+    ) {
+        let old_access = std::mem::replace(&mut state.access_specifier, default_access);
+        state.class_depth += 1;
+        state.node_stack.push((name, id));
+        Self::visit_class_body(state, body);
+        state.node_stack.pop();
+        state.class_depth -= 1;
         state.access_specifier = old_access;
-        state.class_depth = old_depth;
     }
 
     fn visit_class_body(state: &mut ExtractionState, body: TsNode<'_>) {
+        let entry_access = state.access_specifier.clone();
         let mut cursor = body.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "access_specifier" => Self::visit_access_specifier(state, child),
-                    "field_declaration" => Self::visit_field_declaration(state, child),
-                    "function_definition" => Self::visit_function_definition(state, child),
-                    "declaration" => Self::visit_declaration(state, child),
-                    "class_specifier" => Self::visit_class_specifier(state, child),
-                    "struct_specifier" => Self::visit_struct_specifier(state, child),
-                    "template_declaration" => Self::visit_template(state, child),
-                    _ => {}
+        for child in body.named_children(&mut cursor) {
+            match child.kind() {
+                "field_declaration" => Self::visit_field_declaration(state, child),
+                _ if is_conditional(child) => {
+                    // Access labels are local to an alternative. An #else
+                    // starts with the access in force before the matching #if.
+                    let previous = state.access_specifier.clone();
+                    if matches!(
+                        child.kind(),
+                        "preproc_else" | "preproc_elif" | "preproc_elifdef"
+                    ) {
+                        state.access_specifier = entry_access.clone();
+                    }
+                    Self::visit_class_body(state, child);
+                    state.access_specifier = previous;
                 }
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
+                _ => Self::visit_node(state, child),
             }
         }
     }
@@ -397,12 +405,10 @@ impl CppExtractor {
     }
 
     fn visit_namespace(state: &mut ExtractionState, node: TsNode<'_>) {
-        let name = find_direct_child_by_kind(node, "identifier")
-            .or_else(|| find_direct_child_by_kind(node, "namespace_identifier"))
-            .map_or_else(
-                || "<anonymous>".to_string(),
-                |n| state.node_str(n).to_string(),
-            );
+        let name = node.child_by_field_name("name").map_or_else(
+            || "<anonymous>".to_string(),
+            |n| state.node_str(n).to_string(),
+        );
 
         let docstring = Self::extract_docstring(state, node);
         let start_line = node.start_position().row as u32;
@@ -481,15 +487,15 @@ impl CppExtractor {
             &name,
             node,
         );
+        let record = find_direct_child_by_kind(node, "class_specifier")
+            .or_else(|| find_direct_child_by_kind(node, "struct_specifier"));
         let inner_body = find_direct_child_by_kind(node, "function_definition")
             .and_then(|func| {
                 func.child_by_field_name("body")
                     .or_else(|| find_direct_child_by_kind(func, "compound_statement"))
             })
             .or_else(|| {
-                find_direct_child_by_kind(node, "class_specifier")
-                    .or_else(|| find_direct_child_by_kind(node, "struct_specifier"))
-                    .and_then(|spec| find_direct_child_by_kind(spec, "field_declaration_list"))
+                record.and_then(|spec| find_direct_child_by_kind(spec, "field_declaration_list"))
             });
         let signature = Some(inner_body.map_or_else(
             || state.signature_up_to_body(node),
@@ -533,10 +539,19 @@ impl CppExtractor {
             });
         }
 
-        if let Some(func_def) = find_direct_child_by_kind(node, "function_definition")
-            && let Some(body) = find_direct_child_by_kind(func_def, "compound_statement")
-        {
-            Self::extract_call_sites(state, body, &id);
+        if let Some(body) = inner_body {
+            if let Some(spec) = record {
+                // The template already represents the record. Attach members to
+                // that declaration so each method owns its calls exactly once.
+                let access = if spec.kind() == "class_specifier" {
+                    Visibility::Private
+                } else {
+                    Visibility::Pub
+                };
+                Self::visit_record_members(state, body, name, id, access);
+            } else {
+                Self::extract_call_sites(state, body, &id);
+            }
         }
     }
 
@@ -547,13 +562,11 @@ impl CppExtractor {
         if let Some(func_def) = find_direct_child_by_kind(node, "function_definition") {
             return Self::extract_function_name(state, func_def);
         }
-        if let Some(class_spec) = find_direct_child_by_kind(node, "class_specifier") {
-            return find_direct_child_by_kind(class_spec, "type_identifier")
-                .map(|n| state.node_str(n));
-        }
-        if let Some(struct_spec) = find_direct_child_by_kind(node, "struct_specifier") {
-            return find_direct_child_by_kind(struct_spec, "type_identifier")
-                .map(|n| state.node_str(n));
+        if let Some(spec) = find_direct_child_by_kind(node, "class_specifier")
+            .or_else(|| find_direct_child_by_kind(node, "struct_specifier"))
+        {
+            let name = spec.child_by_field_name("name")?;
+            return Some(state.node_str(name));
         }
         if let Some(decl) = find_direct_child_by_kind(node, "declaration") {
             return Self::extract_function_name(state, decl);

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use tracedecay_domain::{ExtractionResult, NodeKind};
+use tracedecay_domain::{ExtractionResult, Node, NodeKind};
 use tree_sitter::{Node as TreeSitterNode, Tree};
 
 use crate::ExtractionArtifactV1;
@@ -358,5 +358,153 @@ pub(crate) fn node_intersects_edit(
         node_start <= edit_start && edit_start < node_end
     } else {
         node_start < edit_end && edit_start < node_end
+    }
+}
+
+/// One place where a parser-owned tree departs from its grammar.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SyntaxRecoverySiteKindV1 {
+    /// Source the parser could not attach to grammar structure.
+    Error,
+    /// A zero-width token the parser inserted in order to continue.
+    Missing { token: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyntaxRecoverySiteV1 {
+    pub kind: SyntaxRecoverySiteKindV1,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub start: ParsePoint,
+}
+
+/// How one tree recovered from source its grammar cannot derive.
+///
+/// A missing statement terminator is the only recovery that can leave symbol
+/// coverage complete. The parser inserts it at zero width, so the tree is the
+/// parse of the source with that terminator spelled out: no byte leaves
+/// grammar structure, and the token opens or closes no scope. Statement-like
+/// macros (`FOREACH(x) { .. }`) produce exactly this shape. The block after
+/// such a statement still needs an owner for its calls, so a terminator
+/// counts only inside an extracted callable; see [`Self::first_unaccounted`].
+/// Every other inserted token can close a scope early or stand in for a name,
+/// and an error region can swallow whole declarations, so both leave symbol
+/// coverage partial.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SyntaxRecoveryV1 {
+    /// Positions of inserted statement terminators, in source order.
+    pub inserted_terminators: Vec<(usize, ParsePoint)>,
+    /// Outermost error regions plus every other inserted token.
+    pub unrecovered_sites: usize,
+    /// The earliest unrecovered site in source order.
+    pub first_unrecovered: Option<SyntaxRecoverySiteV1>,
+}
+
+impl SyntaxRecoveryV1 {
+    /// The earliest site that can hide or misplace a declaration or a call
+    /// owner, given the rows extracted from the same tree. `None` means every
+    /// declaration the source spells is in `nodes` under its own parent.
+    pub fn first_unaccounted(&self, nodes: &[Node]) -> Option<SyntaxRecoverySiteV1> {
+        let terminator =
+            self.first_unowned_terminator(nodes)
+                .map(|(byte, start)| SyntaxRecoverySiteV1 {
+                    kind: SyntaxRecoverySiteKindV1::Missing {
+                        token: ";".to_owned(),
+                    },
+                    start_byte: byte,
+                    end_byte: byte,
+                    start,
+                });
+        match (&self.first_unrecovered, terminator) {
+            (Some(site), Some(terminator)) if terminator.start_byte < site.start_byte => {
+                Some(terminator)
+            }
+            (Some(site), _) => Some(site.clone()),
+            (None, terminator) => terminator,
+        }
+    }
+
+    /// The first terminator no extracted callable strictly encloses.
+    fn first_unowned_terminator(&self, nodes: &[Node]) -> Option<(usize, ParsePoint)> {
+        if self.inserted_terminators.is_empty() {
+            return None;
+        }
+        let mut callables = nodes
+            .iter()
+            .filter(|node| node.kind.is_callable_kind())
+            .map(|node| {
+                (
+                    (node.start_line as usize, node.start_column as usize),
+                    (node.end_line as usize, node.end_column as usize),
+                )
+            })
+            .collect::<Vec<_>>();
+        callables.sort_unstable();
+        // Terminators arrive in source order, so one sweep tracks the
+        // furthest end among callables that start before each of them.
+        let mut next = 0;
+        let mut furthest_end = None;
+        self.inserted_terminators
+            .iter()
+            .copied()
+            .find(|(_, point)| {
+                let point = (point.row, point.column);
+                while let Some((start, end)) = callables.get(next).copied()
+                    && start < point
+                {
+                    furthest_end = furthest_end.max(Some(end));
+                    next += 1;
+                }
+                furthest_end.is_none_or(|end| end <= point)
+            })
+    }
+
+    fn record(&mut self, node: TreeSitterNode<'_>, kind: SyntaxRecoverySiteKindV1) {
+        self.unrecovered_sites += 1;
+        self.first_unrecovered
+            .get_or_insert_with(|| SyntaxRecoverySiteV1 {
+                kind,
+                start_byte: node.start_byte(),
+                end_byte: node.end_byte(),
+                start: node.start_position().into(),
+            });
+    }
+}
+
+/// Classify every error and inserted token in `tree`. The walk enters only
+/// subtrees that contain an error and stops at the outermost error region.
+pub fn syntax_recovery(tree: &Tree) -> SyntaxRecoveryV1 {
+    let mut recovery = SyntaxRecoveryV1::default();
+    let root = tree.root_node();
+    if !root.has_error() {
+        return recovery;
+    }
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        let descend = if node.is_error() {
+            recovery.record(node, SyntaxRecoverySiteKindV1::Error);
+            false
+        } else if node.is_missing() {
+            if node.kind() == ";" {
+                recovery
+                    .inserted_terminators
+                    .push((node.start_byte(), node.start_position().into()));
+            } else {
+                let token = node.kind().to_owned();
+                recovery.record(node, SyntaxRecoverySiteKindV1::Missing { token });
+            }
+            false
+        } else {
+            node.has_error()
+        };
+        if descend && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return recovery;
+            }
+        }
     }
 }

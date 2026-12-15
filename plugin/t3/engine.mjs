@@ -1,8 +1,8 @@
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { constants, lstatSync, realpathSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
@@ -339,20 +339,8 @@ const require = createRequire(import.meta.url);
 function loadStagedEngine() {
   const staged = join(import.meta.dirname, 'engine.node');
   const info = lstatSync(staged, { throwIfNoEntry: false });
-  if (info) {
-    if (!info.isFile() || (info.mode & 0o6222) !== 0) throw new Error('Invalid staged code engine addon.');
-    return require(staged);
-  }
-  // Legacy worker resources and standalone gzip fixtures still use a private copy.
-  const packed = readFileSync(new URL('./engine.node.gz', import.meta.url));
-  const directory = mkdtempSync(join(import.meta.dirname, 'native-'));
-  try {
-    const addon = join(directory, 'engine.node');
-    writeFileSync(addon, gunzipSync(packed, { maxOutputLength: 192 * maxFile }), { flag: 'wx', mode: 0o400 });
-    return require(addon);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  if (!info?.isFile() || (info.mode & 0o6222) !== 0) throw new Error('Invalid staged code engine addon.');
+  return require(staged);
 }
 
 // Walk the working diff and then first-parent commits from newest to oldest.

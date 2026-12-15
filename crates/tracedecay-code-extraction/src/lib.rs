@@ -305,8 +305,8 @@ pub trait LanguageExtractor: Send + Sync {
             )
     }
 
-    /// Extract from a retained tree together with the exact text the parser
-    /// consumed (the [`LanguageExtractor::prepare_parse_source`] output the
+    /// Extract from a retained tree together with the text before any
+    /// position-preserving grammar repair (the [`LanguageExtractor::prepare_parse_source`] output the
     /// retained document already holds). This is the one required entry
     /// point: implementations traverse only the requested complete top-level
     /// regions and never acquire a parser.

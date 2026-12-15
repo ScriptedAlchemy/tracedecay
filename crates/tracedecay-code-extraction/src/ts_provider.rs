@@ -363,9 +363,15 @@ fn parse_extractor_source_inner(
         Ok::<_, String>(parser)
     })?;
     crate::observe::measure_parse_file(|| {
-        parser
-            .parse(source, None)
-            .ok_or_else(|| "tree-sitter parse returned None".to_string())
+        let mut parse = |text: &str| {
+            parser
+                .parse(text, None)
+                .ok_or_else(|| "tree-sitter parse returned None".to_string())
+        };
+        let tree = parse(source)?;
+        crate::incremental::recovery::Grammar::for_key(language_key)
+            .retry(source, tree, parse)
+            .map(|(tree, _)| tree)
     })
 }
 

@@ -18,11 +18,14 @@ const resources = (platform, architecture) => [{ localId: 'engine', kind: 'node-
   gzip: { size: 1, sha256: '2'.repeat(64) } }];
 const variant = (platform, architecture, libc, inventory) => ({ platform, architecture, libc, minNapi: 8,
   release: traceDecayRelease('n', 'w', resources(platform, architecture)), inventorySha256: inventory.repeat(64) });
+const expectedPeer = { operation: 'symbols', name: 'refund', path: 'src/refund.ts',
+  sourceDigest: sha256('export function refund(order: number[]) {\n  return order.length;\n}\n'), ms: 3 };
 const receiptFor = (item, runtime = {}) => ({
   format: 1, kind: receiptKind, result: 'pass', pluginId: item.release.pluginId, releaseId: item.release.releaseId,
   target: targetKey(item), inventorySha256: item.inventorySha256, minNapi: item.minNapi,
   query: { ...expectedQuery, ms: 5 }, resources: { engine: '1'.repeat(64), addon: '0'.repeat(64) },
   descriptorSha256: sha256(canonicalArtifactJson(item.release)), checks: [...requiredChecks],
+  isolation: { projects: 2, sharedStage: true, peer: expectedPeer },
   runtime: { kind: 'node', node: '26.14.0', platform: item.platform, architecture: item.architecture, libc: item.libc, napi: 10, ...runtime },
 });
 
@@ -58,22 +61,22 @@ test('only targets with a host-native receipt for their exact inventory can be a
   refused({ ...receiptFor(linux), runtime: undefined }, 'no runtime');
 });
 
-test('a receipt claiming project isolation must identify the independent peer query', () => {
+test('qualification requires independent queries for two projects on the same stage', () => {
   const linux = variant('linux', 'x64', 'glibc', 'b');
-  const legacy = receiptFor(linux);
-  const peer = { operation: 'symbols', name: 'refund', path: 'src/refund.ts',
-    sourceDigest: sha256('export function refund(order: number[]) {\n  return order.length;\n}\n'), ms: 3 };
-  const isolation = { projects: 2, sharedStage: true, peer };
-  const receipt = { ...legacy, checks: [...requiredChecks, isolationCheck], isolation };
+  const receipt = receiptFor(linux);
+  const { isolation } = receipt;
+  const { peer } = isolation;
+  const checks = receipt.checks.filter(check => check !== isolationCheck);
   const check = record => requireQualified([linux], [record], 'node');
-  assert.deepEqual(check(receipt), check(legacy));
+  assert.deepEqual(check(receipt), [{ target: targetKey(linux), runtimes: ['node'] }]);
   for (const invalid of [
+    { ...receipt, checks, isolation: undefined },
+    { ...receipt, checks },
     { ...receipt, isolation: undefined },
-    { ...legacy, isolation },
     { ...receipt, isolation: { ...isolation, projects: 1 } },
     { ...receipt, isolation: { ...isolation, sharedStage: false } },
-    { ...receipt, isolation: { ...isolation, peer: legacy.query } },
-    { ...receipt, isolation: { ...isolation, peer: { ...peer, sourceDigest: legacy.query.sourceDigest } } },
+    { ...receipt, isolation: { ...isolation, peer: receipt.query } },
+    { ...receipt, isolation: { ...isolation, peer: { ...peer, sourceDigest: receipt.query.sourceDigest } } },
   ]) assert.throws(() => check(invalid), /Unqualified/);
 });
 

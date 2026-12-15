@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
@@ -10,8 +10,8 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { codeQuery, readCode } from '../src/codeQuery.ts';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const scope = { environmentId: 'local', projectId: 'test', threadId: 'thread' };
 const symbol = { name: 'load', filePath: 'file.ts' };
 const decode = Schema.decodeUnknownSync(readCode.input);
@@ -50,7 +50,7 @@ async function fixture(t) {
   });
   await writeFile(join(root, symbol.filePath), 'export function load() {}\nexport function run() { load(); }\n');
   await writeFile(join(root, 'other.ts'), 'export function load() {}\n');
-  const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   const workspace = { scope, workspaceRoot: root, cwd: root, worktreePath: null,
     threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false };

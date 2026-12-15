@@ -4,15 +4,15 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { PluginOperationJson } from '@t3tools/contracts';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { RepositoryGraph } from '../src/core/survey.ts';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
 const caller = 'export function caller() { const label = "😀"; return greet(); }';
 const symbol = { name: 'greet', filePath: 'src/defs.ts' };
@@ -33,7 +33,7 @@ async function fixture(t) {
   await writeFile(join(root, 'src/use.ts'), 'import { greet } from "./defs";\n' + caller + '\n');
   await writeFile(join(root, 'src/reach.test.ts'), 'import { caller } from "./use";\nexport function reaches() { caller(); }\n');
   await writeFile(join(root, 'lib.rs'), 'pub fn target() {}\npub fn wrapper() { target(); }\n#[test]\nfn checks() { wrapper(); }\n');
-  const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   async function run(query, path = null) {
     const result = await reader.query(path, { projectCode: validateQuery(query) });
@@ -406,7 +406,7 @@ test('changing the destination of a registered symlink cannot redirect a retaine
   const { root, temp, git } = await fixture(t);
   const alias = join(temp, 'alias');
   await symlink(root, alias, 'dir');
-  const reader = createReader({ projectId: 'fixture', workspaceRoot: alias }, addon);
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: alias }, nativeAddon);
   t.after(() => reader.close());
   const input = { projectCode: { operation: 'symbols', filePath: 'lib.rs' } };
   const first = await reader.query(null, input);
@@ -456,7 +456,7 @@ test('a retained query rechecks Git identity before returning native code eviden
   git('init', '-q', replacement);
   const code = { operation: 'symbols', filePath: 'lib.rs' };
   assert.ok(names(await run(code)).includes('target'));
-  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const select = CodeEngine.prototype.selectProjectCodeV1;
   const replaceGit = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
     const value = await select.apply(this, args);
@@ -495,7 +495,7 @@ test('a retained reader follows Git branch switches within the same repository',
 });
 
 test('memory-only ranking works without a Git checkout', async t => {
-  const reader = createReader({ projectId: 'fixture' }, addon);
+  const reader = createReader({ projectId: 'fixture' }, nativeAddon);
   t.after(() => reader.close());
   const [score] = await reader.query(null, { memoryRank: {
     query: 'sqlite',
@@ -511,7 +511,7 @@ test('memory-only ranking works without a Git checkout', async t => {
 
 test('status revalidates the generation with one native census and no graph copies', async t => {
   const { root, run } = await fixture(t);
-  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const census = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1');
   const facts = t.mock.method(CodeEngine.prototype, 'facts');
   const first = await run({ operation: 'status' });

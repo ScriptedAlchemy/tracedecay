@@ -54,6 +54,8 @@ test('concurrent and replacement workers load the staged addon without filesyste
   await chmod(addon, 0o600);
   await assert.rejects(launch(), /Invalid staged code engine addon/);
   await rm(addon);
+  await writeFile(join(stage, 'engine.node.gz'), packed);
+  await assert.rejects(launch(), /Invalid staged code engine addon/);
   await symlink('engine.mjs', addon);
   await assert.rejects(launch(), /Invalid staged code engine addon/);
 });

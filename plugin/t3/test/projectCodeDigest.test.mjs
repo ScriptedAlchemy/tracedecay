@@ -4,11 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createReader } from '../engine.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const filePath = 'worker.ts';
 const digest = source => createHash('sha256').update(source).digest('hex');
 
@@ -22,7 +22,7 @@ async function fixture(t) {
   execFileSync('git', ['init', '-q', root], {
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
-  reader = createReader({ projectId: 'source-digest', workspaceRoot: root }, addon);
+  reader = createReader({ projectId: 'source-digest', workspaceRoot: root }, nativeAddon);
   return {
     write: (source, path = filePath) => writeFile(join(root, path), source),
     query: projectCode => reader.query(null, { projectCode }),
@@ -101,7 +101,7 @@ test('a save during extraction invalidates unchanged declarations even if the sa
   await repo.write(first);
   const before = await repo.impact();
   assert.equal(before.state, 'ready');
-  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const select = CodeEngine.prototype.selectProjectCodeV1;
   const save = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
     const result = await select.apply(this, args);

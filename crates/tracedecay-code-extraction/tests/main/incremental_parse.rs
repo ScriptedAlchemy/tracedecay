@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use tracedecay_code_extraction::incremental::{
     ParseCompleteness, ParseDocumentIdentity, ParseError, ParseInputEdit, ParseLimits,
-    ParsePartialReason, ParsePoint, ParseResetReason, ParseReuse, RetainedParseDocument,
+    ParsePartialReason, ParsePoint, ParseReport, ParseResetReason, ParseReuse,
+    RetainedParseDocument,
 };
 use tracedecay_code_extraction::parsed_extraction::{
     ParsedExtractionDisposition, ParsedExtractionResetReason,
@@ -1207,4 +1208,115 @@ fn admitted_parse_continuation_preserves_incremental_rows_and_prior_state_on_abo
         .reparse_prepared_with_control(identity, &source, &source, Some(&admitted))
         .unwrap();
     assert_eq!(document.source(), source);
+}
+
+#[test]
+fn inserted_terminator_inside_a_callable_keeps_parse_partial_and_coverage_whole() {
+    let source = "fn main() {\n    let x = 1\n    let y = 2;\n}\n";
+    let (document, report) = RetainedParseDocument::open(
+        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
+        "rust",
+        source,
+        ParseLimits::default(),
+    )
+    .unwrap();
+    // Parse reuse still treats the error tree as partial.
+    assert_eq!(
+        report.completeness,
+        ParseCompleteness::Partial {
+            reasons: vec![ParsePartialReason::SyntaxErrors]
+        }
+    );
+    assert_eq!(
+        report.syntax.inserted_terminators,
+        vec![(25, ParsePoint { row: 1, column: 13 })]
+    );
+    assert_eq!(report.syntax.unrecovered_sites, 0);
+    let extracted = document
+        .extract_canonical_artifact(&RustExtractor, &report, None)
+        .unwrap();
+    assert_eq!(
+        report
+            .syntax
+            .first_unaccounted(&extracted.artifact.result.nodes),
+        None
+    );
+}
+
+#[test]
+fn inserted_terminator_outside_any_callable_stays_unaccounted() {
+    let source = "const X: u8 = 1\nfn after() {}\n";
+    let (document, report) = RetainedParseDocument::open(
+        identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean),
+        "rust",
+        source,
+        ParseLimits::default(),
+    )
+    .unwrap();
+    let extracted = document
+        .extract_canonical_artifact(&RustExtractor, &report, None)
+        .unwrap();
+    let site = report
+        .syntax
+        .first_unaccounted(&extracted.artifact.result.nodes)
+        .expect("top-level terminator has no callable owner");
+    assert_eq!(site.start, ParsePoint { row: 0, column: 15 });
+    assert_eq!((site.start_byte, site.end_byte), (15, 15));
+}
+
+#[test]
+fn overload_edits_preserve_current_call_locations_and_reject_malformed_input() {
+    let id = typescript_identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean);
+    let source = "// λ\r\ninterface Handler {\r\n  <T extends Input>(value: T): Promise<T>\r\n  <T extends Data>(value: T): Promise<T>\r\n}\r\nexport function run() { return helper() }\r\nfunction helper() {}\r\n";
+    let explicit = source.replacen("Promise<T>", "Promise<T>;", 1);
+    let (mut doc, initial) =
+        RetainedParseDocument::open(id.clone(), "typescript", &explicit, ParseLimits::default())
+            .unwrap();
+    let check_call = |doc: &RetainedParseDocument, report: &ParseReport, expected: &str| {
+        assert_eq!(doc.source(), expected);
+        let result = doc
+            .extract_canonical_artifact(&TypeScriptExtractor, report, None)
+            .unwrap()
+            .artifact
+            .result;
+        let run = result.nodes.iter().find(|node| node.name == "run").unwrap();
+        assert_eq!(run.start_line, 5);
+        let calls = result
+            .unresolved_refs
+            .iter()
+            .filter(|r| {
+                r.from_node_id == run.id && r.reference_kind == tracedecay_domain::EdgeKind::Calls
+            })
+            .map(|r| (r.reference_name.as_str(), r.line, r.column))
+            .collect::<Vec<_>>();
+        assert_eq!(calls, [("helper", 5, 31)]);
+    };
+    let check = |doc: &RetainedParseDocument, report: &ParseReport, expected: &str| {
+        assert_eq!(report.completeness, ParseCompleteness::Complete);
+        check_call(doc, report, expected);
+    };
+    check(&doc, &initial, &explicit);
+    let repaired = doc.reparse(id.clone(), source).unwrap();
+    check(&doc, &repaired, source);
+    let unchanged = doc.reparse(id.clone(), source).unwrap();
+    check(&doc, &unchanged, source);
+
+    let invalid = source.replace("helper() {}", "helper( {");
+    let cancelled =
+        doc.reparse_prepared_with_control(id.clone(), &invalid, &invalid, Some(&|| false));
+    assert!(matches!(cancelled, Err(ParseError::TimedOut { .. })));
+    check(&doc, &unchanged, source);
+    let broken = doc.reparse(id.clone(), &invalid).unwrap();
+    check_call(&doc, &broken, &invalid);
+    assert!(
+        matches!(broken.completeness, ParseCompleteness::Partial { reasons } if reasons.contains(&ParsePartialReason::SyntaxErrors))
+    );
+    let restored = doc.replace(id.clone(), source).unwrap();
+    check(&doc, &restored, source);
+    // Removing the newline makes automatic semicolon insertion illegal.
+    let fused = source.replace("Promise<T>\r\n  <", "Promise<T>  <");
+    assert!(matches!(
+        doc.reparse(id, fused).unwrap().completeness,
+        ParseCompleteness::Partial { reasons } if reasons.contains(&ParsePartialReason::SyntaxErrors)
+    ));
 }
