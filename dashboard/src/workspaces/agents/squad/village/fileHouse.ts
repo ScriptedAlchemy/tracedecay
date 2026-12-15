@@ -101,6 +101,13 @@ export function fileHouse(parent: T.Group, file: HouseSource, definitions: reado
     furnishRoom(bay, evidence.rooms[i]!);
   }
   conduits(parent, evidence, slots);
+  // A fixed set of warm lamps keeps the light count, and so every compiled
+  // material, the same from one floor of rooms to the next.
+  for (const x of [-2.16, 0, 2.16]) for (const y of [.249, 1.865]) {
+    const lamp = new T.PointLight(0xffb45c, 1.1, 2.4, 1.6);
+    lamp.position.set(x, y + .95, 1.2);
+    header.add(lamp);
+  }
   // The dormers carry file-level facts: the lexical scope most rooms share,
   // and how much of the analyzed file this floor shows.
   const attic = group(header);

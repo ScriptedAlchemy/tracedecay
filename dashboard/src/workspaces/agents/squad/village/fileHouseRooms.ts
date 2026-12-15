@@ -404,8 +404,5 @@ export function furnishRoom(bay: T.Group, room: RoomFacts) {
   finishSurface(fittings, 'timber', mesh => timber.includes(mesh.userData.tint));
   finishSurface(fittings, 'metal', mesh => metal.includes(mesh.userData.tint));
   finishSurface(fittings, 'plaster', mesh => mesh.userData.tint === finish.wall || mesh.userData.tint === shade(finish.wall));
-  const lamp = new T.PointLight(0xffb45c, 0.8, 2.2, 1.6);
-  lamp.position.set(0.1, 0.92, 1.18);
-  bay.add(lamp);
   batch(fittings);
 }
