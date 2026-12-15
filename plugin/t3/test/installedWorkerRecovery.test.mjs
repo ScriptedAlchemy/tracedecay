@@ -83,18 +83,21 @@ function monitorWorker({ awaitChange, checkpointHeld, pages = [] }) {
         ...workers,
         register: input => workers.register({
           ...input,
-          evidence: binding => {
-            const evidence = input.evidence(binding);
-            return {
-              ...evidence,
-              readChanges: query => evidence.readChanges(query).pipe(Effect.tap(page => Effect.sync(() => {
-                pages.push({
-                  projectId: binding.projectId, completeness: page.completeness, size: page.items.length,
-                  removal: page.items.find(item => item.threadId === moved && item.membership === 'removed')?.sequence ?? null,
-                });
-              }))),
-              awaitChange: cursor => awaitChange(binding.projectId, cursor, evidence.awaitChange(cursor)),
-            };
+          evidence: {
+            ...input.evidence,
+            bindProject: binding => {
+              const evidence = input.evidence.bindProject(binding);
+              return {
+                ...evidence,
+                readChanges: query => evidence.readChanges(query).pipe(Effect.tap(page => Effect.sync(() => {
+                  pages.push({
+                    projectId: binding.projectId, completeness: page.completeness, size: page.items.length,
+                    removal: page.items.find(item => item.threadId === moved && item.membership === 'removed')?.sequence ?? null,
+                  });
+                }))),
+                awaitChange: cursor => awaitChange(binding.projectId, cursor, evidence.awaitChange(cursor)),
+              };
+            },
           },
           projectStorage: {
             ...input.projectStorage,
