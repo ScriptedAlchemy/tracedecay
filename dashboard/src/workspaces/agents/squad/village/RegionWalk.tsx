@@ -93,7 +93,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       {notice && <small role="status">{notice}</small>}
     </section>;
   }
-  return { sites, gate, enter, notice, course, cancel, go,
+  const regionPlaces = travel?.regionPlaces;
+  const directories = useMemo(() => new Map(streets.flatMap(street => {
+    const read = street.survey.source === 'workspace' ? undefined : regionPlaces?.(street.project.id);
+    return street.sites.map(site => [site.key, { site, survey: street.survey, read }] as const);
+  })), [streets, regionPlaces]);
+  return { sites, gate, enter, notice, course, cancel, go, directories,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable');

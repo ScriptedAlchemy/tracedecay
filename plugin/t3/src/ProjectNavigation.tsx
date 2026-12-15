@@ -2,7 +2,7 @@ import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/pl
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
-import { identity, projectSurvey } from './schema.ts';
+import { identity, projectPlaces, projectSurvey } from './schema.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const projectPage = 'tracedecay/workspace/squad';
@@ -75,11 +75,19 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
     : null;
 
   const read = navigation?.readProject;
+  const regionPlaces = useMemo<ProjectTravel['regionPlaces']>(() => read
+    ? id => async (query, signal) => {
+      const result = await read(identity, projectPlaces, query, {
+        scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
+      });
+      return result.ok ? result.value : { state: 'unavailable' };
+    } : undefined, [read, environmentId]);
   const travel: ProjectTravel | undefined = current && places.length > 1 ? {
     title: current.label,
     currentId: projectId,
     places,
-    ...(read && __TRACEDECAY_HAS_ENGINE__ && {
+    ...(read && regionPlaces && __TRACEDECAY_HAS_ENGINE__ && {
+      regionPlaces,
       async readRegion(id, query, signal) {
         const result = await read(identity, projectSurvey, query, {
           scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,

@@ -931,11 +931,13 @@ it('walks to an exact file in the same world with no residents and refuses chang
 it('walks between checkout-specific doors without opening a page or using the original file actions', async () => {
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
   const visit = vi.fn();
+  const placesRead = vi.fn(async () => ({ state: 'unavailable' as const }));
+  const regionPlaces = vi.fn(() => placesRead);
   const places = ['first', 'second', 'third'].map(id => ({ id, label: id, group: 'Team' }));
   const readRegion = vi.fn(async (id: string, query: MapQuery) => projectMap(
     query.directory ? [entry('src/index.ts')] : [entry('src', true)], 0, { checkoutId: id + '-tree', branch: 'main' }));
   const panel = (allowed: typeof places) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
-    projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, readRegion, picker: null }} />;
+    projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, readRegion, regionPlaces, picker: null }} />;
   const view = render(panel(places));
   const walk = await openWalk();
   const ui = within(walk);
@@ -950,6 +952,11 @@ it('walks between checkout-specific doors without opening a page or using the or
   runFrames(240);
   expect(walk.dataset.road).toBe(JSON.stringify(['region', 'second', 'second-tree', 'src/index.ts']));
   expect(ui.queryByText('Inspect file')).toBeNull();
+  await act(async () => { fireEvent.click(ui.getByText('Symbols')); });
+  expect(regionPlaces).toHaveBeenCalledWith('second');
+  expect(placesRead).toHaveBeenCalledExactlyOnceWith(
+    { path: 'src/index.ts', checkoutId: 'second-tree', head: 'head' }, expect.any(AbortSignal));
+  fireEvent.click(ui.getByText('Street'));
   fireEvent.change(ui.getByLabelText('Walk to another door'), { target: { value: JSON.stringify(['project', 'third']) } });
   runFrames(240);
   await act(async () => { fireEvent.click(ui.getByText('Walk into third')); });

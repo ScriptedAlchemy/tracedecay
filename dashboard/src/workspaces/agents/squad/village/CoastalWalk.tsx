@@ -451,7 +451,14 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
         <button type="button" onClick={survey.refresh}>Retry directory</button>
       </nav>
     ) : undefined;
-  function symbols(path?: string) {
+  function symbols(path?: string, road?: string, atGate?: boolean) {
+    const away = road && region.directories.get(road);
+    if (away) {
+      const entry = away.site.region!.entry;
+      return away.read && <Symbols key={away.site.key} path={atGate && !entry.folder ? entry.path : undefined}
+        checkoutId={away.survey.checkoutId} revision={away.survey.head} readPlaces={away.read}
+        show={graphics.room} pickDefinition={graphics.pickDefinition} />;
+    }
     if (visiting) return <SourceDirectory key={source.path} visit={source} close={() => setSource(undefined)} />;
     if (rechecking) return <small className="td-symbol-open" role="status">Rechecking the directory…</small>;
     if (path && inspectFile) {

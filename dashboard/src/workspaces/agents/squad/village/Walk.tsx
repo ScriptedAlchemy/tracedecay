@@ -49,7 +49,7 @@ type GuidedProps = {
     enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
     graph: WorldMap;
-    symbols: (path?: string) => ReactNode;
+    symbols: (path?: string, road?: string, atGate?: boolean) => ReactNode;
     guide: (from: string, to: string) => { path: string; fork: number } | undefined;
     gate: (key: string, resident: Resident | undefined, guide: (path: string) => void) => ReactNode;
     arrive: (id: string) => void;
@@ -501,7 +501,7 @@ export function GuidedWalk({
         }
       }}
     >
-      {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined)}
+      {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined, view.path, view.zone === 'Gate')}
       <div className="td-walk-sign" role="status">
         Bramblewick
         {view.zone === square ? (
