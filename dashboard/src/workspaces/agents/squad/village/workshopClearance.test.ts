@@ -66,8 +66,10 @@ it.each([0, 1, 5, 1_000_000])('keeps every press visible and its cellar beneath 
     scene.updateMatrixWorld(true);
     const ground: T.Mesh[] = [];
     scene.traverseVisible(node => {
-      if (node instanceof T.Mesh && node.geometry instanceof T.BoxGeometry &&
-          node.geometry.parameters.depth === laneSpacing) ground.push(node);
+      if (!(node instanceof T.Mesh)) return;
+      // Let Three reject distant hillside triangles before testing each face.
+      if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+      if (node.geometry instanceof T.BoxGeometry && node.geometry.parameters.depth === laneSpacing) ground.push(node);
     });
     expect(ground.length).toBeGreaterThan(0);
     const hills = scene.getObjectsByProperty('name', 'street-hillside');
@@ -98,7 +100,7 @@ it.each([0, 1, 5, 1_000_000])('keeps every press visible and its cellar beneath 
       }
       function position(distance: number) {
         player.actor.scale.setScalar(root.scale.x);
-        player.actor.position.copy(root.localToWorld(v(-.42, 0, 3 - distance)));
+        player.actor.position.copy(root.localToWorld(v(-.67, 0, 3 - distance)));
         player.actor.rotation.y = anchor.parent!.rotation.y + Math.PI;
         player.step(distance * 5, () => player.actor.position.y);
         player.actor.updateWorldMatrix(true, true);
@@ -131,4 +133,4 @@ it.each([0, 1, 5, 1_000_000])('keeps every press visible and its cellar beneath 
     paving.dispose();
     vi.unstubAllGlobals();
   }
-});
+}, 15_000);

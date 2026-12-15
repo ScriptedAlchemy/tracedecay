@@ -168,7 +168,6 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
   house.name = key;
   if (side > 0) house.rotation.y = Math.PI;
   const style = streetStyle(site);
-  if (title !== undefined) parcelSign(house, key, title, !!site.warning);
   const random = brush(stamp);
   const timber = random() < .48;
   for (const sign of [-1, 1]) {
@@ -187,15 +186,38 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
       plant.rotation.y = random() * Math.PI;
     }
   }
-  frontage(house, site);
   batch(house);
-  if (site.entry?.changed) batch(flag(house, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
+  // Survey refreshes can briefly withdraw the graph and then return it.
+  // Only the sign, lamps, trellises and flag depend on this changing data.
+  function decorate() {
+    const trim = group(house);
+    if (title !== undefined) parcelSign(trim, key, title, !!site.warning);
+    frontage(trim, site);
+    batch(trim);
+    if (site.entry?.changed) batch(flag(trim, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
+    return trim;
+  }
+  let trim = decorate();
   // The visitor owns its overlays and workshop buffers. Detach them before
   // a streamed parcel retires the rest of its street furniture.
   const fittings = group(house);
   let building: T.Object3D | undefined;
   return {
-    site, title, fittings, rail: house.getObjectByName('code-lanterns'),
+    get site() { return site; },
+    get rail() { return trim.getObjectByName('code-lanterns'); },
+    fittings,
+    refresh(next: DistrictSite, label?: string) {
+      if (next.x !== x || next.y !== y || next.lane !== lane || next.side !== side ||
+          next.entry?.path !== site.entry?.path || next.entry?.folder !== site.entry?.folder ||
+          next.region?.entry.path !== site.region?.entry.path || streetStyle(next) !== style) return false;
+      if (label !== title || (next !== site && JSON.stringify(next) !== JSON.stringify(site))) {
+        site = next;
+        title = label;
+        dispose(trim);
+        trim = decorate();
+      }
+      return true;
+    },
     furnish(facades: Facades) {
       building = facades(style);
       house.add(building);
@@ -261,8 +283,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         // mounted neighbors, but retire withdrawn or changed signs immediately.
         for (const [key, home] of homes) {
           const nextSite = plots.get(key);
-          if (signs.get(key) === home.title &&
-            (nextSite === home.site || JSON.stringify(nextSite) === JSON.stringify(home.site))) continue;
+          if (nextSite && home.refresh(nextSite, signs.get(key))) continue;
           home.close();
           homes.delete(key);
         }

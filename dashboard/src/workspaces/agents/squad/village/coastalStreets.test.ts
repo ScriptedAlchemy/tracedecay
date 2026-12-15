@@ -156,12 +156,18 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
   const first = sites[0]!;
   const mounted = () => scene.getObjectByName(first.key)!;
   const originalPosition = mounted().position.clone();
+  const shell = mounted().getObjectByName('mill');
+  const parcel = mounted();
+  const bench = new T.Group();
+  street.fittings(first.key, first.label)!.add(bench);
   for (const links of [1, 7, 0]) {
     street.update([{ ...first, linkedPlots: links }, ...sites.slice(1)], []);
     street.focus(center, first.key);
     expect(mounted().getObjectsByProperty('name', 'linked-doorstep')).toHaveLength(Math.min(4, links));
     expect(mounted().position).toEqual(originalPosition);
-    expect(mounted().getObjectByName('mill')).toBeDefined();
+    expect(mounted()).toBe(parcel);
+    expect(mounted().getObjectByName('mill')).toBe(shell);
+    expect(street.fittings(first.key, first.label)?.children[0]).toBe(bench);
   }
   const freed = vi.fn();
   for (const g of geometry) g.addEventListener('dispose', freed);

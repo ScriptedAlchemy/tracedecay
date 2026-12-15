@@ -15,8 +15,8 @@ function standpipe(parent: T.Group, site: DistrictSite, rail: T.Object3D) {
   const mount = group(parent);
   mount.name = 'code-standpipe';
   mount.userData.site = site.key;
-  mount.position.copy(house.position);
-  mount.quaternion.copy(house.quaternion);
+  house.getWorldPosition(mount.position);
+  house.getWorldQuaternion(mount.quaternion);
   const side = Math.sign(rail.position.x);
   const { x, y, z } = rail.position;
   // Keep the riser outside the study bays, leaving the sign and the center steps clear.

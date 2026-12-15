@@ -104,13 +104,12 @@ export function mountWorld(
     // Check completion promptly so time spent idle isn't counted as GPU work.
     if (fence) schedule();
   }
-  let inspecting = false;
-  function sizeCanvas() {
+  const resize = new ResizeObserver(() => {
     w = canvas.clientWidth;
     h = canvas.clientHeight;
     if (!w || !h) return;
     const ratio = singlePass
-      ? Math.min(window.devicePixelRatio, 1, (inspecting ? 1280 : 720) / Math.max(w, h))
+      ? Math.min(window.devicePixelRatio, 1, 720 / Math.max(w, h))
       : Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h));
     // Even assigning the same canvas dimensions discards the last WebGL frame.
     if (!transfer || canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
@@ -118,9 +117,6 @@ export function mountWorld(
       renderer.setPixelRatio(ratio);
       renderer.setSize(w, h, false);
     }
-  }
-  const resize = new ResizeObserver(() => {
-    sizeCanvas();
     wake();
   });
   resize.observe(canvas);
@@ -149,12 +145,6 @@ export function mountWorld(
       renderer.shadowMap.enabled = !singlePass;
       return {
         renderer, seed, wake, kit, singlePass, map, coast: resume,
-        inspect(open: boolean) {
-          // Software WebGL can afford more legible plates while standing still.
-          if (!singlePass || open === inspecting) return;
-          inspecting = open;
-          sizeCanvas();
-        },
         get neutralFrame() { return neutral; },
         release(outdoors = false, retained?: PublicCoast) {
           coast = retained;

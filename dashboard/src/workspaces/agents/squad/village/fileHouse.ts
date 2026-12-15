@@ -76,12 +76,12 @@ export function fileHouse(parent: T.Group, file: HouseSource, definitions: reado
     lamp.position.set(x, y + .95, 1.2);
     header.add(lamp);
   }
-  // The dormers carry file-level facts: the lexical scope most rooms share,
+  // Two plates above the street sign carry file-level facts: the lexical scope most rooms share,
   // and how much of the analyzed file this floor shows.
   const attic = group(header);
-  if (evidence.owner) plate(attic, evidence.owner, -2.16, 3.99, 1.02, 1.5, .3, '#2f2a4a', '#ffe8b8', 'declared in');
+  if (evidence.owner) plate(attic, evidence.owner, -.94, 4.73, 1.99, 1.78, .34, '#2f2a4a', '#ffe8b8', 'declared in');
   if (evidence.total !== undefined && evidence.total > shown.length) {
-    plate(attic, shown.length + ' of ' + evidence.total, 2.16, 3.99, 1.02, 1.5, .3, '#3b2418', '#ffe8b8',
+    plate(attic, shown.length + ' of ' + evidence.total, .94, 4.73, 1.99, 1.78, .34, '#3b2418', '#ffe8b8',
       'declarations shown');
   }
   batch(attic);

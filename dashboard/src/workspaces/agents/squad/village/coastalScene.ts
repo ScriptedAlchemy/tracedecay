@@ -143,7 +143,7 @@ function publicCoast(seed: number, singlePass: boolean) {
 export type PublicCoast = ReturnType<typeof publicCoast>;
 
 export function coastalScene(
-  surface: { inspect?: (open: boolean) => void; map: ReturnType<typeof coastalMap>; renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; readonly neutralFrame: boolean; coast?: PublicCoast | undefined },
+  surface: { map: ReturnType<typeof coastalMap>; renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; readonly neutralFrame: boolean; coast?: PublicCoast | undefined },
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
 ) {
   const { renderer, seed, kit, singlePass, map } = surface;
@@ -215,6 +215,9 @@ export function coastalScene(
     renderer.shadowMap.needsUpdate = true;
     // The planar canal reflector extends beneath the terraces. Cull it indoors.
     water.visible = !view || !anchor || 'file' in view;
+    // The far wall is within three world units. Skip distant street geometry
+    // when the camera is entirely underground.
+    camera.far = water.visible ? 145 : 3;
     if (!view || !anchor) return;
     const workshop = group(anchor);
     fitRoom(workshop, 'file' in view);
@@ -354,7 +357,7 @@ export function coastalScene(
               restorePlayer = () => { actor.scale.copy(scale); };
               actor.scale.multiplyScalar(root.scale.x);
             }
-            actor.position.copy(root.localToWorld(new T.Vector3(-.42, 0, 3 - view.distance)));
+            actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - view.distance)));
             player.step(reduced.matches ? 0 : view.distance * 5, () => actor.position.y);
           }
           frameRoom(camera, view, root, Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight));
@@ -466,7 +469,6 @@ export function coastalScene(
         coast.details?.(frustum, camera, canvas.height);
         details(frustum, camera, canvas.height);
       }
-      surface.inspect?.(!!interior);
       renderer.render(scene, camera);
       drawn = interior?.view;
       // Publish identity only after submission, never on selection or fetch.
