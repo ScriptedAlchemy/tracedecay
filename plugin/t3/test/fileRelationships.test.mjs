@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { readCode } from '../src/codeQueryDefinition.ts';
 import { openPanel } from './openPanel.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const decodeQuery = Schema.decodeUnknownSync(readCode.input);
 const decodeResult = Schema.decodeUnknownSync(readCode.output, { onExcessProperty: 'error' });
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
@@ -41,7 +41,7 @@ async function fixture(t) {
   });
   await writeFile(join(root, 'lib.ts'), text);
   await writeFile(join(root, 'lib.test.ts'), "import { run } from './lib';\nit('works', () => { run(); });\n");
-  const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   return { root, query: async input => decodeResult(await reader.query(null, { projectCode: input })) };
 }

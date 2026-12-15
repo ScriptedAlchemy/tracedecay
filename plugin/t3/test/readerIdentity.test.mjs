@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { identity } from '../src/schema.ts';
-import { engineResourceDirectory } from './engineResources.mjs';
+import { engineResourceDirectory, stageFixtureAddon } from './engineResources.mjs';
 
 const here = import.meta.dirname;
 const dist = process.env.TD_BUILD_DIST ?? resolve(here, '../dist');
@@ -22,13 +22,12 @@ let helper;
 let scratchRoot;
 
 before(async () => {
-  const entry = await realpath(join(staged, 'engine.node.gz'));
   scratchRoot = await realpath(await mkdtemp('/tmp/td-reader-identity-'));
   // The worker loads the emitted addon from beside its entry point.
   helper = join(scratchRoot, 'helper');
   await mkdir(helper);
   await copyFile(join(staged, 'engine.mjs'), join(helper, 'engine.mjs'));
-  await symlink(entry, join(helper, 'engine.node.gz'));
+  await stageFixtureAddon(staged, join(helper, 'engine.node'));
 });
 after(() => scratchRoot && rm(scratchRoot, { recursive: true, force: true }));
 
@@ -88,7 +87,7 @@ async function fixture(t) {
     const result = await Promise.race([handle.exit, new Promise((_, fail) =>
       setTimeout(() => fail(new Error('The worker did not exit')), timeoutMs).unref())]);
     assert.deepEqual(result, { code: 0, signal: null, stderr: '' });
-    assert.deepEqual((await readdir(helper)).sort(), ['engine.mjs', 'engine.node.gz']);
+    assert.deepEqual((await readdir(helper)).sort(), ['engine.mjs', 'engine.node']);
     assert.deepEqual(await readdir(home), []);
     return result;
   }

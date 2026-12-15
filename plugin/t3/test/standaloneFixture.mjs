@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { gunzipSync } from 'node:zlib';
-import { engineResourceDirectory } from './engineResources.mjs';
+import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
 
 const source = resolve(import.meta.dirname, '..');
-const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const require = createRequire(import.meta.url);
-export const nativeAddon = resolve(source, '../..', addonPath);
 
 // Record attempts as well as rejecting them so optional imports cannot hide a dependency.
 const boundaryHook = `
@@ -45,10 +42,9 @@ const boundaryHookUrl = 'data:text/javascript;base64,' + Buffer.from(boundaryHoo
 
 export async function installStandalone(scratch, { withAddon = true } = {}) {
   const resources = withAddon && engineResourceDirectory();
-  const compressed = resources && await readFile(join(resources, 'engine.node.gz'));
   const root = join(scratch, 'standalone');
   const plugin = join(root, 'plugin/t3');
-  const addon = join(root, addonPath);
+  const addon = checkoutAddon(root);
   const home = join(scratch, 'standalone-home');
   const cli = join(plugin, 'standalone.mjs');
   const modules = join(plugin, 'node_modules');
@@ -63,8 +59,8 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     cp(dirname(require.resolve('effect/package.json')), join(modules, 'effect'),
       { recursive: true, dereference: true }),
-    withAddon && (compressed
-      ? writeFile(addon, gunzipSync(compressed))
+    withAddon && (resources
+      ? stageFixtureAddon(resources, addon)
       : copyFile(nativeAddon, addon)),
   ]);
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,

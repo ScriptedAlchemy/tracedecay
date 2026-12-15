@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { AuthFilesystemReadScope, PluginOperationJson } from '@t3tools/contracts';
@@ -20,8 +20,8 @@ import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { featurePlugin } from '../src/server.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const gitInit = root => execFileSync('git', ['init', '-q', '--template=', root], {
   env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
 });
@@ -85,7 +85,7 @@ test('the lineage operation joins canonical T3 edits to an exact native range in
   await writeFile(sourcePath, source);
   const childScope = { environmentId: host.environmentId, projectId, threadId: 'child' };
   const parentScope = { ...childScope, threadId: 'parent' };
-  const reader = createReader({ projectId, workspaceRoot: host.workspaceRoot }, addon);
+  const reader = createReader({ projectId, workspaceRoot: host.workspaceRoot }, nativeAddon);
   t.after(() => reader.close());
   const worker = (workerId, resourceId, request, repository) => Effect.promise(async () => {
     assert.deepEqual([workerId, resourceId], ['project', 'engine']);
@@ -228,13 +228,13 @@ test('patch coordinates exclude context and preserve CRLF, Unicode and untermina
 });
 
 test('native proof distinguishes duplicated, shifted and absent saved lines', async t => {
-  await access(addon);
+  await access(nativeAddon);
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-lineage-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   gitInit(root);
   const filePath = 'proof.ts';
   const path = join(root, filePath);
-  const reader = createReader({ projectId: 'proof', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'proof', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   await writeFile(path, 'const duplicate = 1;\r\nconst duplicate = 1;\r\nexport const final = "🧪";');
   const request = { codeLineage: { filePath, postimages: [
@@ -257,7 +257,7 @@ test('T3 FeatureRuntime invokes the released operation through its actual worker
   t.after(() => rm(root, { recursive: true, force: true }));
   const resourceRoot = join(root, 'resources');
   await mkdir(resourceRoot);
-  const [engine, native] = await Promise.all([readFile(new URL('../engine.mjs', import.meta.url)), readFile(addon)]);
+  const [engine, native] = await Promise.all([readFile(new URL('../engine.mjs', import.meta.url)), readFile(nativeAddon)]);
   const compressed = gzipSync(native, { level: 1 });
   const resources = [];
   for (const [localId, kind, path, contents, options] of [

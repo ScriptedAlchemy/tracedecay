@@ -7,10 +7,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { createReader } from '../engine.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = process.env.TRACEDECAY_ENGINE_ADDON ??
-  join(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
-const { CodeEngine } = createRequire(import.meta.url)(addon);
+const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 async function fixture(t, files = {}) {
@@ -23,7 +22,7 @@ async function fixture(t, files = {}) {
     await mkdir(join(root, dirname(path)), { recursive: true });
     await writeFile(join(root, path), contents);
   }
-  const reader = createReader({ projectId: 'lineage-proof', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'lineage-proof', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   const prove = (filePath, postimages = [], symbol) =>
     reader.query(null, { codeLineage: { filePath, ...(symbol === undefined ? {} : { symbol }), postimages } });

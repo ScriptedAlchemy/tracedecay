@@ -27,12 +27,12 @@ import { decisionSearch, readDecisions } from '../src/decisionSearch.ts';
 import { Decision, decisions } from '../src/impact.ts';
 import { knowledge } from '../src/impactHost.ts';
 import { identity } from '../src/schema.ts';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const year = 365 * 86_400_000;
 
 test('native memory ranking needs no source checkout for an admitted project or linked thread', async t => {
-  const reader = createReader({ projectId: 'fixture' }, addon);
+  const reader = createReader({ projectId: 'fixture' }, nativeAddon);
   t.after(() => reader.close());
   const input = { memoryRank: {
     query: 'sqlite', tokens: ['sqlite'], now: year + 1000,
@@ -273,7 +273,7 @@ test('a palette result reopens only the selected revision within the current sca
 });
 
 function native(t, check = () => {}) {
-  const reader = createReader({ projectId: scope.projectId }, addon);
+  const reader = createReader({ projectId: scope.projectId }, nativeAddon);
   t.after(() => reader.close());
   return (worker, resource, input) => {
     assert.deepEqual([worker, resource], ['project', 'engine']);

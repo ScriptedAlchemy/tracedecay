@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
@@ -19,8 +19,8 @@ import { Decision, decisions, remember } from '../src/impact.ts';
 import { decisionKey, impact, knowledge } from '../src/impactHost.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const path = 'src/file.ts';
 const original = 'export const count = 1;\n';
 const edited = 'export const count = 2;\n';
@@ -147,7 +147,7 @@ test('the T3 command persists idempotent feedback and reviews fresh decisions', 
     ] });
   }), host.infrastructure);
 
-  const reader = createReader({ projectId, workspaceRoot: host.workspaceRoot }, addon);
+  const reader = createReader({ projectId, workspaceRoot: host.workspaceRoot }, nativeAddon);
   t.after(() => reader.close());
   const gate = Semaphore.makeUnsafe(1);
   let afterQuery;

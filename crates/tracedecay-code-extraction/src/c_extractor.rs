@@ -44,7 +44,9 @@ impl CExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtraction {
-        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
+        crate::common::extract_root_children(file_path, source, tree, scope, |state, child| {
+            visit_conditional_items(child, |item| Self::visit_node(state, item));
+        })
     }
 
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
@@ -178,19 +180,14 @@ impl CExtractor {
             return;
         }
 
-        // Check if this is a standalone struct/union/enum declaration
-        // (e.g., `struct Foo { ... };`)
+        // A declaration can introduce both an aggregate and an instance.
+        // A reference to a tag alone has no variable declarator.
         if has_direct_child_kind(node, "struct_specifier")
             || has_direct_child_kind(node, "union_specifier")
             || has_direct_child_kind(node, "enum_specifier")
         {
-            // These are handled by their own visitor when they appear as standalone declarations
-            // with a body. Visit children to catch them.
             Self::visit_children(state, node);
-            return;
         }
-
-        // Otherwise, treat as a global variable declaration
         Self::visit_global_variable(state, node);
     }
 
@@ -273,17 +270,25 @@ impl CExtractor {
             Visibility::Pub
         };
 
-        let Some(name) = Self::extract_variable_name(state, node) else {
+        let Some(decl) = node.child_by_field_name("declarator") else {
+            return;
+        };
+        let Some(name) = Self::extract_variable_name(state, decl) else {
             return;
         };
 
+        // Keep potentially large initializer tables out of array signatures.
+        let signature_end = decl
+            .child_by_field_name("declarator")
+            .filter(|inner| decl.kind() == "init_declarator" && inner.kind() == "array_declarator")
+            .map_or_else(|| node.end_byte(), |array| array.end_byte());
         let signature = Some(
             state
-                .node_text(node)
+                .text_before(node, signature_end)
                 .trim()
                 .trim_end_matches(';')
                 .trim()
-                .to_string(),
+                .to_owned(),
         );
         let docstring = Self::extract_docstring(state, node);
         let start_line = node.start_position().row as u32;
@@ -337,32 +342,18 @@ impl CExtractor {
         }
     }
 
-    /// Extract a variable name from a declaration node.
-    fn extract_variable_name<'a>(state: &'a ExtractionState, node: TsNode<'_>) -> Option<&'a str> {
-        // Look for init_declarator first (e.g., `int x = 0;`)
-        if let Some(init_decl) = find_direct_child_by_kind(node, "init_declarator") {
-            // The identifier is the first child of init_declarator
-            if let Some(ident) = find_direct_child_by_kind(init_decl, "identifier") {
-                return Some(state.node_text(ident));
-            }
-            // Could be a pointer declarator: `int *x = NULL;`
-            if let Some(ptr_decl) = find_direct_child_by_kind(init_decl, "pointer_declarator")
-                && let Some(ident) = find_direct_child_by_kind(ptr_decl, "identifier")
-            {
-                return Some(state.node_text(ident));
-            }
+    /// Follow only the declarator so a dimension or initializer cannot supply the name.
+    fn extract_variable_name<'a>(
+        state: &'a ExtractionState,
+        mut decl: TsNode<'_>,
+    ) -> Option<&'a str> {
+        while matches!(
+            decl.kind(),
+            "init_declarator" | "pointer_declarator" | "array_declarator"
+        ) {
+            decl = decl.child_by_field_name("declarator")?;
         }
-        // Direct identifier child (e.g., `int x;`)
-        if let Some(ident) = find_direct_child_by_kind(node, "identifier") {
-            return Some(state.node_text(ident));
-        }
-        // Pointer declarator without init (e.g., `char *name;`)
-        if let Some(ptr_decl) = find_direct_child_by_kind(node, "pointer_declarator")
-            && let Some(ident) = find_direct_child_by_kind(ptr_decl, "identifier")
-        {
-            return Some(state.node_text(ident));
-        }
-        None
+        (decl.kind() == "identifier" && !decl.is_missing()).then(|| state.node_text(decl))
     }
 
     /// Visit a `type_definition` node (typedef).
@@ -990,6 +981,69 @@ impl crate::LanguageExtractor for CExtractor {
             file_path, source, tree, scope,
         ))
     }
+}
+
+/// Expand only conditional containers. A preprocessor expression is not a
+/// runtime call, and bodies are owned by the definitions that contain them.
+pub(crate) fn visit_conditional_items<'tree>(
+    item: TsNode<'tree>,
+    mut visit: impl FnMut(TsNode<'tree>),
+) {
+    if !is_conditional(item) && !item.is_error() {
+        visit(item);
+        return;
+    }
+    let mut cursor = item.walk();
+    loop {
+        let node = cursor.node();
+        if is_conditional(node) {
+            if cursor.goto_first_child() {
+                continue;
+            }
+        } else if node.is_error() {
+            if node
+                .child(0)
+                .is_some_and(|token| matches!(token.kind(), "#if" | "#ifdef" | "#ifndef"))
+            {
+                // Alternative function headers can share a body after #endif.
+                // Recover direct definitions only, never a detached header.
+                let mut children = node.walk();
+                for definition in node.named_children(&mut children).filter(has_function_body) {
+                    visit(definition);
+                }
+            }
+        } else if node.is_named() {
+            visit(node);
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
+fn has_function_body(node: &TsNode<'_>) -> bool {
+    node.kind() == "function_definition"
+        && node
+            .child_by_field_name("declarator")
+            .is_some_and(|d| !d.has_error())
+        && node.child_by_field_name("body").is_some_and(|body| {
+            body.kind() == "compound_statement"
+                && body
+                    .child(0)
+                    .is_some_and(|t| t.kind() == "{" && !t.is_missing())
+                && body
+                    .child(body.child_count().saturating_sub(1))
+                    .is_some_and(|t| t.kind() == "}" && !t.is_missing())
+        })
+}
+
+pub(crate) fn is_conditional(node: TsNode<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_elifdef" | "preproc_else"
+    )
 }
 
 #[cfg(test)]

@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { createReader } from '../engine.mjs';
 import { hostCode, symbol } from './hostCodeFixture.mjs';
-
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
+import { nativeAddon } from './engineResources.mjs';
 
 test('selected host and direct reader agree on changed declarations, callers and reaching tests across a saved edit',
   { skip: !process.env.T3_ROOT && 'Set T3_ROOT to run the T3 host fixture.', timeout: 120000 }, async t => {
     const { projectId, host, workspaceRoot, head, edit, query, workerRunning } = await hostCode(t);
-    const reader = createReader({ projectId, workspaceRoot }, addon);
+    const reader = createReader({ projectId, workspaceRoot }, nativeAddon);
     t.after(() => reader.close());
     const path = symbol.filePath;
     const affected = { operation: 'affected', filePath: path, lineRanges: [{ start: 2, end: 2 }] };
@@ -58,8 +57,17 @@ test('selected host and direct reader agree on changed declarations, callers and
         assert.deepEqual(entry(group.symbol), { path, name: 'greet', line: 1 });
         assert.deepEqual(group.callers.map(entry), [{ path: 'src/use.ts', name: 'caller', line: 2 }]);
         assert.deepEqual(group.tests.map(entry), [{ path: 'src/reach.test.ts', name: 'reaches', line: 2 }]);
-        assert.deepEqual(impact.callers, group.callers.map(entry));
-        assert.deepEqual(impact.tests, group.tests.map(entry));
+        for (const kind of ['callers', 'tests']) {
+          const expected = yield* Effect.promise(() => Promise.all(group[kind].map(async id => {
+            const site = entry(id);
+            const bytes = await readFile(join(workspaceRoot, site.path));
+            const sha256 = createHash('sha256').update(bytes).digest('hex');
+            assert.deepEqual(result.sourceDigests.find(row => row.path === site.path),
+              { path: site.path, digest: sha256, verified: true });
+            return { ...site, sha256 };
+          })));
+          assert.deepEqual(impact[kind], expected);
+        }
         return { digest, generation: result.index.generation, native: impact.generation };
       });
       const before = yield* probe;

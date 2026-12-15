@@ -254,6 +254,9 @@ impl CppExtractor {
         node: TsNode<'_>,
     ) -> Option<&'a str> {
         if let Some(declarator) = find_descendant_by_kind(node, "function_declarator") {
+            if let Some(operator) = find_direct_child_by_kind(declarator, "operator_name") {
+                return Some(state.node_str(operator));
+            }
             if let Some(dtor) = find_direct_child_by_kind(declarator, "destructor_name") {
                 return Some(state.node_str(dtor));
             }

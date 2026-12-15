@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { engineResourceDirectory } from './engineResources.mjs';
-import { installStandalone, nativeAddon, runCli } from './standaloneFixture.mjs';
+import { engineResourceDirectory, nativeAddon } from './engineResources.mjs';
+import { installStandalone, runCli } from './standaloneFixture.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 const defaultBinary = join(repoRoot, 'bazel-bin/crates/tracedecay-cli/tracedecay');
@@ -119,7 +119,9 @@ class JsonRpcClient {
   }
 }
 
-const matrixRoot = mkdtempSync(join(tmpdir(), 'td-caller-matrix-'));
+// The LSP probe nests a second profile and daemon socket below this directory.
+const scratch = process.platform === 'darwin' ? '/tmp' : tmpdir();
+const matrixRoot = realpathSync(mkdtempSync(join(scratch, 'td-caller-matrix-')));
 const home = join(matrixRoot, 'home');
 const project = join(matrixRoot, 'matrix-project');
 const socket = join(matrixRoot, 'daemon.sock');

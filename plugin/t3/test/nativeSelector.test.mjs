@@ -4,13 +4,12 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createReader } from '../engine.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(process.env.TRACEDECAY_ENGINE_ADDON ??
-  join(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
-const { CodeEngine } = createRequire(import.meta.url)(addon);
+const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
 const definition = 'export function greet() { return 1; }\n';
 const caller = 'import { greet } from "./defs";\nexport function caller() { return greet(); }\n';
 const symbol = { name: 'greet', filePath: 'defs.ts' };
@@ -25,7 +24,7 @@ async function fixture(t, sources) {
   });
   const write = (path, source) => writeFile(join(root, path), source);
   await Promise.all(Object.entries(sources).map(([path, source]) => write(path, source)));
-  const reader = createReader({ projectId: 'selector-fixture', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'selector-fixture', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   return { root, write, run: projectCode => reader.query(null, { projectCode }) };
 }
@@ -248,7 +247,7 @@ test('lineage proves unique complete lines against the native declaration withou
   const lines = ['// é\r\n', 'export function load() {\r\n', '  return 1;\r\n', '}\r\n', '// é\r\n', '// end'];
   const content = lines.join('');
   const { root, write } = await fixture(t, { 'sample.ts': content });
-  const reader = createReader({ projectId: 'proof', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'proof', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   const navigation = () => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'sample.ts' } });
   const before = await navigation();

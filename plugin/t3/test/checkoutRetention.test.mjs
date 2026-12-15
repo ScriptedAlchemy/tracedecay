@@ -3,13 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createReader } from '../engine.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
-const addon = resolve(process.env.TRACEDECAY_ENGINE_ADDON ??
-  join(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
-const { CodeEngine } = createRequire(import.meta.url)(addon);
+const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
 const callers = { operation: 'callers', symbol: { name: 'greet', filePath: 'defs.ts' } };
 const freshness = { operation: 'freshness' };
 const use = name => 'import { greet } from "./defs";\nexport function ' + name + '() { return greet(); }\n';
@@ -30,7 +29,7 @@ async function fixture(t) {
   }
   await checkout('main');
   const linked = await checkout('linked');
-  const reader = createReader({ projectId: 'retention', workspaceRoot: root }, addon);
+  const reader = createReader({ projectId: 'retention', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   const run = (path, projectCode = callers) => reader.query(path, { projectCode });
   return { dir, root, linked, checkout, reader, run };

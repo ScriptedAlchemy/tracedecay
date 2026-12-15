@@ -10,9 +10,9 @@ import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { Survey } from '../src/core/survey.ts';
 import { openStandaloneQueries } from '../standalone.mjs';
+import { checkoutAddon } from './engineResources.mjs';
 
 const cli = resolve(import.meta.dirname, '../standalone.mjs');
-const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const symbol = { name: 'greet', filePath: 'src/nested/defs.ts' };
 const symbols = { operation: 'symbols', filePath: symbol.filePath };
 const callers = { operation: 'callers', symbol };
@@ -66,7 +66,7 @@ const names = result => result.nodes.map(node => node.name);
 
 test('standalone CLI and scoped service return native symbol, caller, and repository map evidence', async t => {
   const { root, linked, home, caller, read } = await fixture(t);
-  const native = createReader({ workspaceRoot: root, projectId: createHash('sha256').update(root).digest('hex') }, addon);
+  const native = createReader({ workspaceRoot: root, projectId: createHash('sha256').update(root).digest('hex') }, checkoutAddon());
   t.after(() => native.close());
   const code = request => native.query(null, { projectCode: decodeQuery(request) }).then(decodeCode);
   const survey = () => native.query(null, { survey: { ...street, environmentId: 'standalone' } }).then(decodeSurvey);
