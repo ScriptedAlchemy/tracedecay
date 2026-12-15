@@ -2,7 +2,21 @@ import assert from 'node:assert/strict';
 
 const square = 'Market square';
 
+export function villageControls(page, touch) {
+  return async (control, key = 'Tab') => {
+    if (touch) return control.tap();
+    await control.waitFor();
+    const limit = await page.locator('button, a, input, select, textarea, summary, [tabindex]').count();
+    for (let tabs = 0; !await control.evaluate(node => node.matches(':focus')); tabs++) {
+      assert.ok(tabs <= limit, `${control} unreachable by ${key}`);
+      await page.keyboard.press(key);
+    }
+    await page.keyboard.press('Enter');
+  };
+}
+
 export async function walkVillage(page, { target, touch, advance, checkSource, requestId }) {
+  const activate = villageControls(page, touch);
   const choose = locator => touch ? locator.tap() : locator.click();
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
   const walk = page.locator('.td-walk');
@@ -12,17 +26,6 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   const parts = target.path.split('/');
   const folders = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
   let checkout;
-
-  async function activate(control, key = 'Tab') {
-    if (touch) return control.tap();
-    await control.waitFor();
-    const limit = await page.locator('button, a, input, select, textarea, summary, [tabindex]').count();
-    for (let tabs = 0; !await control.evaluate(node => node.matches(':focus')); tabs++) {
-      assert.ok(tabs <= limit, `${control} unreachable by ${key}`);
-      await page.keyboard.press(key);
-    }
-    await page.keyboard.press('Enter');
-  }
 
   // Each street address names its kind, checkout and repository path.
   async function address() {
