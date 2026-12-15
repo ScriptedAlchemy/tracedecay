@@ -1557,11 +1557,23 @@ until remediation completes or the daemon explicitly recreates the final store.
 
 #### Scoped resets: `tracedecay wipe --stale --yes`
 
-`tracedecay doctor` lists each store the daemon holds in its reset-required
-state as a pending operator action with the command that resets it. When that
-command is `tracedecay wipe --stale --yes`, the reset deletes exactly the
-stores the daemon reports and nothing else; the daemon recreates each one
-empty. Nothing is migrated or backed up. The stores it resets on their own:
+Run `tracedecay doctor` before a reset. Check every store and its reason.
+One `tracedecay wipe --stale --yes` applies to **all** stores the daemon
+reports as requiring reset.
+
+For retired Work or Workflow tables, the command drops those tables in
+place. It can also clear retired topology settings that match the generated
+defaults, including after an earlier reset removed only the Work tables.
+The next open creates current defaults. This keeps the project registry,
+usage accounting, sessions, facts and remote-deletion records.
+
+Custom settings or unverifiable retired topology data stop the reset before
+it changes any stores. Keep the profile intact. Run `tracedecay doctor` and
+report the store name, refusal reason and versions involved. A full wipe
+would discard history.
+
+For other supported reset reasons the command deletes the affected stores.
+The daemon recreates them empty. There is no backup or migration.
 
 | Store | Files deleted | What is lost |
 |---|---|---|
@@ -1582,8 +1594,7 @@ still exists; each project's store records its own root and identity, so
 git checkout also registers itself again the first time a command runs in it.
 At startup the daemon inspects every project sessions store whose project
 root still exists, without opening the project, so a profile written by an
-earlier release lists each refused store at once and one `wipe --stale --yes`
-resets them all. A store this release's schema already admitted records that
+earlier release can list the affected stores together. A store this release's schema already admitted records that
 in its `store_manifest.json` and is not opened again until the schema changes. While the profile authority is reset-required, project commands
 refuse with this reset instead of serving: project routing resolves
 enrollment, linked worktrees, and remote-deletion records through the

@@ -7,6 +7,11 @@ use super::{
 };
 
 pub mod harness;
+
+pub fn retired_topology_configuration_fixture() -> &'static str {
+    include_str!("configuration/store/tests/fixtures/configuration-registry-revision3.sql")
+}
+
 #[cfg(test)]
 mod hook_route_analytics;
 #[cfg(test)]
