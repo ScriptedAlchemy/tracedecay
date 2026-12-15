@@ -40,6 +40,23 @@ const { plots, world, slots } = roadFixture([
 const scenes: ReturnType<typeof repositoryScene>[] = [];
 afterEach(() => { for (const scene of scenes.splice(0)) dispose(scene.root); });
 
+it('gives listed workspace folders with unknown counts a gate and leaves unassigned slots underwater', () => {
+  const folders = ['assets', 'src', 'docs', 'tests'].map(path => ({
+    key: path, label: path, level: 0 as const, entry: { path, extension: '', files: 0, folder: true, changed: 0 },
+  }));
+  const map = worldMap(folders.map(plot => plot.entry), undefined, undefined);
+  const scene = repositoryScene(folders, 42, worldSlots(map, 6), map);
+  scenes.push(scene);
+  expect(scene.caps.size).toBe(folders.length);
+  expect(scene.roads).toEqual([]);
+  for (const { key } of folders) {
+    const { gate } = scene.sites.get(key)!;
+    expect(gate.y).toBeGreaterThan(scene.water.height);
+    expect(scene.surface.grounded(gate.x, gate.z)).toBeCloseTo(gate.y);
+    expect(map.land.get(key)?.files).toBe(0);
+  }
+});
+
 it.each([
   { name: 'full-size repository buildings', plots, world, slots },
   { name: 'trees on a narrow shoreline', ...roadFixture([

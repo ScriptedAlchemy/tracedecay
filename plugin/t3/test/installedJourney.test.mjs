@@ -132,6 +132,18 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       await reach('src');
       await street.getByRole('button', { name: 'Enter folder' }).click();
       await reach(path);
+      await street.getByRole('button', { name: 'Symbols' }).click();
+      const directory = street.getByRole('region', { name: 'Indexed symbols' });
+      await directory.getByRole('button', { name: /^separate/ }).waitFor({ timeout: 15_000 });
+      await directory.getByRole('button', { name: /^greet/ }).click();
+      await street.getByText('Static structure · Possible paths', { exact: true }).waitFor();
+      await street.getByRole('button', { name: /^return · L2/ }).waitFor();
+      await street.getByRole('button', { name: 'Inspect impact' }).click();
+      assert.match(await page.getByLabel('Symbol (optional)').inputValue(), /greet$/);
+      await page.getByLabel('Decision for this file').waitFor();
+      await page.getByText('Code impact and decisions', { exact: true }).click();
+      await page.locator('.td-world-tools > summary').click();
+      await street.getByRole('button', { name: 'Street', exact: true }).click();
       const fileDoor = street.getByRole('button', { name: 'Inspect file' });
       await fileDoor.click();
       const field = page.getByLabel('Repository path');

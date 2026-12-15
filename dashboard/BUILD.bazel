@@ -19,6 +19,8 @@ copy_to_bin(
             "codegen/**",
             "e2e/**",
             "stories/**",
+            "scripts/bramblewick-index/*.mjs",
+            "scripts/bramblewick-record/recorder.ts",
             "*.ts",
             "*.mjs",
             "*.json",

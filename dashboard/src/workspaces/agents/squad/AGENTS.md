@@ -120,3 +120,19 @@ Seed models may handle only the clearly nonvisual part.
   frames or short clips. For whole-world acceptance cover active projects and
   replay real T3 Code, Rspack and Module Federation journeys. Report
   coverage gaps and measure graph reads under concurrent agent activity.
+
+## Regression checks
+
+| Rule | Enforcement |
+| --- | --- |
+| A live checkout cannot fall back to an imported index after a pending, denied or failed read. | The indexed source in `CoastalWalk` alone enables import. `CoastalDistrict.dom.test.tsx` and `Symbols.dom.test.tsx` exercise the boundary. |
+| The village opens on foot in the navigation-enabled host. Preserve explicit source and resident returns. | `Village` owns the initial outing and current street. `Village.dom.test.tsx` and `installedProjectTravel.test.mjs` check arrival and departure. |
+| The overview frames the occupied plots. Nearby residents and street gates use the same Blender exports. | `streetKit.ts` owns the six roots per world. `world.dom.test.ts` checks the camera and lifetime. `coastalStreets.test.ts` probes both sides of the street and late loads. |
+| Keep the walker visible on the turn past the opposite sign. | `streetCamera` constrains the camera in the lane. `coastalStreets.test.ts` casts through the mounted signs and buildings over both turns. |
+| Show source labels only with their complete building. | `interiors` keeps the previous shell until the requested models arrive. `interiors.test.ts` checks delayed, cancelled and failed loads. |
+| Retry a failed street at its original address. Keep callback signs tied to their source IDs. | `useSurvey.refresh` retains the query. `CoastalDistrict.dom.test.tsx` and `fileHouse.test.ts` check recovery, labels and picking. |
+| Report imports separately from verified callers and tests. | The worker and impact schema carry explicit importer locations. `worldPlaces.test.mjs` checks the source and line. |
+| Prove playability in the installed host on working files. | Use the installed journey and travel checks for regressions. Record a separate live walk and compare source, scope and assets using the Blender guide. |
+| Carry an active game into the next authorized thread without keeping old actions. Keep the composer usable during travel. | T3 owns the opt-in `followActiveThread` session and revokes the old panel. `ProjectNavigation.browser.test.tsx` covers the transfer, closed panels and stale visits. `CoastalDistrict.dom.test.tsx` covers focus, cancellation and a newer destination. |
+| Find an observed file on its actual directory page. Reject changed checkout or revision evidence. | The worker's `locate` query uses the same ordering as manual paging. `survey.test.mjs` compares both routes. `threadTravel.test.ts` rejects foreign, ambiguous and stale destinations. |
+| Keep a single walker and an unobstructed camera between doors. Remove the old sign before the new thread loads. | `walkCourse` follows the manual routes. `coastalStreets.test.ts` checks sight lines against the shipped meshes. `coast.test.ts` sweeps both directions through the hillside gardens. `threadTravel.test.ts` covers separate resident doors and expiry of unused graphics. |

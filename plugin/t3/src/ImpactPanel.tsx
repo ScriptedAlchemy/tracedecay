@@ -47,6 +47,14 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
           </li>)}</ul>}
       </section>;
     })}
+    {!!analysis.importers?.length && <section>
+      <strong>Files that import this module</strong>
+      <ul>{analysis.importers.map(row => <li key={row.path}>
+        <button type="button" className="td-impact-entry" onClick={() => open(row.path, row.line, row.sha256)}>
+          <code>{row.path}:{row.line}</code>
+        </button>
+      </li>)}</ul>
+    </section>}
     {coverage.resultLimitReached && <p>The result limit was reached. Narrow the search to one symbol.</p>}
     <details><summary>Snapshot details</summary>
       <p>Generation <code>{analysis.generation}</code></p>
@@ -58,7 +66,7 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
 }
 
 export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope' | 'actions'> & {
-  inspectFile: Ref<(path: string) => void>;
+  inspectFile: Ref<(path: string, symbol?: string) => void>;
   work: readonly LinkedWork[];
 }) {
   const container = useRef<HTMLDetailsElement>(null);
@@ -101,7 +109,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
       : 'This file is unavailable in the current conversation.');
   }
 
-  useImperativeHandle(inspectFile, () => (file) => {
+  useImperativeHandle(inspectFile, () => (file, selected = '') => {
     if (!container.current) return;
     container.current.open = true;
     container.current.querySelector('summary')?.focus();
@@ -116,8 +124,8 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     active.current?.abort();
     active.current = null;
     setPath(file);
-    setSymbol('');
-    void inspect(file, '');
+    setSymbol(selected);
+    void inspect(file, selected);
   });
 
   function readReport(file: string, query: string, signal: AbortSignal) {

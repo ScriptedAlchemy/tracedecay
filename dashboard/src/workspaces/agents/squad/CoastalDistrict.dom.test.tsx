@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import type { Actor, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey, Squad } from './model.ts';
+import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 
 vi.mock('./village/world.ts', () => ({
@@ -13,8 +14,8 @@ vi.mock('./village/world.ts', () => ({
 }));
 vi.mock('./village/coastalScene.ts', () => ({
   coastalScene: () => ({
-    roads: addresses.map(coastalRoute),
-    step() {}, position() {}, cast() {}, moor() {}, updateDistrict() {}, close() {},
+    updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
+    room() {}, step() {}, position() {}, cast() {}, moor() {}, close() {},
   }),
 }));
 
@@ -61,26 +62,27 @@ async function openWalk() {
   return screen.findByRole('group', { name: 'Walk Bramblewick' });
 }
 
-function chooseFootpath(walk: HTMLElement, path: string, address: string) {
+function chooseFootpath(walk: HTMLElement, path: string, address?: string) {
   const picker = within(walk).getByRole('combobox', { name: 'Village footpath' });
   const option = within(picker).getByRole('option', { name: path }) as HTMLOptionElement;
-  expect(option.value).toBe(address);
-  fireEvent.change(picker, { target: { value: address } });
+  if (address) expect(option.value).toBe(address);
+  fireEvent.change(picker, { target: { value: option.value } });
+  return option.value;
 }
 
-function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown') {
+function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
   walk.focus();
   const now = window.performance.now();
   act(() => {
     fireEvent.keyDown(walk, { key });
-    for (let step = 1; step < 130 && frames.size; step++) {
+    for (let step = 1; step < 300 && frames.size; step++) {
       const pending = [...frames.values()];
       frames.clear();
       pending.forEach(callback => callback(now + 80 * step));
     }
     fireEvent.keyUp(walk, { key });
   });
-  expect(walk.dataset.zone).toBe(key === 'ArrowUp' ? 'Gate' : 'Market square');
+  expect(walk.dataset.zone).toBe(turn ? 'Approach' : key === 'ArrowUp' ? 'Gate' : 'Market square');
 }
 
 it('takes a project with no residents into a real folder and back, and inspects the selected file', async () => {
@@ -91,12 +93,12 @@ it('takes a project with no residents into a real folder and back, and inspects 
   const walk = await openWalk();
   await within(walk).findByRole('option', { name: 'docs' });
 
-  chooseFootpath(walk, 'docs', 'library');
+  chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
   await within(walk).findByRole('option', { name: 'docs/guide.ts' });
   expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'docs']);
-  chooseFootpath(walk, 'docs/guide.ts', 'mill');
+  chooseFootpath(walk, 'docs/guide.ts');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(within(walk).getByRole('button', { name: 'Inspect file' }));
   expect(inspectPath).toHaveBeenCalledExactlyOnceWith('docs/guide.ts');
@@ -119,21 +121,22 @@ it('takes a project with no residents into a real folder and back, and inspects 
   view.unmount();
 });
 
-it('advances past both halves of a 12-entry survey without another read for the second half', async () => {
+it('keeps the entire directory window on one street and preserves addresses on return', async () => {
   const paths = Array.from({ length: 13 }, (_, i) => entry('sample-' + (i + 1) + '.ts'));
   const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(paths, offset));
   render(squad({ readIssues: vi.fn(), readMap }));
   const walk = await openWalk();
   await within(walk).findByRole('option', { name: 'sample-6.ts' });
-  fireEvent.click(within(walk).getByRole('button', { name: 'Next page' }));
-  expect(within(walk).getByRole('option', { name: 'sample-12.ts' })).toBeTruthy();
+  const keys = paths.slice(0, 12).map(item => chooseFootpath(walk, item.path));
+  expect(new Set(keys).size).toBe(12);
   expect(readMap.mock.calls.map(([query]) => query.offset)).toEqual([0]);
-  fireEvent.click(within(walk).getByRole('button', { name: 'Next page' }));
+  fireEvent.click(within(walk).getByRole('button', { name: 'Next street' }));
   await within(walk).findByRole('option', { name: 'sample-13.ts' });
   expect(readMap.mock.calls.map(([query]) => query.offset)).toEqual([0, 12]);
-  fireEvent.click(within(walk).getByRole('button', { name: 'Previous page' }));
+  fireEvent.click(within(walk).getByRole('button', { name: 'Previous street' }));
   await within(walk).findByRole('option', { name: 'sample-12.ts' });
   expect(within(walk).queryByRole('option', { name: 'sample-13.ts' })).toBeNull();
+  expect(chooseFootpath(walk, 'sample-12.ts')).toBe(keys[11]);
 });
 
 it.each([
@@ -156,7 +159,7 @@ it.each([
   const walk = await openWalk();
   await waitFor(() => expect(readMap).toHaveBeenCalledOnce());
   expect(within(walk).queryByRole('option', { name: 'foreign-docs' })).toBeNull();
-  expect(within(walk).queryByRole('navigation', { name: 'Repository pages' })).toBeNull();
+  expect(within(walk).queryByRole('navigation', { name: 'Repository streets' })).toBeNull();
   chooseFootpath(walk, 'Workshop · Market square', 'workshop');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(within(walk).getByRole('button', { name: 'Open source' }));
@@ -182,11 +185,11 @@ it('uses a path match before putting a resident at a repository door', async () 
     projectWork={{ readMap, readIssues: vi.fn() }} />);
   const walk = await openWalk();
   await within(walk).findByRole('option', { name: 'docs' });
-  chooseFootpath(walk, 'docs', 'library');
+  chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   expect(within(walk).queryByRole('button', { name: 'Visit resident' })).toBeNull();
   walkTo(walk, 'ArrowDown');
-  chooseFootpath(walk, 'guides', 'forge');
+  chooseFootpath(walk, 'guides');
   walkTo(walk, 'ArrowUp');
   const gate = within(walk).getByRole('region', { name: 'Doorstep' });
   expect(gate.textContent).toContain('Contributor');
@@ -218,7 +221,7 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   const walk = await openWalk();
   await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
   await act(async () => { await readGraph.mock.results[0]!.value; });
-  chooseFootpath(walk, 'docs', 'library');
+  chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   if (state === 'stale') {
     expect(within(walk).getByText(/Graph changed/)).toBeTruthy();
@@ -240,9 +243,8 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   expect(within(walk).getByText('imports · module_resolved', { exact: false })).toBeTruthy();
   fireEvent.click(within(walk).getByRole('button', { name: 'Guide me to tests' }));
   expect(walk.dataset.zone).toBe('Gate');
-  walkTo(walk, 'ArrowDown');
-  const picker = within(walk).getByRole('combobox', { name: 'Village footpath' }) as HTMLSelectElement;
-  expect(picker.selectedOptions[0]?.textContent).toBe('tests');
+  walkTo(walk, 'ArrowDown', true);
+  expect(within(walk).getByRole('status').textContent).toContain('tests');
   walkTo(walk, 'ArrowUp');
   expect(within(walk).getByRole('status').textContent).toContain('tests');
 });
@@ -286,7 +288,7 @@ it('opens one pair of file actions for repeated evidence and guides across both 
   const walk = await openWalk();
   await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
   expect(readGraph.mock.calls[0]![0].paths).toEqual(paths.map(item => item.path));
-  chooseFootpath(walk, 'file-0.ts', 'mill');
+  chooseFootpath(walk, 'file-0.ts');
   walkTo(walk, 'ArrowUp');
   for (const [from, to] of [['file-0.ts', 'file-11.ts'], ['file-11.ts', 'file-0.ts']] as const) {
     fireEvent.click(within(walk).getByText(to + ' · Code link'));
@@ -302,15 +304,36 @@ it('opens one pair of file actions for repeated evidence and guides across both 
     expect(within(walk).queryByText(/heuristic_candidate/)).toBeNull();
     fireEvent.click(within(walk).getByRole('button', { name: 'Guide me to ' + to }));
     expect(within(walk).getByRole('status').textContent).toContain(from);
-    walkTo(walk, 'ArrowDown');
-    const picker = within(walk).getByRole('combobox', { name: 'Village footpath' }) as HTMLSelectElement;
-    expect(picker.selectedOptions[0]?.textContent).toBe(to);
+    walkTo(walk, 'ArrowDown', true);
+    expect(within(walk).getByRole('status').textContent).toContain(to);
     walkTo(walk, 'ArrowUp');
     fireEvent.click(within(walk).getByRole('button', { name: 'Inspect file' }));
     expect(inspectPath.mock.calls.splice(0)).toEqual([[to]]);
   }
   expect(readGraph).toHaveBeenCalledOnce();
   expect(readMap).toHaveBeenCalledOnce();
+});
+
+it('walks to the right project among duplicate names and withdraws access when a gate disappears', async () => {
+  const visit = vi.fn();
+  const places = ['first', 'second'].map(id => ({ id, label: 'Common', group: 'Team' }));
+  const panel = (allowed: typeof places) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, picker: null }} />;
+  const view = render(panel(places));
+  const walk = await openWalk();
+  chooseFootpath(walk, 'Project · Common · Team · second');
+  walkTo(walk, 'ArrowUp');
+  expect(within(walk).queryByRole('button', { name: 'Inspect file' })).toBeNull();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Visit Common' }));
+  expect(visit).toHaveBeenCalledExactlyOnceWith('second');
+  view.rerender(panel(places.slice(0, 1)));
+  expect(within(walk).queryByRole('button', { name: 'Visit Common' })).toBeNull();
+  expect(walk.dataset.zone).toBe('Market square');
+  chooseFootpath(walk, 'Project · Common');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Go to gate' }));
+  expect(within(walk).getByText('Current project')).toBeTruthy();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Return to square' }));
+  expect(walk.dataset.zone).toBe('Market square');
 });
 
 it('keeps separate directed file pairs inspectable on a shared folder route', async () => {
@@ -332,7 +355,7 @@ it('keeps separate directed file pairs inspectable on a shared folder route', as
   render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath }));
   const walk = await openWalk();
   await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
-  chooseFootpath(walk, 'docs', 'library');
+  chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   const link = await within(walk).findByText('tests · Code link');
   fireEvent.click(link);
@@ -346,4 +369,215 @@ it('keeps separate directed file pairs inspectable on a shared folder route', as
     fireEvent.click(within(pair).getByRole('button', { name: 'Inspect target ' + target }));
     expect(inspectPath.mock.calls.splice(0)).toEqual([[source], [target]]);
   }
+});
+
+it('keeps both project travel and the return to the parent folder available inside a directory', async () => {
+  const readMap = vi.fn(async ({ directory }: MapQuery) => projectMap(
+    directory ? [entry('docs/guide.ts')] : [entry('docs', true)]));
+  const visit = vi.fn();
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap }}
+    projectTravel={{ title: 'Orchard', picker: <button type="button" onClick={visit}>Other projects</button> }} />);
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'docs' });
+  chooseFootpath(walk, 'docs');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
+  await within(walk).findByRole('option', { name: 'docs/guide.ts' });
+  fireEvent.click(within(walk).getByRole('button', { name: 'Projects' }));
+  const hall = within(walk).getByRole('region', { name: 'Project travel' });
+  fireEvent.click(within(hall).getByRole('button', { name: 'Other projects' }));
+  expect(visit).toHaveBeenCalledOnce();
+  fireEvent.click(within(hall).getByRole('button', { name: 'Parent folder' }));
+  await within(walk).findByRole('option', { name: 'docs' });
+});
+
+it('walks a workspace directory without offering Git inspection or a code graph', async () => {
+  const readMap = vi.fn(async ({ directory }: MapQuery): Promise<RepositorySurvey> => ({
+    ...projectMap(directory ? [entry('garden/rose.py')] : [entry('garden', true)]),
+    head: null, branch: null, partial: true, largest: [], source: 'workspace',
+  }));
+  const inspectPath = vi.fn(), readGraph = vi.fn(), readPlaces = vi.fn();
+  render(squad({ readIssues: vi.fn(), readMap, readGraph, readPlaces, inspectPath }));
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'garden' });
+  expect(walk.textContent).toContain('Visible entries only');
+  chooseFootpath(walk, 'garden');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
+  await within(walk).findByRole('option', { name: 'garden/rose.py' });
+  chooseFootpath(walk, 'garden/rose.py');
+  walkTo(walk, 'ArrowUp');
+  expect(walk.textContent).toContain('Workspace file');
+  expect(within(walk).queryByRole('button', { name: 'Inspect file' })).toBeNull();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Symbols' }));
+  expect(within(walk).queryByLabelText('Open local index')).toBeNull();
+  expect(readPlaces).not.toHaveBeenCalled();
+  expect(readGraph).not.toHaveBeenCalled();
+  expect(inspectPath).not.toHaveBeenCalled();
+});
+
+it('arrives on foot with the new project’s own root, then allows leaving the walk', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('port.ts')]));
+  const destination = <SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap, startOnFoot: true }}
+    projectTravel={{ title: 'Port', picker: null }} />;
+  const view = render(destination);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'port.ts' });
+  expect(walk.dataset.zone).toBe('Market square');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
+  view.rerender(destination);
+  expect(screen.queryByRole('group', { name: 'Walk Bramblewick' })).toBeNull();
+});
+
+it('opens requests from the first street and returns focus without leaving the walk', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('quiet.ts')]));
+  render(squad({ readMap, startOnFoot: true }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'quiet.ts' });
+  const requests = within(walk).getByRole('button', { name: 'Requests' });
+  fireEvent.click(requests);
+  const drawer = await screen.findByRole('complementary', { name: 'Requests' });
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Close details' }));
+  expect(document.activeElement).toBe(requests);
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(walk.dataset.zone).toBe('Market square');
+});
+
+it('retries the exact street after a failed census without leaving the current folder', async () => {
+  let failed = false;
+  const readMap = vi.fn(async ({ directory }: MapQuery) => {
+    if (!directory) return projectMap([entry('garden', true)]);
+    if (!failed) {
+      failed = true;
+      throw new Error('Directory read timed out');
+    }
+    return projectMap([entry('garden/rose.ts')]);
+  });
+  render(squad({ startOnFoot: true, readMap }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'garden' });
+  chooseFootpath(walk, 'garden');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
+  await within(walk).findByText('Directory unavailable');
+  expect(within(walk).queryByRole('option', { name: 'garden' })).toBeNull();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Retry directory' }));
+  await within(walk).findByRole('option', { name: 'garden/rose.ts' });
+  expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'garden', 'garden']);
+});
+
+const active: Actor = {
+  id: 'lead', threadId: 'lead-thread', name: 'Aster', provider: 'codex', parentId: null, link: 'root',
+  checkout: { id: 'project', name: 'Example', branch: 'main' }, startedAt: null, endedAt: null, status: 'idle',
+  files: [{ id: 'edit', path: 'lib/active.ts', status: 'completed', kind: 'file_change', checkoutId: 'project', at: '2026-09-01T00:00:00Z' }],
+};
+
+function followWork(readMap: NonNullable<ProjectWork['readMap']>) {
+  return {
+    readMap, readIssues: vi.fn(), inspectPath: vi.fn(), currentActorId: active.id, startOnFoot: true,
+    journey: { switched: true, projectChanged: false, remember: vi.fn(), place: vi.fn() },
+  };
+}
+
+function runFrames(count: number) {
+  const now = window.performance.now();
+  act(() => {
+    for (let i = 0; i < count; ++i) {
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach(callback => callback(now + 50 * i));
+    }
+  });
+}
+
+it('walks to an observed edit on the real street without opening source or taking typing focus', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  const work = followWork(async query => query.locate
+    ? { ...projectMap([{ ...entry('lib/active.ts'), ordinal: 12 }]), total: 13 }
+    : projectMap([entry('lib', true)]));
+  const select = vi.fn();
+  render(<><input aria-label="Message" autoFocus /><SquadView model={{ ...live, actors: [active] }}
+    projectWork={work} selectedId={null} onSelect={select} /></>);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByText('Following Aster');
+  await within(walk).findByRole('option', { name: 'lib/active.ts' });
+  runFrames(14);
+  expect(walk.dataset.zone).toBe('Approach');
+  expect(document.activeElement).toBe(screen.getByRole('textbox'));
+  runFrames(180);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(within(walk).getByRole('region', { name: 'Doorstep' }).textContent).toContain('Aster');
+  expect(select).not.toHaveBeenCalled();
+  expect(work.inspectPath).not.toHaveBeenCalled();
+});
+
+it('manual movement cancels a pending follow and invalidates its eventual street result', async () => {
+  let finish!: (page: RepositorySurvey) => void;
+  let signal: AbortSignal | undefined;
+  const work = followWork(async (query, abort) => {
+    if (!query.locate) return projectMap([entry('lib', true)]);
+    signal = abort;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  render(squad(work, { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(signal).toBeDefined());
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk forward' }));
+  expect(signal!.aborted).toBe(true);
+  await act(async () => finish(projectMap([{ ...entry('lib/active.ts'), ordinal: 0 }])));
+  runFrames(100);
+  expect(walk.dataset.zone).toBe('Approach');
+  expect(within(walk).getByRole('button', { name: 'Follow Aster' })).toBeTruthy();
+  expect(work.inspectPath).not.toHaveBeenCalled();
+});
+
+it('walks from the last known door to a newer observation, then to an explicitly visited teammate', async () => {
+  const map = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
+    ? [{ ...entry(locate), ordinal: 0 }] : [entry('lib', true)]));
+  const work = { ...followWork(map), followFile: 'readme.md' };
+  const helper: Actor = {
+    ...active, id: 'child', threadId: 'helper', parentId: active.id, link: 'linked', name: 'Rowan',
+    files: [{ ...active.files![0]!, path: 'child/tools.ts' }],
+  };
+  const next: Actor = { ...active, tools: [{ id: 'read', kind: 'command', status: 'completed',
+    at: '2026-09-01T00:00:01Z', checkoutId: 'project', fileAccess: { kind: 'read', paths: ['src/focus.ts'] } }] };
+  const view = render(squad(work, { ...live, actors: [active, helper] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  async function arrive(path: string, sign: string) {
+    await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+    runFrames(2);
+    expect(walk.dataset.zone).toBe('Gate');
+    expect(within(walk).getByRole('status').textContent).toContain(path);
+    expect(within(walk).getByRole('status').textContent).toContain(sign);
+  }
+  await arrive('readme.md', 'Aster · Selected file');
+  const first = walk.dataset.distance;
+  view.rerender(squad(work, { ...live, actors: [next, helper] }));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  expect(walk.dataset.distance).toBe(first);
+  await arrive('src/focus.ts', 'Aster · Last read');
+  const operator = { actorId: next.id, targetActorId: helper.id, state: 'subagent' as const };
+  view.rerender(squad({ ...work, operator }, { ...live, actors: [next, helper] }));
+  await arrive('child/tools.ts', 'Rowan · Last edit');
+  view.rerender(squad(work, { ...live, actors: [next, helper] }));
+  runFrames(10);
+  expect(within(walk).getByRole('status').textContent).toContain('Rowan · Last edit');
+  expect(work.inspectPath).not.toHaveBeenCalled();
+  expect(map.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['readme.md', 'src/focus.ts', 'child/tools.ts']);
+});
+
+it('keeps the connecting road out of the manual route picker and arrow cycle', async () => {
+  const work = followWork(async ({ locate }) => projectMap([{ ...entry(locate ?? 'lib/active.ts'), ordinal: 0 }]));
+  const origin = { pose: { path: 'departure', distance: 1, side: 0, facing: 1 as const },
+    lane: { key: 'departure', label: 'Connecting road', x: -4.6, y: .33, z: 10.3, lane: 12, side: -1 } };
+  render(squad({ ...work, journey: { ...work.journey, origin } }, { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(2);
+  fireEvent.click(within(walk).getByRole('button', { name: 'Return to square' }));
+  const paths = within(walk).getAllByRole('option');
+  expect(within(walk).getByRole('status').textContent).toContain(paths.length + ' footpaths');
+  chooseFootpath(walk, paths[0]!.textContent!);
+  fireEvent.keyDown(walk, { key: 'ArrowLeft' });
+  expect((within(walk).getByRole('combobox') as HTMLSelectElement).selectedIndex).toBe(paths.length - 1);
 });

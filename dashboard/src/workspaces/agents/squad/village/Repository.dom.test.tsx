@@ -275,7 +275,7 @@ it('shows a failed read, then goes back to the level it came from', async () => 
   const { container } = await root(read);
   fail = true;
   await user.click(plot(container, SQUAD));
-  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Git map unavailable'), wait);
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Repository map unavailable'), wait);
   fail = false;
   await user.click(screen.getByRole('button', { name: '↑ Up' }));
   await at(container, 'Project root');

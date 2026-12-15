@@ -1,0 +1,171 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { Symbols } from './Symbols.tsx';
+import type { Program, InteriorView } from './program.ts';
+import { createHash } from 'node:crypto';
+import type { PlaceResult, ProjectWork } from '../model.ts';
+
+const metadata = { analyzer: 'test', configuration: 'test', revision: 'rev' };
+const file = { path: 'src/shared.ts', digest: 'a'.repeat(64) };
+const position = { line: 3, endLine: 3 };
+const program: Program = {
+  format: 'bramblewick.program/1', ...metadata, dirty: false, limitations: [],
+  files: [{ ...file, status: 'analyzed', limitations: [], diagnostics: [], definitions: [
+    { id: 'main', name: 'main', owner: '', ...position, kind: 'function', exported: true, limitations: [],
+      blocks: [{ id: 'entry', exits: [], operations: [
+        { id: 'dispatch', kind: 'call', ...position, text: 'nested()', target: 'child', binding: 'resolved' },
+        { id: 'finish', kind: 'return', ...position, text: 'return value' },
+      ] }] },
+    { id: 'child', name: 'nested', owner: 'main', ...position, kind: 'function', exported: false, limitations: [],
+      blocks: [{ id: 'nested-entry', exits: [], operations: [] }] },
+  ] }],
+};
+const site = { definition: 'main', operation: 'dispatch' };
+const trace = {
+  format: 'bramblewick.recording/1', ...metadata, id: 'run', sources: [file], probes: [site],
+  events: [{ ...site, invocation: 'one', host: 'host', at: 3 }],
+};
+
+function select(label: string, value: unknown) {
+  fireEvent.change(screen.getByLabelText(label), { target: { files: [{ size: 64, text: async () => JSON.stringify(value) }] } });
+}
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+
+it('returns from a nested call, keeps focus at the last step, and separates a probe from an observation', async () => {
+  const show = vi.fn<(view?: InteriorView) => void>();
+  function room() {
+    const latest = show.mock.lastCall?.[0];
+    return latest && 'definition' in latest ? latest : undefined;
+  }
+  const view = render(<div className="td-walk" tabIndex={0}>
+    <Symbols allowLocalIndex path={file.path} revision="other" inspect={vi.fn()} show={show} />
+  </div>);
+  fireEvent.click(button('Symbols'));
+  select('Open local index', program);
+  fireEvent.change(await screen.findByRole('searchbox'), { target: { value: 'main' } });
+  fireEvent.click(button(/^main src/));
+  expect(screen.queryByText('Inspect working file')).toBeNull();
+  fireEvent.click(button('Follow nested'));
+  expect(room()?.definition.id).toBe('child');
+  fireEvent.click(button('Back'));
+  expect(room()?.definition.id).toBe('main');
+  const closer = button(/Step closer/);
+  closer.focus();
+  for (let i = 0; i < 4; i++) fireEvent.click(closer);
+  const panel = screen.getByRole('region', { name: 'Symbol directory' });
+  expect(document.activeElement).toBe(panel);
+  fireEvent.keyDown(panel, { key: 'ArrowDown' });
+  expect(room()?.distance).toBe(2.75);
+  select('Open recording', { ...trace, revision: 'wrong' });
+  expect((await screen.findByRole('alert')).textContent).toContain('Recording rejected');
+  select('Open recording', trace);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next event' }));
+  expect(within(panel).getByText(/No probe/)).toBeTruthy();
+  expect(room()?.observed).toEqual(new Set(['dispatch']));
+  fireEvent.click(button('Structure'));
+  expect(room()?.observed).toBeUndefined();
+  fireEvent.click(button('Street'));
+  expect(document.activeElement).toBe(view.container.firstChild);
+  expect(show.mock.lastCall?.[0]).toBeUndefined();
+});
+
+const address = { checkoutId: 'fixture', head: 'rev' };
+function placePage(source: Program): PlaceResult {
+  const bytes = Buffer.from(JSON.stringify(source));
+  return { ...address, state: 'page', gzip: false, data: bytes.toString('base64'), offset: 0, next: null,
+    generation: createHash('sha256').update(bytes).digest('hex') };
+}
+it('opens a checkout room on demand, ignores late replies and returns to its file', async () => {
+  let finish!: (value: PlaceResult) => void;
+  const pending = new Promise<PlaceResult>(resolve => { finish = resolve; });
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input =>
+    'path' in input && input.path === 'old.ts' ? pending : placePage(program));
+  const inspect = vi.fn(), show = vi.fn();
+  const props = { readPlaces, inspect, show, revision: 'rev', checkoutId: address.checkoutId };
+  const view = render(<Symbols {...props} path="old.ts" />);
+  expect(readPlaces).not.toHaveBeenCalled();
+  fireEvent.click(button('Symbols'));
+  expect(screen.queryByLabelText('Open local index')).toBeNull();
+  view.rerender(<Symbols {...props} path={file.path} />);
+  expect(readPlaces.mock.calls[0]![1].aborted).toBe(true);
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  finish({ state: 'stale' });
+  expect(show.mock.lastCall?.[0]?.definition.id).toBe('main');
+  fireEvent.click(button('Inspect impact'));
+  expect(inspect).toHaveBeenCalledWith(file.path, 'main');
+  fireEvent.click(button('Follow nested'));
+  fireEvent.click(button('Back'));
+  expect(show.mock.lastCall?.[0]?.definition.id).toBe('main');
+  fireEvent.click(button('Back'));
+  expect(screen.getByRole('region', { name: 'Indexed symbols' })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(readPlaces).toHaveBeenCalledTimes(2);
+});
+it('searches on submit, rechecks the selected hit digest and rejects stale results', async () => {
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input => 'path' in input
+    ? { state: 'stale' } : { ...address, state: 'search', hits: [{ ...file, name: 'nested', line: 3,
+      kind: 'function' }], next: null, limitations: ['Partial'] });
+  render(<Symbols checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={vi.fn()} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'nested' } });
+  expect(readPlaces).not.toHaveBeenCalled();
+  fireEvent.click(button('Find'));
+  fireEvent.click(await screen.findByRole('button', { name: /^nested / }));
+  expect(readPlaces.mock.calls[1]![0]).toEqual({ ...address, ...file });
+  expect((await screen.findByRole('alert')).textContent).toContain('checkout changed');
+  expect(screen.queryByLabelText('Block')).toBeNull();
+});
+
+it('cancels stale checkout searches when the player changes the query', async () => {
+  let finish!: (result: PlaceResult) => void;
+  const pending = new Promise<PlaceResult>(resolve => { finish = resolve; });
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(() => pending);
+  render(<Symbols {...address} revision="rev" readPlaces={readPlaces} show={vi.fn()} />);
+  fireEvent.click(button('Symbols'));
+  const box = screen.getByRole('searchbox');
+  fireEvent.change(box, { target: { value: 'first' } });
+  fireEvent.click(button('Find'));
+  fireEvent.change(box, { target: { value: 'second' } });
+  expect(readPlaces.mock.calls[0]![1].aborted).toBe(true);
+  await act(async () => finish({ ...address, state: 'search', hits: [], next: null, limitations: [] }));
+  expect(screen.queryByText(/Partial search/)).toBeNull();
+  expect(button('Find').hasAttribute('disabled')).toBe(false);
+});
+
+it('removes the previous file when its refresh fails', async () => {
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>()
+    .mockResolvedValueOnce(placePage(program)).mockResolvedValueOnce({ state: 'stale' });
+  render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={vi.fn()} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Refresh file' }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(/checkout changed/);
+  expect(screen.queryByRole('region', { name: 'Indexed symbols' })).toBeNull();
+  expect(button(/Retry/)).toBeTruthy();
+  expect(screen.queryByLabelText('Open local index')).toBeNull();
+});
+
+it('binds each sign to its visible floor, keeps the floor on return and removes it on exit', async () => {
+  const source = program.files[0]!;
+  const definitions = Array.from({ length: 8 }, (_, i) => ({
+    ...source.definitions[1]!, id: 'bay-' + i, name: 'room' + i,
+    blocks: [{ id: 'block-' + i, exits: [], operations: [] }],
+  }));
+  const readPlaces = vi.fn(async () => placePage({ ...program, files: [{ ...source, definitions }] }));
+  const show = vi.fn();
+  const pick = vi.fn().mockReturnValueOnce('bay-0').mockReturnValue('bay-7');
+  const view = render(<Symbols path={file.path} checkoutId="fixture" revision="rev"
+    readPlaces={readPlaces} show={show} pickDefinition={pick} />);
+  fireEvent.click(button('Symbols'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Next rooms' }));
+  expect(show.mock.lastCall?.[0].definitions).toHaveLength(2);
+  const front = view.container.querySelector('.td-file-front')!;
+  fireEvent.click(front);
+  expect(screen.queryByText('Back')).toBeNull();
+  fireEvent.click(front);
+  expect(show.mock.lastCall?.[0].definition.id).toBe('bay-7');
+  fireEvent.click(button('Back'));
+  expect(show.mock.lastCall?.[0].definitions[1].id).toBe('bay-7');
+  fireEvent.click(button('Street'));
+  expect(view.container.querySelector('.td-file-front')).toBeNull();
+  expect(readPlaces).toHaveBeenCalledTimes(1);
+});

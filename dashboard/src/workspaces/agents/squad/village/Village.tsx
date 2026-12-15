@@ -152,15 +152,20 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined } | null>(null);
+  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined } | null>(() =>
+    live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
+      ? { scope, owner: projectWork.currentActorId } : null);
   const [exploring, setExploring] = useState(false);
   function closeExplore() {
     setExploring(false);
     exploreButton.current?.focus({ preventScroll: true });
   }
   const host = useRef<HTMLCanvasElement>(null);
+  const canvasSlot = useRef<HTMLDivElement>(null);
+  const [bridge] = useState(() => projectWork?.journey?.bridge);
   const graphics = useRef<Scene | null>(null);
   const replayWasOpen = useRef(false);
+  const openedStreet = useRef<Scene | null>(null);
   const sourceButton = useRef<HTMLButtonElement>(null);
   const sourceReturn = useRef(projectWork?.sourceReturn);
   const [view, show] = useState<WorldView | null>(null);
@@ -239,15 +244,16 @@ export function Village({
   const spot = visiting === null ? undefined : places.get(visiting);
 
   const [anchor, setAnchor] = useState(() => {
+    if (projectWork?.currentActorId && actors.has(projectWork.currentActorId)) return projectWork.currentActorId;
     if (streets.length <= 2) return null;
-    const people = streets.flat();
     return (people.find((r) => r.requests > 0) ?? people.find(working))?.actor.id ?? null;
   });
   const [paused, pause] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [links, toggleLinks] = useState(false);
   const [loaded, setLoaded] = useState<Scene | null>(null);
   const ready = loaded !== null;
-  const walking = !!outing && ready && !stale && live && outing.scope === scope;
+  const onFoot = !!outing && !stale && live && outing.scope === scope;
+  const walking = onFoot && ready;
   useEffect(() => {
     if (stale) setOuting(null);
   }, [stale]);
@@ -441,7 +447,7 @@ export function Village({
     setVisiting(id);
   };
   function explore() {
-    if (!projectWork) return;
+    if (!projectWork?.readIssues) return;
     const start = navigation.current;
     void orchard.request(projectWork.readIssues, (fresh) => {
       if (orchard.value || navigation.current !== start) return;
@@ -467,6 +473,11 @@ export function Village({
       spot?.item.id ?? null,
       replayMoment ? { moment: replayMoment, reducedMotion: paused } : undefined,
     );
+    if (openedStreet.current !== loaded && people.length) {
+      openedStreet.current = loaded;
+      if (!frame && !spot && streets.length > 1 && anchor && anchor === projectWork?.currentActorId)
+        loaded.visit(index);
+    }
     const origin = sourceReturn.current;
     sourceReturn.current = undefined;
     if (origin && !stale && origin.actorId === frame && sourceButton.current &&
@@ -476,7 +487,17 @@ export function Village({
     }
     if (replayWasOpen.current && !replayMoment && !frame) loaded.reset();
     replayWasOpen.current = !!replayMoment;
-  }, [visible, frame, links, paused, replayMoment, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId]);
+  }, [visible, frame, links, paused, replayMoment, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId, people, streets, anchor, index, projectWork?.currentActorId]);
+  // Reparent the cleared surface before paint. The actual world teardown
+  // runs later so the outgoing street can remove all scoped content first.
+  useLayoutEffect(() => {
+    const slot = canvasSlot.current!;
+    const canvas = bridge?.canvas ?? slot.ownerDocument.createElement('canvas');
+    canvas.setAttribute('aria-hidden', 'true');
+    slot.replaceChildren(canvas);
+    host.current = canvas;
+    return () => { host.current = null; };
+  }, [scope, bridge]);
   useEffect(() => {
     const canvas = host.current!;
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -500,6 +521,7 @@ export function Village({
         (id) => travel.current(id),
         (index, fit) => travelStreet.current(index, fit),
         squadHash(scope ?? 'Bramblewick'),
+        bridge,
       );
       setLoaded(graphics.current);
     }
@@ -511,7 +533,7 @@ export function Village({
       graphics.current?.close();
       graphics.current = null;
     };
-  }, [scope]);
+  }, [scope, bridge]);
   function walk(next: number, fit = false) {
     if (replay) {
       setRecording(stopReplay(replay));
@@ -549,7 +571,7 @@ export function Village({
           }
         }}
       >
-        {!walking && (
+        {!onFoot && (
           <div className="td-town-dock" data-replay={Boolean(replay)}>
             {!replay && (
               <nav aria-label="Village controls">
@@ -601,10 +623,11 @@ export function Village({
         )}
         <div
           className="td-town-viewport"
+          data-crossing={bridge?.canvas ? true : undefined}
           onPointerDown={() => navigation.current++}
           onWheel={() => navigation.current++}
         >
-          <canvas ref={host} aria-hidden="true" />
+          <div ref={canvasSlot} style={{ display: 'contents' }} />
           {walking && <Suspense fallback={<button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
             <CoastalWalk world={loaded} people={people} ownerId={outing.owner}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
@@ -614,7 +637,8 @@ export function Village({
               visitBoat={id => { leaveStreet(); visit(id); }} inspect={inspect}
               requests={onShowRequests ? event => onShowRequests(event.currentTarget) : undefined} discriminators={discriminators} />
           </Suspense>}
-          {!walking && <>
+          {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
+          {!onFoot && <>
           {!ready && (
             <span className="td-town-loading" role="status">
               Opening the village…
@@ -800,7 +824,7 @@ export function Village({
               discriminators={discriminators}
               stale={stale}
             />}
-            {(projectWork || places.size > 0) && <Excursions
+            {(projectWork?.readIssues || places.size > 0) && <Excursions
               explore={() => { closeExplore(); explore(); }}
               places={places}
               visit={id => { closeExplore(); visit(id); }}

@@ -198,7 +198,7 @@
 }
 .td-town-pages {
   top: auto;
-  bottom: 15px;
+  bottom: 7rem;
   left: 15px;
   right: auto;
   padding: 0;
@@ -307,15 +307,15 @@
   isolation: isolate;
   overflow: hidden;
 }
+.td-town-viewport:not([data-crossing]):has(> .td-town-loading) canvas {
+  visibility: hidden;
+}
 .td-town-viewport:after {
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
   background: linear-gradient(#12182255, transparent 22%, transparent 83%, #12182266);
-}
-.td-town .td-town-pages {
-  bottom: 7rem;
 }
 .td-town .td-town-ledger {
   display: grid;
@@ -714,13 +714,13 @@
 .td-coast-fleet { width: auto; max-width: 94%; }
 .td-coast-card [aria-disabled="true"] { opacity: .66; cursor: default; }
 .td-coast-card > div { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .3rem; }
-.td-town-viewport .td-walk .td-coast-card button { font-size: .82rem; padding: .42rem .65rem; }
+.td-town-viewport .td-walk .td-coast-card button { touch-action: pan-y; font-size: .82rem; padding: .42rem .65rem; }
 @container estate (width < 546px) {
   .td-town-viewport .td-walk-sign { top: 3.8rem; max-width: 63%; }
   .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter):not(:has(.td-coast-card)) .td-walk-sign {
     top: auto;
     bottom: 7.5rem;
-    max-width: 94%;
+    max-width: calc(94% - 6rem);
   }
   .td-coast-card { bottom: 7.7rem; max-height: 40%; overflow: auto; }
 }

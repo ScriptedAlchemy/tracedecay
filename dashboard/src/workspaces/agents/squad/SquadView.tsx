@@ -557,7 +557,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const fileKey = useMemo(() => JSON.stringify(model.actors.map(({ id, checkout, files }) =>
     [id, checkout?.id, checkout?.branch, files?.length, files?.at(-1)?.id, files?.at(-1)?.at])), [model.actors]);
   const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
-  const survey = useSurvey(readMap, coverage.stale, fileKey);
+  const survey = useSurvey(mode === 'map' && projectWork?.source === 'indexed' ? undefined : readMap, coverage.stale, fileKey);
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
   const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
@@ -710,7 +710,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
             {mode === 'repository' && readMap && projectWork ? (
-              <Repository survey={survey} departure={departure}
+              <Repository survey={survey} departure={departure} source={projectWork.source}
                 operator={projectWork.operator} travellerId={selectedId ?? projectWork.currentActorId}
                 inspect={projectWork.inspectPath} readGraph={projectWork.readGraph} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
                 deliveryFocus.current = id;

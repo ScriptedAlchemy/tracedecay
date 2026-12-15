@@ -409,3 +409,18 @@ it('holds a focused movement button through repeat and independent pointer and c
   fireEvent.keyUp(button, { key: 'Enter' });
   expect(frames.size).toBe(0);
 });
+
+it('turns a tap and an accessibility click into visible individual steps without an animation hold', () => {
+  const { bookmark, frames } = mount();
+  const button = screen.getByRole('button', { name: 'Walk forward' });
+  const pointer = holdControl('Walk forward');
+  act(() => button.blur());
+  fireEvent.click(button, { detail: 0 });
+  const first = bookmark.pose!.distance;
+  expect(first).toBeGreaterThan(.014);
+  pointer('pointerdown', 2);
+  pointer('pointerup', 2);
+  fireEvent.click(button, { detail: 1 });
+  expect(bookmark.pose!.distance).toBeCloseTo(first * 2);
+  expect(frames.size).toBe(0);
+});

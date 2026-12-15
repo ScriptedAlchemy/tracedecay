@@ -1,11 +1,11 @@
-import { Group, MeshLambertMaterial, Vector3 } from 'three';
+import { Group, MeshLambertMaterial } from 'three';
 import { activities, stations, type Activity, type RecordedActivity } from '../../src/workspaces/agents/squad/village/activity.ts';
 import { buildHome, type HomeStyle } from '../../src/workspaces/agents/squad/village/architecture.ts';
-import { atlas } from '../../src/workspaces/agents/squad/village/atlas.ts';
 import { boatDesigns, gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
 import { creature } from '../../src/workspaces/agents/squad/village/creatures.ts';
 import { folderLandmark } from '../../src/workspaces/agents/squad/village/estateLayout.ts';
 import { fileBuilding, fileStreet, flag, folderBuilding, treeAt } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
+import { operationBench, operationNames } from '../../src/workspaces/agents/squad/village/functionRoom.ts';
 import { lots } from '../../src/workspaces/agents/squad/village/geography.ts';
 import { houseNames } from '../../src/workspaces/agents/squad/village/history.ts';
 import { courier, journeys } from '../../src/workspaces/agents/squad/village/journeys.ts';
@@ -15,7 +15,7 @@ import { weather } from '../../src/workspaces/agents/squad/village/overgrowth.ts
 import { shingles } from '../../src/workspaces/agents/squad/village/paint.ts';
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
-import * as signals from '../../src/workspaces/agents/squad/village/signals.ts';
+import { appleTree, districtHouses, distress, requestLantern, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
 import { springKeeper, springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
 import { ridges, springGarden } from '../../src/workspaces/agents/squad/village/springGarden.ts';
 import { springFalls } from '../../src/workspaces/agents/squad/village/springFalls.ts';
@@ -37,8 +37,6 @@ export interface Options {
   path: string;
   files: number;
   part?: string;
-  size: number;
-  parts: boolean;
 }
 
 type Builder = (root: Group, options: Options) => void;
@@ -47,6 +45,13 @@ function add(category: string, id: string, title: string, build: Builder) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid model ID ' + id);
   if (catalog.some(item => item.id === id)) throw new Error('Duplicate model ' + id);
   catalog.push({ category, id, title, build });
+}
+
+for (const kind of Object.keys(operationNames) as (keyof typeof operationNames)[]) {
+  const id = 'operation-' + kind;
+  add('Function rooms', id, operationNames[kind], root => {
+    operationBench(root, { id, kind, ...(kind === 'call' && { binding: 'resolved' }) });
+  });
 }
 
 const styles = Object.keys(houseNames) as HomeStyle[];
@@ -104,14 +109,9 @@ for (const pose of ['waiting', 'selected', 'asleep']) {
   add('Residents', 'resident-' + pose, pose + ' resident', resident(undefined, pose));
 }
 
-// Walking branches add these builders to the same signals module.
-const { requestLantern, districtHouses }: typeof signals & {
-  requestLantern?: (parent: Group) => void;
-  districtHouses?: (parent: Group, population: number, seed: number) => void;
-} = { ...signals };
 for (const writing of [false, true]) {
   add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
-    signals.traveller(root).pose(writing);
+    traveller(root).pose(writing);
   });
 }
 
@@ -135,11 +135,11 @@ const operatorActions = {
 } satisfies Record<OperatorAction, string>;
 for (const [action, title] of Object.entries(operatorActions)) {
   add('Operator actions', 'operator-' + action, title, root => {
-    signals.traveller(root).action(action as OperatorAction);
+    traveller(root).action(action as OperatorAction);
   });
 }
 add('Operator actions', 'operator-walking', 'Operator walking with a map', root => {
-  const operator = signals.traveller(root);
+  const operator = traveller(root);
   operator.action('repository');
   operator.step(1);
 });
@@ -163,14 +163,14 @@ for (const state of ['open', 'draft', 'approved', 'repair', 'merged', 'closed', 
 add('Signals and deliveries', 'spirit', 'Issue garden spirit', (root, { seed }) => gardenSpirit(root, seed));
 add('Signals and deliveries', 'parcel', 'Winged parcel', root => parcel(root));
 add('Signals and deliveries', 'courier', 'Mail courier', root => courier(root, '!#fff9a4'));
-add('Signals and deliveries', 'distress', 'Failed check pennant', root => signals.distress(root, 0, 0, 0, 1));
+add('Signals and deliveries', 'distress', 'Failed check pennant', root => distress(root, 0, 0, 0, 1));
 add('Signals and deliveries', 'flag', 'Changed file flag', (root, { files }) => flag(root, files));
 add('Signals and deliveries', 'post', 'Lantern post', root => post(root, 0, 0, 1.24));
 
-if (requestLantern) add('Signals and deliveries', 'request-lantern', 'Pending request lantern', requestLantern);
+add('Signals and deliveries', 'request-lantern', 'Pending request lantern', requestLantern);
 
-if (districtHouses) add('Landscape', 'district', 'District houses', (root, { seed }) => districtHouses(root, 24, seed));
-add('Landscape', 'tree', 'Apple tree', root => signals.appleTree(root, 0, 0));
+add('Landscape', 'district', 'District houses', (root, { seed }) => districtHouses(root, 24, seed));
+add('Landscape', 'tree', 'Apple tree', root => appleTree(root, 0, 0));
 for (const [tree, id] of ['oak', 'fir', 'willow'].entries()) {
   add('Landscape', id, id + ' street tree', (root, { seed }) => {
     treeAt(root, { ...region(seed), tree }, 0, 0, seed, 1);
@@ -185,19 +185,6 @@ add('Landscape', 'bridge', 'Timber river crossing', (root, { seed }) => {
   root.add(bridge);
 });
 add('Landscape', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed, 'preview')));
-add('Landscape', 'atlas', 'Islands and landmarks', (root, { seed }) => {
-  const chart = atlas(styles.length, seed, new Vector3(), 36, 28);
-  root.add(chart.surface);
-  chart.positions.forEach((position, i) => {
-    const lot = new Group();
-    lot.name = styles[i]!;
-    lot.position.copy(position);
-    lot.scale.setScalar(chart.scale);
-    landmark(lot, styles[i]!, seed + i);
-    root.add(lot);
-  });
-});
-
 const street = 'Spring street';
 const vessels = {
   sloop: 'River sloop', steamer: 'Paddle steamer', junk: 'Red sail junk', schooner: 'Topsail schooner',
@@ -227,6 +214,6 @@ add(street, 'spring-ridges', 'Hills and lighthouses', (root, { seed }) => ridges
 
 export default function build(root: Group, options: Options) {
   const preset = catalog.find(item => item.id === options.model);
-  if (!preset) throw new Error('Unknown model "' + options.model + '". Run with --list for available models.');
+  if (!preset) throw new Error('Unknown model "' + options.model + '". Run catalog.cjs list for available models.');
   preset.build(root, options);
 }

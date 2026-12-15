@@ -49,7 +49,7 @@ export function roadGrade(traversals: number): RoadGrade {
 }
 const pathOrder = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const pair = (a: string, b: string) => JSON.stringify([a, b].sort(pathOrder));
-const validPath = (path: string) => !!path && !/[\\:\x00-\x1f]/.test(path) &&
+export const validPath = (path: string) => !!path && !/[\\:\x00-\x1f]/.test(path) &&
   path.split('/').every(part => !!part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 
 /** The deepest visible directory owns a file; a prefix alone is not a directory. */

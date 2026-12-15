@@ -54,7 +54,7 @@ async function places(paths: string[]) {
 
 beforeEach(() => {
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+  vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
     beginPath() {}, closePath() {}, ellipse() {}, fill() {}, fillRect() {}, fillText() {},
     moveTo() {}, lineTo() {}, quadraticCurveTo() {}, scale() {}, translate() {}, stroke() {},
     createLinearGradient: () => ({ addColorStop() {} }),

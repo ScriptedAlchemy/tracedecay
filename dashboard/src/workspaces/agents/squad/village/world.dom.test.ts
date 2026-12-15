@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Operation } from '../model.ts';
 import type * as paint from './paint.ts';
 import type { Resident } from './residents.ts';
+import { geometryBytes } from './loadBuilding.testHelper.ts';
+import { addressOf, lots } from './geography.ts';
 import { mountWorld } from './world.ts';
 
 const rendered = vi.hoisted(() => new Map<unknown, unknown>());
@@ -119,6 +121,8 @@ function world(row: Resident, options: Options = {}) {
   update(row, options);
   return {
     update,
+    scene,
+    get view() { return rendered.get(canvas) as T.Scene; },
     get stations() {
       const names: string[] = [];
       (rendered.get(canvas) as T.Scene).traverse((part) => {
@@ -331,4 +335,49 @@ it('walks a travelling resident back to the yard when it is selected', () => {
   const before = subject.position;
   subject.update(lead('subagent'), { id: 'lead' });
   expect(largestStride([before, ...trace(subject, 40)])).toBeLessThan(walkingStride);
+});
+
+it('uses the shipped street geometry for nearby residents and retains it through a change of work', async () => {
+  const bytes = await geometryBytes('streets');
+  const fetchAsset = vi.fn(async () => new Response(bytes));
+  vi.stubGlobal('fetch', fetchAsset);
+  const subject = world(lead('file_search'));
+  step();
+  expect(fetchAsset).toHaveBeenCalledOnce();
+  const buildingMeshes = () => {
+    const meshes = new Set<T.BufferGeometry>();
+    subject.view.traverse(part => {
+      if (part instanceof T.Mesh && part.geometry.getAttribute('color') && part.geometry.userData.shared)
+        meshes.add(part.geometry);
+    });
+    return meshes;
+  };
+  await vi.waitFor(() => {
+    step();
+    expect(buildingMeshes().size).toBeGreaterThanOrEqual(7);
+  });
+  const before = buildingMeshes();
+  const released = vi.fn();
+  for (const geometry of before) geometry.addEventListener('dispose', released);
+  subject.update(lead('test'));
+  step();
+  expect(buildingMeshes()).toEqual(before);
+  expect(released).not.toHaveBeenCalled();
+  expect(fetchAsset).toHaveBeenCalledOnce();
+  mounted.pop()!.close();
+  expect(released).toHaveBeenCalledTimes(before.size);
+});
+
+it('frames a sparse street around the occupied doorstep when paging to the current thread', () => {
+  const row = lead('test');
+  const other = { ...row, actor: { ...row.actor, id: 'other', threadId: 'other-thread' } };
+  const subject = world(other);
+  subject.scene.update([[other], [row]], null, false, false, false, new Map(), null);
+  subject.scene.visit(1);
+  step(8);
+  const { x, z, width } = subject.scene.viewpoint();
+  const { house, at } = addressOf(row, lots(2)[1]!);
+  expect(x).toBeCloseTo((house.x + at.x) / 2);
+  expect(z).toBeCloseTo((house.z + at.z) / 2);
+  expect(width).toBeLessThan(20);
 });

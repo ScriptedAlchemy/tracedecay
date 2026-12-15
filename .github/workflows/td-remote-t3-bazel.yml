@@ -14,6 +14,7 @@ on:
       - "crates/tracedecay-code-extraction/**"
       - "crates/tracedecay/tests/native_engine_journey/**"
       - "dashboard/src/workspaces/agents/**"
+      - "dashboard/scripts/bramblewick-*/**"
       - "dashboard/package.json"
       - "plugin/t3/**"
       - "plugin/BUILD.bazel"
@@ -38,7 +39,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: 4953779ee1c1c8a002bb338a9d1e19fccd502dfd
+      T3_PIN_SHA: 59253826cfbea91ac5c13e6a6d91d88b8ea001f9
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -133,6 +134,7 @@ jobs:
       - name: Verify graph, checkout lifetime and source ownership
         run: |
           bash .github/tools/remote-canary/node-test.sh \
+            dashboard/scripts/bramblewick-index/index.test.mjs plugin/t3/test/worldPlaces.test.mjs \
             plugin/t3/test/worldGraph.test.mjs plugin/t3/test/readerRetention.test.mjs \
             plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs
 
@@ -157,7 +159,8 @@ jobs:
 
       - name: Exercise the emitted web panels, selection and decision results in a browser
         run: |
-          bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs \
+          bash .github/tools/remote-canary/node-test.sh dashboard/scripts/bramblewick-blender/catalog.test.mjs \
+            plugin/t3/test/panel*.test.mjs \
             plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs \
             plugin/t3/test/adoptedConsumerPanel.test.mjs
 

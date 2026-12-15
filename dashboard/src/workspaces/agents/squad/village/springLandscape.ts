@@ -2,6 +2,7 @@ import * as T from 'three';
 import { ExtrudeGeometry } from 'three';
 import { tau, v } from './models.ts';
 import { brush } from './paint.ts';
+import { streetClearance } from './coastalDistrict.ts';
 
 // The countryside around the town: layered hill bands, a lake basin to the north,
 // weathered crags, grounded tree clusters and distant hilltop settlements.
@@ -152,7 +153,7 @@ function hills(seed: number) {
         }
         h -= (h + 3.2) * inLake(x, z);
       }
-      return h;
+      return T.MathUtils.lerp(h, Math.min(h, water - 1), streetClearance(x, z));
     };
     return { band: b, height };
   });

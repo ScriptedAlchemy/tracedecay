@@ -1,0 +1,176 @@
+import type { WebGLRenderer } from 'three';
+import type { StreetKit } from './streetKit.ts';
+import type { ProjectWork, RepositorySurvey } from '../model.ts';
+import type { Resident } from './residents.ts';
+import type { WalkPose, Road } from './walkRoad.ts';
+import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { validPath } from './worldmap.ts';
+import { completed, observations } from './history.ts';
+
+export type RoomAddress = {
+  path: string; checkoutId: string; head: string | null; digest: string; definition: string;
+};
+type Position = { pose: WalkPose; lane?: DistrictSite };
+// Transfer only a cleared WebGL surface and the six public Blender meshes.
+// Drop the old redraw callback so it cannot hold the departed world alive.
+export function crossing() {
+  let held: { renderer: WebGLRenderer; kit: StreetKit } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function release() {
+    clearTimeout(timer);
+    held?.kit.close();
+    held?.renderer.dispose();
+    held?.renderer.forceContextLoss();
+    held = undefined;
+  }
+  return {
+    park(renderer: WebGLRenderer, kit: StreetKit) {
+      release();
+      renderer.renderLists.dispose();
+      kit.onReady();
+      held = { renderer, kit };
+      timer = setTimeout(release, 20000);
+    },
+    get canvas() { return held?.renderer.domElement; },
+    take(canvas: HTMLCanvasElement) {
+      if (!held || held.renderer.domElement !== canvas || held.renderer.getContext().isContextLost()) return;
+      clearTimeout(timer);
+      const transfer = held;
+      held = undefined;
+      return transfer;
+    },
+    release,
+  };
+}
+export type Journey = {
+  bridge?: ReturnType<typeof crossing>;
+  switched: boolean;
+  projectChanged: boolean;
+  origin?: Position;
+  room?: RoomAddress;
+  remember(position: Position): void;
+  place(room: RoomAddress | undefined): void;
+};
+
+// Scope lifetimes remain independent. Only an anonymous point on the road
+// and previously chosen addresses survive, never a reader, scene or actor.
+type Session = {
+  environment: string; project: string; panel: string; position?: Position;
+  rooms: Map<string, RoomAddress>; bridge: ReturnType<typeof crossing>;
+};
+const visits = new WeakMap<object, Session>();
+
+export function beginVisit(token: object, environment: string, project: string, panel: string) {
+  const old = visits.get(token);
+  const from = old?.environment === environment ? old : undefined;
+  const session: Session = { environment, project, panel, bridge: from?.bridge ?? crossing(), rooms: from?.rooms ?? new Map(),
+    ...(from?.position && { position: from.position }) };
+  const room = session.rooms.get(panel);
+  const journey: Journey = {
+    bridge: session.bridge,
+    switched: !!from && from.panel !== panel,
+    projectChanged: !!from && from.project !== project,
+    ...(from?.position && { origin: from.position }),
+    ...(room && { room }),
+    remember(position) { session.position = position; },
+    place(address) {
+      if (visits.get(token) !== session) return;
+      session.rooms.delete(panel);
+      if (address) session.rooms.set(panel, address);
+      if (session.rooms.size > 32) session.rooms.delete(session.rooms.keys().next().value!);
+    },
+  };
+  return { journey, activate: () => { visits.set(token, session); } };
+}
+
+// Keep enough geography to walk back along a street that has just gone
+// out of scope. Its old name, file, project and plot are no longer needed.
+export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
+  if (!site) return { pose: { ...pose } };
+  const lane = departingLane(site);
+  return { pose: { ...pose, path: lane.key }, lane };
+}
+
+export function observedDestination(resident: Resident) {
+  const actor = resident.actor;
+  if (!actor.checkout || actor.historyIncomplete) return;
+  const edits = observations(actor).filter(file => completed(file) && file.checkoutId === actor.checkout!.id)
+    .map(file => ({
+      at: Date.parse(file.at), reason: 'Last edit',
+      path: file.action === 'delete' ? null : resident.home?.resolved?.has(file)
+        ? resident.home.resolved.get(file) : file.path,
+    }));
+  const reads = (actor.tools ?? []).flatMap(tool => {
+    if (tool.status !== 'completed' || tool.checkoutId !== actor.checkout!.id || tool.fileAccess?.kind !== 'read' ||
+      (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
+    return [{ at: Date.parse(tool.at), reason: 'Last read',
+      path: tool.fileAccess.paths.length === 1 ? tool.fileAccess.paths[0] : null }];
+  });
+  const events = [...edits, ...reads].sort((a, b) => b.at - a.at);
+  const latest = events[0];
+  if (!latest?.path || events.some(e => e.at === latest.at && e.path !== latest.path)) return;
+  return { path: latest.path, reason: latest.reason, at: latest.at };
+}
+
+export async function locateStreet(
+  path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal,
+) {
+  if (path.length > 360 || !validPath(path)) return;
+  const parts = path.split('/');
+  const directory = parts.slice(0, -1).join('/');
+  const page = await read({ directory, locate: path, branches: false, offset: 0 }, signal);
+  signal.throwIfAborted();
+  if (!matchesCheckout(page, { id: root.checkoutId, branch: root.branch }) ||
+      page.head !== root.head || page.source !== root.source) return;
+  const index = page.entries.findIndex(item => item.path === path && !item.folder);
+  const ordinal = page.entries[index]?.ordinal;
+  if (ordinal === undefined || ordinal >= page.total || ordinal % surveySize !== index) return;
+  return {
+    page, query: { directory, offset: ordinal - index, branches: false },
+    parents: parts.slice(0, -1).map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),
+  };
+}
+
+export type Course = { via?: string; to: string };
+type Leg = { path: string; from: number; to: number; start: number; end: number };
+export type Street = Road & { site?: DistrictSite };
+
+// Follow the same curves, branch junctions and grades as the arrow keys.
+// Reaching a registered project gate is a waypoint, never a second host visit.
+export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
+  const legs: Leg[] = [];
+  let road = roads.find(r => r.path === here.path);
+  let distance = here.distance, total = 0;
+  function leg(path: string, to: number) {
+    const start = total;
+    total += Math.abs(distance - to);
+    if (total > start) legs.push({ path, from: distance, to, start, end: total });
+    distance = to;
+  }
+  for (const path of [course.via, course.to]) {
+    if (!path) continue;
+    const next = roads.find(r => r.path === path);
+    if (!road || !next) return;
+    if (next !== road) {
+      const fork = road.site && next.site ? streetFork(road.site, next.site) : 0;
+      leg(road.path, Math.min(distance, fork));
+    }
+    road = next;
+    leg(next.path, next.length);
+  }
+  if (!road) return;
+  const end: WalkPose = { path: road.path, distance: road.length, facing: 1, side: 0 };
+  // Keep short visits readable and long journeys bounded, even with many projects.
+  const duration = Math.min(10500, 1150 + Math.sqrt(total) * 1750 + (course.via ? 1100 : 0));
+  return (elapsed: number) => {
+    const t = Math.min(1, Math.max(0, elapsed / duration));
+    const at = total * t * t * (3 - 2 * t);
+    const leg = legs.find(step => step.end > at);
+    if (!leg) return { pose: end, lift: 0, at: total, done: true };
+    const facing = leg.to > leg.from ? 1 : -1;
+    const pose: WalkPose = { path: leg.path, distance: leg.from + facing * (at - leg.start),
+      facing, side: here.side * Math.max(0, 1 - at * 10) };
+    const ease = Math.min(1, t * 4, (1 - t) * 4);
+    return { pose, at, done: false, lift: ease * ease * (3 - 2 * ease) * (course.via ? 1 : .78) };
+  };
+}

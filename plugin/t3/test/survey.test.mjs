@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -12,7 +12,7 @@ import { createReader } from '../engine.mjs';
 import { Survey } from '../src/schema.ts';
 import { threadCheckout } from '../src/threadWork.ts';
 
-async function surveyFixture(t) {
+async function surveyFixture(t, { gitRoot = true } = {}) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-survey-')));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const root = join(temp, 'main');
@@ -22,7 +22,7 @@ async function surveyFixture(t) {
       cwd: root,
       env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
-  git('init', '-q', '-b', 'main');
+  if (gitRoot) git('init', '-q', '-b', 'main');
   const reader = createReader(
     { workspaceRoot: root },
     resolve(
@@ -41,8 +41,52 @@ async function surveyFixture(t) {
     assert.ok(!bytes.includes(temp));
     return Schema.decodeUnknownSync(Survey)(reply);
   }
-  return { temp, root, git, environmentId, query, read };
+  return { temp, root, git, environmentId, reader, query, read };
 }
+
+test('a registered folder has visible doors without Git history, source or graph access', async (t) => {
+  const { temp, root, reader, read, query, environmentId } = await surveyFixture(t, { gitRoot: false });
+  await mkdir(join(root, 'garden'));
+  await writeFile(join(root, 'garden', 'rose.py'), 'unpublished body');
+  await writeFile(join(root, 'map.txt'), 'unpublished body');
+  await mkdir(join(root, '.private'));
+  await mkdir(join(root, 'node_modules'));
+  await symlink(temp, join(root, 'link'));
+  const page = await read();
+  assert.equal(page.source, 'workspace');
+  assert.equal(page.partial, true);
+  assert.deepEqual([page.head, page.branch, page.baseline, page.tips, page.changes], [null, null, null, [], []]);
+  assert.deepEqual(page.entries.map(e => [e.path, e.folder]), [['garden', true], ['map.txt', false]]);
+  assert.equal(page.total, 2);
+  assert.deepEqual((await read({ filesOnly: true })).entries.map(e => e.path), ['map.txt']);
+  assert.deepEqual((await read({ search: 'GARD' })).entries.map(e => e.path), ['garden']);
+  const nested = await read({ directory: 'garden' });
+  assert.equal(nested.checkoutId, page.checkoutId);
+  assert.deepEqual(nested.entries.map(e => e.path), ['garden/rose.py']);
+  assert.ok(!JSON.stringify(nested).includes('unpublished body'));
+  for (const directory of ['..', '.private', 'node_modules', 'link', 'garden/../link']) {
+    assert.equal((await query({ directory })).state, 'unavailable');
+  }
+  assert.equal((await query({ branches: true })).state, 'unavailable');
+  assert.equal((await query({}, temp)).state, 'unavailable');
+  assert.equal((await reader.query(null, { path: 'map.txt' })).state, 'unavailable');
+  const worldGraph = { environmentId, checkoutId: page.checkoutId, head: null, paths: ['map.txt'] };
+  assert.equal((await reader.query(null, { worldGraph })).state, 'unavailable');
+  await rename(root, join(temp, 'previous'));
+  await mkdir(root);
+  assert.equal((await query()).state, 'unavailable');
+});
+
+test('folder pages stay bounded and lose admission when the folder becomes a checkout', async (t) => {
+  const { root, git, read, query } = await surveyFixture(t, { gitRoot: false });
+  for (let i = 0; i < 13; i++) await writeFile(join(root, 'entry-' + i), '');
+  const first = await read(), next = await read({ offset: 12 });
+  assert.equal(first.entries.length, 12);
+  assert.equal(next.entries.length, 1);
+  assert.equal(new Set([...first.entries, ...next.entries].map(e => e.path)).size, 13);
+  git('init', '-q', '-b', 'main');
+  assert.equal((await query()).state, 'unavailable');
+});
 
 test('searching a replacement keeps the original address on the earlier rename', async (t) => {
   const { root, git, read } = await surveyFixture(t);
@@ -185,6 +229,7 @@ test('directory census follows Git renames and linked worktrees without reading 
   await mkdir(join(root, 'aaa'));
   await writeFile(join(root, 'aaa/earlier.txt'), 'new');
   const towns = await read();
+  assert.deepEqual(towns.largest.map(child => towns.entries[child.ordinal]?.path), ['app', 'aaa']);
   assert.deepEqual(towns.largest.map(({path, files}) => [path, files]), [['app', 26], ['aaa', 1]]);
   assert.equal(towns.entries[0].path, 'aaa');
   assert.deepEqual((await read({ search: 'APP/21' })).entries.map(e => e.path), ['app/21.txt']);
@@ -226,4 +271,16 @@ test('directory census follows Git renames and linked worktrees without reading 
   const foreign = join(temp, 'foreign');
   git('init', '-q', foreign);
   assert.deepEqual(await query({}, foreign), { state: 'unavailable' });
+});
+
+test('locating a working file returns its real street without reordering the directory', async t => {
+  const { root, read, query } = await surveyFixture(t);
+  await mkdir(join(root, 'lib'));
+  for (let i = 10; i < 39; i++) await writeFile(join(root, 'lib', i + '.ts'), '');
+  const page = await read({ directory: 'lib', locate: 'lib/36.ts' });
+  const expected = await read({ directory: 'lib', offset: 24 });
+  assert.deepEqual(page.entries.map(e => e.path), expected.entries.map(e => e.path));
+  assert.equal(page.entries[2].ordinal, 26);
+  for (const locate of ['lib/absent.ts', 'lib/nested/x.ts', '../outside', 'other/36.ts'])
+    assert.equal((await query({ directory: 'lib', locate })).state, 'unavailable');
 });

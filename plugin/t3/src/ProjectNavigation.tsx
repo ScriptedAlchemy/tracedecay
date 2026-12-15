@@ -1,13 +1,30 @@
 import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 const projectPage = 'tracedecay/workspace/squad';
 
-function ProjectSelector({ navigation, projectId }: {
-  navigation: PluginProjectNavigation;
+const Travel = createContext<ProjectTravel | undefined>(undefined);
+
+export function useProjectTravel() {
+  return useContext(Travel);
+}
+
+const noProjects: ReturnType<PluginProjectNavigation['getSnapshot']> = [];
+const empty = () => noProjects;
+const idle = () => () => {};
+
+export function ProjectNavigation({ environmentId, projectId, navigation, children }: {
+  environmentId: string;
   projectId: string;
+  navigation?: PluginProjectNavigation;
+  children: ReactNode;
 }) {
-  const projects = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot, navigation.getSnapshot);
+  const selector = useRef<HTMLSelectElement>(null);
+  const projects = useSyncExternalStore(navigation?.subscribe ?? idle, navigation?.getSnapshot ?? empty, navigation?.getSnapshot ?? empty);
+  const places = useMemo(() => projects.map(({ projectId: id, label }) => ({ id, label, group: environmentId })),
+    [projects, environmentId]);
+  const current = places.find(place => place.id === projectId);
   const labels = new Map<string, number>();
   for (const project of projects) labels.set(project.label, (labels.get(project.label) ?? 0) + 1);
   const [choice, setChoice] = useState({ navigation, projectId, id: projectId });
@@ -23,15 +40,15 @@ function ProjectSelector({ navigation, projectId }: {
     projectId: string;
     result: WorkspaceActionResult | 'pending';
   }>();
-  const result = visit?.navigation === navigation && visit.projectId === projectId ? visit.result : undefined;
+  const result = visit && visit.navigation === navigation && visit.projectId === projectId ? visit.result : undefined;
   const pending = result === 'pending';
   useLayoutEffect(() => () => { active.current = undefined; }, [navigation, projectId]);
 
-  async function openProject() {
+  async function openProject(destination: string) {
     // Membership can change between the rendered choice and the click. The host
     // independently revalidates access and owns the destination's clean scope.
-    if (pending || active.current || !selectedId || selectedId === projectId) return;
-    if (!navigation.getSnapshot().some(project => project.projectId === selectedId)) {
+    if (!navigation || pending || active.current || !destination || destination === projectId) return;
+    if (!navigation.getSnapshot().some(project => project.projectId === destination)) {
       setVisit({ navigation, projectId, result: { status: 'refused', reason: 'unavailable' } });
       return;
     }
@@ -39,7 +56,7 @@ function ProjectSelector({ navigation, projectId }: {
     active.current = attempt;
     setVisit({ navigation, projectId, result: 'pending' });
     try {
-      const result = await navigation.openProject(selectedId, projectPage);
+      const result = await navigation.openProject(destination, projectPage);
       if (active.current === attempt) setVisit({ navigation, projectId, result });
     } catch {
       if (active.current === attempt) setVisit({ navigation, projectId, result: { status: 'failed' } });
@@ -57,9 +74,17 @@ function ProjectSelector({ navigation, projectId }: {
         : 'Project navigation changed. Choose a project again.'
     : null;
 
-  return <div className="td-project-navigation-controls" aria-busy={pending}>
+  const travel = current && places.length > 1 ? {
+    title: current.label,
+    currentId: projectId,
+    places,
+    visit: (id: string) => { void openProject(id); },
+    picker: <button type="button" onClick={() => selector.current?.focus()}>Choose project</button>,
+  } : undefined;
+
+  const controls = navigation && <div className="td-project-navigation-controls" aria-busy={pending}>
     <label>Project
-      <select value={selectedId} disabled={projects.length === 0 || pending}
+      <select ref={selector} value={selectedId} disabled={projects.length === 0 || pending}
         onChange={event => {
           setChoice({ navigation, projectId, id: event.currentTarget.value });
           setVisit(undefined);
@@ -72,18 +97,11 @@ function ProjectSelector({ navigation, projectId }: {
       </select>
     </label>
     <button type="button" disabled={pending || !selectedId || selectedId === projectId}
-      onClick={() => { void openProject(); }}>Visit project</button>
+      onClick={() => { void openProject(selectedId); }}>Visit project</button>
     {message && <p role="status">{message}</p>}
   </div>;
-}
-
-export function ProjectNavigation({ projectId, navigation, children }: {
-  projectId: string;
-  navigation?: PluginProjectNavigation;
-  children: ReactNode;
-}) {
   return <div className="td-project-navigation-shell">
-    {navigation && <ProjectSelector navigation={navigation} projectId={projectId} />}
-    <div className="td-project-navigation-content">{children}</div>
+    {controls}
+    <div className="td-project-navigation-content"><Travel value={travel}>{children}</Travel></div>
   </div>;
 }

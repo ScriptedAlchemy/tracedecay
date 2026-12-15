@@ -114,7 +114,7 @@ export function Excursions({
           )}
         </select>
       )}
-      {source && (
+      {source?.readIssues && (
         <button type="button" disabled={orchard.busy || stale} onClick={explore}>
           {orchard.busy ? 'Reading issues…' : page ? 'Refresh issues' : 'Explore open issues'}
         </button>

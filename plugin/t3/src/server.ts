@@ -40,7 +40,7 @@ import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
-import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph } from './schema.ts';
+import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -451,6 +451,25 @@ const checkoutWorldGraph = implementFeatureOperation(threadGraph, Effect.fn('Tra
       ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
 }));
 
+const decodePlaces = Schema.decodeUnknownEffect(Places);
+const unavailablePlaces = () => ({ state: 'unavailable' } as const);
+function scopedPlaces(input: { checkoutId: string; head: string | null }) {
+  return (result: typeof Places.Type) => 'checkoutId' in result &&
+    (result.checkoutId !== input.checkoutId || result.head !== input.head) ? unavailablePlaces() : result;
+}
+const projectDirectory = implementFeatureOperation(projectPlaces, Effect.fn('TraceDecay.projectPlaces')(function* (input) {
+  const { queryProjectRoot, scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'project' || !queryProjectRoot) return unavailablePlaces();
+  return yield* queryProjectRoot('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } })
+    .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
+}));
+const checkoutDirectory = implementFeatureOperation(threadPlaces, Effect.fn('TraceDecay.checkoutPlaces')(function* (input) {
+  const { queryProjectWorker, scope } = yield* FeatureInvocation;
+  if (!queryProjectWorker) return unavailablePlaces();
+  return yield* queryProjectWorker('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } })
+    .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
+}));
+
 const modelChoices = implementFeatureOperation(generationModels, Effect.fn('TraceDecay.modelChoices')(function* () {
   const { generationModels } = yield* FeatureInvocation;
   // One unsupported model ID must not hide other usable choices.
@@ -467,7 +486,7 @@ export const featurePlugin = {
     hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph,
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
     hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
 } satisfies ServerFeaturePlugin;

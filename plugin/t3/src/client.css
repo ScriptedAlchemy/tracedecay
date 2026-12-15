@@ -83,11 +83,43 @@
   justify-content: center;
 }
 
+.td-crossing {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.td-crossing canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.td-project-world-loading:has(.td-crossing canvas) {
+  align-items: flex-end;
+  justify-content: flex-start;
+}
+
+.td-project-world-loading > nav {
+  position: relative;
+  max-width: 100%;
+  padding: 0.75rem;
+  color: inherit;
+}
+
+.td-project-world-loading select {
+  display: block;
+  max-width: 100%;
+  margin-top: 0.4rem;
+}
+
 .td-project-world-notice {
   position: absolute;
   inset-inline-start: 0.75rem;
-  inset-block-end: 0.75rem;
+  inset-block-end: 4.5rem;
   z-index: 35;
+  pointer-events: none;
   max-width: calc(100% - 1.5rem);
   margin: 0;
   padding: 0.5rem 0.7rem;

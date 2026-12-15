@@ -42,6 +42,9 @@ it('accepts the legacy presence signal and ignores raw contents and unrecognized
   for (const kind of Object.keys(operatorLabels))
     expect(resolve({ kind, text: 'draft', path: '/Users/me/private', output: 'private' }))
       .toEqual({ actorId: 'lead', state: kind });
+  expect(resolve({ kind: 'file', path: 'src/active.ts' })?.path).toBe('src/active.ts');
+  for (const path of ['../foreign', '/private', '.git/config', 'folder/../foreign'])
+    expect(resolve({ kind: 'file', path })?.path).toBeUndefined();
   for (const kind of ['constructor', '__proto__', 'running', null])
     expect(resolve({ kind })).toBeUndefined();
   expect(resolve(undefined)).toBeUndefined();

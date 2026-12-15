@@ -287,7 +287,7 @@ function banner(f: T.Object3D, y: number, label: string, seed: number) {
     h = 1.5;
   const b = group(f, 0, y, 0);
   b.name = 'banner';
-  panel(b, bannerMaterial(label, seed), 0, -h / 2, 0.11, w, h);
+  panel(b, bannerMaterial(label, seed), 0, -h / 2, 0.11, w, h).material.userData.scopeLabel = true;
   beam(b, oak, v(-w / 2 - 0.12, 0.03, 0.13), v(w / 2 + 0.12, 0.03, 0.13), 0.03);
   for (const s of [-1, 1]) {
     ball(b, gold, s * (w / 2 + 0.15), 0.03, 0.13, 0.055);

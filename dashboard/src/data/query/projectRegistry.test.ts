@@ -21,6 +21,7 @@ import {
   PROJECT_NOT_FOUND,
   projectRegistryEntryKey,
   projectRegistryListKey,
+  fetchProjectEntry,
   fetchProjectRegistry,
   registryAnnotation,
   registryReading,
@@ -229,6 +230,112 @@ function registryEnvelope(
     envelope: { payload } as DashboardEnvelopeV1<ProjectContextPayloadV1>,
   };
 }
+
+describe('fetchProjectEntry', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function liveEntry(payload = context({ project: project('Canonical') })) {
+    const envelope = fixtureEnvelope(payload);
+    return {
+      ...envelope,
+      scope: { project_id: 'proj_active', storage_mode: 'managed', store_root: '/store' },
+      freshness: { observed_at_micros: 1, state: 'fresh', watermark: null },
+      coverage: {
+        completeness: 'complete', denominator: 1, eligible: 1, examined: 1,
+        excluded: 0, matched: 1, omission_reasons: [], omitted: 0, unit: 'projects', unknown: 0,
+      },
+      authorization: { outcome: 'authorized' },
+    };
+  }
+
+  function respond(body: unknown, status = 200) {
+    const fetch = vi.fn(async () => Response.json(body, { status }));
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+
+  it('looks up the exact destination without using the HTTP cache', async () => {
+    const fetch = respond(liveEntry(context({
+      project: { ...project('Canonical'), project_id: 'group/checkout' },
+    })));
+    const { signal } = new AbortController();
+
+    expect(registryReading(await fetchProjectEntry('group/checkout', signal))).toEqual({
+      state: 'measured', label: 'Canonical', isActive: false,
+    });
+    expect(fetch).toHaveBeenCalledWith('/api/projects/group%2Fcheckout',
+      expect.objectContaining({ cache: 'no-store', signal }));
+  });
+
+  it('does a new read when an eligible destination is withdrawn', async () => {
+    const fetch = respond(liveEntry());
+    expect(registryReading(await fetchProjectEntry('proj_a')).state).toBe('measured');
+
+    fetch.mockImplementationOnce(async () => Response.json(
+      { ...liveEntry(context({ status: PROJECT_NOT_FOUND, is_active: null })),
+        domain_state: 'complete_zero_findings' },
+    ));
+    expect(registryReading(await fetchProjectEntry('proj_a'))).toEqual({
+      state: 'absent', reason: null,
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('recognizes the active destination when the responder scope agrees', async () => {
+    respond(liveEntry(context({
+      is_active: true, project: { ...project('Current'), project_id: 'proj_active' },
+    })));
+
+    expect(registryReading(await fetchProjectEntry('proj_active'))).toEqual({
+      state: 'measured', label: 'Current', isActive: true,
+    });
+  });
+
+  it.each([401, 403])('refuses a payload carried by HTTP %i', async (status) => {
+    respond(liveEntry(), status);
+    const result = await fetchProjectEntry('proj_a');
+
+    expect(result).toEqual({ outcome: 'transport', state: status === 401 ? 'unauthorized' : 'denied' });
+    expect(registryReading(result)).toEqual({ state: 'unknown' });
+  });
+
+  it.each([
+    ['denied', () => ({ ...liveEntry(), authorization: { outcome: 'denied' } })],
+    ['stale', () => {
+      const envelope = liveEntry();
+      return { ...envelope, freshness: { ...envelope.freshness, state: 'stale' } };
+    }],
+    ['partial', () => {
+      const envelope = liveEntry();
+      return { ...envelope, coverage: { ...envelope.coverage, completeness: 'partial' } };
+    }],
+    ['conflicting', () => liveEntry(context({ is_active: true, project: project('Canonical') }))],
+    ['conflicting', () => liveEntry(context({
+      project: { ...project('Canonical'), project_id: 'proj_other' },
+    }))],
+    ['conflicting', () => liveEntry(context({ project: null }))],
+  ] as const)('refuses an entry whose authority is %s', async (state, body) => {
+    respond(body());
+    const result = await fetchProjectEntry('proj_a');
+
+    expect(result).toEqual({ outcome: 'transport', state });
+    expect(registryReading(result)).toEqual({ state: 'unknown' });
+  });
+
+  it('discards an entry that finishes decoding after cancellation', async () => {
+    const controller = new AbortController();
+    const response = Response.json(liveEntry());
+    vi.spyOn(response, 'json').mockImplementationOnce(async () => {
+      controller.abort();
+      return liveEntry();
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+
+    await expect(fetchProjectEntry('proj_a', controller.signal)).rejects.toThrow(/abort/i);
+  });
+});
 
 describe('registryReading', () => {
   it('measures a not-active answer as a real reading', () => {

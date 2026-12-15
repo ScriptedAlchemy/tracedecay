@@ -631,6 +631,7 @@
 }
 .td-squad[data-display='village'] .td-squad-drawer-heading { background: #30232a; }
 .td-squad[data-display='village'] .td-squad-status { inset-block-end: 7rem; }
+.td-squad[data-display='village']:has(.td-town-pages) .td-squad-status { inset-block-end: 10.5rem; }
 .td-squad-drawer .td-squad-coverage > div { position: static; inline-size: auto; }
 .td-squad[data-display='village']:has(.td-town-caption, .td-town-explore, .td-town-seek) .td-squad-status {
   inset-block: 4rem auto;

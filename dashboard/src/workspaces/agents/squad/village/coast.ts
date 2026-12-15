@@ -1,4 +1,6 @@
-import { completed, fileWorkshop, observations } from './history.ts';
+import { actorLabel } from '../model.ts';
+import type { HomeGate } from './coastalDistrict.ts';
+import { completed, fileWorkshop, homeFor, observations } from './history.ts';
 import type { Resident } from './residents.ts';
 import type { Address } from './coastalRoutes.ts';
 
@@ -26,4 +28,33 @@ export function streetResidents(people: readonly Resident[], id: string | undefi
     doors.set(site, rows);
   }
   return { owner, checkout, doors, neighbors };
+}
+
+// The first occupant of each civic house uses its existing front walk.
+// Further occupants of the same style need separate doors, even if the two
+// threads belong to different worktrees. Only draw this checkout's signs.
+export function homeGates(people: readonly Resident[], local: readonly Resident[], names: ReadonlyMap<string, string>) {
+  const claimed = new Set<string>();
+  const doors = new Map<string, string>();
+  const homes: HomeGate[] = [];
+  const visible = new Set(local);
+  const occupants = people.filter(row => row.actor.threadId).sort((a, b) =>
+    (a.lot ?? 0) - (b.lot ?? 0) || a.place - b.place || a.actor.id.localeCompare(b.actor.id));
+  let slot = 0;
+  for (const row of occupants) {
+    const actor = row.actor;
+    const style = (row.home ?? homeFor(actor)).style;
+    if (!claimed.has(style)) {
+      claimed.add(style);
+      doors.set(actor.id, style);
+      continue;
+    }
+    const id = JSON.stringify(['home', actor.checkout?.id, actor.id]);
+    if (visible.has(row)) {
+      doors.set(actor.id, id);
+      homes.push({ id, slot, style, label: 'Home · ' + actorLabel(actor, names) });
+    }
+    slot++;
+  }
+  return { doors, homes };
 }

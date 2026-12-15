@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { ball, beam, box, disc, group, point, shape, v } from './models.ts';
+import { ball, beam, bevelBox, box, disc, group, point, shape, v } from './models.ts';
 import { post } from './town.ts';
 import { brush } from './paint.ts';
 import { ledgerShelf, stations, type Activity, type Outcome, type Outcomes, type RecordedActivity } from './activity.ts';
@@ -37,6 +37,24 @@ function finishWorkbench(root: T.Group) {
   finishSurface(root, 'timber', part => [wood, '#d58346', '#c78a50', '#bc7544', '#d49a60', '#a56a40', '#8f5d39', '#704632'].includes(part.userData.tint));
   finishSurface(root, 'metal', part => part.userData.tint === brass);
 }
+
+// A short apron follows this resident's own threshold. Keep workstations
+// accessible and don't paint roads to unrelated or unoccupied plots.
+export function doorstep(parent: T.Group, seed: number, angle: number) {
+  const random = brush(seed);
+  const paving = group(parent);
+  paving.rotation.y = angle;
+  const tints = ['#debda3', '#e5c4a5', '#cfb5a6', '#eed2b6', '#c5a497'];
+  for (let row = 0; row < 10; row++) {
+    const width = row < 3 ? 8 : row === 9 ? 4 : 6;
+    for (let i = 0; i < width; i++) {
+      const x = (i - (width - 1) / 2 + (row % 2) * .35) * .46;
+      bevelBox(paving, tints[Math.floor(random() * tints.length)]!, x, -.021, 1.28 + row * .326,
+        .45, .062 + random() * .013, .317).rotation.y = (random() - .5) * .045;
+    }
+  }
+}
+
 export function yard(
   parent: T.Group,
   seed: number,

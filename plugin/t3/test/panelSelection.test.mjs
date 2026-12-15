@@ -70,6 +70,63 @@ async function mountSquad(t) {
 
 const selectedHeading = page => page.getByRole('region', { name: 'Selected agent' }).locator('h3');
 const attention = page => page.getByRole('region', { name: 'Attention' });
+
+test('the workspace panel and project page send the selected host project ID to the canonical Squad page',
+  { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
+    const { page } = await mountSquad(t);
+    await page.evaluate(scope => {
+      window.visits = [];
+      const projects = [
+        { projectId: scope.projectId, label: 'Orchard' },
+        { projectId: 'another-orchard', label: 'Orchard' },
+      ];
+      window.showTravel = (kind, authorized) => window.mount(window.client, {
+        ...window.props(kind === 'workspace.panel' ? scope : { ...scope, threadId: undefined }),
+        ...(authorized && {
+          projectNavigation: {
+            getSnapshot: () => projects,
+            subscribe: () => () => {},
+            async openProject(id, target) {
+              window.visits.push([id, target]);
+              return { status: 'refused', reason: 'unavailable' };
+            },
+          },
+        }),
+      }, kind);
+    }, scope);
+    const picker = page.getByRole('combobox', { name: 'Project', exact: true });
+    const visit = page.getByRole('button', { name: 'Visit project', exact: true });
+    const map = page.getByRole('button', { name: 'Map', exact: true });
+    for (const [index, kind] of ['workspace.panel', 'navigation.page'].entries()) {
+      await page.evaluate(kind => window.showTravel(kind, true), kind);
+      await map.click();
+      await picker.waitFor();
+      assert.equal(await picker.inputValue(), scope.projectId);
+      assert.deepEqual(await picker.locator('option').allTextContents(), [
+        'Orchard · project (current)', 'Orchard · another-orchard',
+      ]);
+      await picker.selectOption({ label: 'Orchard · another-orchard' });
+      assert.equal(await page.evaluate(() => window.visits.length), index);
+      await visit.click();
+      await page.getByText('This project is no longer available.').waitFor();
+      assert.deepEqual((await page.evaluate(() => window.visits)).at(index), [
+        'another-orchard', 'tracedecay/workspace/squad',
+      ]);
+      await page.evaluate(kind => window.showTravel(kind, false), kind);
+      await picker.waitFor({ state: 'detached' });
+    }
+    await page.evaluate(() => {
+      window.mode = 'denied';
+      window.showTravel('workspace.panel', true);
+      window.refresh();
+    });
+    await page.getByText('Project evidence is unavailable for this project.').waitFor();
+    await picker.selectOption('another-orchard');
+    await visit.click();
+    assert.deepEqual((await page.evaluate(() => window.visits)).at(2),
+      ['another-orchard', 'tracedecay/workspace/squad']);
+  });
+
 async function openAttention(page) {
   const requests = page.getByRole('button', { name: 'Requests', exact: true });
   await requests.waitFor();
