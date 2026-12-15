@@ -162,12 +162,7 @@ function fixture(t, generate) {
   const provide = effect => effect.pipe(
     Effect.provideService(FeatureEvidence, evidence),
     Effect.provideService(FeatureProjectStorage, {
-      list: (collectionId, { prefix }) => Effect.sync(() => {
-        assert.equal(collectionId, hostedSummaryCollection.localId);
-        const records = db.prepare('SELECT * FROM records WHERE key LIKE ?').all(prefix + '%')
-          .map(({ key, value }) => ({ key, schemaVersion: hostedSummaryCollection.schemaVersion, value: JSON.parse(value) }));
-        return { revision: storageRevision(), records, complete: true };
-      }),
+      list: () => Effect.die('Summary reads must not scan the project collection'),
       read: (collectionId, key) => Effect.sync(() => {
         assert.equal(collectionId, hostedSummaryCollection.localId);
         const row = db.prepare('SELECT value FROM records WHERE key = ?').get(key);
@@ -214,11 +209,12 @@ function fixture(t, generate) {
     },
     archive: () => { archived = true; },
     restart: () => { db.close(); db = new DatabaseSync(databasePath); },
-    restoreLegacyReservations: () => {
+    restoreUntrackedOptIn: () => {
       db.prepare("DELETE FROM records WHERE key LIKE 'latest-attempt/%'").run();
-      const { tracksLatestAttempt, ...legacy } = state;
-      state = legacy;
+      const { configuration, enabledSince, optInRevision } = state;
+      state = { configuration, enabledSince, optInRevision };
     },
+    setAttempt: value => db.prepare("UPDATE records SET value = ? WHERE key LIKE 'latest-attempt/%'").run(JSON.stringify(value)),
     records: () => db.prepare("SELECT value FROM records WHERE key LIKE 'run/%'").all().map(row => JSON.parse(row.value)),
     alterRecords: change => {
       for (const { key, value } of db.prepare("SELECT key, value FROM records WHERE key LIKE 'run/%'").all()) {
@@ -360,10 +356,26 @@ test('keeps a dispatched interrupted reservation through a database restart and 
   await Effect.runPromise(app.execute('fresh-claim'));
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
   assert.deepEqual(await app.read(), interrupted);
-  app.restoreLegacyReservations();
+  app.setAttempt({ status: 'latest-attempt', runId: run.id });
   app.restart();
   assert.deepEqual(await app.read(), interrupted);
-  await Effect.runPromise(app.execute('legacy-claim'));
+  const reserved = app.records();
+  app.restoreUntrackedOptIn();
+  app.restart();
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  await Effect.runPromise(app.execute('orphan-claim'));
+  assert.deepEqual(app.records(), reserved);
+  assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
+});
+
+test('refuses a latest attempt whose ordinal disagrees with the saved run', async t => {
+  const app = fixture(t);
+  app.configure(true);
+  await Effect.runPromise(app.execute());
+  const saved = app.records();
+  app.setAttempt({ status: 'latest-attempt', runId: run.id, ordinal: run.ordinal + 1 });
+  assert.deepEqual(await app.read(), { state: 'unavailable' });
+  assert.deepEqual(app.records(), saved);
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
 });
 

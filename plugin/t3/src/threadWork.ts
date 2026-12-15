@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { basename, isAbsolute, resolve } from 'node:path';
 import {
-  threadIssueKeyOf, type ThreadIssueKey, type OrchestrationV2AppThreadJson, type ThreadLinkedPullRequest,
+  threadIssueKeyOf, type ThreadIssueKey, type OrchestrationV2AppThreadJson,
   type ThreadPullRequestLink, type ThreadPullRequestStack,
 } from '@t3tools/contracts';
 import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
@@ -106,11 +106,11 @@ function pullRequestRepository(key: string) {
     .replace(/^(source\.tanstack\.com\/)(?:%40)?(.*?)(?:\.private)?$/, '$1$2');
 }
 
-function pullRequest(link: ThreadPullRequestLink | ThreadLinkedPullRequest) {
+function pullRequest(link: ThreadPullRequestLink) {
   const url = URL.parse(link.url);
   const web = url?.protocol === 'https:' || url?.protocol === 'http:' ? url : null;
-  const storedHost = 'host' in link ? link.host.trim().toLowerCase() : null;
-  const host = (storedHost === null || storedHost === web?.hostname ? web?.host : storedHost) ?? 'unknown';
+  const storedHost = link.host.trim().toLowerCase();
+  const host = storedHost === web?.hostname ? web.host : storedHost;
   const repository = link.repository.trim().replace(/^\/+|\/+$/g, '');
   const segments = repository.split('/');
   const rawKey = host + '/' + segments.map(repositorySegment).join('/');
@@ -119,7 +119,7 @@ function pullRequest(link: ThreadPullRequestLink | ThreadLinkedPullRequest) {
   const displayHost = identity.slice(0, separator);
   const displayRepository = identity === rawKey ? repository : identity.slice(separator + 1);
   const scope = displayScope(displayHost, displayRepository);
-  const snapshot = 'snapshot' in link ? link.snapshot : null;
+  const { snapshot } = link;
   const work: PullRequest = {
     id: digest(['pr', identity, link.number]),
     kind: 'pr',
@@ -238,12 +238,6 @@ function visiblePullRequests(links: SavedPullRequest[]) {
 export function threadLinkedWork(thread: OrchestrationV2AppThreadJson): readonly LinkedWork[] {
   const links = (thread.pullRequests ?? []).map(link => ({ link, ...pullRequest(link) }));
   const byId = new Map<string, LinkedWork>(visiblePullRequests(links).map(work => [work.id, work]));
-  // An explicit empty array supersedes the old single-link field.
-  const fallback = thread.pullRequests === undefined ? thread.linkedPullRequest : null;
-  if (byId.size === 0 && fallback) {
-    const { work } = pullRequest(fallback);
-    byId.set(work.id, work);
-  }
   for (const issue of thread.issues ?? []) {
     const work = issueWork(issue);
     if (!byId.has(work.id)) byId.set(work.id, work);

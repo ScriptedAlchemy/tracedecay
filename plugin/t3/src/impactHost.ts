@@ -141,13 +141,9 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   } as const;
 });
 
-// Older hosts expose only the broader workspace revision.
-function currentChecks(before: FeatureEvidenceWorkspace, after: FeatureEvidenceWorkspace,
-  checks: { state: string; revision?: string } | undefined) {
-  if (checks?.state !== 'observed') return true;
-  return after.linkedPullRequestRevision === undefined
-    ? before.revision === after.revision
-    : checks.revision === after.linkedPullRequestRevision;
+function currentChecks(workspace: FeatureEvidenceWorkspace, checks?: Effect.Success<ReturnType<typeof readChecks>>) {
+  return checks?.state !== 'observed' || (workspace.linkedPullRequestRevision !== undefined &&
+    checks.revision === workspace.linkedPullRequestRevision);
 }
 
 export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('TraceDecay.boat')(function* (key) {
@@ -157,7 +153,7 @@ export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('Trac
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const result = yield* readChecks(evidence, key, null);
   const after = yield* evidence.readWorkspace;
-  if (!currentChecks(before, after, result) || after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
+  if (!currentChecks(after, result) || after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
     before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return result;
@@ -212,7 +208,7 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
   const linkedChecks = linkedPullRequest && (yield* readChecks(evidence, linkedPullRequest,
     result.analysis.state === 'ready' ? result.analysis.head : null));
   const after = yield* evidence.readWorkspace;
-  if (!currentChecks(before, after, linkedChecks) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
+  if (!currentChecks(after, linkedChecks) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
     after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return linkedChecks ? { ...result, linkedChecks } : result;

@@ -825,7 +825,7 @@ test('large repeated stacks stay bounded, retain the owner and drop references t
   });
 });
 
-test('thread work deduplicates canonical link keys and honors saved dismissals and legacy links', async () => {
+test('thread work uses canonical PR links and honors saved dismissals', async () => {
   const snapshot = {
     title: 'Synced title', state: 'merged', isDraft: false, headBranch: 'topic', baseBranch: 'main',
     updatedAt: null, syncedAt: timestamp, reviewDecision: 'approved', checksState: 'passing',
@@ -866,8 +866,9 @@ test('thread work deduplicates canonical link keys and honors saved dismissals a
   assert.equal(work[0].snapshot.review, 'approved');
   assert.equal(work[0].snapshot.checks, 'passing');
   assert.equal(work[2].title, 'Synced title');
-  const legacy = await workOf(appThread('legacy', { linkedPullRequest: legacyPr(123) }));
-  assert.deepEqual(legacy, [{ ...work[0], linkKey: { ...work[0].linkKey, repository: 'team/repo' }, title: null, snapshot: null }]);
+  const manual = await workOf(appThread('manual', { pullRequests: [prLink(123, { repository: 'team/repo', source: 'manual' })] }));
+  assert.deepEqual(manual, [{ ...work[0], linkKey: { ...work[0].linkKey, repository: 'team/repo' }, title: null, snapshot: null }]);
+  assert.equal(await workOf(appThread('legacy', { linkedPullRequest: legacyPr(123) })), undefined);
   const branch = await workOf(appThread('branch', { branchPullRequest: legacyPr(123, { url: enterprise.url }) }));
   assert.equal(branch, undefined);
   assert.equal(await workOf(appThread('unlinked', { pullRequests: [], linkedPullRequest: legacyPr(123) })), undefined);
