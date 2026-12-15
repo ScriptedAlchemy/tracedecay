@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use super::super::DashboardState;
 use crate::read_model::DashboardDomainStateV1;
-use crate::tracedecay::facts::memory_application_for_db;
+use tracedecay_session_memory::memory::memory_application_for_db;
 use tracedecay_store::FactReadControl;
 
 /// One canonical lineage operation. Operations without a fact target carry no
