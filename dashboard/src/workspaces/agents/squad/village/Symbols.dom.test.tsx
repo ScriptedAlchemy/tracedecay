@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { Symbols } from './Symbols.tsx';
-import type { Program, InteriorView } from './program.ts';
+import type { Block, Program, InteriorView } from './program.ts';
 import { createHash } from 'node:crypto';
 import type { PlaceResult, ProjectWork } from '../model.ts';
 
@@ -79,7 +79,7 @@ it('rechecks the checkout for local probes, then clears playback when a replacem
   const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async () => placePage(program));
   const show = vi.fn();
   render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={show} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
   fireEvent.click(button('return · L3'));
   select('Open recording', trace);
@@ -109,7 +109,7 @@ it.each(['generation', 'checkout', 'denied', 'failed'])('withdraws the directory
     ? { ...page, generation: 'b'.repeat(64) } : { ...page, checkoutId: 'other' });
   const show = vi.fn();
   render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={show} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
   select('Open recording', trace);
   expect((await screen.findByRole('alert')).textContent).toContain('recheck');
@@ -126,7 +126,7 @@ it('drops a late recording check when the reader disappears', async () => {
     .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   const props = { path: file.path, checkoutId: 'fixture', revision: 'rev', show: vi.fn() };
   const view = render(<Symbols {...props} readPlaces={readPlaces} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   await screen.findByRole('button', { name: /^main src/ });
   await act(async () => select('Open recording', trace));
   view.rerender(<Symbols {...props} />);
@@ -177,7 +177,7 @@ it('opens a checkout room on demand, ignores late replies and returns to its fil
   const props = { readPlaces, inspect, show, revision: 'rev', checkoutId: address.checkoutId };
   const view = render(<Symbols {...props} path="old.ts" />);
   expect(readPlaces).not.toHaveBeenCalled();
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   expect(screen.queryByLabelText('Open local index')).toBeNull();
   view.rerender(<Symbols {...props} path={file.path} />);
   expect(readPlaces.mock.calls[0]![1].aborted).toBe(true);
@@ -208,7 +208,7 @@ async function openMethod(path: string, owner: string) {
       { ...update, path: 'elsewhere.ts', status: 'failed' },
       { ...update, checkoutId: 'other', status: 'cancelled' }]}
     readPlaces={async () => page} show={vi.fn()} inspect={inspect} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: new RegExp('^' + owner + '[.]run ') }));
   return inspect;
 }
@@ -275,7 +275,7 @@ it('removes the previous file when its refresh fails', async () => {
   const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>()
     .mockResolvedValueOnce(placePage(program)).mockResolvedValueOnce({ state: 'stale' });
   render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={vi.fn()} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: 'Refresh file' }));
   expect((await screen.findByRole('alert')).textContent).toMatch(/checkout changed/);
   expect(screen.queryByRole('region', { name: 'Indexed symbols' })).toBeNull();
@@ -288,7 +288,7 @@ it('withdraws the room, working-file actions and checkout evidence when the read
   const props = { path: file.path, checkoutId: 'fixture', revision: 'rev', inspect: vi.fn(), show };
   const readPlaces = vi.fn(async () => placePage(program));
   const view = render(<Symbols {...props} readPlaces={readPlaces} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
   expect(button('Inspect impact')).toBeTruthy();
   expect(show.mock.lastCall?.[0]?.definition.id).toBe('main');
@@ -350,7 +350,7 @@ it('binds each sign to its visible floor, keeps the floor on return and removes 
   const pick = vi.fn().mockReturnValueOnce('bay-0').mockReturnValue('bay-7');
   const view = render(<Symbols path={file.path} checkoutId="fixture" revision="rev"
     readPlaces={readPlaces} show={show} pickDefinition={pick} />);
-  fireEvent.click(button('Symbols'));
+  fireEvent.click(button('Enter building'));
   fireEvent.click(await screen.findByRole('button', { name: 'Next rooms' }));
   expect(show.mock.lastCall?.[0].definitions).toHaveLength(2);
   const front = view.container.querySelector('.td-file-front')!;
@@ -363,4 +363,40 @@ it('binds each sign to its visible floor, keeps the floor on return and removes 
   fireEvent.click(button('Street'));
   expect(view.container.querySelector('.td-file-front')).toBeNull();
   expect(readPlaces).toHaveBeenCalledTimes(1);
+});
+
+it('acts only on visible stations and outgoing gates in the current block', async () => {
+  const definition = program.files[0]!.definitions[0]!;
+  const first = definition.blocks[0]!;
+  const blocks: Block[] = [
+    { ...first, operations: [...first.operations, { ...first.operations[1]!, id: 'far' }],
+      exits: [{ kind: 'true', to: 'then' }] },
+    { id: 'then', operations: [{ ...first.operations[1]!, id: 'other', text: 'return fallback' }], exits: [] },
+  ];
+  const page = placePage({ ...program, files: [{ ...program.files[0]!, definitions: [{ ...definition, blocks }] }] });
+  const pickStation = vi.fn(), show = vi.fn();
+  const { container } = render(<Symbols path={file.path} checkoutId="fixture" revision="rev"
+    readPlaces={async () => page} show={show} pickStation={pickStation} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  function pick(hit: object | undefined) {
+    pickStation.mockReturnValueOnce(hit);
+    fireEvent.click(container.querySelector('.td-workshop-floor')!, { clientX: 210, clientY: 85 });
+    expect(pickStation).toHaveBeenLastCalledWith(210, 85);
+  }
+  pick(undefined);
+  pick({ operationId: 'far' });
+  pick({ operationId: 'other' });
+  pick({ to: 'then', kind: 'false' });
+  expect(show.mock.lastCall?.[0]).toMatchObject({ block: 0, operation: 0 });
+  pick({ operationId: 'finish' });
+  expect(show.mock.lastCall?.[0]).toMatchObject({ block: 0, operation: 1 });
+  expect(screen.getByText('return value')).toBeTruthy();
+  pick({ to: 'then', kind: 'true' });
+  expect(show.mock.lastCall?.[0]).toMatchObject({ block: 1, operation: 0 });
+  expect(screen.getByText('return fallback')).toBeTruthy();
+  expect(screen.getByText('Static structure · Possible paths')).toBeTruthy();
+  fireEvent.click(button('Back'));
+  expect(container.querySelector('.td-workshop-floor')).toBeNull();
+  expect(show.mock.lastCall?.[0].file.path).toBe(file.path);
 });

@@ -38,6 +38,7 @@ type GuidedProps = {
   residents: (plot: Plot) => readonly Resident[];
   visitResident: (id: string) => void;
   inspectable: boolean;
+  hasRooms?: boolean | undefined;
   review: Review;
   village: {
     workspace: boolean;
@@ -68,7 +69,7 @@ const arrows = [
 ] as const;
 
 export function GuidedWalk({
-  start, village, plots, graphics, bookmark, exit, visit, inspectable, review,
+  start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review,
   traveller, operator, boats, residents, visitResident,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
@@ -511,7 +512,14 @@ export function GuidedWalk({
           event.stopPropagation();
           exit();
         } else if (event.key === 'Enter' && !event.repeat && event.target === event.currentTarget) {
-          if (canVisit) {
+          // Use the currently mounted checkout's door. File inspection remains
+          // a separate action and a fallback for hosts without an interior.
+          const door = !course && !view.camera && view.zone === 'Gate'
+            ? event.currentTarget.querySelector<HTMLButtonElement>('button[data-building-door]') : null;
+          if (door) {
+            event.preventDefault();
+            door.click();
+          } else if (canVisit) {
             event.preventDefault();
             visit(selected);
           } else if (!course && !view.camera && view.zone === 'Gate' && region) {
@@ -591,7 +599,7 @@ export function GuidedWalk({
             {destination && <small>↓ Turn toward {guide?.to}</small>}
           </div>
         )}
-        {!inspectable && !view.camera && view.zone === 'Gate' && selected?.entry && !selected.entry.folder && (
+        {!inspectable && !hasRooms && !view.camera && view.zone === 'Gate' && selected?.entry && !selected.entry.folder && (
           <small>{village.workspace ? 'Workspace file · No Git source view' : 'Inspect files in a thread workspace'}</small>
         )}
       </div>

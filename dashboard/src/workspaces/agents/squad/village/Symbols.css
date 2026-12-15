@@ -89,7 +89,7 @@
 .td-town-viewport .td-walk .td-place-file ul button:hover { background: #fff4d9; }
 .td-place-file ul button small { color: #583719; margin: .2rem 0; font: 500 .78rem system-ui; }
 
-.td-symbols.td-source-directory { width: min(97%, 46rem); max-height: calc(100% - 5rem); }
+.td-symbols.td-source-directory[data-expanded="true"] { width: min(97%, 46rem); max-height: calc(100% - 5rem); }
 .td-source-directory code { font: .82rem/1.55 ui-monospace, monospace; tab-size: 4; }
 .td-source-directory code span { display: block; padding-left: 6ch; text-indent: -6ch; }
 .td-source-directory code span::before {

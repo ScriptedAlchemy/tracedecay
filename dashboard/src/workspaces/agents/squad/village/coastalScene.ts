@@ -20,7 +20,7 @@ import type { WalkPose } from './walkRoad.ts';
 import { avenue, laneBend, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { StreetKit } from './streetKit.ts';
 import { coastalStreets } from './coastalStreets.ts';
-import { functionRoom } from './functionRoom.ts';
+import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
 import { fileHouse } from './fileHouse.ts';
 import type { InteriorView } from './program.ts';
@@ -174,6 +174,15 @@ export function coastalScene(
   coast.visitor = undefined;
   let interior: { view: InteriorView; group: T.Group } | undefined;
   const roomLevel = 180;
+  let drawn: InteriorView | undefined;
+  function pointerRay(x: number, y: number, active: T.Camera) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height || x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return;
+    const ray = new T.Raycaster();
+    ray.setFromCamera(new T.Vector2((x - rect.left) / rect.width * 2 - 1,
+      1 - (y - rect.top) / rect.height * 2), active);
+    return ray;
+  }
   const buildings = interiors(scene, roomLevel, redraw);
   const daylight = new T.Color(0x91cdeb);
   const frontCamera = new T.OrthographicCamera(-4, 4, 2.65, -2.65, 0.1, 90);
@@ -248,17 +257,23 @@ export function coastalScene(
       });
     },
     pickDefinition(clientX: number, clientY: number): string | undefined {
-      if (!interior || !('file' in interior.view)) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const ray = new T.Raycaster();
-      ray.setFromCamera(new T.Vector2((clientX - rect.left) / rect.width * 2 - 1,
-        1 - (clientY - rect.top) / rect.height * 2), frontCamera);
+      if (!interior || drawn !== interior.view || !('file' in interior.view)) return;
+      const ray = pointerRay(clientX, clientY, frontCamera);
+      if (!ray) return;
       for (const { object } of ray.intersectObject(interior.group)) {
         for (let node: T.Object3D | null = object; node && node !== interior.group; node = node.parent) {
           if (typeof node.userData.definitionId === 'string') return node.userData.definitionId;
         }
       }
+    },
+    pickStation(x: number, y: number) {
+      // Do not interpret a click on a previous frame against newly loaded benches.
+      if (!interior || drawn !== interior.view || !('definition' in interior.view)) return;
+      const ray = pointerRay(x, y, camera);
+      if (!ray) return;
+      const player = actors.traveller ?? visitor;
+      // The avatar and the Blender shell live outside the generated overlay.
+      return pickWorkshop(interior.group, ray, buildings.stage, ...(player ? [player.actor] : []));
     },
     sail: port.sail,
     moor(boats: Parameters<typeof port.moor>[0]) {
@@ -392,11 +407,16 @@ export function coastalScene(
         details(frustum, camera, canvas.height);
       }
       renderer.render(scene, active);
+      drawn = interior?.view;
+      // Decoding the model can precede the first draw by several frames.
+      const view = interior ? ('file' in interior.view ? 'file' : 'function') : 'street';
+      if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
       actors.labels(canvas, active);
       return port.sailing;
     },
     close(keepCoast = false) {
       reduced.removeEventListener('change', wake);
+      delete renderer.domElement.dataset.scene;
       buildings.close();
       streets.release();
       renderer.shadowMap.needsUpdate = true;

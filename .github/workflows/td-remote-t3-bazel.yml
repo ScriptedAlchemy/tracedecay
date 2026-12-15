@@ -187,12 +187,23 @@ jobs:
             plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
             plugin/t3/test/cleanAdoption.test.mjs
 
-      - name: Walk the installed village and open the owning request
+      - name: Walk into an installed building and method, verify source and open the owning request
+        id: village
         env:
           TD_BUILD_DIST: ${{ github.workspace }}/plugin/t3/dist
+          TD_MAP_SHOTS: ${{ runner.temp }}/village
         run: |
           node --test plugin/t3/test/installedVillage.mjs
           TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
+
+      - name: Retain installed keyboard and touch views
+        if: ${{ !cancelled() && steps.village.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bramblewick-installed-${{ github.sha }}
+          path: ${{ runner.temp }}/village/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Install the canary archive offline and query it through T3
         run: |

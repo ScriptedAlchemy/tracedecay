@@ -105,7 +105,7 @@ async function openThreadPanel(t, host, readSource, readOperation) {
   return { page, touch, errors, reads };
 }
 
-test('installed village verifies a definition and restores request focus on browser Back in the fixture host', async t => {
+test('installed village enters a file and method, verifies source and restores request focus in the fixture host', async t => {
   for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
     'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
     assert.equal(process.env[name], undefined);
@@ -267,7 +267,7 @@ test('installed village verifies a definition and restores request focus on brow
       await page.locator('[data-chat-thread-key]').waitFor({ state: 'detached' });
     };
     try {
-      await walkVillage(page, { target, touch, advance, checkSource, requestId: request.requestId });
+      await walkVillage(t, page, { target, touch, advance, checkSource, requestId: request.requestId });
       const row = page.locator('[data-runtime-request-id]:focus');
       await row.waitFor();
       assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);

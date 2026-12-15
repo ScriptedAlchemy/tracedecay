@@ -82,6 +82,9 @@ function streetGraphics(world: World, front: Frontage, ready: (available: boolea
     pickDefinition(x: number, y: number) {
       return scene?.pickDefinition(x, y);
     },
+    pickStation(x: number, y: number) {
+      return scene?.pickStation(x, y);
+    },
     sail(id: string, onArrival: () => void) {
       if (!scene?.sail(id, performance.now())) return false;
       dock = onArrival;
@@ -486,18 +489,19 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
     if (away) {
       const entry = away.site.region!.entry;
       return away.read && <Symbols key={away.site.key} path={atGate && !entry.folder ? entry.path : undefined}
-        checkoutId={away.survey.checkoutId} revision={away.survey.head} readPlaces={away.read}
+        checkoutId={away.survey.checkoutId} revision={away.survey.head} readPlaces={away.read} pickStation={graphics.pickStation}
         show={graphics.room} pickDefinition={graphics.pickDefinition} />;
     }
-    if (visiting) return <SourceDirectory key={source.path} visit={source} close={() => setSource(undefined)} />;
+    if (visiting) return <SourceDirectory key={source.path} visit={source} close={() => setSource(undefined)}
+      show={graphics.room} pickDefinition={graphics.pickDefinition} />;
     if (rechecking) return <small className="td-symbol-open" role="status">Rechecking the directory…</small>;
     if (path && inspectFile) {
-      return <button type="button" className="td-symbol-open" onClick={() => inspectFile(path)}>Symbols</button>;
+      return <button type="button" className="td-symbol-open" data-building-door onClick={() => inspectFile(path)}>Enter building</button>;
     }
     return <Symbols key={JSON.stringify([scope, expected?.id, expected?.branch, value?.head])}
       journey={journey} resume={follow?.room} path={path} workspace={workspace}
       allowLocalIndex={value?.source === 'indexed'} revision={value?.head} inspect={inspectPath}
-      show={graphics.room} pickDefinition={graphics.pickDefinition}
+      show={graphics.room} pickDefinition={graphics.pickDefinition} pickStation={graphics.pickStation}
       observations={owner?.actor.files} checkoutId={value?.checkoutId}
       readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
   }
@@ -518,5 +522,5 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
       requests: requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>,
       shop: owner ? [owner, ...team].filter(row => row !== follow?.target) : [], harbor, gate, arrive, guide, navigation, search, symbols }}
-    residents={residents} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;
+    residents={residents} visitResident={visit} inspectable={!!inspectPath} hasRooms={!!projectWork?.readPlaces && !workspace && !!value} visit={visitPlot} />;
 }
