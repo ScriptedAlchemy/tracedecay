@@ -123,13 +123,17 @@ function roofWorks(parent: Group, side: number, profile: BuildingProfile, tile: 
 
 // Attach once to the parcel before batch(). The kit can exchange the shell
 // underneath without losing these instances or cloning the Blender materials.
-export function buildingCharacter(parent: Group, profile: BuildingProfile) {
-  const { shape, functions, methods, classes, types, fields, declarations, exports, branches, loops } = profile;
+export function buildingCharacter(parent: Group, profile: BuildingProfile | undefined, address = 0, bytes?: number) {
+  // An unsampled address still gets individual joinery. File size can raise
+  // its eaves, but only analyzed buildings carry operation-specific fittings.
+  const { shape = address, functions = 0, methods = 0, classes = 0, types = 0, fields = 0,
+    declarations = 0, exports = 0, branches = 0, loops = 0 } = profile ?? {};
   const side = shape & 1 ? -1 : 1;
   const tile = glazes[(shape >>> 1) % glazes.length]!;
   const bay = group(parent, side * (1.22 + ((shape >>> 5) & 7) * .016), 0, 0);
   const width = 1.04 + .045 * growth(functions + methods + fields) + .013 * ((shape >>> 8) & 3);
-  const eave = 3.64 + .17 * growth(declarations) + .065 * growth(branches) + .06 * ((shape >>> 10) & 3);
+  const rise = profile ? .17 * growth(declarations) + .065 * growth(branches) : .17 * growth((bytes ?? 0) / 512);
+  const eave = 3.64 + rise + .06 * ((shape >>> 10) & 3);
   const base = 2.27;
   box(bay, plaster, 0, (eave + base) / 2, .84, width, eave - base, 1.46);
   for (const edge of [-1, 1]) {
@@ -153,7 +157,7 @@ export function buildingCharacter(parent: Group, profile: BuildingProfile) {
   if (loops) clockwork(bay, upper ? eave - .64 : (base + eave) / 2, loops);
   else casements(bay, width, upper ? eave - 1.08 : base + .17,
     upper ? .93 : eave - base - .34, upper ? Math.min(3, 1 + exports) : panes);
-  if (classes && fields > methods && !profile.awaits) {
+  if (profile && classes && fields > methods && !profile.awaits) {
     // State-heavy classes finish in a square keep with a recessed parapet.
     const merlons = 2 + Math.floor(growth(fields) / 3);
     box(bay, tile, 0, eave + .135, .84, width + .08, .16, 1.6);
@@ -163,7 +167,7 @@ export function buildingCharacter(parent: Group, profile: BuildingProfile) {
       if (i > 0 && i < merlons - 1)
         box(bay, plaster, edge * (width - .18) / 2, eave + .34, .84 + offset * 1.36, .22, .26, .22);
     }
-  } else if (classes || methods || profile.awaits) cupola(bay, width, eave, tile, profile);
+  } else if (profile && (classes || methods || profile.awaits)) cupola(bay, width, eave, tile, profile);
   else gable(bay, width, eave, tile, types ? Math.min(4, 1 + Math.ceil(growth(types) / 2)) : 0);
-  roofWorks(parent, -side, profile, tile);
+  if (profile) roofWorks(parent, -side, profile, tile);
 }
