@@ -197,7 +197,8 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     const trim = group(house);
     if (title !== undefined) parcelSign(trim, key, title, !!site.warning);
     frontage(trim, site);
-    if (site.profile) buildingCharacter(trim, site.profile);
+    const entry = site.entry ?? site.region?.entry;
+    buildingCharacter(trim, site.profile, stamp, entry?.bytes);
     batch(trim);
     if (site.entry?.changed) batch(flag(trim, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
     return trim;

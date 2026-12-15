@@ -5,6 +5,8 @@ import type { GraphEdge } from './worldmap.ts';
 
 /** Static structure in the admitted source sample. Counts never imply execution. */
 export interface BuildingProfile {
+  /** Native graph counts are unique links, not syntax occurrences. */
+  readonly basis?: 'graph';
   readonly declarations: number;
   readonly functions: number;
   readonly classes: number;
@@ -40,10 +42,12 @@ export function buildingProfiles(
   for (const [plot, list] of kinds) {
     const count = (...names: string[]) => list.filter(item => names.includes(item)).length;
     const outgoing = links.filter(edge => nodes.get(edge.source)?.plot === plot);
-    const relations = (kind: string) => new Set(outgoing.filter(edge => edge.kind === kind)
+    const calls = new Set(outgoing.filter(edge => edge.kind === 'calls')
       .map(edge => JSON.stringify([edge.source, edge.target]))).size;
-    const calls = relations('calls'), imports = relations('imports');
+    const imports = new Set(outgoing.filter(edge => edge.kind === 'imports')
+      .map(edge => JSON.stringify([nodes.get(edge.source)?.path, nodes.get(edge.target)?.path]))).size;
     profiles.set(plot, {
+      basis: 'graph',
       declarations: list.length, functions: count('function', 'fn'), classes: count('class', 'struct'),
       methods: count('method', 'constructor'), types: count('type', 'type_alias', 'interface', 'trait', 'enum'),
       fields: count('field', 'property'), imports, calls,
@@ -51,7 +55,7 @@ export function buildingProfiles(
       shape: squadHash(JSON.stringify([list.sort(), calls, imports])),
     });
   }
-  // A syntax summary covers the exact file before the graph's display limit.
+  // A worker summary covers the exact file before the graph's display limit.
   // Never inflate it with a second count of those same declarations and calls.
   for (const { path, ...profile } of buildings ?? []) {
     if (entries.some(entry => !entry.folder && entry.path === path)) profiles.set(path, profile);
@@ -72,10 +76,13 @@ export function profileStyle(profile: BuildingProfile): HomeStyle {
 }
 
 export function buildingDescription(p: BuildingProfile) {
+  const graph = p.basis === 'graph';
   const details = [
-    [p.classes, 'class', 'classes'], [p.methods, 'method'], [p.functions, 'function'],
+    [p.classes, graph ? 'class or struct' : 'class', graph ? 'classes or structs' : 'classes'],
+    [p.methods, 'method'], [p.functions, 'function'],
     [p.types, 'type'], [p.loops, 'loop'], [p.awaits, 'await'], [p.writes, 'write'],
-    [p.calls, 'call'], [p.imports, 'import'],
+    [p.calls, graph ? 'call link' : 'call'], [p.imports, graph ? 'import link' : 'import'],
+    [p.fields, 'field'], [p.branches, 'branch', 'branches'],
   ] as const;
   const text = details.filter(([count]) => count > 0).slice(0, 4)
     .map(([count, label, plural]) => count + ' ' + (count === 1 ? label : plural ?? label + 's'));

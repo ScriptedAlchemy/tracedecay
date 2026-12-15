@@ -646,6 +646,20 @@ async function survey(
     if (!page) return unavailable;
     partial ||= page.partial;
     ({ count, total, largest, entries } = page);
+    // Keep a physical scale for non-code doors (stylesheets, assets, docs).
+    // Inspect only the visible page of this Git checkout, without opening
+    // files or following links to another location.
+    await Promise.all(entries.map(async entry => {
+      if (entry.folder || source(entry.path)) return;
+      const path = join(root, entry.path);
+      try {
+        if (await realpath(path) !== path) return;
+        const stat = await lstat(path);
+        if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
+      } catch {
+        // A withdrawn or unreadable entry retains only its surveyed address.
+      }
+    }));
   }
   if (head !== (await headOf(root, signal)) || branch !== (await branchOf())) return unavailable;
   const result = {
@@ -1711,14 +1725,46 @@ function importingModules(path, facts, snapshot, sourceWindows) {
   return [...imports.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-// Only exact file doors need syntax detail. A folder's verified native
+// Native symbols and links have already passed identity, authority and span
+// checks. Count the complete sample before the map's 200-node display limit.
+// Multiple authorities for the same call and multiple bindings of a module
+// must not produce extra machinery.
+function nativeStructure(path, file, nodes, edges) {
+  const members = [];
+  for (const node of nodes.values()) {
+    if (node.path === path && node.kind !== 'file') members.push(node.kind.toLowerCase());
+  }
+  const calls = new Set(), imports = new Set();
+  for (const edge of edges) {
+    if (nodes.get(edge.source).path !== path) continue;
+    if (edge.kind === 'calls') calls.add(JSON.stringify([edge.source, edge.target]));
+    if (edge.kind === 'imports') imports.add(nodes.get(edge.target).path);
+  }
+  const count = (...kinds) => members.filter(kind => kinds.includes(kind)).length;
+  return {
+    path, basis: 'graph', declarations: members.length, functions: count('function', 'fn'),
+    classes: count('class', 'struct'), methods: count('method', 'constructor'),
+    types: count('type', 'type_alias', 'interface', 'trait', 'enum'), fields: count('field', 'property'),
+    imports: imports.size, calls: calls.size, branches: 0, loops: 0, awaits: 0, writes: 0, exports: 0,
+    // The verified file digest varies decorative details, even for a module
+    // with no extracted declarations. It is never used to infer operations.
+    shape: Number.parseInt(file.sha.slice(0, 8), 16),
+  };
+}
+
+// Only exact file doors need individual profiles. A folder's verified native
 // declarations are projected by the world using its visible ownership tree.
-async function streetBuildings(paths, sources, indexed, windows) {
+async function streetBuildings(paths, sources, indexed, windows, nodes, edges) {
   const buildings = [];
   for (const path of new Set(paths)) {
-    if (!indexed.has(path) || !/\.[cm]?[jt]sx?$/i.test(path)) continue;
-    const { source } = sources.get(path);
+    if (!indexed.has(path)) continue;
+    const file = sources.get(path);
     const window = windows.get(path);
+    if (!/\.[cm]?[jt]sx?$/i.test(path)) {
+      if (!window) buildings.push(nativeStructure(path, file, nodes, edges));
+      continue;
+    }
+    const { source } = file;
     const text = window ? afterFilteredHeader(source, window) : source.toString('utf8');
     if (text === undefined || text.includes('\0')) continue;
     const { sourceStructure } = await import('../../dashboard/scripts/bramblewick-index/structure.mjs');
@@ -1822,7 +1868,7 @@ async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
     limitations.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
   }
   if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
-  const buildings = await streetBuildings(query.paths, sources, indexed, windows);
+  const buildings = await streetBuildings(query.paths, sources, indexed, windows, nodes, ordered);
   const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
     ...(buildings.length && { buildings }),
     observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>

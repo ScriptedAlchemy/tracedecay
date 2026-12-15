@@ -70,6 +70,20 @@ test('a registered folder has visible doors without Git history, source or graph
   assert.equal((await query()).state, 'unavailable');
 });
 
+test('the Git survey sizes visible non-code files without opening linked targets or publishing bodies', async t => {
+  const { root, read } = await surveyFixture(t);
+  const css = '.street { color: #432 } /* 🌻 */';
+  await writeFile(join(root, 'street.css'), css);
+  await writeFile(join(root, 'street.ts'), 'export const value = 42');
+  await symlink('street.css', join(root, 'link.css'));
+  const entries = (await read()).entries;
+  assert.equal(entries.find(e => e.path === 'street.css').bytes, Buffer.byteLength(css));
+  assert.deepEqual(entries.filter(e => e.bytes !== undefined).map(e => e.path), ['street.css']);
+  assert.ok(!JSON.stringify(entries).includes('#432'));
+  await writeFile(join(root, 'street.css'), '');
+  assert.equal((await read()).entries.find(e => e.path === 'street.css').bytes, 0);
+});
+
 test('folder pages stay bounded and lose admission when the folder becomes a checkout', async (t) => {
   const { root, git, read, query } = await surveyFixture(t, { gitRoot: false });
   for (let i = 0; i < 13; i++) await writeFile(join(root, 'entry-' + i), '');

@@ -11,6 +11,7 @@ export const surveyInput = Schema.Struct({
 });
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
+  bytes: Schema.optionalKey(nonnegative),
   path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
 });
 export const Survey = Schema.Struct({
@@ -40,6 +41,7 @@ export const RepositoryGraph = Schema.Struct({
   checkoutId, head, generation: Schema.NullOr(checkoutId), observedAt: nonnegative,
   state: Schema.Literals(['partial', 'unavailable', 'stale']),
   buildings: Schema.optionalKey(Schema.Array(Schema.Struct({
+    basis: Schema.optionalKey(Schema.Literal('graph')),
     path: codePath, declarations: nonnegative, functions: nonnegative, classes: nonnegative,
     methods: nonnegative, types: nonnegative, fields: nonnegative, imports: nonnegative,
     calls: nonnegative, branches: nonnegative, loops: nonnegative, awaits: nonnegative,
