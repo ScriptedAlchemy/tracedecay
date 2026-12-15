@@ -210,7 +210,11 @@ fn classify_disposition(
 fn is_timeout_reason_code(reason_code: &str) -> bool {
     matches!(
         reason_code,
-        "timed_out" | "timeout" | "deadline_exceeded" | "hook_timeout"
+        "timed_out"
+            | "timeout"
+            | "deadline_exceeded"
+            | "hook_timeout"
+            | "native_capture_admission_timed_out"
     )
 }
 
