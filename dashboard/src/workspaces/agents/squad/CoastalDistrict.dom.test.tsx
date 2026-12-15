@@ -62,6 +62,7 @@ function squad(projectWork: ProjectWork, model: Squad = live, selectedId: string
 
 async function openWalk() {
   fireEvent.click(await screen.findByRole('button', { name: 'Walk Bramblewick' }));
+  await act(() => vi.dynamicImportSettled());
   return screen.findByRole('group', { name: 'Walk Bramblewick' });
 }
 
