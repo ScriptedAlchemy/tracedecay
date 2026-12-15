@@ -20,6 +20,8 @@ copy_to_bin(
             "codegen/**",
             "e2e/**",
             "stories/**",
+            "scripts/bramblewick-blender/roundHouse.ts",
+            "scripts/bramblewick-blender/streetPreview.ts",
             "scripts/bramblewick-index/*.mjs",
             "scripts/bramblewick-record/recorder.ts",
             "*.ts",
