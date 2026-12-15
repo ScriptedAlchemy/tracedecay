@@ -126,7 +126,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
               at:observedAt-[2,15,60,96][i]*86400000,ahead:i,behind:[0,5,28,171][i],
             }));
             return {ok:true,value:{checkoutId:'one',branch:'main',head:'fixture',baseline:'origin/main',observedAt,
-              count:204,total:input.branches?tips.length:entries.length,partial:false,shallow:false,entries:input.branches?[]:entries,
+              count:204,total:input.branches?tips.length:entries.length,partial:false,shallow:false,entries:input.branches?[]:entries.map((entry,ordinal)=>({...entry,ordinal})),
               tips,largest:[],changes:[{from:'old/lib.rs',to:'src/lib.rs'}]}};
           }
           if (operation.localId === 'open-issues') return { ok: true, value: {
@@ -303,35 +303,43 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.keyboard.press('Escape');
     assert.equal(await tools.evaluate(element => element.open), false, 'Escape returns from Tools to the world');
     if (await hasEngine(remote)) {
-      const estate=page.locator('.td-estate');
+      const walk = page.locator('.td-walk');
+      const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
+      const address = async () => JSON.parse(await walk.locator('.td-walk-sign strong').getAttribute('title'));
+      const footpath = walk.getByLabel('Village footpath');
+      async function walkTo(path) {
+        await zone('Market square').waitFor();
+        await footpath.selectOption(JSON.stringify(['path', 'one', path]));
+        await button('Go to gate').click();
+        await zone('Gate').waitFor();
+        assert.deepEqual(await address(), ['path', 'one', path]);
+      }
+      // A resident's file visit lands at that file's street address.
       await button('Visit workshop').click();
-      await estate.locator('button[data-building="forge"][aria-pressed="true"]').waitFor();
-      assert.equal(await estate.getByLabel('File path').inputValue(), 'src/lib.rs');
+      await zone('Gate').waitFor();
+      assert.deepEqual(await address(), ['path', 'one', 'src/lib.rs']);
+      assert.equal(await walk.locator('.td-walk-enter').textContent(), 'Inspect file');
       await page.waitForFunction(() => window.reads.some(r => r.operation === 'checkout-graph'));
       assert.deepEqual(await page.evaluate(() => window.reads.find(r => r.operation === 'checkout-graph').scope),
         { environmentId: 'env', projectId: 'project', threadId: 'thread' });
-      await button('Visit Scout').click();
-      await button('Close details').click();
-      await button('Repository').click();
-      await estate.getByRole('button',{name:/src.*124/}).waitFor();
       assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
+      // The same address is reachable on foot from the project root.
+      await button('Map overview').click();
+      await button('Walk Bramblewick').click();
+      await footpath.getByRole('option', {name:'Guild hall · Project root'}).waitFor({state:'attached'});
+      await walkTo('src');
+      await button('Enter folder').click();
+      await zone('Market square').waitFor();
+      await footpath.getByRole('option', {name:'Guild hall · src'}).waitFor({state:'attached'});
+      await walkTo('src/other.rs');
+      await button('Return to square').click();
+      await walkTo('src/lib.rs');
       for (const width of [375,728]) {
         await page.setViewportSize({width,height:900});
-        await page.waitForFunction(()=>document.querySelector('.td-estate canvas')?.width > 300);
-        assert.equal(await estate.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
-        if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'folders-'+width+'.png')});
+        await page.waitForFunction(()=>document.querySelector('.td-town-viewport canvas')?.width > 300);
+        assert.equal(await walk.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+        if(process.env.TD_MAP_SHOTS) await walk.screenshot({path:join(process.env.TD_MAP_SHOTS,'walk-'+width+'.png')});
       }
-      await button('File street').click();
-      await estate.getByRole('button',{name:/lib.rs.*Forge.*Changed/}).waitFor();
-      assert.equal(await page.evaluate(()=>window.reads.filter(r=>r.operation==='checkout-map').at(-1).input.filesOnly),true);
-      await button('Folders').click();
-      await estate.getByRole('button',{name:/src.*124/}).focus();
-      await page.keyboard.press('=');
-      await button('Enter folder').waitFor();
-      await button('Zoom in').click();
-      await estate.getByRole('button',{name:/other.rs/}).waitFor();
-      await estate.getByRole('button',{name:/lib.rs/}).locator(':scope > span').click();
-      assert.equal(await estate.locator('button[data-plot][aria-pressed="true"]').getAttribute('title'), 'src/lib.rs');
       // Return to a file door while an earlier inspection is still outstanding.
       await openTools(page);
       await page.getByLabel('Repository path').fill('src/other.rs');
@@ -352,15 +360,11 @@ test('emitted workspace panel retries an uncertain decision with its original co
       assert.equal(fileRead.scope.threadId,'thread');
       await tools.locator(':scope > summary').click();
       await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Inspect file');
-      await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
-      await button('Branches').click();
-      await estate.getByRole('button',{name:/old-work/}).locator(':scope > span').click();
-      await estate.getByText(/171 behind origin/).waitFor();
-      if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'branches.png')});
-      await button('Village').click();
+      await walk.getByRole('button',{name:/^Visit Scout · /}).first().waitFor();
+      await button('Map overview').click();
+      await walk.waitFor({ state: 'detached' });
       await page.setViewportSize({width:460,height:840});
     } else {
-      assert.equal(await button('Repository').count(), 0);
       assert.equal(reads.some(read => read.operation === 'checkout-map'), false);
     }
     await openTools(page);

@@ -4,7 +4,6 @@ import type { OperatorVisit, VillageViewpoint } from '../model.ts';
 import { weather } from './overgrowth.ts';
 import { branchWear } from './wear.ts';
 import { region } from './region.ts';
-import { atlas } from './atlas.ts';
 import { parcels } from './parcels.ts';
 import { journeys } from './journeys.ts';
 import { districtHouses, distress, requestLantern, traveller } from './signals.ts';
@@ -65,8 +64,7 @@ export function mountWorld(
   const visitor = traveller(scene);
   let here: OperatorVisit | undefined;
   let actionStart = 0;
-  const port = group(scene);
-  const harbor = journeys(port);
+  const harbor = journeys(scene);
   const post = parcels(scene);
   let visiting: string | null = null;
   scene.background = new T.Color(region(seed).grass[0]!);
@@ -90,8 +88,6 @@ export function mountWorld(
   >();
   let lastTags = '';
   let markerKey = '';
-  let chart: ReturnType<typeof atlas> | undefined;
-  let chartKey = '';
   let districtCount = 0;
   let linksVisible = false;
 
@@ -139,6 +135,7 @@ export function mountWorld(
   const keepCurrentStation = (tasks: Activity[], shown?: Activity) =>
     shown && tasks.length > 1 && tasks.includes(shown) ? [shown, ...tasks.filter((t) => t !== shown)] : tasks;
 
+  const markerScale = 1.59;
   const pins = new Map<number, T.Vector3>();
   const centerAt = (i: number) => centers[pages[i]!.rows[0]!.lot ?? i]!;
   function clearGroup(g: T.Group) {
@@ -154,24 +151,6 @@ export function mountWorld(
         : span > 56 || tall > 48
           ? 'street'
           : 'home';
-    const dimensions = [districtCount, middle.x, middle.z, fit, w, h].join('/');
-    if (scenery) scenery.visible = level !== 'district';
-    port.visible = level !== 'district';
-    if (level === 'district' && chartKey !== dimensions) {
-      if (chart) dispose(chart.surface);
-      // Leave the title and controls clear at full extent. Panning and picking
-      // share these shifted island centers.
-      const depth = (fit * h) / w / 0.78;
-      const inset = Math.min(0.24, 135 / h);
-      const origin = middle.clone();
-      origin.z += depth * inset * 0.42;
-      chart = atlas(districtCount, seed, origin, fit, depth * (1 - inset), undefined,
-        { land: new Map(), routes: [] });
-      scene.add(chart.surface);
-      chartKey = dimensions;
-      markerKey = '';
-    }
-    if (chart) chart.surface.visible = level === 'district';
     const key = level + ':' + (chosen ?? '');
     if (key !== markerKey) {
       const hazards = new Set(
@@ -184,13 +163,13 @@ export function mountWorld(
       pins.clear();
       for (const page of pages) {
         if (level === 'home' || (level === 'district' && page.area.first !== page.index)) continue;
-        const base = level === 'district' ? chart!.positions[pins.size]! : centerAt(page.index);
+        // A district's first street stays its anchor even when its other lots straddle the river.
+        const base = centerAt(page.index);
         pins.set(page.index, base);
         const marker = group(distant, base.x, base.y, base.z);
         const summary = level === 'district' ? page.area : page;
         const home = page.rows[0]!.home ?? homeFor(page.rows[0]!.actor);
-        const ratio = level === 'district' ? chart!.scale : 1.59;
-        marker.scale.setScalar(ratio);
+        marker.scale.setScalar(markerScale);
         if (level === 'district') {
           districtHouses(marker, page.area.size, home.seed);
           const hall = group(marker, 0, 0, 0.64);
@@ -284,7 +263,7 @@ export function mountWorld(
       const index = level === 'district' ? pages[operator.street]!.area.first : operator.street;
       const at = level === 'home' ? operator.at : pins.get(index);
       if (at && (level !== 'home' || detailed.has(operator.row.actor.id))) {
-        const ratio = level === 'home' ? 1 : level === 'district' ? chart!.scale * 1.58 : 2.65;
+        const ratio = level === 'home' ? 1 : 2.65;
         visitor.root.position.copy(at);
         visitor.root.position.x += (level === 'home' ? Math.sign(operator.angle) * 1.63 : 1.49) * ratio;
         visitor.root.position.z += (level === 'home' ? 0.16 : 1.19) * ratio;
@@ -333,7 +312,7 @@ export function mountWorld(
         tag(
           'street:' + index,
           base,
-          level === 'district' ? chart!.scale * 2.5 : 4.7,
+          level === 'district' ? markerScale * 2.5 : 4.7,
           level === 'district' ? 20 : 47,
         );
     }
@@ -544,6 +523,8 @@ export function mountWorld(
       if (!centers.length) return;
       bounds.expandByPoint(orchardCenter(centers));
     }
+    // An edge lot can have all its occupied homes on one side of its marker.
+    if (pages.length > 1) for (const page of pages) bounds.expandByPoint(centerAt(page.index));
     const size = bounds.getSize(v());
     bounds.getCenter(middle);
     middle.y = 1.2;
@@ -785,25 +766,23 @@ export function mountWorld(
         closest = citizen;
       }
     }
-    if (port.visible)
-      for (const [id, { base }] of harbor.places) {
-        const d = Math.hypot(point.x - base.x, (point.z - base.z) * 0.73);
-        if (d < distance && d < Math.max(1.35, (span * 8) / w)) {
-          visitWork(id);
-          return;
-        }
+    for (const [id, { base }] of harbor.places) {
+      const d = Math.hypot(point.x - base.x, (point.z - base.z) * 0.73);
+      if (d < distance && d < Math.max(1.35, (span * 8) / w)) {
+        visitWork(id);
+        return;
       }
+    }
     if (level !== 'home') {
       // Terrain heights displace roofs from the ground plane. Pick in the same
       // screen space as the landmark and its tag, including the lantern at its side.
       const rect = canvas.getBoundingClientRect();
-      const scale = level === 'district' ? chart!.scale : 1.59;
-      const radius = Math.max(22, (4.5 * scale * w) / span);
+      const radius = Math.max(22, (4.5 * markerScale * w) / span);
       let nearest: number | undefined;
       let best = radius;
       for (const [index, base] of pins) {
         temp.copy(base);
-        temp.y += 2.1 * scale;
+        temp.y += 2.1 * markerScale;
         temp.project(camera);
         const dx = e.clientX - rect.left - ((1 + temp.x) * w) / 2;
         const dy = e.clientY - rect.top - ((1 - temp.y) * h) / 2;

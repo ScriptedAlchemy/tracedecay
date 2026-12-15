@@ -18,7 +18,8 @@ import type { WalkCharacter } from './walkPeople.ts';
 import type { Look } from './springRoutes.ts';
 import type { WalkPose } from './walkRoad.ts';
 import type { mountWorld } from './world.ts';
-import type { Plot, useSurvey } from './Repository.tsx';
+import type { Plot, useSurvey } from './useSurvey.ts';
+import './Walk.css';
 import { districtPlaces, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
@@ -104,9 +105,10 @@ function streetGraphics(world: World, front: Frontage, ready: (available: boolea
   };
 }
 
-export default function CoastalWalk({ world, people, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+export default function CoastalWalk({ world, destination: initialFile, people, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
   world: World;
+  destination?: string | undefined;
   people: readonly Resident[];
   ownerId: string | undefined;
   survey?: CoastalSurvey | undefined;
@@ -146,8 +148,9 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
   const sites = useMemo(() => districtPlaces(projects ?? [], value, offset, housing?.homes)
     .map(site => site.entry && review.plots.has(site.entry.path) ? { ...site, warning: true } : site),
   [projects, value, offset, housing, review.plots]);
+  const [destination, setDestination] = useState(initialFile);
   const follow = useThreadTravel({
-    work: projectWork, owner, neighbors, survey, value, travel: projectTravel, names: discriminators, homes: housing?.doors,
+    destination, work: projectWork, owner, neighbors, survey, value, travel: projectTravel, names: discriminators, homes: housing?.doors,
     enter(page, next, parents) {
       trail.current = parents;
       survey?.nearby?.adopt(next, page);
@@ -167,12 +170,12 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
     key,
     label: key === 'hall' && projectTravel ? 'Guild hall · Projects'
       : value && key === 'hall' ? 'Guild hall · ' + (directory || 'Project root') : signs[key],
-    level: 0,
   }));
-  for (const { key, label, entry } of sites) stops.push({ key, label, level: 0, ...(entry && { entry }) });
+  for (const { key, label, entry } of sites) stops.push({ key, label, ...(entry && { entry }) });
 
   function travel(next: DistrictLocation) {
     follow?.cancel();
+    setDestination(undefined);
     setLocation({ ...next, bookmark: {} });
     if (query?.directory !== next.directory || query.offset !== next.offset)
       survey?.go({ ...next, branches: false });
@@ -190,7 +193,8 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
       travel({ directory: entry.path, offset: 0 });
     } else inspectPath?.(entry.path);
   }
-  const traveller = [owner, ...neighbors].find(r => r && r.actor.id === travellerId) ?? neighbors[0] ?? owner;
+  const operator = projectWork?.operator;
+  const traveller = [owner, ...neighbors].find(r => r && r.actor.id === (operator?.actorId ?? travellerId)) ?? neighbors[0] ?? owner;
 
   const file = owner && doorstepFile(owner);
   const team = file ? neighbors.filter(row => doorstepFile(row) === file) : [];
@@ -258,8 +262,8 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
     const unresolved = plot && map.unresolvedByPlot.get(plot.path);
     const showGraph = plot && !workspace && projectWork?.readGraph;
     if (!row && !showGraph) return;
-    const destination = follow?.target && key === follow.destination;
-    const path = destination ? follow.path : row && doorstepFile(row);
+    const atTarget = follow?.target && key === follow.destination;
+    const path = atTarget ? follow.path : row && doorstepFile(row);
     const name = row && actorLabel(row.actor, discriminators);
     return (
       <section className="td-coast-card" aria-label="Doorstep">
@@ -340,6 +344,21 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
   );
   const navigation = value ? (
     <nav className="td-coast-pages" aria-label="Repository streets">
+      {survey?.nearby && !workspace && <details className="td-street-search">
+        <summary>Find file</summary>
+        <form onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
+          onSubmit={event => {
+            event.preventDefault();
+            const path = String(new FormData(event.currentTarget).get('path'));
+            if (path === destination) follow?.resume();
+            else setDestination(path);
+            event.currentTarget.closest('details')?.removeAttribute('open');
+            event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+          }}>
+          <input required name="path" aria-label="Project file path" placeholder="Path from project root" maxLength={360} />
+          <button type="submit">Walk to file</button>
+        </form>
+      </details>}
       <ReviewToggle review={review} />
       {offset > 0 && <button type="button" onClick={() => travel({ directory, offset: offset - surveySize })}>Previous street</button>}
       {offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
@@ -360,6 +379,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
       </nav>
     ) : undefined;
   return <GuidedWalk review={review} plots={stops} graphics={graphics} start={start}
+    operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={journey ? undefined : traveller} boats={boats}
     village={{ workspace, projects: !!projectTravel, graph: map, journey, follow,
       requests: requests && <button type="button" onClick={requests}>Requests</button>,

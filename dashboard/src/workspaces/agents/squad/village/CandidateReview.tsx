@@ -12,12 +12,6 @@ export function warningLabel(rows: readonly Warning[]) {
     files && `${files} unmounted file${files === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
 }
 
-export function WarningMark({ rows }: { rows: readonly Warning[] | undefined }) {
-  if (!rows) return null;
-  const label = warningLabel(rows);
-  return <mark role="img" aria-label={label} title={label}>⚠ {rows.length}</mark>;
-}
-
 export function ReviewToggle({ review }: { review: Review }) {
   if (!review.available) return null;
   return <>
@@ -59,7 +53,7 @@ function PlotReview({ graph, rows, inspect }: {
   if (!graph.unused) return null;
   return <details className="td-code-review">
     <summary>⚠ {warningLabel(rows)}</summary>
-    <small>{graph.unused.unmounted !== undefined ? 'Indexed graph' : graph.head?.slice(0, 10) ?? 'Working tree'} · {graph.generation?.slice(0, 10)}</small>
+    <small>{graph.unused.unmounted !== undefined ? 'Indexed graph' : graph.head?.slice(0, 10) ?? 'Working tree'} · {graph.generation?.slice(-10)}</small>
     <small>{scope(graph)} {graph.unused.limited && 'Some review results were withheld.'}</small>
     {graph.unused.unmounted !== undefined && rows.some(row => 'name' in row) &&
       <small>No indexed incoming references. External or dynamic callers may be missing.</small>}

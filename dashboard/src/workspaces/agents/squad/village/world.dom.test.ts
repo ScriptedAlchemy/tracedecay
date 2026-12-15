@@ -5,9 +5,10 @@ import type * as paint from './paint.ts';
 import type { Resident } from './residents.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { addressOf, lots } from './geography.ts';
+import * as terrain from './landscape.ts';
 import { mountWorld } from './world.ts';
 
-const rendered = vi.hoisted(() => new Map<unknown, unknown>());
+const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; camera: T.Camera }>());
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof T>();
@@ -24,8 +25,8 @@ vi.mock('three', async (importOriginal) => {
       getContext = () => ({ fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync() {} });
       setPixelRatio() {}
       setSize() {}
-      render(scene: T.Scene) {
-        rendered.set(this.canvas, scene);
+      render(scene: T.Scene, camera: T.Camera) {
+        rendered.set(this.canvas, { scene, camera });
         scene.updateMatrixWorld();
       }
       dispose() {}
@@ -57,11 +58,6 @@ vi.mock('./paint.ts', async (importOriginal) => {
   };
 });
 
-vi.mock('./landscape.ts', async () => {
-  const three = await vi.importActual<typeof T>('three');
-  return { landscape: () => new three.Group(), landmark: () => {} };
-});
-
 let frames: FrameRequestCallback[] = [];
 let hidden = false;
 const mounted: { close(): void }[] = [];
@@ -88,6 +84,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const scene of mounted.splice(0)) scene.close();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(document, 'hidden');
 });
@@ -106,13 +103,20 @@ function lead(...kinds: string[]): Resident {
 
 type Options = { id?: string | null; paused?: boolean };
 
-function world(row: Resident, options: Options = {}) {
+function mount() {
   const canvas = document.createElement('canvas');
   Object.defineProperty(canvas, 'clientWidth', { value: 800 });
   Object.defineProperty(canvas, 'clientHeight', { value: 600 });
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
-  const scene = mountWorld(canvas, () => {}, () => {}, () => {}, () => {}, 7);
+  const walk = vi.fn();
+  const scene = mountWorld(canvas, () => {}, () => {}, () => {}, walk, 7);
   mounted.push(scene);
+  return { canvas, scene, walk };
+}
+
+function world(row: Resident, options: Options = {}) {
+  vi.spyOn(terrain, 'landscape').mockImplementation(() => new T.Group());
+  const { canvas, scene } = mount();
   const update = (next: Resident, { id = null, paused = false }: Options = {}) => {
     const replay = next.recorded ? { moment: { time: 0, records: [] }, reducedMotion: true } : undefined;
     scene.update([[next]], id, false, paused, false, new Map(), null, replay);
@@ -121,17 +125,17 @@ function world(row: Resident, options: Options = {}) {
   return {
     update,
     scene,
-    get view() { return rendered.get(canvas) as T.Scene; },
+    get view() { return rendered.get(canvas)!.scene; },
     get stations() {
       const names: string[] = [];
-      (rendered.get(canvas) as T.Scene).traverse((part) => {
+      this.view.traverse((part) => {
         if (part.name === 'file_search' || part.name === 'test') names.push(part.name);
       });
       return names;
     },
     get resident() {
       let rig: T.Object3D | undefined;
-      (rendered.get(canvas) as T.Scene).traverse((part) => { if (part.userData.actorId === 'lead' && part.userData.threadId) rig = part; });
+      this.view.traverse((part) => { if (part.userData.actorId === 'lead' && part.userData.threadId) rig = part; });
       return rig!;
     },
     get position() {
@@ -393,4 +397,61 @@ it('frames a sparse street around the occupied doorstep when paging to the curre
   expect(x).toBeCloseTo((house.x + at.x) / 2);
   expect(z).toBeCloseTo((house.z + at.z) / 2);
   expect(width).toBeLessThan(20);
+});
+
+it('keeps district and street picks on occupied lots across the same resident landscape', () => {
+  vi.stubGlobal('Path2D', class { lineTo() {} });
+  const { canvas, scene, walk } = mount();
+  canvas.setPointerCapture = () => {};
+  walk.mockImplementation(scene.visit);
+  const row = lead();
+  const street = (lot: number, district: string, requests = 0) => [{
+    ...row, lot, district, requests,
+    actor: { ...row.actor, id: 'resident-' + lot, threadId: 'thread-' + lot },
+  }];
+  // The two central streets share a district across the river. Only the second has a request.
+  const streets = [street(30, 'north'), street(1, 'center'), street(0, 'center', 1), street(42, 'south')];
+  scene.update(streets, null, false, true, false, new Map(), null);
+  scene.reset();
+  step();
+  const { scene: view, camera } = rendered.get(canvas)!;
+  const garden = view.getObjectByName('agent-hub-garden')!;
+  const centers = lots(43);
+  function pickRequest(lot: number) {
+    expect(garden.parent).toBe(view);
+    expect(garden.visible).toBe(true);
+    expect(canvas.dataset.detail).toBe('0');
+    const lanterns: T.Object3D[] = [];
+    view.traverseVisible(part => {
+      if (part.name === 'request-lantern') lanterns.push(part);
+    });
+    expect(lanterns).toHaveLength(1);
+    const lantern = lanterns[0]!;
+    expect(lantern.parent!.getWorldPosition(new T.Vector3())).toEqual(centers[lot]);
+    const point = lantern.getWorldPosition(new T.Vector3()).project(camera);
+    const tap = { pointerId: 1, button: 0, clientX: (1 + point.x) * 400, clientY: (1 - point.y) * 300 };
+    canvas.dispatchEvent(new PointerEvent('pointerdown', tap));
+    canvas.dispatchEvent(new PointerEvent('pointerup', tap));
+  }
+  expect(canvas.dataset.level).toBe('district');
+  for (const [resident] of streets) {
+    const edge = centers[resident!.lot]!.clone().project(camera);
+    expect(Math.max(Math.abs(edge.x), Math.abs(edge.y))).toBeLessThan(1);
+  }
+  pickRequest(1);
+  expect(walk).toHaveBeenLastCalledWith(1, true);
+  step();
+  expect(canvas.dataset.level).toBe('street');
+  pickRequest(0);
+  expect(walk).toHaveBeenLastCalledWith(2, false);
+  step();
+  expect(canvas.dataset.level).toBe('home');
+  expect(garden.visible).toBe(true);
+  const { house, at } = addressOf(streets[2]![0]!, centers[0]!);
+  expect(scene.viewpoint().x).toBeCloseTo((house.x + at.x) / 2);
+  expect(scene.viewpoint().z).toBeCloseTo((house.z + at.z) / 2);
+  scene.reset();
+  step();
+  pickRequest(1);
+  expect(walk).toHaveBeenCalledTimes(3);
 });

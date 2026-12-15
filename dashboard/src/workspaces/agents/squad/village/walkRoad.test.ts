@@ -35,4 +35,5 @@ it.each([-1, 1])('keeps diagonal steps inside the bridge and stops at both ends 
   for (let i = 0; i < 100; i++) pose = advance(road, pose, -1, side, 0.08);
   expect(pose).toMatchObject({ distance: 0, facing: -1 });
   expect(Math.abs(pose.side)).toBe(0);
+  expect(walkZone(road, pose.distance)).toBe('Market square');
 });

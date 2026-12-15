@@ -14,6 +14,7 @@ type Guidance = {
 };
 type Location = { directory: string; offset: number };
 type Input = {
+  destination?: string | undefined;
   work: ProjectWork | undefined;
   owner: Resident | undefined;
   neighbors: readonly Resident[];
@@ -25,7 +26,7 @@ type Input = {
   enter: (page: RepositorySurvey, query: MapQuery, parents: Location[]) => void;
 };
 
-export function useThreadTravel({ work, owner, neighbors, survey, value, travel, names, homes, enter }: Input) {
+export function useThreadTravel({ destination, work, owner, neighbors, survey, value, travel, names, homes, enter }: Input) {
   const journey = work?.journey;
   const signal = work?.operator;
   const lastWork = owner && observedDestination(owner);
@@ -35,6 +36,9 @@ export function useThreadTravel({ work, owner, neighbors, survey, value, travel,
     if (work?.followFile && owner) return { actor: owner.actor.id, file: work.followFile, at: lastWork?.at };
   });
   const [paused, pause] = useState(false);
+  useLayoutEffect(() => {
+    if (destination) pause(false);
+  }, [destination]);
   const [guidance, guide] = useState<Guidance>();
   const [attempt, retry] = useState(0);
   const enterStreet = useRef(enter);
@@ -53,16 +57,16 @@ export function useThreadTravel({ work, owner, neighbors, survey, value, travel,
     ? owner : neighbors.find(r => r.actor.id === visit.actor);
   const actor = target?.actor;
   const observation = target === owner ? lastWork : target && observedDestination(target);
-  const selected = visit?.at === observation?.at && visit?.file;
+  const selected = destination || (visit?.at === observation?.at && visit?.file);
   const remembered = !visit && journey?.room;
-  const room = remembered && remembered.checkoutId === actor?.checkout?.id && remembered.head === value?.head &&
+  const room = !destination && remembered && remembered.checkoutId === actor?.checkout?.id && remembered.head === value?.head &&
     (!observation || observation.path === remembered.path) ? remembered : undefined;
   const path = selected || observation?.path || room?.path;
   const reason = selected ? 'Selected file' : observation?.reason ?? (room ? 'Last visit' : 'Home');
   const home = actor && homes?.get(actor.id);
-  const targetId = JSON.stringify([actor?.id, actor?.checkout?.id, actor?.checkout?.branch, path, home, attempt]);
+  const targetId = JSON.stringify([actor?.id, actor?.checkout?.id, actor?.checkout?.branch, path, destination, home, attempt]);
   const initial = useRef(targetId);
-  const automatic = !!(journey?.switched || visit || initial.current !== targetId || attempt);
+  const automatic = !!(destination || journey?.switched || visit || initial.current !== targetId || attempt);
   // A refresh may replace the checkout or remove a working file without a new observation.
   // Revalidate an existing course without turning the initial survey into an automatic visit.
   const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
@@ -72,19 +76,20 @@ export function useThreadTravel({ work, owner, neighbors, survey, value, travel,
     travel.places?.some(p => p.id === travel.currentId) ? JSON.stringify(['project', travel.currentId]) : undefined;
   const read = survey?.nearby?.read;
   const error = survey?.error;
-  const enabled = !!journey && !!owner && owner.actor.id === work?.currentActorId;
+  const enabled = !!destination || (!!journey && !!owner && owner.actor.id === work?.currentActorId);
   const pending = enabled && automatic && !paused && !current;
   useLayoutEffect(() => {
     if (!pending) return;
     const blocked = () => guide({ id, phase: 'blocked' });
-    if (!actor || !home || error) return blocked();
+    if (error || (!destination && (!actor || !home))) return blocked();
     if (!value) {
       if (survey?.value || !read) blocked();
       return;
     }
     const go = (to: string) => guide({ id, phase: 'walking', course: { to, ...(via && { via }) }, ...(room && { room }) });
-    if (!path) return go(home);
-    if (!read || value.source || value.checkoutId !== actor.checkout?.id || value.branch !== actor.checkout.branch)
+    if (!path) return home ? go(home) : blocked();
+    if (!read || value.source === 'workspace' || (!destination &&
+      (value.source || value.checkoutId !== actor?.checkout?.id || value.branch !== actor.checkout.branch)))
       return blocked();
     const controller = new AbortController();
     const { signal } = controller;
@@ -95,13 +100,13 @@ export function useThreadTravel({ work, owner, neighbors, survey, value, travel,
       go(JSON.stringify(['path', value.checkoutId, path]));
     }).catch(() => { if (!signal.aborted) blocked(); });
     return () => controller.abort();
-  }, [id, pending, error, read, value, survey?.value, path, home, actor?.id, via]);
+  }, [id, pending, error, read, destination, value, survey?.value, path, home, actor?.id, via]);
 
   if (!enabled || !automatic) return;
   const phase = paused ? 'paused' : current?.phase ?? 'finding';
-  const name = actor ? actorLabel(actor, names) : 'resident';
+  const name = destination || (actor ? actorLabel(actor, names) : 'resident');
   return {
-    name, reason, phase, target, path,
+    name, reason, phase, target: destination ? undefined : target, path,
     course: phase === 'walking' ? current?.course : undefined,
     destination: !paused ? current?.course?.to : undefined,
     room: phase === 'arrived' ? current?.room : undefined,

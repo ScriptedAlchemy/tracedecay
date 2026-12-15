@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 
+const square = 'Market square';
+
 export async function walkVillage(page, { target, touch, advance, checkSource, requestId }) {
   const choose = locator => touch ? locator.tap() : locator.click();
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
   const walk = page.locator('.td-walk');
   const sign = walk.locator('.td-walk-sign strong');
+  const footpath = walk.getByLabel('Village footpath');
   const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
-  const folder = target.path.split('/')[0];
+  const parts = target.path.split('/');
+  const folders = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
+  let checkout;
 
   async function activate(control, key = 'Tab') {
     if (touch) return control.tap();
@@ -19,11 +24,43 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
     await page.keyboard.press('Enter');
   }
 
-  async function cross(onBridge) {
+  // Each street address names its kind, checkout and repository path.
+  async function address() {
+    const [kind, checkoutId, path] = JSON.parse(await sign.getAttribute('title'));
+    assert.equal(kind, 'path');
+    checkout ??= checkoutId;
+    assert.equal(checkoutId, checkout);
+    return path;
+  }
+
+  async function directory(path) {
+    await zone(square).waitFor();
+    await footpath.getByRole('option', { name: 'Guild hall · ' + (path || 'Project root'), exact: true })
+      .waitFor({ state: 'attached' });
+  }
+
+  async function take(path) {
+    await zone(square).waitFor();
+    const values = await footpath.locator('option').evaluateAll(options => options.map(option => option.value));
+    const value = values.find(value => {
+      if (value === path) return true;
+      try {
+        const [kind, , entry] = JSON.parse(value);
+        return kind === 'path' && entry === path;
+      } catch {
+        return false;
+      }
+    });
+    assert.ok(value, `${path} has a footpath from ${square}`);
+    if (await footpath.inputValue() !== value) await footpath.selectOption(value);
+    assert.equal(await footpath.inputValue(), value);
+  }
+
+  async function hold(key, until, midway) {
     assert.ok(await walk.evaluate(element => element.contains(document.activeElement)));
     let release;
     if (touch) {
-      const box = await button('Walk forward', walk).boundingBox();
+      const box = await button(key === 'ArrowUp' ? 'Walk forward' : 'Walk back', walk).boundingBox();
       const cdp = await page.context().newCDPSession(page);
       const point = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 };
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
@@ -32,32 +69,39 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
         await cdp.detach();
       };
     } else {
-      await page.keyboard.down('ArrowUp');
-      release = () => page.keyboard.up('ArrowUp');
+      await page.keyboard.down(key);
+      release = () => page.keyboard.up(key);
     }
     try {
-      await zone('Bridge').waitFor({ timeout: 35000 });
-      if (onBridge) await onBridge();
-      await zone('Gate').waitFor({ timeout: 35000 });
-      console.log('Crossed bridge and reached gate with one held input', await sign.getAttribute('title'));
+      if (midway) {
+        await zone('Approach').waitFor({ timeout: 35000 });
+        await midway();
+      }
+      await zone(until).waitFor({ timeout: 35000 });
     } finally {
       await release();
     }
   }
 
-  await choose(button('Repository'));
-  await choose(button('Walk'));
-  await zone('Graph junction').waitFor();
-  assert.equal(await sign.getAttribute('title'), folder);
   const requests = button('Requests');
-  assert.equal(await requests.getAttribute('data-attention'), 'false');
-  await cross(advance);
-  assert.equal(await requests.getAttribute('data-attention'), 'true');
-  assert.equal(await sign.getAttribute('title'), folder);
-  await choose(button('Enter folder', walk));
-  await zone('Graph junction').waitFor();
-  assert.equal(await sign.getAttribute('title'), target.path);
-  await cross();
+  const start = button('Walk Bramblewick');
+  await walk.or(start).first().waitFor();
+  if (!await walk.count()) {
+    assert.equal(await requests.getAttribute('data-attention'), 'false');
+    await choose(start);
+  }
+  await directory('');
+  for (const [i, folder] of folders.entries()) {
+    await take(folder);
+    await hold('ArrowUp', 'Gate', i === 0 ? advance : undefined);
+    console.log('Walked to folder gate with one held input', folder);
+    assert.equal(await address(), folder);
+    await choose(button('Enter folder', walk));
+    await directory(folder);
+  }
+  await take(target.path);
+  await hold('ArrowUp', 'Gate', folders.length ? undefined : advance);
+  assert.equal(await address(), target.path);
   await choose(button('Inspect file', walk));
 
   const impact = page.locator('.td-impact');
@@ -80,15 +124,25 @@ export async function walkVillage(page, { target, touch, advance, checkSource, r
   await walk.locator('.td-walk-enter:focus').waitFor();
   assert.equal(await walk.locator('.td-walk-enter').textContent(), 'Inspect file');
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
-  assert.equal(await sign.getAttribute('title'), target.path);
-  await choose(button('Return', walk));
-  await zone('Gate').locator('.td-walk-sign strong[title="' + folder + '"]').waitFor();
+  assert.equal(await address(), target.path);
+
+  // Walk back out through each folder to its gate on the parent street.
+  for (const folder of folders.toReversed()) {
+    await hold('ArrowDown', square);
+    await take('hall');
+    await hold('ArrowUp', 'Gate');
+    await choose(button('Parent folder', walk));
+    await directory(folder.split('/').slice(0, -1).join('/'));
+    await take(folder);
+    await hold('ArrowUp', 'Gate');
+    assert.equal(await address(), folder);
+  }
   await choose(button('Map overview', walk));
-  assert.equal(await page.locator('.td-estate-map button[data-plot][aria-pressed="true"]').getAttribute('title'), folder);
-  const village = button('Village');
-  await activate(village, 'Shift+Tab');
-  await village.and(page.locator('[aria-pressed="true"]')).waitFor();
-  await activate(requests);
+  await walk.waitFor({ state: 'detached' });
+  await start.and(page.locator(':focus')).waitFor();
+  assert.equal(await button('Village').getAttribute('aria-pressed'), 'true');
+  assert.equal(await requests.getAttribute('data-attention'), 'true');
+  await activate(requests, 'Shift+Tab');
   if (!touch) await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
   const request = page.locator('li.td-squad-request').filter({ has: page.getByText(requestId, { exact: true }) });
   await request.getByRole('button', { name: /Reviewer/ }).waitFor();

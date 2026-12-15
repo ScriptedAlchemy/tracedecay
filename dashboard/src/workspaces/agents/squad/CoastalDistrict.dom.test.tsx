@@ -622,8 +622,8 @@ it('distinguishes standalone build reachability from incoming references on the 
   const sign = '⚠ docs · 1 unused candidate · 1 unmounted file';
   await within(walk).findByRole('option', { name: sign });
   expect(within(walk).getByRole('option', { name: 'tests' })).toBeTruthy();
-  chooseFootpath(walk, sign);
-  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Find warning' }));
+  expect(walk.dataset.zone).toBe('Gate');
   const gate = within(walk).getByRole('region', { name: 'Doorstep' });
   fireEvent.click(within(gate).getByText(/1 unused candidate · 1 unmounted file/));
   expect(gate.textContent).toContain('No indexed incoming references. External or dynamic callers may be missing.');
@@ -636,4 +636,32 @@ it('distinguishes standalone build reachability from incoming references on the 
   walkTo(walk, 'ArrowDown');
   fireEvent.click(within(walk).getByRole('button', { name: 'Code warnings' }));
   expect(within(walk).queryByRole('option', { name: sign })).toBeNull();
+});
+
+it('walks to an exact file in the same world with no residents and refuses changed checkouts', async () => {
+  const inspectPath = vi.fn();
+  const readMap = vi.fn(async ({ locate }: MapQuery) => locate
+    ? { ...projectMap([{ ...entry(locate), ordinal: 12 }]), total: 13,
+      checkoutId: locate.startsWith('foreign/') ? 'other' : 'project' }
+    : projectMap([entry('src', true)]));
+  render(squad({ readMap, inspectPath, startOnFoot: true }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const go = async (path: string) => {
+    fireEvent.click(await within(walk).findByText('Find file'));
+    const field = within(walk).getByRole('textbox', { name: 'Project file path' });
+    fireEvent.keyDown(field, { key: 'm' });
+    fireEvent.change(field, { target: { value: path } });
+    fireEvent.click(within(walk).getByRole('button', { name: 'Walk to file' }));
+  };
+  await go('foreign/index.ts');
+  await within(walk).findByText('Route unavailable');
+  expect(walk.dataset.zone).toBe('Market square');
+  await go('src/main.ts');
+  await within(walk).findByRole('option', { name: 'src/main.ts' });
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Inspect file' }));
+  expect(inspectPath.mock.calls).toEqual([['src/main.ts']]);
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
 });
