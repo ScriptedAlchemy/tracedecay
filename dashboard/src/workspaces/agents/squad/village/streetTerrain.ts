@@ -1,11 +1,12 @@
 import * as T from 'three';
-import { avenue, laneBend, laneSpacing, streetClearance, streetHeight } from './coastalDistrict.ts';
+import { avenue, type DistrictSite, laneBend, laneSpacing, streetClearance, streetHeight } from './coastalDistrict.ts';
 import { batch, box, dispose, group, shape } from './models.ts';
 import { brush } from './paint.ts';
 import { region } from './region.ts';
 import { glowPost } from './springRiver.ts';
 import { river } from './springRoutes.ts';
 import { flowerFields, streetOrchard } from './streetOrchard.ts';
+import { type Front, streetRoad } from './streetRoad.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
 import { foliage } from './town.ts';
@@ -16,18 +17,19 @@ const span = 4 * laneSpacing;
 const westEdge = avenue - 0.8, eastEdge = avenue + 1.16;
 const margin = 2.75;
 
-function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, paving: T.Material, start: number, end: number) {
+function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: ReadonlyMap<number, Front[]>,
+  seed: number, paving: T.Material, start: number, end: number) {
   // Bake adjoining edges in section coordinates. Rotating separately rounded
   // planes can leave a crack at the crest or at a streaming boundary.
-  function pave(left: number, right: number, from: number, to: number, floor: (z: number) => number) {
-    const tile = new T.PlaneGeometry(1, 1, right === westEdge ? Math.ceil(right - left) : 1);
+  function pave(from: number, to: number) {
+    const tile = new T.PlaneGeometry();
     const position = tile.getAttribute('position'), uv = tile.getAttribute('uv');
     for (let i = 0; i < position.count; i++) {
-      const x = T.MathUtils.lerp(left, right, uv.getX(i));
+      const x = T.MathUtils.lerp(westEdge, eastEdge, uv.getX(i));
       const z = uv.getY(i) ? from : to;
       const local = z - start;
-      position.setXYZ(i, x, floor(z), local + laneBend(x));
-      uv.setXY(i, (x - left) / 20, -(start % 32 + local) / 32);
+      position.setXYZ(i, x, streetHeight(z), local);
+      uv.setXY(i, (x + 10) / 20, (quay - start % 32 - local) / 32);
     }
     tile.computeVertexNormals();
     shape(parent, tile, paving, 0, 0, 0);
@@ -36,13 +38,23 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, paving: T
     const y = streetHeight(lane);
     const width = westEdge - left + margin;
     const x = westEdge - width / 2;
-    const base = new T.BoxGeometry(width, y + 1.32, laneSpacing, Math.ceil(width));
-    const points = base.getAttribute('position');
-    for (let i = 0; i < points.count; i++)
-      points.setZ(i, points.getZ(i) + laneBend(x + points.getX(i)));
+    const base = new T.BoxGeometry(width, y + 1.32, laneSpacing, Math.ceil(width), 1, laneSpacing);
+    const points = base.getAttribute('position'), uv = base.getAttribute('uv');
+    const colors: number[] = [], earth = new T.Color('#8e8058');
+    const grass = new T.Color('#78a445'), light = new T.Color(region(seed).grass[2]!);
+    for (let i = 0; i < points.count; i++) {
+      const px = x + points.getX(i), pz = points.getZ(i) + laneBend(px);
+      points.setZ(i, pz);
+      if (base.getAttribute('normal').getY(i) > 0) {
+        earth.lerpColors(grass, light, .4 + .35 * Math.cos(px * .87 + pz * 1.2 + lane));
+        uv.setXY(i, px / 3, pz / 3);
+      } else earth.set('#8e8058');
+      colors.push(earth.r, earth.g, earth.b);
+    }
+    base.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
     base.computeVertexNormals();
-    shape(parent, base, '#8e8058', x, (y - 1.36) / 2, lane - start);
-    pave(left - margin, westEdge, lane - laneSpacing / 2, lane + laneSpacing / 2, () => y);
+    shape(parent, base, surface('earth', true), x, (y - 1.36) / 2, lane - start);
+    streetRoad(parent, seed, paving, start, lane, left, westEdge, fronts.get(lane) ?? []);
     for (let at = left - 2.28; at < westEdge - 0.7; at += 5) {
       for (const side of [-1, 1]) glowPost(parent, at, y, lane - start + laneBend(at) + side * 1.94, 1.14);
     }
@@ -55,7 +67,7 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, paving: T
     const slope = Math.atan2(rise, to - from);
     const ramp = group(parent, avenue + 0.18, streetHeight(z), z - start);
     ramp.rotation.x = -slope;
-    pave(westEdge, eastEdge, from, to, streetHeight);
+    pave(from, to);
     box(ramp, '#907e67', 0, -0.72, 0, 1.96, 1.4, length);
     box(ramp, '#d9b98b', 0.91, 0.055, 0, 0.14, 0.11, length);
   }
@@ -149,6 +161,7 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
 
 export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) {
   let streets = new Map<number, Map<number, number>>();
+  let fronts = new Map<number, Front[]>();
   const mounted = new Map<number, T.Group>();
   const section = (z: number) => Math.floor((z - quay) / span);
   let last = quay, current: number | undefined;
@@ -156,14 +169,23 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
     for (const ground of mounted.values()) dispose(ground);
     mounted.clear();
     streets.clear();
+    fronts.clear();
     current = undefined;
     last = quay;
   }
   return {
     clear,
-    update(lanes: ReadonlyMap<number, number>) {
+    update(lanes: ReadonlyMap<number, number>, sites: Iterable<DistrictSite>) {
       if (!lanes.size) return clear();
       const previous = streets;
+      const oldFronts = fronts;
+      fronts = new Map();
+      for (const { lane, x, side } of sites) {
+        const row = fronts.get(lane) ?? [];
+        row.push({ x, side });
+        fronts.set(lane, row);
+      }
+      for (const row of fronts.values()) row.sort((a, b) => a.x - b.x || a.side - b.side);
       const oldEnd = last;
       streets = new Map();
       last = quay;
@@ -174,9 +196,9 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         streets.set(index, rows);
         last = Math.max(last, lane + 1.5);
       }
-      // Changing a sign, entering another folder or surveying a remote lane
-      // need not replant the whole valley. Only footprints and road extent
-      // affect these anonymous meshes, including orchards across a tile seam.
+      // An opposite door can change the paving without extending the lane.
+      // Renames and reordering need not replant the valley. Only the street
+      // footprint affects the neighboring orchards across a tile seam.
       for (const [index, ground] of mounted) {
         const start = quay + index * span;
         const extent = (z: number) => T.MathUtils.clamp(z - start, 0, span);
@@ -184,6 +206,8 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const first = start + Math.ceil(laneSpacing / 2);
         for (let lane = first - laneSpacing; lane <= first + span; lane += laneSpacing) {
           if (previous.get(section(lane))?.get(lane) !== lanes.get(lane)) changed = true;
+          if (section(lane) === index && JSON.stringify(oldFronts.get(lane)) !== JSON.stringify(fronts.get(lane)))
+            changed = true;
         }
         if (changed) {
           dispose(ground);
@@ -207,7 +231,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const start = quay + i * span;
         const ground = group(scene, 0, 0, start);
         const lanes = streets.get(i) ?? new Map<number, number>();
-        terraces(ground, lanes, paving, start, Math.min(last, start + span));
+        terraces(ground, lanes, fronts, seed, paving, start, Math.min(last, start + span));
         batch(ground);
         hillside(ground, lanes, seed, start, lane => streets.get(section(lane))?.has(lane) ?? false);
         mounted.set(i, ground);

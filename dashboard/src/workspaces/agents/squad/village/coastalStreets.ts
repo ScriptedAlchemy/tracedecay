@@ -292,7 +292,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           home.close();
           homes.delete(key);
         }
-        ground.update(lanes);
+        ground.update(lanes, plots.values());
         visible = '';
       }
       routes = links;
