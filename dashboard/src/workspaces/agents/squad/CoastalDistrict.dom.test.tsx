@@ -346,6 +346,42 @@ it('withholds project entries and walks during Codex replay', async () => {
   expect(readMap).not.toHaveBeenCalled();
 });
 
+it.each(['stale', 'refused'])('rechecks a %s graph from the same gate and uses the new survey', async state => {
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>(async () => ({
+    ...projectMap([entry('docs', true), entry('tests', true)]),
+    source: 'indexed', projectId: 'example-project', generation: 'new',
+  }));
+  readMap.mockResolvedValueOnce({
+    ...projectMap([entry('docs', true), entry('tests', true)]),
+    source: 'indexed', projectId: 'example-project', generation: 'old',
+  });
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head, generation }) => {
+    if (generation === 'old' && state === 'refused') throw new Error('graph_generation_stale');
+    return {
+      checkoutId, head, generation: 'new', observedAt: 1, state: 'partial',
+      nodes: [{ id: 'manual', path: 'docs/api.ts', kind: 'file' }, { id: 'spec', path: 'tests/api.test.ts', kind: 'file' }],
+      edges: [{ id: 'ref', source: 'spec', target: 'manual', kind: 'imports', authority: 'module_resolved' }],
+      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+    };
+  });
+  render(squad({ source: 'indexed', readMap, readGraph, readIssues: vi.fn() }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'docs' });
+  chooseFootpath(walk, 'docs');
+  walkTo(walk, 'ArrowUp');
+  const retry = await ui.findByRole('button', { name: 'Retry connections' });
+  expect(ui.queryByText(/Code link/)).toBeNull();
+  retry.focus();
+  fireEvent.click(retry);
+  await ui.findByText('tests · Code link');
+  expect(readMap.mock.calls[1]![0]).toEqual(readMap.mock.calls[0]![0]);
+  expect(readGraph.mock.calls.map(([query]) => query.generation)).toEqual(['old', 'new']);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(document.activeElement).toBe(walk);
+  expect(ui.queryByRole('button', { name: 'Retry connections' })).toBeNull();
+});
+
 it.each(['current', 'stale', 'guessed'])('guides a walker only along a current admitted relation (%s)', async state => {
   const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
   const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head }) => ({
