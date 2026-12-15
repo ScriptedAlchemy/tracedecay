@@ -15,8 +15,7 @@ const peer = { revision: 'core:2:51', counts: { messages: 100, runs: 2 }, covera
 const hostOptions = { skip: !process.env.T3_ROOT && 'Set T3_ROOT to run the T3 host fixture.', timeout: 10_000 };
 function acrossHosts(name, scenario, options) {
   test(name, hostOptions, async () => {
-    const fixture = await peerFixture(options);
-    await Effect.runPromise(Effect.flatMap(fixture, scenario).pipe(Effect.scoped));
+    await Effect.runPromise(Effect.flatMap(peerFixture(options), scenario).pipe(Effect.scoped));
   });
 }
 

@@ -43,17 +43,18 @@ const mcpClient = McpSchema.McpServerClient.of({
 const textOf = result => result.content.map(part => part.type === 'text' ? part.text : '').join('');
 export const decode = result => JSON.parse(textOf(result));
 
-export async function peerFixture(options = {}) {
-  const load = name => import(pathToFileURL(resolve(process.env.T3_ROOT, 'apps/server/src', name + '.ts')));
-  const [Environment, Projection, Project, Threads, Evidence, Runtime, State, DomainStore, Domains,
-    Tasks, DomainCommit, Mcp, Invocation, Access, Forwarding, Links, PeerClient, Names] = await Promise.all([
-    'environment/ServerEnvironment', 'orchestration-v2/ProjectionStore', 'orchestration-v2/ProjectStore',
-    'orchestration-v2/ThreadManagementService', 'plugins/FeatureEvidenceHost', 'plugins/FeatureRuntime',
-    'plugins/FeatureStateStore', 'plugins/DomainStore', 'plugins/DomainRegistry', 'plugins/TaskRegistry',
-    'plugins/DomainCommit', 'mcp/McpHttpServer', 'mcp/McpInvocationContext', 'mcp/McpToolAccess.testkit',
-    'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient', 'plugins/featureToolNames',
-  ].map(load));
+// Load the host once, outside the timeout for each peer operation.
+const load = name => import(pathToFileURL(resolve(process.env.T3_ROOT, 'apps/server/src', name + '.ts')));
+const [Environment, Projection, Project, Threads, Evidence, Runtime, State, DomainStore, Domains,
+  Tasks, DomainCommit, Mcp, Invocation, Access, Forwarding, Links, PeerClient, Names] = process.env.T3_ROOT ? await Promise.all([
+  'environment/ServerEnvironment', 'orchestration-v2/ProjectionStore', 'orchestration-v2/ProjectStore',
+  'orchestration-v2/ThreadManagementService', 'plugins/FeatureEvidenceHost', 'plugins/FeatureRuntime',
+  'plugins/FeatureStateStore', 'plugins/DomainStore', 'plugins/DomainRegistry', 'plugins/TaskRegistry',
+  'plugins/DomainCommit', 'mcp/McpHttpServer', 'mcp/McpInvocationContext', 'mcp/McpToolAccess.testkit',
+  'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient', 'plugins/featureToolNames',
+].map(load)) : [];
 
+export function peerFixture(options = {}) {
   return Effect.gen(function* () {
     const shell = Access.liveThreadShell(threadId);
     const otherThread = Access.liveThreadShell('thread:other');
