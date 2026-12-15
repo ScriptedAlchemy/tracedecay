@@ -655,13 +655,23 @@
   .td-squad[data-display='village'] .td-squad-drawer { inset-block-end: 7.2rem; }
 }
 
-@container td-squad (width < 600px) {
+/* Keep the display and utility controls above the walking surface. */
+.td-squad[data-display='village']:has(.td-walk) > .td-squad-header {
+  position: relative;
+  inset: auto;
+  max-inline-size: none;
+  padding: .4rem .75rem;
+  justify-content: space-between;
+}
+
+@container td-squad (width < 546px) {
   .td-squad[data-display='village']:has(.td-walk) .td-squad-status {
-    inset-inline: auto .75rem;
+    inset-inline: .75rem auto;
     inset-block: 3.6rem auto;
+    max-inline-size: calc(100% - 8rem);
   }
   .td-squad[data-display='village']:has(.td-walk) .td-squad-coverage > div {
     inset-block: calc(100% + .4rem) auto;
-    inset-inline: auto 0;
+    inset-inline: 0 auto;
   }
 }

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
 
@@ -87,6 +88,17 @@ test('standalone queries, maps, impact and citations run without T3 packages', {
   assert.equal(saved.decisions[0].worktree, worktreeIdentity);
   assert.equal(saved.decisions[0].digest, citedDigest);
   assert.ok(Number.isFinite(Date.parse(saved.decisions[0].authoredAt)));
+
+  const writer = new DatabaseSync(history);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    const conflict = runCli(install, scratch, 'conflict', [
+      repository, 'lib.rs', '--history', history, '--remember', 'Refused while busy',
+    ], { status: 1 });
+    assert.deepEqual(conflict, { state: 'conflict' });
+  } finally {
+    writer.close();
+  }
 
   const reopened = read('reopen', [
     repository,
