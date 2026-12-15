@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler } from 'react';
 import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
+import { useRegionWalk } from './RegionWalk.tsx';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { useWorldMap } from './useWorldMap.ts';
@@ -149,9 +150,12 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => journey && owner ? homeGates(people, [owner, ...neighbors], discriminators) : undefined,
     [journey, owner, people, neighbors, discriminators]);
+  const homeSlots = housing?.homes.reduce((n, home) => Math.max(n, home.slot + 1), 0) ?? 0;
+  const region = useRegionWalk(scope, projectTravel,
+    Math.ceil((projects?.length ?? 0) / surveySize) + Math.ceil(homeSlots / surveySize));
   const sites = useMemo(() => districtPlaces(projects ?? [], value, offset, housing?.homes)
-    .map(site => site.entry && review.plots.has(site.entry.path) ? { ...site, warning: true } : site),
-  [projects, value, offset, housing, review.plots]);
+    .map(site => site.entry && review.plots.has(site.entry.path) ? { ...site, warning: true } : site).concat(region.sites),
+  [projects, value, offset, housing, review.plots, region.sites]);
   const [destination, setDestination] = useState(initialFile);
   const read = survey?.nearby?.read;
   const pendingGate = useRef(returnGate);
@@ -288,13 +292,18 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   }
   function gate(key: string, row: Resident | undefined, guide: (path: string) => void) {
     if (key === 'pier' || key === 'dock') return harbor;
-    const project = sites.find(site => site.key === key)?.project;
+    const site = sites.find(site => site.key === key);
+    if (site?.region) return region.gate(site);
+    const project = site?.project;
     if (project && projectTravel?.visit) return (
       <section className="td-coast-card" aria-label="Project gate">
         <strong>{project.label}</strong>
         <small>{project.group} · {project.id}</small>
+        {project.id !== projectTravel.currentId && projectTravel.readRegion &&
+          <button type="button" onClick={() => { follow?.cancel(); void region.enter(project); }}>Walk into {project.label}</button>}
+        {region.notice && <small role="status">{region.notice}</small>}
         {project.id === projectTravel.currentId ? <small>Current project</small> :
-          <button type="button" onClick={() => projectTravel.visit?.(project.id)}>Visit {project.label}</button>}
+          <button type="button" onClick={() => projectTravel.visit?.(project.id)}>{projectTravel.readRegion ? 'Open workspace · ' : 'Visit '}{project.label}</button>}
       </section>
     );
     if (key === 'hall' && (projectTravel || value || directory)) return (
@@ -457,7 +466,15 @@ export default function CoastalWalk({ world, destination: initialFile, returnGat
   return <GuidedWalk review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={journey ? undefined : traveller} boats={boats}
-    village={{ workspace, projects: !!projectTravel, graph: map, journey, follow,
+    village={{ workspace, projects: !!projectTravel, graph: map, journey, follow, region,
+      enterRegion(key) {
+        if (!projectTravel?.readRegion) return;
+        const site = sites.find(site => site.key === key);
+        if (site?.project && site.project.id !== projectTravel.currentId)
+          return { project: site.project, directory: '' };
+        if (site?.region?.entry.folder)
+          return { project: site.region.project, directory: site.region.entry.path };
+      },
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? (path, pose, route) => projectWork.rememberGate?.({ path, pose, route,
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,

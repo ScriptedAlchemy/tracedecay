@@ -250,6 +250,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           const empty = Object.freeze([]);
           const projects = Object.freeze((await window.tourPlaces()).map(({ id, label }) => ({ projectId: id, label })));
           return Object.freeze({
+            readProject: client.invoke,
             getSnapshot: () => held === lease ? projects : empty,
             subscribe: () => () => {},
             async openProject(projectId, qualifiedPageId) {
@@ -571,8 +572,32 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.equal(await gate.locator('small').first().textContent(), environmentId + ' · ' + second.id);
         await shot('origin-gate-to-second');
         await reachable('thread panel, project gate', street$.locator('button.td-symbol-open'));
+        const beforeWalk = calls.length;
+        const opened = visits.length;
+        const walker = await street$.elementHandle();
+        const departure = await renderedGate();
+        await button('Walk into ' + second.label, gate).click();
+        await street$.locator('[aria-label="Project street"]').waitFor();
+        const across = await renderedGate();
+        assert.equal(across.scene, departure.scene);
+        assert.equal(across.actor, departure.actor);
+        assert.notDeepEqual(across.matrix, departure.matrix);
+        const arrival = mapReads(beforeWalk, second, 'project-map', '')[0].result.value;
+        assert.equal(arrival.head, planted.get(second.id).head);
+        assert.notEqual(arrival.checkoutId, originRoot.checkoutId);
+        assert.deepEqual(JSON.parse(await street$.getAttribute('data-road')),
+          ['region', second.id, arrival.checkoutId, arrival.entries[0].path]);
+        assert.equal(await street$.locator('.td-walk-enter').count(), 0, 'no source action from the previous checkout');
+        await button('Walk back to gate', street$).click();
+        await gate.waitFor();
+        assert.equal(await street$.getAttribute('data-road'), projectRoad(second));
+        assert.equal(visits.length, opened, 'crossing a region never opens a page');
+        assert.ok(await walker.evaluate(node => node.isConnected));
+        const returned = await renderedGate();
+        assert.equal(returned.scene, departure.scene);
+        assert.equal(returned.actor, departure.actor);
         let since = calls.length;
-        const visit = button('Visit ' + second.label, gate);
+        const visit = button('Open workspace · ' + second.label, gate);
         await visit.focus();
         await page.keyboard.press('Enter');
         await page.setViewportSize({ width: 1180, height: 820 });
@@ -618,7 +643,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         if (refusedPlace) {
           await walkTo(projectRoad(refusedPlace));
           const before = visits.length;
-          await button('Visit ' + refusedPlace.label, gate).click();
+          await button('Open workspace · ' + refusedPlace.label, gate).click();
           await page.getByText('This project is no longer available.', { exact: true }).waitFor();
           await reachable('project page, after a refused visit', button('Previous road or step left', street$));
           assert.equal(visits.length, before + 1);
@@ -648,7 +673,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
         await t.waitFor(() => assert.ok(calls.slice(since).some(call =>
           call.operationId === 'squad' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
-        await button('Visit ' + origin.label, gate).click();
+        await button('Open workspace · ' + origin.label, gate).click();
         await arrived(origin, since, originDoor);
         if (quietDoor) {
           await leftWorkshop(quietDoor);

@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import type { TravelPlace } from '../model.ts';
 import type { WorldMap } from './worldmap.ts';
 import { working, type Resident } from './residents.ts';
 import { warningLabel, type Review } from './CandidateReview.tsx';
@@ -8,6 +9,7 @@ import type { Plot } from './useSurvey.ts';
 import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, walkCourse, type Journey, type Street } from './threadTravel.ts';
+import type { useRegionWalk } from './RegionWalk.tsx';
 import type { useThreadTravel } from './useThreadTravel.ts';
 import { walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
@@ -43,6 +45,8 @@ type GuidedProps = {
     requests?: ReactNode;
     journey?: Journey | undefined;
     rememberGate?: ((path: string, pose: WalkPose, route: RoadBounds) => void) | undefined;
+    region?: ReturnType<typeof useRegionWalk>;
+    enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
     graph: WorldMap;
     symbols: (path?: string) => ReactNode;
@@ -82,11 +86,14 @@ export function GuidedWalk({
   }, [guide, destination]);
   const { follow, journey } = village;
   const warning = review.plots.size ? plots.find(plot => plot.entry && review.plots.has(plot.entry.path)) : undefined;
-  const course = follow?.course;
+  const region = village.region;
+  const driver = region?.course ? region : follow;
+  const course = driver?.course;
   const rememberGate = useRef(village.rememberGate);
   useLayoutEffect(() => { rememberGate.current = village.rememberGate; });
-  const tracking = useRef(follow);
-  useLayoutEffect(() => { tracking.current = follow; });
+  const tracking = useRef(driver);
+  const walking = useRef(region);
+  useLayoutEffect(() => { tracking.current = driver; walking.current = region; });
   const motion = useRef<{ course: NonNullable<typeof course>; sample: NonNullable<ReturnType<typeof walkCourse>>;
     elapsed: number } | undefined>(undefined);
   const interrupt = useRef<() => void>(() => {});
@@ -124,7 +131,7 @@ export function GuidedWalk({
       target.closest('.td-town')?.contains(document.activeElement)
     )
       target.focus({ preventScroll: true });
-  }, [bookmark, journey?.switched]);
+  }, [bookmark, journey?.switched, region?.course]);
   useLayoutEffect(() => {
     const target = root.current!;
     const doc = target.ownerDocument;
@@ -280,7 +287,8 @@ export function GuidedWalk({
       bookmark.manual = true;
       cancelTravel();
       motion.current = undefined;
-      tracking.current?.cancel();
+      walking.current?.cancel();
+      if (tracking.current !== walking.current) tracking.current?.cancel();
     };
     switchView.current = (view) => {
       interrupt.current();
@@ -445,7 +453,8 @@ export function GuidedWalk({
       aria-label="Walk Bramblewick"
       tabIndex={0}
       data-zone={view.zone}
-      data-follow={follow?.phase}
+      data-follow={region?.course ? 'walking' : follow?.phase}
+      data-road={view.path}
       onClickCapture={e => {
         if (follow && (e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
           interrupt.current();
@@ -469,9 +478,17 @@ export function GuidedWalk({
           event.preventDefault();
           event.stopPropagation();
           exit();
-        } else if (event.key === 'Enter' && event.target === event.currentTarget && canVisit) {
-          event.preventDefault();
-          visit(selected);
+        } else if (event.key === 'Enter' && !event.repeat && event.target === event.currentTarget) {
+          if (canVisit) {
+            event.preventDefault();
+            visit(selected);
+          } else if (!course && !view.camera && view.zone === 'Gate' && region) {
+            const door = village.enterRegion?.(view.path);
+            if (!door) return;
+            event.preventDefault();
+            interrupt.current();
+            void region.enter(door.project, door.directory);
+          }
         }
       }}
       onKeyUp={(event) => {
@@ -509,6 +526,24 @@ export function GuidedWalk({
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
         </div>}
+        {region?.course && <div className="td-coast-pages">
+          <button type="button" onClick={() => interrupt.current()}>Stop walking</button>
+        </div>}
+        {region && village.projects && !course && !view.camera && view.zone === 'Gate' && (
+          <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
+            <select aria-label="Walk to another door" value="" onChange={event => {
+              const path = event.currentTarget.value;
+              if (!path) return;
+              interrupt.current();
+              root.current?.focus({ preventScroll: true });
+              region.go(path);
+            }}>
+              <option value="">Choose a door</option>
+              {plots.filter(plot => plot.key !== view.path).map(plot =>
+                <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
+            </select>
+          </label>
+        )}
         {view.zone === square && village.navigation}
         {view.zone === square && warning && <div className="td-coast-pages">
           <button type="button" onClick={() => jump.current(true, warning.key)}>Find warning</button>

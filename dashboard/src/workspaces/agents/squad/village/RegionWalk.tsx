@@ -1,0 +1,102 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ProjectTravel, RepositorySurvey, TravelPlace } from '../model.ts';
+import { regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import type { Course } from './threadTravel.ts';
+
+type Street = {
+  project: TravelPlace;
+  directory: string;
+  offset: number;
+  survey: RepositorySurvey;
+  sites: DistrictSite[];
+};
+
+function sameCheckout(a: RepositorySurvey, b: RepositorySurvey) {
+  return a.checkoutId === b.checkoutId && a.head === b.head && a.branch === b.branch &&
+    a.source === b.source && (a.source !== 'indexed' || b.source === 'indexed' && a.generation === b.generation);
+}
+
+export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, firstRow: number) {
+  const projects = [...(travel?.places ?? [])].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const registry = JSON.stringify([scope, travel?.currentId, !!travel?.readRegion, firstRow, projects]);
+  const active = useRef<AbortController | undefined>(undefined);
+  const [world, setWorld] = useState<{ registry: string; streets: Street[] }>({ registry, streets: [] });
+  const [course, walk] = useState<Course>();
+  const [notice, tell] = useState('');
+  const streets = world.streets;
+  const sites = useMemo(() => streets.flatMap(street => street.sites), [streets]);
+  if (registry !== world.registry) {
+    setWorld({ registry, streets: [] });
+    walk(undefined);
+    tell('');
+  }
+  useLayoutEffect(() => () => active.current?.abort(), [registry]);
+
+  function cancel() {
+    active.current?.abort();
+    active.current = undefined;
+    walk(undefined);
+    tell('');
+  }
+  function go(to: string) {
+    cancel();
+    walk({ to });
+  }
+  async function enter(project: TravelPlace, directory = '', offset = 0) {
+    if (!travel?.readRegion || !travel.places?.some(place => place.id === project.id)) return;
+    cancel();
+    const controller = new AbortController();
+    active.current = controller;
+    tell('Reading ' + project.label + '…');
+    try {
+      const survey = await travel.readRegion(project.id, { directory, offset, branches: false }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (survey.source === 'indexed' && survey.projectId !== project.id) throw new Error('Wrong project');
+      const prior = streets.filter(street => street.project.id === project.id);
+      if (prior.some(street => !sameCheckout(street.survey, survey))) {
+        tell('Checkout changed. Reopen the walk to refresh these streets.');
+        return;
+      }
+      const known = prior.find(street => street.directory === directory && street.offset === offset);
+      if (known && JSON.stringify(known.survey.entries) !== JSON.stringify(survey.entries)) {
+        tell('Directory changed. Reopen the walk to refresh these streets.');
+        return;
+      }
+      // Each project owns a lane in each block, regardless of which gate is visited first.
+      if (survey.entries.length > surveySize) throw new Error('Street exceeds the survey limit');
+      const row = firstRow + projects.findIndex(place => place.id === project.id) + prior.length * projects.length;
+      const next = known?.sites ?? regionStreet(project, survey.checkoutId, survey.entries, row);
+      if (!next.length) return tell('No surveyed doors here.');
+      if (!known && next.some(site => sites.some(other => other.key === site.key))) {
+        tell('Directory changed. Reopen the walk to refresh these streets.');
+        return;
+      }
+      if (!known) setWorld({ registry, streets: [...streets, { project, directory, offset, survey, sites: next }] });
+      go(next[0]!.key);
+    } catch {
+      if (!controller.signal.aborted) tell('Project streets unavailable. Try again.');
+    }
+  }
+  function gate(site: DistrictSite) {
+    if (!site.region) return;
+    const { project, entry } = site.region;
+    const street = streets.find(row => row.sites.includes(site))!;
+    const next = street.offset + street.sites.length;
+    return <section className="td-coast-card" aria-label="Project street">
+      <strong>{project.label} · {entry.path}</strong>
+      <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
+        {street.survey.partial && ' · Partial survey'}</small>
+      {entry.folder && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
+      {next < street.survey.total && <button type="button"
+        onClick={() => void enter(project, street.directory, next)}>Walk to next street</button>}
+      <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
+      {notice && <small role="status">{notice}</small>}
+    </section>;
+  }
+  return { sites, gate, enter, notice, course, cancel, go,
+    finish(success: boolean) {
+      walk(undefined);
+      if (!success) tell('Route unavailable');
+    },
+  };
+}

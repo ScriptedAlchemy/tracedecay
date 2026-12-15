@@ -16,13 +16,16 @@ export type DistrictSite = {
   lane: number;
   side: number;
   project?: TravelPlace;
+  // A visiting address must never join the active checkout's graph or file actions.
+  region?: { project: TravelPlace; entry: RepositoryEntry };
   entry?: RepositoryEntry;
   home?: HomeGate;
   facade?: HomeStyle;
   warning?: boolean;
 };
 
-export function streetStyle({ entry, home, facade }: DistrictSite) {
+export function streetStyle({ entry, home, facade, region }: DistrictSite) {
+  entry ??= region?.entry;
   return entry?.folder ? folderLandmark(entry).style : entry ? fileWorkshop(entry.path) : home?.style ?? facade ?? 'library';
 }
 
@@ -91,6 +94,17 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   const firstHouse = Math.ceil(projects.length / surveySize) * surveySize;
   for (const home of homes) place(firstHouse + home.slot, home.id, home.label, { home });
   return places;
+}
+
+export function regionStreet(project: TravelPlace, checkoutId: string, entries: readonly RepositoryEntry[],
+  row: number): DistrictSite[] {
+  return entries.map((entry, slot) => {
+    const lane = firstLane + laneSpacing * (2 * (row + Math.floor(slot / surveySize)) + 1);
+    const side = slot % 2 ? 1 : -1;
+    return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
+      label: project.label + ' · ' + entry.path, region: { project, entry },
+      x: parcelX(slot), lane, side, z: lane + side * turn, y: streetHeight(lane) };
+  });
 }
 
 export function streetFork(a: DistrictSite, b: DistrictSite) {
