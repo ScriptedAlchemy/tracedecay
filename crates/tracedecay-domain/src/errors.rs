@@ -248,25 +248,32 @@ pub const RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY: &str = "retired PR-tracki
 /// A registered store containing removed Work or named Workflow tables.
 pub const RETIRED_ORCHESTRATION_AUTHORITY: &str = "retired Work orchestration";
 
-/// Deletes exactly the stores the daemon reports in their typed
-/// reset-required state and nothing else; the next open recreates each one
-/// empty. Stores it cannot reset on their own name [`PROFILE_RESET_COMMAND`].
+pub const RETIRED_TOPOLOGY_AUTHORITY: &str = "retired topology configuration";
+
+#[must_use]
+pub fn is_retired_catalog_authority(authority: &str) -> bool {
+    matches!(
+        authority,
+        RETIRED_ORCHESTRATION_AUTHORITY | RETIRED_TOPOLOGY_AUTHORITY
+    )
+}
+
+/// Retired catalogs are reset in place. Other resettable stores are recreated empty.
 pub const STALE_STORE_RESET_COMMAND: &str = "tracedecay wipe --stale --yes";
 
 /// Remounts the owners of store files deleted or replaced under a running
 /// daemon; no reset can, because those owners still hold the closed runtime.
 pub const DAEMON_RESTART_COMMAND: &str = "tracedecay daemon restart";
 
-/// A registered store [`STALE_STORE_RESET_COMMAND`] deletes on its own, named
+/// A registered store [`STALE_STORE_RESET_COMMAND`] resets on its own, named
 /// by the `store` label [`StoreResetRequiredV1`] carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResettableStoreV1 {
     /// The profile database (`global.db`). A generic shape reset removes the
     /// database family, including project registry, usage accounting, and
     /// remote-deletion records; project stores keep their own identity but
-    /// become unregistered. A retired Work orchestration refusal is narrower:
-    /// `wipe --stale` drops only the exact retired catalog tables and keeps
-    /// this database and its canonical rows.
+    /// become unregistered. A retired catalog reset keeps this database
+    /// and its unrelated rows.
     ProfileAuthority,
     ProfileSessions,
     ProjectSessions {

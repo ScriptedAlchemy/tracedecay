@@ -9,6 +9,8 @@ mod inspection;
 use inspection::{configuration_definition_digest, registered_store_is_empty};
 
 pub const CONFIGURATION_FORMAT_REVISION: i64 = 1;
+const RETIRED_TOPOLOGY_SCHEMA_DIGEST: &str =
+    "sha256:8ed9dff8077f0cd9a8c62588ef1fe1a7a1e9caed6a433a4fa0c4a57e65d63beb";
 const FINAL_CONFIGURATION_SCHEMA_DIGEST: &str =
     "sha256:e8d7069f436a2f2d8797c5abf1166670c8abba30363674746067ad5211229177";
 
@@ -16,6 +18,8 @@ const FINAL_CONFIGURATION_SCHEMA_DIGEST: &str =
 pub enum ConfigurationSchemaError {
     #[error("configuration reset required: {reason}")]
     ResetRequired { reason: &'static str },
+    #[error("configuration reset required: the retired topology configuration catalog is present")]
+    RetiredTopology,
     #[error("configuration schema operation failed: {0}")]
     Storage(#[from] tracedecay_runtime_core::db::engine::Error),
 }
@@ -38,7 +42,7 @@ pub async fn fresh_configuration_store_evidence(
 }
 
 /// Canonical schema installed only for a fresh or explicitly reset target.
-const CONFIGURATION_SCHEMA_SQL: &str = r"
+pub const CONFIGURATION_SCHEMA_SQL: &str = r"
 CREATE TABLE configuration_format (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     format_revision INTEGER NOT NULL CHECK (format_revision = 1)
@@ -339,6 +343,9 @@ async fn validate_configuration_schema(
     let Some(definition_digest) = configuration_definition_digest(connection).await? else {
         return Ok(ConfigurationShape::Absent);
     };
+    if definition_digest == RETIRED_TOPOLOGY_SCHEMA_DIGEST {
+        return Err(ConfigurationSchemaError::RetiredTopology);
+    }
     if definition_digest != FINAL_CONFIGURATION_SCHEMA_DIGEST {
         return Err(ConfigurationSchemaError::ResetRequired {
             reason: "persisted schema is not the exact final configuration shape",

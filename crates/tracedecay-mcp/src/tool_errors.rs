@@ -5,8 +5,8 @@ use tracedecay_contracts::{
     ApplicationProblem, ApplicationProblemDetailV1, ApplicationProblemRecord,
 };
 use tracedecay_domain::errors::{
-    PROFILE_RESET_COMMAND, RETIRED_ORCHESTRATION_AUTHORITY,
-    RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY, STALE_STORE_RESET_COMMAND, TraceDecayError,
+    PROFILE_RESET_COMMAND, RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY, STALE_STORE_RESET_COMMAND,
+    TraceDecayError, is_retired_catalog_authority,
 };
 use tracedecay_domain::{
     CURSOR_INVALID_CODE, CURSOR_PARAMETER_CHANGED_CODE, CursorBindingMismatchV1,
@@ -237,16 +237,13 @@ fn is_project_store_authority(authority: &str) -> bool {
 }
 
 /// Authorities refused while admitting a registered store: the profile
-/// authority or a session store. The daemon holds that store in its typed
-/// reset-required state, so the scoped reset deletes exactly the refused
-/// stores.
-const REGISTERED_STORE_AUTHORITIES: [&str; 11] = [
+/// authority or a session store.
+const REGISTERED_STORE_AUTHORITIES: [&str; 10] = [
     "project registry",
     "profile configuration",
     "observations",
     "session temporal",
     "session temporal profile schema",
-    RETIRED_ORCHESTRATION_AUTHORITY,
     "authority schema",
     "LCM",
     "LCM profile schema",
@@ -255,7 +252,7 @@ const REGISTERED_STORE_AUTHORITIES: [&str; 11] = [
 ];
 
 fn is_registered_store_authority(authority: &str) -> bool {
-    REGISTERED_STORE_AUTHORITIES.contains(&authority)
+    is_retired_catalog_authority(authority) || REGISTERED_STORE_AUTHORITIES.contains(&authority)
 }
 
 /// Authorities whose refused shape was written into an agent host's files.
@@ -315,13 +312,15 @@ pub fn reset_required_remedy(authority: &str, project_root: Option<&std::path::P
              Restart the daemon afterwards."
         );
     }
-    if authority == RETIRED_ORCHESTRATION_AUTHORITY {
+    if is_retired_catalog_authority(authority) {
         return format!(
             "refused authority: {authority}\n\
              Run `tracedecay doctor` to review every store requiring reset, then run:\n  \
              {command}\n\
-             This removes retired Work and Workflow tables and preserves other data in this \
-             store, including the project registry and usage history. Other reset reasons \
+             This removes retired Work and Workflow tables and resets retired topology \
+             configuration only if it contains verified generated defaults. Customized or \
+             ambiguous retired configuration blocks the reset. This scoped reset preserves other data \
+             in the store, including the project registry and usage history. Other reset reasons \
              can cause entire stores to be deleted."
         );
     }
@@ -423,7 +422,7 @@ mod tests {
     use tracedecay_domain::ApplicationProblemDetailV1;
     use tracedecay_domain::errors::{
         RETIRED_ORCHESTRATION_AUTHORITY, RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY,
-        TraceDecayError,
+        RETIRED_TOPOLOGY_AUTHORITY, TraceDecayError,
     };
 
     use super::tool_error_response;
@@ -544,6 +543,14 @@ mod tests {
         let detail = super::reset_required_detail(&error).unwrap().message();
         assert!(detail.contains("tracedecay wipe --stale --yes"), "{detail}");
         assert!(!detail.contains("wipe --all"), "{detail}");
+    }
+
+    #[test]
+    fn retired_topology_refusal_limits_the_remedy_to_generated_defaults() {
+        let remedy = super::reset_required_remedy(RETIRED_TOPOLOGY_AUTHORITY, None);
+        assert!(remedy.contains("wipe --stale --yes"));
+        assert!(!remedy.contains("wipe --all"));
+        assert!(remedy.contains("verified generated defaults"));
     }
 
     #[test]

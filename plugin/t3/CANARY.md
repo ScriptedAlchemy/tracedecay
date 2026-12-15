@@ -47,7 +47,9 @@ Use a separate, verified installation that still reads version 1 of the summarie
 ```sh
 T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \
   TRACEDECAY_TEST_PRIOR_SUMMARY_STORE="${TRACEDECAY_TEST_PRIOR_SUMMARY_STORE:?Set the prior reader store}" \
-  node --test --test-name-pattern='installed reader downgrade' plugin/t3/test/finalization.test.mjs
+  node --test --test-concurrency=1 \
+    --test-name-pattern='installed reader downgrade|pending review can be cancelled across installed downgrade' \
+    plugin/t3/test/finalization.test.mjs plugin/t3/test/modelReviewHost.test.mjs
 ```
 
-The test writes synthetic summaries, opens the same temporary database with the older reader in a separate process, then checks that the current reader retains citations, usage and uncertain delivery. The candidate and prior reader use separate artifact selections.
+Check that both tests pass. The older reader opens the same temporary database in a separate process. It refuses the newer summary history and can cancel a pending decision review before dispatch. Back on the current release, the tests check citations, usage, interrupted delivery and cancellation. They use controlled provider responses and check for duplicate calls. They cannot verify a provider’s bill.

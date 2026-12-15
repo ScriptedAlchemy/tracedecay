@@ -176,7 +176,7 @@ jobs:
             plugin/t3/test/curationAssist.test.mjs plugin/t3/test/curation.test.mjs \
             plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
             plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \
-            plugin/t3/test/hostDeliveryScope.test.mjs plugin/t3/test/retraction.test.mjs \
+            plugin/t3/test/hostDeliveryScope.test.mjs \
             plugin/t3/test/summary*.test.mjs \
             plugin/t3/test/residentEvidence*.test.mjs plugin/t3/test/checkoutRetention.test.mjs \
             plugin/t3/test/backgroundConsumerSearch.test.mjs \

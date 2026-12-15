@@ -15,13 +15,13 @@ mod close;
 mod destructive;
 mod graph;
 mod initialization;
-pub use initialization::{
-    RETIRED_ORCHESTRATION_TABLES, lock_offline_sqlite_family_for_reset, reset_retired_orchestration,
-};
+pub use initialization::{RETIRED_ORCHESTRATION_TABLES, lock_offline_sqlite_family_for_reset};
 mod leases;
 mod open;
 mod ports;
+mod retired;
 mod retirement;
+pub use retired::{RetiredCatalogReset, reset_retired_orchestration};
 
 #[cfg(test)]
 mod tests;

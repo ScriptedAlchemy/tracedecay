@@ -20,7 +20,7 @@ use tracedecay_private_fs::{FileLease, create_private_directory, open_private_di
 
 use crate::store_telemetry::store_path_with_suffix;
 
-const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+pub(super) const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 const STAGED_MEMBERS: [&str; 4] = [
     "schema.sqlite",
     "schema.sqlite-wal",
@@ -81,81 +81,6 @@ pub const RETIRED_ORCHESTRATION_TABLES: &[&str] = &[
     "workflow_schema",
     "handoff_open_grants_v1",
 ];
-
-/// Drop the refused catalogs only while the caller holds this profile offline.
-/// Foreign keys between retired tables may form cycles. Disable cascades, then
-/// refuse the transaction if any surviving row would have a dangling reference.
-pub fn reset_retired_orchestration(
-    profile: &Path,
-    database: &Path,
-    lease: &crate::lifecycle_lease::LifecycleLease,
-) -> tracedecay_domain::errors::Result<usize> {
-    use tracedecay_domain::errors::TraceDecayError;
-    if !lease.is_exclusive() || !lease.guards_profile(profile) || !database.starts_with(profile) {
-        return Err(TraceDecayError::Config {
-            message: "retired orchestration reset requires the exclusive profile lease".to_owned(),
-        });
-    }
-    let io_error = |error: io::Error| TraceDecayError::Config {
-        message: format!(
-            "cannot reset retired tables in '{}': {error}",
-            database.display()
-        ),
-    };
-    crate::storage::reject_symlink_components(database, "retired orchestration reset")
-        .map_err(io_error)?;
-    let _initialization = lock_offline_sqlite_family_for_reset(database).map_err(io_error)?;
-    for suffix in SIDECARS.into_iter().chain([""]) {
-        let member = store_path_with_suffix(database, suffix);
-        tracedecay_private_fs::framed_log::validate_regular_or_missing(&member)
-            .map_err(io_error)?;
-    }
-    let sql_error = |error: rusqlite::Error| TraceDecayError::Database {
-        operation: "reset retired orchestration tables".to_owned(),
-        message: format!("{}: {error}", database.display()),
-    };
-    let mut connection = rusqlite::Connection::open_with_flags(
-        database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-    )
-    .map_err(sql_error)?;
-    connection
-        .execute_batch("PRAGMA foreign_keys = OFF")
-        .map_err(sql_error)?;
-    let transaction = connection.transaction().map_err(sql_error)?;
-    let mut dropped = 0;
-    for &table in RETIRED_ORCHESTRATION_TABLES {
-        let exists: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-                [table],
-                |row| row.get(0),
-            )
-            .map_err(sql_error)?;
-        if exists {
-            transaction
-                .execute_batch(&format!("DROP TABLE main.\"{table}\""))
-                .map_err(sql_error)?;
-            dropped += 1;
-        }
-    }
-    if transaction
-        .prepare("PRAGMA foreign_key_check")
-        .map_err(sql_error)?
-        .exists([])
-        .map_err(sql_error)?
-    {
-        return Err(TraceDecayError::Database {
-            operation: "reset retired orchestration tables".to_owned(),
-            message: format!(
-                "foreign key check failed in '{}'. No tables were dropped in this store.",
-                database.display()
-            ),
-        });
-    }
-    transaction.commit().map_err(sql_error)?;
-    Ok(dropped)
-}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
