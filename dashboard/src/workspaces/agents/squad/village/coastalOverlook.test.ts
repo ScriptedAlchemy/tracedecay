@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
 import { districtPlaces, districtRoute, streetStyle } from './coastalDistrict.ts';
+import { laneSpacing } from './avenue.ts';
+import { avenueDistance } from './streetDistance.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import { frameRoute } from './coastalScene.ts';
 import { coastalStreets } from './coastalStreets.ts';
@@ -30,7 +32,10 @@ it('keeps the walker in sight from the avenue to both sides of a distant street 
     const ray = new T.Raycaster();
     for (const site of sites) {
       const road = districtRoute(site);
-      const approach = site === sites[0] ? [road.length / 2, site.lane / 16] : [];
+      // Check the occupied bank as its trees cross the camera on the bend.
+      const approach = site === sites[0]
+        ? [road.length / 2, ...Array.from({ length: laneSpacing + 1 }, (_, i) => avenueDistance(site.lane - i / 2) / 16)]
+        : [];
       for (const distance of [...approach, road.length - .15, road.length - .05, road.length]) {
         const pose = { path: road.path, distance, side: 0, facing: 1 } as const;
         const { at } = road.position(pose);
@@ -54,7 +59,8 @@ it('keeps the walker in sight from the avenue to both sides of a distant street 
           ray.ray.origin.copy(camera.position);
           ray.far = ray.ray.direction.subVectors(eye, camera.position).length();
           ray.ray.direction.normalize();
-          expect(ray.intersectObject(scene)[0]?.distance, label).toBeUndefined();
+          const hit = ray.intersectObject(scene)[0];
+          expect(hit?.distance, [label, hit?.object.parent?.name, hit?.point.toArray()].join(' ')).toBeUndefined();
         }
       }
     }

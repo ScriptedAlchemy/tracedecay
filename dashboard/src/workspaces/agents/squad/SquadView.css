@@ -674,6 +674,9 @@
     inset-block: 3.6rem auto;
     max-inline-size: calc(100% - 8rem);
   }
+  .td-squad[data-display='village']:has(.td-walk) .td-squad-header:has(.td-squad-hud-actions:empty) + .td-squad-status {
+    inset-block-start: .8rem;
+  }
   .td-squad[data-display='village']:has(.td-walk) .td-squad-coverage > div {
     inset-block: calc(100% + .4rem) auto;
     inset-inline: 0 auto;

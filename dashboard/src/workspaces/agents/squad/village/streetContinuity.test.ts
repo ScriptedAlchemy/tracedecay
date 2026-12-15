@@ -1,9 +1,10 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { districtPlaces, districtRoute, streetStyle, surveySize, turn } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, setback, streetStyle, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
+import { avenueDistance } from './streetDistance.ts';
 import { streetKit } from './streetKit.ts';
 import { advance } from './walkRoad.ts';
 import { WALK_EYE_HEIGHT } from './walking.ts';
@@ -24,7 +25,10 @@ it('supports both sides of the approach and every turn to a mounted doorway acro
       const sites = districtPlaces([], { checkoutId: 'root', entries, total: offset + entries.length, largest: [] }, offset);
       const first = sites[0]!, last = sites.at(-1)!;
       street.update(sites, []);
-      street.focus(v((first.x + last.x) / 2, first.y, first.lane), first.key);
+      // Keep the destination's buildings in the overview while the walker's
+      // surroundings stream in and out along the longer winding approach.
+      const map = { center: v((first.x + last.x) / 2, first.y, first.lane), radius: 20 };
+      street.focus(map.center, first.key, map);
       scene.updateMatrixWorld(true);
       const buildings = sites.map(site => {
         const house = scene.getObjectByName(site.key)!;
@@ -33,9 +37,14 @@ it('supports both sides of the approach and every turn to a mounted doorway acro
         return { house, facade: facade!, bounds: new T.Box3().setFromObject(house) };
       });
       const pavement: T.Object3D[] = [];
-      scene.traverseVisible(part => {
-        if (part instanceof T.Mesh && part.material === paving) pavement.push(part);
-      });
+      function refreshPaving() {
+        scene.updateMatrixWorld(true);
+        pavement.length = 0;
+        scene.traverseVisible(part => {
+          if (part instanceof T.Mesh && part.material === paving) pavement.push(part);
+        });
+      }
+      refreshPaving();
       const down = new T.Raycaster(v(), v(0, -1, 0), 0, WALK_EYE_HEIGHT + .2);
       function support(at: T.Vector3) {
         down.ray.origin.set(at.x, at.y + WALK_EYE_HEIGHT + .16, at.z);
@@ -49,23 +58,26 @@ it('supports both sides of the approach and every turn to a mounted doorway acro
 
       for (const [i, site] of sites.entries()) {
         const route = districtRoute(site);
-        // Walk the shared avenue once, through the crest at z=106 on page 5.
-        // The millionth page samples only the streamed part of the approach.
-        const start = page > 5 ? site.lane - 64 : 6.1;
+        // The avenue winds uphill. Its travelled length diverges from
+        // world Z, especially on a remote streamed page.
+        const junction = avenueDistance(site.lane);
+        const turn = setback(site);
+        const start = page > 5 ? junction - 64 : 6.1;
         const steps: number[] = [];
         if (site === last) {
-          for (let d = start; d < site.lane - 1; d += 1.5) steps.push(d);
-          for (let d = site.lane - 1; d < route.length * 16 - turn - 1; d += .23) steps.push(d);
+          for (let d = start; d < junction - 1; d += 1.5) steps.push(d);
+          for (let d = junction - 1; d < route.length * 16 - turn - 1; d += .23) steps.push(d);
         }
         for (let d = turn + 1; d > 0; d -= .13) steps.push(route.length * 16 - d);
         steps.push(route.length * 16);
+        for (const d of steps) for (const side of [-1, 0, 1]) {
+          // Use the production control limits, including the narrower gate.
+          const pose = advance(route, { path: site.key, distance: d / 16, side, facing: 1 }, 0, 0, 0);
+          const { at } = route.position(pose);
+          if (street.focus(at, site.key, map)) refreshPaving();
+          expect(support(at), [page, site.label, side, d].join(' / ')).toBeDefined();
+        }
         for (const side of [-1, 0, 1]) {
-          for (const d of steps) {
-            // Use the production control limits, including the narrower gate.
-            const pose = advance(route, { path: site.key, distance: d / 16, side, facing: 1 }, 0, 0, 0);
-            const { at } = route.position(pose);
-            expect(support(at), [page, site.label, side, d].join(' / ')).toBeDefined();
-          }
           // The first step has to meet the apron. A chest-height ray could
           // look through an open porch all the way to the rear wall.
           const pose = advance(route, { path: site.key, distance: route.length, side, facing: 1 }, 0, 0, 0);
@@ -97,4 +109,4 @@ it('supports both sides of the approach and every turn to a mounted doorway acro
     paving.dispose();
     vi.unstubAllGlobals();
   }
-});
+}, 15_000);

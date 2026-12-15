@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { buildingCharacter } from './buildingCharacter.ts';
 import { squadHash } from '../layout.ts';
-import { laneBend, streetStyle, type DistrictSite } from './coastalDistrict.ts';
+import { streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, box, dispose, group, panel, point, shape } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
@@ -166,9 +166,9 @@ function frontage(house: T.Group, site: DistrictSite) {
 }
 
 function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: string) {
-  const { key, x, y, lane, side } = site;
+  const { key, x, y, z, side } = site;
   const stamp = seed ^ squadHash(key);
-  const house = group(parent, x, y, lane + laneBend(x) + side * 3.74);
+  const house = group(parent, x, y, z + side * 2.04);
   house.name = key;
   if (side > 0) house.rotation.y = Math.PI;
   let style = streetStyle(site);
@@ -213,7 +213,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     get rail() { return trim.getObjectByName('code-lanterns'); },
     fittings,
     refresh(next: DistrictSite, facades: Facades | undefined, label?: string) {
-      if (next.x !== x || next.y !== y || next.lane !== lane || next.side !== side ||
+      if (next.x !== x || next.y !== y || next.z !== z || next.lane !== site.lane || next.side !== side ||
           next.entry?.path !== site.entry?.path || next.entry?.folder !== site.entry?.folder ||
           next.region?.entry.path !== site.region?.entry.path) return false;
       const nextStyle = streetStyle(next);

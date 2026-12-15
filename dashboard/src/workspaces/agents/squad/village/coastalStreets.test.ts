@@ -247,7 +247,7 @@ it('keeps the walker visible past the facing signs throughout both turns into a 
   const ready = vi.fn();
   const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), ready, kit);
   street.update(sites, []);
-  street.focus(new T.Vector3(-15, 0, 12), '');
+  street.focus(new T.Vector3((sites[0]!.x + sites.at(-1)!.x) / 2, 0, sites[0]!.lane), '');
   await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(true));
   scene.updateMatrixWorld(true);
   const ray = new T.Raycaster();
@@ -260,7 +260,7 @@ it('keeps the walker visible past the facing signs throughout both turns into a 
       scene.updateMatrixWorld(true);
       const bounds = obstacles.map(house => new T.Box3().setFromObject(house));
       for (const side of [0, -.012, .012]) for (const pan of [0, -.63, .63]) {
-        for (let step = 0; step <= 44; step++) {
+        for (let step = 0; step <= 74; step++) {
           const distance = route.length - step * .07 / 16;
           const { at, yaw } = route.position({ path: site.key, distance, side, facing: 1 });
           const camera = streetCamera(site, at, yaw, step % 2 ? .58 : 1.6, { yaw: pan, pitch: 0 });
@@ -300,7 +300,7 @@ it('pans along the street with the player visible while a departing address lose
     const sites = districtPlaces([], { checkoutId: 'scope', total: entries.length, entries, largest: [] });
     const lane = departingLane(sites[0]!);
     street.update([lane], []);
-    const center = new T.Vector3(-15, 0, 12);
+    const center = new T.Vector3((sites[0]!.x + sites.at(-1)!.x) / 2, 0, sites[0]!.lane);
     street.focus(center, lane.key);
     expect(scene.getObjectByName(lane.key)?.getObjectByName('mill')).toBeDefined();
     expect(scene.getObjectByName('directory-sign-' + lane.key)).toBeUndefined();
