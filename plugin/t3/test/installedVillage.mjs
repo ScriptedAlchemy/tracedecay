@@ -9,7 +9,7 @@ import * as Layer from 'effect/Layer';
 import { serverImports } from './fixtureHost.mjs';
 import { withVillageHost } from './installedVillageHost.mjs';
 import { openPanel } from './openPanel.mjs';
-import { walkVillage } from './walkVillage.mjs';
+import { villageControls, walkVillage } from './walkVillage.mjs';
 
 async function configureHost({ web, require }) {
   const { pluginReact } = await import(require.resolve('@rsbuild/plugin-react'));
@@ -58,7 +58,7 @@ test('installed village verifies a definition and restores request focus on brow
     'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
     assert.equal(process.env[name], undefined);
   await withVillageHost(t, async host => {
-    const { target, request, scope, release, generation, workspaceRoot, permissions } = host;
+    const { target, request, scope, release, entry, workspaceRoot, permissions } = host;
     const { pluginId, releaseId, hostApiVersion } = release;
     const identity = { pluginId, releaseId, hostApiVersion };
     const touch = process.env.TOUCH === '1';
@@ -122,7 +122,7 @@ test('installed village verifies a definition and restores request focus on brow
     });
     await page.evaluate(options => window.startVillage(options), {
       scope, workspaceRoot, permissions, projection: await host.readProjection(),
-      entry: { ...identity, generation, available: true },
+      entry,
     });
     const panelUrl = page.url();
     const { path, line, checkoutDigest, sha256 } = target;
@@ -293,6 +293,141 @@ test('installed village verifies a definition and restores request focus on brow
         focus: document.activeElement?.outerHTML.slice(0, 150),
         sources: window.sources, destinations: window.destinations })));
       throw error;
+    }
+  });
+});
+
+test('the installed project page returns from a lead-owned request to its nested worker only once', async t => {
+  await withVillageHost(t, async host => {
+    const { scope, request, workspaceRoot, permissions, release, entry } = host;
+    const { environmentId, projectId, threadId } = scope;
+    const { pluginId, releaseId, hostApiVersion } = release;
+    const identity = { pluginId, releaseId, hostApiVersion };
+    const remote = dirname(join(host.destination, 'public', release.artifacts.web.entry));
+    const touch = process.env.TOUCH === '1';
+    const page = await openPanel(t, { remote, configureHost, pageOptions: {
+      viewport: { width: touch ? 390 : 1100, height: 840 }, hasTouch: touch, reducedMotion: 'reduce',
+    } });
+    const errors = [];
+    const lookups = [];
+    page.on('pageerror', error => { errors.push(error.message); console.error(error); });
+    await page.exposeFunction('villageRpc', async (tag, input) => {
+      if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
+        assert.equal(input.threadId, threadId);
+        return host.readProjection();
+      }
+      assert.equal(tag, ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata);
+      assert.deepEqual(input.threadIds, [threadId]);
+      lookups.push(input.threadIds);
+      return host.membership(input.threadIds);
+    });
+    await page.exposeFunction('villageRead', async (received, id, input, requested) => {
+      assert.deepEqual(received, identity);
+      assert.ok([projectId, 'other'].includes(requested.projectId));
+      assert.deepEqual(requested, { type: 'project', environmentId, projectId: requested.projectId });
+      return { ok: true, value: await host.read(id, input, requested.projectId) };
+    });
+    await host.advance();
+    const start = async () => page.evaluate(options => window.startVillage(options), {
+      scope, workspaceRoot, permissions, entry, projection: await host.readProjection(), projectRelease: release,
+    });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const activate = villageControls(page, touch);
+    const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+    const open = card.getByRole('button', { name: 'Open request' });
+    const selected = page.getByRole('region', { name: 'Selected agent' }).getByText('Reviewer', { exact: true });
+    const row = page.locator('[data-runtime-request-id]:focus');
+    try {
+      await start();
+      await button('Requests').waitFor();
+      const origin = page.url();
+      const search = new URLSearchParams(new URL(origin).hash.split('?')[1]);
+      assert.deepEqual(Object.fromEntries(search), { environmentId, projectId });
+      const select = async () => {
+        await activate(button('Requests'));
+        await activate(card.getByRole('button', { name: /Reviewer/ }));
+        await selected.waitFor();
+      };
+      const visit = async () => {
+        await activate(open);
+        await row.waitFor();
+        assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
+        await row.getByText('Check the library changes').waitFor();
+        assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
+        assert.ok(page.url().endsWith('/' + environmentId + '/' + threadId));
+        assert.equal(await host.requestStatus(), 'pending');
+      };
+      const back = async () => {
+        await page.goBack();
+        await page.waitForURL(origin);
+        await row.waitFor({ state: 'detached' });
+      };
+      await select();
+      await visit();
+      await back();
+      await open.and(page.locator(':focus')).waitFor();
+      await selected.waitFor();
+      const count = lookups.length;
+      assert.ok(count > 0);
+      await page.reload();
+      await start();
+      await selected.waitFor();
+      assert.equal(page.url(), origin);
+      assert.equal(await open.and(page.locator(':focus')).count(), 0);
+      assert.equal(lookups.length, count);
+      assert.equal(await host.requestStatus(), 'pending');
+      console.log('Returned from the exact lead approval to Reviewer. Reload preserved selection without requesting navigation.');
+      await visit();
+      const other = () => page.evaluate(() => window.showProject('other'));
+      const original = () => page.evaluate(id => window.showProject(id), projectId);
+      await other();
+      await button('Requests').waitFor();
+      assert.equal(await selected.count(), 0);
+      assert.equal(await card.count(), 0);
+      await original();
+      await open.and(page.locator(':focus')).waitFor();
+      await selected.waitFor();
+      await other();
+      await button('Requests').waitFor();
+      await original();
+      await selected.waitFor();
+      assert.equal(await open.and(page.locator(':focus')).count(), 0);
+      console.log('A second project inherited no request. Only the first return to the original project took focus.');
+
+      for (const state of ['disconnected', 'revoked']) {
+        await visit();
+        await page.evaluate(state => {
+          if (state === 'disconnected') window.connection = null;
+          else window.permissions = [];
+        }, state);
+        await back();
+        await page.getByText('Project evidence is unavailable for this project.').waitFor();
+        assert.equal(await selected.count(), 0);
+        assert.equal(await card.count(), 0);
+        await page.reload();
+        await start();
+        await button('Requests').waitFor();
+        assert.equal(await selected.count(), 0);
+        assert.equal(await open.and(page.locator(':focus')).count(), 0);
+        await select();
+        console.log('Cleared selection and focus on return after access was', state);
+      }
+      await visit();
+      await host.expire();
+      await back();
+      await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+      await selected.waitFor();
+      assert.equal(await card.count(), 0);
+      await page.getByText('Check the build', { exact: true }).waitFor();
+      assert.equal(await host.requestStatus(), 'expired');
+      console.log('After expiry the reviewer stayed selected, Attention took focus and the other approval stayed pending.');
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      console.error(await page.evaluate(() => ({ url: location.href, body: document.body.innerText.slice(0, 1400),
+        focus: document.activeElement?.outerHTML.slice(0, 170) })), lookups);
+      throw error;
+    } finally {
+      await page.close();
     }
   });
 });
