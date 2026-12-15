@@ -34,7 +34,8 @@ const outputs: Record<Block['exits'][number]['kind'], readonly [string, string]>
   return: ['Return', enamel], unknown: ['Unknown', iron],
 };
 
-type BenchOperation = Pick<Operation, 'id' | 'kind' | 'binding' | 'reference'> & Partial<Pick<Operation, 'text' | 'line'>>;
+type BenchOperation = Pick<Operation, 'id' | 'kind' | 'binding' | 'reference' | 'target' | 'externalModule'> &
+  Partial<Pick<Operation, 'text' | 'line'>>;
 
 function shorten(name: string, limit: number) {
   const letters = Array.from(name);
@@ -172,7 +173,43 @@ function chute(p: T.Group, lowerAt: number, riseAt: number, tint: string) {
   }
 }
 
-function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['binding']) {
+// An open bore requires an actual target. A split collar marks a candidate,
+// a blind flange marks an unresolved site and a capped elbow points outside.
+function couplingFor(operation: BenchOperation) {
+  return operation.target && operation.binding === 'resolved' ? 'resolved' :
+    operation.target && operation.binding === 'candidate' ? 'candidate' :
+    operation.externalModule ? 'external' : 'unresolved';
+}
+
+function callValve(p: T.Group, operation: BenchOperation) {
+  const coupling = couplingFor(operation);
+  const collar = group(p, 0.3, 0.445, 0.27);
+  collar.name = 'call-valve';
+  collar.userData = { coupling };
+  const tint = coupling === 'resolved' ? green : coupling === 'candidate' ? '#e29627' : iron;
+  port(collar, 0, 0, 0, 0.176, tint);
+  for (const x of [-0.135, 0.135]) for (const y of [-0.135, 0.135])
+    face(collar, brassLight, x, y, 0.036, 0.021, 0.026);
+  if (coupling === 'resolved') {
+    rim(collar, 0, 0, 0.055, 0.114, brassLight);
+    shaft(collar, pearl, [v(-0.06, 0.009, 0.073), v(-0.014, -0.044, 0.073), v(0.067, 0.055, 0.073)], 0.019);
+  } else if (coupling === 'candidate') {
+    for (const side of [-1, 1]) {
+      for (const y of [-0.078, 0.078]) box(collar, brass, side * 0.101, y, 0.065, 0.09, 0.037, 0.04);
+      box(collar, brassLight, side * 0.13, 0, 0.065, 0.04, 0.17, 0.04);
+    }
+  } else {
+    face(collar, coupling === 'external' ? '#344974' : oxblood, 0, 0, 0.058, 0.143, 0.04);
+    if (coupling === 'external') {
+      beam(collar, pearl, v(-0.064, -0.064, 0.087), v(0.06, 0.06, 0.087), 0.018);
+      shaft(collar, pearl, [v(-0.036, 0.06, 0.087), v(0.06, 0.06, 0.087), v(0.06, -0.036, 0.087)], 0.018);
+    } else {
+      box(collar, pearl, 0, 0, 0.084, 0.2, 0.05, 0.02);
+    }
+  }
+}
+
+export function machinery(p: T.Group, kind: Operation['kind'], operation: BenchOperation) {
   switch (kind) {
     case 'input':
       chute(p, 0.06, -0.12, brass);
@@ -220,9 +257,9 @@ function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['bind
     case 'call':
       box(p, oakDark, 0.04, 0.065, -0.12, 0.65, 0.13, 0.45);
       shaft(p, brass, [v(-0.29, 0.12, 0.09), v(-0.29, 0.52, 0.09), v(-0.19, 0.63, 0.09),
-        v(0.22, 0.63, 0.09), v(0.36, 0.49, 0.09), v(0.36, 0.46, 0.28)], 0.067);
-      port(p, 0.36, 0.46, 0.306, 0.139, binding === 'candidate' ? '#db8a29' : brass);
-      if (!binding || binding === 'unresolved') face(p, iron, 0.36, 0.46, 0.352, 0.122, 0.024);
+        v(0.16, 0.63, 0.09), v(0.3, 0.49, 0.09), v(0.3, 0.445, 0.27)], 0.067);
+      callValve(p, operation);
+      for (const x of [-0.13, 0.08]) beam(p, iron, v(x, 0.63, 0.09), v(x + 0.043, 0.63, 0.09), 0.087);
       face(p, enamel, -0.29, 0.25, 0.08, 0.11, 0.15);
       face(p, brassLight, -0.29, 0.25, 0.17, 0.093, 0.022);
       break;
@@ -256,11 +293,22 @@ function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['bind
       ball(p, '#d9a760', 0, 0.472, 0.035, 0.137, 0.058);
       beam(p, '#d9a760', v(0, 0.171, 0.035), v(0, 0.421, 0.035), 0.009);
       break;
-    case 'return':
+    case 'return': {
       chute(p, 0.1, -0.17, brassLight);
       box(p, enamel, 0.11, 0.04, 0.29, 0.69, 0.08, 0.24);
       for (const side of [-1, 1]) box(p, oak, side * 0.32 + 0.11, 0.1, 0.29, 0.07, 0.18, 0.23);
+      for (const side of [-1, 1]) {
+        beam(p, iron, v(-0.17 + side * 0.13, 0, -0.08), v(-0.17 + side * 0.13, 0.48, -0.08), 0.035);
+        disc(p, brass, -0.17 + side * 0.13, 0.04, -0.08, 0.06, 0.08);
+      }
+      const dispatch = group(p, -0.17, 0.5, -0.06);
+      dispatch.rotation.x = -0.27;
+      box(dispatch, oakDark, 0, -0.02, -0.046, 0.543, 0.343, 0.069);
+      box(dispatch, pearl, 0, 0, 0, 0.46, 0.277, 0.024);
+      shaft(dispatch, oak, [v(-0.222, 0.13, 0.017), v(0, -0.026, 0.017), v(0.222, 0.13, 0.017)], 0.009);
+      face(dispatch, oxblood, 0, -0.026, 0.033, 0.052, 0.03);
       break;
+    }
     case 'throw':
       box(p, iron, 0, 0.09, 0, 0.68, 0.18, 0.46);
       face(p, oxblood, -0.16, 0.23, 0.083, 0.16, 0.14);
@@ -312,14 +360,15 @@ function buildBench(p: T.Group, operation: BenchOperation,
   box(bench, oakLight, 0, 0.868, 0.004, 1.06, 0.032, 0.69);
   for (const x of [-0.5, 0.5]) pegs(bench, [[x, 0.47], [x, 0.69]], 0.342);
   const local = operation.reference === 'local' && (operation.kind === 'read' || operation.kind === 'write');
-  const kind = (local ? 'Local ' : '') + operation.kind;
+  const kind = operation.kind === 'call' ? couplingFor(operation) + ' call' : (local ? 'Local ' : '') + operation.kind;
   const caption = kind.toUpperCase() + (operation.line ? ' · L' + operation.line : '');
+  plaque(bench, String(index + 1), 0.209, 0.362, 0.352, 0.162, central ? oxblood : oakDark);
   plaque(bench, subject(operation) ?? operationNames[operation.kind], 0.535, 0.361, 0.98, 0.362,
     central ? '#302119' : '#203834', caption);
-  for (const x of [-0.22, 0.22]) port(bench, x, 0.204, 0.342, 0.057);
+  for (const x of [-0.282, 0.282]) port(bench, x, 0.204, 0.342, 0.057);
   const fixture = group(bench, 0, 0.884, 0);
   fixture.name = 'operation-mechanism';
-  machinery(fixture, local ? 'operation' : operation.kind, operation.binding);
+  machinery(fixture, local ? 'operation' : operation.kind, operation);
   const trim = group(bench);
   trim.name = 'bench-trim';
   box(trim, oak, 0, 0.204, 0.323, 0.76, 0.17, 0.03);
@@ -332,7 +381,7 @@ function buildBench(p: T.Group, operation: BenchOperation,
     box(trim, brass, side * 0.497, 0.535, 0.384, 0.022, 0.38, 0.024);
     box(trim, brass, side * 0.52, 0.809, 0.385, 0.116, 0.091, 0.024);
     face(trim, iron, side * 0.52, 0.809, 0.402, 0.018, 0.015);
-    face(trim, brassLight, side * 0.22, 0.204, 0.382, 0.035, 0.05);
+    face(trim, brassLight, side * 0.282, 0.204, 0.382, 0.035, 0.05);
   }
   if (probed) {
     const stand = group(bench, 0.49, 0.884, 0.288);
@@ -368,14 +417,103 @@ function sequence(p: T.Group, left: T.Group, right: T.Group) {
     beam(link, brassLight, along(t - 0.032), along(t + 0.032), 0.119);
   }
   const middle = along(0.5);
-  const badge = group(link, middle.x, middle.y, middle.z + 0.086);
-  face(badge, '#39271e', 0, 0, 0, 0.12, 0.062);
-  rim(badge, 0, 0, 0.027, 0.113, brassLight);
-  shaft(badge, pearl, [v(-0.034, 0.058, 0.04), v(0.038, 0, 0.04), v(-0.034, -0.058, 0.04)], 0.018);
+  const badge = group(link, middle.x, middle.y, middle.z + 0.152);
+  face(badge, iron, 0, 0, -0.047, 0.197, 0.118);
+  face(badge, '#241f1b', 0, 0, 0.021, 0.168, 0.032);
+  rim(badge, 0, 0, 0.027, 0.177, brassLight);
+  for (const x of [-0.085, 0.009])
+    shaft(badge, pearl, [v(x, 0.074, 0.052), v(x + 0.075, 0, 0.052), v(x, -0.074, 0.052)], 0.021);
   joinery(link);
 }
 
+type Exit = Block['exits'][number];
+const socketHeight = 1.463;
+
+// A matching valve and collar distinguish choices without depending on hue.
+// The direction marks describe possible flow even when no run was recorded.
+function exitValve(gate: T.Group, kind: Exit['kind'], tint: string) {
+  const valve = group(gate, 0, socketHeight, 0.274);
+  face(valve, iron, 0, 0, -0.117, 0.21, 0.29);
+  face(valve, tint, 0, 0, 0.043, 0.184, 0.035);
+  rim(valve, 0, 0, 0.048, 0.2, brassLight);
+  for (const side of [-1, 1]) {
+    beam(valve, brass, v(side * 0.19, 0, 0.046), v(side * 0.292, 0, 0.046), 0.022);
+    ball(valve, oakLight, side * 0.293, 0, 0.046, 0.044);
+  }
+  const stroke = (...points: [number, number][]) => shaft(valve, pearl, points.map(([x, y]) => v(x, y, 0.074)), 0.022);
+  switch (kind) {
+    case 'true':
+    case 'resolve':
+      stroke([-0.096, 0], [-0.025, -0.069], [0.098, 0.08]);
+      break;
+    case 'false':
+    case 'reject':
+      for (const side of [-1, 1]) stroke([-0.079, side * 0.079], [0.079, -side * 0.079]);
+      break;
+    case 'return':
+    case 'repeat':
+      stroke([0.081, 0.083], [0.081, -0.034], [-0.095, -0.034]);
+      stroke([-0.027, 0.038], [-0.095, -0.034], [-0.027, -0.105]);
+      break;
+    case 'throw':
+    case 'unknown':
+      stroke([0, 0.103], [0, -0.016]);
+      ball(valve, pearl, 0, -0.094, 0.074, 0.032);
+      break;
+    case 'next':
+      stroke([-0.09, 0], [0.09, 0]);
+      stroke([0.01, 0.08], [0.09, 0], [0.01, -0.08]);
+  }
+}
+
+// Attachment points sit on the backs of the mechanisms in bench space.
+function outletAt(kind: Operation['kind'], exit: Exit, lateral: number) {
+  switch (kind) {
+    case 'branch':
+      if (exit.kind === 'true' || exit.kind === 'false') return v(exit.kind === 'true' ? -0.4 : 0.4, 1.364, -0.015);
+      break;
+    case 'await': return v(lateral, 1.454, -0.047);
+    case 'return': return v(-0.17, 1.384, -0.107);
+    case 'throw': return v(-0.16, 1.114, 0.012);
+    case 'loop': return v(lateral, 1.234, 0.05);
+    case 'unknown': return v(0, 1.184, -0.163);
+  }
+  return v(lateral, 0.81, -0.34);
+}
+
+// Fan out only the real terminal station. If it has scrolled out of the three
+// visible bays, leave the door unconnected instead of attributing its exit to
+// the selected operation. An empty block still has its own selectable doors.
+function connectExits(p: T.Group, terminal: T.Group, outlets: { gate: T.Group; exit: Exit }[]) {
+  terminal.updateMatrix();
+  for (const [index, { gate, exit }] of outlets.entries()) {
+    const link = group(p);
+    link.name = 'function-exit-pipe';
+    link.userData = { from: terminal.userData.operationId, ...exit };
+    const tint = outputs[exit.kind][1];
+    const lateral = (index - (outlets.length - 1) / 2) * 0.34;
+    const start = outletAt(terminal.userData.kind, exit, lateral).applyMatrix4(terminal.matrix);
+    const end = gate.position.clone().add(v(0, socketHeight, 0.19));
+    const crossed = terminal.userData.kind === 'branch' && Math.sign(start.x - terminal.position.x) !== Math.sign(end.x);
+    const height = crossed && exit.kind === 'false' ? 1.373 : 1.592;
+    const rise = v(start.x, height, -2.196);
+    const across = v(end.x, height, -2.682);
+    const foot = v(start.x, start.y, -2.116);
+    shaft(link, brass, [start, foot, rise, across, end], 0.054);
+    for (const joint of [start, end]) ball(link, brassLight, joint.x, joint.y, joint.z, 0.072);
+    const halfWidth = Math.min(0.069, 0.073 / rise.distanceTo(across));
+    const at = (distance: number) => rise.clone().lerp(across, distance);
+    for (const t of [0.12, 0.88]) {
+      beam(link, iron, at(t - halfWidth), at(t + halfWidth), 0.083);
+      beam(link, brassLight, at(t - halfWidth / 2), at(t + halfWidth / 2), 0.09);
+    }
+    beam(link, tint, at(0.12 + halfWidth), at(0.88 - halfWidth), 0.067);
+    joinery(link);
+  }
+}
+
 function gates(p: T.Group, exits: Block['exits'], blocks: Block[]) {
+  const outlets: { gate: T.Group; exit: Exit }[] = [];
   const shown = exits.length > 4 ? exits.slice(0, 3) : exits;
   const slots = exits.length > 4 ? 4 : shown.length;
   const spacing = slots < 4 ? 1.43 : 1.23;
@@ -395,6 +533,10 @@ function gates(p: T.Group, exits: Block['exits'], blocks: Block[]) {
     box(gate, oak, 0, 0.2, 0.045, width * 0.76, 0.095, 0.055);
     port(gate, width * 0.25, 1.02, 0.062, 0.053);
     const destination = blocks.findIndex(block => block.id === exit.to);
+    if (destination >= 0) {
+      outlets.push({ gate, exit });
+      exitValve(gate, exit.kind, tint);
+    }
     plaque(gate, destination < 0 ? label : label + ' → ' + (destination + 1), 1.9, 0.21, width * 0.85, 0.216, '#302119');
     for (const y of [1.783, 2.017]) box(gate, brass, 0, y, 0.236, width * 0.86, 0.018, 0.018);
     joinery(gate);
@@ -414,6 +556,7 @@ function gates(p: T.Group, exits: Block['exits'], blocks: Block[]) {
     sill.position.set(0.32, 1.2, 0.19);
     joinery(end);
   }
+  return outlets;
 }
 
 export function pickWorkshop(root: T.Group, ray: T.Raycaster, ...occluders: T.Object3D[]):
@@ -445,7 +588,7 @@ export function functionRoom(parent: T.Group, definition: Definition, blockIndex
   const requested = Number.isFinite(selectedOperationIndex) ? Math.trunc(selectedOperationIndex) : 0;
   const selected = Math.max(0, Math.min(requested, block.operations.length - 1));
   shell(architecture, declarationSign(definition), blockIndex, selected, block.operations.length);
-  gates(parent, block.exits, definition.blocks);
+  const outlets = gates(parent, block.exits, definition.blocks);
   let previous: T.Group | undefined;
   for (let index = Math.max(0, selected - 1); index <= selected + 1 && index < block.operations.length; index++) {
     const operation = block.operations[index]!;
@@ -454,4 +597,6 @@ export function functionRoom(parent: T.Group, definition: Definition, blockIndex
     if (previous) sequence(parent, previous, bench);
     previous = bench;
   }
+  if (previous && previous.userData.operationIndex === block.operations.length - 1)
+    connectExits(parent, previous, outlets);
 }

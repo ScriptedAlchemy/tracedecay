@@ -1,8 +1,8 @@
 import * as T from 'three';
 import { loadBuilding } from './loadBuilding.testHelper.ts';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { functionRoom, operationBench, operationNames, pickWorkshop } from './functionRoom.ts';
-import { dispose } from './models.ts';
+import { functionRoom, machinery, operationBench, operationNames, pickWorkshop } from './functionRoom.ts';
+import { batch, dispose } from './models.ts';
 import type { Block, Definition, Operation } from './program.ts';
 import { sharedSurface } from './surfaces.ts';
 
@@ -84,6 +84,23 @@ function watchPlaques() {
 }
 
 describe('function workshop', () => {
+  it('can mount each mechanism without a bench, source text, or recording decoration', () => {
+    const labels = watchPlaques();
+    for (const [index, kind] of kinds.entries()) {
+      const mount = new T.Group();
+      machinery(mount, kind, operation(kind, index));
+      batch(mount);
+      const bounds = new T.Box3().setFromObject(mount);
+      expect(bounds.max.y).toBeGreaterThan(0.4);
+      expect(bounds.max.y).toBeLessThan(0.85);
+      expect(Math.max(-bounds.min.x, bounds.max.x)).toBeLessThan(0.57);
+      expect(mount.getObjectByName('function-operation')).toBeUndefined();
+      expect(cyanTokenCount(mount)).toBe(0);
+      dispose(mount);
+    }
+    expect(labels()).toEqual([]);
+  });
+
   it('picks the turned side benches, center mechanism and exit plaques through the mounted workshop', async () => {
     const shell = await loadBuilding('workshop');
     watchPlaques();
@@ -107,8 +124,13 @@ describe('function workshop', () => {
       expect(click(-1.56, .46, -1.29)).toEqual({ operationId: 'step-7' });
       expect(click(0, 1.32, -1.12)).toEqual({ operationId: 'step-16' });
       expect(click(1.56, .46, -1.29)).toEqual({ operationId: 'step-9' });
-      expect(click(-.715, 1.9, -2.955)).toEqual(branches[0]);
-      expect(click(.715, 1.9, -2.955)).toEqual(branches[1]);
+      for (const distance of [0, 1, 2, 3]) {
+        camera.position.z = 5.55 - distance;
+        camera.lookAt(0, 181.05, -1.5);
+        camera.updateMatrixWorld();
+        expect(click(-.715, 1.9, -2.955)).toEqual(branches[0]);
+        expect(click(.715, 1.9, -2.955)).toEqual(branches[1]);
+      }
     }
     dispose(room);
     dispose(shell);
@@ -153,9 +175,81 @@ describe('function workshop', () => {
     ], branches, undefined, 1);
     expect(labels()).toEqual([
       'reserveTable', 'Block 1', '2 / 3', 'True → 2', 'False → 3',
-      'INPUT · L2', 'seat', 'LOCAL READ · L3', 'seat', 'BRANCH · L4', 'seat.taken',
+      '1', 'INPUT · L2', 'seat', '2', 'LOCAL READ · L3', 'seat', '3', 'BRANCH · L4', 'seat.taken',
     ]);
     dispose(room);
+  });
+
+  it('routes both branch sockets to the actual doors from a turned or centered terminal bench', () => {
+    const steps = [operation('read', 0), operation('read', 1), operation('read', 2), operation('branch', 3)];
+    for (const selected of [2, 3]) {
+      const room = makeRoom(steps, branches, undefined, selected);
+      const terminal = room.children.find(part => part.userData.operationId === 'step-3')!;
+      const pipes = room.children.filter(part => part.name === 'function-exit-pipe');
+      const doors = room.children.filter(part => part.name === 'function-exit');
+      expect(pipes.map(pipe => pipe.userData)).toEqual(branches.map(exit => ({ from: 'step-3', ...exit })));
+      for (const [index, pipe] of pipes.entries()) {
+        const solids = solidBounds(pipe as T.Group);
+        const socket = terminal.localToWorld(new T.Vector3(index ? 0.4 : -0.4, 1.364, -0.015));
+        const landing = doors[index]!.localToWorld(new T.Vector3(0, 1.463, 0.19));
+        expect(solids.some(box => box.containsPoint(socket))).toBe(true);
+        expect(solids.some(box => box.containsPoint(landing))).toBe(true);
+        expect(solids.some(box => box.containsPoint(doors[1 - index]!.localToWorld(new T.Vector3(0, 1.463, 0.19))))).toBe(false);
+        expect(new T.Box3().setFromObject(pipe).max.y).toBeLessThan(1.73);
+        const click = ray(doors[index]!.position.x, 1.9, 3, new T.Vector3(0, 0, -1));
+        expect(pickWorkshop(room, click)).toEqual(branches[index]);
+      }
+      dispose(room);
+    }
+    const early = makeRoom(steps, branches, undefined, 1);
+    expect(early.getObjectByName('function-exit-pipe')).toBeUndefined();
+    expect(early.getObjectsByProperty('name', 'function-exit').length).toBe(2);
+    dispose(early);
+  });
+
+  it('retains the source of dispatch, suspension and failure without lighting a recording token', () => {
+    for (const [kind, exits] of [
+      ['return', [{ kind: 'return', to: 'available' }]],
+      ['await', [{ kind: 'resolve', to: 'occupied' }, { kind: 'reject', to: 'available' }]],
+      ['throw', [{ kind: 'throw', to: 'occupied' }]],
+      ['unknown', [{ kind: 'unknown', to: 'occupied' }]],
+    ] as const) {
+      const room = makeRoom([operation(kind, 17)], [...exits]);
+      const routes = room.getObjectsByProperty('name', 'function-exit-pipe');
+      expect(routes.map(route => route.userData)).toEqual(exits.map(exit => ({ from: 'step-17', ...exit })));
+      for (const route of routes) {
+        const fittings = solidBounds(route as T.Group);
+        const mechanism = solidBounds(room.getObjectByName('function-operation') as T.Group)
+          .filter(piece => piece.min.y > 0.884);
+        expect(fittings.some(pipe => mechanism.some(piece => piece.intersectsBox(pipe)))).toBe(true);
+      }
+      expect(cyanTokenCount(room)).toBe(0);
+      dispose(room);
+    }
+  });
+
+  it('uses distinct call fittings for resolved, possible, external and missing targets', () => {
+    const labels = watchPlaques();
+    const call = { ...operation('call', 42), text: 'run(task)' };
+    const designs = new Set<string>();
+    for (const [coupling, facts] of [
+      ['resolved', { binding: 'resolved', target: 'run' }],
+      ['candidate', { binding: 'candidate', target: 'run' }],
+      ['external', { binding: 'unresolved', externalModule: '@pkg/controller' }],
+      ['unresolved', { binding: 'unresolved' }],
+    ] as const) {
+      const room = makeRoom([{ ...call, ...facts }]);
+      expect(room.getObjectByName('call-valve')?.userData.coupling).toBe(coupling);
+      expect(labels().slice(-3)).toEqual(['1', coupling.toUpperCase() + ' CALL · L44', 'run']);
+      expect(pickWorkshop(room, ray(0.3, 1.329, 3, new T.Vector3(0, 0, -1)))).toEqual({ operationId: call.id });
+      expect(room.getObjectByName('function-exit-pipe')).toBeUndefined();
+      designs.add(meshSignature(room.getObjectByName('function-operation')!));
+      dispose(room);
+    }
+    expect(designs.size).toBe(4);
+    const incomplete = makeRoom([{ ...call, binding: 'resolved' }]);
+    expect(incomplete.getObjectByName('call-valve')?.userData.coupling).toBe('unresolved');
+    dispose(incomplete);
   });
 
   it('keeps arguments, defaults, literal contents and opaque expressions off the machinery', () => {
