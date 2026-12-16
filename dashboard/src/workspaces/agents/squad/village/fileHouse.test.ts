@@ -350,3 +350,19 @@ describe('file house cutaway', () => {
     dispose(root);
   });
 });
+
+it('puts one directed native call conduit on visible bays without operation data', () => {
+  captureText();
+  const page = file.definitions.slice(0, 2);
+  const from = page[0]!.id, to = page[1]!.id;
+  const source: SourceFile = { ...file, status: 'partial', nativeCalls: [
+    { source: from, target: to, authority: 'name_resolved' },
+    { source: from, target: to, authority: 'syntax_exact' },
+    { source: from, target: file.definitions[2]!.id, authority: 'name_resolved' },
+  ] };
+  expect(houseEvidence(source, page).links).toEqual([{ from: 0, to: 1, binding: 'resolved' }]);
+  const root = build(page, source);
+  expect(arrows(root)).toBe(1);
+  expect(root.getObjectByName('state-wing')).toBeUndefined();
+  dispose(root);
+});

@@ -217,16 +217,26 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   }
   if (!road) return;
   // Keep short visits readable and long journeys bounded, even with many projects.
-  const duration = Math.min(10500, 1150 + Math.sqrt(total) * 1750 + (course.via ? 1100 : 0));
+  const express = total * 16 > 256;
+  const duration = express ? 10500 : Math.min(10500, 1150 + Math.sqrt(total) * 1750 + (course.via ? 1100 : 0));
+  // A repository can occupy thousands of terraces. Move the first and last
+  // few metres at the same pace on every long trip. Only compress distance
+  // while fully over the road, never at either doorstep or during a key step.
+  function ease(t: number) {
+    return t * t * (3 - 2 * t);
+  }
   return (elapsed: number) => {
     const t = Math.min(1, Math.max(0, elapsed / duration));
-    const at = total * t * t * (3 - 2 * t);
+    const edge = Math.min(t, 1 - t);
+    const middle = Math.max(0, Math.min(1, (t - .25) * 2));
+    const at = express ? 4 * ease(t) + (total - 4) * ease(ease(middle)) : total * ease(t);
     const leg = legs.find(step => step.end > at);
-    if (!leg) return { pose: end, lift: 0, at: total, done: true };
+    if (!leg) return { pose: end, lift: 0, at: total, done: true, express: false };
     const facing = leg.to > leg.from ? 1 : -1;
     const pose: WalkPose = { path: leg.path, distance: leg.from + facing * (at - leg.start),
       facing, side: here.side * Math.max(0, 1 - at * 10) + end.side * Math.max(0, 1 - (total - at) * 10) };
-    const ease = Math.min(1, t * 4, (1 - t) * 4);
-    return { pose, at, done: false, lift: ease * ease * (3 - 2 * ease) * (course.via ? 1 : .78) };
+    const lift = express ? 2 * ease(Math.max(0, Math.min(1, (edge - .05) * 5)))
+      : ease(Math.min(1, edge * 4)) * (course.via ? 1 : .78);
+    return { pose, at, done: false, lift, express };
   };
 }

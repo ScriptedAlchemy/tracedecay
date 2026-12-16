@@ -26,6 +26,10 @@ const definition = z.object({
 const file = z.object({
   path, digest: text, status: z.enum(['analyzed', 'unsupported', 'failed', 'partial']),
   definitions: z.array(definition), limitations: z.array(text),
+  nativeCalls: z.array(z.object({
+    source: text, target: text, line: line.optional(),
+    authority: z.enum(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']),
+  })).max(200).optional(),
   diagnostics: z.array(z.object({ line, message: text, source: text })),
 });
 export const programSchema = z.object({
@@ -40,7 +44,7 @@ export type Operation = z.infer<typeof operation>;
 
 // A verified source directory can name rooms without supplying control flow.
 export type FileView = {
-  file: Pick<SourceFile, 'path' | 'digest'>;
+  file: Pick<SourceFile, 'path' | 'digest' | 'nativeCalls'>;
   definitions: readonly (Pick<Definition, 'id' | 'name' | 'kind' | 'line'> & { owner?: string; blocks?: Block[] })[];
 };
 // A non-file building furnishes the same house shell from its civic plan.
@@ -101,6 +105,7 @@ export async function readProgram(blob: Blob, signal: AbortSignal): Promise<Prog
 export function directoryFor(program: Program, generation?: string) {
   const files = new Map<string, SourceFile>();
   const definitions = new Map<string, { definition: Definition; file: SourceFile }>();
+  const coverage = { withOperations: 0, operations: 0, resolved: 0, candidates: 0, unresolved: 0 };
   const callers = new Map<string, { id: string; block: number; operation: number }[]>();
   for (const file of program.files) {
     if (files.has(file.path)) throw new Error('Duplicate source path.');
@@ -116,15 +121,29 @@ export function directoryFor(program: Program, generation?: string) {
         block.operations.forEach((op, i) => {
           if (operations.has(op.id)) throw new Error('Ambiguous operation address.');
           operations.add(op.id);
-          if (op.kind !== 'call' || !op.target || op.binding !== 'resolved') return;
+          if (op.kind !== 'call') return;
+          if (!op.target || op.binding !== 'resolved') {
+            if (op.target && op.binding === 'candidate') coverage.candidates++;
+            else coverage.unresolved++;
+            return;
+          }
+          coverage.resolved++;
           const sites = callers.get(op.target) ?? [];
           sites.push({ id: definition.id, block: index, operation: i });
           callers.set(op.target, sites);
         });
       });
+      if (operations.size) coverage.withOperations++;
+      coverage.operations += operations.size;
+    }
+    for (const link of file.nativeCalls ?? []) {
+      const from = definitions.get(link.source), to = definitions.get(link.target);
+      if (from?.file !== file || to?.file !== file || from.definition.blocks.length || to.definition.blocks.length ||
+          (link.line !== undefined && (link.line < from.definition.line || link.line > from.definition.endLine)))
+        throw new Error('Unverified native call address.');
     }
   }
-  return { program, files, definitions, callers, generation };
+  return { program, files, definitions, callers, generation, coverage };
 }
 
 const programBytes = 8 * 1024 * 1024;

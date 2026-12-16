@@ -283,8 +283,17 @@ export function Village({
   function streetOwner() {
     const rows = people.filter(r => r.actor.threadId);
     const checkout = survey?.projectCheckout;
+    // A project switch can leave a globally selected resident in the roster
+    // before this project's first survey arrives. Only its host may own it.
+    const project = projectTravel?.currentId || projectWork?.currentActorId;
+    if (project && !checkout && projectWork?.readMap)
+      return rows.find(r => r.actor.id === projectWork?.currentActorId);
     const local = checkout ? rows.filter(({ actor }) =>
       actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch) : rows;
+    // In a standalone resident visit, retain the chosen person's checkout.
+    // A mismatched survey must not turn that visit into a foreign street.
+    if (!project && !local.length)
+      return rows.find(r => r.actor.id === selectedId && r.actor.checkout);
     return local.find(r => r.actor.id === selectedId) ?? local.find(r => r.requests) ??
       local.find(r => r.actor.id === projectWork?.currentActorId) ?? local.find(working) ?? local[0];
   }
@@ -688,7 +697,8 @@ export function Village({
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {loaded && <Suspense fallback={onFoot && <button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} actorsAvailable={actorsAvailable} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+            <CoastalWalk world={loaded} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
+              ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!walking}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} visiting={spot?.item.id} replay={!!replay}

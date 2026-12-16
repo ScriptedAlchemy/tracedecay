@@ -8,8 +8,23 @@ import { indexRecording } from './recording.ts';
 import { bays, FileFront, RoomFloors, type PickDeclaration } from './FileFront.tsx';
 import './Symbols.css';
 
-type Address = { id: string; block: number; operation: number; frame?: number };
+type Address = { id: string; block: number; operation: number; frame?: number; distance?: number };
+// A trip carries addresses only. The source is fetched from the occupied
+// gate and checked again, even on a return journey to the same checkout.
+type Workbench = RoomAddress & {
+  analyzer: string;
+  configuration: string;
+  block?: string;
+  operation?: string;
+  distance?: number;
+};
+export type SymbolTrip = (Workbench | (PlaceHit & Pick<RoomAddress, 'checkoutId' | 'head'>)) & {
+  back: Workbench[];
+};
 type Props = {
+  arrival?: SymbolTrip | undefined;
+  arrived?: (() => void) | undefined;
+  travel?: ((trip: SymbolTrip) => void) | undefined;
   journey?: Journey | undefined;
   resume?: RoomAddress | undefined;
   path?: string | undefined;
@@ -35,11 +50,13 @@ function impactSymbol(file: SourceFile, definition: Definition) {
   return qualifiedName(file, definition);
 }
 
-export function Symbols({ journey, resume, path, workspace, allowLocalIndex, revision, show, pickDefinition, pickStation, inspect, checkoutId, observations, readPlaces }: Props) {
+export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel, path, workspace, allowLocalIndex, revision, show, pickDefinition, pickStation, inspect, checkoutId, observations, readPlaces }: Props) {
   const [model, setModel] = useState<Loading>('ready');
   const [open, toggle] = useState(false);
-  const returning = useRef<RoomAddress | undefined>(undefined);
-  const restored = useRef<RoomAddress | undefined>(undefined);
+  const resume = arrival ?? threadRoom;
+  const [route, setRoute] = useState<Workbench[]>([]);
+  const returning = useRef<RoomAddress | SymbolTrip | undefined>(undefined);
+  const restored = useRef<RoomAddress | SymbolTrip | undefined>(undefined);
   const [directory, load] = useState<ReturnType<typeof directoryFor>>();
   const [trace, record] = useState<ReturnType<typeof indexRecording>>();
   const recording = trace?.recording;
@@ -109,14 +126,23 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     if (!open || !local || !fileHere || !directory || results || (definition && block)) return;
     const definitions = definition ? [definition] : matches.slice(start, start + bays)
       .map(item => directory.definitions.get(item.id)!.definition);
+    if (definition && fileHere === file) {
+      for (const link of file.nativeCalls ?? []) {
+        const peer = link.source === definition.id ? link.target : link.target === definition.id ? link.source : undefined;
+        const neighbor = peer && directory.definitions.get(peer)?.definition;
+        if (neighbor && !definitions.includes(neighbor)) definitions.push(neighbor);
+        if (definitions.length === bays) break;
+      }
+    }
     if (!definitions.length && fileHere.definitions.length) return;
     return { file: fileHere, definitions };
-  }, [open, local, fileHere, directory, results, definition, block, matches, start]);
+  }, [open, local, fileHere, directory, results, definition, file, block, matches, start]);
 
   useLayoutEffect(() => {
     const panel = controls.current;
     if (!open || !panel) return;
-    if (!returning.current) panel.focus({ preventScroll: true });
+    if (!returning.current || ('back' in returning.current && document.activeElement === panel.closest('.td-walk')))
+      panel.focus({ preventScroll: true });
     if (!current) { panel.scrollTop = 0; return; }
     if (frame !== undefined) {
       const player = panel.querySelector<HTMLElement>('.td-symbol-playback');
@@ -132,7 +158,7 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       }
       return;
     }
-    const action = panel.querySelector<HTMLElement>('[data-follow]');
+    const action = panel.querySelector<HTMLElement>('[data-walk-call]') ?? panel.querySelector<HTMLElement>('[data-follow]');
     if (action) {
       const delta = action.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom;
       if (delta > 0) panel.scrollTop += delta + 12;
@@ -174,12 +200,13 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     fail('');
   }
   function clearDirectory() {
+    setRoute([]);
     remember([]);
     load(undefined);
     record(undefined);
     selectSource(undefined);
   }
-  async function openFile(name: string, hit?: PlaceHit, address?: RoomAddress) {
+  async function openFile(name: string, hit?: PlaceHit, address?: RoomAddress | SymbolTrip) {
     if (!readPlaces || !checkoutId || revision === undefined) return;
     const controller = startRequest();
     clearDirectory();
@@ -195,12 +222,29 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       more(30);
       search('');
       const definitions = index.files.get(name)?.definitions;
-      const choices = address ? definitions?.filter(d => d.id === address.definition)
-        : hit && definitions?.filter(d => d.name === hit.name && d.line === hit.line && d.kind === hit.kind);
-      if (hit && choices?.length !== 1) found(undefined);
-      remember(choices?.length === 1 ? [{ id: choices[0]!.id, block: 0, operation: 0 }] : []);
-      if (hit && choices?.length !== 1) search(hit.name);
-      walk(1);
+      const match = address && 'name' in address ? address : hit;
+      const exact = address && 'definition' in address ? address : undefined;
+      const choices = exact ? definitions?.filter(d => d.id === exact.definition)
+        : match && definitions?.filter(d => d.name === match.name && d.line === match.line && d.kind === match.kind);
+      if (match && choices?.length !== 1) {
+        // Search has no declaration ID. Two callbacks can share a name and line.
+        found(undefined);
+        search(match.name);
+        if (address) fail('Choose a declaration. The search result has no unique address in this file.');
+      }
+      const room = choices?.length === 1 ? choices[0] : undefined;
+      const bench = address && 'back' in address && 'definition' in address ? address : undefined;
+      const body = bench?.block ? room?.blocks.findIndex(b => b.id === bench.block) ?? -1 : 0;
+      const station = bench?.operation
+        ? room?.blocks[body]?.operations.findIndex(op => op.id === bench.operation) ?? -1 : 0;
+      if (bench && (!room || body < 0 || station < 0 || bench.analyzer !== index.program.analyzer ||
+          bench.configuration !== index.program.configuration)) {
+        fail('The workbench address changed. Choose a declaration in this file.');
+        return;
+      }
+      remember(room ? [{ id: room.id, block: body, operation: station }] : []);
+      setRoute(bench?.back ?? []);
+      walk(bench?.distance ?? 1);
     } catch (error) {
       if (!controller.signal.aborted)
         fail(error instanceof Error && !(error instanceof SyntaxError) ? error.message.slice(0, 200) : 'File index unavailable.');
@@ -228,14 +272,14 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       finishRequest(controller);
     }
   }
-  // Only a room the operator actually left open can be resumed. Re-read its
-  // revision and content digest through this thread's newly authorized worker.
+  // An explicit walk or a resumed thread can reopen a room only at its gate.
   useEffect(() => {
     if (open || !connected || !resume || restored.current === resume || resume.checkoutId !== checkoutId ||
         resume.head !== revision || resume.path !== path) return;
     returning.current = restored.current = resume;
     toggle(true);
-  }, [open, connected, resume, checkoutId, revision, path]);
+    if (arrival) arrived?.();
+  }, [open, connected, resume, checkoutId, revision, path, arrival, arrived]);
   useEffect(() => {
     if (!open || !live || !journey || !checkoutId || revision === undefined || !file || !definition) return;
     journey.place({ path: file.path, checkoutId, head: revision, digest: file.digest, definition: definition.id });
@@ -249,7 +293,11 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       found(undefined);
       setTerm('');
     }
-    if (open && connected && path) void openFile(path, undefined, returning.current);
+    if (open && connected && path) {
+      const address = returning.current;
+      void openFile(path, undefined, address?.path === path && address.checkoutId === checkoutId &&
+        address.head === revision ? address : undefined);
+    }
     return () => pending.current?.abort();
   }, [open, path, checkoutId, revision, readPlaces, connected, offline]);
   function close() {
@@ -321,7 +369,12 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
   function enter(id: string, block = 0, operation = 0, replace = false) {
     if (!directory?.definitions.has(id)) return;
     walk(1);
-    remember(items => [...(replace ? items.slice(0, -1) : items), { id, block, operation }]);
+    remember(items => {
+      const previous = items.at(-1);
+      const trail = items.slice(0, -1);
+      if (!replace && previous) trail.push({ ...previous, distance });
+      return [...trail, { id, block, operation }];
+    });
   }
   function chooseStation(x: number, y: number) {
     if (!block || !current || !definition || frame !== undefined) return;
@@ -349,13 +402,40 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
     const address = { id: entry.definition, block, operation, frame: index };
     remember(items => [...(frame === undefined ? items : items.slice(0, -1)), address]);
   }
+  function depart(trip: SymbolTrip) {
+    if (!travel) return;
+    close();
+    travel(trip);
+  }
   function back() {
     if (!current) return close();
+    const caller = route.at(-1);
+    if (history.length === 1 && travel && caller)
+      return depart({ ...caller, back: route.slice(0, -1) });
     if (history.length === 1) journey?.place(undefined);
+    walk(history.at(-2)?.distance ?? 1);
     remember(items => items.slice(0, -1));
   }
   const target = operation?.target && directory?.definitions.get(operation.target);
+  const origin = travel && live && checkoutId && revision !== undefined && frame === undefined && program &&
+    { checkoutId, head: revision, analyzer: program.analyzer, configuration: program.configuration };
+  function station(address: Address | undefined): Workbench | undefined {
+    if (!origin || !address || address.frame !== undefined) return;
+    const item = directory?.definitions.get(address.id);
+    if (!item) return;
+    const body = item.definition.blocks[address.block];
+    const op = body?.operations[address.operation];
+    return { ...origin, path: item.file.path, digest: item.file.digest, definition: address.id,
+      ...(body && { block: body.id }), ...(op && { operation: op.id }),
+      distance: address === current ? distance : address.distance ?? 1 };
+  }
+  function transfer(to: Workbench, from?: Address) {
+    const caller = station(from);
+    depart({ ...to, back: caller && caller.path === path ? [...route, caller].slice(-32) : route });
+  }
+  const remote = file && file.path !== path && station(current);
   const callers = definition && directory?.callers.get(definition.id);
+  const links = file?.nativeCalls?.filter(link => link.source === definition?.id || link.target === definition?.id);
   const addressFile = current ? file : local && !results ? fileHere : undefined;
   const sameHead = !!revision && program?.revision === revision;
   const playback = recording && <div className="td-symbol-playback">
@@ -391,7 +471,9 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
       remember([]);
       toggle(true);
     }}>{door ? 'Enter building' : 'Symbols'}</button>
-    {house && !current && model === 'ready' && <FileFront house={house} pickDefinition={pickDefinition} choose={enter} />}
+    {house && (!current || (!!links?.length && file === fileHere)) && model === 'ready' &&
+      <FileFront house={house} pickDefinition={pickDefinition}
+        choose={(id, body, op) => { if (id !== current?.id) enter(id, body, op); }} />}
     {open && block && pickStation && model === 'ready' && frame === undefined &&
       <div className="td-file-front td-workshop-floor" aria-hidden="true"
         onClick={event => chooseStation(event.clientX, event.clientY)} />}
@@ -418,7 +500,12 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         </span>}
       </header>
       {model === 'loading' && <small role="status">Opening the building…</small>}
-      {model === 'unavailable' && <small role="alert">Building model unavailable. You can still use the directory.</small>}
+      {remote && definition ? <>
+        <small>Reading source away from its building.</small>
+        <button type="button" disabled={busy} onClick={() => transfer(remote, history.at(-2))}>
+          Walk to {definition.name} in {remote.path}
+        </button>
+      </> : model === 'unavailable' && <small role="alert">Building model unavailable. You can still use the directory.</small>}
       {error && <p role="alert">{error}</p>}
       {busy && <p role="status">{connected ? 'Reading source index…' : 'Reading local file…'}</p>}
       {!current && <>
@@ -451,6 +538,10 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
             onClick={() => void openFile(fileHere.path)}>Refresh file</button>}
           <details><summary>Coverage and boundaries</summary>
             <p>{directory.files.size} {directory.files.size === 1 ? 'file' : 'files'} · {directory.definitions.size} {directory.definitions.size === 1 ? 'definition' : 'definitions'} · {program.analyzer}</p>
+            <p>Loaded index only · {directory.coverage.withOperations} of {directory.definitions.size} definitions with operations · {directory.coverage.operations} operations</p>
+            <p>Operation calls · {directory.coverage.resolved} resolved · {directory.coverage.candidates} possible · {directory.coverage.unresolved} unresolved</p>
+            {!!fileHere?.nativeCalls?.length && <p>{fileHere.nativeCalls.length} native static call links in this file</p>}
+            {fileHere?.limitations.map((reason, i) => <p key={i}>{reason}</p>)}
             <p>{program.configuration}</p>
             {program.limitations.map((reason, i) => <p key={i}>{reason}</p>)}
             {(['unsupported', 'partial', 'failed'] as const).map(status => {
@@ -480,6 +571,9 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
               <button type="button" disabled={busy} onClick={() => void openFile(hit.path, hit)}>
                 {hit.name} <small>{hit.path} · {hit.kind} · L{hit.line}</small>
               </button>
+              {travel && checkoutId && revision !== undefined && hit.path !== path &&
+                <button type="button" disabled={busy} aria-label={'Walk to ' + hit.name + ' in ' + hit.path}
+                  onClick={() => depart({ ...hit, checkoutId, head: revision, back: [] })}>Walk to building</button>}
             </li>)}</ul>
             {results.next !== null && <button type="button" disabled={busy}
               onClick={() => void find(results.next!)}>More results</button>}
@@ -494,6 +588,16 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         <small>{definition.owner && definition.owner + ' · '}{definition.kind}{definition.exported ? ' · Exported' : ''}</small>
         {definition.ownerExported && <small>Exported owner · {definition.visibility ?? 'Member visibility unknown'}</small>}
         <p>{file.path} · L{definition.line}–{definition.endLine}</p>
+        {program && <details>
+          <summary>Source address</summary>
+          <small>{program.analyzer} · {program.configuration}</small>
+          <code>Revision {program.revision ?? 'unknown'}</code>
+          <code>File digest {file.digest}</code>
+          <code>Declaration {definition.id}</code>
+          {block && <code>Block {block.id}</code>}
+          {operation && <code>Operation {operation.id}</code>}
+          <small>A declaration address may persist across edits. The digest identifies the file contents.</small>
+        </details>}
         {live && checkoutId && <>
           <code>{qualifiedName(file, definition)}</code>
           <small>Checkout {checkoutId.slice(0, 6)}</small>
@@ -515,6 +619,20 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
         </details>}
         {definition.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
         {!block && <p>Declaration only · No operation interior is available.</p>}
+        {!!links?.length && <section aria-label="Native call links">
+          <strong>Static calls in this file</strong>
+          <small>Brass pipes link visible declarations. These links do not show execution or statement order.</small>
+          {links.slice(0, limit).map((link, i) => {
+            const outgoing = link.source === definition.id;
+            const peer = directory!.definitions.get(outgoing ? link.target : link.source)!.definition;
+            return <button type="button" key={i} disabled={peer === definition} onClick={() => enter(peer.id)}>
+              {peer === definition ? 'Recursive call' : (outgoing ? 'Calls ' : 'Called by ') +
+                [peer.owner, peer.name].filter(Boolean).join('.') + ' · L' + peer.line}
+              <small>{link.authority}{link.line && ' · Call at L' + link.line}</small>
+            </button>;
+          })}
+          {links.length > limit && <button type="button" onClick={() => more(limit + 30)}>More call links</button>}
+        </section>}
         {block && <>
         <label>Block<select value={current.block} onChange={e => enter(current.id, Number(e.target.value), 0, true)}>
           {definition.blocks.map((b, i) => <option key={b.id} value={i}>{i + 1} · {b.operations[0]?.kind ?? 'Exit'}</option>)}
@@ -533,9 +651,14 @@ export function Symbols({ journey, resume, path, workspace, allowLocalIndex, rev
           {operation?.binding && <small>Binding · {operation.binding}
             {operation.binding === 'candidate' && ' · Overrides not enumerated'}
             {operation.externalModule && ' · External module ' + operation.externalModule}</small>}
+          {operation?.target && !target && <small>Target outside the loaded index.</small>}
           {target && <button type="button" data-follow="" onClick={() => enter(target.definition.id)}>
             {operation?.binding === 'candidate' ? 'Inspect candidate' : 'Follow'} {target.definition.name}
           </button>}
+          {origin && file.path === path && target && target.file.path !== path && operation?.binding === 'resolved' &&
+            <button type="button" data-walk-call="" disabled={busy} onClick={() => transfer({
+              ...origin, path: target.file.path, digest: target.file.digest, definition: target.definition.id,
+            }, current)}>Walk to {target.definition.name} in {target.file.path}</button>}
           {block.exits.map((exit, i) => {
             const next = definition.blocks.findIndex(b => b.id === exit.to);
             return <button type="button" key={i} onClick={() => enter(current.id, next, 0, true)}>{exit.kind} → block {next + 1}</button>;

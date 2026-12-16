@@ -185,3 +185,33 @@ it('walks from the cleared project street to the newly verified gate or back to 
   expect(square(0).pose.path).toBe(from.path);
   expect(square(Infinity).pose).toMatchObject({ path: 'hall', distance: 0 });
 });
+
+it('compresses only the elevated middle of long journeys, regardless of repository size', () => {
+  const long = (row: number) => {
+    const entry = { ...root.entries[0]!, parcel: row * surveySize };
+    const route = districtRoute(districtPlaces([], { ...root, entries: [entry] })[0]!);
+    const origin = { path: route.path, distance: 0, side: 0, facing: 1 as const };
+    return { route, trip: walkCourse(origin, [route], { to: route.path })! };
+  };
+  const near = long(0);
+  expect(near.trip(800).express).toBe(false);
+  expect(near.trip(800).lift).toBeLessThan(1);
+  const first = long(10), far = long(20000);
+  for (const { route, trip } of [first, far]) {
+    expect(trip(0)).toMatchObject({ lift: 0, at: 0, express: true });
+    expect(trip(500).at * 16).toBeLessThan(.5);
+    expect(trip(500).lift).toBe(0);
+    expect(trip(5250).lift).toBe(2);
+    expect(trip(5250).at).toBeCloseTo(route.length / 2, 6);
+    expect(trip(10000).lift).toBe(0);
+    expect((route.length - trip(10000).at) * 16).toBeLessThan(.5);
+    expect(trip(Infinity)).toMatchObject({ lift: 0, done: true, express: false,
+      pose: { path: route.path, distance: route.length, side: 0, facing: 1 } });
+    expect(trip(10500)).toEqual(trip(Infinity));
+  }
+  for (let ms = 0; ms < 2625; ms += 50) {
+    expect(first.trip(ms).at).toBeCloseTo(far.trip(ms).at, 6);
+    expect(first.route.length - first.trip(10500 - ms).at)
+      .toBeCloseTo(far.route.length - far.trip(10500 - ms).at, 6);
+  }
+});

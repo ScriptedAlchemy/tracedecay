@@ -6,7 +6,7 @@ import type { Definition, SourceFile } from './program.ts';
  */
 export type RoomSource = Pick<Definition, 'id' | 'name' | 'kind' | 'line'> & { owner?: string } &
   Partial<Pick<Definition, 'endLine' | 'visibility' | 'exported' | 'blocks' | 'limitations'>>;
-export type HouseSource = Pick<SourceFile, 'path'> & Partial<Pick<SourceFile, 'definitions' | 'diagnostics'>>;
+export type HouseSource = Pick<SourceFile, 'path'> & Partial<Pick<SourceFile, 'definitions' | 'diagnostics' | 'nativeCalls'>>;
 
 // Everything the file cutaway draws besides its signs comes from this
 // derivation. Each fact names analyzer output that supports it; names, line
@@ -88,6 +88,11 @@ export function houseEvidence(file: HouseSource, shown: readonly RoomSource[]): 
   const index = new Map(shown.map((definition, i) => [definition.id, i]));
   const inFile = file.definitions && new Set(file.definitions.map(definition => definition.id));
   const links = new Map<string, RoomLink>();
+  for (const link of file.nativeCalls ?? []) {
+    const from = index.get(link.source), to = index.get(link.target);
+    if (from !== undefined && to !== undefined && from !== to)
+      links.set(from + '>' + to + ':resolved', { from, to, binding: 'resolved' });
+  }
   const ports = new Map<string, Set<number>>();
   const state = new Map<string, StateDrawer>();
   const rooms = shown.map((definition, i): RoomFacts => {

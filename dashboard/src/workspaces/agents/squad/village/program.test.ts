@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { directoryFor, readPlace, readProgram } from './program.ts';
+import { directoryFor, programSchema, readPlace, readProgram } from './program.ts';
 
 it('checks large CLI exports across stream chunks and rejects duplicate or missing records', async () => {
   const header = JSON.stringify({ format: 'bramblewick.program/1', analyzer: 'test', revision: 'rev',
@@ -33,4 +33,22 @@ it('checks a compressed program before opening it and bounds the inflated bytes'
   await expect(read(raw, { checkoutId: 'foreign' })).rejects.toThrow(/verified/);
   await expect(read(raw, { next: 42000 })).rejects.toThrow(/Incomplete/);
   await expect(read('x'.repeat(8 * 1024 * 1024 + 1))).rejects.toThrow(/size limit/);
+});
+
+it('rejects native links outside the verified file, caller span, static authorities or link budget', () => {
+  const declaration = { name: 'run', owner: '', kind: 'function', line: 1, endLine: 3,
+    exported: false, blocks: [], limitations: [] };
+  const file = { digest: 'd', status: 'partial', diagnostics: [], limitations: [] };
+  const link = { source: 'a', target: 'b', authority: 'syntax_exact', line: 2 };
+  const load = (nativeCalls: unknown[]) => directoryFor(programSchema.parse({
+    format: 'bramblewick.program/1', analyzer: 'test', revision: 'rev', dirty: false, configuration: 'native',
+    limitations: [], files: [
+      { ...file, path: 'other.py', definitions: [{ ...declaration, id: 'external' }] },
+      { ...file, path: 'main.py', definitions: [{ ...declaration, id: 'a' }, { ...declaration, id: 'b' }], nativeCalls },
+    ],
+  }));
+  expect(load([link]).definitions.size).toBe(3);
+  for (const change of [{ source: 'missing' }, { target: 'external' }, { line: 4 }, { authority: 'dynamic_observed' }])
+    expect(() => load([{ ...link, ...change }])).toThrow();
+  expect(() => load(Array(201).fill(link))).toThrow();
 });

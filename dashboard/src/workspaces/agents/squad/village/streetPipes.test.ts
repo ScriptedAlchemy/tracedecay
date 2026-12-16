@@ -174,3 +174,41 @@ it('joins real lamp rails to inlaid gate runs without obstructing the turn, thre
     }
   }
 });
+
+it('maps the visible graph from the square and inspects a single directed link without replaying activity', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey([0]);
+  const sites = places(0);
+  const [lib, main] = sites as [DistrictSite, DistrictSite];
+  const overview = { center: gate(lib), radius: 36 };
+  street.update(sites, routes);
+  street.focus(gate(lib), 'hall', overview);
+  expect(keys(scene)).toEqual(sites.map(site => site.key).sort());
+  expect(street.trace(0, false)).toBe(false);
+  const pair = routes.find(r => r.from === 'lib' && r.to === 'main.ts')!;
+  expect(pair.origins).toEqual(['main.ts', 'lib']);
+  for (const site of [main, lib]) {
+    street.update(sites, [{ ...pair, traceFrom: site.label }]);
+    street.focus(gate(lib), lib.key);
+    expect(keys(scene)).toEqual([main.key, lib.key].sort());
+    expect(street.trace(0, false)).toBe(true);
+    const preview = scene.getObjectByName('pipe-inspection')!;
+    const beads = preview.children[0] as T.InstancedMesh;
+    const matrix = new T.Matrix4();
+    const point = () => { beads.getMatrixAt(0, matrix); return v().setFromMatrixPosition(matrix); };
+    const start = point();
+    expect(start.distanceTo(gate(site))).toBeLessThan(.06);
+    expect(street.trace(600, false)).toBe(true);
+    expect(start.distanceTo(point())).toBeGreaterThan(1);
+    expect(street.trace(6600, false)).toBe(false);
+    expect(preview.visible).toBe(false);
+  }
+  street.update(sites, [{ ...pair, traceFrom: main.label }]);
+  street.focus(gate(lib), main.key);
+  expect(street.trace(0, true)).toBe(false);
+  expect(street.trace(50, false)).toBe(false);
+  street.update(sites, []);
+  street.focus(gate(lib), main.key);
+  expect(scene.getObjectByName('pipe-inspection')).toBeUndefined();
+  expect(keys(scene)).toEqual([]);
+});

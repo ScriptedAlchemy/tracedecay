@@ -44,6 +44,13 @@ export function departingLane(site: DistrictSite): DistrictSite {
 }
 
 export const surveySize = 12;
+// Older readers issue page-local ordinals. New readers reserve a stable
+// lot for every authorized path, including a folder before it is entered.
+function address(entry: RepositoryEntry, fallback: number) {
+  const slot = entry.parcel;
+  return slot !== undefined && Number.isSafeInteger(slot) && slot >= 0 ? slot : fallback;
+}
+
 const parcelX = (slot: number) => firstParcel - parcelSpacing * Math.floor(slot % surveySize / 2);
 
 // Vary opposing front gardens independently. Their positions depend on the
@@ -84,7 +91,7 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   }
   if (census) {
     const add = (entry: RepositoryEntry, slot: number) =>
-      place(slot, JSON.stringify(['path', census.checkoutId, entry.path]), entry.path, { entry });
+      place(address(entry, slot), JSON.stringify(['path', census.checkoutId, entry.path]), entry.path, { entry });
     census.entries.forEach((entry, i) => add(entry, offset + i));
     for (const entry of census.largest) {
       const slot = entry.ordinal;
@@ -113,7 +120,7 @@ export function regionStreet(project: TravelPlace, checkoutId: string, entries: 
   // Survey pages are a transport boundary. Fill the next vacant doorstep
   // in this project's lane before continuing on its next reserved terrace.
   return entries.map((entry, index) => {
-    const slot = occupied + index;
+    const slot = address(entry, occupied + index);
     const row = firstRow + Math.floor(slot / surveySize) * projectCount;
     const lane = firstLane + laneSpacing * (2 * row + 1);
     return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
@@ -230,6 +237,17 @@ export function frameWalk(camera: PerspectiveCamera, ground: ReturnType<typeof c
       mix(z, trackZ, inward));
     camera.lookAt(front.lerp(at.clone().setY(at.y + .9), inward));
     camera.fov = mix(fov, camera.aspect < .85 ? 69 : 56, rise);
+    // Continue lifting the same lens into a north-up tracking shot during
+    // fast travel. Constrain the horizontal footprint to the streamed ground,
+    // including a wide window at the last parcel on the western edge.
+    if (lift > 1) {
+      const high = MathUtils.smoothstep(lift, 1, 2);
+      const height = 34;
+      camera.position.lerp(at.clone().add(new Vector3(0, height, 3)), high);
+      camera.lookAt(at.clone().setY(at.y + .9));
+      const halfSpan = Math.min(20, 17 / camera.aspect);
+      camera.fov = mix(camera.fov, MathUtils.radToDeg(2 * Math.atan(halfSpan / height)), high);
+    }
   }
   camera.updateProjectionMatrix();
 }

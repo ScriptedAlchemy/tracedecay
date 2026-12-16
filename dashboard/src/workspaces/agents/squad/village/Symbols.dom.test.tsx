@@ -84,6 +84,8 @@ it('keeps the inspected path and revision in the heading through a cross-file ca
     readPlaces={async () => placePage(index)} show={vi.fn()} />);
   fireEvent.click(button('Enter building'));
   const main = await screen.findByRole('button', { name: /^main src/ });
+  expect(screen.getByText(/Loaded index only/).textContent).toContain('1 of 2 definitions with operations · 2 operations');
+  expect(screen.getByText(/Operation calls/).textContent).toContain('1 resolved · 0 possible · 0 unresolved');
   function expectAddress(path: string) {
     const header = container.querySelector('header')!;
     expect(header.textContent).toContain(path);
@@ -443,4 +445,79 @@ it('acts only on visible stations and outgoing gates in the current block', asyn
   fireEvent.click(button('Back'));
   expect(container.querySelector('.td-workshop-floor')).toBeNull();
   expect(show.mock.lastCall?.[0].file.path).toBe(file.path);
+});
+
+it('never applies a workbench to a different gate, revision, analysis or operation', async () => {
+  const show = vi.fn();
+  const readPlaces = vi.fn(async () => placePage(program));
+  const bench = { ...file, ...address, ...metadata, definition: 'main', block: 'entry', operation: 'finish', back: [] };
+  const props = { checkoutId: address.checkoutId, revision: address.head, readPlaces, show };
+  const view = render(<Symbols {...props} path="other.ts" arrival={bench} />);
+  expect(readPlaces).not.toHaveBeenCalled();
+  view.rerender(<Symbols {...props} path={file.path} arrival={{ ...bench, head: 'old' }} />);
+  expect(readPlaces).not.toHaveBeenCalled();
+  for (const changed of [{ analyzer: 'old' }, { configuration: 'different' }, { block: 'gone' },
+    { operation: 'missing' }, { definition: 'missing' }, { digest: 'different' }]) {
+    view.rerender(<Symbols {...props} path={file.path} arrival={{ ...bench, ...changed }} />);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/changed/);
+    expect(show.mock.calls.some(([view]) => view?.definition)).toBe(false);
+    fireEvent.click(button('Street'));
+  }
+});
+
+it('requires a choice on arrival for two search hits with the same name, line and kind', async () => {
+  const show = vi.fn();
+  const source = program.files[0]!;
+  const main = source.definitions[0]!;
+  const index = { ...program, files: [{ ...source, definitions: [main, { ...main, id: 'other', owner: 'other' }] }] };
+  const arrival = { ...address, ...file, name: main.name, kind: main.kind, line: main.line, back: [] };
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={async () => placePage(index)} show={show} arrival={arrival} />);
+  expect((await screen.findByRole('alert')).textContent).toContain('no unique address');
+  expect(show.mock.calls.some(([view]) => view?.definition)).toBe(false);
+  fireEvent.click(button(/^other.main src/));
+  expect(show.mock.lastCall?.[0].definition.id).toBe('other');
+});
+
+it('can walk from a remote source preview without losing the originating call or its distance', async () => {
+  const source = program.files[0]!;
+  const dependency = { ...source, path: 'lib/fold.ts', definitions: [source.definitions[1]!] };
+  const index = { ...program, files: [{ ...source, definitions: [source.definitions[0]!] }, dependency] };
+  const travel = vi.fn();
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={async () => placePage(index)} show={vi.fn()} travel={travel} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button(/Step closer/));
+  fireEvent.click(button('Follow nested'));
+  expect(screen.getByText(/Reading source away/)).toBeTruthy();
+  expect(travel).not.toHaveBeenCalled();
+  fireEvent.click(button('Walk to nested in lib/fold.ts'));
+  expect(travel).toHaveBeenCalledWith(expect.objectContaining({
+    ...address, path: dependency.path, digest: dependency.digest, definition: 'child', block: 'nested-entry',
+    back: [expect.objectContaining({ ...file, definition: 'main', block: 'entry', operation: 'dispatch', distance: 1.5 })],
+  }));
+});
+
+it('links native declarations in the same building and follows static callers without inventing operations', async () => {
+  const show = vi.fn();
+  const base = program.files[0]!;
+  const source: Program = { ...program, files: [{ ...base, path: 'routes.py', status: 'partial',
+    definitions: base.definitions.map(d => ({ ...d, blocks: [] })),
+    nativeCalls: [{ source: 'main', target: 'child', authority: 'name_resolved', line: 3 }] }] };
+  const view = render(<Symbols path="routes.py" pickDefinition={() => 'child'} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={async () => placePage(source)} show={show} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main routes/ }));
+  expect(screen.getByText(/Declaration only/)).toBeTruthy();
+  expect(show.mock.lastCall?.[0]).toMatchObject({ definitions: [{ id: 'main' }, { id: 'child' }] });
+  fireEvent.click(button(/Calls main.nested.*name_resolved.*Call at L3/));
+  expect(show.mock.lastCall?.[0]).toMatchObject({ definitions: [{ id: 'child' }, { id: 'main' }] });
+  expect(button(/Called by main/)).toBeTruthy();
+  expect(screen.queryByLabelText('Block')).toBeNull();
+  fireEvent.click(button('Back'));
+  expect(button(/Calls main.nested/)).toBeTruthy();
+  fireEvent.click(view.container.querySelector('.td-file-front')!);
+  expect(button(/Called by main/)).toBeTruthy();
+  expect(show.mock.calls.some(([room]) => room?.definition)).toBe(false);
 });

@@ -20,6 +20,9 @@ export interface WorldRoute {
   readonly edges: readonly GraphEdge[];
   /** Visible owners of import sources. The sorted street endpoints have no direction. */
   readonly importers: ReadonlySet<string>;
+  /** Resolved source plots for all supported relationships, including non-imports. */
+  readonly origins?: readonly string[];
+  readonly traceFrom?: string;
   readonly direct: number;
   readonly inferred: number;
   readonly traversals: number;
@@ -130,7 +133,7 @@ export function worldMap(
     if (prior && JSON.stringify(prior) !== JSON.stringify(edge)) invalidEdges.add(edge.id);
     edges.set(edge.id, edge);
   }
-  const routes = new Map<string, { from: string; to: string; edges: GraphEdge[]; importers: Set<string>; direct: number; inferred: number }>();
+  const routes = new Map<string, { from: string; to: string; edges: GraphEdge[]; importers: Set<string>; origins: string[]; direct: number; inferred: number }>();
   const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'module_resolved']);
   const admitted: GraphEdge[] = [];
   for (const [id, edge] of edges) {
@@ -142,8 +145,9 @@ export function worldMap(
     if (from === to) continue;
     const key = pair(from, to);
     const route = routes.get(key) ?? { from: [from, to].sort(pathOrder)[0]!, to: [from, to].sort(pathOrder)[1]!,
-      edges: [], importers: new Set<string>(), direct: 0, inferred: 0 };
+      edges: [], importers: new Set<string>(), origins: [], direct: 0, inferred: 0 };
     route.edges.push(edge);
+    if (!route.origins.includes(from)) route.origins.push(from);
     if (edge.kind === 'imports') route.importers.add(from);
     routes.set(key, route);
   }

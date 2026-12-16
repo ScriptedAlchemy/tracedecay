@@ -1,4 +1,6 @@
 import type { Group } from 'three';
+import type { RepositoryEntry } from '../model.ts';
+import { folderLandmark } from './estateLayout.ts';
 import { archedPanel } from './architecturalProfiles.ts';
 import type { BuildingProfile } from './buildingProfile.ts';
 import { ball, box, disc, group, point, tau } from './models.ts';
@@ -170,4 +172,101 @@ export function buildingCharacter(parent: Group, profile: BuildingProfile | unde
   } else if (profile && (classes || methods || profile.awaits)) cupola(bay, width, eave, tile, profile);
   else gable(bay, width, eave, tile, types ? Math.min(4, 1 + Math.ceil(growth(types) / 2)) : 0);
   if (profile) roofWorks(parent, -side, profile, tile);
+}
+
+type Landmark = ReturnType<typeof folderLandmark>;
+const roofs: Record<Landmark['role'], string> = {
+  source: '#236572', tests: '#374984', docs: '#b54428',
+  config: '#86435a', assets: '#128270', generated: '#793832',
+};
+
+// These are architectural conventions. Code operations belong to an analyzed
+// file, so a folder never gets a cog or a work stack from its descendant count.
+function crown(bay: Group, role: Landmark['role'], eave: number, tile: string) {
+  const roof = group(bay, 0, eave, .84);
+  box(roof, oak, 0, .04, 0, 1.19, .11, 1.6);
+  box(roof, brass, 0, .1, 0, 1.18, .038, 1.55);
+  switch (role) {
+    case 'tests':
+    case 'assets': {
+      const r = .56;
+      disc(roof, oak, 0, .18, 0, r + .04, .16);
+      ball(roof, tile, 0, .25, 0, r, .58, r);
+      for (const a of [0, Math.PI / 3, 2 * Math.PI / 3])
+        ball(roof, brass, 0, .25, 0, r + .014, .59, .023).rotation.y = a;
+      if (role === 'tests') {
+        const scope = group(roof, .14, .7, .12);
+        scope.rotation.z = -.92;
+        disc(scope, brass, 0, 0, 0, .104, .74);
+        disc(scope, oak, 0, .37, 0, .124, .1);
+      } else finial(roof, brass, 0, .82, 0, .25);
+      break;
+    }
+    case 'generated':
+    case 'config':
+      for (const side of [-1, 1]) {
+        const x = side * .32;
+        if (role === 'generated') {
+          disc(roof, tile, x, .49, 0, .23, .8);
+          disc(roof, oak, x, .89, 0, .29, .14);
+          disc(roof, brass, x, .97, 0, .26, .06);
+        } else {
+          for (const z of [-.51, .51]) box(roof, tile, x, .31, z, .34, .41, .39);
+          box(roof, oak, x * 1.44, .28, 0, .19, .36, .33);
+          point(roof, tile, 0, .53, x, .31, .85);
+        }
+      }
+      break;
+    case 'docs':
+      gable(bay, 1.02, eave + .08, tile, 2);
+      finial(roof, brass, 0, .66, 0, .3);
+      break;
+    case 'source':
+      point(roof, tile, 0, .51, 0, .65, .84);
+      finial(roof, brass, 0, .88, 0, .24);
+      break;
+  }
+}
+
+// Grow out of the six street shells, above their common occupied study.
+// Rear towers and front bays share a ridge, never a second portal. Keeping
+// every unit inside the eaves leaves room for the flag, signs and conduits.
+export function folderCharacter(parent: Group, entry: RepositoryEntry) {
+  const { role, plan } = folderLandmark(entry);
+  const tile = roofs[role];
+  function wing(x: number, rear: boolean, floors: number | undefined, hall = false) {
+    const bay = group(parent, x);
+    if (rear) bay.rotation.y = Math.PI;
+    const width = hall ? .92 : 1.02;
+    const eave = floors ? 5.14 + floors * .26 : hall ? 5.71 : 5.24;
+    const base = 2.24;
+    box(bay, plaster, 0, (eave + base) / 2, .84, width, eave - base, 1.44);
+    for (const side of [-1, 1]) {
+      const post = side * (width / 2 - .027);
+      box(bay, oak, post, (eave + base) / 2, 1.56, .075, eave - base, .092);
+      box(bay, cedar, side * width / 2, (eave + base) / 2, .84, .066, eave - base, .073);
+    }
+    // Count growth is bounded by the existing estate plan. Use a second
+    // row of lights on the sides where the top projects past the old roof.
+    const rows = floors ? Math.ceil(floors / 2) + 1 : 2;
+    const pitch = (eave - base) / rows;
+    for (let row = 0; row < rows; row++) {
+      const floor = base + row * pitch;
+      box(bay, oak, 0, floor, .84, width + .08, .086, 1.59);
+      casements(bay, width, floor + .135, pitch - .27, 2);
+      if (floor > 3.4) {
+        for (const side of [-1, 1]) {
+          const z = .84 + side * .34;
+          box(bay, oak, 0, floor + pitch / 2, z, width + .033, pitch * .69, .395);
+          box(bay, '#ffca66', 0, floor + pitch / 2, z, width + .05, pitch * .56, .287);
+          box(bay, cedar, 0, floor + pitch * .57, z, width + .075, .045, .328);
+        }
+      }
+    }
+    if (floors) crown(bay, role, eave, tile);
+    else gable(bay, width, eave, tile, 0);
+  }
+  for (let i = 0; i < plan.annexes; i++) wing(i ? 1.31 : -1.31, false, plan.floors[i + 2]);
+  if (plan.terraces) wing(0, true, undefined, true);
+  for (let i = 0; i < Math.min(2, plan.floors.length); i++) wing(i ? 1.31 : -1.31, true, plan.floors[i]);
 }

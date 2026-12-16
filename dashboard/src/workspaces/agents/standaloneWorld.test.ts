@@ -126,6 +126,9 @@ describe('verified standalone project survey', () => {
     ]);
     const folder = await readMap({ ...root, directory: 'src' }, signal());
     expect(folder.entries.map(({ path }) => path)).toEqual(['src/nested', 'src/start.rs']);
+    const lots = [...survey.entries, ...folder.entries].map(e => e.parcel);
+    expect(lots).not.toContain(undefined);
+    expect(new Set(lots).size).toBe(lots.length);
     const street = await readMap({ ...root, directory: 'src', filesOnly: true, offset: 1 }, signal());
     expect(street.entries.map(({ path }) => path)).toEqual(['src/start.rs']);
     const search = await readMap({ ...root, search: 'NESTED' }, signal());

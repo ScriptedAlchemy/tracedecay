@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 
 const execute = promisify(execFile);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -400,7 +401,7 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes };
 }
 
-function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate) {
+function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, parcels) {
   const children = new Map();
   const files = [];
   let partial = false, count = 0;
@@ -448,7 +449,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
       a.path.localeCompare(b.path),
   );
   const entry = ({ types, ...item }) => ({
-    ...item, extension: [...types].sort((a, b) => b[1] - a[1])[0][0],
+    ...item, parcel: parcels.get(item.path), extension: [...types].sort((a, b) => b[1] - a[1])[0][0],
   });
   // A search has its own ordering. Following a resident needs the exact
   // window and ordinal the player would reach by paging this directory.
@@ -467,7 +468,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 async function survey(
-  { root, checkoutPath, registeredRoot, workspaceRoot },
+  { root, checkoutPath, registeredRoot, workspaceRoot, land },
   { directory, offset, branches, environmentId, search = '', filesOnly = false, locate },
   signal,
 ) {
@@ -642,7 +643,16 @@ async function survey(
     const { changed } = recent;
     partial ||= recent.partial;
     changes.push(...recent.changes);
-    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate);
+    // Cache one authorized census per reader, never per HEAD. Untracked
+    // additions and working-tree deletions also change physical addresses.
+    if (!search && !filesOnly) {
+      const key = createHash('sha256').update(checkoutId).update(listed).update('\0').update(deleted).digest('hex');
+      if (key !== land.key) {
+        land.parcels = districtPlan([...paths].filter(path => logicalPath(path) && !path.includes('\uFFFD')));
+        land.key = key;
+      }
+    }
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, land.parcels);
     if (!page) return unavailable;
     partial ||= page.partial;
     ({ count, total, largest, entries } = page);
@@ -875,6 +885,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
   verifyEngineAddon(api);
   const { CodeEngine, catalog, rankBatch } = api;
   let languages, placePage;
+  const land = {};
   let generation = 0;
   const stop = new AbortController();
   const { signal } = stop;
@@ -916,6 +927,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
   }
   function close() {
     stop.abort();
+    land.parcels = undefined;
     placePage = undefined;
     clearGenerations();
   }
@@ -1009,7 +1021,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
 
   async function readCheckout(checkout, checkoutPath, input, confirmSample, registeredRoot) {
     if (input.survey) {
-      return survey({ root: checkout.root, checkoutPath, registeredRoot, workspaceRoot }, input.survey, signal);
+      return survey({ root: checkout.root, checkoutPath, registeredRoot, workspaceRoot, land }, input.survey, signal);
     }
     const code = input.projectCode;
     const graph = input.worldGraph;
@@ -1360,20 +1372,52 @@ async function placeDirty(root, head, files, signal) {
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 }
 
-function nativePlaces(file, view, symbols) {
+function nativePlaces(file, view, symbols, relations) {
   const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
-  const definitions = [];
+  const definitions = [], limitations = [limitation];
+  const admitted = new Map();
+  const ids = new Set(), duplicates = new Set();
   for (const row of symbols) {
-    if (row.path !== file.path || row.startByte < 0 || row.endByte > file.size || !displaySymbol(row, view)) continue;
+    if (ids.has(row.id)) duplicates.add(row.id);
+    ids.add(row.id);
+  }
+  if (duplicates.size) limitations.push('Ambiguous declaration identities and their calls are omitted.');
+  for (const row of symbols) {
+    if (duplicates.has(row.id) || row.path !== file.path || !Number.isSafeInteger(row.startByte) ||
+        !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size ||
+        !view.contains(row)) continue;
+    const node = displaySymbol(row, view);
+    if (!node) continue;
     const { id, name, kind, qualifiedName, startLine, endLine } = row;
     const prefix = file.path + '::', suffix = '::' + name;
     const owner = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
       ? qualifiedName.slice(prefix.length, -suffix.length) : '';
     definitions.push({ id, name, kind, owner, line: startLine, endLine, exported: false,
       blocks: [], limitations: [limitation] });
+    admitted.set(id, { row, node });
   }
   definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
-  return { path: file.path, digest: file.sha, status: 'partial', definitions, diagnostics: [], limitations: [limitation] };
+  // These are native relationships within this one verified file. Preserve
+  // them without fabricating statement order or using a separate map sample.
+  const links = new Map();
+  for (const edge of relations ?? []) {
+    const { source, target, authority, startByte, endByte } = edge;
+    const from = admitted.get(source);
+    if (edge.kind !== 'calls' || !staticAuthorities.has(authority) || !from || !admitted.has(target) ||
+        !Number.isSafeInteger(startByte) || !Number.isSafeInteger(endByte) || startByte >= endByte ||
+        startByte < from.row.startByte || endByte > from.row.endByte || !view.contains(edge)) continue;
+    const site = referenceSite(edge, from.row, view, from.node);
+    const line = site && view.callName(edge) ? site.line : undefined;
+    const key = JSON.stringify([source, target, authority, line]);
+    if (links.has(key)) continue;
+    if (links.size >= 200) {
+      limitations.push('Only the first 200 distinct same-file call links are shown.');
+      break;
+    }
+    links.set(key, { source, target, authority, ...(line && { line }) });
+  }
+  return { path: file.path, digest: file.sha, status: 'partial', definitions, diagnostics: [], limitations,
+    ...(links.size && { nativeCalls: [...links.values()] }) };
 }
 
 // A filtered license header can precede a fully attested module. Require
@@ -1425,7 +1469,7 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
         continue;
       }
       if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
-      else native.push(nativePlaces(file, view, symbols.get(file.path) ?? []));
+      else native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations));
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {

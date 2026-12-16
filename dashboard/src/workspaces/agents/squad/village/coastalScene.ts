@@ -186,6 +186,7 @@ export function coastalScene(
   const projection = new T.Matrix4();
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
+  let fileStreets = new Map<string, ReturnType<typeof districtRoute>>();
   let districtSites: readonly DistrictSite[] | undefined;
   let connections: readonly WorldRoute[] | undefined;
   let addressesByResident: ReadonlyMap<string, string> | undefined;
@@ -198,6 +199,7 @@ export function coastalScene(
   presence.visible = false;
   residents.add(presence);
   let interior: { view: InteriorView; group: T.Group } | undefined;
+  let inspection: ReturnType<typeof functionRoom>;
   let gate: string | undefined;
   let restorePlayer: (() => void) | undefined;
   let drawn: InteriorView | undefined;
@@ -230,6 +232,7 @@ export function coastalScene(
       return;
     }
     if (interior) dispose(interior.group);
+    inspection = undefined;
     interior = undefined;
     restorePlayer?.();
     restorePlayer = undefined;
@@ -249,7 +252,9 @@ export function coastalScene(
     } else {
       anchor.add(buildings.stage);
       fitRoom(buildings.stage, false);
-      functionRoom(workshop, view.definition, view.block, view.observed, view.operation, view.probes);
+      const open = functionRoom(workshop, view.definition, view.block, view.observed, view.operation, view.probes);
+      if (!before || !('definition' in before) || before.definition.id !== view.definition.id ||
+          before.block !== view.block || before.operation !== view.operation) inspection = open;
     }
     workshop.traverse(part => {
       if (part instanceof T.PointLight) {
@@ -279,7 +284,9 @@ export function coastalScene(
       connections = links;
       addressesByResident = doors;
       streets.update(sites, links);
-      roads = [...civic, ...sites.map(districtRoute)];
+      const local = sites.map(districtRoute);
+      roads = [...civic, ...local];
+      fileStreets = new Map(local.map(road => [road.path, road]));
       map.plan(new Map(roads.filter(road => road.path !== 'departure').map(road => [
         road.path, road.position({ path: road.path, distance: road.length, side: 0, facing: 1 }),
       ])), doors);
@@ -378,14 +385,15 @@ export function coastalScene(
         const anchor = gate && fittings(gate, view);
         if (anchor && anchor === root.parent && anchor.parent?.parent) {
           const actor = player.actor;
+          const guest = actors.enter('file' in view && !map.replay ? gate : undefined);
           actor.rotation.y = anchor.parent.rotation.y + Math.PI;
           if (!('definition' in view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
             actor.position.copy(anchor.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
             // Do not cover the right side of the open studies with the guest.
-            if ('file' in view && actors.gate && gateVisible) {
-              actors.gate.position.copy(anchor.localToWorld(new T.Vector3(1.36, 0, 2.53)));
-              actors.gate.rotation.y = anchor.parent.rotation.y - .5;
+            if (guest) {
+              guest.position.copy(anchor.localToWorld(new T.Vector3(1.36, 0, 2.53)));
+              guest.rotation.y = anchor.parent.rotation.y - .5;
             }
           } else {
             if (!restorePlayer) {
@@ -430,7 +438,7 @@ export function coastalScene(
       player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
       player.step(reduced.matches ? 0 : phase, road.floor);
       const resident = actors.gate;
-      if (resident) {
+      if (resident && !resident.userData.visit) {
         const spot = 'site' in road
           ? [road.site.x - road.site.side * 0.84, road.site.y, road.site.z, road.site.side > 0 ? 2.1 : -0.9] as const
           : visitors[road.path];
@@ -479,10 +487,16 @@ export function coastalScene(
       const canvas = renderer.domElement;
       const now = performance.now();
       if (port.advance(now, reduced.matches)) renderer.shadowMap.needsUpdate = true;
+      if (inspection) {
+        if (!inspection(now, reduced.matches || map.frozen)) inspection = undefined;
+        renderer.shadowMap.needsUpdate = true;
+      }
+      let travelling = false;
       if (outdoors && !interior) {
         const { at, path, retreat } = outdoors;
         actors.showLive(!map.replay);
-        if (actors.gate) actors.gate.visible = gateVisible && !map.replay;
+        if (actors.gate && !actors.gate.userData.visit) actors.gate.visible = gateVisible && !map.replay;
+        if (!map.replay) travelling = actors.advance(fileStreets, now, reduced.matches || map.frozen);
         const action = map.operator?.state ?? 'focused';
         player.action(action, reduced.matches || map.frozen ? 0 : now / 1000);
         presence.visible = !!map.operator;
@@ -492,6 +506,7 @@ export function coastalScene(
         const overview = map.frame(camera, path, now, reduced.matches, actors.positions, port.positions);
         presence.scale.setScalar(overview ? Math.max(1, overview.radius / 18) : 1);
         if (streets.focus(at, path, overview)) renderer.shadowMap.needsUpdate = true;
+        travelling = streets.trace(now, reduced.matches || map.frozen) || travelling;
         const distance = camera.position.distanceTo(at);
         haze.near = overview ? camera.position.y + overview.radius * .55 : Math.max(19 + retreat, distance);
         haze.far = haze.near + 48;
@@ -521,7 +536,7 @@ export function coastalScene(
       if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
       actors.labels(canvas, camera, !!interior);
       waiting?.();
-      return port.sailing;
+      return port.sailing || travelling || !!inspection;
     },
     close(keepCoast = false) {
       waiting = undefined;

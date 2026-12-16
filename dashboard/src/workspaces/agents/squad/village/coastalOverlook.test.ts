@@ -120,3 +120,23 @@ it('recovers offscreen and distant details with their original tint on a return 
   }
   dispose(bank);
 });
+
+it('raises the street lens for fast travel while keeping the actual road centred at every aspect', () => {
+  const entry = { ...entries[0]!, parcel: 120000 };
+  const route = districtRoute(districtPlaces([], { checkoutId: 'local', total: 1, entries: [entry], largest: [] })[0]!);
+  const pose = { path: route.path, facing: 1 as const, side: 0, distance: route.length * .5 };
+  for (const aspect of [.55, 1.5, 3]) {
+    const camera = new T.PerspectiveCamera(60, aspect, .05, 145);
+    frameRoute(camera, route, pose);
+    const street = camera.position.clone();
+    const { at } = frameRoute(camera, route, pose, { yaw: 0, pitch: 0, lift: 2 });
+    camera.updateMatrixWorld();
+    expect(camera.position.y - at.y).toBeCloseTo(34);
+    const projected = at.clone().project(camera);
+    expect(Math.abs(projected.x)).toBeLessThan(.02);
+    expect(Math.abs(projected.y)).toBeLessThan(.02);
+    expect(Math.abs(projected.z)).toBeLessThan(1);
+    frameRoute(camera, route, pose, { yaw: 0, pitch: 0, lift: 0 });
+    expect(camera.position).toEqual(street);
+  }
+});

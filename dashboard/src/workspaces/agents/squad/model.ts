@@ -87,6 +87,8 @@ export interface BranchTip {
 }
 export interface RepositoryEntry {
   readonly ordinal?: number;
+  /** Physical slot in the checkout census, independent of query order. */
+  readonly parcel?: number;
   readonly bytes?: number;
   readonly path: string;
   readonly folder: boolean;

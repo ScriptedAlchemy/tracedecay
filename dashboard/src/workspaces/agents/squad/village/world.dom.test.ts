@@ -625,3 +625,56 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   mounted.pop()!.close();
   expect(disposed).toHaveBeenCalledOnce();
 });
+
+it('draws the same travelling agent once while the walker stays at the first gate, then withdraws it', async () => {
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const streets = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(streets));
+  const { scene: world, canvas } = mount();
+  const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
+  const entries = ['src/worker.ts', 'src/app.tsx'].map(path =>
+    ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));
+  const sites = districtPlaces([], { checkoutId: 'local', total: 2, entries, largest: [] });
+  const road = districtRoute(sites[0]!);
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict(sites, [], front, new Map([['lead', road.path]]));
+  world.update([[lead('file_change')]], null, false, false, false, new Map(), null);
+  const visit = (i: number) => ({ scope: 'local', path: entries[i]!.path, key: sites[i]!.key,
+    at: i + 1, reason: 'Last edit' });
+  const agent = { name: 'Lead', actorId: 'lead', threadId: 'thread-lead', active: true,
+    status: 'active' as const, requests: 0 };
+  coast.cast([{ ...agent, role: 'gate', visit: visit(0) }]);
+  coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
+  await surface.kit.load();
+  step(2);
+  const { scene } = rendered.get(canvas)!;
+  const walker = scene.getObjectByName('actor')!;
+  const feet = walker.position.clone();
+  const bodies = () => {
+    const agents: T.Object3D[] = [];
+    scene.traverseVisible(o => { if (o.userData.threadId === agent.threadId) agents.push(o); });
+    return agents;
+  };
+  expect(bodies()).toHaveLength(1);
+  const actor = bodies()[0]!;
+  const start = actor.position.clone();
+  expect(start.distanceTo(feet)).toBeCloseTo(.84);
+  coast.cast([{ ...agent, role: 'file-0', visit: visit(1) }]);
+  expect(coast.render()).toBe(true);
+  now += 1000;
+  expect(coast.render()).toBe(true);
+  expect(actor.position.distanceTo(start)).toBeGreaterThan(.1);
+  expect(bodies().map(o => o.uuid)).toEqual([actor.uuid]);
+  now += 11000;
+  expect(coast.render()).toBe(false);
+  expect(actor.position.z).toBeCloseTo(sites[1]!.z);
+  expect(walker.position.equals(feet)).toBe(true);
+  world.update([], null, false, false, false, new Map(), null);
+  coast.cast([]);
+  coast.render();
+  expect(actor.parent).toBeNull();
+  expect(bodies()).toHaveLength(0);
+});

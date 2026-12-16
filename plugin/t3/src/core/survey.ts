@@ -11,6 +11,7 @@ export const surveyInput = Schema.Struct({
 });
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
+  parcel: Schema.optionalKey(nonnegative),
   bytes: Schema.optionalKey(nonnegative),
   path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
 });

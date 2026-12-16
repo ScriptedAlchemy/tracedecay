@@ -84,6 +84,61 @@ function watchPlaques() {
 }
 
 describe('function workshop', () => {
+  function inspection(kind: Operation['kind']) {
+    const root = new T.Group();
+    const definition: Definition = {
+      id: 'inspect', name: 'inspect', owner: '', kind: 'function', line: 1, endLine: 4,
+      exported: true, limitations: [], blocks: [
+        { id: 'start', operations: [operation(kind, 0)], exits: [] },
+      ],
+    };
+    const advance = functionRoom(root, definition, 0)!;
+    onTestFinished(() => dispose(root));
+    return { root, advance };
+  }
+
+  it('keeps the flywheel, connecting rod and guided piston joined during one inspection stroke', () => {
+    const { root, advance } = inspection('call');
+    const wheel = root.getObjectByName('call-flywheel')!;
+    const rod = root.getObjectByName('call-rod')!;
+    const piston = root.getObjectByName('call-piston')!;
+    const final = piston.position.x;
+    const samples: number[] = [];
+    for (const elapsed of [0, 140, 280, 420, 560, 1000]) {
+      expect(advance(50 + elapsed, false)).toBe(elapsed < 560);
+      root.updateMatrixWorld(true);
+      const pin = wheel.localToWorld(new T.Vector3(.109, 0, .141));
+      const joint = piston.localToWorld(new T.Vector3(0, 0, .141));
+      expect(rod.localToWorld(new T.Vector3()).distanceTo(pin)).toBeLessThan(.00001);
+      expect(rod.localToWorld(new T.Vector3(.279, 0, 0)).distanceTo(joint)).toBeLessThan(.00001);
+      expect(piston.position.y).toBe(0);
+      expect(cyanTokenCount(root)).toBe(0);
+      samples.push(piston.position.x);
+    }
+    expect(samples[0]).toBeLessThan(final - .1);
+    expect(samples.at(-1)).toBe(final);
+    expect(samples).toEqual([...samples].sort((a, b) => a - b));
+  });
+
+  it('pitches the guard toward the viewer without suggesting an exit and settles immediately on reduced motion', () => {
+    const { root, advance } = inspection('branch');
+    const lever = root.getObjectByName('guard-lever')!;
+    const lift = root.getObjectByName('guard-crosshead')!;
+    expect(advance(10, false)).toBe(true);
+    const start = lever.rotation.x;
+    expect(advance(290, false)).toBe(true);
+    expect(lever.rotation.x).toBeLessThan(start);
+    expect(lever.rotation.x).toBeGreaterThan(0);
+    expect(lift.position.y).toBeGreaterThan(0);
+    expect(lever.rotation.z).toBe(0);
+    expect(advance(300, true)).toBe(false);
+    expect(lever.rotation.x).toBe(0);
+    expect(lift.position.y).toBe(0);
+    expect(root.getObjectsByProperty('name', 'function-route')).toEqual([]);
+    expect(cyanTokenCount(root)).toBe(0);
+    expect(inspection('unknown').advance).toBeUndefined();
+  });
+
   it('picks the turned side benches, center mechanism and exit plaques through the mounted workshop', async () => {
     const shell = await loadBuilding('workshop');
     watchPlaques();

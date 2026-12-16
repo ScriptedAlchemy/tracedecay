@@ -12,6 +12,7 @@ import { replayMotion, turnToward } from './replayMotion.ts';
 import { working, type Resident } from './residents.ts';
 import { distress } from './signals.ts';
 import { yard } from './workshops.ts';
+import { stepResident } from './residentTravel.ts';
 import { residentThread } from './walkPeople.ts';
 
 type Stance = { x: number; z: number; turn: number; step: number };
@@ -213,12 +214,7 @@ export function coastalResidents(parent: T.Group) {
       rig.root.position.set(stance.x, .105 * Math.abs(stance.step), stance.z);
       rig.root.rotation.y = stance.turn;
       rig.root.scale.setScalar(tasks[0] === 'settled' ? .74 : 1);
-      for (const part of rig.root.children) {
-        if (part.name !== 'left-foot' && part.name !== 'right-foot') continue;
-        const step = (part.name === 'left-foot' ? 1 : -1) * stance.step;
-        part.position.z = .103 + .21 * step;
-        part.position.y = .167 + .16 * Math.max(0, step);
-      }
+      stepResident(rig.root, stance.step);
     }
     return !frozen && animate;
   }

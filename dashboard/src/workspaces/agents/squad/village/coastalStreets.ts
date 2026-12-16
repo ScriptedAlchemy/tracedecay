@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { buildingCharacter } from './buildingCharacter.ts';
+import { buildingCharacter, folderCharacter } from './buildingCharacter.ts';
 import { squadHash } from '../layout.ts';
 import { streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
@@ -198,7 +198,8 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     if (title !== undefined) parcelSign(trim, key, title, !!site.warning);
     frontage(trim, site);
     const entry = site.entry ?? site.region?.entry;
-    buildingCharacter(trim, site.profile, stamp, entry?.bytes);
+    if (entry?.folder) folderCharacter(trim, entry);
+    else buildingCharacter(trim, site.profile, stamp, entry?.bytes);
     batch(trim);
     if (site.entry?.changed) batch(flag(trim, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
     return trim;
@@ -265,6 +266,8 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let signs = new Map<string, string>();
   const ground = streetTerrain(scene, seed, paving);
   let pipes: T.Group | undefined;
+  let advance: ReturnType<typeof conduits>;
+  let surveyView = false;
   let routes: readonly WorldRoute[] = [];
   let layout = '', visible = '', focus = '';
   paving.userData.shared = true;
@@ -319,6 +322,10 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       const entry = home?.site.entry ?? home?.site.region?.entry;
       if (facades && entry && !entry.folder && entry.path === path) return home?.fittings;
     },
+    trace(now: number, still: boolean) {
+      if (advance && !advance(now, still)) advance = undefined;
+      return !!advance;
+    },
     focus(at: T.Vector3, path: string, overview?: MapBounds) {
       let changed = ground.focus(at.z, overview);
       const cell = [Math.round(at.x / 2), Math.round(at.z / 2),
@@ -343,7 +350,8 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           }
         }
       }
-      if (focus !== path || (pipes && (changed || !focus))) {
+      if (focus !== path || surveyView !== !!overview || (pipes && (changed || !focus))) {
+        surveyView = !!overview;
         if (plots.get(focus)?.facade) {
           homes.get(focus)?.close();
           homes.delete(focus);
@@ -351,9 +359,14 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         focus = path;
         if (pipes) dispose(pipes);
         const source = plots.get(path)?.entry?.path;
-        const links = routes.filter(route => route.from === source || route.to === source);
+        // The map is another camera on the same street. Include its visible
+        // graph even when the player is still standing in the square.
+        const mounted = new Set(Array.from(homes.keys(), key => plots.get(key)?.entry?.path));
+        const links = routes.filter(route => route.traceFrom || (overview
+          ? mounted.has(route.from) && mounted.has(route.to)
+          : route.from === source || route.to === source));
         pipes = links.length ? group(scene) : undefined;
-        if (pipes) conduits(pipes, plots.values(), links, homes);
+        advance = pipes && conduits(pipes, plots.values(), links, homes);
         changed = true;
       }
       return changed;

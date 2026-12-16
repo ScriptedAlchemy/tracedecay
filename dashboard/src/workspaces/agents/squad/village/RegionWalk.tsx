@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectTravel, RepositorySurvey, TravelPlace } from '../model.ts';
 import { regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
 import type { Course } from './threadTravel.ts';
@@ -72,9 +73,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         return;
       }
       const known = prior.find(street => street.directory === directory && street.offset === offset);
+      const addresses = (page: RepositorySurvey) =>
+        JSON.stringify(page.entries.map(({ path, folder, parcel }) => [path, folder, parcel]));
       // A changed directory size can shift a retried offset even at the same HEAD.
       if (prior.some(street => street.directory === directory && street.survey.total !== survey.total) ||
-          (known && JSON.stringify(known.survey.entries) !== JSON.stringify(survey.entries))) {
+          (known && addresses(known.survey) !== addresses(survey))) {
         invalidate('Directory changed. Re-enter the project to refresh its streets.');
         return;
       }
@@ -82,9 +85,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (survey.entries.length > surveySize) throw new Error('Street exceeds the survey limit');
       const row = firstRow + projects.findIndex(place => place.id === project.id);
       const occupied = prior.reduce((count, street) => count + street.sites.length, 0);
-      const next = known?.sites ?? regionStreet(project, survey.checkoutId, survey.entries, row, projects.length, occupied);
+      const next = known?.sites.map((site, i) => ({ ...site, region: { project, entry: survey.entries[i]! } })) ?? regionStreet(project, survey.checkoutId, survey.entries, row, projects.length, occupied);
       if (!next.length) return tell('No surveyed doors here.');
-      if (!known && next.some(site => sites.some(other => other.key === site.key))) {
+      const occupiedLots = (known ? [] : sites).concat(next);
+      if (new Set(occupiedLots.map(s => s.key)).size !== occupiedLots.length ||
+          new Set(occupiedLots.map(s => [s.lane, s.x, s.side].join(','))).size !== occupiedLots.length) {
         invalidate('Directory changed. Re-enter the project to refresh its streets.');
         return;
       }
@@ -129,7 +134,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     return <section className="td-coast-card" aria-label="Project street">
       <strong>{project.label} · {entry.path}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
-        {street.survey.partial && ' · Partial survey'}</small>
+        {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
+      {entry.folder && <FolderScale entry={entry} partial={street.survey.partial} />}
       {site.profile && <small>{buildingDescription(site.profile)}</small>}
       <div>
         {entry.folder && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}

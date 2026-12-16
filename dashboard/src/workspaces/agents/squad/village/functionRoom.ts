@@ -132,7 +132,112 @@ function chute(p: T.Group, lowerAt: number, riseAt: number, tint: string) {
   }
 }
 
-export function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['binding']) {
+// Only the selected, full-size bench has articulated parts. Batch each moving
+// assembly around its own pivot before the bench collects the stationary trim.
+type Pose = (opened: number) => void;
+function articulated(parts: T.Group[], pose: Pose, movable: boolean) {
+  pose(1);
+  if (!movable) return;
+  for (const part of parts) joinery(part);
+  return pose;
+}
+
+function switchGate(p: T.Group, movable: boolean) {
+  box(p, oakDark, 0, .051, 0, .96, .102, .45);
+  box(p, brass, 0, .112, 0, .92, .029, .4);
+  const lift = group(p);
+  lift.name = 'guard-crosshead';
+  beam(lift, brass, v(-.39, .63, 0), v(.39, .63, 0), .026);
+  for (const side of [-1, 1]) {
+    const x = side * .39;
+    // Both sight glasses reveal the very same crosshead. A snapshot cannot
+    // say which way the guard went, or even whether it ran.
+    disc(p, enamel, x, .22, 0, .094, .214);
+    for (const y of [.131, .306, .584]) {
+      disc(p, iron, x, y, 0, .102, .056);
+      disc(p, brass, x, y, 0, .111, .032);
+    }
+    disc(p, new T.MeshStandardMaterial({ color: '#ffe4ae', roughness: .16,
+      transparent: true, opacity: .24, depthWrite: false }), x, .445, 0, .084, .244);
+    for (const edge of [-1, 1]) disc(p, brassLight, x + edge * .082, .445, .028, .011, .248);
+    disc(lift, brassLight, x, .534, 0, .022, .202);
+    disc(lift, brass, x, .433, 0, .074, .044);
+    disc(lift, iron, x, .433, 0, .075, .014);
+    ball(lift, brass, x, .632, 0, .046);
+    face(p, brass, x, .22, .092, .082, .043);
+    face(p, pearl, x, .22, .118, .066, .014);
+    rim(p, x, .22, .124, .067, brassLight);
+    beam(p, iron, v(x, .203, .137), v(x, .265, .137), .009);
+  }
+  face(p, iron, 0, .355, .045, .316, .21);
+  face(p, enamel, 0, .355, .156, .261, .021);
+  rim(p, 0, .355, .152, .276, gilt);
+  for (let i = -4; i <= 4; i++) {
+    const tick = group(p, 0, .355, .175);
+    tick.rotation.z = i * .35;
+    box(tick, pearl, 0, .195, 0, .015, i % 2 ? .036 : .064, .014);
+  }
+  face(p, brass, 0, .307, .197, .087, .067);
+  const handle = group(p, 0, .307, .237);
+  handle.name = 'guard-lever';
+  beam(handle, brassLight, v(), v(0, .295, 0), .024);
+  disc(handle, brass, 0, .207, 0, .042, .048);
+  ball(handle, oxblood, 0, .295, 0, .063);
+  face(handle, iron, 0, 0, 0, .047, .032);
+  // Pitch towards the viewer, never left or right toward either output.
+  return articulated([lift, handle], opened => {
+    handle.rotation.x = .58 * (1 - opened);
+    lift.position.y = .084 * (1 - opened);
+  }, movable);
+}
+
+function callPipe(p: T.Group, binding: Operation['binding'], movable: boolean) {
+  box(p, oakDark, 0, .055, -.035, .924, .11, .46);
+  box(p, brass, 0, .119, -.035, .926, .026, .47);
+  archedPanel(p, enamel, -.084, .09, -.23, .63, .534, .22);
+  archedFrame(p, oakLight, -.084, .09, -.01, .63, .534, .043);
+  shaft(p, brass, [v(-.397, .12, -.04), v(-.397, .52, -.04), v(-.27, .65, -.04),
+    v(.23, .65, -.04), v(.36, .52, -.04), v(.36, .465, .28)], .067);
+  for (const x of [-.187, .143]) {
+    beam(p, iron, v(x - .041, .65, -.04), v(x + .041, .65, -.04), .087);
+    beam(p, brassLight, v(x - .018, .65, -.04), v(x + .018, .65, -.04), .102);
+  }
+  disc(p, enamel, .36, .28, .196, .095, .326);
+  disc(p, brass, .36, .15, .196, .114, .044);
+  port(p, .36, .465, .303, .139, binding === 'candidate' ? '#db8a29' : brass);
+  if (!binding || binding === 'unresolved') face(p, iron, .36, .465, .352, .122, .024);
+
+  const axle = group(p, -.103, .333, .088);
+  const wheel = group(axle);
+  wheel.name = 'call-flywheel';
+  gear(wheel, 0, 0, 0, .205, 12, gilt);
+  const radius = .109, length = .279;
+  face(wheel, brass, radius, 0, .084, .037, .115);
+  const rod = group(axle);
+  rod.name = 'call-rod';
+  box(rod, brassLight, length / 2, 0, 0, length, .047, .034);
+  for (const x of [0, length]) {
+    face(rod, brass, x, 0, 0, .05, .045);
+    face(rod, iron, x, 0, .024, .029, .021);
+  }
+  const piston = group(axle);
+  piston.name = 'call-piston';
+  beam(piston, brassLight, v(0, 0, .103), v(.225, 0, .103), .027);
+  face(piston, iron, 0, 0, .105, .041, .048);
+  beam(axle, brass, v(.375, 0, .103), v(.463, 0, .103), .064);
+  return articulated([wheel, rod, piston], opened => {
+    // The inspection stroke has one degree of freedom. Constrain the pin
+    // to its cylinder and keep the connecting rod at a constant length.
+    const angle = 2.91 - opened * 1.9;
+    const y = radius * Math.sin(angle), x = radius * Math.cos(angle);
+    wheel.rotation.z = angle;
+    rod.position.set(x, y, .141);
+    rod.rotation.z = -Math.asin(y / length);
+    piston.position.x = x + Math.sqrt(length ** 2 - y ** 2);
+  }, movable);
+}
+
+export function machinery(p: T.Group, kind: Operation['kind'], binding: Operation['binding'], movable = false) {
   switch (kind) {
     case 'input':
       chute(p, 0.06, -0.12, brass);
@@ -154,32 +259,20 @@ export function machinery(p: T.Group, kind: Operation['kind'], binding: Operatio
       }
       beam(p, brass, v(-0.39, 0.53, 0.07), v(0.145, 0.53, 0.07), 0.031);
       break;
-    case 'operation':
+    case 'operation': {
       archedPanel(p, enamel, -0.12, 0, -0.17, 0.69, 0.65, 0.21);
       archedFrame(p, brass, -0.12, 0, 0.04, 0.69, 0.65, 0.026);
       box(p, iron, 0, 0.044, 0, 0.95, 0.088, 0.36);
-      gear(p, -0.16, 0.32, 0.07, 0.26, 12);
-      gear(p, 0.28, 0.22, 0.07, 0.16, 8, brassLight);
-      break;
+      const drive = group(p, -.16, .32, .07), pinion = group(p, .28, .22, .07);
+      gear(drive, 0, 0, 0, .26, 12);
+      gear(pinion, 0, 0, 0, .16, 8, brassLight);
+      return articulated([drive, pinion], opened => {
+        drive.rotation.z = opened * Math.PI / 3;
+        pinion.rotation.z = -drive.rotation.z * 12 / 8;
+      }, movable);
+    }
     case 'branch':
-      // The pointer stays upright. The snapshot cannot choose a side of the guard.
-      box(p, oakDark, 0, 0.051, 0, 0.83, 0.102, 0.45);
-      for (const side of [-1, 1]) {
-        beam(p, brass, v(side * 0.32, 0.06, 0), v(side * 0.32, 0.46, 0), 0.036);
-        port(p, side * 0.34, 0.44, 0, 0.097);
-      }
-      face(p, iron, 0, 0.355, 0.045, 0.316, 0.21);
-      face(p, pearl, 0, 0.355, 0.156, 0.261, 0.021);
-      rim(p, 0, 0.355, 0.152, 0.276, gilt);
-      for (let i = -4; i <= 4; i++) {
-        const tick = group(p, 0, 0.355, 0.175);
-        tick.rotation.z = i * 0.35;
-        box(tick, oakDark, 0, 0.195, 0, 0.015, i % 2 ? 0.036 : 0.064, 0.014);
-      }
-      face(p, brass, 0, 0.307, 0.197, 0.087, 0.067);
-      beam(p, iron, v(0, 0.31, 0.234), v(0, 0.576, 0.317), 0.024);
-      ball(p, oxblood, 0, 0.595, 0.327, 0.066);
-      break;
+      return switchGate(p, movable);
     case 'loop':
       box(p, oakDark, 0, 0.16, -0.14, 0.66, 0.3, 0.16);
       gear(p, 0, 0.35, 0.075, 0.295, 14);
@@ -191,21 +284,7 @@ export function machinery(p: T.Group, kind: Operation['kind'], binding: Operatio
       ball(p, oakLight, 0.185, 0.51, 0.297, 0.045);
       break;
     case 'call':
-      box(p, oakDark, 0.04, 0.065, -0.12, 0.65, 0.13, 0.45);
-      archedPanel(p, enamel, 0.04, 0.09, -0.23, 0.54, 0.52, 0.22);
-      archedFrame(p, oakLight, 0.04, 0.09, -0.01, 0.54, 0.52, 0.054);
-      gear(p, 0.015, 0.318, 0.09, 0.135, 8, gilt);
-      for (const x of [-0.12, 0.137]) {
-        beam(p, iron, v(x - 0.031, 0.63, 0.09), v(x + 0.031, 0.63, 0.09), 0.087);
-        beam(p, brassLight, v(x - 0.018, 0.63, 0.09), v(x + 0.018, 0.63, 0.09), 0.098);
-      }
-      shaft(p, brass, [v(-0.29, 0.12, 0.09), v(-0.29, 0.52, 0.09), v(-0.19, 0.63, 0.09),
-        v(0.22, 0.63, 0.09), v(0.36, 0.49, 0.09), v(0.36, 0.46, 0.28)], 0.067);
-      port(p, 0.36, 0.46, 0.306, 0.139, binding === 'candidate' ? '#db8a29' : brass);
-      if (!binding || binding === 'unresolved') face(p, iron, 0.36, 0.46, 0.352, 0.122, 0.024);
-      face(p, enamel, -0.29, 0.25, 0.08, 0.11, 0.15);
-      face(p, brassLight, -0.29, 0.25, 0.17, 0.093, 0.022);
-      break;
+      return callPipe(p, binding, movable);
     case 'read': {
       const stand = group(p, 0, 0.29, 0);
       stand.rotation.x = -0.43;
@@ -326,7 +405,7 @@ function buildBench(p: T.Group, operation: BenchOperation,
   for (const x of [-0.22, 0.22]) port(bench, x, 0.204, 0.342, 0.057);
   const fixture = group(bench, 0, 0.884, 0);
   fixture.name = 'operation-mechanism';
-  machinery(fixture, operation.kind, operation.binding);
+  const inspect = machinery(fixture, operation.kind, operation.binding, central);
   const trim = group(bench);
   trim.name = 'bench-trim';
   box(trim, oak, 0, 0.204, 0.323, 0.76, 0.17, 0.03);
@@ -365,7 +444,7 @@ function buildBench(p: T.Group, operation: BenchOperation,
     batch(token);
   }
   joinery(bench);
-  return bench;
+  return { bench, inspect };
 }
 
 // Both sockets are in bench coordinates. The side bays are turned and scaled,
@@ -554,7 +633,7 @@ export function pickWorkshop(root: T.Group, ray: T.Raycaster, ...occluders: T.Ob
 }
 
 export function functionRoom(parent: T.Group, definition: Definition, blockIndex: number,
-  observed?: ReadonlySet<string>, selectedOperationIndex = 0, probes = observed): void {
+  observed?: ReadonlySet<string>, selectedOperationIndex = 0, probes = observed) {
   const block = definition.blocks[blockIndex];
   if (!block) return;
   const architecture = group(parent);
@@ -564,13 +643,26 @@ export function functionRoom(parent: T.Group, definition: Definition, blockIndex
   shell(architecture, declarationSign(definition), blockIndex, selected, block.operations.length);
   const sockets = gates(parent, block.exits, definition.blocks);
   const benches: T.Group[] = [];
+  let pose: Pose | undefined;
   for (let index = Math.max(0, selected - 1); index <= selected + 1 && index < block.operations.length; index++) {
     const operation = block.operations[index]!;
-    const bench = buildBench(parent, operation, index, index - selected,
+    const { bench, inspect } = buildBench(parent, operation, index, index - selected,
       observed?.has(operation.id) ?? false, probes?.has(operation.id) ?? false);
+    if (index === selected) pose = inspect;
     const previous = benches.at(-1);
     if (previous) sequence(parent, previous, bench);
     benches.push(bench);
   }
   flow(parent, block, benches, sockets);
+  // One finite reveal on inspection. A probe refresh never starts a motor
+  // and the static endpoint is identical for reduced-motion visitors.
+  if (!pose) return;
+  const adjust = pose;
+  let start: number | undefined;
+  return (now: number, reduced: boolean) => {
+    start ??= now;
+    const t = reduced ? 1 : T.MathUtils.clamp((now - start) / 560, 0, 1);
+    adjust(t * t * (3 - 2 * t));
+    return t < 1;
+  };
 }

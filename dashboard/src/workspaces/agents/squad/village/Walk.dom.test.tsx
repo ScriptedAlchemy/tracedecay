@@ -421,3 +421,32 @@ it('turns a tap and an accessibility click into visible individual steps without
   expect(bookmark.pose!.distance).toBeCloseTo(first * 2);
   expect(frames.size).toBe(0);
 });
+
+it('announces fast travel only during a long guided trip and lands immediately with reduced motion', () => {
+  const media = { matches: false };
+  vi.stubGlobal('matchMedia', () => media);
+  try {
+    const distant = districtPlaces([], { ...census,
+      entries: entries.map((entry, i) => ({ ...entry, parcel: i * 12000 })) }).map(districtRoute);
+    const { props, step, bookmark, rerender } = mount(() => distant);
+    const to = distant[1]!.path;
+    const finish = vi.fn();
+    const follow = { name: 'Target', course: { to }, destination: to, path: to,
+      phase: 'walking' as const, reason: 'Selected file', problem: 'Route unavailable',
+      explicit: false, target: undefined, room: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+    rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
+    step(100);
+    expect(screen.getByRole('status').textContent).toContain('Fast travel');
+    expect(bookmark.pose!.distance).toBe(0);
+    for (let t = 200; t <= 3000; t += 100) step(t);
+    rerender(<><GuidedWalk {...props} start={() => distant} village={{ ...props.village, follow }} /><input /></>);
+    expect(props.graphics.step).toHaveBeenLastCalledWith(bookmark.pose, 0, { pitch: 0, yaw: 0, lift: 2 }, false);
+    media.matches = true;
+    step(3100);
+    expect(finish).toHaveBeenCalledWith(true);
+    expect(screen.getByRole('status').textContent).not.toContain('Fast travel');
+    expect(bookmark.pose).toMatchObject({ path: to, distance: distant[1]!.length });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

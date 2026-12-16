@@ -47,6 +47,23 @@ function standpipe(parent: T.Group, site: DistrictSite, rail: T.Object3D) {
   }
   beam(valve, brass, v(0, 0, -.024), v(0, 0, .062), .058);
   ball(valve, '!#67e7ff', 0, 0, .064, .033, .033, .019);
+  // A flanged sight glass and a mechanical dial sit above the shut-off.
+  // A fixed needle avoids implying measured pressure or runtime activity.
+  const glass = '!#58d8d1';
+  disc(mount, glass, riser, .405, depth, .082, .222);
+  for (const h of [.296, .516]) disc(mount, brass, riser, h, depth, .101, .03);
+  for (const dx of [-.08, .08]) disc(mount, iron, riser + dx, .406, depth + .046, .011, .232);
+  const dial = group(mount, riser, 1.076, depth + .09);
+  beam(dial, brass, v(0, 0, -.05), v(0, 0, .05), .151);
+  beam(dial, iron, v(0, 0, .04), v(0, 0, .059), .132);
+  beam(dial, '!#ffebb0', v(0, 0, .058), v(0, 0, .062), .114);
+  for (let i = -3; i <= 3; i++) {
+    const a = i * .64;
+    const p = (r: number) => v(Math.sin(a) * r, Math.cos(a) * r, .064);
+    beam(dial, iron, p(.084), p(.107), .007);
+  }
+  beam(dial, '#9a2711', v(0, 0, .069), v(-.052, .063, .069), .009);
+  ball(dial, iron, 0, 0, .071, .017);
   mount.updateMatrix();
   return foot.applyMatrix4(mount.matrix);
 }
@@ -68,18 +85,77 @@ function importPlate(parent: T.Group, site: DistrictSite, incoming: boolean, out
   if (outgoing) arrow(-site.side);
 }
 
+// A glazed conduit is recessed into the paving. Only the brass lip, the
+// inspection window and direction markers sit above grade (< 6 cm). Adjacent
+// links may share a trunk. A crossing is never a new graph junction.
+function inlay(root: T.Object3D, a: T.Vector3, b: T.Vector3, glass: string, collar: boolean) {
+  const size = a.distanceTo(b);
+  if (size < .001) return;
+  const at = v().lerpVectors(a, b, .5);
+  const run = group(root, at.x, at.y, at.z);
+  run.rotation.set(-Math.asin((b.y - a.y) / size), Math.atan2(b.x - a.x, b.z - a.z), 0, 'YXZ');
+  box(run, iron, 0, .003, 0, .266, .028, size + .018);
+  box(run, glass, 0, .021, 0, .148, .012, size + .006);
+  for (const side of [-1, 1]) beam(run, copper, v(side * .103, .021, -size / 2), v(side * .103, .021, size / 2), .026);
+  if (collar) {
+    box(run, brass, 0, .038, 0, .282, .022, .06);
+    for (const x of [-.101, .101]) disc(run, iron, x, .051, 0, .017, .01);
+  }
+}
+
+// Inspection is a single sweep on an explicitly selected, resolved static
+// edge. Equal distance per frame regardless of the direction or segmentation
+// of the road. Never span a streaming gap or treat the sweep as telemetry.
+function illuminate(parent: T.Group, points: T.Vector3[]) {
+  const path = new T.CurvePath<T.Vector3>();
+  for (let i = 1; i < points.length; i++) {
+    if (!points[i - 1]!.equals(points[i]!)) path.add(new T.LineCurve3(points[i - 1]!, points[i]!));
+  }
+  const length = path.getLength();
+  if (!length) return;
+  const preview = group(parent);
+  preview.name = 'pipe-inspection';
+  const draw = new T.InstancedMesh(new T.IcosahedronGeometry(1, 1),
+    new T.MeshBasicMaterial({ color: '#fff6bc' }), 8);
+  draw.frustumCulled = false;
+  preview.add(draw);
+  const transform = new T.Matrix4();
+  const duration = T.MathUtils.clamp(length * 180, 1700, 5200);
+  let start: number | undefined;
+  return (now: number, still: boolean) => {
+    start ??= now;
+    const fraction = (now - start) / duration;
+    if (still || fraction >= 1) {
+      preview.visible = false;
+      return false;
+    }
+    for (let i = 0; i < draw.count; i++) {
+      const at = path.getPoint(Math.max(0, fraction - i * .104 / length));
+      const r = .069 - .005 * i;
+      draw.setMatrixAt(i, transform.makeScale(r, .011, r).setPosition(at.x, at.y + .046, at.z));
+    }
+    draw.instanceMatrix.needsUpdate = true;
+    return true;
+  };
+}
+
 export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: readonly WorldRoute[],
   homes: ReadonlyMap<string, { rail: T.Object3D | undefined }>) {
   const byPath = new Map<string, DistrictSite>();
   for (const site of sites) if (site.entry) byPath.set(site.entry.path, site);
   const taps = new Set<DistrictSite>();
   const incoming = new Set<DistrictSite>(), outgoing = new Set<DistrictSite>();
+  let inspection: T.Vector3[] | undefined;
+  const laid = new Set<string>();
+  const marks = new Set<string>();
+  const pointKey = (p: T.Vector3) => Math.round(p.x * 1000) + ',' + Math.round(p.z * 1000);
   for (const link of links) {
     const a = byPath.get(link.from), b = byPath.get(link.to);
     if (!a || !b || a === b || !link.edges.length) continue;
     taps.add(a);
     taps.add(b);
     for (const source of link.importers) {
+      if (link.traceFrom && link.traceFrom !== source) continue;
       outgoing.add(source === link.from ? a : b);
       incoming.add(source === link.from ? b : a);
     }
@@ -88,11 +164,16 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
     const bends = [v(a.x, a.y, a.z)];
     let gap: number | undefined;
     function along(site: DistrictSite, from: number, to: number) {
-      const count = Math.max(1, Math.ceil(Math.abs(to - from)));
-      for (let i = 0; i <= count; i++) {
-        const x = T.MathUtils.lerp(from, to, i / count);
-        bends.push(v(x, site.y, site.lane + laneBend(x, site.lane)));
-      }
+      // Snap intermediate samples to a common grid in lane coordinates.
+      // All routes through a section then use exactly the same metalwork.
+      const junction = avenueX(site.lane);
+      const sample = (x: number) => bends.push(v(x, site.y, site.lane + laneBend(x, site.lane)));
+      sample(from);
+      const sign = Math.sign(to - from);
+      const start = (from - junction) * sign;
+      const last = (to - junction) * sign;
+      for (let d = Math.floor(start + .0001) + 1; d < last - .0001; d++) sample(junction + d * sign);
+      if (from !== to) sample(to);
     }
     if (a.lane !== b.lane) {
       along(a, a.x, avenueX(a.lane));
@@ -117,11 +198,35 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
       along(b, avenueX(b.lane), b.x);
     } else along(a, a.x, b.x);
     bends.push(v(b.x, b.y, b.z));
-    for (const [i, bend] of bends.entries()) {
-      bend.y += .012;
-      const previous = bends[i - 1];
-      if (previous && i !== gap && !previous.equals(bend)) beam(route, '#d39136', previous, bend, .028);
-      ball(route, '!#ffe29e', bend.x, bend.y, bend.z, .066, .032, .066);
+    const selected = link.traceFrom && link.origins?.includes(link.traceFrom);
+    const glass = selected ? '!#31e3da' : '!#317f85';
+    if (selected && !gap) inspection = link.traceFrom === link.from ? bends : [...bends].reverse();
+    // Put the arrow on the dedicated lead at each gate. Shared centre
+    // sections can carry edges in opposite directions.
+    for (const [i, end] of bends.entries()) {
+      if (!i || i === gap) continue;
+      const prev = bends[i - 1]!;
+      const p = pointKey(prev), q = pointKey(end);
+      const segment = p < q ? p + ':' + q : q + ':' + p;
+      if (!laid.has(segment)) {
+        inlay(route, prev, end, glass, i % 3 === 1);
+        laid.add(segment);
+      }
+      if (i !== 1 && i !== bends.length - 1) continue;
+      const mid = prev.clone().lerp(end, .5);
+      const facing = Math.sign(end.z - prev.z);
+      if (!facing) continue;
+      for (const from of link.origins ?? []) {
+        if (link.importers.has(from) || (selected && from !== link.traceFrom)) continue;
+        const d = from === link.from ? facing : -facing;
+        const mark = segment + ':' + d;
+        if (marks.has(mark)) continue;
+        marks.add(mark);
+        const z = mid.z + d * .16;
+        for (const x of [-.098, .098])
+          beam(route, '!#89ffef', v(mid.x + x, mid.y + .039, z - d * .078),
+            v(mid.x, mid.y + .039, z + d * .031), .016);
+      }
     }
   }
   for (const site of taps) {
@@ -129,12 +234,14 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
     if (!rail?.parent) continue;
     if (incoming.has(site) || outgoing.has(site)) importPlate(parent, site, incoming.has(site), outgoing.has(site));
     const foot = standpipe(parent, site, rail);
-    const inlet = v(site.x, site.y + .012, site.z);
+    const inlet = v(site.x, site.y, site.z);
     foot.y = inlet.y;
-    beam(parent, '#d39136', inlet, foot, .028);
-    const collar = inlet.lerp(foot, .73);
-    disc(parent, brass, collar.x, collar.y, collar.z, .068, .04);
+    inlay(parent, inlet, foot, inspection ? '!#31e3da' : '!#317f85', true);
+    disc(parent, brass, inlet.x, inlet.y + .021, inlet.z, .163, .041);
+    disc(parent, iron, inlet.x, inlet.y + .043, inlet.z, .114, .01);
+    disc(parent, '!#70dcd9', inlet.x, inlet.y + .05, inlet.z, .075, .006);
   }
   finishSurface(parent, 'metal');
   batch(parent);
+  if (inspection) return illuminate(parent, inspection);
 }

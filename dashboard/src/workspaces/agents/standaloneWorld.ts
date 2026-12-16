@@ -12,6 +12,7 @@ import type {
 } from './squad/model.ts';
 import { SourceVerificationError } from './squad/model.ts';
 import { standaloneReview } from './standaloneReview.ts';
+import { districtPlan } from '../../../scripts/bramblewick-index/districts.mjs';
 import { surveySize } from './squad/village/coastalDistrict.ts';
 
 const directoryRoute = '/api/plugins/graph/verified-directory';
@@ -231,6 +232,7 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
   const { projectId } = scope;
   const review = standaloneReview(scope);
   let current: Catalog | undefined;
+  let plan: { revision: string; parcels: ReadonlyMap<string, number> } | undefined;
   let request = 0;
 
   function match(query: GraphQuery | IndexedAddress) {
@@ -256,13 +258,20 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
         const entries = indexedEntries([...catalog.files.keys()]);
         const { count, matching } = surveyEntries(entries, query);
         const offset = pageOffset(matching, query);
+        const revision = JSON.stringify([catalog.identity.worktree_id, catalog.identity.revision, catalog.identity.graph_generation]);
+        if (!query.directory) plan = { revision, parcels: districtPlan(catalog.files.keys()) };
+        // A truncated catalog can still supply deep searches. Never invent
+        // global lots from one subtree or mix two generations on a street.
+        const parcels = !query.filesOnly && !query.search && plan?.revision === revision &&
+          matching.every(item => plan!.parcels.has(item.path)) ? plan.parcels : undefined;
         const survey: IndexedSurvey = {
           source: 'indexed', projectId: scope.projectId, generation: catalog.identity.graph_generation,
           checkoutId: catalog.identity.worktree_id, head: catalog.identity.revision,
           branch: catalog.branch, observedAt: catalog.observedAt,
           baseline: null, shallow: false, partial: true, count, total: matching.length,
           ...(catalog.omitted > 0 && { omitted: catalog.omitted }),
-          entries: matching.slice(offset, offset + surveySize).map((entry, index) => ({ ...entry, ordinal: offset + index })),
+          entries: matching.slice(offset, offset + surveySize).map((entry, index) => ({ ...entry, ordinal: offset + index,
+            ...(parcels && { parcel: parcels.get(entry.path) }) })),
           largest: [], tips: [], changes: [],
         };
         if (reading !== request) throw new Error('Directory read superseded.');

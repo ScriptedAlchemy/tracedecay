@@ -620,6 +620,11 @@ it('opens one pair of file actions for repeated evidence and guides across both 
     fireEvent.click(targetActions[0]!);
     expect(inspectPath.mock.calls.splice(0)).toEqual([['file-11.ts'], ['file-0.ts']]);
     expect(within(walk).getByText('calls · name_resolved · 24 edges')).toBeTruthy();
+    const trace = within(walk).getByRole('button', { name: 'Trace pipe file-11.ts → file-0.ts' });
+    fireEvent.click(trace);
+    expect(trace.getAttribute('aria-pressed')).toBe('true');
+    expect(within(walk).queryByRole('button', { name: 'Trace pipe file-0.ts → file-11.ts' })).toBeNull();
+    fireEvent.click(within(walk).getByRole('button', { name: 'Show all pipes' }));
     expect(within(walk).getByText('imports · module_resolved')).toBeTruthy();
     expect(within(walk).getByText('imports · name_resolved')).toBeTruthy();
     expect(within(walk).queryByText(/heuristic_candidate/)).toBeNull();
@@ -1400,4 +1405,100 @@ it('continues a held walk through authorized gates and folders, stopping on rele
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('walks from checkout search to a workbench, follows a call across streets and retraces the exact station', async () => {
+  const { createHash } = await import('node:crypto');
+  const readMap = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
+    ? [{ ...entry(locate), ordinal: 0 }] : [entry('src', true)]));
+  const caller = { path: 'src/main.ts', digest: 'a'.repeat(64) };
+  const callee = { path: 'lib/fold.ts', digest: 'b'.repeat(64) };
+  const declaration = { line: 1, endLine: 2, owner: '', kind: 'function', exported: true, limitations: [] };
+  const file = { status: 'analyzed', limitations: [], diagnostics: [] };
+  const input = { id: 'input', kind: 'input', line: 1, endLine: 1, text: 'list' };
+  const call = { id: 'invoke', kind: 'call', line: 2, endLine: 2, text: 'fold(list)', binding: 'resolved', target: 'fold' };
+  const address = { checkoutId: 'project', head: 'head' };
+  const payload = Buffer.from(JSON.stringify({
+    format: 'bramblewick.program/1', analyzer: 'test', configuration: 'isolated', revision: 'head',
+    limitations: [], dirty: false, files: [
+      { ...file, ...caller, definitions: [{ ...declaration, id: 'main', name: 'main',
+        blocks: [{ id: 'start', exits: [], operations: [input, call] }] }] },
+      { ...file, ...callee, definitions: [{ ...declaration, id: 'fold', name: 'fold',
+        blocks: [{ id: 'body', exits: [], operations: [{ ...input, id: 'items' }] }] }] },
+    ],
+  }));
+  const reads: string[] = [];
+  const readPlaces: ProjectWork['readPlaces'] = async query => {
+    if ('search' in query) return { state: 'search', ...address, next: null, limitations: [],
+      hits: [{ ...caller, name: 'main', line: 1, kind: 'function' }] };
+    reads.push(query.path);
+    const expected = query.path === caller.path ? caller : callee;
+    if (query.digest !== expected.digest) return { state: 'stale' };
+    return { state: 'page', ...address, gzip: false, offset: 0, next: null,
+      data: payload.toString('base64'), generation: createHash('sha256').update(payload).digest('hex') };
+  };
+  render(squad({ startOnFoot: true, readMap, readPlaces }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' }, { timeout: 15000 });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'src' });
+  fireEvent.click(ui.getByRole('button', { name: 'Symbols' }));
+  fireEvent.change(ui.getByRole('searchbox'), { target: { value: 'main' } });
+  fireEvent.click(ui.getByRole('button', { name: 'Find' }));
+  async function arrive(action: string, path: string, symbol: string, operation: number, distance: number) {
+    const previous = reads.length;
+    fireEvent.click(await ui.findByRole('button', { name: action }));
+    await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+    expect(reads).toHaveLength(previous);
+    runFrames(3);
+    expect(walk.dataset.zone).toBe('Gate');
+    await waitFor(() => expect(house.show.mock.lastCall?.[0]).toMatchObject({
+      path, definition: { id: symbol }, operation, distance,
+    }));
+    expect(reads.at(-1)).toBe(path);
+    expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  }
+  await arrive('Walk to main in src/main.ts', caller.path, 'main', 0, 1);
+  fireEvent.click(ui.getByRole('button', { name: 'call · L2' }));
+  fireEvent.click(ui.getByRole('button', { name: /Step closer/ }));
+  await arrive('Walk to fold in lib/fold.ts', callee.path, 'fold', 0, 1);
+  await arrive('Back', caller.path, 'main', 1, 1.5);
+  expect(ui.getByText('fold(list)')).toBeTruthy();
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual([caller.path, callee.path, caller.path]);
+  expect(reads).toEqual([caller.path, callee.path, caller.path]);
+});
+
+it('keeps the chosen project when a selected global resident belongs to another checkout', async () => {
+  const external = { ...active, checkout: { id: 'foreign', branch: 'main', name: 'Elsewhere' } };
+  const readMap = vi.fn(async () => projectMap([entry('here.ts')]));
+  render(<SquadView model={{ ...live, actors: [external] }} selectedId={external.id} onSelect={vi.fn()}
+    onInspectFile={vi.fn()} projectWork={{ readMap }}
+    projectTravel={{ title: 'Current', currentId: 'chosen-project', picker: null }} />);
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'here.ts' });
+  expect(within(walk).queryByRole('button', { name: /Visit Aster/ })).toBeNull();
+});
+
+it('crosses to an assigned parcel on the next survey page and back in the same walk', async () => {
+  const paths = Array.from({ length: 13 }, (_, i) => ({
+    ...entry('lot-' + i + '.ts'), ordinal: i, parcel: 24 + i,
+  }));
+  const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(paths, offset));
+  render(squad({ readMap }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lot-4.ts' });
+  chooseFootpath(walk, 'lot-4.ts');
+  async function cross(action: string, destination: string) {
+    fireEvent.click(ui.getByRole('button', { name: action }));
+    await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+    runFrames(3);
+    expect(walk.dataset.zone).toBe('Gate');
+    expect(ui.getByRole('status').textContent).toContain(destination);
+    expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  }
+  await cross('Next street', 'lot-12.ts');
+  fireEvent.click(ui.getByRole('button', { name: 'Return to square' }));
+  chooseFootpath(walk, 'lot-12.ts');
+  await cross('Previous street', 'lot-0.ts');
+  expect(readMap.mock.calls.map(([query]) => query.offset)).toEqual([0, 12, 0]);
 });

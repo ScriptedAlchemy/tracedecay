@@ -11,6 +11,7 @@ import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
 import type { useThreadTravel } from './useThreadTravel.ts';
+import type { ResidentPost } from './residentTravel.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
@@ -42,6 +43,7 @@ type GuidedProps = {
   hasRooms?: boolean | undefined;
   review: Review;
   village: {
+    posts?: readonly ResidentPost[];
     workspace: boolean;
     projects: boolean;
     requests?: ReactNode;
@@ -112,7 +114,7 @@ export function GuidedWalk({
   const compass = useRef<HTMLDivElement>(null);
 
   const [paused, pause] = useState(false);
-  const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view });
+  const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view, express: false });
   const [{ count: routeCount, doors }, setRoutes] = useState(() => ({ count: 0, doors: streetDoors([]) }));
   const selected = plots.find((p) => p.key === view.path);
   const atDoor = !overview && region && !course && !view.camera && view.zone === 'Gate' && selected;
@@ -132,7 +134,7 @@ export function GuidedWalk({
     return rows ? `⚠ ${plot.label} · ${warningLabel(rows)}` : plot.label;
   }
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
-  const characters = walkPeople(traveller, village.shop, selected?.key === 'workshop' ? [] : linked, operator);
+  const characters = walkPeople(traveller, village.shop, selected?.key === 'workshop' ? [] : linked, operator, village.posts);
   const guest = characters.find(person => person.role === 'gate');
   const present = linked.find(r => r.actor.id === guest?.actorId) ?? linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
   const arrival = !overview && !follow && !view.camera && view.zone === 'Gate' ? present?.actor.id : undefined;
@@ -178,7 +180,7 @@ export function GuidedWalk({
       delete bookmark.look;
       move.current = () => {};
       switchView.current = () => {};
-      update({ path: '', zone: 'No footpaths available', camera: undefined });
+      update({ path: '', zone: 'No footpaths available', camera: undefined, express: false });
       return;
     }
     let road = roads.find(r => r.path === bookmark.pose?.path) ?? roads[0]!;
@@ -197,7 +199,7 @@ export function GuidedWalk({
       frame: number | undefined,
       phase = 0,
       shown = '';
-    function paint(lift = 0) {
+    function paint(lift = 0, express = false) {
       bookmark.pose = pose;
       if (journey && !overview) {
         journey.remember(roadPosition(pose, road.site));
@@ -211,9 +213,9 @@ export function GuidedWalk({
       if (!overview && zone === 'Gate' && entry && !entry.folder && bookmark.route)
         rememberGate.current?.(entry.path, pose, bookmark.route);
       const camera = bookmark.look?.view;
-      const key = (camera ?? 'street') + ':' + zone + ':' + pose.path;
+      const key = (express ? 'express' : camera ?? 'street') + ':' + zone + ':' + pose.path;
       if (shown !== key) {
-        update({ path: pose.path, zone, camera });
+        update({ path: pose.path, zone, camera, express });
         shown = key;
       }
     }
@@ -449,9 +451,9 @@ export function GuidedWalk({
           if (!next) return tracking.current.finish(false);
           road = next;
           remember(next);
-          phase = step.done ? 0 : step.at * 135;
+          phase = step.done || step.lift > 1 ? 0 : step.at * 135;
           pose = step.pose;
-          paint(step.lift);
+          paint(step.lift, step.express);
           if (step.done) {
             motion.current = undefined;
             tracking.current.finish(true);
@@ -463,8 +465,11 @@ export function GuidedWalk({
       delete bookmark.look;
       if (!trip) tracking.current?.finish(false);
       else travelFrame = win.requestAnimationFrame(travel);
-    }
-    paint();
+      // A roster or road refresh can restart this effect without changing
+      // the trip. Keep its lens aloft until the next animation frame.
+      const current = trip && trip.elapsed > 0 && !reduced.matches ? trip.sample(trip.elapsed) : undefined;
+      paint(current?.lift, current?.express);
+    } else paint();
     if (pressed.size) {
       last = win.performance.now();
       frame = win.requestAnimationFrame(tick);
@@ -593,6 +598,7 @@ export function GuidedWalk({
         <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
+        {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
             <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : 'Following ' + follow.name}</small>
@@ -643,13 +649,15 @@ export function GuidedWalk({
         <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
           <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action, status }) => (
+      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
           aria-description={residentStatusLabels[status]}
-          title={(action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + residentStatusLabels[status] + ' · ' + threadId}
-          aria-label={'Visit ' + name + ' · ' + role + ' · ' + threadId}
+          title={(visit ? visit.reason + ' · ' + visit.path + ' · ' : '') +
+            (action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + residentStatusLabels[status] + ' · ' + threadId}
+          aria-label={'Visit ' + name + ' · ' + (role.startsWith('file-') ? 'file gate' : role) + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
           {action && 'You · '}{name}
+          {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
           {status !== 'unknown' && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}
         </button>
