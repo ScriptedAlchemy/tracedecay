@@ -5,7 +5,7 @@ import type { pickWorkshop } from './functionRoom.ts';
 import type { Loading } from './interiors.ts';
 import type { FileObservation, PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
-import { bays, FileFront, RoomFloors, type PickDeclaration } from './FileFront.tsx';
+import { bays, FileFront, FileAddress, RoomFloors, type PickDeclaration } from './FileFront.tsx';
 import './Symbols.css';
 
 type Address = { id: string; block: number; operation: number; frame?: number; distance?: number };
@@ -494,10 +494,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         <strong>{definition?.name ?? 'Symbol directory'}</strong>
         {current && <button type="button" onClick={back}>Back</button>}
         <button type="button" onClick={close}>Street</button>
-        {addressFile && program && <span className="td-symbol-address">
-          <span>{addressFile.path}</span>
-          <span title={program.revision ?? undefined}>{program.revision?.slice(0, 12) ?? 'No revision'}</span>
-        </span>}
+        {addressFile && program && <FileAddress path={addressFile.path} revision={program.revision} />}
       </header>
       {model === 'loading' && <small role="status">Opening the building…</small>}
       {remote && definition ? <>

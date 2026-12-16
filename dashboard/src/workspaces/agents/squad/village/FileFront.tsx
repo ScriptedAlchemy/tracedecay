@@ -23,6 +23,13 @@ export function FileFront({ house, pickDefinition, choose }: {
   }} />;
 }
 
+export function FileAddress({ path, revision }: { path: string; revision: string | null }) {
+  return <span className="td-symbol-address">
+    <span>{path}</span>
+    <span title={revision ?? undefined}>{revision?.slice(0, 12) ?? 'No revision'}</span>
+  </span>;
+}
+
 export function RoomFloors({ count, start, setFloor }: {
   count: number;
   start: number;

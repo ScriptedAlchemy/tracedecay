@@ -302,11 +302,19 @@ it('opens verified source only on request, navigates its exact lines and returns
   const address = { projectId: 'project-orchard', checkoutId: 'orchard', head: 'head', generation: 'edition' };
   expect(readSource.mock.calls[0]![0]).toEqual({ ...address, path: source.path });
   expect(readGraph.mock.calls[0]![0]).toMatchObject(address);
+  const heading = () => ui.getByRole('region', { name: 'Symbol directory' }).querySelector('header')!;
+  function expectAddress(path: string) {
+    const header = within(heading());
+    expect(header.getByText(path)).toBeTruthy();
+    expect(header.getByText(address.head).title).toBe(address.head);
+  }
+  expectAddress(source.path);
   expect(code.textContent).toContain('run();');
   expect(ui.getByText(source.limitations[0]!)).toBeTruthy();
   const picker = ui.getByRole('combobox', { name: 'Go to symbol' });
   fireEvent.change(picker, { target: { value: 'main.run' } });
   expect(code.textContent).toBe('function run() {\n  return 1;\n}\n');
+  expectAddress(source.path);
   expect(ui.getByText('Symbol ID main.run')).toBeTruthy();
   fireEvent.click(ui.getByRole('button', { name: 'Pin to Code' }));
   expect(pinSymbol).toHaveBeenCalledExactlyOnceWith('run-in-orchard');
@@ -323,6 +331,7 @@ it('opens verified source only on request, navigates its exact lines and returns
   fireEvent.click(ui.getByText('lib.ts · Code link'));
   fireEvent.click(ui.getByRole('button', { name: 'Inspect target lib.ts' }));
   expect((await ui.findByLabelText('Source')).textContent).toContain('// library');
+  expectAddress('lib.ts');
   expect(ui.getByText('No verified declarations in this file.')).toBeTruthy();
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   expect(document.activeElement).toBe(walk);
@@ -333,6 +342,7 @@ it('opens verified source only on request, navigates its exact lines and returns
   readSource.mockResolvedValueOnce({ ...source, generation: 'previous' });
   fireEvent.click(ui.getByRole('button', { name: 'Inspect file' }));
   expect((await ui.findByRole('alert')).textContent).toContain('no longer matches this survey');
+  expect(heading().textContent).not.toContain(address.head);
   expect(ui.queryByText('lib.ts · Code link')).toBeNull();
   expect(ui.queryByText(/Blue lanterns/)).toBeNull();
   expect(ui.queryByLabelText('Source')).toBeNull();

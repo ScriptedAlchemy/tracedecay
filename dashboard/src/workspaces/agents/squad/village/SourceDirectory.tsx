@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SourceVerificationError, type ProjectWork, type IndexedSurvey, type VerifiedSource } from '../model.ts';
-import { bays, FileFront, RoomFloors, type PickDeclaration } from './FileFront.tsx';
+import { bays, FileFront, FileAddress, RoomFloors, type PickDeclaration } from './FileFront.tsx';
 import type { FileView } from './program.ts';
 import type { Loading } from './interiors.ts';
 import './Symbols.css';
@@ -138,9 +138,10 @@ export function SourceDirectory({ visit, close, show, pickDefinition }: {
         }
       }}>
       <header>
-        <strong>{path}</strong>
+        <strong>{source ? symbol?.name ?? 'Symbol directory' : path}</strong>
         {symbol && <button type="button" onClick={() => choose('')}>Back</button>}
         <button type="button" onClick={close}>Street</button>
+        {source && <FileAddress path={source.file.path} revision={head} />}
       </header>
       {!reading && <p role="status">Verifying source…</p>}
       {reading && 'error' in reading && <>
