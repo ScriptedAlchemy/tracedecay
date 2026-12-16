@@ -184,6 +184,12 @@ export function coastalScene(
   );
   const frustum = new T.Frustum();
   const projection = new T.Matrix4();
+  // A hidden panel has no drawing area. Keep the last aspect so cameras that
+  // divide by it, and the terrain they frame, stay finite.
+  function canvasAspect() {
+    const { clientWidth: width, clientHeight: height } = renderer.domElement;
+    return width && height ? width / height : camera.aspect;
+  }
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
   let fileStreets = new Map<string, ReturnType<typeof districtRoute>>();
@@ -376,7 +382,7 @@ export function coastalScene(
     cast: actors.update,
     position(pose: WalkPose, phase: number, look?: Look, overview = false, departing = false) {
       const canvas = renderer.domElement;
-      camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+      camera.aspect = canvasAspect();
       const road = roads.find(r => r.path === pose.path);
       gate = !departing && road && walkZone(road, pose.distance) === 'Gate' ? road.path : undefined;
       if (!road) return;
@@ -474,8 +480,7 @@ export function coastalScene(
       return true;
     },
     resized() {
-      const canvas = renderer.domElement;
-      return camera.aspect !== canvas.clientWidth / Math.max(1, canvas.clientHeight);
+      return camera.aspect !== canvasAspect();
     },
     get flowing() {
       if (interior || reduced.matches || map.frozen) return false;

@@ -113,10 +113,10 @@ function lead(...kinds: string[]): Resident {
 
 type Options = { id?: string | null; paused?: boolean };
 
-function mount() {
+function mount(size = { width: 800, height: 600 }) {
   const canvas = document.createElement('canvas');
-  Object.defineProperty(canvas, 'clientWidth', { value: 800 });
-  Object.defineProperty(canvas, 'clientHeight', { value: 600 });
+  Object.defineProperty(canvas, 'clientWidth', { get: () => size.width });
+  Object.defineProperty(canvas, 'clientHeight', { get: () => size.height });
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
   const walk = vi.fn();
   const show = vi.fn();
@@ -624,6 +624,50 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   mounted.pop()!.close();
   mounted.pop()!.close();
   expect(disposed).toHaveBeenCalledOnce();
+});
+
+it('keeps the overview framed while its panel is hidden and reframes after a real resize', async () => {
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const streets = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(streets));
+  const size = { width: 800, height: 600 };
+  const { scene: world, canvas } = mount(size);
+  const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
+  const entries = ['src/worker.ts', 'src/app.tsx'].map(path =>
+    ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));
+  const sites = districtPlaces([], { checkoutId: 'local', total: 2, entries, largest: [] });
+  const road = districtRoute(sites[0]!);
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict(sites, [], front, new Map([['lead', road.path]]));
+  world.update([[lead('file_change')]], null, false, false, false, new Map(), null);
+  const pose = { path: road.path, distance: road.length, side: 0, facing: 1 } as const;
+  coast.position(pose, 0, undefined, true);
+  await surface.kit.load();
+  step(8);
+  const camera = rendered.get(canvas)!.camera as T.PerspectiveCamera;
+  expect(canvas.dataset.view).toBe('map');
+  expect(camera.aspect).toBe(4 / 3);
+  const framed = camera.matrixWorld.clone();
+
+  Object.assign(size, { width: 0, height: 0 });
+  expect(coast.resized()).toBe(false);
+  coast.position(pose, 0, undefined, true);
+  expect(camera.aspect).toBe(4 / 3);
+  surface.wake();
+  step(2);
+  expect(camera.matrixWorld).toEqual(framed);
+
+  Object.assign(size, { width: 600, height: 600 });
+  expect(coast.resized()).toBe(true);
+  coast.position(pose, 0, undefined, true);
+  surface.wake();
+  step(2);
+  expect(camera.aspect).toBe(1);
+  expect(camera.matrixWorld.elements.every(Number.isFinite)).toBe(true);
+  expect(camera.matrixWorld).not.toEqual(framed);
 });
 
 it('draws the same travelling agent once while the walker stays at the first gate, then withdraws it', async () => {
