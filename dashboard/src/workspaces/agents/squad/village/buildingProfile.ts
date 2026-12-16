@@ -86,5 +86,5 @@ export function buildingDescription(p: BuildingProfile) {
   ] as const;
   const text = details.filter(([count]) => count > 0).slice(0, 4)
     .map(([count, label, plural]) => count + ' ' + (count === 1 ? label : plural ?? label + 's'));
-  return text.length ? 'Static sample · ' + text.join(' · ') : undefined;
+  return text.length ? (graph ? 'Verified static graph · runtime behavior not shown · ' : 'Source sample · ') + text.join(' · ') : undefined;
 }
