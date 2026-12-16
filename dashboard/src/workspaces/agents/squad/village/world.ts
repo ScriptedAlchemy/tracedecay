@@ -143,9 +143,8 @@ export function mountWorld(
       const resume = coast;
       coast = undefined;
       streetView = redraw;
-      // Street transitions already expose the admitted neutral frame. Draw the
-      // replacement street on the next scheduled frame without another warmup.
-      warmup = 0;
+      // The initial overview owns the input warmup. A released surface has
+      // already yielded that time, so retain the zeroed value for replacements.
       renderer.shadowMap.enabled = !singlePass;
       return {
         renderer, seed, wake, kit, singlePass, map, coast: resume,
