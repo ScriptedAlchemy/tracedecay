@@ -48,10 +48,12 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const home = join(scratch, 'standalone-home');
   const cli = join(plugin, 'standalone.mjs');
   const modules = join(plugin, 'node_modules');
+  const planner = 'dashboard/scripts/bramblewick-index/districts.mjs';
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
     mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([
     copyFile(join(source, 'standalone.mjs'), cli),
+    !resources && cp(join(source, '../..', planner), join(root, planner)),
     copyFile(join(source, 'src/standaloneHistory.ts'), join(plugin, 'src/standaloneHistory.ts')),
     ...['plan.ts', 'read.ts', 'standalone.ts', 'standaloneConversation.ts'].map(name =>
       copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),

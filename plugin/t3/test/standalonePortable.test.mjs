@@ -57,6 +57,7 @@ test('standalone queries, maps, impact and citations run without T3 packages', {
     repository, '--survey', JSON.stringify({ directory: '', offset: 0, branches: false }),
   ]);
   assert.equal(survey.head, head);
+  assert.ok(Number.isSafeInteger(survey.entries[0].parcel) && survey.entries[0].parcel >= 0);
   assert.deepEqual(survey.entries.map(entry => entry.path), ['lib.rs']);
 
   const saved = read('save', [

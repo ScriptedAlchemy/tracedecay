@@ -20,7 +20,8 @@ build the native addon at `bazel-bin/crates/tracedecay-engine-node/tracedecay_en
 The standalone runtime needs Effect and Git. Code operations load the addon in
 process. Conversation operations require no addon, daemon or provider.
 
-For an independent directory, copy `plugin/t3/standalone.mjs`,
+For an independent directory, copy the shared street planner at
+`dashboard/scripts/bramblewick-index/districts.mjs`, `plugin/t3/standalone.mjs`,
 `plugin/t3/engine.mjs`, `plugin/t3/src/core`, `plugin/t3/src/standaloneHistory.ts`,
 and the four files `plan.ts`, `read.ts`, `standalone.ts` and
 `standaloneConversation.ts` from `plugin/t3/src/lcm`. Include the native addon
