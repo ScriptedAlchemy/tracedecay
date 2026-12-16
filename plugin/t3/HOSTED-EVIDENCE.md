@@ -88,9 +88,12 @@ that conclusion separate from who ran the tool.
    arbitrary tool output. The edit and the cited conversation are separate
    evidence about what happened and why.
 
-T3 verifies local, same-project delegation for up to 16 edges. Discovery
-checks up to 1,024 descendants. An archived, revoked or unrelated thread
-cannot be expanded. The [hosted test](test/hostDelegation.test.mjs) covers
+T3 supplies up to 1,024 local delegation links within the same project,
+up to 16 edges deep. It reports partial coverage when it reaches the depth
+limit or omits links. [Discovery](src/delegation/discover.ts) checks up to
+96 eligible links per window against the synchronized roster. An archived,
+revoked or unrelated thread cannot be expanded. The
+[hosted test](test/hostDelegation.test.mjs) covers
 a grandchild, a sibling repository, a stale edit and a refused reverse read.
 
 [Hosted summaries](src/lcm/hostedEvidence.ts) require the owning thread’s
