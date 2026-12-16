@@ -56,9 +56,7 @@ export function mountWorld(
   }
   let streetView: (() => void) | undefined;
   // Let the controls mount and paint before submitting a software frame.
-  // Give the controls two paint opportunities before the first expensive overview draw.
-  // The overview starts the full coastal scene even before the user opens the map.
-  const initialPaints = 2;
+  const initialPaints = singlePass ? 2 : 0;
   let warmup = initialPaints;
   function yieldForInput(now: number, elapsedMs: number) {
     // On software renderers a draw can occupy several seconds. Reserve a
