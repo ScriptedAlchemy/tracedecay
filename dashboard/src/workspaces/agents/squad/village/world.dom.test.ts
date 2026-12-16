@@ -125,7 +125,7 @@ function mount(size = { width: 800, height: 600 }) {
   return { canvas, scene, walk, show };
 }
 
-function world(row: Resident, options: Options = {}) {
+function world(row: Resident, options: Options = {}, settle = true) {
   const { canvas, scene } = mount();
   const view = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 4 / 3, .055, 145);
@@ -144,6 +144,7 @@ function world(row: Resident, options: Options = {}) {
     scene.update([[next]], id, false, paused, false, new Map(), null, replay);
   };
   update(row, options);
+  if (settle) step(3);
   return {
     update,
     scene,
@@ -242,7 +243,7 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
   const { scene, canvas } = mount();
   document.body.append(canvas);
   const first = scene.streets(vi.fn());
-  step();
+  step(3);
   expect(first.neutralFrame).toBe(false);
   first.release(true);
   const replay = scene.streets(vi.fn());
@@ -251,7 +252,7 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
   const draw = vi.fn();
   const admitted = scene.streets(draw);
   expect(admitted.neutralFrame).toBe(true);
-  step();
+  step(3);
   expect(draw).toHaveBeenCalledOnce();
   expect(admitted.neutralFrame).toBe(false);
   admitted.release();
@@ -261,7 +262,7 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
 it('leaves the software warmup paints free for input before the first shared frame', () => {
   adapter = 'SwiftShader';
   vi.spyOn(performance, 'now').mockImplementation(() => now);
-  const subject = world(lead());
+  const subject = world(lead(), {}, false);
   step(2);
   expect(rendered.size).toBe(0);
   step();
@@ -477,7 +478,7 @@ it('picks a grouped request and frames its occupied door even when the survey co
   const streets = rows.map(row => [row]);
   const selected = homes[5]!.id;
   scene.update(streets, null, false, true, false, new Map(), null);
-  step();
+  step(3);
   expect(canvas.dataset.level).toBe('district');
   const pin = show.mock.lastCall![0].tags.find((p: { key: string }) => p.key === 'street:5');
   expect(pin).toBeDefined();
@@ -517,7 +518,7 @@ it('reveals the waiting resident when one neighborhood and its streets span the 
   const streets = [rows.slice(0, 2), rows.slice(2, 4), ...rows.slice(4).map(row => [row])];
   scene.update(streets, null, false, true, false, new Map(), null);
   const keys = () => show.mock.lastCall![0].tags.map((p: { key: string }) => p.key);
-  step();
+  step(3);
   expect(canvas.dataset.level).toBe('district');
   expect(keys()).toContain('street:0');
   scene.visit(0, true);
