@@ -397,6 +397,16 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         return road;
       }
 
+      // Folder and page crossings now walk to the first surveyed gate.
+      // Verify the actual address before choosing another road or neighbor.
+      async function checkLanding(checkoutId, first) {
+        const address = JSON.stringify(['path', checkoutId, first.path]);
+        await page.waitForFunction(key => {
+          const gate = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
+          return gate?.querySelector('.td-walk-sign strong')?.title === key;
+        }, address, { timeout: strideMs });
+      }
+
       async function enterFolder(project, folder, operationId) {
         const road = (await roads()).find(candidate => candidate.path === folder);
         assert.ok(road, folder + ' has an address on this street');
@@ -405,6 +415,8 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         const since = calls.length;
         await street$.focus();
         await page.keyboard.press('Enter');
+        await checkLanding(road.checkoutId, street(project.paths, folder).first[0]);
+        await button('Return to square', street$).press('Enter');
         await zone('Market square').waitFor();
         return surveyed(project, folder, operationId, since);
       }
@@ -531,10 +543,15 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         t.diagnostic('gate-unloaded ' + door.pose.scene);
       }
 
-      async function visitWorkshop(panel = false) {
-        const file = (await roads()).find(road => road.path === 'src/app/main.ts');
-        assert.ok(file);
-        await walkTo(file.value);
+      async function visitWorkshop(panel = false, neighbor) {
+        const path = 'src/app/main.ts';
+        const file = neighbor ?? (await roads()).find(road => road.path === path);
+        assert.equal(file?.path, path);
+        if (neighbor) {
+          const next = street$.getByRole('combobox', { name: 'Walk to another door' });
+          await next.selectOption(file.value);
+          await checkLanding(file.checkoutId, file);
+        } else await walkTo(file.value);
         const straight = await renderedGate();
         await street$.evaluate(element => {
           function step(key, count) {
@@ -556,6 +573,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         const canvas = town.locator('canvas');
         const before = await page.evaluate(key => window.renderedGate(key), file.value);
         assert.ok(before, 'the occupied building and its sign are mounted');
+        assert.ok(Math.abs(before.matrix[13] - before.foundation[13]) < .1, 'the walker is on this terrace');
         await street$.focus();
         await page.keyboard.press('m');
         await town.locator('canvas[data-view="map"]').waitFor();
@@ -741,15 +759,21 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           await button('Return to square', street$).click();
         }
 
+        let quietDoor;
         if (originDoor) {
-          await enterFolder(third, inner, 'project-map');
+          const survey = await enterFolder(third, inner, 'project-map');
           await button('Next street', street$).click();
-          await street$.getByRole('option', { name: 'src/app/main.ts' }).waitFor({ state: 'attached' });
+          await checkLanding(survey.checkoutId, street(third.paths, inner).all[streetSize]);
+          const path = 'src/app/main.ts';
+          const value = await street$.getByRole('option', { name: path, exact: true }).getAttribute('value');
+          assert.equal(value, JSON.stringify(['path', survey.checkoutId, path]));
+          quietDoor = await visitWorkshop(false, { path, value, checkoutId: survey.checkoutId });
         }
-        const quietDoor = originDoor && await visitWorkshop();
         if (quietDoor) {
           assert.notEqual(quietDoor.checkoutId, originDoor.checkoutId);
-          assert.ok(quietDoor.pose.matrix[13] > originDoor.pose.matrix[13]);
+          // The two surveyed streets are both above the crest. Height has
+          // levelled off, but the second checkout's gate is further inland.
+          assert.ok(quietDoor.pose.matrix[14] > originDoor.pose.matrix[14]);
         }
         await walkTo(projectRoad(origin));
         onlyReads(settled, third);
