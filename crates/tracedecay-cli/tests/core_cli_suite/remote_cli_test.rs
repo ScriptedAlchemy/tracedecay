@@ -194,7 +194,11 @@ fn remote_revoke_refuses_the_revoked_nodes_capture_transfer_and_replay() {
         &replay_path,
     );
     assert_eq!(wrong_operation.status.code(), Some(1));
-    assert!(wrong_operation.stdout.is_empty());
+    let refusal: Value = serde_json::from_slice(&wrong_operation.stdout).expect("one JSON refusal");
+    let problem = &refusal["problem"];
+    assert_eq!(problem["kind"], "invalid_request", "{refusal}");
+    assert_eq!(problem["terminality"], "pre_admission", "{refusal}");
+    assert_eq!(problem.get("committed_receipt"), Some(&Value::Null));
     assert!(
         String::from_utf8_lossy(&wrong_operation.stderr)
             .contains("not valid JSON for this operation"),
