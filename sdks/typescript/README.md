@@ -90,12 +90,16 @@ const client = createClient({
 });
 
 const history = await client.operations.application_workflows(
-  { limit: 25 },
+  { session_id: "session.example", limit: 25 },
   {
     deadlineMicros: 1_800_000_000_000_000,
   },
 );
 ```
+
+Workflow history requires one selector. Choose a session ID, a run ID or a Git
+filter using `branch`, `worktree` or `commit`. Pass the successful response’s
+`request_id` to `streamOperation` to retrieve the completed read’s receipt.
 
 The Rust contracts define the wire format. The generator uses them to produce
 request and result types, decoders, and operation methods. Each operation

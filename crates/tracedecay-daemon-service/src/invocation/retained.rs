@@ -1,5 +1,6 @@
 use super::*;
 use crate::project_runtime::ProjectRuntimePublicationStateV1;
+use tracedecay_contracts::retained_surfaces::RetainedSurfaceRequestV1;
 
 /// The response for an admitted project route whose retained runtime is not
 /// registered.
@@ -42,7 +43,7 @@ pub(super) fn missing_retained_runtime_problem(
 pub(super) async fn execute_retained_application(
     request_id: String,
     registered: RegisteredRetainedRuntime,
-    request: tracedecay_contracts::retained_surfaces::RetainedSurfaceRequestV1,
+    request: RetainedSurfaceRequestV1,
     observed_at: UtcMicros,
     deadline: Deadline,
     cancellation: CancellationContext,
@@ -103,6 +104,25 @@ pub(super) async fn execute_retained_application(
             execution.await
         }
     };
+    if let (RetainedSurfaceRequestV1::Workflows(_), Ok(ApplicationOutcome::Evidence(packet))) =
+        (&request, &outcome)
+    {
+        let published = match registered
+            .operation_events
+            .begin(&context, OperationKind::WorkflowHistory, observed_at)
+            .await
+        {
+            Ok(emitter) => emitter.terminal(packet.execution.clone()).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = published {
+            tracing::warn!(%error, "could not retain the workflow history receipt");
+            return DaemonInvocationResponse::problem(
+                request_id,
+                DaemonInvocationProblem::Unavailable,
+            );
+        }
+    }
     match outcome {
         Ok(outcome) => DaemonInvocationResponse::with_outcome(
             request_id,

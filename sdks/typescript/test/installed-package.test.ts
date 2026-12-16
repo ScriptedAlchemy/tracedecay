@@ -323,6 +323,7 @@ it(
       writeFileSync(
         join(consumer, "conformance.mjs"),
         `
+import assert from "node:assert/strict";
 import * as sdk from "@tracedecay/sdk";
 import * as clientEntry from "@tracedecay/sdk/client";
 
@@ -362,67 +363,44 @@ for (const mode of ["local", "remote"]) {
     token: process.env.TRACEDECAY_SDK_TOKEN,
     ...(mode === "remote" ? { origin: new URL(baseUrl).origin } : {}),
   });
-  let operationId;
   try {
-    const result = await client.operations.application_workflows(
-      {},
-      { page: { size: 1 } },
-    );
-    operationId = result.request_id;
+    await client.operations.application_workflows({});
+    assert.fail("workflow query without a selector unexpectedly succeeded");
   } catch (error) {
-    if (!(error instanceof sdk.TraceDecayProblemError)) {
-      throw error;
-    }
-    operationId = error.envelope.request_id;
-  }
-  let terminal;
-  try {
-    const initial = client.streamOperation(operationId);
-    const opened = await initial.next();
-    if (opened.done || opened.value.event !== "open") {
-      throw new Error("operation stream did not expose an open frontier");
-    }
-    const frontier = opened.value.data.data.frontier;
-    await initial.return();
-    const resumed = [];
-    for await (const event of client.streamOperation(operationId, {
-      resume: {
-        resumeToken: frontier.resume_token,
-        // Only open was consumed; the frontier is the producer's watermark.
-        nextSequence: 0,
-      },
-    })) {
-      resumed.push(event);
-    }
-    terminal = resumed.at(-1)?.event;
-  } catch (error) {
-    if (!(error instanceof sdk.TraceDecayUnavailableError) ||
-        error.problem.code !== "operation_event.unavailable") {
-      throw error;
-    }
-    try {
-      await client.streamOperation(operationId, {
+    assert.ok(error instanceof sdk.TraceDecayInvalidRequestError);
+    assert.equal(error.problem.code, "application.retained.invalid-request");
+    const rejectedId = error.envelope.request_id;
+    await assert.rejects(client.streamOperation(rejectedId).next(), sdk.TraceDecayDeniedError);
+    await assert.rejects(
+      client.streamOperation(rejectedId, {
         resume: { resumeToken: "resume.unavailable", nextSequence: 1 },
-      }).next();
-      throw new Error("unavailable resume unexpectedly opened");
-    } catch (resumeError) {
-      if (!(resumeError instanceof sdk.TraceDecayStaleError) ||
-          resumeError.problem.code !== "operation_event.resume_expired") {
-        throw resumeError;
-      }
-    }
-    terminal = "unavailable";
+      }).next(),
+      (error) => error instanceof sdk.TraceDecayStaleError &&
+        error.problem.code === "operation_event.resume_expired",
+    );
   }
-  let cancellation;
-  try {
-    cancellation = (await client.cancelOperation(operationId)).status;
-  } catch (error) {
-    if (!(error instanceof sdk.TraceDecayUnavailableError) ||
-        error.problem.code !== "operation_event.unavailable") {
-      throw error;
-    }
-    cancellation = "unavailable";
+  const history = await client.operations.application_workflows(
+    { session_id: "session.sdk-mount-probe", limit: 1 },
+    { page: { size: 1 } },
+  );
+  const operationId = history.request_id;
+  const initial = client.streamOperation(operationId);
+  const opened = await initial.next();
+  assert.equal(opened.done, false);
+  assert.equal(opened.value.event, "open");
+  const resumeToken = opened.value.data.data.frontier.resume_token;
+  await initial.return();
+  let last;
+  for await (const event of client.streamOperation(operationId, {
+    resume: { resumeToken, nextSequence: 0 },
+  })) {
+    last = event;
   }
+  const terminal = last?.event;
+  assert.equal(terminal, "completed");
+  assert.deepEqual(last.data.data.terminal.receipt, history.outcome.value.execution);
+  const cancellation = (await client.cancelOperation(operationId)).status;
+  assert.equal(cancellation, "already_terminal");
   console.log(JSON.stringify({
     evidence: "production-lifecycle",
     mode,

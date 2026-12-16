@@ -106,6 +106,7 @@ pub enum OperationKind {
     FeedbackGet,
     FeedbackExpand,
     FeedbackList,
+    WorkflowHistory,
     TestRun,
 }
 
