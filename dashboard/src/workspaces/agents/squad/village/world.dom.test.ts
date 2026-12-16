@@ -226,6 +226,8 @@ it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer)'])('keeps the full stre
   expect(view.singlePass).toBe(false);
   expect(view.renderer.shadowMap.enabled).toBe(true);
   view.wake();
+  step(2);
+  expect(redraw).not.toHaveBeenCalled();
   step();
   expect(redraw).toHaveBeenCalledOnce();
   step();
