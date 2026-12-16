@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { bundleWorker } from '../bundleWorker.mjs';
 import { unpackAddon } from '../distribution.mjs';
 
 const run = promisify(execFile);
@@ -30,7 +31,7 @@ test('concurrent and replacement workers load the staged addon without filesyste
   const stage = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-native-staging-')));
   t.after(() => rm(stage, { recursive: true, force: true }));
   const addon = join(stage, 'engine.node');
-  await copyFile(new URL('../engine.mjs', import.meta.url), join(stage, 'engine.mjs'));
+  await writeFile(join(stage, 'engine.mjs'), await bundleWorker());
   await writeFile(addon, bytes, { mode: 0o400 });
   const worker = `
     import assert from 'node:assert/strict';

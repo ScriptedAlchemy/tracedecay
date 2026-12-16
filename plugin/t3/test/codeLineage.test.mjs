@@ -12,6 +12,7 @@ import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/f
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
+import { bundleWorker } from '../bundleWorker.mjs';
 import { createReader } from '../engine.mjs';
 import { CodeLineageResult, readCodeLineage } from '../src/lineage/definition.ts';
 import { codeLineage, queryCodeLineage } from '../src/lineage/host.ts';
@@ -257,7 +258,7 @@ test('T3 FeatureRuntime invokes the released operation through its actual worker
   t.after(() => rm(root, { recursive: true, force: true }));
   const resourceRoot = join(root, 'resources');
   await mkdir(resourceRoot);
-  const [engine, native] = await Promise.all([readFile(new URL('../engine.mjs', import.meta.url)), readFile(nativeAddon)]);
+  const [engine, native] = await Promise.all([bundleWorker(), readFile(nativeAddon)]);
   const compressed = gzipSync(native, { level: 1 });
   const resources = [];
   for (const [localId, kind, path, contents, options] of [

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { bundleWorker } from "./bundleWorker.mjs";
 import { featureSdk } from "./sdk.mjs";
 import { createRequire } from "node:module";
 import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -75,33 +76,6 @@ async function prepare() {
     const manifest = JSON.parse(await readFile(path.join(modules, specifier, "package.json"), "utf8"));
     if (manifest.name !== specifier)
       throw new Error(`Linked '${specifier}' resolves to package '${manifest.name}'.`);
-  }
-}
-
-async function bundleWorker() {
-  const dashboard = path.resolve(packageRoot, "../../dashboard");
-  const { rspack } = createRequire(path.join(dashboard, "package.json"))("@rsbuild/core");
-  const output = await mkdtemp(path.join(tmpdir(), "tracedecay-worker-"));
-  try {
-    await new Promise((done, fail) => {
-      rspack.rspack({
-        context: packageRoot,
-        entry: "./engine.mjs",
-        mode: "none",
-        target: "node",
-        devtool: false,
-        experiments: { outputModule: true },
-        module: { parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } } },
-        output: { path: output, filename: "engine.mjs", module: true, library: { type: "module" } },
-      }, (error, stats) => {
-        if (error) fail(error);
-        else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
-        else done();
-      });
-    });
-    return await readFile(path.join(output, "engine.mjs"));
-  } finally {
-    await rm(output, { recursive: true, force: true });
   }
 }
 
