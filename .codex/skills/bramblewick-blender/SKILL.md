@@ -9,9 +9,13 @@ description: Export and edit Bramblewick characters, clothing, boats, buildings,
 
 For buildings, interiors and their surroundings, start with the packed Blender scene or the pinned CC0 source libraries. Follow the authoring and rebuild guide at `dashboard/scripts/bramblewick-blender/README.md` in the TraceDecay repository. Run the Blender generators with automatic script execution disabled. Keep the editable scene and record the license, input hashes, game revision and export digest.
 
-The street, house, garden and workshop GLBs are loaded by the production game. Edit the owning generator, reimport its GLB, check the intended player and cutaway cameras, then run `pack.py` and the geometry tests in the guide. Preserve the street kit's six named roots, gate plane and vertex colors. The game owns all checkout identities, room labels, analysis, picking and travel.
+Check the [runtime loader](../../../dashboard/src/workspaces/agents/squad/village/interiors.ts) before editing a building. The game loads `streets.glb.gz` and `workshop.glb.gz`. The street generator `porches.py` fits the intermediate house export into each street shell. File studies use the mounted street building. The function workshop has its own shell.
 
-Use [verify-bramblewick](../verify-bramblewick/SKILL.md) for installed regression checks and [navigate-bramblewick](../navigate-bramblewick/SKILL.md) for a walkthrough in T3 Code on real working files. Enter each changed building on foot, check the overview at the same scale and location, select a real declaration, inspect its source and walk back. Record any difference between views, missing graph evidence and limited support. Keep asset inspection, automated fixtures and installed gameplay results separate.
+Edit the owning generator, reimport its GLB, check the intended player and cutaway cameras, then run `pack.py` and the geometry tests in the guide. Preserve the street kit's six named roots, gate plane and vertex colors. The game owns all checkout identities, room labels, analysis, picking and travel.
+
+Use [verify-bramblewick](../verify-bramblewick/SKILL.md) for installed regression checks and [navigate-bramblewick](../navigate-bramblewick/SKILL.md) for a walkthrough in T3 Code on real working files. Compare neighboring files with the same extension and different verified declarations or operations. Check that those differences are visible from the street.
+
+Enter each changed building on foot, select a real declaration, inspect its source and walk back. Compare the overview at the same scale and location. Confirm that the same building and gate persist through Map, Walk, entry and return. Record any difference between views, missing graph evidence and limited support. Keep asset inspection, automated fixtures and installed gameplay results separate.
 
 ## Export a game-built model
 

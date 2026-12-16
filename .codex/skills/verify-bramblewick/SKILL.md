@@ -48,6 +48,8 @@ Use the [feature map](features/README.md) to choose one focused command or run f
 
 The first line names a fresh directory under `TMPDIR` (fallback `/tmp`). Set `BW_EVIDENCE_ROOT` to an existing absolute directory outside the checkout for durable runs. Keep `run.log`, travel screenshots and `travel/reads.json` when emitted, and world navigation screenshots. Rooms emits a log. Inspect failure artifacts even when the exit status is nonzero.
 
+Before recording in T3, match the inventory digest in the loaded web manifest URL (`/federation/installed/<digest>/web/mf-manifest.json`) to the plugin’s `inventorySha256` in the installed `lock.json`. Different builds can share a release name. Save the digest and the TraceDecay and T3 revisions with each clip. Mark any build changes when joining clips. Sample actor and camera state together from the same completed frame, for example in `onAfterRender`.
+
 Record revisions, dirty inputs, mode, viewport or input method, exact route, expected and observed destination, return state and artifact paths. Check test counts for each group. Report skips, failures, absent controls and untested surfaces explicitly. A passing fixture cannot establish production routing, live permissions or an uninterrupted walk. Keep private source and screenshots local.
 
 ## Cleanup
