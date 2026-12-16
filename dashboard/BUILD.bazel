@@ -23,6 +23,7 @@ copy_to_bin(
             "scripts/bramblewick-blender/roundHouse.ts",
             "scripts/bramblewick-blender/streetPreview.ts",
             "scripts/bramblewick-index/*.mjs",
+            "scripts/bramblewick-index/*.d.mts",
             "scripts/bramblewick-record/recorder.ts",
             "*.ts",
             "*.mjs",

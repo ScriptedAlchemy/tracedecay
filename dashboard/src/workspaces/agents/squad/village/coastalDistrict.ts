@@ -212,6 +212,9 @@ export function frameWalk(camera: PerspectiveCamera, ground: ReturnType<typeof c
   camera.position.set(x, y, z);
   camera.rotation.set(pitch, -angle, 0, 'YXZ');
   camera.fov = fov;
+  // The civic garden has a diagonal sight line beneath its canopy. Only
+  // climb to the vertical tracking shot once the lens clears the quay.
+  if (lift > 1) lift = 1 + (lift - 1) * MathUtils.smoothstep(at.z, 2, firstLane - 4);
   if (lift > 0) {
     // Lift above the eaves, then track down the open lane. Keep a diagonal
     // view across the quay and look along the terraces between the houses.

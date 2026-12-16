@@ -748,7 +748,11 @@
   overflow-wrap: anywhere;
   cursor: auto;
 }
-.td-coast-card :is(strong, small) { display: block; }
+.td-coast-card :is(strong, small) { display: block; min-width: 0; }
+.td-town-viewport .td-walk .td-coast-card .td-trace-pipe[aria-pressed="true"] {
+  background: #17534f;
+  box-shadow: inset 0 0 0 2px #7ef4dc;
+}
 .td-coast-card summary .td-coast-import { display: inline; color: #ffda86; }
 .td-coast-card small { margin-block: .4rem; color: #ffd690; }
 .td-coast-fleet { width: auto; max-width: 94%; }

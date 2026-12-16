@@ -484,7 +484,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
               <small>Missing links don’t mean this code is unused.</small>
             </details>)}
         {pipes !== map.routes && <div>
-          <small role="status">Static pipe trace · shows link direction only. No execution implied.</small>
+          <small role="status">Static pipe trace · {trace?.from} → {pipes[0]?.from === trace?.from
+            ? pipes[0]?.to : pipes[0]?.from}. Direction only, no execution implied.</small>
           <button type="button" onClick={() => setTrace(undefined)}>Show all pipes</button>
         </div>}
         {connections?.map(route => {
@@ -511,8 +512,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
             <small>{route.direct} agent journeys · {route.inferred} inferred crossings</small>
             {route.origins?.map(from => {
               const to = from === route.from ? route.to : route.from;
-              return <button type="button" key={from} aria-pressed={trace?.id === route.id && trace.from === from}
-                onClick={() => setTrace({ graph, id: route.id, from })}>Trace pipe {from} → {to}</button>;
+              const label = from === plot?.path ? 'Trace outgoing pipe' : 'Trace incoming pipe';
+              return <button type="button" key={from} className="td-trace-pipe" aria-label={label + ' ' + from + ' → ' + to}
+                aria-pressed={trace?.id === route.id && trace.from === from}
+                onClick={() => setTrace({ graph, id: route.id, from })}>{label}</button>;
             })}
             <button type="button" onClick={() => guide(other)}>Guide me to {other}</button>
             {[...pairs].map(([key, { source, target, evidence }]) => {

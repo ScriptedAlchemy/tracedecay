@@ -620,10 +620,13 @@ it('opens one pair of file actions for repeated evidence and guides across both 
     fireEvent.click(targetActions[0]!);
     expect(inspectPath.mock.calls.splice(0)).toEqual([['file-11.ts'], ['file-0.ts']]);
     expect(within(walk).getByText('calls · name_resolved · 24 edges')).toBeTruthy();
-    const trace = within(walk).getByRole('button', { name: 'Trace pipe file-11.ts → file-0.ts' });
+    const direction = from === 'file-11.ts' ? 'Trace outgoing pipe' : 'Trace incoming pipe';
+    const trace = within(walk).getByRole('button', { name: direction + ' file-11.ts → file-0.ts' });
+    expect(trace.textContent).toBe(direction);
     fireEvent.click(trace);
     expect(trace.getAttribute('aria-pressed')).toBe('true');
-    expect(within(walk).queryByRole('button', { name: 'Trace pipe file-0.ts → file-11.ts' })).toBeNull();
+    expect(within(walk).queryByRole('button', { name: /pipe file-0\.ts → file-11\.ts/ })).toBeNull();
+    expect(within(walk).getByText(/Static pipe trace · file-11\.ts → file-0\.ts/)).toBeTruthy();
     fireEvent.click(within(walk).getByRole('button', { name: 'Show all pipes' }));
     expect(within(walk).getByText('imports · module_resolved')).toBeTruthy();
     expect(within(walk).getByText('imports · name_resolved')).toBeTruthy();

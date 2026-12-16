@@ -191,6 +191,7 @@ export function streetDoors(roads: readonly Street[]) {
 export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   const legs: Leg[] = [];
   let road = roads[uniquePathIndex(roads, here.path)];
+  const civicStart = !road?.site;
   let distance = here.distance, total = 0;
   function leg(path: string, to: number) {
     const start = total;
@@ -235,7 +236,11 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
     const facing = leg.to > leg.from ? 1 : -1;
     const pose: WalkPose = { path: leg.path, distance: leg.from + facing * (at - leg.start),
       facing, side: here.side * Math.max(0, 1 - at * 10) + end.side * Math.max(0, 1 - (total - at) * 10) };
-    const lift = express ? 2 * ease(Math.max(0, Math.min(1, (edge - .05) * 5)))
+    // At a civic door the canopy overhangs the first turn. Limit the
+    // departure and arrival lift by actual distance along the path, not
+    // just elapsed time. One road unit is sixteen world units.
+    const clearance = Math.min(1, civicStart ? at : 1, target.site ? 1 : total - at);
+    const lift = express ? 2 * ease(Math.min(clearance, Math.max(0, (edge - .05) * 5)))
       : ease(Math.min(1, edge * 4)) * (course.via ? 1 : .78);
     return { pose, at, done: false, lift, express };
   };
