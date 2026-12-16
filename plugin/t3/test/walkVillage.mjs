@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { villageFrames } from './villageFrames.mjs';
 
 const square = 'Market square';
@@ -24,8 +25,8 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const sign = walk.locator('.td-walk-sign strong');
   const footpath = walk.getByLabel('Village footpath');
   const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
-  const parts = target.path.split('/');
-  const folders = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
+  const importer = 'src/consumer.ts';
+  const folder = 'src';
   let checkout;
 
   // Each street address names its kind, checkout and repository path.
@@ -37,14 +38,10 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     return path;
   }
 
-  async function directory(path) {
+  async function take(path, directory) {
     await zone(square).waitFor();
-    await footpath.getByRole('option', { name: 'Guild hall · ' + (path || 'Project root'), exact: true })
-      .waitFor({ state: 'attached' });
-  }
-
-  async function take(path) {
-    await zone(square).waitFor();
+    // Civic roads appear while the directory survey is still pending.
+    await footpath.getByRole('option', { name: 'Guild hall · ' + directory, exact: true }).waitFor({ state: 'attached' });
     const values = await footpath.locator('option').evaluateAll(options => options.map(option => option.value));
     const value = values.find(value => {
       if (value === path) return true;
@@ -81,7 +78,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
         await zone('Approach').waitFor({ timeout: 35000 });
         await midway();
       }
-      await zone(until).waitFor({ timeout: 35000 });
+      await (typeof until === 'string' ? zone(until) : until).waitFor({ timeout: 35000 });
     } finally {
       await release();
     }
@@ -94,21 +91,44 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     assert.equal(await requests.getAttribute('data-attention'), 'false');
     await choose(start);
   }
-  await directory('');
+  await take(folder, 'Project root');
   const world = await page.locator('.td-town canvas').elementHandle();
   assert.ok(world);
   await button('Agents', walk).waitFor();
-  for (const [i, folder] of folders.entries()) {
-    await take(folder);
-    await hold('ArrowUp', 'Gate', i === 0 ? advance : undefined);
-    console.log('Walked to folder gate with one held input', folder);
-    assert.equal(await address(), folder);
-    await choose(button('Enter folder', walk));
-    await directory(folder);
+  const capture = async name => {
+    if (process.env.TD_MAP_SHOTS)
+      await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, touch ? 'touch' : 'keyboard', name + '.png') });
+  };
+  await capture('00-square');
+  await hold('ArrowUp', 'Gate', advance);
+  assert.equal(await address(), folder);
+  await choose(button('Enter folder', walk));
+  await button('Inspect file', walk).waitFor({ timeout: 35000 });
+  assert.equal(await address(), importer);
+
+  // Follow the same dependency from both ends. The arrow points at the
+  // library even when we read the link from the library's doorstep.
+  async function trace(outgoing) {
+    const other = outgoing ? target.path : importer;
+    const link = walk.locator('details').filter({ has: page.getByText(other + ' · Code link', { exact: true }) });
+    const summary = link.locator('summary');
+    await choose(summary);
+    assert.equal((await summary.locator('strong').textContent()).trim(), outgoing ? 'Imports from' : 'Imported by');
+    await link.getByText(/imports · /).first().waitFor();
+    const pipe = button('Trace ' + (outgoing ? 'outgoing' : 'incoming') + ' pipe ' + importer + ' → ' + target.path, link);
+    await choose(pipe);
+    assert.equal(await pipe.getAttribute('aria-pressed'), 'true');
+    await walk.getByText('Static pipe trace · ' + importer + ' → ' + target.path, { exact: false }).waitFor();
+    await capture(outgoing ? '00a-importer' : '00b-imported');
+    await choose(button('Show all pipes', walk));
+    if (outgoing) await choose(button('Guide me to ' + other, link));
+    else await choose(summary);
   }
-  await take(target.path);
-  await hold('ArrowUp', 'Gate', folders.length ? undefined : advance);
+  await trace(true);
+  await hold('ArrowDown', walk.getByText(target.path, { exact: true }).and(sign));
+  await hold('ArrowUp', 'Gate');
   assert.equal(await address(), target.path);
+  await trace(false);
   await choose(button('Inspect file', walk));
 
   const drawer = page.locator('.td-world-tools');
@@ -185,32 +205,35 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
 
   const canvas = page.locator('.td-town canvas');
   const surface = await canvas.elementHandle();
+  const addressInScene = () => surface.evaluate(node => [node.dataset.gate, node.dataset.building]);
+  const original = await addressInScene();
+  assert.ok(original[0] && original[1]);
   if (touch) await choose(button('Map overview', walk));
   else {
     await walk.focus();
     await page.keyboard.press('m');
   }
   await page.locator('.td-town canvas[data-view="map"]').waitFor();
+  assert.deepEqual(await addressInScene(), original, 'the overview retains the entered building');
+  await capture('07-overview');
   if (touch) await choose(start);
   else await page.keyboard.press('m');
   await page.locator('.td-town canvas[data-view="walk"]').waitFor();
+  assert.deepEqual(await addressInScene(), original, 'walking resumes at the same building');
   assert.ok(await surface.evaluate(node => node === document.querySelector('.td-town canvas')));
   await surface.dispose();
   assert.equal(await address(), target.path);
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.ok(await walk.evaluate(node => node === document.activeElement));
 
-  // Walk back out through each folder to its gate on the parent street.
-  for (const folder of folders.toReversed()) {
-    await hold('ArrowDown', square);
-    await take('hall');
-    await hold('ArrowUp', 'Gate');
-    await choose(button('Parent folder', walk));
-    await directory(folder.split('/').slice(0, -1).join('/'));
-    await take(folder);
-    await hold('ArrowUp', 'Gate');
-    assert.equal(await address(), folder);
-  }
+  // The hall opens onto the parent square. Find the original gate again.
+  await hold('ArrowDown', square);
+  await take('hall', folder);
+  await hold('ArrowUp', 'Gate');
+  await choose(button('Parent folder', walk));
+  await take(folder, 'Project root');
+  await hold('ArrowUp', 'Gate');
+  assert.equal(await address(), folder);
   await choose(button('Map overview', walk));
   await walk.waitFor({ state: 'detached' });
   await start.and(page.locator(':focus')).waitFor();

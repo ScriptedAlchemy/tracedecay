@@ -116,6 +116,10 @@ export async function withVillageHost(t, visit) {
   const { plugins } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS);
   const { release } = plugins.find(row => row.enabled && row.release.pluginId === 'tracedecay/workspace');
   const { pluginId, releaseId, hostApiVersion } = release;
+  const lock = JSON.parse(await readFile(join(store, 'lock.json'), 'utf8'));
+  const { inventorySha256 } = lock.plugins.find(row => row.pluginId === pluginId);
+  assert.equal(release.artifacts.web.entry, '/federation/installed/' + inventorySha256 + '/web/mf-manifest.json');
+  t.diagnostic('Installed web inventory ' + inventorySha256);
   const projectId = 'library';
   const threadId = 'lead';
   const host = await fixtureHost(t, projectId, release);
