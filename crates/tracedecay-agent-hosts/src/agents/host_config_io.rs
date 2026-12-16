@@ -16,8 +16,9 @@ mod json_edit;
 mod tests;
 
 pub(crate) use creation_ledger::{
-    lifecycle_created_container, lifecycle_created_file, note_created_container, note_created_file,
-    root_relative_path, with_host_config_creations,
+    lifecycle_created_claude_wildcard, lifecycle_created_container, lifecycle_created_file,
+    note_created_container, note_created_file, root_relative_path, set_claude_wildcard_ownership,
+    with_host_config_creations,
 };
 #[cfg(test)]
 pub(crate) use creation_ledger::{recorded_install_then_uninstall, recorded_lifecycle};

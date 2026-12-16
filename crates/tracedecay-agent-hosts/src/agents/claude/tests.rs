@@ -781,8 +781,39 @@ fn activation_adds_wildcard_permission_without_replacing_user_settings() {
 }
 
 #[test]
+fn activation_preserves_explicit_plugin_permissions() {
+    for permission in [
+        "mcp__plugin_tracedecay_graph__tracedecay_search",
+        "mcp__plugin_tracedecay_graph__*",
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let settings = home.path().join(".claude/settings.json");
+        safe_write_json_file(
+            &settings,
+            &json!({"permissions": {"allow": ["Read", permission]}}),
+        )
+        .unwrap();
+        let original = std::fs::read(&settings).unwrap();
+        let mut facts = Vec::new();
+        for _ in 0..2 {
+            crate::agents::recorded_lifecycle(home.path(), &mut facts, false, || {
+                ensure_claude_plugin_permission(home.path())
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(&settings).unwrap(), original);
+        }
+        crate::agents::recorded_lifecycle(home.path(), &mut facts, true, || {
+            remove_claude_plugin_permission(home.path())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&settings).unwrap(), original);
+    }
+}
+
+#[test]
 fn deactivation_removes_the_wildcard_permission_activation_added() {
     let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".claude")).unwrap();
     let settings_path = home.path().join(".claude/settings.json");
     let ctx = InstallContext {
         profile: tracedecay_runtime_core::config::ProfileRoot::under_home(home.path()),
@@ -792,34 +823,10 @@ fn deactivation_removes_the_wildcard_permission_activation_added() {
         dashboard: true,
         serve_args: Default::default(),
     };
-
-    safe_write_json_file(
-        &settings_path,
-        &json!({
-            "env": { "FOREIGN_SETTING": "preserved" },
-            "permissions": {
-                "allow": ["Read", "mcp__plugin_tracedecay_graph__*"],
-                "deny": ["Bash(rm:*)"]
-            }
-        }),
-    )
-    .unwrap();
-    ClaudeIntegration
-        .deactivate_deployed_host_registration(&ctx)
-        .unwrap();
-    assert_eq!(
-        load_json_file_strict(&settings_path).unwrap(),
-        json!({
-            "env": { "FOREIGN_SETTING": "preserved" },
-            "permissions": { "allow": ["Read"], "deny": ["Bash(rm:*)"] }
-        })
-    );
-
-    // Containers the recorded install added go with the wildcard, byte for
-    // byte; the same containers the operator already had stay.
     for original in [
         "{\n  \"theme\": \"dark\"\n}\n",
         "{\n  \"theme\": \"dark\",\n  \"permissions\": { \"allow\": [] }\n}\n",
+        r#"{"env":{"FOREIGN_SETTING":"preserved"},"permissions":{"allow":["Read"],"deny":["Bash(rm:*)"]}}"#,
     ] {
         std::fs::write(&settings_path, original).unwrap();
         let mut facts = Vec::new();
@@ -833,7 +840,7 @@ fn deactivation_removes_the_wildcard_permission_activation_added() {
                 .contains("mcp__plugin_tracedecay_graph__*")
         );
         crate::agents::recorded_lifecycle(home.path(), &mut facts, true, || {
-            super::remove_claude_plugin_permission(home.path())
+            ClaudeIntegration.deactivate_deployed_host_registration(&ctx)
         })
         .unwrap();
         assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), original);

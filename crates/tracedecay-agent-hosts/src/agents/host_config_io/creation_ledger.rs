@@ -28,6 +28,7 @@ struct Ledger {
 #[derive(Default)]
 struct FileCreation {
     file: bool,
+    claude_plugin_wildcard: bool,
     containers: BTreeSet<String>,
 }
 
@@ -59,6 +60,7 @@ pub(crate) fn with_host_config_creations<T>(
     for creation in recorded {
         let facts = files.entry(creation.relative_path.clone()).or_default();
         facts.file |= creation.created_file;
+        facts.claude_plugin_wildcard |= creation.created_claude_plugin_wildcard;
         facts
             .containers
             .extend(creation.created_containers.iter().cloned());
@@ -76,10 +78,13 @@ pub(crate) fn with_host_config_creations<T>(
         Some(ledger) if !ledger.removing => ledger
             .files
             .into_iter()
-            .filter(|(_, facts)| facts.file || !facts.containers.is_empty())
+            .filter(|(_, facts)| {
+                facts.file || facts.claude_plugin_wildcard || !facts.containers.is_empty()
+            })
             .map(|(relative_path, facts)| HostConfigCreationV1 {
                 relative_path,
                 created_file: facts.file,
+                created_claude_plugin_wildcard: facts.claude_plugin_wildcard,
                 created_containers: facts.containers.into_iter().collect(),
             })
             .collect(),
@@ -138,6 +143,18 @@ pub(crate) fn note_created_file(path: &Path) {
 /// created `path`.
 pub(crate) fn lifecycle_created_file(path: &Path) -> bool {
     with_facts(path, |_, facts| facts.file).unwrap_or(false)
+}
+
+pub(crate) fn set_claude_wildcard_ownership(path: &Path, owned: bool) {
+    with_facts(path, |removing, facts| {
+        if !removing {
+            facts.claude_plugin_wildcard = owned;
+        }
+    });
+}
+
+pub(crate) fn lifecycle_created_claude_wildcard(path: &Path) -> bool {
+    with_facts(path, |_, facts| facts.claude_plugin_wildcard).unwrap_or(false)
 }
 
 /// Record that the running install added the container at `pointer`.

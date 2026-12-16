@@ -20,6 +20,7 @@ use serde_json::json;
 
 use tracedecay_domain::errors::{Result, TraceDecayError};
 
+use super::host_config_io::{lifecycle_created_claude_wildcard, set_claude_wildcard_ownership};
 pub(super) use super::plugin_bundle::TRACEDECAY_BIN_PLACEHOLDER;
 use super::serve_args::ServeArgs;
 use super::{
@@ -818,8 +819,6 @@ fn plugin_wildcard_perm() -> String {
     format!("{PLUGIN_TOOL_PERM_PREFIX}*")
 }
 
-/// Add the one documented plugin-namespace allow rule without replacing any
-/// other Claude setting.
 fn ensure_claude_plugin_permission(home: &Path) -> Result<()> {
     let settings_path = home.join(".claude/settings.json");
     ensure_claude_dir(
@@ -859,10 +858,12 @@ fn ensure_claude_plugin_permission(home: &Path) -> Result<()> {
                     ),
                 })?;
             let wildcard = plugin_wildcard_perm();
-            if allow
-                .iter()
-                .any(|entry| entry.as_str() == Some(wildcard.as_str()))
-            {
+            let mut grants = allow.iter().filter_map(serde_json::Value::as_str);
+            if grants.clone().any(|entry| entry == wildcard) {
+                return Ok((false, JsonConfigMutation::Unchanged));
+            }
+            if grants.any(|entry| entry.starts_with(PLUGIN_TOOL_PERM_PREFIX)) {
+                set_claude_wildcard_ownership(&settings_path, false);
                 return Ok((false, JsonConfigMutation::Unchanged));
             }
             allow.push(json!(wildcard));
@@ -870,6 +871,7 @@ fn ensure_claude_plugin_permission(home: &Path) -> Result<()> {
         },
     )?;
     if added {
+        set_claude_wildcard_ownership(&settings_path, true);
         eprintln!(
             "\x1b[32m✔\x1b[0m Allowed tracedecay plugin tools in {}",
             settings_path.display()
@@ -878,12 +880,9 @@ fn ensure_claude_plugin_permission(home: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Inverse of [`ensure_claude_plugin_permission`]: drop the plugin wildcard
-/// rule, leaving every other Claude setting untouched. The `allow` and
-/// `permissions` containers go too exactly when install created them.
 fn remove_claude_plugin_permission(home: &Path) -> Result<()> {
     let settings_path = home.join(".claude/settings.json");
-    if !settings_path.exists() {
+    if !lifecycle_created_claude_wildcard(&settings_path) || !settings_path.exists() {
         return Ok(());
     }
     let removed = update_json_config_transactionally(
@@ -891,23 +890,16 @@ fn remove_claude_plugin_permission(home: &Path) -> Result<()> {
         JsonConfigDialect::Json,
         |mut settings| {
             let wildcard = plugin_wildcard_perm();
-            let Some(permissions) = settings
-                .get_mut("permissions")
-                .and_then(serde_json::Value::as_object_mut)
-            else {
-                return Ok((false, JsonConfigMutation::Unchanged));
-            };
-            let Some(allow) = permissions
-                .get_mut("allow")
+            let Some(allow) = settings
+                .pointer_mut("/permissions/allow")
                 .and_then(serde_json::Value::as_array_mut)
             else {
                 return Ok((false, JsonConfigMutation::Unchanged));
             };
-            let before = allow.len();
-            allow.retain(|entry| entry.as_str() != Some(wildcard.as_str()));
-            if allow.len() == before {
+            let Some(index) = allow.iter().position(|entry| entry == &wildcard) else {
                 return Ok((false, JsonConfigMutation::Unchanged));
-            }
+            };
+            allow.remove(index);
             Ok((true, JsonConfigMutation::Write(settings)))
         },
     )?;
@@ -1158,9 +1150,7 @@ fn doctor_check_permissions_json(dc: &mut DoctorCounters, home: &Path) {
 
     // The plugin-namespace entries are the ones the plugin MCP server actually
     // matches against; without coverage every call to a tool prompts
-    // interactively and hard-fails headless/in subagents. Check these first,
-    // this is the real adoption gate. Install/update add the one managed
-    // wildcard while preserving the rest of Claude's host-owned settings.
+    // interactively and hard-fails headless/in subagents.
     let wildcard = plugin_wildcard_perm();
     let per_tool = match plugin_tool_perms() {
         Ok(per_tool) => per_tool,
