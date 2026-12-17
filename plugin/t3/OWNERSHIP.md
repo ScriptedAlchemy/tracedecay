@@ -5,6 +5,14 @@ the same operation against separate stores. The portable path must run without
 T3 packages. Starting the hosted remote must require no TraceDecay daemon,
 provider discovery, profile database or hook installation.
 
+T3 owns transport, pairing, authorization and thread history. For
+[linked activity](src/peerActivity.ts), `FeatureInvocation.readPeer` returns
+counts for up to 100 messages and 100 runs at a thread revision. Coverage tells
+the caller when either count is partial. The [hosted engine](../../crates/tracedecay-engine-node)
+already builds without the SDK or the Remote Brain protocol. Standalone
+deployments still use the SDK remote client and the daemon’s opt-in TLS
+listener for durable capture, replay and exact queries.
+
 The [hosted client](src/client.tsx) imports the shared Squad view from the
 TraceDecay workspace. T3 supplies the plugin API and the scoped Effect services.
 The [standalone dashboard](../../docs/dashboard.md) uses the daemon's HTTP
