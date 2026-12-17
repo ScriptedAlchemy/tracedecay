@@ -1234,7 +1234,7 @@ it('walks between checkout-specific doors without opening a page or using the or
   expect(readRegionGraph).toHaveBeenCalledWith('second', {
     checkoutId: 'second-tree', head: 'head', paths: ['src/index.ts'],
   }, expect.any(AbortSignal));
-  expect(ui.getByText('Static sample · 1 function')).toBeTruthy();
+  expect(ui.getByText('Source sample · 1 function')).toBeTruthy();
   expect(ui.queryByText('Inspect file')).toBeNull();
   expect(ui.getByText('Enter building').getAttribute('aria-keyshortcuts')).toBe('Enter');
   expect(placesRead).not.toHaveBeenCalled();
@@ -1248,7 +1248,7 @@ it('walks between checkout-specific doors without opening a page or using the or
   await act(async () => { fireEvent.click(ui.getByText('Walk into third')); });
   runFrames(240);
   expect(walk.dataset.road).toBe(JSON.stringify(['region', 'third', 'third-tree', 'src']));
-  expect(ui.queryByText('Static sample · 1 function')).toBeNull();
+  expect(ui.queryByText('Source sample · 1 function')).toBeNull();
   expect(ui.getByRole('option', { name: 'second · src' })).toBeTruthy();
   expect(visit).not.toHaveBeenCalled();
   view.rerender(panel(places.slice(0, 1)));
