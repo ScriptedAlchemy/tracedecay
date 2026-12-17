@@ -521,3 +521,64 @@ it('links native declarations in the same building and follows static callers wi
   expect(button(/Called by main/)).toBeTruthy();
   expect(show.mock.calls.some(([room]) => room?.definition)).toBe(false);
 });
+
+const checkout = { path: file.path, checkoutId: address.checkoutId, revision: address.head,
+  readPlaces: async () => placePage(program) };
+
+it('returns focus to the walk when an open directory is replaced, without taking it from the composer', async () => {
+  const composer = render(<textarea aria-label="Composer" />).getByLabelText('Composer');
+  const street = (key: string) => <div className="td-walk" tabIndex={0}>
+    <Symbols key={key} {...checkout} show={vi.fn()} />
+  </div>;
+  const view = render(street('second'));
+  const walk = view.container.firstChild;
+  fireEvent.click(button('Enter building'));
+  (await screen.findByRole('button', { name: /^main src/ })).focus();
+  view.rerender(street('first'));
+  expect(document.activeElement).toBe(walk);
+  fireEvent.click(button('Enter building'));
+  await screen.findByRole('button', { name: /^main src/ });
+  composer.focus();
+  view.rerender(street('second'));
+  expect(document.activeElement).toBe(composer);
+});
+
+it('focuses the directory when keyboard Back leaves a resumed room, then Escape returns to the walk', async () => {
+  const composer = render(<textarea aria-label="Composer" />).getByLabelText('Composer');
+  composer.focus();
+  const resume = { ...address, path: file.path, digest: file.digest, definition: 'main' };
+  const view = render(<div className="td-walk" tabIndex={0}>
+    <Symbols resume={resume} {...checkout} show={vi.fn()} />
+  </div>);
+  const back = await screen.findByRole('button', { name: 'Back' });
+  expect(document.activeElement).toBe(composer);
+  back.focus();
+  fireEvent.keyDown(back, { key: 'Enter' });
+  fireEvent.click(back);
+  const panel = screen.getByRole('region', { name: 'Symbol directory' });
+  expect(screen.getByRole('region', { name: 'Indexed symbols' })).toBeTruthy();
+  expect(document.activeElement).toBe(panel);
+  fireEvent.keyDown(panel, { key: 'Escape' });
+  expect(panel.isConnected).toBe(false);
+  expect(document.activeElement).toBe(view.container.firstChild);
+});
+
+it('goes back one level per Escape press and keeps a held repeat inside the directory', async () => {
+  const escaped = vi.fn();
+  document.addEventListener('keydown', escaped);
+  const view = render(<div className="td-walk" tabIndex={0}><Symbols {...checkout} show={vi.fn()} /></div>);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button('Follow nested'));
+  const panel = screen.getByRole('region', { name: 'Symbol directory' });
+  const heading = () => panel.querySelector('header strong')?.textContent;
+  const press = (repeat: boolean) => fireEvent.keyDown(document.activeElement!, { key: 'Escape', repeat });
+  for (const [repeat, expected] of [[false, 'main'], [true, 'main'], [false, 'Symbol directory'], [true, 'Symbol directory']] as const) {
+    press(repeat);
+    expect(heading()).toBe(expected);
+  }
+  press(false);
+  expect(document.activeElement).toBe(view.container.firstChild);
+  document.removeEventListener('keydown', escaped);
+  expect(escaped).not.toHaveBeenCalled();
+});

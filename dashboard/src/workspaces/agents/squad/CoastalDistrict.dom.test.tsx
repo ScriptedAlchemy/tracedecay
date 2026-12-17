@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Group } from 'three';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
@@ -979,6 +980,99 @@ it('retries the exact street after a failed census without leaving the current f
   fireEvent.click(within(walk).getByRole('button', { name: 'Retry directory' }));
   await within(walk).findByRole('option', { name: 'garden/rose.ts' });
   expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'garden', 'garden']);
+});
+
+const gardenParcel = projectMap([{ ...entry('garden', true), ordinal: 0, parcel: 24 }]);
+const roseParcel = projectMap([{ ...entry('garden/rose.ts'), ordinal: 0, parcel: 25 }]);
+
+async function enterParcelFolder(readMap: NonNullable<ProjectWork['readMap']>) {
+  const user = userEvent.setup();
+  render(squad({ startOnFoot: true, readMap }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'garden' });
+  chooseFootpath(walk, 'garden');
+  await user.click(ui.getByRole('button', { name: 'Go to gate' }));
+  ui.getByRole('button', { name: 'Enter folder' }).focus();
+  await user.keyboard('{Enter}');
+  expect(walk.dataset.road).toBe('departure');
+  expect(walk.dataset.zone).toBe('Gate');
+  return { user, walk, ui };
+}
+
+it('reports a stalled parcel folder read at the gate and retries there by keyboard', async () => {
+  let fail!: (error: Error) => void;
+  const pending = new Promise<RepositorySurvey>((_, reject) => { fail = reject; });
+  let finish!: (value: RepositorySurvey) => void;
+  const retry = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(gardenParcel)
+    .mockReturnValueOnce(pending)
+    .mockReturnValueOnce(retry);
+
+  const { user, walk, ui } = await enterParcelFolder(readMap);
+  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+  expect.soft(ui.queryByText('Reading directory…')).not.toBeNull();
+  expect(ui.queryByText('garden')).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Retry directory' })).toBeNull();
+  await act(async () => fail(new Error('Directory read timed out')));
+  expect.soft(ui.queryByText('Directory unavailable')).not.toBeNull();
+  expect(document.activeElement).toBe(walk);
+  await user.tab();
+  await user.tab();
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Retry directory' }));
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(walk);
+  await ui.findByText('Reading directory…');
+  expect(ui.queryByText('Directory unavailable')).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Retry directory' })).toBeNull();
+
+  await act(async () => finish(roseParcel));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByRole('status').textContent).toContain('garden/rose.ts');
+  expect(document.activeElement).toBe(walk);
+  expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'garden', 'garden']);
+});
+
+it('walks automatically into the parcel folder when its first read succeeds', async () => {
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(gardenParcel)
+    .mockResolvedValueOnce(roseParcel);
+  const { walk, ui } = await enterParcelFolder(readMap);
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByRole('status').textContent).toContain('garden/rose.ts');
+  expect(document.activeElement).toBe(walk);
+});
+
+it('returns from a stalled parcel folder gate by keyboard and ignores a late automatic arrival', async () => {
+  let finish!: (value: RepositorySurvey) => void;
+  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(gardenParcel)
+    .mockReturnValueOnce(pending);
+
+  const { user, walk, ui } = await enterParcelFolder(readMap);
+  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+  await user.tab();
+  await user.tab();
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Return to square' }));
+  await user.keyboard('{Enter}');
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(document.activeElement).toBe(walk);
+
+  await act(async () => finish(roseParcel));
+  await ui.findByRole('option', { name: 'garden/rose.ts' });
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(ui.queryByText('Reading directory…')).toBeNull();
+  expect(document.activeElement).toBe(walk);
 });
 
 const active: Actor = {

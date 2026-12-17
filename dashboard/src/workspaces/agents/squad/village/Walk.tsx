@@ -59,6 +59,7 @@ type GuidedProps = {
     arrive: (id: string) => void;
     harbor: ReactNode;
     navigation?: ReactNode;
+    directoryStatus?: ReactNode;
     search?: ReactNode;
     shop: readonly Resident[];
   };
@@ -117,6 +118,7 @@ export function GuidedWalk({
   const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view, express: false });
   const [{ count: routeCount, doors }, setRoutes] = useState(() => ({ count: 0, doors: streetDoors([]) }));
   const selected = plots.find((p) => p.key === view.path);
+  const departureGate = !course && !view.camera && view.zone === 'Gate' && view.path === 'departure';
   const atDoor = !overview && region && !course && !view.camera && view.zone === 'Gate' && selected;
   const neighbors = atDoor ? doors.get(view.path) : undefined;
   const destinations = atDoor ? plots.filter(p => p.key !== view.path &&
@@ -627,16 +629,17 @@ export function GuidedWalk({
           </label>
         )}
         {view.zone === square && village.navigation}
+        {(view.zone === square || departureGate) && village.directoryStatus}
         {view.zone === 'Gate' && !course && !view.camera && selected?.entry && !village.enterRegion?.(view.path) &&
           village.search && <div className="td-coast-pages">{village.search}</div>}
         {view.zone === square && warning && <div className="td-coast-pages">
           <button type="button" onClick={() => jump.current(true, warning.key)}>Find warning</button>
         </div>}
-        {!view.camera && selected && (
+        {!view.camera && (selected || departureGate) && (
           <div className="td-coast-pages">
             {view.zone !== 'Gate' && <button type="button" onClick={() => jump.current(true)}>Go to gate</button>}
             {view.zone !== square && <button type="button" onClick={() => jump.current(false)}>Return to square</button>}
-            {village.projects && (view.path !== 'hall' || view.zone !== 'Gate') &&
+            {selected && village.projects && (view.path !== 'hall' || view.zone !== 'Gate') &&
               <button type="button" onClick={() => jump.current(true, 'hall')}>Projects</button>}
             {destination && <small>↓ Turn toward {guide?.to}</small>}
           </div>

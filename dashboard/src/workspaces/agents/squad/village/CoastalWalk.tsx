@@ -574,7 +574,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     </form>
   </details>;
   const lastStreetOffset = Math.floor(((value?.total ?? 0) - 1) / surveySize) * surveySize;
-  const navigation = value ? (
+  const navigation = value && (
     <nav className="td-coast-pages" aria-label="Repository streets">
       {missedGate && <small role="status">The previous file gate could not be verified.</small>}
       {search}
@@ -596,14 +596,18 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         </details>
       ) : value.partial && <small>Partial directory</small>}
     </nav>
-  ) : survey?.busy ? <small>Reading directory…</small>
+  );
+  const directoryStatus = value ? undefined : survey?.busy ? <small>Reading directory…</small>
     : survey?.value && expected && !matchesCheckout(survey.value, expected)
       ? <small>This thread’s checkout has changed. Reopen the thread to refresh its streets.</small>
     : survey?.error ? (
       <nav className="td-coast-pages" aria-label="Repository streets">
-      {missedGate && <small role="status">The previous file gate could not be verified.</small>}
+        {missedGate && <small role="status">The previous file gate could not be verified.</small>}
         <small>Directory unavailable</small>
-        <button type="button" onClick={survey.refresh}>Retry directory</button>
+        <button type="button" onClick={event => {
+          event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+          survey.refresh();
+        }}>Retry directory</button>
       </nav>
     ) : undefined;
   function enterRegion(key: string) {
@@ -761,7 +765,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       requests: <>{agentsControl}
         {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
       </>,
-      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, search, symbols }}
+      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, directoryStatus, search, symbols }}
     residents={residents} visitResident={visit} inspectable={!!inspectPath} hasRooms={!!projectWork?.readPlaces && !workspace && !!value} visit={visitPlot} />
   </>;
 }

@@ -108,7 +108,6 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     return seen;
   }, [recording, frame, event, definition]);
   const controls = useRef<HTMLElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
   const fileHere = filePath ? directory?.files.get(filePath) : undefined;
   const matches = useMemo(() => {
     const needle = query.toLowerCase().trim();
@@ -164,6 +163,14 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       if (delta > 0) panel.scrollTop += delta + 12;
     } else if (!panel.querySelector('ol button[aria-pressed="true"]')) panel.scrollTop = 0;
   }, [open, current, frame]);
+  useLayoutEffect(() => {
+    const panel = controls.current;
+    if (!open || !panel) return;
+    const walk = panel.closest<HTMLElement>('.td-walk');
+    return () => {
+      if (panel.contains(panel.ownerDocument.activeElement)) walk?.focus({ preventScroll: true });
+    };
+  }, [open]);
   function step(next: number) {
     const clamped = Math.min(3, Math.max(0, next));
     if (clamped === 3 || clamped === 0) controls.current?.focus({ preventScroll: true });
@@ -301,10 +308,12 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     return () => pending.current?.abort();
   }, [open, path, checkoutId, revision, readPlaces, connected, offline]);
   function close() {
+    const panel = controls.current;
+    if (panel?.contains(panel.ownerDocument.activeElement))
+      panel.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
     returning.current = undefined;
     journey?.place(undefined);
     toggle(false);
-    button.current?.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
   }
   async function readIndex(change: ChangeEvent<HTMLInputElement>) {
     const input = change.currentTarget.files?.[0];
@@ -408,6 +417,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     travel(trip);
   }
   function back() {
+    returning.current = undefined;
     if (!current) return close();
     const caller = route.at(-1);
     if (history.length === 1 && travel && caller)
@@ -462,7 +472,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     </>}
   </div>;
   return <>
-    <button ref={button} type="button" className="td-symbol-open" data-building-door={door ? true : undefined} aria-expanded={open}
+    <button type="button" className="td-symbol-open" data-building-door={door ? true : undefined} aria-expanded={open}
       aria-keyshortcuts={door ? 'Enter' : undefined} onClick={() => {
       returning.current = undefined;
       here(!!path && !!fileHere);
@@ -483,7 +493,11 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       onPointerDown={e => { returning.current = undefined; e.stopPropagation(); }} onKeyUp={e => e.stopPropagation()}
       onKeyDown={e => {
         e.stopPropagation();
-        if (e.key === 'Escape') { e.preventDefault(); back(); }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (!e.repeat) back();
+          return;
+        }
         if (!current || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
