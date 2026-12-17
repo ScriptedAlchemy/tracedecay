@@ -365,11 +365,12 @@ pub struct HookAdmissionLedgerV1 {
 }
 
 impl HookAdmissionLedgerV1 {
-    /// Check an existing log without taking the daemon's writer lease or recovering its tail.
+    /// Check the ledger format without taking the writer lease or recovering the log's tail.
     pub fn inspect_log(root: &Path) -> Result<(), HookAdmissionLedgerError> {
         if !existing_directory(root)? {
             return Ok(());
         }
+        reject_pre_log_members(root)?;
         let limit = HookAdmissionLedgerLimitsV1::stock().max_log_bytes();
         if let Some(bytes) = read_bounded(&log_path(root), limit)?
             && scan_log(&bytes, |_| Ok(()))? != bytes.len()
@@ -395,11 +396,7 @@ impl HookAdmissionLedgerV1 {
         let root = root.into();
         ensure_root(&root)?;
         let writer_lock = acquire_writer_lock(&root)?;
-        for member in PRE_LOG_MEMBERS {
-            if validate_member(&root.join(member))? {
-                return Err(HookAdmissionLedgerError::ResetRequired);
-            }
-        }
+        reject_pre_log_members(&root)?;
         let path = log_path(&root);
         let bytes = read_bounded(&path, limits.max_log_bytes())?;
         let log_exists = bytes.is_some();
@@ -1315,8 +1312,15 @@ fn acquire_writer_lock(root: &Path) -> Result<FileLease, HookAdmissionLedgerErro
     }
 }
 
-fn validate_member(path: &Path) -> Result<bool, HookAdmissionLedgerError> {
-    shared_validate_regular(path).map_err(|_| HookAdmissionLedgerError::UnsafePath)
+fn reject_pre_log_members(root: &Path) -> Result<(), HookAdmissionLedgerError> {
+    for member in PRE_LOG_MEMBERS {
+        if shared_validate_regular(&root.join(member))
+            .map_err(|_| HookAdmissionLedgerError::UnsafePath)?
+        {
+            return Err(HookAdmissionLedgerError::ResetRequired);
+        }
+    }
+    Ok(())
 }
 
 fn is_expired(admitted_at: UtcMicros, now: UtcMicros, max_age_micros: i64) -> bool {
@@ -2225,6 +2229,11 @@ mod tests {
             pre_log.extend_from_slice(&[9u8; 64]);
             fs::write(root.path().join(member), &pre_log).unwrap();
 
+            assert_eq!(
+                HookAdmissionLedgerV1::inspect_log(root.path()),
+                Err(HookAdmissionLedgerError::ResetRequired)
+            );
+            assert!(!root.path().join(LOCK_FILE).exists());
             assert_eq!(
                 open(root.path()),
                 Err(HookAdmissionLedgerError::ResetRequired)
