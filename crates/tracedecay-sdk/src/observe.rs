@@ -14,7 +14,7 @@
 //! or a closed [`ApplicationProblemKind`] name, never an unbounded message.
 
 use crate::client::ClientError;
-use crate::remote_client::RemoteClientError;
+#[cfg(feature = "remote-brain")]\nuse crate::remote_client::RemoteClientError;
 
 pub(crate) fn headers<T, E>(send: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     {
@@ -56,6 +56,7 @@ pub(crate) fn finish<T>(result: Result<T, ClientError>) -> Result<T, ClientError
     result
 }
 
+#[cfg(feature = "remote-brain")]
 #[inline(always)]
 pub(crate) fn finish_remote<T>(
     result: Result<T, RemoteClientError>,
@@ -81,6 +82,7 @@ pub(crate) fn record_client_error(error: &ClientError) {
     tracing::trace!(name: "sdk.http.error_class", value = ?class);
 }
 
+#[cfg(feature = "remote-brain")]
 pub(crate) fn record_remote_error(error: &RemoteClientError) {
     let class = match error {
         RemoteClientError::Configuration(_) => "configuration",
