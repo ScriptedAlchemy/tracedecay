@@ -15,6 +15,10 @@ import { weather } from '../../src/workspaces/agents/squad/village/overgrowth.ts
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
 import { appleTree, districtHouses, distress, requestLantern, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
+import { hangingSign } from '../../src/workspaces/agents/squad/village/springShopDetails.ts';
+import { importPlate, inlay, standpipe } from '../../src/workspaces/agents/squad/village/streetPipes.ts';
+import { finishSurface } from '../../src/workspaces/agents/squad/village/surfaces.ts';
+import { group, v } from '../../src/workspaces/agents/squad/village/models.ts';
 import { springKeeper, springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
 import { ridges, springGarden } from '../../src/workspaces/agents/squad/village/springGarden.ts';
 import { springFalls } from '../../src/workspaces/agents/squad/village/springFalls.ts';
@@ -45,28 +49,29 @@ export const catalog: { category: string; id: string; title: string; build: Buil
 function add(category: string, id: string, title: string, build: Builder) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid model ID ' + id);
   if (catalog.some(item => item.id === id)) throw new Error('Duplicate model ' + id);
-  catalog.push({ category, id, title, build });
+  catalog.push({ category, id, title: title.charAt(0).toUpperCase() + title.slice(1), build });
 }
 
 for (const kind of Object.keys(operationNames) as (keyof typeof operationNames)[]) {
   const id = 'operation-' + kind;
-  add('Function rooms', id, operationNames[kind], root => {
+  add('Operation benches', id, operationNames[kind], root => {
     operationBench(root, { id, kind, ...(kind === 'call' && { binding: 'resolved' }) });
   });
 }
 
 const styles = Object.keys(houseNames) as HomeStyle[];
 for (const style of styles) {
-  add('Homes', style, houseNames[style], (root, { seed, stage, verified, wear }) => {
+  add('Resident buildings', style, houseNames[style], (root, { seed, stage, verified, wear }) => {
     weather(buildHome(root, style, seed, stage, verified), wear, 'home');
   });
 }
-add('Homes', 'house', 'Round house with dormer', (root, { seed }) => {
+add('Resident buildings', 'house', 'Round house with dormer', (root, { seed }) => {
   const roof = new MeshLambertMaterial({ map: shingles(roofs[seed % roofs.length]!) });
   house(root, roof, 0, 0, 1, 0, '#ffdfa1');
 });
 for (const style of styles) {
-  add('Landmarks', 'landmark-' + style, houseNames[style] + ' at district scale', (root, { seed, wear }) => {
+  const name = style === 'mill' ? 'Windmill' : style === 'cottage' ? 'Round thatched hut' : houseNames[style];
+  add('District landmarks', 'landmark-' + style, name + ' at district scale', (root, { seed, wear }) => {
     landmark(root, style, seed);
     weather(root, wear, 'landmark');
   });
@@ -82,14 +87,14 @@ function folder(root: Group, { path, files, seed }: Options) {
   folderBuilding(root, design, seed);
 }
 
-add('Repository', 'file', 'File workshop by path', (root, { path, seed }) => {
+add('File buildings', 'file', 'File workshop by path', (root, { path, seed }) => {
   fileBuilding(root, entry(path, false), seed);
 });
-add('Repository', 'folder', 'Folder by path and file count', folder);
+add('Directory buildings', 'folder', 'Folder by path and file count', folder);
 for (const path of ['src', 'tests', 'docs', 'config', 'assets', 'generated']) {
-  add('Repository', 'folder-' + path, path + ' district', (root, options) => folder(root, { ...options, path }));
+  add('Directory buildings', 'folder-' + path, 'Directory building: ' + path, (root, options) => folder(root, { ...options, path }));
 }
-add('Repository', 'street', 'File street, signs, gardens and fences', (root, { seed, files }) => {
+add('Town scenes', 'street', 'File and directory block with signs and gardens', (root, { seed, files }) => {
   fileStreet(root, [
     entry('src', true, files), entry('tests', true, files), entry('lib.rs', false), entry('README.md', false),
   ], seed, 24, 32);
@@ -102,18 +107,12 @@ function resident(index: number | undefined, pose = 'active'): Builder {
     root.add(actor.root);
   };
 }
-add('Residents', 'resident', 'Resident by seed', resident(undefined));
 for (const [index, species] of ['fox', 'sprout', 'rabbit', 'owl'].entries()) {
   add('Residents', species, species + ' resident', resident(index));
 }
+add('Residents', 'resident', 'Resident by seed', resident(undefined));
 for (const pose of ['waiting', 'selected', 'asleep']) {
   add('Residents', 'resident-' + pose, pose + ' resident', resident(undefined, pose));
-}
-
-for (const writing of [false, true]) {
-  add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
-    traveller(root).pose(writing);
-  });
 }
 
 const operatorActions = {
@@ -139,6 +138,11 @@ for (const [action, title] of Object.entries(operatorActions)) {
     traveller(root).action(action as OperatorAction);
   });
 }
+for (const writing of [false, true]) {
+  add('Operator actions', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
+    traveller(root).pose(writing);
+  });
+}
 add('Operator actions', 'operator-walking', 'Operator walking with a map', root => {
   const operator = traveller(root);
   operator.action('repository');
@@ -146,8 +150,12 @@ add('Operator actions', 'operator-walking', 'Operator walking with a map', root 
 });
 
 const files = ['src/index.ts', 'lib.rs', 'styles.css', 'README.md'];
+const yardTitles: Partial<Record<Activity, string>> = {
+  waiting: 'Books on a bench with flower fence',
+  settled: 'Crescent moon above a flower fence',
+};
 for (const task of Object.keys(activities) as Activity[]) {
-  add('Work yards', 'yard-' + task.replaceAll('_', '-'), activities[task], (root, { seed }) => {
+  add('Work yards', 'yard-' + task.replaceAll('_', '-'), yardTitles[task] ?? activities[task], (root, { seed }) => {
     yard(root, seed, task, files, 1);
   });
 }
@@ -157,7 +165,7 @@ add('Work yards', 'stations', 'Recorded workstations and outcome marks', (root, 
 });
 
 for (const state of ['open', 'draft', 'approved', 'repair', 'merged', 'closed', 'unknown'] as const) {
-  add('Harbor', state === 'open' ? 'boat' : 'boat-' + state, state + ' pull request boat', (root, { seed, wear }) => {
+  add('Boats', state === 'open' ? 'boat' : 'boat-' + state, state + ' pull request boat', (root, { seed, wear }) => {
     weather(riverboat(root, state, seed), wear, 'boat');
   });
 }
@@ -166,52 +174,75 @@ add('Signals and deliveries', 'parcel', 'Winged parcel', root => parcel(root));
 add('Signals and deliveries', 'courier', 'Mail courier', root => courier(root, '!#fff9a4'));
 add('Signals and deliveries', 'distress', 'Failed check pennant', root => distress(root, 0, 0, 0, 1));
 add('Signals and deliveries', 'flag', 'Changed file flag', (root, { files }) => flag(root, files));
-add('Signals and deliveries', 'post', 'Lantern post', root => post(root, 0, 0, 1.24));
+add('Lamps', 'post', 'Lantern post', root => post(root, 0, 0, 1.24));
 
-add('Signals and deliveries', 'request-lantern', 'Pending request lantern', requestLantern);
+add('Signs', 'hanging-sign', 'Workshop sign on chains', (root, { path, seed }) => hangingSign(root, path, seed, 0, 0, 0));
 
-add('Landscape', 'district', 'District houses', (root, { seed }) => districtHouses(root, 24, seed));
-add('Landscape', 'tree', 'Apple tree', root => appleTree(root, 0, 0));
+// Use the same fittings as the mounted doors. These isolated samples have
+// no checkout, graph, inspection sweep or attached house.
+add('Pipes', 'standpipe', 'Copper standpipe with valve and dial', root => {
+  const rail = group(new Group(), 1.74, 1.45, 1.94);
+  standpipe(root, { key: 'standpipe' }, rail);
+  finishSurface(root, 'metal');
+});
+add('Pipes', 'conduit', 'Glazed paving conduit with brass collar', root => {
+  inlay(root, v(-.7, 0, 0), v(.7, 0, 0), '!#317f85', true);
+  finishSurface(root, 'metal');
+});
+for (const [id, title, incoming, outgoing] of [
+  ['import-in', 'Incoming import arrow', true, false],
+  ['import-out', 'Outgoing import arrow', false, true],
+  ['import-both', 'Two-way import arrows', true, true],
+] as const) {
+  add('Arrows', id, title, root => {
+    importPlate(root, { x: 0, y: 0, z: 1.08, side: 1 }, incoming, outgoing);
+    finishSurface(root, 'metal');
+  });
+}
+
+add('Signs', 'request-lantern', 'Pending request sign with lantern', requestLantern);
+
+add('Town scenes', 'district', 'District houses', (root, { seed }) => districtHouses(root, 24, seed));
+add('Trees and gardens', 'tree', 'Apple tree', root => appleTree(root, 0, 0));
 for (const [tree, id] of ['oak', 'fir', 'willow'].entries()) {
-  add('Landscape', id, id + ' street tree', (root, { seed }) => {
+  add('Trees and gardens', id, id + ' street tree', (root, { seed }) => {
     treeAt(root, { ...region(seed), tree }, 0, 0, seed, 1);
   });
 }
-add('Landscape', 'orchard', 'Orchard grove and path', root => {
+add('Trees and gardens', 'orchard', 'Orchard grove and path', root => {
   journeys(root).update(new Map(), null, null, new Map(), lots(2), 0, true);
 });
-add('Landscape', 'bridge', 'Timber river crossing', (root, { seed }) => {
+add('Bridges', 'bridge', 'Timber river crossing', (root, { seed }) => {
   const bridge = landscape(lots(2), seed, 'preview').getObjectByName('bridge');
   if (!bridge) throw new Error('Landscape has no bridge');
   root.add(bridge);
 });
-add('Landscape', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed, 'preview')));
-const street = 'Spring street';
+add('Landscapes', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed, 'preview')));
 const vessels = {
   sloop: 'River sloop', steamer: 'Paddle steamer', junk: 'Red sail junk', schooner: 'Topsail schooner',
   barge: 'Floating market barge', trawler: 'Fishing trawler', houseboat: 'Canal houseboat',
   dhow: 'Lateen dhow', ferry: 'Evening passenger ferry', cog: 'Square-rigged cog',
 };
 for (const [i, design] of boatDesigns.entries()) {
-  add('Fleet', 'boat-' + design, vessels[design], (root, { seed }) => {
+  add('Boats', 'boat-' + design, vessels[design] + ' with sample PR flag', (root, { seed }) => {
     riverboat(root, 'open', seed, 'PR #' + (303 + i), design).rotation.y = -1.1;
   });
 }
-add(street, 'spring-falls', 'Cliff waterfall', (root, { seed }) => springFalls(root, seed));
-add(street, 'spring-lighthouse', 'Cliff lighthouse', springLighthouse);
-add(street, 'spring-pier', 'Timber landing pier', (root, { seed }) => springPier(root, seed));
-add(street, 'spring-workshop', 'Open workshop and hanging sign', (root, { path, seed }) => springWorkshop(root, path, seed));
-add(street, 'spring-hall', 'Guild hall and banner', (root, { path, seed }) => springHall(root, path, seed));
-add(street, 'spring-observatory', 'Observatory with telescope', springObservatory);
-add(street, 'spring-glasshouse', 'Glasshouse and plant beds', springGlasshouse);
-add(street, 'spring-traveller', 'Traveller with satchel', root => springTraveller(root));
-add(street, 'spring-fox', 'Fox apprentice', root => springKeeper(root, 'fox'));
-add(street, 'spring-rabbit', 'Rabbit clerk', root => springKeeper(root, 'rabbit'));
-add(street, 'spring-bridge', 'Arched stone bridge', (root, { seed }) => springBridge(root, seed));
-add(street, 'spring-lantern', 'Quayside lantern post', root => glowPost(root, 0, 0, 0));
-add(street, 'spring-promenade', 'Cobbles, banks and stairs', (root, { seed }) => promenade(root, seed));
-add(street, 'spring-garden', 'Cherry trees, flowers and riverbank', (root, { seed }) => springGarden(root, seed));
-add(street, 'spring-ridges', 'Hills and lighthouses', (root, { seed }) => ridges(root, seed));
+add('Landscapes', 'spring-falls', 'Cliff waterfall', (root, { seed }) => springFalls(root, seed));
+add('Landmarks', 'spring-lighthouse', 'Lighthouse', springLighthouse);
+add('Docks', 'spring-pier', 'Timber landing pier', (root, { seed }) => springPier(root, seed));
+add('Landmarks', 'spring-workshop', 'Open workshop and hanging sign', (root, { path, seed }) => springWorkshop(root, path, seed));
+add('Landmarks', 'spring-hall', 'Guild hall and banner', (root, { path, seed }) => springHall(root, path, seed));
+add('Landmarks', 'spring-observatory', 'Observatory with telescope', springObservatory);
+add('Landmarks', 'spring-glasshouse', 'Glasshouse and plant beds', springGlasshouse);
+add('Operator actions', 'spring-traveller', 'Operator with satchel at reduced scale', root => springTraveller(root));
+add('Residents', 'spring-fox', 'Fox apprentice', root => springKeeper(root, 'fox'));
+add('Residents', 'spring-rabbit', 'Rabbit clerk', root => springKeeper(root, 'rabbit'));
+add('Bridges', 'spring-bridge', 'Arched stone bridge', (root, { seed }) => springBridge(root, seed));
+add('Lamps', 'spring-lantern', 'Quayside lantern post', root => glowPost(root, 0, 0, 0));
+add('Roads and paving', 'spring-promenade', 'Cobbles, banks and stairs', (root, { seed }) => promenade(root, seed));
+add('Trees and gardens', 'spring-garden', 'Cherry trees, flowers and riverbank', (root, { seed }) => springGarden(root, seed));
+add('Landscapes', 'spring-ridges', 'Coastal ridge ring with a lighthouse', (root, { seed }) => ridges(root, seed));
 
 export default function build(root: Group, options: Options) {
   const preset = catalog.find(item => item.id === options.model);

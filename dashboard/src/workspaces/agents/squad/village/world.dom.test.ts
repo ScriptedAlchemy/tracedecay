@@ -1,14 +1,23 @@
 import * as T from 'three';
+import { WebGLAttributes } from 'three/src/renderers/webgl/WebGLAttributes.js';
+import { WebGLInfo } from 'three/src/renderers/webgl/WebGLInfo.js';
+import { WebGLObjects } from 'three/src/renderers/webgl/WebGLObjects.js';
+import { WebGLGeometries } from 'three/src/renderers/webgl/WebGLGeometries.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Operation } from '../model.ts';
 import type * as paint from './paint.ts';
 import type { Resident } from './residents.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
-import { districtPlaces, districtRoute, streetStyle } from './coastalDistrict.ts';
+import { departingLane, districtPlaces, districtRoute, laneBend, streetStyle, surveySize } from './coastalDistrict.ts';
 import { coastalScene } from './coastalScene.ts';
 import { coastalRoute } from './coastalRoutes.ts';
-import { group, dispose } from './models.ts';
+import { summit } from './springRoutes.ts';
+import { box, group, dispose, walkableLayer } from './models.ts';
+import { lamplight } from './streetDetails.ts';
+import { surface as paintSurface } from './surfaces.ts';
+import { crossing } from './threadTravel.ts';
 import { mountWorld } from './world.ts';
+import { renderWorld } from './worldGraphics.ts';
 
 const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; camera: T.Camera }>());
 let adapter: string | undefined;
@@ -19,6 +28,7 @@ vi.mock('three', async (importOriginal) => {
     ...three,
     WebGLRenderer: vi.fn(class {
       shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false, type: 0 };
+      renderLists = { dispose: vi.fn() };
       toneMapping = 0;
       toneMappingExposure = 1;
       canvas: HTMLCanvasElement;
@@ -27,6 +37,7 @@ vi.mock('three', async (importOriginal) => {
       }
       get domElement() { return this.canvas; }
       getContext = () => ({
+        isContextLost: () => false,
         getExtension: () => adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
         getParameter: () => adapter,
         fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync() {},
@@ -113,14 +124,14 @@ function lead(...kinds: string[]): Resident {
 
 type Options = { id?: string | null; paused?: boolean };
 
-function mount(size = { width: 800, height: 600 }) {
+function mount(size = { width: 800, height: 600 }, bridge?: ReturnType<typeof crossing>) {
   const canvas = document.createElement('canvas');
   Object.defineProperty(canvas, 'clientWidth', { get: () => size.width });
   Object.defineProperty(canvas, 'clientHeight', { get: () => size.height });
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
   const walk = vi.fn();
   const show = vi.fn();
-  const scene = mountWorld(canvas, show, () => {}, () => {}, walk, 7);
+  const scene = mountWorld(canvas, show, () => {}, () => {}, walk, 7, bridge);
   mounted.push(scene);
   return { canvas, scene, walk, show };
 }
@@ -182,6 +193,333 @@ function step(count = 1) {
 function firstFrame() {
   step(3);
 }
+
+function gpuScene(world: ReturnType<typeof mountWorld>, view: T.Scene) {
+  const camera = new T.PerspectiveCamera();
+  const surface = world.streets(() => renderWorld(surface.renderer, view, camera));
+  return surface;
+}
+
+function recordResources(renderer: T.WebGLRenderer, spritesOnly = false) {
+  const buffers = new Set<WebGLBuffer>();
+  const gl = Object.assign(renderer.getContext(), {
+    createBuffer() {
+      const buffer = {};
+      buffers.add(buffer);
+      return buffer;
+    },
+    bindBuffer() {}, bufferData() {},
+    deleteBuffer(buffer: WebGLBuffer) { buffers.delete(buffer); },
+  });
+  const info = new WebGLInfo(gl);
+  const attributes = new WebGLAttributes(gl);
+  const remove = vi.spyOn(attributes, 'remove');
+  // The installed Three types omit the fourth runtime argument.
+  const registry = Reflect.construct(WebGLGeometries, [gl, attributes, info, { releaseStatesOfGeometry() {} }]);
+  const objects = new WebGLObjects(gl, registry, attributes, info);
+  const resources = new Map<T.BufferGeometry | T.Material | T.Texture, ReturnType<typeof vi.fn>>();
+  function record(resource: T.BufferGeometry | T.Material | T.Texture) {
+    if (resources.has(resource)) return;
+    const released = vi.fn();
+    resource.addEventListener('dispose', released);
+    resources.set(resource, released);
+  }
+  const render = vi.spyOn(renderer, 'render').mockImplementation(scene => {
+    info.render.frame++;
+    scene.traverse(part => {
+      if (!(part instanceof T.Sprite || (!spritesOnly && part instanceof T.Mesh))) return;
+      record(objects.update(part));
+      for (const material of Array.isArray(part.material) ? part.material : [part.material]) {
+        record(material);
+        for (const value of Object.values(material)) if (value instanceof T.Texture) record(value);
+      }
+    });
+  });
+  return { info, remove, render, resources, buffers };
+}
+
+it('releases each of twenty retiring renderers while another world keeps its buffers', () => {
+  function open() {
+    const { scene: world } = mount();
+    const view = new T.Scene();
+    const part = box(view, paintSurface('stone'), 0, 0, 0, 1, 1, 1);
+    const lamp = lamps(view);
+    const surface = gpuScene(world, view);
+    const probe = recordResources(surface.renderer);
+    firstFrame();
+    expect(probe.info.memory.geometries).toBe(2);
+    expect(probe.resources.size).toBe(8);
+    expect(probe.buffers.size).toBeGreaterThan(0);
+    expect(lamp.sprite.geometry).toBe(lamp.geometry);
+    expect(probe.resources.has(lamp.geometry)).toBe(false);
+    expect(probe.resources.has(lamp.material)).toBe(true);
+    expect(probe.resources.has(lamp.map)).toBe(true);
+    return { part, lamp, probe, surface, close() { dispose(view); world.close(); } };
+  }
+  const a = open();
+  const disposeSource = vi.spyOn(a.lamp.geometry, 'dispose');
+  for (let i = 0; i < 20; i++) {
+    const b = open();
+    expect(b.part.geometry).toBe(a.part.geometry);
+    expect(b.part.material).toBe(a.part.material);
+    expect(b.lamp.geometry).toBe(a.lamp.geometry);
+    expect(b.lamp.material).not.toBe(a.lamp.material);
+    expect(b.lamp.map).not.toBe(a.lamp.map);
+    dispose(b.lamp.town);
+    b.close();
+    b.close();
+    expect(b.probe.info.memory.geometries).toBe(0);
+    expect(b.probe.buffers.size).toBe(0);
+    for (const released of b.probe.resources.values()) expect(released).toHaveBeenCalledOnce();
+    a.surface.wake();
+    step();
+    expect(a.probe.info.memory.geometries).toBe(2);
+    expect(a.probe.resources.size).toBe(8);
+    expect(a.lamp.sprite.geometry).toBe(a.lamp.geometry);
+    expect(a.probe.remove).not.toHaveBeenCalled();
+    for (const released of a.probe.resources.values()) expect(released).not.toHaveBeenCalled();
+  }
+  expect(a.probe.render).toHaveBeenCalledTimes(21);
+  expect(a.probe.resources.has(a.part.geometry)).toBe(false);
+  a.close();
+  expect(disposeSource).not.toHaveBeenCalled();
+  expect(a.probe.buffers.size).toBe(0);
+  expect(a.probe.info.memory.geometries).toBe(0);
+  for (const released of a.probe.resources.values()) expect(released).toHaveBeenCalledOnce();
+});
+
+function lamps(view: T.Scene) {
+  const town = group(view);
+  const post = group(town);
+  post.name = 'lantern-post';
+  group(town).name = 'lantern';
+  lamplight(town, undefined, 1);
+  const sprite = post.children[0];
+  if (!(sprite instanceof T.Sprite) || !sprite.material.map) throw new Error('Missing lamp glow');
+  return { town, sprite, geometry: sprite.geometry, material: sprite.material, map: sprite.material.map };
+}
+
+it('restores lamp geometry after a failed draw and evicts it when the last lamp leaves', () => {
+  const { scene: world } = mount();
+  const view = new T.Scene();
+  const lamp = lamps(view);
+  const surface = gpuScene(world, view);
+  const probe = recordResources(surface.renderer);
+  const draw = probe.render.getMockImplementation()!;
+  probe.render.mockImplementationOnce((scene, camera) => {
+    draw(scene, camera);
+    throw new Error('draw failed');
+  });
+  expect(() => renderWorld(surface.renderer, view, new T.Camera())).toThrow('draw failed');
+  expect(lamp.sprite.geometry).toBe(lamp.geometry);
+  expect(probe.resources.has(lamp.geometry)).toBe(false);
+  expect(probe.info.memory.geometries).toBe(1);
+  firstFrame();
+  expect(lamp.sprite.geometry).toBe(lamp.geometry);
+  expect(probe.resources.size).toBe(3);
+  expect(probe.remove).not.toHaveBeenCalled();
+
+  dispose(lamp.town);
+  surface.wake();
+  step();
+  expect(probe.info.memory.geometries).toBe(0);
+  for (const released of probe.resources.values()) expect(released).toHaveBeenCalledOnce();
+  const replacement = lamps(view);
+  surface.wake();
+  step();
+  expect(replacement.sprite.geometry).toBe(lamp.geometry);
+  expect(probe.info.memory.geometries).toBe(1);
+  expect(probe.resources.size).toBe(6);
+  dispose(view);
+  world.close();
+  expect(probe.info.memory.geometries).toBe(0);
+  for (const released of probe.resources.values()) expect(released).toHaveBeenCalledOnce();
+});
+
+it('retains the public coast lamps across a canvas transfer and retires them on expiry', () => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const bridge = crossing();
+  const { canvas, scene: world } = mount(undefined, bridge);
+  document.body.append(canvas);
+  const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
+  try {
+    const surface = world.streets(() => coast.render());
+    const coast = coastalScene(surface, front, surface.wake, vi.fn());
+    const probe = recordResources(surface.renderer, true);
+    firstFrame();
+    expect(probe.info.memory.geometries).toBe(1);
+    const retained = coast.close(true)!;
+    const lamp = retained.scene.getObjectByProperty('isSprite', true) as T.Sprite;
+    const geometry = lamp.geometry;
+    const material = lamp.material;
+    const map = material.map!;
+    expect(probe.resources.has(geometry)).toBe(false);
+    surface.release(true, retained);
+    world.close();
+    expect(bridge.canvas).toBe(canvas);
+    const successor = mountWorld(canvas, vi.fn(), vi.fn(), vi.fn(), vi.fn(), 7, bridge);
+    mounted.push(successor);
+    const transferred = successor.streets(() => next.render());
+    expect(transferred.coast).toBe(retained);
+    const next = coastalScene(transferred, front, transferred.wake, vi.fn());
+    vi.advanceTimersByTime(21000);
+    firstFrame();
+    expect(probe.render).toHaveBeenCalledTimes(2);
+    expect(lamp.geometry).toBe(geometry);
+    expect(probe.remove).not.toHaveBeenCalled();
+    expect(probe.info.memory.geometries).toBe(1);
+    expect(probe.resources.get(material)).not.toHaveBeenCalled();
+    expect(probe.resources.get(map)).not.toHaveBeenCalled();
+
+    transferred.release(true, next.close(true));
+    successor.close();
+    expect(probe.info.memory.geometries).toBe(1);
+    vi.advanceTimersByTime(21000);
+    expect(bridge.canvas).toBeUndefined();
+    expect(probe.info.memory.geometries).toBe(0);
+    expect(probe.buffers.size).toBe(0);
+    for (const released of probe.resources.values()) expect(released).toHaveBeenCalledOnce();
+  } finally {
+    canvas.remove();
+    bridge.release();
+    vi.useRealTimers();
+  }
+});
+
+it('drops draw copies of removed scenery without rebuilding the remaining buffers', () => {
+  const { scene: world } = mount();
+  const view = new T.Scene();
+  box(view, paintSurface('stone'), 0, 0, 0, 1, 1, 1);
+  const removable = group(view);
+  box(removable, paintSurface('timber'), 0, 0, 0, 1, 1, 1);
+  const surface = gpuScene(world, view);
+  const probe = recordResources(surface.renderer);
+  firstFrame();
+  expect(probe.resources.size).toBe(9);
+  dispose(removable);
+  surface.wake();
+  step();
+  expect(probe.info.memory.geometries).toBe(1);
+  expect(probe.remove).not.toHaveBeenCalled();
+  expect([...probe.resources.values()].filter(release => release.mock.calls.length)).toHaveLength(4);
+  dispose(view);
+  world.close();
+  for (const released of probe.resources.values()) expect(released).toHaveBeenCalledOnce();
+});
+
+it('reuses mixed material bindings and restores the original list after a failed draw', () => {
+  const { scene: world } = mount();
+  const view = new T.Scene();
+  const owned = new T.MeshBasicMaterial();
+  const template = paintSurface('stone');
+  const source = [owned, template];
+  const part = new T.Mesh(new T.BoxGeometry(), source);
+  view.add(part);
+  const surface = gpuScene(world, view);
+  let bound: T.Material[] | undefined;
+  const render = vi.spyOn(surface.renderer, 'render').mockImplementation(() => {
+    expect(part.material).not.toBe(source);
+    expect(part.material).toHaveLength(2);
+    expect(part.material[0]).toBe(owned);
+    expect(part.material[1]).toBeInstanceOf(T.Material);
+    expect(part.material[1]).not.toBe(template);
+    if (!bound) {
+      bound = part.material;
+      throw new Error('draw failed');
+    }
+    expect(part.material).toBe(bound);
+  });
+  expect(() => renderWorld(surface.renderer, view, new T.Camera())).toThrow('draw failed');
+  expect(part.material).toBe(source);
+  firstFrame();
+  expect(render).toHaveBeenCalledTimes(2);
+  expect(part.material).toBe(source);
+  dispose(view);
+  world.close();
+});
+
+it('draws changes to a world-owned material and its texture on the next frame', () => {
+  const { scene: world } = mount();
+  const view = new T.Scene();
+  const map = new T.Texture();
+  const material = new T.MeshBasicMaterial({ map, transparent: true });
+  const part = box(view, material, 0, 0, 0, 1, 1, 1);
+  const surface = gpuScene(world, view);
+  const appearance: [string, number, number, number][] = [];
+  vi.spyOn(surface.renderer, 'render').mockImplementation(() => {
+    expect(part.material).toBe(material);
+    expect(material.map).toBe(map);
+    appearance.push([material.color.getHexString(), material.opacity, map.offset.x, map.version]);
+  });
+  firstFrame();
+  material.color.set('#aa8844');
+  material.opacity = .4;
+  map.offset.x = .25;
+  map.needsUpdate = true;
+  surface.wake();
+  step();
+  expect(appearance).toEqual([['ffffff', 1, 0, 0], ['aa8844', .4, .25, 1]]);
+  dispose(view);
+  world.close();
+});
+
+it('keeps draw copies and the loaded street kit during canvas transfer and releases them on expiry', async () => {
+  const streets = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(streets));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const bridge = crossing();
+  const { canvas, scene: world } = mount(undefined, bridge);
+  document.body.append(canvas);
+  try {
+    const view = new T.Scene();
+    box(view, paintSurface('stone'), 0, 0, 0, 1, 1, 1);
+    const surface = gpuScene(world, view);
+    const { renderer, kit } = surface;
+    const closeKit = vi.spyOn(kit, 'close');
+    const closeRenderer = vi.spyOn(renderer, 'dispose');
+    const loseContext = vi.spyOn(renderer, 'forceContextLoss');
+    const home = (await kit.load())!('cottage');
+    const facade = home.getObjectByProperty('isMesh', true) as T.Mesh;
+    view.add(home);
+    const probe = recordResources(renderer);
+    firstFrame();
+    expect(probe.info.memory.geometries).toBeGreaterThan(1);
+    expect(probe.resources.has(facade.geometry)).toBe(true);
+
+    surface.release(true);
+    world.close();
+    world.close();
+    expect(bridge.canvas).toBe(canvas);
+    expect(closeKit).not.toHaveBeenCalled();
+    const successor = mountWorld(canvas, vi.fn(), vi.fn(), vi.fn(), vi.fn(), 7, bridge);
+    mounted.push(successor);
+    const transferred = gpuScene(successor, view);
+    expect(transferred.renderer).toBe(renderer);
+    expect(transferred.kit).toBe(kit);
+    expect(bridge.canvas).toBeUndefined();
+    const count = probe.resources.size;
+    vi.advanceTimersByTime(21000);
+    firstFrame();
+    expect(probe.resources.size).toBe(count);
+    expect(probe.remove).not.toHaveBeenCalled();
+
+    transferred.release(true);
+    successor.close();
+    vi.advanceTimersByTime(21000);
+    bridge.release();
+    expect(bridge.canvas).toBeUndefined();
+    expect(closeKit).toHaveBeenCalledOnce();
+    expect(closeRenderer).toHaveBeenCalledOnce();
+    expect(loseContext).toHaveBeenCalledOnce();
+    expect(probe.info.memory.geometries).toBe(0);
+    for (const released of probe.resources.values()) expect(released).toHaveBeenCalledOnce();
+  } finally {
+    canvas.remove();
+    bridge.release();
+    vi.useRealTimers();
+  }
+});
 
 function trace(subject: ReturnType<typeof world>, count: number) {
   const points = [subject.position];
@@ -735,4 +1073,95 @@ it('draws the same travelling agent once while the walker stays at the first gat
   coast.render();
   expect(actor.parent).toBeNull();
   expect(bodies()).toHaveLength(0);
+});
+
+it('centers on the mounted upper plaza through prop occluders and keeps its grade when dragged', () => {
+  const { scene: world, canvas } = mount();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict([], [], front, new Map());
+  coast.position({ path: 'hall', distance: 0, side: 0, facing: 1 }, 0, undefined, true);
+  world.restore({ x: -12, y: .9, z: -26, width: 32 });
+  firstFrame();
+  const { scene, camera } = rendered.get(canvas)!;
+  const pixel = (at: T.Vector3) => {
+    const p = at.clone().project(camera);
+    return { x: (1 + p.x) * 400, y: (1 - p.y) * 300 };
+  };
+  const at = new T.Vector3(-9.4, summit, -27.9);
+  const before = pixel(at);
+  const ray = new T.Raycaster();
+  ray.setFromCamera(new T.Vector2(before.x / 400 - 1, 1 - before.y / 300), camera);
+  // Each visible prop intercepts the same ray, including a top-facing roof.
+  const occluders = ['roof', 'sign', 'actor', 'planter'].map((name, index) => {
+    const mesh = new T.Mesh(new T.BoxGeometry(.6, .2, .8), new T.MeshBasicMaterial());
+    mesh.name = name;
+    mesh.position.copy(ray.ray.at(ray.ray.origin.distanceTo(at) - 1 - index, new T.Vector3()));
+    scene.add(mesh);
+    return mesh;
+  });
+  const hidden = group(scene);
+  hidden.visible = false;
+  const hiddenGround = occluders[0]!.clone();
+  hiddenGround.layers.enable(walkableLayer);
+  hidden.add(hiddenGround);
+  scene.updateMatrixWorld(true);
+  for (const part of occluders) expect(ray.intersectObject(part).length).toBeGreaterThan(0);
+
+  canvas.dispatchEvent(new WheelEvent('wheel', { clientX: before.x, clientY: before.y, deltaY: -120 }));
+  step();
+  expect(pixel(at).x).toBeCloseTo(before.x, 2);
+  expect(pixel(at).y).toBeCloseTo(before.y, 2);
+  expect(world.viewpoint().y).toBe(.9);
+
+  canvas.setPointerCapture = vi.fn();
+  const pointer = (x: number, y: number) => ({ button: 0, pointerId: 1, clientX: x, clientY: y } as PointerEvent);
+  const click = pointer(before.x, before.y);
+  canvas.onpointerdown!(click);
+  canvas.onpointerup!(click);
+  expect(world.viewpoint()).toMatchObject({ width: 15 });
+  expect(world.viewpoint().x).toBeCloseTo(at.x, 4);
+  expect(world.viewpoint().y).toBeCloseTo(at.y + .9, 4);
+  expect(world.viewpoint().z).toBeCloseTo(at.z, 4);
+
+  step();
+  const initial = world.viewpoint();
+  const start = pointer(415, 355), end = pointer(500, 280);
+  ray.setFromCamera(new T.Vector2(start.clientX / 400 - 1, 1 - start.clientY / 300), camera);
+  const anchor = ray.ray.intersectPlane(new T.Plane(new T.Vector3(0, 1, 0), -initial.y), new T.Vector3())!;
+  canvas.onpointerdown!(start);
+  canvas.onpointermove!(end);
+  canvas.onpointerup!(end);
+  step();
+  expect(world.viewpoint().y).toBe(initial.y);
+  expect(pixel(anchor).x).toBeCloseTo(end.clientX, 2);
+  expect(pixel(anchor).y).toBeCloseTo(end.clientY, 2);
+});
+
+it('picks the grade of a streamed inland lane', () => {
+  const { scene: world, canvas } = mount();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const entries = [{ path: 'inland.ts', folder: false, files: 1, extension: '.ts', changed: 0 }];
+  const site = districtPlaces([], { checkoutId: 'local', entries, total: 4 * surveySize + 1, largest: [] }, 4 * surveySize)[0]!;
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict([departingLane(site)], [], front, new Map());
+  coast.position({ path: 'hall', distance: 0, side: 0, facing: 1 }, 0, undefined, true);
+  const x = site.x + 2.5;
+  const at = new T.Vector3(x, site.y, site.lane + laneBend(x, site.lane));
+  world.restore({ x, y: .9, z: site.lane, width: 32 });
+  firstFrame();
+  const p = at.clone().project(rendered.get(canvas)!.camera);
+  canvas.setPointerCapture = vi.fn();
+  const click = { button: 0, pointerId: 1, clientX: (1 + p.x) * 400, clientY: (1 - p.y) * 300 } as PointerEvent;
+  canvas.onpointerdown!(click);
+  canvas.onpointerup!(click);
+  expect(world.viewpoint().x).toBeCloseTo(at.x, 4);
+  expect(world.viewpoint().y).toBeCloseTo(at.y + .9, 4);
+  expect(world.viewpoint().z).toBeCloseTo(at.z, 4);
 });

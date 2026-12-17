@@ -12,6 +12,7 @@ import { springBridge } from '../../src/workspaces/agents/squad/village/springRi
 import { river } from '../../src/workspaces/agents/squad/village/springRoutes.ts';
 import build, { catalog, type Options } from './bramblewickPresets.ts';
 import { indexParts } from './parts.ts';
+import { thumbnail } from './thumbnail.ts';
 
 function collisionMesh(root: Object3D, name: string) {
   root.updateMatrixWorld(true);
@@ -204,6 +205,7 @@ Object.assign(window, {
   bramblewick: {
     models: catalog.map(({ id, category, title }) => ({ id, category, title })),
     prepare,
+    thumbnail,
     verify,
   },
 });

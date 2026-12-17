@@ -150,6 +150,8 @@ describe('agents views', () => {
     );
     useScope.getState().selectProject('tracedecay', 'Current checkout', 'active');
     renderAgents('/agents');
+    await waitFor(() => expect(document.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+    await act(() => vi.dynamicImportSettled());
     const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
     const road = within(walk).getByRole<HTMLSelectElement>('combobox', { name: 'Village footpath' });
     const initial = road.value;

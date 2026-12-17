@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { ball, box, disc, group, point, shape } from './models.ts';
+import { ball, box, disc, group, point, shape, walkableLayer } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { loadingDock } from './springPier.ts';
 import { archBridge } from './springBridge.ts';
@@ -179,7 +179,9 @@ export function promenade(parent: T.Group, seed: number) {
     coords.setX(i, edge);
     uv.setX(i, (edge + 10) / 20);
   }
-  shape(parent, walk, paved, 0, 0, -10).rotation.x = -Math.PI / 2;
+  const west = shape(parent, walk, paved, 0, 0, -10);
+  west.rotation.x = -Math.PI / 2;
+  west.layers.enable(walkableLayer);
   // Match the curved bank all the way down to the canal bed.
   const soil = new T.Shape();
   soil.moveTo(-23, -6);
@@ -189,9 +191,13 @@ export function promenade(parent: T.Group, seed: number) {
   }
   soil.lineTo(-23, 26);
   const backing = new T.ExtrudeGeometry(soil, { depth: 1.34, bevelEnabled: false });
-  shape(parent, backing, '#8a8856', 0, -1.35, 0).rotation.x = -Math.PI / 2;
+  const bankSurface = shape(parent, backing, '#8a8856', 0, -1.35, 0);
+  bankSurface.rotation.x = -Math.PI / 2;
+  bankSurface.layers.enable(walkableLayer);
   box(parent, '#a09269', 19.45, -0.67, -10, 18, 1.32, 32);
-  shape(parent, new T.PlaneGeometry(20, 32), paved, 20.45, 0, -10).rotation.x = -Math.PI / 2;
+  const east = shape(parent, new T.PlaneGeometry(20, 32), paved, 20.45, 0, -10);
+  east.rotation.x = -Math.PI / 2;
+  east.layers.enable(walkableLayer);
   const tint = () => stones[Math.floor(r() * stones.length)]!;
   quayWalls(parent, tint);
   loadingDock(parent, seed);
@@ -255,9 +261,11 @@ function stairFlight(parent: T.Group, tint: () => string, { first, count }: Pick
   for (let i = 0; i < count; i++) {
     const z = -first - (i + 0.5) * stairs.depth;
     const y = (i + 1) * stairs.height;
-    shape(parent, new T.BoxGeometry(2.36, y, stairs.depth + 2 * stairs.nosing), '#907261', 0, y / 2 - 0.015, z);
+    shape(parent, new T.BoxGeometry(2.36, y, stairs.depth + 2 * stairs.nosing), '#907261', 0, y / 2 - 0.015, z)
+      .layers.enable(walkableLayer);
     for (let j = -2; j <= 2; j++)
-      stone(parent, j % 2 ? '#cbad92' : '#d9c2a8', j * 0.474, y - 0.08, z, 0.47, 0.16, stairs.depth + 2 * stairs.nosing);
+      stone(parent, j % 2 ? '#cbad92' : '#d9c2a8', j * 0.474, y - 0.08, z, 0.47, 0.16, stairs.depth + 2 * stairs.nosing)
+        .layers.enable(walkableLayer);
     // A dark joint under the lip keeps the risers legible from the street.
     box(parent, '#896353', 0, y - 0.123, z + stairs.depth / 2 + stairs.nosing, 2.34, 0.036, 0.004);
     for (const side of [-1, 1]) {
@@ -281,10 +289,10 @@ export function hallStairs(parent: T.Group, tint: () => string) {
     box(sign, '#f4c04c', 0, 2.48, 0.068, 0.21, 0.21, 0.025).rotation.z = Math.PI / 4;
     box(sign, '#343465', 0, 2.48, 0.091, 0.12, 0.12, 0.025).rotation.z = Math.PI / 4;
   }
-  stone(parent, '#d9c2a8', 0, terrace - 0.08, -14.9, 2.34, 0.16, 0.46);
+  stone(parent, '#d9c2a8', 0, terrace - 0.08, -14.9, 2.34, 0.16, 0.46).layers.enable(walkableLayer);
   // Leave the glasshouse bay open. The hall's east wing rests on the rear course.
-  shape(parent, new T.BoxGeometry(12, terrace, 10), '#9b8974', -2.6, terrace / 2, -19.68);
-  box(parent, '#9b8974', 4.05, terrace / 2, -21.68, 1.3, terrace, 6);
+  shape(parent, new T.BoxGeometry(12, terrace, 10), '#9b8974', -2.6, terrace / 2, -19.68).layers.enable(walkableLayer);
+  box(parent, '#9b8974', 4.05, terrace / 2, -21.68, 1.3, terrace, 6).layers.enable(walkableLayer);
   for (let i = 0; i < 6; i++) for (let j = -10; j <= 3; j++) {
     const x = j * 0.774 + (i % 2 ? 0.39 : 0);
     stone(parent, tint(), x, 0.143 + i * 0.286, -14.83, 0.769, 0.284, 0.38);
@@ -325,16 +333,16 @@ function millApproach(parent: T.Group, paved: T.Material, tint: () => string) {
   strip.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   strip.setIndex(faces);
   strip.computeVertexNormals();
-  shape(lane, strip, paved, 0, 0, 0);
+  shape(lane, strip, paved, 0, 0, 0).layers.enable(walkableLayer);
   stairFlight(group(lane, millSteps, 0, 0), tint, stairs);
   const foot = stairs.first + stairs.depth * stairs.count;
   const depth = upper.first - foot;
   // Continue the hall terrace west beneath the landing and planted upper flight.
   box(lane, '#927865', -11.3, terrace / 2 - .08, -(foot + plaza) / 2, 5.4, terrace, plaza - foot);
-  box(lane, '#759042', -11.3, terrace - .045, -(foot + plaza) / 2, 5.4, .09, plaza - foot);
+  box(lane, '#759042', -11.3, terrace - .045, -(foot + plaza) / 2, 5.4, .09, plaza - foot).layers.enable(walkableLayer);
   for (let i = 0; i < 5; i++) {
     const z = -foot - (i + .5) * depth / 5;
-    stone(lane, coping, millSteps, terrace - .08, z, 2.82, .16, depth / 5 + .01);
+    stone(lane, coping, millSteps, terrace - .08, z, 2.82, .16, depth / 5 + .01).layers.enable(walkableLayer);
   }
   stairFlight(group(lane, millSteps, terrace, 0), tint, upper);
 }
@@ -349,7 +357,9 @@ export function upperSteps(parent: T.Group, seed: number, paved: T.Material) {
     const top = new T.PlaneGeometry(11, 7);
     const uv = top.attributes.uv!;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 11 / 20, uv.getY(i) * 7 / 32);
-    shape(parent, top, paved, -8.5, summit, -plaza - 3.5).rotation.x = -Math.PI / 2;
+    const paving = shape(parent, top, paved, -8.5, summit, -plaza - 3.5);
+    paving.rotation.x = -Math.PI / 2;
+    paving.layers.enable(walkableLayer);
   }
   for (let row = 0; row < 15; row++) for (let col = 0; col < 14; col++) {
     const x = -13.66 + col * 0.776 + (row % 2) * 0.22;

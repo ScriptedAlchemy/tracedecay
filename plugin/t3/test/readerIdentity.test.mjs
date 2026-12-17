@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -69,11 +70,11 @@ async function fixture(t) {
     let id = 0;
     const handle = {
       child, exit,
-      ask: (input, worktreePath = null) => new Promise((done, fail) => {
+      ask: (input, worktreePath = null, repositoryRoot) => new Promise((done, fail) => {
         const request = ++id;
         const timer = setTimeout(() => fail(new Error('No reply to request ' + request)), timeoutMs);
         replies.set(request, value => { clearTimeout(timer); done(value); });
-        child.stdin.write(JSON.stringify({ id: request, worktreePath, input }) + '\n');
+        child.stdin.write(JSON.stringify({ id: request, worktreePath, repositoryRoot, input }) + '\n');
       }),
       async close() {
         child.stdin.end();
@@ -143,6 +144,45 @@ test('stdio retains the module graph through an equal-length edit that removes t
   await child.close();
 });
 
+for (const replaced of ['directory', '.git']) {
+  test(`an explicit repository selection reads a replaced ${replaced} on its first request`, async t => {
+    const { scratch, worker, repository } = await fixture(t);
+    const workspace = join(scratch, 'workspace');
+    const root = join(workspace, 'alpha');
+    const peer = join(workspace, 'beta');
+    const first = await repository(root, { tag: 'original' });
+    await repository(peer, { tag: 'sibling' });
+    const child = worker(workspace);
+    const ask = input => child.ask(input, null, root);
+    const freshness = { projectCode: { operation: 'freshness' } };
+    const path = 'src/a.ts';
+    async function inspect(head, name, paths) {
+      const map = await ask(survey);
+      assert.equal(map.head, head, JSON.stringify(map));
+      assert.deepEqual(map.entries.map(row => row.path), paths);
+      assert.equal((await ask(freshness)).index.state, 'unindexed');
+      const address = { environmentId: survey.survey.environmentId, checkoutId: map.checkoutId, head };
+      const digest = createHash('sha256').update(`export function ${name}() { return 1; }\n`).digest('hex');
+      const page = await ask({ worldPlaces: { ...address, path, digest } });
+      assert.equal(page.state, 'page');
+      const graph = await ask({ worldGraph: { ...address, paths } });
+      assert.equal(graph.state, 'partial');
+      assert.deepEqual([...new Set(graph.nodes.map(node => node.path))].sort(), paths);
+      assert.deepEqual(names(await ask(symbols)), [name]);
+    }
+    await inspect(first, 'original', [path]);
+    const sibling = await child.ask(symbols, null, peer);
+    assert.deepEqual(names(sibling), ['sibling']);
+
+    await rename(replaced === '.git' ? join(root, '.git') : root, join(scratch, 'removed'));
+    const next = await repository(root, { tag: 'replacement', extra: 'src/new.ts' });
+    await inspect(next, 'replacement', [path, 'src/new.ts']);
+    assert.deepEqual((await child.ask(freshness, null, peer)).index, sibling.index);
+    assert.deepEqual(await child.ask({ ...symbols, repositoryRoot: root }), unavailable);
+    await child.close();
+  });
+}
+
 test('a different repository moved into the registered directory is refused for every query kind',
   { timeout: 90_000 }, async t => {
     const { scratch, repository, worker, swapIn, stranger } = await fixture(t);
@@ -172,6 +212,8 @@ test('a different repository moved into the registered directory is refused for 
       refused(await first.ask(impact), other.leak, 'impact ' + attempt, impactRefusal);
       refused(await first.ask(survey), other.leak, 'survey ' + attempt);
     }
+    assert.equal((await first.ask(survey, null, registered)).head, other.head);
+    refused(await first.ask(survey), other.leak, 'unselected after explicit selection');
     await first.close();
     assert.deepEqual((await readdir(join(registered + '.old'))).sort(), topLevel, 'the parked checkout is untouched');
   });
