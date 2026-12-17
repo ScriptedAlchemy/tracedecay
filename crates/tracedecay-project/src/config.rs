@@ -20,7 +20,7 @@ use tracedecay_application::advisory::github_runtime::{
 use tracedecay_configuration::config::RuntimeTraceDecayConfig;
 use tracedecay_configuration::{
     PinnedRuntimeConfiguration, PinnedRuntimeConfigurationCachePort, RuntimeConfigurationTarget,
-    SyncConfig, TelemetryConfig, map_configuration_error,
+    map_configuration_error,
 };
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::configuration::contracts::ports::{
@@ -590,23 +590,6 @@ pub fn cached_runtime_configuration(
     project_root: &Path,
 ) -> Result<PinnedRuntimeConfiguration> {
     runtime_configuration_cache().cached_for_root(profile_root, project_root)
-}
-
-pub fn cached_sync_config(profile_root: &Path, project_root: &Path) -> Result<SyncConfig> {
-    Ok(cached_runtime_configuration(profile_root, project_root)?
-        .config()
-        .sync
-        .clone())
-}
-
-pub fn cached_telemetry_config(
-    profile_root: &Path,
-    project_root: &Path,
-) -> Result<TelemetryConfig> {
-    Ok(cached_runtime_configuration(profile_root, project_root)?
-        .config()
-        .telemetry
-        .clone())
 }
 
 fn config_error(message: impl Into<String>) -> TraceDecayError {
