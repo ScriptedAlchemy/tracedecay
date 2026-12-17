@@ -125,7 +125,7 @@ function mount(size = { width: 800, height: 600 }) {
   return { canvas, scene, walk, show };
 }
 
-function world(row: Resident, options: Options = {}, settle = true) {
+function world(row: Resident, options: Options = {}) {
   const { canvas, scene } = mount();
   const view = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 4 / 3, .055, 145);
@@ -144,7 +144,6 @@ function world(row: Resident, options: Options = {}, settle = true) {
     scene.update([[next]], id, false, paused, false, new Map(), null, replay);
   };
   update(row, options);
-  if (settle) step(3);
   return {
     update,
     scene,
@@ -178,6 +177,12 @@ function step(count = 1) {
   }
 }
 
+// Advance every mounted world together, including comparison scenes.
+// The first two paints are reserved for input before the scene is submitted.
+function firstFrame() {
+  step(3);
+}
+
 function trace(subject: ReturnType<typeof world>, count: number) {
   const points = [subject.position];
   for (let i = 0; i < count; i++) {
@@ -207,7 +212,7 @@ function alongside(subject: ReturnType<typeof world>, control: ReturnType<typeof
 
 it('leaves room for input after a slow draw and resumes with the latest activity', () => {
   const subject = world(lead('file_search'));
-  step();
+  firstFrame();
   expect(subject.stations).toContain('file_search');
   rendered.clear();
   now += 1000;
@@ -221,7 +226,7 @@ it('leaves room for input after a slow draw and resumes with the latest activity
 
 it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer)'])('keeps the full street view on %s', name => {
   adapter = name;
-  const { scene } = world(lead());
+  const { scene } = mount();
   const redraw = vi.fn();
   const view = scene.streets(redraw);
   expect(view.singlePass).toBe(false);
@@ -243,7 +248,7 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
   const { scene, canvas } = mount();
   document.body.append(canvas);
   const first = scene.streets(vi.fn());
-  step(3);
+  firstFrame();
   expect(first.neutralFrame).toBe(false);
   first.release(true);
   const replay = scene.streets(vi.fn());
@@ -252,7 +257,7 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
   const draw = vi.fn();
   const admitted = scene.streets(draw);
   expect(admitted.neutralFrame).toBe(true);
-  step(3);
+  firstFrame();
   expect(draw).toHaveBeenCalledOnce();
   expect(admitted.neutralFrame).toBe(false);
   admitted.release();
@@ -262,7 +267,7 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
 it('leaves the software warmup paints free for input before the first shared frame', () => {
   adapter = 'SwiftShader';
   vi.spyOn(performance, 'now').mockImplementation(() => now);
-  const subject = world(lead(), {}, false);
+  const subject = world(lead());
   step(2);
   expect(rendered.size).toBe(0);
   step();
@@ -272,7 +277,7 @@ it('leaves the software warmup paints free for input before the first shared fra
 it('allows input between slow software frames and coalesces pending street draws', () => {
   adapter = 'ANGLE (Google, Vulkan 1.3 (SwiftShader Device (Subzero)))';
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
-  const { scene } = world(lead());
+  const { scene } = mount();
   const redraw = vi.fn();
   const view = scene.streets(redraw);
   expect(view.singlePass).toBe(true);
@@ -302,7 +307,7 @@ it('allows input between slow software frames and coalesces pending street draws
 
 it('keeps simultaneous stations visible and holds a repeated edit at its own station', () => {
   const subject = world(lead('file_search', 'test'));
-  step();
+  firstFrame();
   expect(subject.stations.sort()).toEqual(['file_search', 'test']);
   subject.update(lead('file_change'));
   step(40);
@@ -318,7 +323,7 @@ it('walks search → edit → test from the displayed position to each station',
   const subject = world(lead('file_search'));
   const editing = world(lead('file_change'));
   const testing = world(lead('test'));
-  step();
+  firstFrame();
   const before = subject.position;
   subject.update(lead('file_change'));
   const edit = trace(subject, 40);
@@ -352,6 +357,7 @@ it('holds the search station through delegation and reordering until only the te
   const subject = world({ ...row, active: [delegate!, search!] });
   const searching = world(lead('file_search'));
   const testing = world(lead('test'));
+  firstFrame();
   alongside(subject, searching, 5);
   subject.update(row);
   alongside(subject, searching, 5);
@@ -368,6 +374,7 @@ it('keeps live station choice and attention separate from the recorded scene', (
   const subject = world(live);
   const searching = world(lead('file_search'));
   const testing = world(lead('test'));
+  firstFrame();
   alongside(subject, searching, 2);
   expect(subject.resident.getObjectByName('signal')?.visible).toBe(true);
 
@@ -383,7 +390,7 @@ it('keeps live station choice and attention separate from the recorded scene', (
 it('freezes mid-walk on Pause, snaps a task change while paused, and resumes without a jump', () => {
   const subject = world(lead('file_search'));
   const testing = world(lead('test'));
-  step();
+  firstFrame();
   subject.update(lead('file_change'));
   step(3);
   const frozen = subject.position;
@@ -393,7 +400,7 @@ it('freezes mid-walk on Pause, snaps a task change while paused, and resumes wit
 
   const station = world(lead('test'), { paused: true });
   subject.update(lead('test'), { paused: true });
-  step();
+  firstFrame();
   expect(subject.position.distanceTo(station.position)).toBeLessThan(1e-9);
   expect(subject.position.distanceTo(frozen)).toBeGreaterThan(0.5);
   const still = subject.position;
@@ -415,7 +422,7 @@ it('freezes mid-walk on Pause, snaps a task change while paused, and resumes wit
 
 it('starts a task change made while hidden from the displayed position once the scene is visible', () => {
   const subject = world(lead('file_search'));
-  step();
+  firstFrame();
   const before = subject.position;
   hidden = true;
   subject.update(lead('file_change'));
@@ -441,16 +448,16 @@ it('finishes a return home after the last operation has stopped and then sleeps'
 });
 
 it('keeps a delegate travelling when work without a station moves ahead of it', () => {
-  const subject = world(lead('subagent', 'work'), {}, false);
-  const travelling = world(lead('subagent'), {}, false);
-  step(3);
+  const subject = world(lead('subagent', 'work'));
+  const travelling = world(lead('subagent'));
+  firstFrame();
   subject.update(lead('work', 'subagent'));
   alongside(subject, travelling, 10);
 });
 
 it('walks a travelling resident back to the yard when it is selected', () => {
   const subject = world(lead('subagent'));
-  step();
+  firstFrame();
   const gate = subject.position;
   untilAway(subject, gate, 3);
   const before = subject.position;
@@ -478,7 +485,7 @@ it('picks a grouped request and frames its occupied door even when the survey co
   const streets = rows.map(row => [row]);
   const selected = homes[5]!.id;
   scene.update(streets, null, false, true, false, new Map(), null);
-  step(3);
+  firstFrame();
   expect(canvas.dataset.level).toBe('district');
   const pin = show.mock.lastCall![0].tags.find((p: { key: string }) => p.key === 'street:5');
   expect(pin).toBeDefined();
@@ -518,7 +525,7 @@ it('reveals the waiting resident when one neighborhood and its streets span the 
   const streets = [rows.slice(0, 2), rows.slice(2, 4), ...rows.slice(4).map(row => [row])];
   scene.update(streets, null, false, true, false, new Map(), null);
   const keys = () => show.mock.lastCall![0].tags.map((p: { key: string }) => p.key);
-  step(3);
+  firstFrame();
   expect(canvas.dataset.level).toBe('district');
   expect(keys()).toContain('street:0');
   scene.visit(0, true);
@@ -562,9 +569,12 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   const pose = { path: road.path, distance: road.length - .005, side: .008, facing: -1 } as const;
   const look = { yaw: .18, pitch: -.05 };
   coast.position(pose, 0, look);
-  step();
+  // Focusing the gate starts the shared load. Let it furnish the shell
+  // before checking the next frame for the building and its fixtures.
+  firstFrame();
+  expect(fetchAsset).toHaveBeenCalledOnce();
   expect(await surface.kit.load()).toBeDefined();
-  for (let i = 0; i < 8 && !rendered.has(canvas); i++) step();
+  step();
   const { scene, camera } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
   const door = scene.getObjectByName(road.path)!;
@@ -695,8 +705,9 @@ it('draws the same travelling agent once while the walker stays at the first gat
     status: 'active' as const, requests: 0 };
   coast.cast([{ ...agent, role: 'gate', visit: visit(0) }]);
   coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
-  await surface.kit.load();
-  for (let i = 0; i < 8 && !rendered.has(canvas); i++) step();
+  firstFrame();
+  expect(await surface.kit.load()).toBeDefined();
+  step();
   const { scene } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
   const feet = walker.position.clone();
