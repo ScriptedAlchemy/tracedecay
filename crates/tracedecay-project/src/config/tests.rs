@@ -613,27 +613,18 @@ mod runtime_configuration_cutover {
         )
         .expect("write conflicting legacy input");
 
+        let cached =
+            cached_runtime_configuration(profile.path(), root.path()).expect("cache lookup");
         assert!(
-            cached_runtime_configuration(profile.path(), root.path())
-                .expect("cache lookup")
-                .config()
-                .telemetry
-                .timings,
+            cached.config().telemetry.timings,
             "hook-safe telemetry lookup must use the published snapshot"
         );
         assert!(
-            cached_runtime_configuration(profile.path(), root.path())
-                .expect("cache lookup")
-                .config()
-                .sync
-                .auto_watch,
+            cached.config().sync.auto_watch,
             "hook-safe sync lookup must use the published snapshot"
         );
         assert_eq!(
-            cached_runtime_configuration(profile.path(), root.path())
-                .expect("cache lookup")
-                .target()
-                .project_root,
+            cached.target().project_root,
             root.path(),
             "the root comes from the non-authoritative published route"
         );
@@ -770,14 +761,13 @@ mod runtime_configuration_cutover {
             .expect("bind registered project database");
         crate::config::install_usecase_runtime_configuration_authority()
             .expect("install the root runtime configuration read ports");
-        let (_, opened) = crate::config::open_runtime_configuration_for_registered_database(
+        let opened = crate::config::open_runtime_configuration_for_registered_database(
             root.path(),
             &layout,
             database,
         )
         .await
-        .expect("open runtime configuration")
-        .into_parts();
+        .expect("open runtime configuration");
         let (runtime, startup) =
             ProjectConfigurationRuntime::open(opened).expect("open project configuration runtime");
         let mutation = DirectConfigurationMutation::Set {
@@ -851,18 +841,16 @@ mod runtime_configuration_cutover {
         crate::config::install_usecase_runtime_configuration_authority()
             .expect("install the root runtime configuration read ports");
 
-        let (config, opened) = crate::config::open_runtime_configuration_for_registered_database(
+        let opened = crate::config::open_runtime_configuration_for_registered_database(
             root.path(),
             &layout,
             database,
         )
         .await
-        .expect("open runtime configuration")
-        .into_parts();
+        .expect("open runtime configuration");
         let (runtime, startup) =
             ProjectConfigurationRuntime::open(opened).expect("open project configuration runtime");
-        assert!(config.telemetry.timings);
-        assert_eq!(config.max_file_size, startup.config().max_file_size);
+        assert!(startup.config().telemetry.timings);
 
         let cached_read = || {
             let root_pin = cached_runtime_configuration(profile.path(), root.path())
@@ -886,7 +874,7 @@ mod runtime_configuration_cutover {
             root_pin.snapshot().snapshot_id,
             startup.snapshot().snapshot_id
         );
-        assert_eq!(root_pin.config(), startup.config());
+        assert!(std::ptr::eq(root_pin.config(), startup.config()));
         assert_eq!(root_pin.revision_id(), startup.revision_id());
         assert!(root_pin.config().telemetry.timings);
         assert_eq!(
