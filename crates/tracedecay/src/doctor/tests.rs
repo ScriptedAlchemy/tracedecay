@@ -95,6 +95,33 @@ fn capture_health_reports_pre_log_ledgers_missing_from_the_daemon_census() {
 }
 
 #[test]
+fn offline_capture_health_matches_the_daemon_for_retired_hosts() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = tracedecay_runtime_core::config::ProfileRoot::new(temp.path());
+    let project = tempfile::tempdir().unwrap();
+    let directory = profile.data_dir().join(PROFILE_HOOK_ADMISSIONS_DIR);
+    for host in ["retired-host", "codex"] {
+        let root = directory.join(host);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("admissions.v1.bin"), b"TDL1").unwrap();
+    }
+    std::fs::write(directory.join(".DS_Store"), b"unrelated").unwrap();
+
+    let mut dc = DoctorCounters::quiet();
+    let offline = check_persisted_state(&mut dc, &profile, project.path());
+    let daemon = tracedecay_hooks::hook_admission_reset_required_roots(profile.data_dir());
+    assert_eq!(daemon.len(), 2);
+    assert_eq!(
+        offline
+            .into_iter()
+            .map(|ledger| ledger.root)
+            .collect::<Vec<_>>(),
+        daemon
+    );
+    assert!(dc.checks.is_empty());
+}
+
+#[test]
 fn capture_health_only_suppresses_resets_for_the_reported_scope() {
     let temp = tempfile::tempdir().unwrap();
     let profile = tracedecay_runtime_core::config::ProfileRoot::new(temp.path());

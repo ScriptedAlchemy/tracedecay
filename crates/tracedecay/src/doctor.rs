@@ -1243,8 +1243,33 @@ fn check_hook_admission_logs(
             return;
         }
     }
-    for host in tracedecay_agent_hosts::hooks::NATIVE_HOOK_HOSTS {
-        let root = directory.join(host.hook_key());
+    // The daemon can still report a retired host's ledger for reset. Check
+    // known names as well, even when a file has replaced the directory.
+    let mut roots = tracedecay_agent_hosts::hooks::NATIVE_HOOK_HOSTS
+        .iter()
+        .map(|host| directory.join(host.hook_key()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut report = |error| {
+        dc.fail(&format!(
+            "Cannot list hook capture at {}. {error}",
+            directory.display()
+        ));
+    };
+    match std::fs::read_dir(directory) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
+                    Ok((kind, path)) if kind.is_dir() => {
+                        roots.insert(path);
+                    }
+                    Ok(_) => {}
+                    Err(error) => report(error),
+                }
+            }
+        }
+        Err(error) => report(error),
+    }
+    for root in roots {
         let Err(error) = HookAdmissionLedgerV1::inspect_log(&root) else {
             continue;
         };
@@ -1256,11 +1281,8 @@ fn check_hook_admission_logs(
             continue;
         }
         let path = root.join(LOG_FILE);
-        let message = format!(
-            "{} hook capture at {}. {error}.",
-            host.hook_key(),
-            path.display()
-        );
+        let host = root.file_name().unwrap_or_default().to_string_lossy();
+        let message = format!("{host} hook capture at {}. {error}.", path.display());
         match error {
             HookAdmissionLedgerError::IncompleteTail | HookAdmissionLedgerError::LogChanged => dc.warn(&format!(
                 "{message} An append may be in progress. Rerun `tracedecay doctor` after the host is idle."
