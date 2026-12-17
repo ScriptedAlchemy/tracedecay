@@ -160,15 +160,34 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       await page.locator('.td-world-tools > summary').click();
       await page.waitForFunction(() => document.activeElement?.classList.contains('td-walk-enter'));
       assert.equal(await fileDoor.evaluate(b => b === document.activeElement), true);
+      const returnDeadline = performance.now() + 17_000;
+      const returnTimeout = new Error('Walking back through Approach to Market square exceeded 17 seconds');
+      const returnTime = () => {
+        const remaining = returnDeadline - performance.now();
+        if (remaining <= 0) throw returnTimeout;
+        return Math.ceil(remaining);
+      };
+      const walkBack = async () => {
+        try {
+          await page.keyboard.down('ArrowDown');
+          await page.locator('.td-walk[data-zone="Approach"]').waitFor({ timeout: returnTime() });
+        } finally {
+          await page.keyboard.up('ArrowDown');
+        }
+        assert.equal(await street.evaluate(element => element === document.activeElement), true);
+        await street.getByRole('button', { name: 'Return to square', exact: true }).press('Enter', { timeout: returnTime() });
+        await page.locator('.td-walk[data-zone="Market square"]').waitFor({ timeout: returnTime() });
+        returnTime();
+      };
+      let returnTimer;
       try {
-        await page.keyboard.down('ArrowDown');
-        await page.locator('.td-walk[data-zone="Approach"]').waitFor({ timeout: 17000 });
+        await Promise.race([
+          new Promise((_, reject) => { returnTimer = setTimeout(() => reject(returnTimeout), returnTime()); }),
+          walkBack(),
+        ]);
       } finally {
-        await page.keyboard.up('ArrowDown');
+        clearTimeout(returnTimer);
       }
-      assert.equal(await street.evaluate(element => element === document.activeElement), true);
-      await street.getByRole('button', { name: 'Return to square', exact: true }).press('Enter');
-      await page.locator('.td-walk[data-zone="Market square"]').waitFor({ timeout: 17000 });
       assert.equal(await street.evaluate(element => element === document.activeElement), true);
       const footpath = street.getByRole('combobox', { name: 'Village footpath' });
       assert.equal(await footpath.inputValue(),
