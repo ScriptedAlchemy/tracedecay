@@ -387,7 +387,7 @@ mod tests {
             !TraceDecay::is_initialized_with_options(
                 root.path(),
                 &TraceDecayOpenOptions::for_profile(
-                    &tracedecay_runtime_core::config::ProfileRoot::new(profile.path())
+                    &tracedecay_runtime_core::config::ProfileRoot::new(profile.path().to_path_buf())
                 ),
             ),
             "explicit profile selection must require its own graph store"
