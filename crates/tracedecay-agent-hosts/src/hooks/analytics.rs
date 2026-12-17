@@ -848,6 +848,9 @@ pub(super) fn record_hook_analytics(
 fn hook_analytics_path(profile_root: &Path, root: Option<&Path>) -> Option<PathBuf> {
     let enrolled_data_root = root
         .and_then(|root| super::store_layout::enrolled_layout(profile_root, root))
+        // A shared Git marker can name a project owned by another profile.
+        // Appending a log must never create its shard in this one.
+        .filter(|layout| layout.data_root.is_dir())
         .map(|layout| layout.data_root);
     match enrolled_data_root {
         Some(data_root) => Some(data_root.join(HOOK_ANALYTICS_FILENAME)),

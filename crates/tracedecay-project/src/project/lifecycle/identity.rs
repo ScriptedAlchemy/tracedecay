@@ -180,8 +180,8 @@ impl TraceDecay {
         }
     }
 
-    /// Whether a hook may treat `project_root` as a `TraceDecay` project of
-    /// `profile`: its store exists there, or its repository names an identity.
+    /// Whether discovery can route to an existing store or repository identity.
+    /// A repository marker alone does not establish that this profile has a graph.
     pub fn is_initialized_in_profile(
         profile: &tracedecay_runtime_core::config::ProfileRoot,
         project_root: &Path,

@@ -57,12 +57,14 @@ fn hook_analytics_do_not_recreate_stores_during_profile_maintenance() {
     assert!(!profile.data_dir().join(HOOK_ANALYTICS_FILENAME).exists());
 
     drop(lease);
+    // Even after maintenance, the shared marker must not recreate the shard.
     record_hook_analytics(
         profile.data_dir(),
-        None,
+        Some(checkout.path()),
         "hook_invoked",
         serde_json::json!({}),
     );
+    assert!(!store.exists());
     assert_eq!(
         read_analytics_rows(&profile.data_dir().join(HOOK_ANALYTICS_FILENAME)).len(),
         1

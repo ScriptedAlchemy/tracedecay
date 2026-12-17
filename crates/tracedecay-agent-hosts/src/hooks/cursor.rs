@@ -16,8 +16,7 @@ use super::post_tool_use::{captured_tool_output, trusted_tool_failure};
 use super::tool_hints::{ToolHint, ToolHintInput, decide_hint};
 use super::{
     deduped_project_hint_with_id, event_session_id, format_tool_hint, mint_hint_id,
-    nearest_project_like_root, read_hook_event, record_hint_analytics, record_hook_invoked_parsed,
-    text_field,
+    read_hook_event, record_hint_analytics, record_hook_invoked_parsed, text_field,
 };
 use tracedecay_domain::HostIntegrationIdV1;
 
@@ -70,7 +69,8 @@ pub async fn hook_cursor_post_tool_use(runtime: &HookRuntimeV1) -> i32 {
         &event,
         &parsed,
     );
-    if let Some(decision) = cursor_post_tool_use_decision(runtime, &event)
+    if let Some(decision) =
+        cursor_post_tool_use_decision(&runtime.profile, root.as_deref(), &parsed)
         && !super::write_hook_output(
             &runtime.profile,
             root.as_deref(),
@@ -149,120 +149,52 @@ fn format_cursor_post_tool_use_decision(hint: &ToolHint) -> String {
     .to_string()
 }
 
-fn prepare_cursor_post_tool_use_hint(
+fn cursor_post_tool_use_decision(
     profile: &ProfileRoot,
-    event_json: &str,
-) -> Option<(String, ToolHint)> {
-    let parsed: Value = serde_json::from_str(event_json).ok()?;
-    let hint = decide_hint(&cursor_tool_hint_input(&parsed))?;
-    let root = cursor_project_root_candidate_from_parsed_event(profile, &parsed);
+    root: Option<&Path>,
+    parsed: &Value,
+) -> Option<String> {
+    let hint = decide_hint(&cursor_tool_hint_input(parsed))?;
+    let session_id = event_session_id(parsed);
     let hint_id = mint_hint_id();
-    record_hint_analytics(
-        profile.data_dir(),
-        root.as_deref(),
-        "hint_candidate",
-        HostIntegrationIdV1::Cursor,
-        event_session_id(&parsed).as_deref(),
-        &hint_id,
-        &hint,
-    );
-    Some((hint_id, hint))
-}
-
-/// Cursor `postToolUse` hint decision with per-session dedupe persisted under
-/// the project's `.tracedecay/` dir.
-pub fn cursor_post_tool_use_decision(runtime: &HookRuntimeV1, event_json: &str) -> Option<String> {
-    let (hint_id, hint) = prepare_cursor_post_tool_use_hint(&runtime.profile, event_json)?;
-    let hint = deduped_cursor_hint(runtime, event_json, &hint_id, hint)?;
-    Some(format_cursor_post_tool_use_decision(&hint))
-}
-
-/// Suppresses hints that were already emitted for this session.
-///
-/// The `(session_id, category)` pairs are persisted in
-/// `.tracedecay/tool_hints_seen.json` so each hint category surfaces at most
-/// once per Cursor session across short-lived hook processes. Hints are also
-/// suppressed entirely when the workspace has no tracedecay index (suggesting
-/// tracedecay tools there would be misleading). When no session id is present
-/// the hint is emitted as-is, dedupe is impossible but the hint is still
-/// useful (fail-open).
-fn cursor_hint_root(
-    profile: &ProfileRoot,
-    event_json: &str,
-    hint_id: &str,
-    hint: &ToolHint,
-) -> Option<(PathBuf, Option<String>)> {
-    let Ok(parsed) = serde_json::from_str::<Value>(event_json) else {
+    let record = |event| {
         record_hint_analytics(
             profile.data_dir(),
-            None,
-            "dropped_no_root",
-            HostIntegrationIdV1::Cursor,
-            None,
-            hint_id,
-            hint,
-        );
-        return None;
-    };
-    let session_id = event_session_id(&parsed);
-    let Some(root) = cursor_project_root_candidate_from_parsed_event(profile, &parsed) else {
-        record_hint_analytics(
-            profile.data_dir(),
-            None,
-            "dropped_no_root",
+            root,
+            event,
             HostIntegrationIdV1::Cursor,
             session_id.as_deref(),
-            hint_id,
-            hint,
-        );
-        return None;
-    };
-    Some((root, session_id))
-}
-
-fn deduped_cursor_hint(
-    runtime: &HookRuntimeV1,
-    event_json: &str,
-    hint_id: &str,
-    hint: ToolHint,
-) -> Option<ToolHint> {
-    let (root, session_id) = cursor_hint_root(&runtime.profile, event_json, hint_id, &hint)?;
-    if !(runtime.project_initialization_gate)(&runtime.profile, &root) {
-        record_hint_analytics(
-            runtime.profile.data_dir(),
-            Some(&root),
-            "suppressed_uninitialized",
-            HostIntegrationIdV1::Cursor,
-            session_id.as_deref(),
-            hint_id,
+            &hint_id,
             &hint,
         );
+    };
+    record("hint_candidate");
+    let Some(root) = root else {
+        record("dropped_no_root");
+        return None;
+    };
+    // The repository marker is shared across profiles. Only suggest tools
+    // when this profile has a graph for the discovered checkout.
+    if super::store_layout::enrolled_layout(profile.data_dir(), root)
+        .is_none_or(|layout| !layout.graph_db_path.is_file())
+    {
+        record("suppressed_uninitialized");
         return None;
     }
-    deduped_project_hint_with_id(
-        &runtime.profile,
-        Some(&root),
+    let hint = deduped_project_hint_with_id(
+        profile,
+        Some(root),
         HostIntegrationIdV1::Cursor,
         session_id,
-        hint_id,
+        &hint_id,
         hint,
-    )
+    )?;
+    Some(format_cursor_post_tool_use_decision(&hint))
 }
 
 pub fn cursor_project_root_from_event(profile: &ProfileRoot, event_json: &str) -> Option<PathBuf> {
     let parsed: Value = serde_json::from_str(event_json).ok()?;
     cursor_project_root_from_parsed_event(profile, &parsed)
-}
-
-fn cursor_project_root_candidate_from_parsed_event(
-    profile: &ProfileRoot,
-    parsed: &Value,
-) -> Option<PathBuf> {
-    cursor_project_root_from_parsed_event(profile, parsed).or_else(|| {
-        cursor_hook_root_candidates(parsed)
-            .into_iter()
-            .find_map(|candidate| nearest_project_like_root(&candidate))
-    })
 }
 
 pub(super) fn cursor_project_root_from_parsed_event(
@@ -410,7 +342,7 @@ mod tests {
 
     use tracedecay_runtime_core::config::ProfileRoot;
 
-    use super::{cursor_tool_hint_input, decide_hint};
+    use super::{cursor_post_tool_use_decision, cursor_tool_hint_input, decide_hint};
 
     #[tokio::test]
     async fn transcript_ingest_forwards_its_byte_budget_to_the_daemon() {
@@ -456,6 +388,43 @@ mod tests {
 
     fn post_tool_use_category(event: serde_json::Value) -> Option<ContextScoutIntentKindV1> {
         decide_hint(&cursor_tool_hint_input(&event)).map(|hint| hint.category)
+    }
+
+    #[test]
+    fn cursor_hints_require_a_graph_in_the_active_profile() {
+        let repo = tempfile::tempdir().unwrap();
+        let profiles = tempfile::tempdir().unwrap();
+        let owner = ProfileRoot::new(profiles.path().join("owner"));
+        let other = ProfileRoot::new(profiles.path().join("other"));
+        tracedecay_runtime_core::storage::pin_fixture_repository_identity(repo.path(), "proj_hint")
+            .unwrap();
+        let layout =
+            tracedecay_runtime_core::storage::resolve_layout(repo.path(), owner.data_dir())
+                .unwrap();
+        std::fs::create_dir_all(&layout.data_root).unwrap();
+        std::fs::File::create(&layout.graph_db_path).unwrap();
+        let event = serde_json::json!({
+            "cwd": repo.path(),
+            "tool_name": "Grep",
+            "tool_input": { "pattern": "impact", "path": "src" },
+        });
+        std::fs::create_dir_all(other.data_dir()).unwrap();
+        let root = Some(repo.path());
+        assert!(cursor_post_tool_use_decision(&other, root, &event).is_none());
+        assert!(!other.is_initialized_project_root(repo.path()));
+        let log =
+            std::fs::read_to_string(other.data_dir().join(super::super::HOOK_ANALYTICS_FILENAME))
+                .unwrap();
+        let events: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["event"], "hint_candidate");
+        assert_eq!(events[1]["event"], "suppressed_uninitialized");
+        assert_eq!(events[0]["hint_id"], events[1]["hint_id"]);
+        assert!(cursor_post_tool_use_decision(&owner, root, &event).is_some());
+        assert!(cursor_post_tool_use_decision(&owner, None, &event).is_none());
     }
 
     #[test]
