@@ -27,7 +27,7 @@ import type { WalkPose } from './walkRoad.ts';
 import type { mountWorld, Tag } from './world.ts';
 import type { Plot, useSurvey } from './useSurvey.ts';
 import './Walk.css';
-import { districtPlaces, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlaces, focusedGraphSample, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
@@ -165,8 +165,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const workspace = value?.source === 'workspace';
   const [withdrawn, withdraw] = useState<typeof value>();
   const rechecking = withdrawn && withdrawn === value;
-  const { world: map, graph, graphPending, review } = useWorldMap(scope, directory, value, entries, people,
-    !outing || workspace || rechecking ? undefined : projectWork?.readGraph);
+  const readGraph = !outing || workspace || rechecking ? undefined : projectWork?.readGraph;
+  const graphAddress = JSON.stringify([scope, directory, offset]);
+  const graphPage = useMemo(() => Symbol(), [graphAddress, value, readGraph]);
+  const [focus, setFocus] = useState<{ page: symbol; path: string }>();
+  const focusedPath = focus?.page === graphPage ? focus.path : undefined;
+  const sample = useMemo(() => value && focusedPath
+    ? focusedGraphSample(value, offset, focusedPath) : entries, [value, focusedPath, offset, entries]);
+  const { world: map, graph, graphPending, review } = useWorldMap(scope, graphAddress, value, sample, people, readGraph);
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => homeGates(people, journey && owner ? [owner, ...neighbors] : people, discriminators),
     [journey, owner, people, neighbors, discriminators]);
@@ -441,6 +447,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     const connections = plot && graph && map.routes.filter(r => r.from === plot.path || r.to === plot.path);
     const unresolved = plot && map.unresolvedByPlot.get(plot.path);
     const showGraph = plot && !workspace && projectWork?.readGraph;
+    const outsideSample = plot && !sample.some(entry => entry.path === plot.path);
+    const restoreSample = plot && (plot.path === focusedPath ||
+      outsideSample && entries.some(entry => entry.path === plot.path));
     if (!row && !showGraph && !plot?.folder) return;
     const atTarget = follow?.target && key === follow.destination;
     const path = atTarget ? follow.path : row && (posts.find(post => post.row === row && post.visit.key === key)?.visit.path ??
@@ -460,7 +469,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         {plot?.folder && <FolderScale entry={plot} partial={value?.partial ?? true} />}
         {site?.profile && <small>{buildingDescription(site.profile)}</small>}
         {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
-        {showGraph && !entries.some(item => item.path === plot.path)
+        {showGraph && outsideSample
           ? <small>Outside this street’s graph sample.</small>
           : showGraph && (graphPending ? <small>Checking connections…</small>
           : !map.generation || !graph ? <>
@@ -484,6 +493,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
               <small>{graphCoverage(graph.coverage)}</small>
               <small>Missing links don’t mean this code is unused.</small>
             </details>)}
+        {readGraph && plot && (outsideSample || restoreSample) && <button type="button" onClick={event => {
+          event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+          setFocus(restoreSample ? undefined : { page: graphPage, path: plot.path });
+        }}>{restoreSample ? 'Restore street sample' : 'Sample connections here'}</button>}
         {pipes !== map.routes && <div>
           <small role="status">Static pipe trace · {trace?.from} → {pipes[0]?.from === trace?.from
             ? pipes[0]?.to : pipes[0]?.from}. Direction only, no execution implied.</small>

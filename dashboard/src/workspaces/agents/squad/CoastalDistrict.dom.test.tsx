@@ -4,12 +4,12 @@ import { Group } from 'three';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import {
-  SourceVerificationError, type Actor, type MapQuery, type ProjectWork, type PullRequest, type RepositoryEntry,
-  type RepositorySurvey, type Squad, type VerifiedSource,
+  SourceVerificationError, type Actor, type GraphQuery, type MapQuery, type ProjectWork, type PullRequest, type RepositoryEntry,
+  type RepositoryGraph, type RepositorySurvey, type Squad, type VerifiedSource,
 } from './model.ts';
 import { coastalHarbor } from './village/coastalHarbor.ts';
 import { dispose } from './village/models.ts';
-import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
+import { districtPlaces, districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import type { WorldView } from './village/world.ts';
 
@@ -681,6 +681,150 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   expect(within(walk).getByRole('status').textContent).toContain('tests');
   walkTo(walk, 'ArrowUp');
   expect(within(walk).getByRole('status').textContent).toContain('tests');
+});
+
+const sampleFolders = Array.from({ length: 18 }, (_, i) => entry('area-' + String(i).padStart(2, '0'), true));
+
+function featuredMap(offset: number, checkoutId = 'project') {
+  return { ...projectMap(sampleFolders, offset, { checkoutId, branch: 'main' }),
+    largest: offset ? [] : sampleFolders.slice(12).map((folder, i) => ({ ...folder, ordinal: 12 + i })) };
+}
+
+function streetGraph({ paths, checkoutId, head, reviewUnused }: GraphQuery, featuredTarget = 'area-01'): RepositoryGraph {
+  const nodes = paths.map(path => ({ id: path, path: path + '/index.ts', kind: 'file' }));
+  const imports = [['area-11', 'area-10'], ['area-12', featuredTarget]] as const;
+  const edges = imports.filter(([source, target]) => paths.includes(source) && paths.includes(target))
+    .map(([source, target]) => ({ id: source + target, source, target, kind: 'imports', authority: 'module_resolved' }));
+  if (paths.includes('area-10')) nodes.push({ id: 'helper', path: 'area-10/index.ts', kind: 'function' });
+  return {
+    checkoutId, head, generation: featuredTarget, observedAt: 1, state: 'partial', nodes, edges,
+    coverage: { filesIndexed: paths.length, filesListed: paths.length, truncated: false, unresolved: 0, limitations: [] },
+    ...(reviewUnused && { unused: { limited: false, candidates: paths.includes('area-10')
+      ? [{ id: 'helper', path: 'area-10/index.ts', name: 'helper', startLine: 1 }] : [] } }),
+  };
+}
+
+it('keeps ordinary graph evidence until a walker explicitly samples a featured gate and can restore it', async () => {
+  const readMap = vi.fn(async ({ offset }: MapQuery) => featuredMap(offset));
+  let featuredTarget = 'area-01';
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async query => streetGraph(query, featuredTarget));
+  const actor = { ...active, files: ['area-11', 'area-10'].map((path, i) => ({
+    id: 'edit-' + i, path: path + '/index.ts', checkoutId: 'project', status: 'completed' as const,
+    kind: 'file_change' as const, at: '2026-09-01T00:00:0' + i + 'Z',
+  })) };
+  render(squad({ readMap, readGraph, currentActorId: actor.id }, { ...live, actors: [actor] }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  const standard = sampleFolders.slice(0, 12).map(folder => folder.path);
+  await ui.findByRole('option', { name: 'area-10' });
+  expect(readGraph.mock.calls.map(([query]) => query.paths)).toEqual([standard]);
+  const ordinaryGate = chooseFootpath(walk, 'area-10');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(await ui.findByText('area-11 · Code link'));
+  expect(ui.getByText(/Verified static graph.*1 function/)).toBeTruthy();
+  expect(ui.getByText('1 agent journeys · 0 inferred crossings')).toBeTruthy();
+
+  walkTo(walk, 'ArrowDown');
+  fireEvent.click(ui.getByRole('button', { name: 'Code warnings' }));
+  await ui.findByRole('option', { name: '⚠ area-10 · 1 unused candidate' });
+  const featuredGate = chooseFootpath(walk, 'area-12');
+  walkTo(walk, 'ArrowUp');
+  const sampleHere = ui.getByRole('button', { name: 'Sample connections here' });
+  sampleHere.focus();
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.queryByText('No verified link in this view')).toBeNull();
+  expect(readGraph.mock.calls.map(([query]) => query.paths)).toEqual([standard, standard]);
+  fireEvent.click(sampleHere);
+  const link = await ui.findByText('area-01 · Code link');
+  expect(link.closest('summary')?.textContent).toContain('Imports from');
+  fireEvent.click(link);
+  expect(ui.getByText('imports · module_resolved')).toBeTruthy();
+  expect(ui.getByRole('button', { name: 'Guide me to area-01' })).toBeTruthy();
+  const focused = readGraph.mock.calls[2]![0].paths;
+  expect(new Set(focused).size).toBe(12);
+  expect(focused).toEqual(expect.arrayContaining(['area-12', 'area-13', 'area-01']));
+  expect(focused).not.toContain('area-10');
+  const gates = districtPlaces([], featuredMap(0));
+  const here = gates.find(gate => gate.key === featuredGate)!;
+  const distance = (gate: DistrictSite) => Math.hypot(gate.x - here.x, gate.z - here.z);
+  const included = gates.filter(gate => focused.includes(gate.label));
+  const excluded = gates.filter(gate => !focused.includes(gate.label));
+  expect(Math.max(...included.map(distance))).toBeLessThanOrEqual(Math.min(...excluded.map(distance)));
+
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'area-10', ordinaryGate);
+  walkTo(walk, 'ArrowUp');
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.queryByText(/Verified static graph|unused candidate|area-11 · Code link/)).toBeNull();
+  expect(readGraph).toHaveBeenCalledTimes(3);
+  fireEvent.click(ui.getByRole('button', { name: 'Restore street sample' }));
+  fireEvent.click(await ui.findByText('area-11 · Code link'));
+  expect(ui.getByText(/Verified static graph.*1 function/)).toBeTruthy();
+  expect(ui.getByText('1 agent journeys · 0 inferred crossings')).toBeTruthy();
+  expect(ui.getByText(/1 unused candidate/, { selector: 'summary' })).toBeTruthy();
+  expect(readGraph.mock.calls[3]![0].paths).toEqual(standard);
+
+  featuredTarget = 'area-13';
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'area-12', featuredGate);
+  walkTo(walk, 'ArrowUp');
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Sample connections here' }));
+  expect(await ui.findByText('area-13 · Code link')).toBeTruthy();
+  expect(ui.queryByText('area-01 · Code link')).toBeNull();
+  expect(readGraph.mock.calls[4]![0].paths).toEqual(focused);
+  fireEvent.click(ui.getByRole('button', { name: 'Restore street sample' }));
+  expect(document.activeElement).toBe(walk);
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.queryByText('area-13 · Code link')).toBeNull();
+  expect(readGraph.mock.calls[5]![0].paths).toEqual(standard);
+  expect(readMap).toHaveBeenCalledOnce();
+});
+
+it.each(['page', 'checkout'])('drops a focused sample and its late reply on a %s change', async boundary => {
+  let checkoutId = 'project';
+  const readMap = vi.fn(async ({ offset }: MapQuery) => featuredMap(offset, checkoutId));
+  let finish!: (graph: RepositoryGraph) => void;
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>((query) =>
+    query.paths.includes('area-12') && query.paths.includes('area-01')
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve(streetGraph(query)));
+  const work = { readMap, readGraph, currentActorId: active.id, startOnFoot: true };
+  const view = render(squad(work, { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'area-12' });
+  chooseFootpath(walk, 'area-12');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByRole('button', { name: 'Sample connections here' }));
+  const [focused, signal] = readGraph.mock.calls[1]!;
+  expect(ui.getByText('Checking connections…')).toBeTruthy();
+
+  if (boundary === 'page') {
+    walkTo(walk, 'ArrowDown');
+    fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  } else {
+    checkoutId = 'other';
+    view.rerender(squad(work, { ...live, actors: [
+      { ...active, checkout: { ...active.checkout!, id: checkoutId } },
+    ] }));
+  }
+  expect(signal.aborted).toBe(true);
+  await waitFor(() => expect(readGraph).toHaveBeenCalledTimes(3));
+  expect(readGraph.mock.calls[2]![0]).toMatchObject({
+    checkoutId, paths: featuredMap(boundary === 'page' ? 12 : 0).entries.map(folder => folder.path),
+  });
+  await act(async () => finish(streetGraph(focused)));
+  if (boundary === 'page') {
+    fireEvent.click(ui.getByRole('button', { name: 'Previous street' }));
+    await ui.findByRole('option', { name: 'area-10' });
+    expect(readGraph).toHaveBeenCalledTimes(4);
+  }
+  chooseFootpath(walk, 'area-12', JSON.stringify(['path', checkoutId, 'area-12']));
+  walkTo(walk, 'ArrowUp');
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.getByRole('button', { name: 'Sample connections here' })).toBeTruthy();
+  expect(ui.queryByText('area-01 · Code link')).toBeNull();
 });
 
 it('keeps the project directory reachable at the guild hall with no agents or Git survey', async () => {
