@@ -10,14 +10,14 @@ use tracedecay_domain::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ParsedPolicyLimitViolation {
+pub(crate) enum ParsedPolicyLimitViolation {
     RecordSize,
     NestingDepth,
     ValueCount,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ParseLimits {
+pub(crate) struct ParseLimits {
     pub record_bytes: usize,
     pub depth: usize,
     pub values: usize,
@@ -62,23 +62,27 @@ impl ParsedObservationRecordV1 {
         self.ordering_domain
     }
 
-    pub fn encoded_len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn encoded_len(&self) -> usize {
         self.encoded_len
     }
 
-    pub fn into_value(self) -> Value {
+    pub(crate) fn into_value(self) -> Value {
         self.value
     }
 
-    pub fn raw_digest(&self) -> &[u8; 32] {
+    pub(crate) fn raw_digest(&self) -> &[u8; 32] {
         &self.raw_digest
     }
 
-    pub fn canonical_provider(&self) -> Option<&ProviderId> {
+    pub(crate) fn canonical_provider(&self) -> Option<&ProviderId> {
         self.canonical_provider.as_ref()
     }
 
-    pub fn verify_limits(&self, limits: ParseLimits) -> Result<(), ParsedPolicyLimitViolation> {
+    pub(crate) fn verify_limits(
+        &self,
+        limits: ParseLimits,
+    ) -> Result<(), ParsedPolicyLimitViolation> {
         if self.encoded_len > limits.record_bytes {
             return Err(ParsedPolicyLimitViolation::RecordSize);
         }
