@@ -121,6 +121,23 @@ struct EngineState {
 }
 
 impl EngineState {
+    fn worker_runtime(&mut self, memory_limit_bytes: u64) -> Result<CodeIndexWorkerRuntimeV1> {
+        if self.runtime.is_none() {
+            self.runtime = Some(
+                CodeIndexWorkerRuntimeV1::build(
+                    CodeIndexWorkerSelectionV1::Exact { workers: 1 },
+                    1,
+                    memory_limit_bytes,
+                )
+                .map_err(native_error)?,
+            );
+        }
+        self.runtime
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| native_error("code index worker runtime unavailable"))
+    }
+
     fn index(
         &mut self,
         scope: &Scope,
@@ -134,20 +151,7 @@ impl EngineState {
                 detected_process_resident_memory_limit_v1(),
             ))
         });
-        if self.runtime.is_none() {
-            self.runtime = Some(
-                CodeIndexWorkerRuntimeV1::build(
-                    CodeIndexWorkerSelectionV1::Exact { workers: 1 },
-                    1,
-                    memory.limit_bytes(),
-                )
-                .map_err(native_error)?,
-            );
-        }
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| native_error("code index worker runtime unavailable"))?;
+        let runtime = self.worker_runtime(memory.limit_bytes())?;
         let _entered = runtime.enter();
         let (next, indexed) = build_generation(
             scope,
