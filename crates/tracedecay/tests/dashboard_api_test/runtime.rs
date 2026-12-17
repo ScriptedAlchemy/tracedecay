@@ -360,7 +360,6 @@ impl DashboardTestRuntimeV1 {
                     project_root,
                     Some(self.project_id.clone()),
                     Some(provider),
-                    false,
                 ),
             )
             .await
