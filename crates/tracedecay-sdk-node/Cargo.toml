@@ -22,8 +22,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 tokio-util.workspace = true
-tracedecay-contracts = { path = "../tracedecay-contracts" }
-tracedecay-sdk = { path = "../tracedecay-sdk" }
+tracedecay-contracts = { path = "../tracedecay-contracts", default-features = false }
+tracedecay-sdk = { path = "../tracedecay-sdk", default-features = false }
 
 [build-dependencies]
 napi-build = "2.6.0"
