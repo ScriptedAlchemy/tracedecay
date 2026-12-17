@@ -4,6 +4,7 @@ import { sharedSurface, surface } from './surfaces.ts';
 import { indexedRaycast } from './raycast.ts';
 export const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 export const tau = Math.PI * 2;
+export const walkableLayer = 1;
 export function group(parent: T.Object3D, x = 0, y = 0, z = 0) {
   const g = new T.Group();
   g.position.set(x, y, z);
@@ -133,7 +134,7 @@ export function batch(root: T.Object3D, cellSize?: number) {
   const sets = new Map<string, T.Mesh<T.BufferGeometry, T.Material>[]>();
   root.traverse((m) => {
     if (!(m instanceof T.Mesh) || m instanceof T.InstancedMesh || m.material.transparent) return;
-    const key = m.geometry.uuid + m.material.uuid;
+    const key = m.geometry.uuid + m.material.uuid + m.layers.mask;
     const set = sets.get(key) ?? [];
     set.push(m);
     sets.set(key, set);
@@ -143,6 +144,7 @@ export function batch(root: T.Object3D, cellSize?: number) {
   function emit(chunks: T.Mesh<T.BufferGeometry, T.Material>[]) {
     const { geometry, material } = chunks[0]!;
     const draw = new T.InstancedMesh(geometry, material, chunks.length);
+    draw.layers.mask = chunks[0]!.layers.mask;
     draw.castShadow = draw.receiveShadow = !(material instanceof T.MeshBasicMaterial);
     chunks.forEach((o, i) => {
       draw.setMatrixAt(i, matrix.multiplyMatrices(inverse, o.matrixWorld));

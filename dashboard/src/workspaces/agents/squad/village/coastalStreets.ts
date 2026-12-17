@@ -334,7 +334,8 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     },
     trace(now: number, still: boolean) {
       if (advance && !advance(now, still)) advance = undefined;
-      return !!advance;
+      // Request another frame until the stopped neighborhood is fully planted.
+      return !!advance || ground.settling;
     },
     focus(at: T.Vector3, path: string, overview?: MapBounds) {
       let changed = ground.focus(at.z, overview);

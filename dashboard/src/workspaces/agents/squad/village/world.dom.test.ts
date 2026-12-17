@@ -4,10 +4,11 @@ import type { Operation } from '../model.ts';
 import type * as paint from './paint.ts';
 import type { Resident } from './residents.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
-import { districtPlaces, districtRoute, streetStyle } from './coastalDistrict.ts';
+import { departingLane, districtPlaces, districtRoute, laneBend, streetStyle, surveySize } from './coastalDistrict.ts';
 import { coastalScene } from './coastalScene.ts';
 import { coastalRoute } from './coastalRoutes.ts';
-import { group, dispose } from './models.ts';
+import { summit } from './springRoutes.ts';
+import { group, dispose, walkableLayer } from './models.ts';
 import { mountWorld } from './world.ts';
 
 const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; camera: T.Camera }>());
@@ -735,4 +736,95 @@ it('draws the same travelling agent once while the walker stays at the first gat
   coast.render();
   expect(actor.parent).toBeNull();
   expect(bodies()).toHaveLength(0);
+});
+
+it('centers on the mounted upper plaza through prop occluders and keeps its grade when dragged', () => {
+  const { scene: world, canvas } = mount();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict([], [], front, new Map());
+  coast.position({ path: 'hall', distance: 0, side: 0, facing: 1 }, 0, undefined, true);
+  world.restore({ x: -12, y: .9, z: -26, width: 32 });
+  firstFrame();
+  const { scene, camera } = rendered.get(canvas)!;
+  const pixel = (at: T.Vector3) => {
+    const p = at.clone().project(camera);
+    return { x: (1 + p.x) * 400, y: (1 - p.y) * 300 };
+  };
+  const at = new T.Vector3(-9.4, summit, -27.9);
+  const before = pixel(at);
+  const ray = new T.Raycaster();
+  ray.setFromCamera(new T.Vector2(before.x / 400 - 1, 1 - before.y / 300), camera);
+  // Each visible prop intercepts the same ray, including a top-facing roof.
+  const occluders = ['roof', 'sign', 'actor', 'planter'].map((name, index) => {
+    const mesh = new T.Mesh(new T.BoxGeometry(.6, .2, .8), new T.MeshBasicMaterial());
+    mesh.name = name;
+    mesh.position.copy(ray.ray.at(ray.ray.origin.distanceTo(at) - 1 - index, new T.Vector3()));
+    scene.add(mesh);
+    return mesh;
+  });
+  const hidden = group(scene);
+  hidden.visible = false;
+  const hiddenGround = occluders[0]!.clone();
+  hiddenGround.layers.enable(walkableLayer);
+  hidden.add(hiddenGround);
+  scene.updateMatrixWorld(true);
+  for (const part of occluders) expect(ray.intersectObject(part).length).toBeGreaterThan(0);
+
+  canvas.dispatchEvent(new WheelEvent('wheel', { clientX: before.x, clientY: before.y, deltaY: -120 }));
+  step();
+  expect(pixel(at).x).toBeCloseTo(before.x, 2);
+  expect(pixel(at).y).toBeCloseTo(before.y, 2);
+  expect(world.viewpoint().y).toBe(.9);
+
+  canvas.setPointerCapture = vi.fn();
+  const pointer = (x: number, y: number) => ({ button: 0, pointerId: 1, clientX: x, clientY: y } as PointerEvent);
+  const click = pointer(before.x, before.y);
+  canvas.onpointerdown!(click);
+  canvas.onpointerup!(click);
+  expect(world.viewpoint()).toMatchObject({ width: 15 });
+  expect(world.viewpoint().x).toBeCloseTo(at.x, 4);
+  expect(world.viewpoint().y).toBeCloseTo(at.y + .9, 4);
+  expect(world.viewpoint().z).toBeCloseTo(at.z, 4);
+
+  step();
+  const initial = world.viewpoint();
+  const start = pointer(415, 355), end = pointer(500, 280);
+  ray.setFromCamera(new T.Vector2(start.clientX / 400 - 1, 1 - start.clientY / 300), camera);
+  const anchor = ray.ray.intersectPlane(new T.Plane(new T.Vector3(0, 1, 0), -initial.y), new T.Vector3())!;
+  canvas.onpointerdown!(start);
+  canvas.onpointermove!(end);
+  canvas.onpointerup!(end);
+  step();
+  expect(world.viewpoint().y).toBe(initial.y);
+  expect(pixel(anchor).x).toBeCloseTo(end.clientX, 2);
+  expect(pixel(anchor).y).toBeCloseTo(end.clientY, 2);
+});
+
+it('picks the grade of a streamed inland lane', () => {
+  const { scene: world, canvas } = mount();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const entries = [{ path: 'inland.ts', folder: false, files: 1, extension: '.ts', changed: 0 }];
+  const site = districtPlaces([], { checkoutId: 'local', entries, total: 4 * surveySize + 1, largest: [] }, 4 * surveySize)[0]!;
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict([departingLane(site)], [], front, new Map());
+  coast.position({ path: 'hall', distance: 0, side: 0, facing: 1 }, 0, undefined, true);
+  const x = site.x + 2.5;
+  const at = new T.Vector3(x, site.y, site.lane + laneBend(x, site.lane));
+  world.restore({ x, y: .9, z: site.lane, width: 32 });
+  firstFrame();
+  const p = at.clone().project(rendered.get(canvas)!.camera);
+  canvas.setPointerCapture = vi.fn();
+  const click = { button: 0, pointerId: 1, clientX: (1 + p.x) * 400, clientY: (1 - p.y) * 300 } as PointerEvent;
+  canvas.onpointerdown!(click);
+  canvas.onpointerup!(click);
+  expect(world.viewpoint().x).toBeCloseTo(at.x, 4);
+  expect(world.viewpoint().y).toBeCloseTo(at.y + .9, 4);
+  expect(world.viewpoint().z).toBeCloseTo(at.z, 4);
 });
