@@ -263,6 +263,7 @@ impl TraceDecay {
             ));
         resolved.await
     }
+}
 
 #[cfg(test)]
 mod tests {
@@ -361,6 +362,7 @@ mod tests {
             )
         );
     }
+
     #[test]
     fn explicit_profile_options_do_not_fall_back_to_repository_marker() {
         let root = tempfile::tempdir().expect("project root");
