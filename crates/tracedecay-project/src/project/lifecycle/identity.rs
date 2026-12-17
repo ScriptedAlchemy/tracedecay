@@ -202,11 +202,11 @@ impl TraceDecay {
                 tracedecay_runtime_core::storage::resolve_layout(project_root, &profile_root)
             })
             .is_ok_and(|layout| layout.graph_db_path.exists());
-        if open_options.profile_root.is_some() || open_options.global_db_path.is_some() {
-            return option_resolved_store_exists;
-        }
+        let has_explicit_location =
+            open_options.profile_root.is_some() || open_options.global_db_path.is_some();
         option_resolved_store_exists
-            || tracedecay_runtime_core::storage::has_repository_identity_marker(project_root)
+            || (!has_explicit_location
+                && tracedecay_runtime_core::storage::has_repository_identity_marker(project_root))
     }
 
     pub async fn has_initialized_store_with_options(
@@ -262,6 +262,39 @@ impl TraceDecay {
                 &adoption,
             ));
         resolved.await
+    }
+
+    #[test]
+    fn explicit_profile_options_do_not_fall_back_to_repository_marker() {
+        let root = tempfile::tempdir().expect("project root");
+        std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .status()
+            .expect("run git init")
+            .success()
+            .then_some(())
+            .expect("initialize git fixture");
+        let profile = tempfile::tempdir().expect("profile root");
+        tracedecay_runtime_core::storage::write_repository_identity_marker(
+            root.path(),
+            "identity-cleanup-fixture",
+        )
+        .expect("write repository marker");
+
+        assert!(
+            TraceDecay::is_initialized_with_options(root.path(), &TraceDecayOpenOptions::default()),
+            "default discovery may use the repository marker"
+        );
+        assert!(
+            !TraceDecay::is_initialized_with_options(
+                root.path(),
+                &TraceDecayOpenOptions::for_profile(
+                    &tracedecay_runtime_core::config::ProfileRoot::new(profile.path())
+                ),
+            ),
+            "explicit profile selection must require its own graph store"
+        );
     }
 }
 
