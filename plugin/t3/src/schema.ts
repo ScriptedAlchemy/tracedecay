@@ -161,9 +161,20 @@ export const readSquad = defineFeatureOperation({
 const survey = {
   version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
 } as const;
-// T3 issues a repository ID to one thread. A project read has no thread to check it against.
+const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}$/));
+const projectSelection = Schema.fieldsAssign({ repository: Schema.optionalKey(projectRepositoryId) });
+export const projectRepositories = defineFeatureOperation({
+  localId: 'project-repositories', version: '1', scope: 'project', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Schema.Struct({
+    repositories: Schema.Array(Schema.Struct({ id: projectRepositoryId, name: Schema.String.check(Schema.isMaxLength(96)) }))
+      .check(Schema.isMaxLength(129)),
+  }),
+  error: FeatureProjectStorageError,
+});
+
 const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(Schema.String.check(Schema.isBetweenLength(1, 512))) });
-export const projectSurvey = defineFeatureOperation({ ...survey, localId: 'project-map', scope: 'project' });
+export const projectSurvey = defineFeatureOperation({ ...survey, input: projectSelection(surveyInput), localId: 'project-map', scope: 'project' });
 export const threadSurvey = defineFeatureOperation({
   ...survey, input: selectable(surveyInput), localId: 'checkout-map', scope: 'thread',
 });
@@ -171,7 +182,7 @@ export const threadSurvey = defineFeatureOperation({
 const graph = {
   version: '1', access: 'read', input: graphInput, output: RepositoryGraph, error: FeatureProjectStorageError,
 } as const;
-export const projectGraph = defineFeatureOperation({ ...graph, localId: 'project-graph', scope: 'project' });
+export const projectGraph = defineFeatureOperation({ ...graph, input: projectSelection(graphInput), localId: 'project-graph', scope: 'project' });
 export const threadGraph = defineFeatureOperation({
   ...graph, input: selectable(graphInput), localId: 'checkout-graph', scope: 'thread',
 });
@@ -179,7 +190,7 @@ export const threadGraph = defineFeatureOperation({
 const places = {
   version: '2', access: 'read', input: placesInput, output: Places, error: FeatureProjectStorageError,
 } as const;
-export const projectPlaces = defineFeatureOperation({ ...places, localId: 'project-places', scope: 'project' });
+export const projectPlaces = defineFeatureOperation({ ...places, input: placesInput.mapMembers(Tuple.map(projectSelection)), localId: 'project-places', scope: 'project' });
 export const threadPlaces = defineFeatureOperation({
   ...places, input: placesInput.mapMembers(Tuple.map(selectable)), localId: 'checkout-places', scope: 'thread',
 });

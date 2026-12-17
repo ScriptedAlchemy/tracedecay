@@ -1,15 +1,14 @@
 import type { FeatureOperation } from '@t3tools/plugin-api/feature';
-import type { FeatureClient, FeatureReadScope, FeatureScope } from '@t3tools/plugin-api/feature-client';
+import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/feature-client';
 import type { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import type { ProjectWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { identity, projectGraph, projectPlaces, projectSurvey, threadGraph, threadPlaces, threadSurvey } from './schema.ts';
 
 export type WorldReaders = Required<Pick<ProjectWork, 'readMap' | 'readPlaces' | 'readGraph'>>;
 
-export function bindWorldReaders(client: FeatureClient, scope: FeatureReadScope): WorldReaders;
-/** `repository` is an ID T3 listed for this thread. Without one the readers use the thread checkout. */
-export function bindWorldReaders(client: FeatureClient, scope: FeatureScope, repository?: string): WorldReaders;
-export function bindWorldReaders(client: FeatureClient, scope: FeatureReadScope, repository?: string): WorldReaders {
+export function bindWorldReaders(
+  client: FeatureClient, scope: FeatureReadScope, repository?: string, onDenied?: () => void,
+): WorldReaders {
   const operations = 'threadId' in scope
     ? { map: threadSurvey, places: threadPlaces, graph: threadGraph }
     : { map: projectSurvey, places: projectPlaces, graph: projectGraph };
@@ -21,6 +20,7 @@ export function bindWorldReaders(client: FeatureClient, scope: FeatureReadScope,
     signal.throwIfAborted();
     const result = await client.invoke(identity, operation, input, { scope, signal, deadlineMs: 20000 });
     signal.throwIfAborted();
+    if (!result.ok && (result.code === 'forbidden' || result.code === 'invalid-scope')) onDenied?.();
     return result;
   }
 

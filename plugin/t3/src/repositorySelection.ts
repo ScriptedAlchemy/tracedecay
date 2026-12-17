@@ -1,23 +1,17 @@
-import type { FeatureClient, FeatureScope } from '@t3tools/plugin-api/feature-client';
+import type { FeatureClient, FeatureReadScope } from '@t3tools/plugin-api/feature-client';
 import { readRepositories } from './codeQueryDefinition.ts';
-import { identity } from './schema.ts';
+import { identity, projectRepositories } from './schema.ts';
 import { bindWorldReaders, type WorldReaders } from './worldReaders.ts';
 
-/** A Git repository T3 registered for the mounted thread. The ID is opaque and names no path. */
-interface Repository {
-  readonly id: string;
-  readonly name: string;
-}
+type Repository = typeof projectRepositories.output.Type.repositories[number];
 
 interface RepositoryChoice {
   readonly offered: readonly Repository[];
-  /** An ID from the latest listing. Absent means the thread's own checkout. */
+  /** An ID from the latest listing. Absent means the owner's default checkout. */
   readonly selected?: string;
-  /** T3 stopped listing the selected repository and the world returned to the thread checkout. */
+  /** T3 stopped listing the selected repository and the world returned to the default checkout. */
   readonly withdrawn: boolean;
 }
-
-export const noRepositories: RepositoryChoice = { offered: [], withdrawn: false };
 
 // Only an ID carries a choice. A repository that replaces one of the same name is a new
 // choice, and a single remaining repository is never selected on the user's behalf.
@@ -54,27 +48,25 @@ export function repositoryLabels(offered: readonly Repository[]): ReadonlyMap<st
 const rootListingInterval = 30_000;
 const refusalListingInterval = 5_000;
 
-/** One thread's explicit choice among the repositories T3 registered for it. */
-export function createRepositorySelection(client: FeatureClient, scope: FeatureScope, now: () => number = Date.now) {
-  let state = noRepositories;
+export function createRepositorySelection(client: FeatureClient, scope: FeatureReadScope, now: () => number = Date.now) {
+  let state: RepositoryChoice = { offered: [], withdrawn: false };
   let listing: AbortController | undefined;
   let listedAt = -Infinity;
-  let lifetime = 0;
-  let selection = 0;
+  const thread = 'threadId' in scope;
   let activeReaders: WorldReaders | undefined;
   const listeners = new Set<() => void>();
   function update(next: RepositoryChoice) {
-    if (next.selected !== state.selected) {
-      selection++;
-      activeReaders = undefined;
-    }
+    if (next.selected !== state.selected) activeReaders = undefined;
     state = next;
     for (const listener of listeners) listener();
   }
 
   async function list(controller: AbortController) {
     try {
-      const result = await client.invoke(identity, readRepositories, {}, { scope, signal: controller.signal, deadlineMs: 20000 });
+      const options = { scope, signal: controller.signal, deadlineMs: 20000 };
+      const result = thread
+        ? await client.invoke(identity, readRepositories, {}, options)
+        : await client.invoke(identity, projectRepositories, {}, options);
       if (listing !== controller || controller.signal.aborted) return;
       if (result.ok) update(listed(state, result.value.repositories));
       // A refusal ends the choice. A cancelled or retryable read says nothing about access.
@@ -95,37 +87,48 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureS
     void list(listing).catch(() => {});
   }
 
+  function close() {
+    activeReaders = undefined;
+    const pending = listing;
+    listing = undefined;
+    listedAt = -Infinity;
+    pending?.abort();
+  }
+
+  function revoke() {
+    close();
+    update(listed(state, []));
+  }
+
   return {
+    close, revoke,
+    isCurrent: (readers: WorldReaders) => activeReaders === readers,
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
     refresh,
-    choose(id: string | undefined) { update(chosen(state, id)); },
-    close() {
-      lifetime++;
-      const pending = listing;
-      listing = undefined;
-      listedAt = -Infinity;
-      pending?.abort();
+    choose(id: string | undefined) {
+      const next = chosen(state, id);
+      if (!thread && next.selected !== state.selected) close();
+      update(next);
     },
     /** Readers for one choice. T3 checks the ID on every read. */
     readers(repository: string | undefined): WorldReaders {
       if (repository === state.selected && activeReaders) return activeReaders;
-      const bound = bindWorldReaders(client, scope, repository);
-      const choice = selection;
-      const current = (started: number) =>
-        started === lifetime && choice === selection && repository === state.selected;
+      const current = () => activeReaders === readers;
+      const bound = bindWorldReaders(client, scope, repository, () => {
+        if (!thread && current() && (repository !== undefined || listing || state.offered.length)) revoke();
+      });
       const abandon = () => new DOMException('The repository choice changed.', 'AbortError');
       const refused = (signal: AbortSignal) => {
-        if (repository !== undefined && !signal.aborted) refresh(refusalListingInterval);
+        if (repository !== undefined && !signal.aborted) refresh(thread ? refusalListingInterval : 0);
       };
       async function settle<A>(read: () => Promise<A>, signal: AbortSignal, accept: (value: A) => void) {
-        const started = lifetime;
-        if (!current(started)) throw abandon();
+        if (!current()) throw abandon();
         const reply = await read().then(value => ({ value }), (error: unknown) => ({ error }));
-        if (!current(started)) throw abandon();
+        if (!current()) throw abandon();
         if ('value' in reply) {
           accept(reply.value);
           return reply.value;
@@ -140,10 +143,12 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureS
           });
         },
         async readPlaces(query, signal) {
-          const started = lifetime;
-          if (!current(started)) return { state: 'unavailable' };
-          const value = await bound.readPlaces(query, signal);
-          if (!current(started)) return { state: 'unavailable' };
+          if (!current()) return { state: 'unavailable' };
+          const value = await bound.readPlaces(query, signal).catch((error: unknown) => {
+            if (current()) throw error;
+            return { state: 'unavailable' } as const;
+          });
+          if (!current()) return { state: 'unavailable' };
           if (value.state === 'unavailable') refused(signal);
           return value;
         },

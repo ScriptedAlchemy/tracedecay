@@ -32,7 +32,7 @@ async function load() {
       load(url, context, next) {
         if (url.endsWith('.css')) return { format: 'module', source: '', shortCircuit: true };
         if (url.endsWith('/squad/SquadView.tsx')) return { format: 'module', shortCircuit: true,
-          source: 'export function SquadView(props) { globalThis.tdWorld = props.projectWork; return null; }' };
+          source: 'export function SquadView(props) { globalThis.tdWorld = { ...props.projectWork, onOpenRequest: props.onOpenRequest }; return null; }' };
         if (!url.endsWith('.tsx')) return next(url, context);
         const { outputText } = ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), {
           fileName: fileURLToPath(url),
@@ -64,7 +64,7 @@ async function mount(t, kind, scope, host) {
     command() { throw new Error('Choosing a repository must not issue a feature command'); },
     async invoke(_identity, operation, input, { scope, signal }) {
       calls.push({ operation: operation.localId, input, scope });
-      if (operation.localId === 'squad') return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
+      if (operation.localId === 'squad' && !host.squad) return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
       return host[operation.localId]?.(input, signal) ?? forbidden;
     },
   };
@@ -80,15 +80,24 @@ async function mount(t, kind, scope, host) {
   t.after(async () => { await unmount(); container.remove(); delete globalThis.tdWorld; });
   const settle = () => act(() => new Promise(done => setTimeout(done, 0)));
   const { Component } = uiPlugin.contributions.find(contribution => contribution.kind === kind);
-  await act(() => view.render(createElement(StrictMode, null,
-    createElement(FeatureClientProvider, { client },
-      createElement(Component, { scope, ...(kind === 'workspace.panel' && { activity, actions }) })))));
-  await settle();
+  async function render(next) {
+    await act(() => view.render(createElement(StrictMode, null,
+      createElement(FeatureClientProvider, { client },
+        createElement(Component, { scope: next, ...(kind === 'workspace.panel' ? { activity, actions } : {
+          projectNavigation: host.navigation, actions: host.actions,
+        }) })))));
+    await settle();
+  }
+  await render(scope);
   const control = () => [...container.querySelectorAll('label')].find(label => label.firstChild?.textContent === 'Repository')
     ?.querySelector('select');
   const signal = new AbortController().signal;
   return {
-    calls, container, control, settle, signal, unmount,
+    calls, container, control, settle, signal, unmount, render,
+    async refresh() {
+      await act(() => document.dispatchEvent(new dom.window.Event('visibilitychange')));
+      await settle();
+    },
     world: () => globalThis.tdWorld,
     reads: operation => calls.filter(call => call.operation === operation),
     // Reads start in the world. Await them inside act so the panel can follow a new listing.
@@ -211,3 +220,136 @@ test('the project page keeps its folder survey and never asks for a thread repos
   assert.equal(panel.reads('code-repositories').length, 0);
   assert.equal(panel.control(), undefined);
 });
+
+test('an opened project with no threads owns its repository choice, gates and in-flight reads',
+  { skip, timeout: 30000 }, async t => {
+    const project = { environmentId: thread.environmentId, projectId: 'alpha' };
+    const other = { ...project, projectId: 'beta' };
+    const destinations = [project, other].map(({ projectId }) => ({ projectId, label: projectId }));
+    const a = '1'.repeat(64) + '.' + 'a'.repeat(64);
+    const b = '2'.repeat(64) + '.' + 'b'.repeat(64);
+    const replacement = '2'.repeat(64) + '.' + 'c'.repeat(64);
+    const address = { checkoutId: 'a'.repeat(64), head: null };
+    const folder = { ok: true, value: survey('0'.repeat(64), 'workspace') };
+    const choices = { ok: true, value: { repositories: [{ id: a, name: 'app' }, { id: b, name: 'app' }] } };
+    const opened = [];
+    const host = {
+      actions: { openRuntimeRequest: request => { opened.push(request); return { status: 'completed' }; } },
+      navigation: { subscribe: () => () => {}, getSnapshot: () => destinations },
+      'project-repositories': () => choices,
+      'project-map': input => input.repository ? { ok: true, value: survey(address.checkoutId) } : folder,
+      'project-graph': () => ({ ok: true, value: { ...address, state: 'partial' } }),
+      'project-places': () => ({ ok: true, value: { ...address, state: 'search' } }),
+    };
+    const panel = await mount(t, 'navigation.page', project, host);
+    const { signal } = panel;
+    assert.equal(panel.control(), undefined);
+    assert.equal(panel.reads('project-repositories').length, 0);
+    await panel.read(world => world.readMap(page, signal));
+    assert.deepEqual([...panel.control().options].map(option => [option.value, option.textContent]),
+      [['', 'Project folder'], [a, 'app'], [b, 'app (2)']]);
+    assert.equal(panel.control().value, '');
+    const initial = panel.world();
+    assert.equal(typeof initial.onOpenRequest, 'function');
+    await panel.choose(a);
+    const first = panel.world();
+    assert.equal(first.onOpenRequest, undefined);
+    assert.equal(first.selectedRepository, a);
+    for (const key of ['inspectPath', 'journey', 'operator', 'currentActorId', 'readChecks'])
+      assert.equal(first[key], undefined);
+    const graph = { ...address, paths: ['app.ts'] };
+    const places = { ...address, search: 'load' };
+    assert.equal((await first.readMap(page, signal)).checkoutId, address.checkoutId);
+    assert.equal((await first.readGraph(graph, signal)).state, 'partial');
+    assert.equal((await first.readPlaces(places, signal)).state, 'search');
+    assert.deepEqual(panel.calls.slice(-3).map(({ operation, input }) => [operation, input]), [
+      ['project-map', { ...page, repository: a }], ['project-graph', { ...graph, repository: a }],
+      ['project-places', { ...places, repository: a }],
+    ]);
+    assert.ok(panel.calls.every(call => call.scope.type === 'project' && call.scope.projectId === 'alpha' &&
+      !('threadId' in call.scope) && !call.operation.startsWith('checkout-') && call.operation !== 'code-repositories'));
+
+    const listing = Promise.withResolvers();
+    let pendingListing;
+    host['project-repositories'] = (_, signal) => {
+      pendingListing = signal;
+      return listing.promise;
+    };
+    await panel.focus();
+    const reply = Promise.withResolvers();
+    host['project-map'] = host['project-graph'] = host['project-places'] = () => reply.promise;
+    host['open-issues'] = () => reply.promise;
+    const pending = [first.readMap(page, signal), first.readGraph(graph, signal), first.readPlaces(places, signal),
+      first.readIssues(signal)];
+    await panel.choose(b);
+    await panel.choose(a);
+    assert.equal(pendingListing.aborted, true);
+    listing.resolve(forbidden);
+    host['project-repositories'] = () => choices;
+    reply.resolve({ ok: true, value: survey(address.checkoutId) });
+    const [map, structure, directory, issues] = await Promise.allSettled(pending);
+    assert.equal(issues.reason.name, 'AbortError');
+    assert.equal(map.reason.name, 'AbortError');
+    assert.equal(structure.reason.name, 'AbortError');
+    assert.deepEqual(directory.value, { state: 'unavailable' });
+    const revoked = async world => {
+      const count = panel.calls.length;
+      await assert.rejects(world.readMap(page, signal), { name: 'AbortError' });
+      await assert.rejects(world.readGraph(graph, signal), { name: 'AbortError' });
+      assert.deepEqual(await world.readPlaces(places, signal), { state: 'unavailable' });
+      await assert.rejects(world.readIssues(signal), { name: 'AbortError' });
+      world.rememberGate({ ...address, path: 'old.ts' });
+      assert.equal(panel.world().returnGate(address.checkoutId), undefined);
+      assert.equal(panel.calls.length, count);
+    };
+    assert.equal(panel.world().selectedRepository, a);
+    await revoked(first);
+    await panel.choose('');
+    await initial.onOpenRequest({ ...thread, projectId: project.projectId, requestId: 'old' });
+    assert.deepEqual(opened, []);
+    await panel.read(world => world.onOpenRequest({ ...thread, projectId: project.projectId, requestId: 'current' }));
+    assert.deepEqual(opened.map(request => request.requestId), ['current']);
+    await panel.choose(a);
+    const selected = panel.world();
+    const delayed = Promise.withResolvers();
+    host['project-map'] = () => delayed.promise;
+    const earlier = selected.readMap(page, signal);
+    await panel.render(other);
+    assert.equal(panel.control(), undefined);
+    assert.equal(panel.world().selectedRepository, undefined);
+    await panel.render(project);
+    delayed.resolve(folder);
+    await assert.rejects(earlier, { name: 'AbortError' });
+    await revoked(selected);
+
+    host['project-map'] = () => folder;
+    await panel.read(world => world.readMap(page, signal));
+    await panel.choose(b);
+    const removed = panel.world();
+    host['project-repositories'] = () => ({ ok: true, value: { repositories: [
+      choices.value.repositories[0], { id: replacement, name: 'app' },
+    ] } });
+    host['project-map'] = () => ({ ok: false, code: 'plugin-error', retryable: false });
+    await panel.read(world => world.readMap(page, signal));
+    assert.equal(panel.control().value, '');
+    assert.match(panel.container.textContent, /no longer available/);
+    assert.deepEqual([...panel.control().options].map(option => option.value), ['', a, replacement]);
+    assert.ok(panel.calls.every(call => call.input.repository !== replacement));
+    await revoked(removed);
+    await panel.choose(replacement);
+    const denied = panel.world();
+    host['project-places'] = () => forbidden;
+    await panel.read(world => world.readPlaces(places, signal));
+    assert.equal(panel.control(), undefined);
+    await revoked(denied);
+
+    host['project-map'] = () => folder;
+    await panel.read(world => world.readMap(page, signal));
+    await panel.choose(a);
+    const last = panel.world();
+    host.squad = () => forbidden;
+    await panel.refresh();
+    assert.equal(panel.control(), undefined);
+    assert.match(panel.container.textContent, /evidence is unavailable/);
+    await assert.rejects(last.readMap(page, signal), { name: 'AbortError' });
+  });

@@ -2,7 +2,7 @@ import { summaryReader } from './summaryRead.ts';
 import { memoryPlanner } from './memoryPlan.ts';
 import { backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation } from './backgroundConsumer.ts';
 import { summaryPlanner } from './summaryPlan.ts';
-import type { ThreadId } from '@t3tools/contracts';
+import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
 import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
@@ -14,7 +14,7 @@ import {
 import {
   FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
-import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
@@ -40,7 +40,7 @@ import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
-import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -441,11 +441,42 @@ const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orch
 
 const decodeSurvey = Schema.decodeUnknownEffect(Survey);
 const unavailableMap = () => new FeatureProjectStorageError({ reason: 'unavailable' });
-const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDecay.projectMap')(function* (input) {
-  const { queryProjectRoot, scope } = yield* FeatureServiceInvocation;
-  if (scope.type !== 'project' || !queryProjectRoot) return yield* unavailableMap();
-  return yield* queryProjectRoot('project', 'engine', { survey: { ...input, environmentId: scope.environmentId } })
-    .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
+type ProjectInvocation = typeof FeatureServiceInvocation.Service & {
+  readonly readProjectRepositories?: Effect.Effect<typeof projectRepositories.output.Type.repositories, FeatureServiceError>;
+  readonly queryProjectRepository?: (
+    workerId: string, resourceId: string, input: typeof PluginOperationJson.Type, repositoryId: string,
+  ) => Effect.Effect<typeof PluginOperationJson.Type, FeatureServiceError>;
+};
+
+function projectSelection({ scope, readProjectRepositories, queryProjectRepository }: ProjectInvocation) {
+  if (scope.type === 'project' && Effect.isEffect(readProjectRepositories) && typeof queryProjectRepository === 'function')
+    return { readProjectRepositories, queryProjectRepository };
+}
+
+const listProjectRepositories = implementFeatureOperation(projectRepositories, Effect.fn('TraceDecay.projectRepositories')(function* () {
+  const selection = projectSelection(yield* FeatureServiceInvocation);
+  if (!selection) return yield* unavailableMap();
+  const rows = yield* selection.readProjectRepositories.pipe(Effect.mapError(unavailableMap));
+  return {
+    repositories: rows.map(({ id, name }) => ({
+      id, name: /[/\\]/.test(name) ? 'Repository' : name.slice(0, 96).replace(/[\u0000-\u001f\ud800-\udfff]/gu, ' '),
+    })),
+  };
+}));
+
+function queryProjectEngine(invocation: ProjectInvocation, repository: string | undefined, input: typeof PluginOperationJson.Type) {
+  if (invocation.scope.type !== 'project') return Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
+  const query = repository === undefined
+    ? invocation.queryProjectRoot?.('project', 'engine', input)
+    : projectSelection(invocation)?.queryProjectRepository('project', 'engine', input, repository);
+  return query ?? Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
+}
+
+const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDecay.projectMap')(function* ({ repository, ...input }) {
+  const invocation = yield* FeatureServiceInvocation;
+  return yield* queryProjectEngine(invocation, repository, { survey: { ...input, environmentId: invocation.scope.environmentId } })
+    .pipe(Effect.flatMap(decodeSurvey), Effect.filterOrFail(survey => repository === undefined || !survey.source),
+      Effect.mapError(unavailableMap));
 }));
 // T3 resolves a repository ID it registered for this thread and rechecks it when the worker
 // returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.
@@ -467,10 +498,9 @@ function unavailableGraph(input: { readonly checkoutId: string; readonly head: s
       limitations: ['TraceDecay graph evidence is unavailable for this checkout.'],
     } };
 }
-const projectWorldGraph = implementFeatureOperation(projectGraph, Effect.fn('TraceDecay.projectWorldGraph')(function* (input) {
-  const { queryProjectRoot, scope } = yield* FeatureServiceInvocation;
-  if (scope.type !== 'project' || !queryProjectRoot) return unavailableGraph(input);
-  return yield* queryProjectRoot('project', 'engine', { worldGraph: { ...input, environmentId: scope.environmentId } })
+const projectWorldGraph = implementFeatureOperation(projectGraph, Effect.fn('TraceDecay.projectWorldGraph')(function* ({ repository, ...input }) {
+  const invocation = yield* FeatureServiceInvocation;
+  return yield* queryProjectEngine(invocation, repository, { worldGraph: { ...input, environmentId: invocation.scope.environmentId } })
     .pipe(Effect.flatMap(decodeGraph), Effect.map(graph => graph.checkoutId === input.checkoutId && graph.head === input.head
       ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
 }));
@@ -488,10 +518,9 @@ function scopedPlaces(input: { checkoutId: string; head: string | null }) {
   return (result: typeof Places.Type) => 'checkoutId' in result &&
     (result.checkoutId !== input.checkoutId || result.head !== input.head) ? unavailablePlaces() : result;
 }
-const projectDirectory = implementFeatureOperation(projectPlaces, Effect.fn('TraceDecay.projectPlaces')(function* (input) {
-  const { queryProjectRoot, scope } = yield* FeatureServiceInvocation;
-  if (scope.type !== 'project' || !queryProjectRoot) return unavailablePlaces();
-  return yield* queryProjectRoot('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } })
+const projectDirectory = implementFeatureOperation(projectPlaces, Effect.fn('TraceDecay.projectPlaces')(function* ({ repository, ...input }) {
+  const invocation = yield* FeatureServiceInvocation;
+  return yield* queryProjectEngine(invocation, repository, { worldPlaces: { ...input, environmentId: invocation.scope.environmentId } })
     .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
 }));
 const checkoutDirectory = implementFeatureOperation(threadPlaces, Effect.fn('TraceDecay.checkoutPlaces')(function* ({ repository, ...input }) {
@@ -517,7 +546,7 @@ export const featurePlugin = {
     hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
     hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
 } satisfies ServerFeaturePlugin;

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureDomainReadError, FeatureInvocation, validateFeatureOperationHandlers } from '@t3tools/plugin-api/feature-server';
+import { PluginOperationJson } from '@t3tools/contracts';
+import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import { traceDecayRelease } from '../src/release.ts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
@@ -17,7 +21,7 @@ const scope = { environmentId: 'local', projectId: 'project', threadId: 'thread'
 const root = { directory: '', offset: 0, branches: false };
 const repositoryId = name => (name.charCodeAt(0) % 16).toString(16).repeat(64) + '.' + 'f'.repeat(64);
 
-test('a thread reads a registered repository through its host ID and nothing else', async t => {
+async function repositories(t) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-repository-selection-')));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const workspace = join(temp, 'workspace');
@@ -50,13 +54,17 @@ test('a thread reads a registered repository through its host ID and nothing els
     if (!readers.has(path)) readers.set(path, createReader({ projectId: scope.projectId, workspaceRoot: path }, nativeAddon));
     return yield* Effect.promise(() => readers.get(path).query(null, input));
   });
+  return { temp, api, web, registered, readers, asked, queryProjectWorker };
+}
+
+test('a thread reads a registered repository through its host ID and nothing else', async t => {
+  const { temp, api, web, registered, readers, asked, queryProjectWorker } = await repositories(t);
   const operations = await Effect.runPromise(featurePlugin.activate);
   const invoke = (localId, input) => {
     const { definition, handle } = operations.find(row => row.definition.localId === localId);
     return Effect.runPromise(handle(Schema.decodeUnknownSync(definition.input, { onExcessProperty: 'error' })(input))
       .pipe(Effect.provideService(FeatureInvocation, { scope, queryProjectWorker })));
   };
-  const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
 
   const folder = await invoke('checkout-map', root);
   assert.equal(folder.source, 'workspace');
@@ -112,7 +120,116 @@ test('a thread reads a registered repository through its host ID and nothing els
   assert.equal((await invoke('checkout-map', root)).source, 'workspace');
 });
 
-test('only thread reads can name a repository', () => {
+const project = { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId };
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const token = (name, checkout = name) => digest(['project', project.environmentId, project.projectId, name]) + '.' + digest(checkout);
+const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
+
+async function projectReads(invocation) {
+  const operations = validateFeatureOperationHandlers(await Effect.runPromise(featurePlugin.activate),
+    traceDecayRelease('node.js', 'web.js'));
+  return async (localId, input) => {
+    const { definition, handle } = operations.find(row => row.definition.localId === localId);
+    const decoded = Schema.decodeUnknownSync(definition.input, { onExcessProperty: 'error' })(input);
+    const value = await Effect.runPromise(handle(decoded).pipe(Effect.provideService(FeatureServiceInvocation, invocation)));
+    return Schema.decodeUnknownSync(PluginOperationJson)(Schema.encodeSync(definition.output)(value));
+  };
+}
+
+test('an opened project can survey a registered checkout and inspect its graph and places without a thread', async t => {
+  const { temp, api, web, registered, readers, queryProjectWorker } = await repositories(t);
+  const catalog = new Map([[token('api'), api], [token('web'), web]]);
+  const invoke = await projectReads({
+    scope: project,
+    readProjectRepositories: Effect.sync(() => [...catalog].map(([id, row]) => ({ id, name: 'app', root: row.path }))),
+    queryProjectRoot(...args) {
+      assert.equal(args.length, 3);
+      return queryProjectWorker(...args);
+    },
+    queryProjectRepository(worker, resource, input, id) {
+      const row = catalog.get(id);
+      if (!row) return Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
+      assert.ok(!JSON.stringify(input).includes(id));
+      assert.equal(Object.values(input)[0].environmentId, project.environmentId);
+      return queryProjectWorker(worker, resource, input, row.id);
+    },
+  });
+  assert.equal((await invoke('project-map', root)).source, 'workspace');
+  const { repositories: choices } = await invoke('project-repositories', {});
+  assert.deepEqual(choices, [{ id: token('api'), name: 'app' }, { id: token('web'), name: 'app' }]);
+  const repository = choices[0].id;
+  const map = await invoke('project-map', { ...root, repository });
+  assert.equal(map.head, api.head);
+  assert.ok(!JSON.stringify(map).includes(temp));
+  const address = { checkoutId: map.checkoutId, head: api.head, repository };
+  const places = await invoke('project-places', { ...address, search: 'load' });
+  assert.deepEqual(places.hits.map(hit => [hit.path, hit.name]), [['app.ts', 'load']]);
+  const graph = await invoke('project-graph', { ...address, paths: ['app.ts'] });
+  assert.equal(graph.state, 'partial');
+  assert.ok(graph.nodes.some(node => node.path === 'app.ts'));
+  const second = await invoke('project-map', { ...root, repository: choices[1].id });
+  assert.equal(second.head, web.head);
+  assert.notEqual(second.checkoutId, map.checkoutId);
+  assert.equal((await invoke('project-map', { ...root, repository })).checkoutId, map.checkoutId);
+
+  // The host scopes checkout IDs. A valid thread ID has the same wire format.
+  await assert.rejects(invoke('project-map', { ...root, repository: api.id }), unavailable);
+  catalog.delete(repository);
+  const replacement = token('api', 'new checkout');
+  catalog.set(replacement, api);
+  assert.deepEqual((await invoke('project-repositories', {})).repositories.map(row => row.id), [choices[1].id, replacement]);
+  await assert.rejects(invoke('project-map', { ...root, repository }), unavailable);
+  for (const id of [api.id, repository, choices[1].id]) {
+    assert.equal((await invoke('project-graph', { ...address, repository: id, paths: ['app.ts'] })).state, 'unavailable');
+    assert.equal((await invoke('project-places', { ...address, repository: id, search: 'load' })).state, 'unavailable');
+  }
+  assert.equal((await invoke('project-map', { ...root, repository: replacement })).head, api.head);
+  readers.get(web.path).close();
+  readers.delete(web.path);
+  registered.set(web.id, join(temp, 'workspace'));
+  await assert.rejects(invoke('project-map', { ...root, repository: choices[1].id }), unavailable);
+});
+
+test('a project requires both repository capabilities and never routes a selection through the root', async () => {
+  const repository = token('api');
+  const address = { checkoutId: 'a'.repeat(64), head: null, repository };
+  const calls = [];
+  const readProjectRepositories = Effect.succeed([{ id: repository, name: 'api' }]);
+  const queryProjectRepository = () => { throw new Error('Incomplete capability'); };
+  const queryProjectRoot = (...args) => {
+    calls.push(args);
+    return Effect.succeed(survey(address.checkoutId, 'workspace'));
+  };
+  for (const capabilities of [{}, { readProjectRepositories }, { queryProjectRepository },
+    { scope: { type: 'thread', ...scope }, queryProjectRepository, readProjectRepositories }]) {
+    const invoke = await projectReads({ scope: project, queryProjectRoot, ...capabilities });
+    await assert.rejects(invoke('project-repositories', {}), unavailable);
+    await assert.rejects(invoke('project-map', { ...root, repository }), unavailable);
+    assert.equal((await invoke('project-graph', { ...address, paths: ['app.ts'] })).state, 'unavailable');
+    assert.equal((await invoke('project-places', { ...address, path: 'app.ts' })).state, 'unavailable');
+    assert.deepEqual(calls, []);
+    if (!capabilities.scope) {
+      assert.equal((await invoke('project-map', root)).source, 'workspace');
+      assert.deepEqual(calls.splice(0), [['project', 'engine', { survey: { ...root, environmentId: project.environmentId } }]]);
+    }
+  }
+});
+
+test('the full project catalog fits a plugin reply without exposing host paths', async () => {
+  const rows = Array.from({ length: 129 }, (_, i) => ({
+    id: token(String(i)), name: ['/private/repository', 'C:\\private\\repo'][i] ?? '界'.repeat(256), root: '/private/checkout',
+  }));
+  const invoke = await projectReads({ scope: project, readProjectRepositories: Effect.succeed(rows),
+    queryProjectRepository: () => { throw new Error('Listing must not read a checkout'); } });
+  const choices = await invoke('project-repositories', {});
+  assert.deepEqual(choices.repositories.map(row => row.id), rows.map(row => row.id));
+  assert.deepEqual(choices.repositories.slice(0, 2).map(row => row.name), ['Repository', 'Repository']);
+  assert.ok(!JSON.stringify(choices).includes('private'));
+  assert.ok(traceDecayRelease('node.js', 'web.js').operations.some(row =>
+    row.localId === 'project-repositories' && row.scope === 'project' && row.access === 'read'));
+});
+
+test('project selectors accept digest pairs and reject paths and malformed IDs', () => {
   const strict = { onExcessProperty: 'error' };
   const address = { checkoutId: 'a'.repeat(64), head: null };
   const repository = repositoryId('api');
@@ -125,7 +242,12 @@ test('only thread reads can name a repository', () => {
     assert.deepEqual(Schema.decodeUnknownSync(thread.input, strict)(input), input);
     assert.deepEqual(Schema.decodeUnknownSync(thread.input, strict)({ ...input, repository }), { ...input, repository });
     assert.deepEqual(Schema.decodeUnknownSync(project.input, strict)(input), input);
-    assert.throws(() => Schema.decodeUnknownSync(project.input, strict)({ ...input, repository }), Schema.isSchemaError);
+    const decode = Schema.decodeUnknownSync(project.input, strict);
+    const chosen = { ...input, repository: token('api') };
+    assert.deepEqual(decode(chosen), chosen);
+    for (const id of ['prj.' + repository, repository.replace('.', '/'), repository.replace('.', '\\'),
+      repository.replace('.', '-'), 'x'.repeat(129), 'api', '', '/private/checkout', repository.slice(1)])
+      assert.throws(() => decode({ ...input, repository: id }), Schema.isSchemaError);
   }
 });
 

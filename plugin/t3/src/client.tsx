@@ -15,8 +15,7 @@ import { SummaryPanel } from './SummaryPanel.tsx';
 import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
-import { createRepositorySelection, noRepositories, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
-import { bindWorldReaders } from './worldReaders.ts';
+import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, readSquad, type ThreadSummary } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
@@ -51,8 +50,6 @@ function restorePanelStates(): Map<string, PanelState> {
 }
 
 const panelStates = restorePanelStates();
-const idle = () => () => {};
-const noChoice = () => noRepositories;
 const projectGates = new Map<string, FileGate>();
 
 type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
@@ -87,7 +84,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
-  const gateKey = (checkoutId: string) => JSON.stringify([environmentId, projectId, checkoutId]);
   const activity = workspace?.activity;
   const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
   const tools = useRef<HTMLDetailsElement | null>(null);
@@ -105,15 +101,16 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     ? operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity)
     : undefined;
   const threadId = workspace?.scope.threadId;
-  // T3 registers repositories for a thread. The project page has no thread to ask.
-  const repositories = useMemo(() => threadId === undefined ? undefined
-    : createRepositorySelection(client, { environmentId, projectId, threadId }), [client, environmentId, projectId, threadId]);
-  useEffect(() => () => repositories?.close(), [repositories]);
-  const repositoryChoice = useSyncExternalStore(repositories?.subscribe ?? idle, repositories?.getSnapshot ?? noChoice);
+  const repositories = useMemo(() => createRepositorySelection(client, threadId === undefined
+    ? { type: 'project', environmentId, projectId }
+    : { environmentId, projectId, threadId }), [client, environmentId, projectId, threadId]);
+  useLayoutEffect(() => repositories.close, [repositories]);
+  const repositoryChoice = useSyncExternalStore(repositories.subscribe, repositories.getSnapshot);
   const repository = repositoryChoice.selected;
-  const worldReaders = useMemo(() => repositories?.readers(repositoryChoice.selected)
-    ?? bindWorldReaders(client, { type: 'project', environmentId, projectId }),
-  [repositories, repositoryChoice, client, environmentId, projectId]);
+  const worldReaders = repositories.readers(repository);
+  const currentChoice = () => repositories.isCurrent(worldReaders);
+  const gateKey = (checkoutId: string) => JSON.stringify([environmentId, projectId, repository, checkoutId]);
+  const actorActions = workspace !== undefined || repository === undefined;
   const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [canInspect, setCanInspect] = useState(false);
@@ -217,6 +214,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         }
         if (outcome.status === 'failed') {
           if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
+            repositories.revoke();
             revision = undefined;
             setSnapshot(null);
             setLoomOpen(false);
@@ -265,7 +263,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
       unsubscribe?.();
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [activity, client, environmentId, projectId, panel, threadId]);
+  }, [activity, client, environmentId, projectId, panel, threadId, repositories]);
 
   const sourceAction = (workspace?.actions ?? pageActions)?.openSource;
   const selected = model?.actors.find(actor => actor.id === selectedId);
@@ -288,6 +286,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     } : undefined;
 
   async function openRequest(owner: RequestOwner) {
+    if (!currentChoice()) return;
     const request: RequestIntent = { owner, completed: false };
     setReturning(undefined);
     rememberPanelValue(requests, panel, request);
@@ -299,6 +298,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         ? workspace.actions.openResource(resource)
         : await pageActions?.openRuntimeRequest({ ...resource, projectId });
       const result = action?.status === 'pending' ? await action.result : action;
+      if (!workspace && !currentChoice()) return;
       if (!result) throw new Error('T3 request navigation is unavailable.');
       if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
       if (result.status !== 'completed') throw new Error('T3 could not open this request.');
@@ -366,11 +366,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     }}>
     {!model && (pageBridge || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
     {!model && utilities}
-    {repositories && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
+    {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
       <div className="td-project-navigation-controls">
         {repositoryChoice.offered.length > 0 && <label>Repository
-          <select value={repository ?? ''} onFocus={() => repositories.refresh(2000)}
-            onChange={event => repositories.choose(event.currentTarget.value || undefined)}>
+          <select value={repository ?? ''} onFocus={() => { if (currentChoice()) repositories.refresh(2000); }}
+            onChange={event => { if (currentChoice()) repositories.choose(event.currentTarget.value || undefined); }}>
             <option value="">{projectFolderLabel}</option>
             {repositoryChoice.offered.map(({ id }) => <option key={id} value={id}>{repositoryNames.get(id)}</option>)}
           </select>
@@ -389,23 +389,27 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
       })}
       projectWork={{
         pageBridge,
-        ...(sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
+        ...(actorActions && sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
         ...(projectTravel && !notice && !model.coverage.stale && {
-          rememberGate: (gate: FileGate) => rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate),
-          ...(!workspace && { returnGate: (checkoutId: string) => projectGates.get(gateKey(checkoutId)) }),
+          rememberGate: (gate: FileGate) => {
+            if (currentChoice()) rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate);
+          },
+          ...(!workspace && { returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined }),
         }),
         ...(__TRACEDECAY_HAS_ENGINE__ && { ...worldReaders, startOnFoot: !!projectTravel || !!visit }),
         ...(repository !== undefined && { selectedRepository: repository }),
         // The Tools drawer reads this thread's checkout. A path in a chosen repository is not a path there.
         ...(workspace && canInspect && !notice && !model.coverage.stale && repository === undefined && {
           inspectPath: (path, symbol) => {
-            if (repositories?.getSnapshot().selected === undefined) inspectPath(path, symbol);
+            if (currentChoice()) inspectPath(path, symbol);
           },
         }),
         async readIssues(signal) {
+          if (!currentChoice()) throw new DOMException('Project changed.', 'AbortError');
           const result = await client.invoke(identity, openIssues, {}, {
             scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
           });
+          if (!currentChoice()) throw new DOMException('Project changed.', 'AbortError');
           if (!result.ok) throw new Error('Project issues unavailable');
           return result.value;
         },
@@ -427,11 +431,12 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
           },
         }),
       }}
-      {...(inspectSelected && !notice && !model.coverage.stale && {
-        onInspectFile: (actor: Actor, path: string, camera?: VillageViewpoint) => { if (actor.id === selectedId) void inspectSelected(path, camera); },
+      {...(inspectSelected && actorActions && !notice && !model.coverage.stale && {
+        onInspectFile: (actor: Actor, path: string, camera?: VillageViewpoint) => { if (currentChoice() && actor.id === selectedId) void inspectSelected(path, camera); },
       })}
       {...(returning && { returnToRequest: returning })}
       onSelect={id => {
+        if (!currentChoice()) return;
         const next = selectedId === id ? null : id;
         requests.delete(panel);
         setReturning(undefined);
@@ -441,7 +446,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         setInspection(undefined);
         select(next);
       }}
-      {...((workspace || pageActions?.openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
+      {...(actorActions && (workspace || pageActions?.openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
     />}
     {snapshot && loomOpen && <ThreadLoom snapshot={snapshot} notice={notice} currentId={current?.id}
       onClose={() => {
