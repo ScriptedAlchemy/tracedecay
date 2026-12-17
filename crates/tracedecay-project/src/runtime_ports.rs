@@ -220,9 +220,9 @@ fn resolve_hook_scope(
 }
 
 fn hook_timings_enabled(profile: &ProfileRoot, project_root: &Path) -> Option<bool> {
-    crate::config::cached_telemetry_config(profile.data_dir(), project_root)
+    crate::config::cached_runtime_configuration(profile.data_dir(), project_root)
         .ok()
-        .map(|telemetry| telemetry.timings)
+        .map(|configuration| configuration.config().telemetry.timings)
 }
 
 #[cfg(test)]
