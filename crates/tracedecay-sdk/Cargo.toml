@@ -16,13 +16,6 @@ repository = "https://github.com/ScriptedAlchemy/tracedecay"
 default = []
 remote-brain = ["tracedecay-contracts/remote-brain"]
 
-[features]
-# The blocking lifecycle client is useful for local HTTP and MCP hosts without
-# carrying the optional mounted Remote Brain protocol. Standalone authority
-# operations opt in explicitly.
-default = []
-remote-brain = ["tracedecay-contracts/remote-brain"]
-
 [lib]
 doctest = false
 
