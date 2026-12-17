@@ -1533,6 +1533,39 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
 }
 
 #[test]
+fn doctor_leaves_retired_host_receipts_alone_but_reports_misplaced_receipts() {
+    let artifacts = tempfile::tempdir().unwrap();
+    let lifecycle = tempfile::tempdir().unwrap();
+    let control = lifecycle.path().join(HOST_BUNDLE_CONTROL_DIR);
+    fs::create_dir(&control).unwrap();
+    let retired = control.join("receipt.hermes.core.v1.json");
+    let misplaced = control.join("receipt.codex.core.v1.json");
+    let bytes = br#"{"schema_version":1,"host":"hermes","component":"core"}"#;
+    fs::write(&retired, bytes).unwrap();
+    fs::write(&misplaced, bytes).unwrap();
+
+    let inspect = || {
+        inspect_installed_host_bundle_components_at(
+            artifacts.path(),
+            lifecycle.path(),
+            &CurrentRegistration,
+        )
+        .unwrap()
+    };
+    let report = inspect();
+    assert_eq!(report.components.len(), 1);
+    assert_eq!(report.components[0].receipt_path, misplaced);
+    assert_eq!(
+        report.components[0].state,
+        HostBundleComponentDoctorStateV1::Corrupt
+    );
+    assert_eq!(fs::read(&retired).unwrap(), bytes);
+
+    fs::write(&retired, b"invalid").unwrap();
+    assert_eq!(inspect().components.len(), 2);
+}
+
+#[test]
 fn receipt_doctor_never_treats_unknown_embedded_bundle_as_current() {
     let artifacts = tempfile::tempdir().unwrap();
     let lifecycle = tempfile::tempdir().unwrap();
