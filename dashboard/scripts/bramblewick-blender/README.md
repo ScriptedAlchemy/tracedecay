@@ -2,6 +2,23 @@
 
 Bramblewick loads two self-contained GLBs. The street kit supplies six building styles, shared by file and folder streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
 
+## Browse the models in Blender
+
+From `dashboard`, choose a fresh output directory outside the checkout. With dashboard dependencies, Playwright Chromium and Blender installed:
+
+```sh
+node scripts/bramblewick-blender/catalog.cjs collection "$BUILD/Bramblewick"
+node scripts/bramblewick-blender/catalog.cjs previews "$BUILD/Bramblewick"
+"${BLENDER_BIN:-blender}" --background --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python scripts/bramblewick-blender/asset_library.py -- "$BUILD/Blender" "$BUILD/Bramblewick"
+```
+
+Add `$BUILD/Blender` under Preferences → File Paths → Asset Libraries. Drag a collection from the Asset Browser, or open a shelf `.blend` to compare models. The shelf scales its display instances to fit; the collections retain their authored units. `streets.glb.gz` contains six overlapping building variants, so each has its own preview and draggable collection under **Building facades**. Roads and paving, pipes, signs and arrows are separate shelves.
+
+The artist collection requires four packed inputs. It includes the street and workshop runtime kits and the intermediate garden and house models. Pass a new directory to `collection`. If generation fails, rerun the command with the same destination.
+
+`collection.json` distinguishes installed models from intermediate exports and example presets. A preset is one pose at the recorded defaults, not evidence of a real file, request or PR. Identical exports share a file; alternate preset IDs are searchable Blender tags. Keep the original source and license with any external collection. Editing a shelf does not update the game.
+
 ## Editable inputs
 
 The original Blender files are [CC0](https://creativecommons.org/publicdomain/zero/1.0/). Download and extract the listed files into one directory. The generators verify their SHA-256 digests before loading anything from a library. Use Blender with automatic script execution disabled.
