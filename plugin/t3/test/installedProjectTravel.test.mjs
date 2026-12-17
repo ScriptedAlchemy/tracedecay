@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
@@ -32,6 +31,15 @@ import {
 const worldsFile = process.env.TRACEDECAY_TOUR_WORLDS;
 // Optional directory for screenshots and a log of every runtime read.
 const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
+
+async function configureHost({ web }) {
+  const { pluginQueryImports } = await import(join(web, 'rsbuild/assets.ts'));
+  return {
+    plugins: [pluginQueryImports()],
+    resolve: { alias: { '~': join(web, 'src') } },
+    source: { preEntry: [join(import.meta.dirname, 'projectTravelWeb.mjs')] },
+  };
+}
 
 /** A folder on the first street whose own first street has a folder, so the walk can go two levels down. */
 function nestedFolders(paths) {
@@ -114,7 +122,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
   }), host.infrastructure);
   assert.ok(origin.resident, 'The first project needs a resident, because the walk starts in its thread panel.');
 
-  const page = await openPanel(t, { remote, pageOptions: { viewport: { width: 460, height: 840 } } });
+  const page = await openPanel(t, { remote, configureHost, pageOptions: { viewport: { width: 460, height: 840 } } });
   page.setDefaultTimeout(20_000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -128,8 +136,6 @@ test('a walk enters a new project at its root and returns to each checkout’s o
 
   const { load } = serverImports();
   const projectStore = await load('orchestration-v2/ProjectStore');
-  const { pluginPageLink, validatePluginPageSearch } = await import(pathToFileURL(
-    resolve(process.env.T3_ROOT, 'apps/web/src/components/plugins/pluginPageNavigation.ts')));
   const calls = [];
   const visits = [];
   const walks = [];
@@ -176,8 +182,10 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           row.kind === 'navigation.page' && pluginId + '/' + row.localId === qualifiedPageId);
         const rows = await stored();
         const allowed = !!target && [from, destination].every(id => rows.some(row => row.id === id && row.archivedAt == null));
-        const link = allowed && pluginPageLink({ id: qualifiedPageId, kind: target.kind }, { environmentId, projectId: destination });
-        const scope = link ? { ...validatePluginPageSearch(link.search) } : null;
+        const scope = allowed ? await page.evaluate(args => window.tourPageScope(args), {
+          page: { id: qualifiedPageId, kind: target.kind },
+          scope: { environmentId, projectId: destination },
+        }) : null;
         visits.push({ from, destination, qualifiedPageId, scope });
         return scope;
       });
