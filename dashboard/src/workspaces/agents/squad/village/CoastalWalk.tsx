@@ -200,19 +200,19 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }, [obsolete]);
   const destination = request?.file;
   const following = request?.follow;
-  const read = survey?.nearby?.read;
+  const reader = survey?.nearby?.reader;
   const pendingGate = useRef(returnGate);
   const [missedGate, setMissedGate] = useState(false);
-  const authority = useRef(read);
+  const authority = useRef(reader);
   useLayoutEffect(() => {
-    if (authority.current === read) return;
-    authority.current = read;
+    if (authority.current === reader) return;
+    authority.current = reader;
     trail.current = [];
     setRequest(null);
     setLocation({ directory: '', offset: 0, bookmark: {} });
-  }, [read]);
+  }, [reader]);
   useLayoutEffect(() => {
-    if (overview || !pendingGate.current || !value || !read) return;
+    if (overview || !pendingGate.current || !value || !reader) return;
     const { bookmark } = location;
     const gate = pendingGate.current(value.checkoutId);
     if (!gate || bookmark.manual || destination || following || directory || offset || value.source) {
@@ -231,7 +231,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       return missed();
     const controller = new AbortController();
     const { signal } = controller;
-    void locateStreet(gate.path, value, read, signal).then(street => {
+    void locateStreet(gate.path, value, reader.read, signal).then(street => {
       if (signal.aborted || bookmark.manual) return;
       if (!street) return missed();
       pendingGate.current = undefined;
@@ -246,7 +246,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       }
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
-  }, [read, value, location, directory, offset, destination, following, overview]);
+  }, [reader, value, location, directory, offset, destination, following, overview]);
   const follow = useThreadTravel({
     destination, following, thread: request?.thread, suspended: overview, work: projectWork, neighbors, survey, value,
     // Retained rows can still be inspected, but cannot supply a new destination.
@@ -586,7 +586,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           <summary>Indexed files · {value.omitted ? value.omitted + ' omitted' : 'Partial directory'}</summary>
           <div>
             <small>Only indexed files appear on these streets.</small>
-            {graph?.coverage.limitations.map(reason => <small key={reason}>{reason}</small>)}
+            {map.state !== 'stale' && graph?.coverage.limitations.map(reason => <small key={reason}>{reason}</small>)}
           </div>
         </details>
       ) : value.partial && <small>Partial directory</small>}
@@ -722,7 +722,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       journey={journey} resume={follow?.room} path={path} workspace={workspace}
       arrival={follow?.phase === 'arrived' && !obsolete ? trip?.address : undefined}
       arrived={() => setRequest(current => current?.trip === trip && current ? { file: current.file } : current)}
-      travel={value && !value.source && read && projectWork?.readPlaces && !replay ? address => {
+      travel={value && !value.source && reader && projectWork?.readPlaces && !replay ? address => {
         region.cancel();
         if (address.path === destination) follow?.resume();
         setRequest({ file: address.path, trip: { address, scope, branch: value.branch, reader: projectWork.readPlaces } });

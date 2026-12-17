@@ -191,6 +191,59 @@ it('discards a mapped directory when the survey reader changes and reopens at th
   expect(next.mock.calls.map(([query]) => query.directory)).toEqual(['']);
 });
 
+it('reopens the mounted walk at the new root when the same thread changes checkout', async () => {
+  const previous = { checkoutId: 'project', branch: 'main' };
+  const next = { checkoutId: 'next', branch: 'other' };
+  let finishRoot!: (value: RepositorySurvey) => void;
+  const newRoot = new Promise<RepositorySurvey>(resolve => { finishRoot = resolve; });
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(projectMap([entry('lib', true)], 0, previous))
+    .mockResolvedValueOnce(projectMap([entry('lib/previous.ts')], 0, previous))
+    .mockReturnValue(newRoot);
+  const work = { startOnFoot: true, currentActorId: active.id, readMap };
+  const view = render(squad(work, { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lib' });
+  chooseFootpath(walk, 'lib');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByText('Enter folder'));
+  await ui.findByRole('option', { name: 'lib/previous.ts' });
+
+  view.rerender(squad(work, { ...live, actors: [{ ...active, checkout: { ...active.checkout! } }] }));
+  expect(ui.getByRole('option', { name: 'lib/previous.ts' })).toBeTruthy();
+
+  view.rerender(squad(work, { ...live, actors: [
+    { ...active, checkout: { id: next.checkoutId, branch: next.branch, name: 'Next checkout' } },
+  ] }));
+  expect(ui.queryByRole('option', { name: 'lib/previous.ts' })).toBeNull();
+  await waitFor(() => expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'lib', '']));
+  await act(async () => finishRoot(projectMap([entry('current.ts')], 0, next)));
+  expect(await ui.findByRole('option', { name: 'current.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'next', 'current.ts']));
+});
+
+it('keeps the new checkout on the coast when an aborted survey resolves late', async () => {
+  let finishFirst!: (value: RepositorySurvey) => void;
+  const pending = new Promise<RepositorySurvey>(resolve => { finishFirst = resolve; });
+  const first = vi.fn<NonNullable<ProjectWork['readMap']>>().mockReturnValue(pending);
+  const next = vi.fn<NonNullable<ProjectWork['readMap']>>().mockResolvedValue(
+    projectMap([entry('current.ts')], 0, { checkoutId: 'next', branch: 'other' }));
+  const view = render(squad({ startOnFoot: true, readMap: first }));
+  await waitFor(() => expect(first).toHaveBeenCalledOnce());
+
+  view.rerender(squad({ startOnFoot: true, readMap: next }));
+  expect(first.mock.calls[0]![1].aborted).toBe(true);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'current.ts' });
+
+  await act(async () => finishFirst(projectMap([entry('previous.ts')])));
+  const current = within(screen.getByRole('group', { name: 'Walk Bramblewick' }));
+  expect(current.getByRole('option', { name: 'current.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'next', 'current.ts']));
+  expect(current.queryByRole('option', { name: 'previous.ts' })).toBeNull();
+});
+
 it('takes a project with no residents into a real folder and back, and inspects the selected file', async () => {
   const readMap = vi.fn(async ({ directory, offset }: MapQuery) => projectMap(
     directory === 'docs' ? [entry('docs/guide.ts')] : [entry('docs', true), entry('main.ts')], offset));
@@ -514,25 +567,44 @@ it.each(['stale', 'refused'])('rechecks a %s graph from the same gate and uses t
       checkoutId, head, generation: 'new', observedAt: 1, state: 'partial',
       nodes: [{ id: 'manual', path: 'docs/api.ts', kind: 'file' }, { id: 'spec', path: 'tests/api.test.ts', kind: 'file' }],
       edges: [{ id: 'ref', source: 'spec', target: 'manual', kind: 'imports', authority: 'module_resolved' }],
-      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0,
+        limitations: [generation === 'old' ? 'Different generation coverage' : 'Current generation coverage'] },
     };
   });
   render(squad({ source: 'indexed', readMap, readGraph, readIssues: vi.fn() }));
   const walk = await openWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'docs' });
+  const coverage = within(ui.getByRole('navigation', { name: 'Repository streets' }));
+  await waitFor(() => {
+    expect(readGraph).toHaveBeenCalledWith({
+      checkoutId: 'project', head: 'head', paths: ['docs', 'tests'], projectId: 'example-project', generation: 'old',
+    }, expect.any(AbortSignal));
+    expect(coverage.queryByText('Reading links…')).toBeNull();
+  });
+  fireEvent.click(coverage.getByText('Indexed files · Partial directory'));
+  expect(coverage.queryByText('Different generation coverage')).toBeNull();
   chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   const retry = await ui.findByRole('button', { name: 'Retry connections' });
+  expect(ui.getByText(state === 'stale' ? 'Graph changed. Links hidden until refreshed.'
+    : 'Graph unavailable. You can still explore.')).toBeTruthy();
   expect(ui.queryByText(/Code link/)).toBeNull();
+  expect(ui.queryByText('Guide me to tests')).toBeNull();
   retry.focus();
   fireEvent.click(retry);
-  await ui.findByText('tests · Code link');
+  const link = await ui.findByText('tests · Code link');
+  expect(document.activeElement).toBe(walk);
   expect(readMap.mock.calls[1]![0]).toEqual(readMap.mock.calls[0]![0]);
   expect(readGraph.mock.calls.map(([query]) => query.generation)).toEqual(['old', 'new']);
   expect(walk.dataset.zone).toBe('Gate');
-  expect(document.activeElement).toBe(walk);
   expect(ui.queryByRole('button', { name: 'Retry connections' })).toBeNull();
+  fireEvent.click(link);
+  expect(ui.getByRole('button', { name: 'Guide me to tests' })).toBeTruthy();
+  walkTo(walk, 'ArrowDown');
+  const refreshed = within(ui.getByRole('navigation', { name: 'Repository streets' }));
+  fireEvent.click(refreshed.getByText('Indexed files · Partial directory'));
+  expect(refreshed.getByText('Current generation coverage')).toBeTruthy();
 });
 
 it.each(['current', 'stale', 'guessed'])('guides a walker only along a current admitted relation (%s)', async state => {

@@ -1,7 +1,7 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Actor, RequestOwner, Squad, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { beginVisit, crossing as pageCrossing } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
@@ -15,8 +15,9 @@ import { SummaryPanel } from './SummaryPanel.tsx';
 import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
+import { bindWorldReaders } from './worldReaders.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, type ThreadSummary } from './schema.ts';
+import { identity, openIssues, readSquad, type ThreadSummary } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
 import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
@@ -101,38 +102,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     ? operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity)
     : undefined;
   const threadId = workspace?.scope.threadId;
-  const readMap = useCallback(async (query: MapQuery, signal: AbortSignal) => {
-    const result = threadId
-      ? await client.invoke(identity, threadSurvey, query, {
-        scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000,
-      })
-      : await client.invoke(identity, projectSurvey, query, {
-        scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
-      });
-    if (!result.ok) throw new Error('Repository map unavailable');
-    return result.value;
-  }, [client, environmentId, projectId, threadId]);
-  const readPlaces = useCallback<NonNullable<ProjectWork['readPlaces']>>(async (input, signal) => {
-    const result = threadId
-      ? await client.invoke(identity, threadPlaces, input, {
-        scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000,
-      })
-      : await client.invoke(identity, projectPlaces, input, {
-        scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
-      });
-    return result.ok ? result.value : { state: 'unavailable' };
-  }, [client, environmentId, projectId, threadId]);
-  const readGraph = useCallback(async (query: GraphQuery, signal: AbortSignal) => {
-    const result = threadId
-      ? await client.invoke(identity, threadGraph, query, {
-        scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000,
-      })
-      : await client.invoke(identity, projectGraph, query, {
-        scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
-      });
-    if (!result.ok) throw new Error('TraceDecay graph unavailable');
-    return result.value;
-  }, [client, environmentId, projectId, threadId]);
+  const worldReaders = useMemo(() => bindWorldReaders(client, threadId === undefined
+    ? { type: 'project', environmentId, projectId }
+    : { environmentId, projectId, threadId }), [client, environmentId, projectId, threadId]);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
@@ -401,7 +373,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
           rememberGate: (gate: FileGate) => rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate),
           ...(!workspace && { returnGate: (checkoutId: string) => projectGates.get(gateKey(checkoutId)) }),
         }),
-        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap, readGraph, readPlaces, startOnFoot: !!projectTravel || !!visit }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && { ...worldReaders, startOnFoot: !!projectTravel || !!visit }),
         ...(workspace && canInspect && !notice && !model.coverage.stale && {
           inspectPath,
         }),

@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import { identity } from '../src/schema.ts';
+import { bindWorldReaders } from '../src/worldReaders.ts';
+
+const project = { type: 'project', environmentId: 'environment', projectId: 'project' };
+const thread = { environmentId: 'environment', projectId: 'project', threadId: 'first-thread' };
+const address = { checkoutId: 'a'.repeat(64), head: 'b'.repeat(40) };
+const mapQuery = { directory: 'src', offset: 0, branches: false };
+const placeQuery = { ...address, search: 'run' };
+const graphQuery = { ...address, paths: ['src'], reviewUnused: true };
+const survey = { ...address, branch: 'feature', baseline: null, shallow: false, count: 1, total: 1,
+  partial: false, observedAt: 1, tips: [], largest: [], changes: [],
+  entries: [{ path: 'src/app.ts', folder: false, files: 1, changed: 0, extension: 'ts' }] };
+const places = { ...address, state: 'search', next: null, limitations: [],
+  hits: [{ path: 'src/app.ts', kind: 'function', name: 'run', line: 1, digest: 'c'.repeat(64) }] };
+const graph = { ...address, state: 'partial', generation: 'd'.repeat(64), observedAt: 1,
+  nodes: [{ id: 'run', path: 'src/app.ts', kind: 'function' }], edges: [],
+  coverage: { filesListed: 1, filesIndexed: 1, unresolved: 0, truncated: false, limitations: [] } };
+const results = { map: survey, places, graph };
+
+test('world readers send queries, the mounted owner, and the deadline to the matching host operations', async () => {
+  const signal = new AbortController().signal;
+  const calls = [];
+  const client = {
+    async invoke(plugin, operation, input, options) {
+      assert.deepEqual(plugin, identity);
+      assert.strictEqual(options.signal, signal);
+      calls.push([operation.localId, operation.scope, input, options.scope, options.deadlineMs]);
+      return { ok: true, value: results[operation.localId.split('-')[1]] };
+    },
+  };
+  const projectReads = bindWorldReaders(client, project);
+  const threadReads = bindWorldReaders(client, thread);
+  for (const reader of [projectReads, threadReads]) {
+    assert.deepEqual(await reader.readMap(mapQuery, signal), survey);
+    assert.deepEqual(await reader.readPlaces(placeQuery, signal), places);
+    assert.deepEqual(await reader.readGraph(graphQuery, signal), graph);
+  }
+  assert.deepEqual(calls, [
+    ['project-map', 'project', mapQuery, project, 20000],
+    ['project-places', 'project', placeQuery, project, 20000],
+    ['project-graph', 'project', graphQuery, project, 20000],
+    ['checkout-map', 'thread', mapQuery, thread, 20000],
+    ['checkout-places', 'thread', placeQuery, thread, 20000],
+    ['checkout-graph', 'thread', graphQuery, thread, 20000],
+  ]);
+});
+
+test('world readers preserve host failures and typed stale results', async () => {
+  const signal = new AbortController().signal;
+  const denied = { ok: false, code: 'forbidden', retryable: false };
+  const deadline = { ok: false, code: 'deadline', retryable: true };
+  const storage = { ok: false, code: 'plugin-error', retryable: false,
+    pluginError: new FeatureProjectStorageError({ reason: 'unavailable' }) };
+  const failures = bindWorldReaders({
+    async invoke(_plugin, operation) {
+      return { 'checkout-map': storage, 'checkout-places': denied, 'checkout-graph': deadline }[operation.localId];
+    },
+  }, thread);
+  await assert.rejects(failures.readMap(mapQuery, signal), { cause: storage });
+  await assert.rejects(failures.readGraph(graphQuery, signal), { cause: deadline });
+  assert.deepEqual(await failures.readPlaces(placeQuery, signal), { state: 'unavailable' });
+
+  const stalePlaces = { state: 'stale' };
+  const staleGraph = { ...graph, state: 'stale', generation: null, nodes: [] };
+  const stale = bindWorldReaders({
+    async invoke(_plugin, operation) {
+      return { ok: true, value: operation.localId === 'checkout-graph' ? staleGraph : stalePlaces };
+    },
+  }, thread);
+  assert.deepEqual(await stale.readGraph(graphQuery, signal), staleGraph);
+  assert.deepEqual(await stale.readPlaces(placeQuery, signal), stalePlaces);
+});
+
+test('aborted reads cannot deliver late evidence after another thread opens with the same client', async () => {
+  const previous = new AbortController();
+  const replies = Promise.withResolvers();
+  const active = new AbortController();
+  const next = { ...thread, threadId: 'second-thread' };
+  const nextSurvey = { ...survey, checkoutId: 'e'.repeat(64), branch: 'second' };
+  const calls = [];
+  const client = {
+    async invoke(_plugin, operation, _input, { scope, signal }) {
+      calls.push([operation.localId, scope.threadId, signal]);
+      if (scope.threadId !== thread.threadId) return { ok: true, value: nextSurvey };
+      await replies.promise;
+      return { ok: true, value: results[operation.localId.split('-')[1]] };
+    },
+  };
+  const first = bindWorldReaders(client, thread);
+  const pending = [
+    first.readMap(mapQuery, previous.signal),
+    first.readPlaces(placeQuery, previous.signal),
+    first.readGraph(graphQuery, previous.signal),
+  ];
+  previous.abort();
+
+  const second = bindWorldReaders(client, next);
+  assert.deepEqual(await second.readMap(mapQuery, active.signal), nextSurvey);
+  replies.resolve();
+  for (const reply of pending) await assert.rejects(reply, { name: 'AbortError' });
+  await assert.rejects(first.readMap(mapQuery, previous.signal), { name: 'AbortError' });
+  assert.deepEqual(calls, [
+    ['checkout-map', thread.threadId, previous.signal],
+    ['checkout-places', thread.threadId, previous.signal],
+    ['checkout-graph', thread.threadId, previous.signal],
+    ['checkout-map', next.threadId, active.signal],
+  ]);
+});

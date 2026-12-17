@@ -570,8 +570,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const [districts, setDistricts] = useState<Districts>(() => new Map());
   const fileKey = useMemo(() => JSON.stringify(model.actors.map(({ id, checkout, files }) =>
     [id, checkout?.id, checkout?.branch, files?.length, files?.at(-1)?.id, files?.at(-1)?.at])), [model.actors]);
+  const currentActorId = projectWork?.currentActorId;
+  const checkout = model.actors.find(actor => actor.id === currentActorId)?.checkout;
   const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
-  const survey = useSurvey(!villageAvailable && projectWork?.source === 'indexed' ? undefined : readMap, coverage.stale, fileKey);
+  const survey = useSurvey(
+    !villageAvailable && projectWork?.source === 'indexed' ? undefined : readMap,
+    coverage.stale, fileKey, checkout, currentActorId,
+  );
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
   const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
