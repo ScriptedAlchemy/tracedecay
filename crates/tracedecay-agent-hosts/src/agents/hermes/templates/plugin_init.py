@@ -136,7 +136,7 @@ LCM_NATIVE_SCHEMAS = [
                     "description": "Search scope across the local LCM database.",
                     "default": "current",
                 },
-                "session_id": {"type": "string", "description": "Session id when session_scope='session'."},
+                "session_id": {"type": "string", "description": "Required for session_scope='session'. Passing only a session id selects that session."},
                 "source": {"type": "string", "description": "Optional source/platform filter."},
                 "role": {
                     "type": "string",
@@ -931,6 +931,8 @@ def _validate_memory_input(value, schema, root, path="arguments"):
                 _validate_memory_input(item, fields[field], root, f"{path}.{field}")
             elif schema.get("additionalProperties") is False:
                 raise ValueError(f"{path}.{field} is not allowed")
+    if isinstance(value, str) and len(value) < schema.get("minLength", 0):
+        raise ValueError(f"{path} is too short")
     if isinstance(value, list):
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
             raise ValueError(f"{path} has an invalid number of items")
@@ -1797,7 +1799,7 @@ def _native_expand_target(args: dict):
         return None, "lcm_expand expects exactly one of node_id, store_id, or externalized_ref"
     key = provided[0]
     if key == "node_id":
-        return {"kind": "summary_node", "node_id": str(args[key])}, None
+        return {"kind": "summary_node", "node_id": args[key]}, None
     if key == "store_id":
         store_id = args[key]
         if isinstance(store_id, bool) or not isinstance(store_id, int) or store_id < 0:
@@ -1809,12 +1811,13 @@ def _validate_native_grep(args: dict):
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         return "lcm_grep query must be a non-empty string"
-    if args.get("session_scope", "current") not in ("current", "all", "session"):
-        return "lcm_grep session_scope must be one of current, all, session"
     if args.get("sort", "relevance") != "relevance":
         return "lcm_grep supports only relevance ranking"
-    if not isinstance(args.get("include_summaries", False), bool):
-        return "lcm_grep include_summaries must be a boolean"
+    schema = TOOL_SCHEMAS_BY_NAME["tracedecay_lcm_grep"]["parameters"]
+    try:
+        _validate_memory_input(args, schema, schema)
+    except ValueError as exc:
+        return f"lcm_grep {exc}"
     return None
 
 def _native_describe_target(args: dict):
@@ -1831,6 +1834,11 @@ def _native_describe_target(args: dict):
 def _translate_lcm_args(native_name: str, args: dict) -> dict:
     translated = dict(args or {})
     if native_name in ("lcm_grep", "lcm_load_session"):
+        explicit_session = native_name == "lcm_load_session" or translated.get("session_scope") == "session"
+        if explicit_session or "session_id" in translated:
+            session = translated.get("session_id")
+            if not isinstance(session, str) or not session.strip():
+                return {"error": f"{native_name} requires an explicit session_id"}
         if "limit" in translated and (type(translated["limit"]) is not int or not 1 <= translated["limit"] <= 100):
             return {"error": f"{native_name} limit must be an integer from 1 to 100"}
         for key, dest in (("time_from", "start_time"), ("time_to", "end_time")):
@@ -1844,13 +1852,13 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
                     return {"error": f"Invalid {key} for {native_name}"}
             translated[dest] = value
     if native_name == "lcm_grep":
+        if "scope" in translated:
+            return {"error": "Use session_scope to select the lcm_grep search scope"}
+        default_scope = "session" if "session_id" in translated else "current"
+        translated["scope"] = translated.pop("session_scope", default_scope)
         error = _validate_native_grep(translated)
         if error is not None:
             return {"error": error}
-        if "session_scope" in translated:
-            translated["scope"] = translated.pop("session_scope")
-        else:
-            translated.setdefault("scope", "current")
         translated.setdefault("sort", "relevance")
         translated.setdefault("include_summaries", False)
         translated.setdefault("temporal_mode", {"kind": "current"})
@@ -1875,16 +1883,16 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         if "target" in translated:
             if any(key in translated for key in ("node_id", "store_id", "externalized_ref")):
                 return {"error": "lcm_expand expects only one target"}
-            schema = TOOL_SCHEMAS_BY_NAME["tracedecay_lcm_expand"]["parameters"]
-            try:
-                _validate_memory_input(translated["target"], schema["properties"]["target"], schema, "target")
-            except ValueError as exc:
-                return {"error": f"lcm_expand {exc}"}
         else:
             target, error = _native_expand_target(translated)
             if error is not None:
                 return {"error": error}
             translated["target"] = target
+        schema = TOOL_SCHEMAS_BY_NAME["tracedecay_lcm_expand"]["parameters"]
+        try:
+            _validate_memory_input(translated["target"], schema["properties"]["target"], schema, "target")
+        except ValueError as exc:
+            return {"error": f"lcm_expand {exc}"}
         for public_key in ("node_id", "store_id", "externalized_ref"):
             translated.pop(public_key, None)
         translated.pop("source_offset", None)
@@ -1923,16 +1931,11 @@ def _handle_lcm_tool_call(name, arguments=None, config=None, **kwargs) -> str:
         return json.dumps({"error": tool_args["error"]})
     tool_args.setdefault("provider", STANDARD_HERMES_LCM_PROVIDER)
     session_id = kwargs.get("session_id") or _lcm_session.get()
+    if native_name == "lcm_grep" and tool_args["scope"] == "current":
+        if not session_id or tool_args.get("session_id", session_id) != session_id:
+            return tools.error_payload("lcm_grep current scope requires the calling Hermes session_id")
     if session_id:
         tool_args.setdefault("session_id", session_id)
-    if (
-        native_name == "lcm_grep"
-        and tool_args.get("scope") in ("current", "session")
-        and not tool_args.get("session_id")
-    ):
-        return tools.error_payload(
-            f"lcm_grep {tool_args['scope']} scope requires a Hermes session_id"
-        )
     project_root = kwargs.get("project_root")
     tool_args = _lcm_store_args(tool_args, project_root)
     if tracedecay_name == "tracedecay_lcm_expand_query":

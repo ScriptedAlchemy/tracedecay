@@ -1051,6 +1051,8 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
             ({"query": "q", "include_summaries": True}, {"scope": "current", "include_summaries": True}),
             ({"query": "q", "sort": "relevance", "session_scope": "all"}, {"scope": "all"}),
             ({"query": "q", "cursor": "fixture-cursor"}, {"scope": "current", "cursor": "fixture-cursor"}),
+            ({"query": "q", "session_id": "other"}, {"scope": "session", "session_id": "other"}),
+            ({"query": "q", "session_scope": "current", "session_id": "hermes-session"}, {"scope": "current"}),
             ({"query": "q", "session_scope": "session", "session_id": "other"}, {"scope": "session", "session_id": "other"}),
             ({"query": "q", "time_from": 0, "time_to": 2_000_000_000},
              {"scope": "current", "start_time": 0, "end_time": 2_000_000_000}),
@@ -1076,8 +1078,17 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
             {"query": "q", "time_to": [1]},
             {"query": "q", "include_summaries": "yes"},
             {"query": "q", "session_scope": "everything"},
+            {"query": "q", "session_scope": "current", "session_id": "other"},
+            {"query": "q", "session_scope": "session"},
+            {"query": "q", "session_scope": "session", "session_id": " "},
+            {"query": "q", "scope": "all"},
+            {"query": "q", "role": "developer"},
+            {"query": "q", "cursor": ""},
         ):
             refused("lcm_grep", args, session_id="hermes-session")
+        assert invoke("tracedecay_lcm_grep", {"query": "q", "scope": "all"}) == {}
+        assert calls[-1][1]["scope"] == "all"
+
         def dispatch():
             return invoke("lcm_grep", {"query": "q"})
 
@@ -1114,6 +1125,8 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
                 assert route == "tracedecay_" + name and payload["limit"] == limit
         for value in (-1, True, 1.5, "last hour"):
             refused("lcm_load_session", {"session_id": "s", "time_from": value})
+        for args in ({}, {"session_id": " "}, {"session_id": 7}):
+            refused("lcm_load_session", args, session_id="ambient")
         assert invoke("lcm_load_session", {"session_id": "s", "time_from": 0, "time_to": 25}) == {}
         assert calls[-1][1]["start_time"] == 0 and calls[-1][1]["end_time"] == 25
 
@@ -1123,6 +1136,9 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
         assert route == "tracedecay_lcm_expand" and payload["target"] == {
             "kind": "summary_node", "node_id": "summary-v1:abc",
         } and payload["content_limit"] == 40, payload
+        target = {"kind": "canonical_occurrence", "message_id": "message.one"}
+        assert invoke("lcm_expand", {"target": target}, session_id="s") == {}
+        assert calls[-1][1]["target"] == target
         for args in (
             {},
             {"max_tokens": 10},
@@ -1130,11 +1146,16 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
             {"store_id": "seven"},
             {"store_id": -1},
             {"store_id": True},
+            {"node_id": False},
+            {"node_id": ""},
+            {"externalized_ref": ["bad"]},
             {"target": "summary"},
             {"target": {}},
             {"target": {"kind": "unknown"}},
             {"target": {"kind": []}},
             {"target": {"kind": "raw_message"}},
+            {"target": {"kind": "canonical_occurrence", "message_id": ""}},
+            {"target": {"kind": "external_payload", "payload_ref": ""}},
             {"target": {"kind": "raw_message", "store_id": 1}, "node_id": "summary-v1:abc"},
         ):
             refused("lcm_expand", args, session_id="s")
