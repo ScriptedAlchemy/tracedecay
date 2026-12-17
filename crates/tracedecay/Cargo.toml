@@ -217,7 +217,7 @@ tracedecay-sessions = { path = "../tracedecay-sessions" }
 tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
 tracedecay-store = { path = "../tracedecay-store" }
 tracedecay-tool-catalog = { path = "../tracedecay-tool-catalog" }
-tracedecay-sdk = { path = "../tracedecay-sdk" }
+tracedecay-sdk = { path = "../tracedecay-sdk", features = ["remote-brain"] }
 tracedecay-application = { path = "../tracedecay-application" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
