@@ -441,9 +441,9 @@ it('finishes a return home after the last operation has stopped and then sleeps'
 });
 
 it('keeps a delegate travelling when work without a station moves ahead of it', () => {
-  const subject = world(lead('subagent', 'work'));
-  const travelling = world(lead('subagent'));
-  step();
+  const subject = world(lead('subagent', 'work'), {}, false);
+  const travelling = world(lead('subagent'), {}, false);
+  step(3);
   subject.update(lead('work', 'subagent'));
   alongside(subject, travelling, 10);
 });
@@ -564,7 +564,7 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   coast.position(pose, 0, look);
   step();
   expect(await surface.kit.load()).toBeDefined();
-  step(2);
+  step(3);
   const { scene, camera } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
   const door = scene.getObjectByName(road.path)!;
@@ -696,7 +696,7 @@ it('draws the same travelling agent once while the walker stays at the first gat
   coast.cast([{ ...agent, role: 'gate', visit: visit(0) }]);
   coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
   await surface.kit.load();
-  step(2);
+  step(3);
   const { scene } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
   const feet = walker.position.clone();
