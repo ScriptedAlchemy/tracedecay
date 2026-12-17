@@ -332,3 +332,77 @@ test('a selected decision can travel without forwarding its thread, result or so
     assert.deepEqual(panel.calls.at(-1).scope, { type: 'project', environmentId: origin.environmentId, projectId: 'beta' });
     assert.equal(panel.selector().value, 'beta');
   });
+
+test('the project page restores the lead request once when the host confirms focus after departure',
+  { skip, timeout: 30000 }, async t => {
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const scope = { environmentId: 'env', projectId: 'library' };
+    const owner = { ...scope, threadId: 'lead', requestId: 'library-review' };
+    const actor = (name, parent) => ({
+      name, id: JSON.stringify(['thread', name.toLowerCase()]), provider: 'codex', parentId: parent?.id ?? null,
+      link: parent ? 'linked' : 'root', status: 'waiting', startedAt: null, endedAt: null,
+    });
+    const lead = actor('Lead');
+    const tester = actor('Tester', lead);
+    const reviewer = actor('Reviewer', tester);
+    const id = 'a'.repeat(64) + '.' + 'f'.repeat(64);
+    const read = async operation => {
+      if (operation.localId === 'project-map') return { ok: true, value: {
+        source: 'workspace', checkoutId: '0'.repeat(64), branch: null, head: null, baseline: null, shallow: false,
+        count: 0, total: 0, partial: true, observedAt: 1, tips: [], largest: [], changes: [], entries: [],
+      } };
+      if (operation.localId === 'project-repositories') return { ok: true, value: { repositories: [{ id, name: 'api' }] } };
+      return operation.localId === 'squad' ? { ok: true, value: {
+        revision: 1, state: 'ready', next: null, threads: [{
+          type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
+          actors: [lead, tester, reviewer], operations: [], requests: [{
+            owner: { ...owner, requestId: 'build' }, kind: 'command', reason: 'Check the build',
+            implicated: { actorId: lead.id, precision: 'exact' }, response: { type: 'live' },
+          }, {
+            owner, kind: 'command', reason: 'Check the library changes',
+            implicated: { actorId: reviewer.id, precision: 'ancestor' }, response: { type: 'live' },
+          }],
+        }],
+      } } : forbidden;
+    };
+    let focus = Promise.withResolvers();
+    const opened = [];
+    const props = { scope, actions: { openRuntimeRequest(request) { opened.push(request); return focus.promise; } } };
+    const visit = () => mount(t, 'navigation.page', props, read);
+    const first = await visit();
+    const card = container => [...container.querySelectorAll('li.td-squad-request')]
+      .find(row => row.textContent.includes(owner.requestId));
+    const button = container => card(container).querySelector('button[aria-describedby]');
+    await first.act(() => first.container.querySelector('[aria-label="Requests"]').click());
+    await first.act(() => card(first.container).querySelector('.td-squad-link').click());
+    await first.act(() => button(first.container).click());
+    assert.deepEqual(opened, [{ kind: 'runtime-request', ...owner }]);
+    await first.unmount();
+    await first.act(async () => focus.resolve({ status: 'completed' }));
+    const back = await visit();
+    assert.match(back.container.querySelector('[aria-label="Selected agent"]').textContent, /Reviewer/);
+    assert.equal(document.activeElement.tagName, 'BUTTON');
+    assert.equal(document.activeElement.textContent, 'Open request');
+    assert.equal(document.activeElement, button(back.container));
+    await back.unmount();
+    const again = await visit();
+    assert.notEqual(document.activeElement, button(again.container));
+    assert.equal(opened.length, 1);
+
+    await again.act(() => document.dispatchEvent(new window.Event('visibilitychange')));
+    await again.settle();
+    assert.ok(again.selector());
+    focus = Promise.withResolvers();
+    await again.act(() => button(again.container).click());
+    assert.equal(opened.length, 2);
+    for (const value of [id, '']) {
+      await again.select(value);
+      assert.equal(again.selector().value, value);
+    }
+    await again.unmount();
+    await again.act(async () => focus.resolve({ status: 'completed' }));
+    const changed = await visit();
+    assert.notEqual(document.activeElement, button(changed.container),
+      'A round trip to another repository cancels the pending return');
+  });

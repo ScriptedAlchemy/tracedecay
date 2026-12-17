@@ -142,6 +142,13 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     return () => { active = false; };
   }, [inspection, panel, selectedId]);
   useLayoutEffect(() => {
+    if (threadId !== undefined) return;
+    // T3 can unmount before confirming focus. A changed or revoked repository cancels the return.
+    return repositories.subscribe(() => {
+      if (!repositories.isCurrent(worldReaders)) requests.delete(panel);
+    });
+  }, [panel, threadId, repositories, worldReaders]);
+  useLayoutEffect(() => {
     // Only the returning mount can claim focus. The host may still be resolving the handoff.
     const request = requests.get(panel);
     if (!request) return;
@@ -298,7 +305,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         ? workspace.actions.openResource(resource)
         : await pageActions?.openRuntimeRequest({ ...resource, projectId });
       const result = action?.status === 'pending' ? await action.result : action;
-      if (!workspace && !currentChoice()) return;
       if (!result) throw new Error('T3 request navigation is unavailable.');
       if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
       if (result.status !== 'completed') throw new Error('T3 could not open this request.');
