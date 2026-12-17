@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { type DistrictSite, laneBend, parcelSpacing, setback, streetHeight } from './coastalDistrict.ts';
-import { box, shape } from './models.ts';
+import { box, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
 import { frontGarden } from './streetGarden.ts';
 import { canopyMass, meadowClump } from './vegetation.ts';
@@ -130,5 +130,7 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
   road.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   road.setIndex(faces);
   road.computeVertexNormals();
-  shape(parent, road, paving, 0, 0, 0).name = 'garden-lane';
+  const laneSurface = shape(parent, road, paving, 0, 0, 0);
+  laneSurface.name = 'garden-lane';
+  laneSurface.layers.enable(walkableLayer);
 }

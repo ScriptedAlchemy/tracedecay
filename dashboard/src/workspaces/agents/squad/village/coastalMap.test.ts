@@ -1,0 +1,66 @@
+import * as T from 'three';
+import { expect, it } from 'vitest';
+import { coastalMap } from './coastalMap.ts';
+
+const width = 1200, height = 800;
+
+it('keeps the same ground under the cursor through zoom in, zoom out and viewpoint restore', () => {
+  let wheel: (event: WheelEvent) => void = () => { throw new Error('Missing wheel listener'); };
+  const canvas = {
+    clientWidth: width, clientHeight: height, dataset: {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width, height }),
+    addEventListener: (_type: string, listener: typeof wheel) => { wheel = listener; },
+  } as unknown as HTMLCanvasElement;
+  const map = coastalMap(canvas, () => {}, () => {}, () => {}, () => {}, () => {});
+  const camera = new T.PerspectiveCamera(50, width / height, .055, 145);
+  map.plan(new Map([
+    ['west', { at: new T.Vector3(-40, 0, -30), facing: 0 }],
+    ['east', { at: new T.Vector3(40, 0, 30), facing: 0 }],
+  ]), new Map());
+  map.position(camera, new T.Vector3(), true);
+  const draw = () => map.frame(camera, 'west', 0, true, new Map(), new Map());
+  const scroll = (clientX: number, clientY: number, deltaY: number) => {
+    wheel({ clientX, clientY, deltaY, preventDefault() {} } as WheelEvent);
+    draw();
+  };
+  const ground = (x: number, y: number) => {
+    const ray = new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(x * 2 / width - 1, 1 - y * 2 / height), camera);
+    return ray.ray.intersectPlane(new T.Plane(new T.Vector3(0, 1, 0), -map.viewpoint().y), new T.Vector3())!;
+  };
+  const expectPixel = (at: T.Vector3, x: number, y: number) => {
+    const p = at.clone().project(camera);
+    expect((1 + p.x) * width / 2).toBeCloseTo(x, 2);
+    expect((1 - p.y) * height / 2).toBeCloseTo(y, 2);
+  };
+
+  map.restore({ x: 0, y: .9, z: 0, width: 36 });
+  draw();
+  for (const [x, y, deltaY] of [[900, 100, -120], [240, 690, 120], [240, 690, 120]] as const) {
+    const before = ground(x, y);
+    const { width: span } = map.viewpoint();
+    const pitch = camera.getWorldDirection(new T.Vector3()).y;
+    scroll(x, y, deltaY);
+    expect(Math.sign(map.viewpoint().width - span)).toBe(Math.sign(deltaY));
+    expect(camera.getWorldDirection(new T.Vector3()).y).not.toBeCloseTo(pitch, 3);
+    expectPixel(before, x, y);
+  }
+
+  const saved = map.viewpoint();
+  const anchor = ground(900, 100);
+  scroll(300, 600, -120);
+  expect(map.viewpoint()).not.toEqual(saved);
+  map.restore(saved);
+  draw();
+  expect(map.viewpoint()).toEqual(saved);
+  expectPixel(anchor, 900, 100);
+  scroll(900, 100, -120);
+  expectPixel(anchor, 900, 100);
+
+  map.restore({ x: 5, y: .9, z: 3, width: 100 });
+  draw();
+  const edge = ground(240, 690);
+  scroll(240, 690, 120);
+  expect(map.viewpoint().width).toBe(111);
+  expectPixel(edge, 240, 690);
+});

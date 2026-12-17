@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { landing as apron, quay, river } from './springRoutes.ts';
-import { ball, beam, box, disc, group, point, shape, v } from './models.ts';
+import { ball, beam, box, disc, group, point, shape, v, walkableLayer } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { cagedLantern, clothFlag, stavedBarrel } from './craftedProps.ts';
 import { finishSurface } from './surfaces.ts';
@@ -85,11 +85,11 @@ export function springPier(parent: T.Group, seed: number) {
 
   const deck = group(pier);
   deck.name = 'pier-deck';
-  box(deck, '#3a2418', (start + length) / 2, floor - 0.045, 0, length - start, 0.04, 2 * half - 0.06);
+  box(deck, '#3a2418', (start + length) / 2, floor - 0.045, 0, length - start, 0.04, 2 * half - 0.06).layers.enable(walkableLayer);
   const spacing = (length - start) / 13;
   for (let plank = 0; plank < 13; plank++) {
     const x = start + (plank + 0.5) * spacing;
-    box(deck, tone(), x, floor - 0.03, 0, spacing - 0.004, 0.06, 2 * half - 0.06);
+    box(deck, tone(), x, floor - 0.03, 0, spacing - 0.004, 0.06, 2 * half - 0.06).layers.enable(walkableLayer);
     for (const side of [-1, 1]) {
       for (const offset of [-0.033, 0.033]) disc(deck, iron, x + offset, floor + 0.001, side * 0.5, 0.006, 0.002);
     }
@@ -99,10 +99,10 @@ export function springPier(parent: T.Group, seed: number) {
 
   const steps = group(pier);
   steps.name = 'pier-steps';
-  box(steps, '#7a4e33', landing / 2, coping + 0.02, 0, landing, 0.04, 2 * half - 0.06);
+  box(steps, '#7a4e33', landing / 2, coping + 0.02, 0, landing, 0.04, 2 * half - 0.06).layers.enable(walkableLayer);
   for (let i = 0; i < 3; i++) {
     const x = landing + (i + 0.5) * tread, top = coping - (i + 1) * rise;
-    box(steps, tone(), x, top - 0.025, 0, tread + 2 * overlap, 0.05, 2 * half - 0.12);
+    box(steps, tone(), x, top - 0.025, 0, tread + 2 * overlap, 0.05, 2 * half - 0.12).layers.enable(walkableLayer);
     box(steps, '#563828', x + 0.01, (top - 0.05 + floor - 0.12) / 2, 0, tread - 0.02, top - 0.05 - floor + 0.12, 2 * half - 0.16);
   }
   const slope = Math.atan2(floor - coping, start - landing), run = Math.hypot(floor - coping, start - landing);
@@ -201,10 +201,11 @@ export function loadingDock(parent: T.Group, seed: number) {
   const wood = group(dock);
   const pitch = 2 * half / 24;
   // The backing reaches the walking plane between the planks.
-  box(wood, '#543420', width / 2, -0.064, 0, width, 0.12, 2 * half);
+  box(wood, '#543420', width / 2, -0.064, 0, width, 0.12, 2 * half).layers.enable(walkableLayer);
   for (let i = 0; i < 24; i++) {
     const z = -half + (i + 0.5) * pitch;
-    box(wood, timber[Math.floor(r() * timber.length)]!, width / 2, -0.035, z, width, 0.07, pitch - 0.004);
+    box(wood, timber[Math.floor(r() * timber.length)]!, width / 2, -0.035, z, width, 0.07, pitch - 0.004)
+      .layers.enable(walkableLayer);
     for (const x of [0.29, width - 0.29]) disc(dock, iron, x, 0.001, z, 0.012, 0.002);
   }
   for (const x of [0.11, width - 0.11]) {

@@ -226,7 +226,9 @@ export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): 
         const key = source.sites.get(other);
         const actions: CivicAction[] = key && reach(key) ? [{ kind: 'walk-to', key, label: 'Walk to ' + other }] : [];
         return { id: 'link:' + route.id, kind: 'link', title: other, edges: route.edges.length, actions,
-          detail: plural(route.edges.length, 'verified edge') + ' · ' + (route.from === entry.path ? 'Outgoing' : 'Incoming') };
+          detail: [plural(route.edges.length, 'verified edge'),
+            route.origins?.includes(entry.path) ? 'Outgoing' : '',
+            route.origins?.includes(other) ? 'Incoming' : ''].filter(Boolean).join(' · ') };
       });
       const changes = changeRooms(source.residents, abilities, within(entry.path));
       const ledger: CivicRoom = { id: 'ledger:' + entry.path, kind: 'ledger', title: entry.path,

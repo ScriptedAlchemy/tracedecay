@@ -1,5 +1,5 @@
 import { BoxGeometry, IcosahedronGeometry, type Group } from 'three';
-import { avenue } from './coastalDistrict.ts';
+import { avenue, laneBend } from './coastalDistrict.ts';
 import { avenueHeight, avenueOffset, laneSpacing } from './avenue.ts';
 import { box, disc, group, shape, tau } from './models.ts';
 import { surface } from './surfaces.ts';
@@ -7,6 +7,63 @@ import { brush } from './paint.ts';
 import { canopyMass, canopyTree, meadowClump } from './vegetation.ts';
 
 const stone = ['#ad8973', '#b29881', '#957868', '#c1a68a'];
+const petals = ['#fff1cb', '#f3a5ab', '#ffd97b'];
+const plantingSalt = 0x5bd1e995;
+const block = new BoxGeometry();
+const sprig = new IcosahedronGeometry(1);
+block.userData.shared = sprig.userData.shared = true;
+
+// The outer face of each shelf looks down the slope. Stagger the masonry,
+// planting and height along the contour, keeping the roots on their own turf.
+function plantedWall(parent: Group, seed: number, count: number, base: number, name = 'orchard-bed') {
+  const random = brush(seed);
+  // Keep lifts and masonry stable when the planting changes.
+  const planting = brush(seed ^ plantingSalt);
+  const phase = random() * tau;
+  const parity = Math.floor(random() * 2);
+  for (let i = 0; i < count; i++) {
+    const wave = Math.sin(phase + i * .86);
+    const lift = base + .35 * wave + random() * .12;
+    const bed = group(parent, (i - (count - 1) / 2) * 3, lift, .48 * wave);
+    bed.name = name;
+    const height = lift + 1.36;
+    shape(bed, block, '#857462', 0, -height / 2, 0, 3, height, 3.1);
+    shape(bed, block, surface('earth'), 0, -.03, 0, 3, .14, 3.12).userData.tint = '#849e42';
+    const petal = petals[Math.floor(planting() * petals.length)]!;
+    const plantSeed = Math.floor(planting() * 0x100000000);
+    for (let j = 0; j < 4; j++) {
+      const x = (j - 1.5) * .75;
+      const tint = stone[Math.floor(random() * stone.length)]!;
+      shape(bed, block, tint, x, -.34, 1.55, .738, .68, .26);
+      shape(bed, block, '#dbc19d', x, .04, 1.56, .742, .14, .38);
+      const radius = .31 + random() * .24;
+      shape(bed, sprig, j % 2 ? '#52763b' : '#79943c', x, .13, 1.08, .56, radius, .52);
+      if (random() < .6)
+        shape(bed, sprig, '#477143', x, -.1, 1.69, .28, radius * 1.46, .2);
+      for (const dx of [-.16, .1])
+        shape(bed, sprig, petal, x + dx, .1 + radius * .83, 1.28 + random() * .14, .13, .12, .14);
+    }
+    if (i % 2 === parity) {
+      const tree = canopyTree(bed, plantSeed, planting() < .5 ? 'blossom' : 'green');
+      tree.scale.setScalar(3.4 + random() * 1.9);
+      tree.position.set(random() - .5, .01 - .03 * tree.scale.y, -.45);
+    } else {
+      const flowers = meadowClump(bed, plantSeed);
+      flowers.position.set(random() - .5, .04, -.4);
+      flowers.scale.setScalar(1.8);
+    }
+  }
+}
+
+// Keep the end garden entirely beyond the last foundation. A longer street
+// moves this wall, leaving all of the existing doors in place.
+export function streetEnd(parent: Group, seed: number, lane: number, start: number, edge: number) {
+  const x = edge - 2.75;
+  const end = group(parent, x, avenueHeight(lane), lane - start + laneBend(x, lane));
+  end.name = 'street-end-garden';
+  end.rotation.y = Math.PI / 2;
+  plantedWall(end, seed ^ Math.imul(lane, 0x53ac7), 4, .97, 'street-end-bed');
+}
 
 // A low stone course follows the stepped edge. Each tree stands on the same
 // turf as the flowers, with the buried base reaching below the sloping meadow.
@@ -55,8 +112,10 @@ function bed(parent: Group, seed: number, width: number, depth: number, lift: nu
 export function streetOrchard(parent: Group, seed: number, lane: number, start: number, occupied: boolean) {
   const garden = group(parent, avenueOffset(lane), avenueHeight(lane), lane - start);
   garden.name = 'street-orchard';
-  const random = brush(seed ^ Math.imul(lane, 0x45d9f3b));
+  const stamp = seed ^ Math.imul(lane, 0x45d9f3b);
+  const random = brush(stamp);
   if (occupied) {
+    const planting = brush(stamp ^ plantingSalt);
     // Keep tall crowns outside the camera sweep back down the avenue.
     // The verge at the fork can still carry low flower beds.
     flowerFields(parent, seed, lane, start, true);
@@ -64,26 +123,17 @@ export function streetOrchard(parent: Group, seed: number, lane: number, start: 
       const z = side * laneSpacing * .32;
       const bank = group(garden, avenue + 8.3 + avenueOffset(lane + z) - avenueOffset(lane), 0, z);
       bank.rotation.y = -Math.PI / 2;
-      bed(bank, seed ^ lane * side, 3.7, 3.8, .34 + random() * .46, side < 0);
+      bed(bank, seed ^ lane * side, 3.7, 3.8, .34 + random() * .46, planting() < .5);
     }
     return;
   }
-  // Only the vacant strip between surveyed rows can carry an orchard.
-  // Stagger the retaining walls and leave a verge between them and the avenue.
-  for (let i = 0; i < 5; i++) {
-    const terrace = group(garden, -5.6 - i * 5.4, 0, (random() - .5) * 2);
-    const lift = .46 + Math.sin(i * .8) * .86;
-    bed(terrace, Math.floor(random() * 0x100000000), 4.92, 4.4, lift, i % 3 === 0);
-    const upper = group(terrace, 0, 0, -3.26);
-    bed(upper, Math.floor(random() * 0x100000000), 4.92, 1.46, lift + .64, i % 3 === 1);
-  }
+  // Two offset terraces share the vacant strip between surveyed rows.
+  plantedWall(group(garden, -16, 0, 1.8), Math.floor(random() * 0x100000000), 8, .71);
+  plantedWall(group(garden, -17.5, 0, -1.3), Math.floor(random() * 0x100000000), 7, 1.58);
 }
 
 // Long approaches between surveyed streets have no addresses here. Plant
 // the verge without creating a building, agent, graph edge or destination.
-const block = new BoxGeometry();
-const sprig = new IcosahedronGeometry(1);
-block.userData.shared = sprig.userData.shared = true;
 export function flowerFields(parent: Group, seed: number, lane: number, start: number, eastOnly = false) {
   const random = brush(seed ^ Math.imul(lane, 0x71c3));
   const flowers = ['#f28cab', '#ffbb52', '#efe3bc', '#c498ee'];

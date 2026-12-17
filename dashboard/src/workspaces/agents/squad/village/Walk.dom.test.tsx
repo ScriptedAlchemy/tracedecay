@@ -113,6 +113,15 @@ it('switches between the harbor and overlook without moving and returns to the s
   expect(props.exit).toHaveBeenCalledOnce();
 });
 
+it('ignores a held Escape that reaches the walk after an inner panel closed', () => {
+  const { region, props } = mount();
+  region.focus();
+  fireEvent.keyDown(region, { key: 'Escape', repeat: true });
+  expect(props.exit).not.toHaveBeenCalled();
+  fireEvent.keyDown(region, { key: 'Escape' });
+  expect(props.exit).toHaveBeenCalledOnce();
+});
+
 it('clears the viewpoint handler when refreshed streets become unavailable', () => {
   const { region, bookmark, graphics, frames, props, rerender } = mount();
   fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));

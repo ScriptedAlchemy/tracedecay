@@ -304,6 +304,10 @@ it('pans along the street with the player visible while a departing address lose
     street.focus(center, lane.key);
     expect(scene.getObjectByName(lane.key)?.getObjectByName('mill')).toBeDefined();
     expect(scene.getObjectByName('directory-sign-' + lane.key)).toBeUndefined();
+    street.focus(center, '');
+    expect(scene.getObjectByName(lane.key)).toBeUndefined();
+    street.focus(center, lane.key);
+    expect(scene.getObjectByName(lane.key)?.getObjectByName('mill')).toBeDefined();
     street.update([...sites, lane], []);
     street.focus(center, sites[0]!.key);
     expect(scene.getObjectByName(lane.key)).toBeUndefined();
@@ -503,6 +507,61 @@ it('retains each street roof and the shared furnished bays from walking to remot
     streets.release();
     kit.close();
     dispose(house);
+    dispose(scene);
+  }
+});
+
+it('checks only nearby rows and mounted doors when a walker crosses a cell in a large registry', () => {
+  vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
+  const projects = Array.from({ length: 1200 }, (_, i) =>
+    ({ id: 'project-' + String(i).padStart(4, '0'), label: 'Project ' + i, group: 'Team' }));
+  const plain = districtPlaces(projects).map((site, i) =>
+    i < surveySize ? { ...site, z: site.z - 70, lane: site.lane - 70 } : site);
+  expect(plain[0]!.z).toBeLessThan(-23);
+  const keys = new Set(plain.map(site => site.key));
+  // Count every read of a plot's position. Each distance check reads it once.
+  let reads = 0;
+  const sites = plain.map(({ x, ...site }) =>
+    Object.defineProperty(site, 'x', { enumerable: true, get: () => (reads++, x) }) as typeof plain[0]);
+  const scene = new T.Scene();
+  const street = coastalStreets(scene, 17, new T.MeshBasicMaterial());
+  const mounted = () => new Set(scene.children.map(child => child.name).filter(name => keys.has(name)));
+  try {
+    street.update(sites, []);
+    const first = plain[0]!, last = plain.at(-1)!, middle = plain[600]!;
+    const steps: [T.Vector3, { center: T.Vector3; radius: number }?][] = [
+      ...[0, 2, 4, 6].map(dx => [new T.Vector3(first.x - dx, first.y, first.z)] as [T.Vector3]),
+      [new T.Vector3(first.x, first.y, first.z + 22.5)],
+      [new T.Vector3(last.x, last.y, last.z)],
+      [new T.Vector3(last.x, last.y, last.z), { center: new T.Vector3(middle.x, middle.y, middle.z), radius: 18 }],
+      [new T.Vector3(last.x, last.y, last.z), { center: new T.Vector3(first.x, first.y, first.z), radius: 18 }],
+      [new T.Vector3(last.x - 2, last.y, last.z)],
+    ];
+    for (const [at, overview] of steps) {
+      reads = 0;
+      street.focus(at, first.key, overview);
+      expect(reads).toBeLessThan(100);
+      const homes = mounted();
+      for (const site of plain) {
+        const range = Math.hypot(at.x - site.x, at.z - site.z);
+        const mapped = !!overview && Math.hypot(overview.center.x - site.x, overview.center.z - site.z) <= overview.radius + 5;
+        if (range < 23 || mapped) expect(homes.has(site.key)).toBe(true);
+        if (range > 31 && !mapped) expect(homes.has(site.key)).toBe(false);
+      }
+      expect(homes.size).toBeGreaterThan(0);
+    }
+    const at = new T.Vector3(last.x, last.y, last.z);
+    const previous = scene.getObjectByName(last.key);
+    expect(previous).toBeDefined();
+    const moved = { ...last, z: first.z, lane: first.lane };
+    street.update([...sites.slice(0, -1), moved], []);
+    street.focus(at, last.key);
+    expect(scene.getObjectByName(last.key)).toBeUndefined();
+    street.focus(new T.Vector3(moved.x, moved.y, moved.z), last.key);
+    expect(scene.getObjectByName(last.key)?.position.z).toBeCloseTo(moved.z + moved.side * 2.04);
+    expect(scene.getObjectByName(last.key)).not.toBe(previous);
+  } finally {
+    street.release();
     dispose(scene);
   }
 });

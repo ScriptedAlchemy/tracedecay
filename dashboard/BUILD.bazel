@@ -34,14 +34,23 @@ copy_to_bin(
     ),
 )
 
-vitest_bin.vitest_test(
+_UNIT_SHARDS = 4
+
+[
+    vitest_bin.vitest_test(
+        name = "unit_test_%d" % shard,
+        data = [":dashboard_sources", ":node_modules"],
+        args = ["run", "--maxWorkers=2", "--shard=%d/%d" % (shard, _UNIT_SHARDS)],
+        chdir = package_name(),
+        exec_properties = {"cpu_count": "4"},
+        tags = ["cpu:4"],
+    )
+    for shard in range(1, _UNIT_SHARDS + 1)
+]
+
+test_suite(
     name = "unit_test",
-    data = [":dashboard_sources", ":node_modules"],
-    # Leave CPU capacity for transforms and the coordinator beside the workers.
-    args = ["run", "--maxWorkers=2"],
-    chdir = package_name(),
-    exec_properties = {"cpu_count": "4"},
-    tags = ["cpu:4"],
+    tests = [":unit_test_%d" % shard for shard in range(1, _UNIT_SHARDS + 1)],
 )
 
 tsc_bin.tsc_binary(
