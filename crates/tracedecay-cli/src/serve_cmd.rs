@@ -162,18 +162,18 @@ fn proxy_serve_handshake(
         !ambient_discovery && TraceDecay::is_initialized_in_profile(profile, &resolved_path);
     // `serve` is a database-free proxy. It may consult only an already-pinned
     // in-memory snapshot.
-    // A never-opened project has no pinned snapshot, so `cached_sync_config`
+    // A never-opened project has no pinned snapshot, so the cache lookup
     // fails. Follow the schema default (auto-init enabled) in that case rather
     // than failing closed: otherwise a discovery-mode client sitting in an
     // unindexed git worktree would surrender routing to MCP initialize roots
     // (or the daemon's own cwd) instead of initializing the client's cwd. This
-    // mirrors the same default fallback in `resolve_daemon_initialize_route`.
+    // mirrors the same default fallback in resolve_daemon_initialize_route.
     let auto_init_root = (!ambient_discovery
         && !initialized
-        && tracedecay_project::config::cached_sync_config(profile.data_dir(), &resolved_path)
+        && tracedecay_project::config::cached_runtime_configuration(profile.data_dir(), &resolved_path)
             .map_or_else(
                 |_| tracedecay_configuration::SyncConfig::default().auto_init,
-                |config| config.auto_init,
+                |configuration| configuration.config().sync.auto_init,
             ))
     .then(|| tracedecay_runtime_core::worktree::git_worktree_root(&resolved_path))
     .flatten()
@@ -188,8 +188,8 @@ fn proxy_serve_handshake(
         .and_then(|project_path| serve_scope_prefix(original_cwd, project_path));
     let telemetry_timings = timings
         || project_path.as_deref().is_some_and(|path| {
-            tracedecay_project::config::cached_telemetry_config(profile.data_dir(), path)
-                .is_ok_and(|telemetry| telemetry.timings)
+            tracedecay_project::config::cached_runtime_configuration(profile.data_dir(), path)
+                .is_ok_and(|configuration| configuration.config().telemetry.timings)
         });
     let mut handshake = tracedecay::daemon::handshake_for_current_client(
         profile,
