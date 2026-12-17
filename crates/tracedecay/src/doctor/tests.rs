@@ -15,7 +15,7 @@ fn capture_health_checks_profile_without_a_project_and_only_the_selected_project
         .join("codex");
     let check = || {
         let mut dc = DoctorCounters::quiet();
-        check_persisted_state(&mut dc, &profile, project.path());
+        assert!(check_persisted_state(&mut dc, &profile, project.path()).is_empty());
         dc
     };
     assert_eq!(check().checks, Vec::<agents::DoctorCheckV1>::new());
@@ -53,8 +53,40 @@ fn capture_health_checks_profile_without_a_project_and_only_the_selected_project
     assert!(dc.checks[1].message.contains(&ledger.display().to_string()));
     let elsewhere = tempfile::tempdir().unwrap();
     let mut other = DoctorCounters::quiet();
-    check_persisted_state(&mut other, &profile, elsewhere.path());
+    assert!(check_persisted_state(&mut other, &profile, elsewhere.path()).is_empty());
     assert_eq!(doctor_result(&other, false), DoctorCompletion::Issues(1));
+}
+
+#[test]
+fn capture_health_reports_pre_log_ledgers_only_without_a_daemon_census() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = tracedecay_runtime_core::config::ProfileRoot::new(temp.path());
+    let project = tempfile::tempdir().unwrap();
+    let codex = profile
+        .data_dir()
+        .join(PROFILE_HOOK_ADMISSIONS_DIR)
+        .join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(codex.join("admissions.v1.bin"), b"TDL1").unwrap();
+    std::fs::write(codex.join("admission-work-completions.v1.json"), b"[]").unwrap();
+
+    let mut dc = DoctorCounters::quiet();
+    let ledgers = check_persisted_state(&mut dc, &profile, project.path());
+    assert_eq!(ledgers, [codex.clone()]);
+    report_offline_hook_resets(&mut dc, true, &ledgers);
+    assert!(dc.checks.is_empty());
+
+    report_offline_hook_resets(&mut dc, false, &ledgers);
+    assert_eq!(
+        doctor_result(&dc, false),
+        DoctorCompletion::PendingOperatorAction
+    );
+    assert_eq!(dc.checks.len(), 1);
+    let message = &dc.checks[0].message;
+    assert!(message.contains(&codex.display().to_string()));
+    assert!(message.contains("tracedecay doctor"));
+    assert!(!message.contains(LOG_FILE));
+    assert_eq!(std::fs::read_dir(&codex).unwrap().count(), 2);
 }
 
 #[cfg(unix)]
@@ -65,7 +97,7 @@ fn capture_health_refuses_a_linked_admission_directory() {
     let directory = temp.path().join(PROFILE_HOOK_ADMISSIONS_DIR);
     std::os::unix::fs::symlink(other.path(), &directory).unwrap();
     let mut dc = DoctorCounters::quiet();
-    check_hook_admission_logs(&mut dc, &directory);
+    check_hook_admission_logs(&mut dc, &directory, &mut Vec::new());
     assert_eq!(doctor_result(&dc, false), DoctorCompletion::Issues(1));
     assert!(
         dc.checks[0]

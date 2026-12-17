@@ -95,11 +95,14 @@ pub async fn run_doctor(
     );
 
     dc.replay_from(join_doctor_check(independent.daemon_service).await?);
-    let (reset_counters, mut pending_reset) = join_doctor_check(independent.reset_stores).await?;
+    let (reset_counters, census_read) = join_doctor_check(independent.reset_stores).await?;
+    let mut pending_reset = reset_counters.pending_actions > 0;
     dc.replay_from(reset_counters);
 
     dc.section("Current project");
-    dc.replay_from(join_doctor_check(independent.project_files).await?);
+    let (files, pre_log_ledgers) = join_doctor_check(independent.project_files).await?;
+    dc.replay_from(files);
+    report_offline_hook_resets(&mut dc, census_read, &pre_log_ledgers);
     let daemon_status = join_doctor_check(independent.daemon_status).await?;
     let daemon_findings = render_current_project_daemon_status(
         &mut dc,
@@ -124,7 +127,7 @@ pub async fn run_doctor(
 struct IndependentDoctorChecks {
     daemon_service: DoctorCheck<DoctorCounters>,
     reset_stores: DoctorCheck<(DoctorCounters, bool)>,
-    project_files: DoctorCheck<DoctorCounters>,
+    project_files: DoctorCheck<(DoctorCounters, Vec<PathBuf>)>,
     daemon_status:
         DoctorCheck<Option<tracedecay_domain::errors::Result<Option<serde_json::Value>>>>,
     watcher: DoctorCheck<DoctorCounters>,
@@ -158,15 +161,16 @@ fn launch_independent_doctor_checks(
         }),
         reset_stores: spawn_doctor_check(move || {
             let mut counters = DoctorCounters::quiet();
-            let pending =
+            let census_read =
                 check_reset_required_stores(&mut counters, &profile_for_reset, &version_for_reset);
-            (counters, pending)
+            (counters, census_read)
         }),
         project_files: spawn_doctor_check(move || {
-            collect_quiet(|dc| {
-                check_inert_project_config(dc, &project_for_files);
-                check_persisted_state(dc, &profile_for_files, &project_for_files);
-            })
+            let mut counters = DoctorCounters::quiet();
+            check_inert_project_config(&mut counters, &project_for_files);
+            let pre_log_ledgers =
+                check_persisted_state(&mut counters, &profile_for_files, &project_for_files);
+            (counters, pre_log_ledgers)
         }),
         daemon_status: spawn_doctor_task(async move {
             if daemon_listening {
@@ -389,9 +393,8 @@ const DAEMON_UNAVAILABLE_STATEMENT: &str = "daemon_unavailable: no TraceDecay da
      binary-local checks ran. Pending operator action: start the daemon (`tracedecay daemon \
      start` for the managed service, or `tracedecay daemon run`), then re-run `tracedecay doctor`";
 
-/// Lists every registered store the daemon serves in its typed
-/// reset-required state, each with the exact reset command. Returns whether
-/// any reset is pending.
+/// Reports each required reset and its command. Returns whether the daemon
+/// supplied its reset census, including an empty one.
 fn check_reset_required_stores(
     dc: &mut DoctorCounters,
     profile: &tracedecay_runtime_core::config::ProfileRoot,
@@ -411,7 +414,7 @@ fn check_reset_required_stores(
                     store.store, store.reason, store.remedy
                 ));
             }
-            !stores.is_empty()
+            true
         }
         Err(error) => {
             dc.warn(&format!(
@@ -1154,27 +1157,56 @@ fn check_persisted_state(
     dc: &mut DoctorCounters,
     profile: &tracedecay_runtime_core::config::ProfileRoot,
     project_path: &Path,
-) {
-    check_hook_admission_logs(dc, &profile.data_dir().join(PROFILE_HOOK_ADMISSIONS_DIR));
+) -> Vec<PathBuf> {
+    let mut pre_log_ledgers = Vec::new();
+    check_hook_admission_logs(
+        dc,
+        &profile.data_dir().join(PROFILE_HOOK_ADMISSIONS_DIR),
+        &mut pre_log_ledgers,
+    );
     let root = profile.discover_project_root(project_path);
     let layout = match tracedecay_runtime_core::storage::resolve_persisted_layout(
         root.as_deref().unwrap_or(project_path),
         profile.data_dir(),
     ) {
         Ok(Some(layout)) => layout,
-        Ok(None) => return,
+        Ok(None) => return pre_log_ledgers,
         Err(error) => {
             dc.warn(&format!("Could not locate the project's hook admission logs. Check the project identity and retry. {error}"));
-            return;
+            return pre_log_ledgers;
         }
     };
-    check_hook_admission_logs(dc, &layout.data_root.join(PROJECT_HOOK_ADMISSIONS_DIR));
+    check_hook_admission_logs(
+        dc,
+        &layout.data_root.join(PROJECT_HOOK_ADMISSIONS_DIR),
+        &mut pre_log_ledgers,
+    );
     if let Some(failure) = legacy_pr_artifacts_finding(&layout.data_root) {
         dc.fail(&failure);
     }
+    pre_log_ledgers
 }
 
-fn check_hook_admission_logs(dc: &mut DoctorCounters, directory: &Path) {
+fn report_offline_hook_resets(dc: &mut DoctorCounters, census_read: bool, ledgers: &[PathBuf]) {
+    // A live census already reports the remedy once per affected store.
+    if census_read || ledgers.is_empty() {
+        return;
+    }
+    let locations = ledgers
+        .iter()
+        .map(|root| root.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    dc.pending(&format!(
+        "Hook capture is blocked by an unsupported admission format at {locations}. Start the daemon if needed and rerun `tracedecay doctor` to review the required resets."
+    ));
+}
+
+fn check_hook_admission_logs(
+    dc: &mut DoctorCounters,
+    directory: &Path,
+    pre_log_ledgers: &mut Vec<PathBuf>,
+) {
     match std::fs::symlink_metadata(directory) {
         Ok(metadata) if metadata.is_dir() => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -1191,6 +1223,10 @@ fn check_hook_admission_logs(dc: &mut DoctorCounters, directory: &Path) {
         let Err(error) = HookAdmissionLedgerV1::inspect_log(&root) else {
             continue;
         };
+        if error == HookAdmissionLedgerError::ResetRequired {
+            pre_log_ledgers.push(root);
+            continue;
+        }
         let path = root.join(LOG_FILE);
         let message = format!(
             "{} hook capture at {}. {error}.",
