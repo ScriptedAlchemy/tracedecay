@@ -6,6 +6,7 @@ pub mod client;
 mod observe;
 pub mod operations;
 pub mod protocol;
+#[cfg(feature = "remote-brain")]
 pub mod remote_client;
 mod request_control;
 mod semantic;
