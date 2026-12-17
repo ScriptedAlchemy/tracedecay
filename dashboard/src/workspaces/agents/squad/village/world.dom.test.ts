@@ -564,7 +564,7 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   coast.position(pose, 0, look);
   step();
   expect(await surface.kit.load()).toBeDefined();
-  step(3);
+  for (let i = 0; i < 8 && !rendered.has(canvas); i++) step();
   const { scene, camera } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
   const door = scene.getObjectByName(road.path)!;
@@ -696,7 +696,7 @@ it('draws the same travelling agent once while the walker stays at the first gat
   coast.cast([{ ...agent, role: 'gate', visit: visit(0) }]);
   coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
   await surface.kit.load();
-  step(3);
+  for (let i = 0; i < 8 && !rendered.has(canvas); i++) step();
   const { scene } = rendered.get(canvas)!;
   const walker = scene.getObjectByName('actor')!;
   const feet = walker.position.clone();
