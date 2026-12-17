@@ -244,8 +244,8 @@ mod runtime_configuration_cutover {
     use tracedecay_domain::{AccessPolicyDigest, ActorId, LocatorDigest, ProjectId, UtcMicros};
 
     use crate::config::{
-        RuntimeConfigurationCache, cached_runtime_configuration, cached_sync_config,
-        cached_telemetry_config, runtime_configuration_cache, runtime_configuration_for_layout,
+        RuntimeConfigurationCache, cached_runtime_configuration, runtime_configuration_cache,
+        runtime_configuration_for_layout,
     };
     use crate::test_support::host_admission::HostAdmissionTestRuntimeV1;
     use tracedecay_configuration::{
@@ -614,14 +614,18 @@ mod runtime_configuration_cutover {
         .expect("write conflicting legacy input");
 
         assert!(
-            cached_telemetry_config(profile.path(), root.path())
+            cached_runtime_configuration(profile.path(), root.path())
                 .expect("cache lookup")
+                .config()
+                .telemetry
                 .timings,
             "hook-safe telemetry lookup must use the published snapshot"
         );
         assert!(
-            cached_sync_config(profile.path(), root.path())
+            cached_runtime_configuration(profile.path(), root.path())
                 .expect("cache lookup")
+                .config()
+                .sync
                 .auto_watch,
             "hook-safe sync lookup must use the published snapshot"
         );
