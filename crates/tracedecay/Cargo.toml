@@ -270,7 +270,7 @@ criterion = { workspace = true, features = ["async_tokio"] }
 # sleeps.
 tokio = { workspace = true, features = ["full", "test-util"] }
 jsonschema = { version = "0.58.6", default-features = false }
-tracedecay-sdk = { path = "../tracedecay-sdk" }
+tracedecay-sdk = { path = "../tracedecay-sdk", features = ["remote-brain"] }
 tracedecay-tokenizer = { path = "../tracedecay-tokenizer" }
 tracedecay-capture = { path = "../tracedecay-capture" }
 # Production forwards `lite`/`medium` through the `production` feature.
