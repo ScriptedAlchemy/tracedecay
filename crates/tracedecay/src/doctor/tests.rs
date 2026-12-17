@@ -79,7 +79,7 @@ fn capture_health_reports_pre_log_ledgers_missing_from_the_daemon_census() {
         &[ResettableStoreV1::ProfileHookAdmissions],
         &ledgers,
     );
-    assert!(dc.checks.is_empty());
+    assert_eq!(dc.checks, Vec::<agents::DoctorCheckV1>::new());
 
     report_unlisted_hook_resets(&mut dc, &[], &ledgers);
     assert_eq!(
@@ -118,7 +118,7 @@ fn offline_capture_health_matches_the_daemon_for_retired_hosts() {
             .collect::<Vec<_>>(),
         daemon
     );
-    assert!(dc.checks.is_empty());
+    assert_eq!(dc.checks, Vec::<agents::DoctorCheckV1>::new());
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn capture_health_only_suppresses_resets_for_the_reported_scope() {
     });
     let mut covered = DoctorCounters::quiet();
     report_unlisted_hook_resets(&mut covered, &reported, &ledgers);
-    assert!(covered.checks.is_empty());
+    assert_eq!(covered.checks, Vec::<agents::DoctorCheckV1>::new());
 }
 
 #[cfg(unix)]
