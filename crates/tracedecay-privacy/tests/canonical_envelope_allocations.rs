@@ -1,5 +1,3 @@
-// Its own test binary, not a capture_suite module: the counting
-// #[global_allocator] below is binary-global.
 //! Finishing a canonical envelope must cost one structural conversion, not an
 //! encode-to-bytes plus a decode of those bytes. A counting allocator measures
 //! the finishing step alone: the native record is decoded and the envelope is
@@ -13,15 +11,15 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
-use tracedecay_capture::{
-    MAX_OBSERVATION_RECORD_BYTES, ObservationRecordParseErrorV1,
-    normalize_prepared_observation_record_v1, parse_normalized_observation_record_v1,
-    prepare_observation_record_v1,
-};
 use tracedecay_domain::{
     CanonicalMessageRoleV1, CanonicalObservationEnvelopeV1, CanonicalObservationEvidenceV1,
     CanonicalObservationFactV1, CanonicalObservationRelationsV1, ObservationId,
     ObservationOrderingDomainV1, ObservationSourceRangeV1, ProviderId, SessionId,
+};
+use tracedecay_privacy::{
+    MAX_OBSERVATION_RECORD_BYTES, ObservationRecordParseErrorV1,
+    normalize_prepared_observation_record_v1, parse_normalized_observation_record_v1,
+    prepare_observation_record_v1,
 };
 
 struct CountingAllocator;
