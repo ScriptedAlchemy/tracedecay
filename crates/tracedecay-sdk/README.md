@@ -44,6 +44,8 @@ let history = client.execute_with_options::<ApplicationWorkflows>(
 # Ok::<(), tracedecay_sdk::client::ClientError>(())
 ```
 
+The local lifecycle client is the default build. The mounted Remote Brain authority client is opt-in with `features = ["remote-brain"]`, which keeps hosts such as the Node binding from carrying authority-only protocol code.
+
 Every generated callable comes from a canonical executable binding, including
 its request/result schemas, route, effect, idempotency, cancellation, and
 deadline contract. `operations::UNAVAILABLE_OPERATIONS` is generated from the
