@@ -526,7 +526,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const rootFiles = filesByActor.get(root);
   // The display ID includes the environment and registered path. Only T3 can
   // attest to the physical checkout, including when that path is an alias.
-  const identity = checkout && rootFiles?.some(file => file.checkoutId === checkout.id) && source.readCheckoutIdentity
+  // Navigation needs the current identity before the first file observation.
+  const identity = checkout && source.readCheckoutIdentity
     ? yield* source.readCheckoutIdentity(revision).pipe(
       Effect.map(Option.some),
       Effect.catch(error => error.reason === 'unavailable' || error.reason === 'undeclared'

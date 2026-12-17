@@ -235,6 +235,63 @@ it('reopens the mounted walk at the new root when the same thread changes checko
     'value', JSON.stringify(['path', 'next', 'current.ts']));
 });
 
+it.each(['same checkout', 'different actor', 'different digest', 'withheld digest'] as const)(
+  'handles a file-change refresh during a held approach with %s', async change => {
+    const { checkout: original, files, ...actor } = active;
+    const checkout = { ...original!, digest: 'a'.repeat(64) };
+    const before = { ...actor, checkout };
+    const after = {
+      ...before,
+      checkout: change === 'different digest' ? { ...checkout, digest: 'b'.repeat(64) }
+        : change === 'withheld digest' ? original! : { ...checkout },
+      id: change === 'different actor' ? 'replacement' : before.id,
+      threadId: change === 'different actor' ? 'replacement-thread' : before.threadId,
+      files: [{ ...files![0]!, path: 'src/index.ts', status: 'running' as const }],
+    };
+    const entries = [{ ...entry('app', true), parcel: 0 }, { ...entry('src', true), parcel: 1 }];
+    let page = projectMap(entries);
+    const readMap = vi.fn(async (_query: MapQuery, _signal: AbortSignal) => page);
+    const readGraph = vi.fn(async (query: GraphQuery) => streetGraph(query));
+    const viewFor = (actor: Actor) => squad({ startOnFoot: true, currentActorId: actor.id, readMap, readGraph },
+      { ...live, actors: [actor] });
+    const view = render(viewFor(before));
+    const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    const ui = within(walk);
+    await ui.findByRole('option', { name: 'src' });
+    await waitFor(() => expect(readGraph).toHaveBeenCalledTimes(1));
+    const road = chooseFootpath(walk, 'src');
+    expect(document.activeElement).toBe(walk);
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    runFrames(3);
+    expect(walk.dataset.zone).toBe('Approach');
+    expect(walk.dataset.road).toBe(road);
+
+    page = { ...projectMap(entries), observedAt: 2 };
+    if (change === 'different actor') page = projectMap([entry('replacement.ts')]);
+    view.rerender(viewFor(after));
+    expect(readMap.mock.calls[0]![1].aborted).toBe(true);
+    if (change !== 'same checkout') {
+      expect(walk.dataset.zone).toBe('Market square');
+      expect(walk.dataset.road).toBe('hall');
+      expect(ui.queryByRole('option', { name: 'src' })).toBeNull();
+    }
+
+    await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+    if (change !== 'different actor') await waitFor(() => expect(readGraph).toHaveBeenCalledTimes(2));
+    expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', '']);
+    runFrames(250);
+    fireEvent.keyUp(walk, { key: 'ArrowUp' });
+    if (change === 'same checkout') {
+      expect(readGraph.mock.calls.map(([query]) => query.paths)).toEqual([['app', 'src'], ['app', 'src']]);
+      expect(walk.dataset.road).toBe(road);
+      expect(walk.dataset.zone).toBe('Gate');
+    } else {
+      expect(walk.dataset.road).toBe('hall');
+      expect(walk.dataset.zone).toBe('Market square');
+    }
+  },
+);
+
 it('keeps the new checkout on the coast when an aborted survey resolves late', async () => {
   let finishFirst!: (value: RepositorySurvey) => void;
   const pending = new Promise<RepositorySurvey>(resolve => { finishFirst = resolve; });

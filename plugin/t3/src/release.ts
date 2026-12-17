@@ -33,7 +33,7 @@ declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
-    localId: 'project', version: 16, evidence: { version: '2' },
+    localId: 'project', version: 17, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
