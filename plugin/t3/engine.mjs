@@ -890,7 +890,7 @@ export function createReader(project, addon) {
   return boundReader(project, addon ? require(addon) : loadStagedEngine());
 }
 
-function boundReader({ workspaceRoot, projectId }, api) {
+function boundReader({ workspaceRoot, projectId }, api, selection) {
   verifyEngineAddon(api);
   const { CodeEngine, catalog, rankBatch } = api;
   let languages, placePage;
@@ -900,7 +900,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
   const { signal } = stop;
   const lookup = path => repository(path, signal).catch(() => null);
   const folder = folderBinding(workspaceRoot);
-  const binding = lookup(workspaceRoot);
+  const binding = selection ? Promise.resolve(selection) : lookup(workspaceRoot);
   const generations = new Map();
   function clearGeneration(root) {
     const retained = generations.get(root);
@@ -1009,7 +1009,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
       clearGeneration(root);
       return null;
     }
-    const checkout = await boundCheckout();
+    const checkout = selection ?? await boundCheckout();
     if (!checkout || checkout.root.length > 4096) return unavailable;
     let result;
     let stillBound;
@@ -1300,12 +1300,38 @@ async function serve() {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let reader, api, project;
   const repositories = new Map();
+  const stop = new AbortController();
   function shutdown() {
+    stop.abort();
     lines.close();
     process.stdin.destroy();
     reader?.close();
-    for (const entry of repositories.values()) entry.close();
+    for (const entry of repositories.values()) entry.reader.close();
     repositories.clear();
+  }
+  async function query({ repositoryRoot: root, worktreePath, input }) {
+    if (root === undefined) return reader.query(worktreePath, input);
+
+    // Only the host envelope authorizes a fresh selection. This replaces the
+    // reader's initial checkout lookup. Its final check stays pinned.
+    const checkout = await repository(root, stop.signal).catch(() => null);
+    let entry = repositories.get(root);
+    repositories.delete(root);
+    if (entry && !sameCheckout(entry.checkout, checkout)) {
+      entry.reader.close();
+      entry = undefined;
+    }
+    if (!checkout) return unavailable;
+    if (!entry) {
+      if (repositories.size >= 2) {
+        const oldest = repositories.keys().next().value;
+        repositories.get(oldest).reader.close();
+        repositories.delete(oldest);
+      }
+      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, checkout) };
+    }
+    repositories.set(root, entry);
+    return entry.reader.query(null, input);
   }
   process.once('SIGTERM', shutdown);
   try {
@@ -1318,23 +1344,7 @@ async function serve() {
         reader = boundReader(project, api);
         continue;
       }
-      // Only the host can select a registered repository on the envelope.
-      let selected = reader;
-      const root = frame.repositoryRoot;
-      if (root !== undefined && root !== project.workspaceRoot) {
-        selected = repositories.get(root);
-        if (!selected) {
-          if (repositories.size >= 2) {
-            const oldest = repositories.keys().next().value;
-            repositories.get(oldest).close();
-            repositories.delete(oldest);
-          }
-          selected = boundReader({ ...project, workspaceRoot: root }, api);
-        }
-        repositories.delete(root);
-        repositories.set(root, selected);
-      }
-      const value = await selected.query(root === undefined ? frame.worktreePath : null, frame.input).catch(() => ({ state: 'unavailable' }));
+      const value = await query(frame).catch(() => unavailable);
       const reply = JSON.stringify({ id: frame.id, value });
       process.stdout.write((Buffer.byteLength(reply) <= frameBytes ? reply :
         JSON.stringify({ id: frame.id, value: unavailable })) + '\n');
