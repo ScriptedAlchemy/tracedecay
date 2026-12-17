@@ -401,6 +401,10 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes };
 }
 
+function directoryRevision(ordered, parcels) {
+  return digest(JSON.stringify(ordered.map(({ path, folder }) => [path, folder, parcels?.get(path)])));
+}
+
 function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, parcels) {
   const children = new Map();
   const files = [];
@@ -462,7 +466,10 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   const largest = !offset ? ordered.filter(child => child.folder)
     .sort((a, b) => b.files - a.files).slice(0, 6)
     .map(child => ({ ...entry(child), ordinal: ordered.indexOf(child) })) : [];
-  return { partial, count, total: ordered.length, largest, entries: ordered.slice(offset, offset + 12).map(entry) };
+  return {
+    partial, count, total: ordered.length, largest, directoryRevision: directoryRevision(ordered, parcels),
+    entries: ordered.slice(offset, offset + 12).map(entry),
+  };
 }
 
 // A directory census uses Git's index and visible paths, independent of the
@@ -591,7 +598,7 @@ async function survey(
     behind: null,
     ...delta.get(row.name),
   }));
-  let entries = [], largest = [];
+  let entries = [], largest = [], revision;
   const changes = [];
   let total = visible.length;
   let count = 0;
@@ -655,7 +662,7 @@ async function survey(
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, land.parcels);
     if (!page) return unavailable;
     partial ||= page.partial;
-    ({ count, total, largest, entries } = page);
+    ({ count, total, largest, entries, directoryRevision: revision } = page);
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
@@ -681,6 +688,7 @@ async function survey(
     entries,
     count,
     total,
+    ...(revision !== undefined && { directoryRevision: revision }),
     changes,
     partial,
     observedAt: Date.now(),
@@ -873,6 +881,7 @@ async function workspacePage(root, identity, query, signal) {
   return {
     source: 'workspace', checkoutId: digest(JSON.stringify([environmentId, root])), branch: null, head: null,
     baseline: null, shallow: false, partial: true, observedAt: Date.now(), tips: [], largest: [], changes: [],
+    ...(!needle && !filesOnly && { directoryRevision: directoryRevision(children) }),
     count: children.length, total: children.length, entries: children.slice(offset, offset + 12),
   };
 }

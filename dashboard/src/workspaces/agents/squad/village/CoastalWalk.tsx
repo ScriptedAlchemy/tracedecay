@@ -570,12 +570,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       <button type="submit">Walk to file</button>
     </form>
   </details>;
+  const lastStreetOffset = Math.floor(((value?.total ?? 0) - 1) / surveySize) * surveySize;
   const navigation = value ? (
     <nav className="td-coast-pages" aria-label="Repository streets">
       {missedGate && <small role="status">The previous file gate could not be verified.</small>}
       {search}
       <ReviewToggle review={review} />
-      {offset > 0 && <button type="button" onClick={() => travel({ directory, offset: offset - surveySize })}>Previous street</button>}
+      {offset > 0 && <button type="button" onClick={() => travel({ directory,
+        offset: Math.max(0, Math.min(offset - surveySize, lastStreetOffset)) })}>Previous street</button>}
       {offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
       {!entries.length && <small role="status">{offset ? 'This street is no longer available.' : 'No surveyed doors here.'}</small>}
       {!!entries.length && value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}

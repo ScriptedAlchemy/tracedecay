@@ -111,7 +111,7 @@ export type RepositorySurvey = {
   readonly largest: readonly RepositoryEntry[];
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
 } & (
-  | { readonly source?: 'workspace' }
+  | { readonly source?: 'workspace'; readonly directoryRevision?: string }
   | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string; readonly omitted?: number }
 );
 export interface MapQuery {

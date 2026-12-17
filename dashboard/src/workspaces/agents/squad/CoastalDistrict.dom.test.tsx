@@ -485,6 +485,27 @@ it('keeps the entire directory window on one street and preserves addresses on r
   expect(chooseFootpath(walk, 'sample-12.ts')).toBe(keys[11]);
 });
 
+it('steps back from a street past the end of a shrunken directory to its last page', async () => {
+  const paths = Array.from({ length: 25 }, (_, i) => entry('sample-' + (i + 1) + '.ts'));
+  let current = paths;
+  const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(current, offset));
+  render(squad({ readIssues: vi.fn(), readMap }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'sample-1.ts' });
+  fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  await ui.findByRole('option', { name: 'sample-13.ts' });
+  current = paths.slice(0, 5);
+  fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  await ui.findByText('This street is no longer available.');
+  expect(ui.queryByText(/ of 5$/)).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Next street' })).toBeNull();
+  fireEvent.click(ui.getByRole('button', { name: 'Previous street' }));
+  await ui.findByRole('option', { name: 'sample-5.ts' });
+  expect(ui.queryByRole('option', { name: 'sample-6.ts' })).toBeNull();
+  expect(readMap.mock.calls.map(([query]) => query.offset)).toEqual([0, 12, 24, 0]);
+});
+
 it.each([
   { checkoutId: 'other-worktree', branch: 'main' },
   { checkoutId: 'project', branch: 'other-branch' },

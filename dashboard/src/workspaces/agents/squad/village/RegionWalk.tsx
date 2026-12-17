@@ -75,9 +75,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const known = prior.find(street => street.directory === directory && street.offset === offset);
       const addresses = (page: RepositorySurvey) =>
         JSON.stringify(page.entries.map(({ path, folder, parcel }) => [path, folder, parcel]));
-      // A changed directory size can shift a retried offset even at the same HEAD.
-      if (prior.some(street => street.directory === directory && street.survey.total !== survey.total) ||
-          (known && addresses(known.survey) !== addresses(survey))) {
+      // The same HEAD and total can still have different doors on an earlier page.
+      if (prior.some(street => street.directory === directory && (
+        street.survey.total !== survey.total ||
+        (street.survey.source !== 'indexed' && survey.source !== 'indexed' &&
+          street.survey.directoryRevision !== survey.directoryRevision)
+      )) || (known && addresses(known.survey) !== addresses(survey))) {
         invalidate('Directory changed. Re-enter the project to refresh its streets.');
         return;
       }
@@ -86,7 +89,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const row = firstRow + projects.findIndex(place => place.id === project.id);
       const occupied = prior.reduce((count, street) => count + street.sites.length, 0);
       const next = known?.sites.map((site, i) => ({ ...site, region: { project, entry: survey.entries[i]! } })) ?? regionStreet(project, survey.checkoutId, survey.entries, row, projects.length, occupied);
-      if (!next.length) return tell('No surveyed doors here.');
+      if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No surveyed doors here.');
       const occupiedLots = (known ? [] : sites).concat(next);
       if (new Set(occupiedLots.map(s => s.key)).size !== occupiedLots.length ||
           new Set(occupiedLots.map(s => [s.lane, s.x, s.side].join(','))).size !== occupiedLots.length) {
