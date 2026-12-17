@@ -5,6 +5,13 @@ the same operation against separate stores. The portable path must run without
 T3 packages. Starting the hosted remote must require no TraceDecay daemon,
 provider discovery, profile database or hook installation.
 
+The hosted release must not launch a TraceDecay daemon or configure the
+Remote Brain TLS listener. T3 owns hosted transport, pairing, authorization and
+thread history through its feature API. The TraceDecay SDK remote client and the
+standalone daemon listener remain separate capabilities for installed standalone
+callers, so a hosted build can omit them once its native feature selection does
+so without changing the plugin contract.
+
 The [hosted client](src/client.tsx) imports the shared Squad view from the
 TraceDecay workspace. T3 supplies the plugin API and the scoped Effect services.
 The [standalone dashboard](../../docs/dashboard.md) uses the daemon's HTTP
