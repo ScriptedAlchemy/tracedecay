@@ -114,8 +114,8 @@ struct Scope {
     worktree: WorktreeId,
 }
 
-#[derive(Default)]
 struct EngineState {
+    scope: Scope,
     runtime: Option<CodeIndexWorkerRuntimeV1>,
     generation: Option<Generation>,
 }
@@ -123,7 +123,6 @@ struct EngineState {
 impl EngineState {
     fn index(
         &mut self,
-        scope: &Scope,
         files: Vec<SourceFile>,
         commit: Option<CommitId>,
         control: &Control,
@@ -147,7 +146,7 @@ impl EngineState {
         };
         let _entered = runtime.enter();
         let (next, indexed) = build_generation(
-            scope,
+            &self.scope,
             files,
             commit,
             self.generation.as_ref(),
@@ -195,7 +194,6 @@ impl Lifecycle {
 
 #[napi]
 pub struct CodeEngine {
-    scope: Arc<Scope>,
     lifecycle: Mutex<Lifecycle>,
 }
 
@@ -208,14 +206,18 @@ impl CodeEngine {
         let worktree =
             WorktreeId::new(owned_string(worktree_id, MAX_PATH_BYTES)?).map_err(invalid_input)?;
         let repository = canonical_sha256(&("node.project.v1", &project)).map_err(native_error)?;
-        Ok(Self {
-            scope: Arc::new(Scope {
+        let engine = EngineState {
+            scope: Scope {
                 repository: RepositoryId::new(repository.as_str()).map_err(native_error)?,
                 project,
                 worktree,
-            }),
+            },
+            runtime: None,
+            generation: None,
+        };
+        Ok(Self {
             lifecycle: Mutex::new(Lifecycle {
-                engine: Some(Arc::new(Mutex::new(EngineState::default()))),
+                engine: Some(Arc::new(Mutex::new(engine))),
                 active: Weak::new(),
             }),
         })
@@ -345,7 +347,6 @@ impl CodeEngine {
             .transpose()?;
         Ok(AsyncTask::new(IndexJob {
             job,
-            scope: Arc::clone(&self.scope),
             files: source_files(files, retained)?,
             commit,
         }))
@@ -378,7 +379,6 @@ impl Drop for CodeEngine {
 
 pub struct IndexJob {
     job: Job,
-    scope: Arc<Scope>,
     files: Vec<SourceFile>,
     commit: Option<CommitId>,
 }
@@ -389,7 +389,6 @@ impl Task for IndexJob {
 
     fn compute(&mut self) -> Result<Self::Output> {
         self.job.engine.lock().map_err(native_error)?.index(
-            &self.scope,
             std::mem::take(&mut self.files),
             self.commit.take(),
             &self.job.control,

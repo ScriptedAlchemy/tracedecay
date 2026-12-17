@@ -140,6 +140,21 @@ test('admission rejects invalid and oversized source rosters', async t => {
   assert.equal((await engine.impact('src/lib.rs')).selection, 'file');
 });
 
+test('concurrent engines keep identical checkouts scoped to their projects', async t => {
+  const first = new CodeEngine('first', 'checkout');
+  const second = new CodeEngine('second', 'checkout');
+  t.after(() => { first.close(); second.close(); });
+  const file = { path: 'lib.rs', source: 'pub fn target() {}' };
+  const head = 'a'.repeat(40);
+  const [, indexed] = await Promise.all([first.index([file], head), second.index([file], head)]);
+  const [left, right] = await Promise.all([first.facts(), second.facts()]);
+  assert.notEqual(left.symbols[0].id, right.symbols[0].id);
+
+  first.close();
+  assert.deepEqual(await second.facts(), right);
+  assert.equal((await second.impact(file.path, 'target')).generation, indexed.generation);
+});
+
 test('bounded callers follow source order across project identities', async t => {
   const path = 'src/lib.rs';
   const source = [
