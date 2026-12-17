@@ -16,6 +16,16 @@ remote-brain = ["tracedecay-contracts/remote-brain"]
 [lib]
 doctest = false
 
+[[test]]
+name = "remote_client_proxy"
+path = "tests/remote_client_proxy.rs"
+required-features = ["remote-brain"]
+
+[[test]]
+name = "sdk_suite"
+path = "tests/sdk_suite/main.rs"
+required-features = ["remote-brain"]
+
 [dependencies]
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
