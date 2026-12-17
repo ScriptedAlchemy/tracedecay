@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createReader } from '../engine.mjs';
 import { nativeAddon } from './engineResources.mjs';
-import { builtInTour, hasSource, placeProgram, plant, sha256 } from './projectTravelWorld.mjs';
+import { builtInTour, hasSource, placeProgram, plant, sha256, streetLandings, workshopFolders } from './projectTravelWorld.mjs';
 
 const environmentId = 'project-travel-world';
 
@@ -28,7 +28,7 @@ async function world(t, project) {
   git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', project.id]);
   reader = createReader({ projectId: project.id, workspaceRoot: root }, nativeAddon);
   await reader.ready;
-  const survey = directory => reader.query(null, { survey: { environmentId, directory, offset: 0, branches: false } });
+  const survey = (directory, offset = 0) => reader.query(null, { survey: { environmentId, directory, offset, branches: false } });
   const { checkoutId, head } = await survey('');
   assert.equal(head, git(root, ['rev-parse', 'HEAD']));
   const address = { environmentId, checkoutId, head };
@@ -50,7 +50,7 @@ async function world(t, project) {
     } while (offset !== null);
     return placeProgram(pages);
   }
-  return { root, head, graph, program };
+  return { root, head, survey, graph, program };
 }
 
 test('streets without source have no graph, whatever their entries are named', async t => {
@@ -78,6 +78,12 @@ test('streets without source have no graph, whatever their entries are named', a
 });
 
 test('the built-in tour plants destinations whose bytes, definitions and links the engine verifies', async t => {
+  const [origin, , third] = builtInTour.projects;
+  const routes = workshopFolders(builtInTour);
+  assert.deepEqual(routes.get(origin), ['src', 'src/app']);
+  assert.deepEqual(routes.get(third), ['src', 'src/app']);
+  assert.deepEqual(streetLandings(origin.paths, origin.destination.path), []);
+  assert.deepEqual(streetLandings(third.paths, third.destination.path).map(gate => gate.path), ['src/app/file-9.ts']);
   for (const project of builtInTour.projects) {
     const { root, head, graph, program } = await world(t, project);
     for (const [directory, state] of Object.entries(project.graphs ?? {})) {
@@ -103,4 +109,55 @@ test('the built-in tour plants destinations whose bytes, definitions and links t
     assert.equal(file?.digest, sha256(bytes));
     assert.ok(file.definitions.some(row => row.name === destination.definition), destination.definition);
   }
+});
+
+test('custom workshops follow each declared file through its own streets', async t => {
+  const project = (id, path, definition, paths) => ({
+    id, paths: [...paths, path], sources: { [path]: 'export function ' + definition + '() { return 1; }\n' },
+    destination: { path, definition },
+  });
+  const first = project('grove', 'lib/trees/main.ts', 'grow', ['app/other/main.ts']);
+  const third = project('mine', 'src/rock/deep/main.ts', 'cut', [
+    ...Array.from({ length: 24 }, (_, i) => 'src/rock/deep/a' + i + '.ts'),
+    ...Array.from({ length: 12 }, (_, i) => 'pkg' + i + '/main.ts'),
+  ]);
+  const projects = [first, {}, third];
+  const routes = workshopFolders({ projects });
+  assert.deepEqual(routes.get(first), ['lib', 'lib/trees']);
+  assert.deepEqual(routes.get(third), ['src', 'src/rock', 'src/rock/deep']);
+  for (const stop of [first, third]) {
+    const { survey, program } = await world(t, stop);
+    let directory = '';
+    for (const path of [...routes.get(stop), stop.destination.path]) {
+      const landings = streetLandings(stop.paths, path);
+      for (const [i, gate] of landings.entries())
+        assert.equal((await survey(directory, (i + 1) * 12)).entries[0].path, gate.path);
+      const page = await survey(directory, landings.length * 12);
+      assert.ok(page.entries.some(entry => entry.path === path), path);
+      directory = path;
+    }
+    const { path, definition } = stop.destination;
+    const file = (await program(path)).files.find(row => row.path === path);
+    assert.equal(file.digest, sha256(stop.sources[path]));
+    assert.ok(file.definitions.some(row => row.name === definition));
+  }
+  assert.deepEqual([...workshopFolders({ projects: [first, {}, {}] }).keys()], [first]);
+  assert.deepEqual([...workshopFolders({ projects: [{}, {}, third] }).keys()], [third]);
+  assert.equal(workshopFolders({ projects: [{}, {}, {}] }).size, 0);
+});
+
+test('a declared workshop requires a reachable, planted source and a named definition', () => {
+  const [origin] = builtInTour.projects;
+  const { path } = origin.destination;
+  const route = destination => workshopFolders({ projects: [{ ...origin, destination }, {}, {}] });
+  for (const invalid of [null, {}, { path, definition: ' ' }, { path: 7, definition: 'row' }])
+    assert.throws(() => route(invalid), /destination/);
+  assert.throws(() => route({ path: 'src/app/missing.ts', definition: 'row' }), /planted/);
+  assert.throws(() => route({ path: 'src/lib/tree.ts', definition: 'row' }), /source/);
+  assert.throws(() => route({ path: 'src/../main.ts', definition: 'row' }), /path/);
+  const shallow = { ...origin, sources: { 'src/index.ts': 'export function row() {}' },
+    destination: { path: 'src/index.ts', definition: 'row' } };
+  assert.throws(() => workshopFolders({ projects: [shallow, {}, {}] }), /enclosing folders/);
+  assert.throws(() => workshopFolders({ projects: [{}, origin, {}] }), /first and third/);
+  assert.throws(() => workshopFolders({ projects: [{}, {}, {}, origin] }), /first and third/);
 });

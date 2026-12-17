@@ -34,6 +34,58 @@ export const builtInTour = {
   listedOnly: [{ id: 'harbor-retired', label: 'Harbor' }],
 };
 
+export const streetSize = 12;
+const dotted = path => path.split('/').at(-1).startsWith('.');
+
+/** The first street of a directory as the map orders it: folders, then files, hidden names last. */
+export function street(paths, directory) {
+  const prefix = directory ? directory + '/' : '';
+  const children = new Map();
+  for (const path of paths) {
+    if (!path.startsWith(prefix)) continue;
+    const key = prefix + path.slice(prefix.length).split('/', 1)[0];
+    const child = children.get(key) ?? { path: key, folder: key !== path, files: 0 };
+    child.files++;
+    children.set(key, child);
+  }
+  const all = [...children.values()].sort((a, b) =>
+    Number(b.folder) - Number(a.folder) || Number(dotted(a.path)) - Number(dotted(b.path)) || a.path.localeCompare(b.path));
+  return { all, first: all.slice(0, streetSize) };
+}
+
+export function streetLandings(paths, path) {
+  const directory = path.split('/').slice(0, -1).join('/');
+  const { all } = street(paths, directory);
+  const index = all.findIndex(entry => entry.path === path);
+  assert.ok(index >= 0, path + ' has no street address');
+  const landings = [];
+  for (let offset = streetSize; offset <= index; offset += streetSize) landings.push(all[offset]);
+  return landings;
+}
+
+export function workshopFolders({ projects, listedOnly }) {
+  const routes = new Map();
+  for (const project of [...projects, ...(listedOnly ?? [])]) {
+    if (!Object.hasOwn(project, 'destination')) continue;
+    assert.ok(project === projects[0] || project === projects[2],
+      project.id + ' declares a destination, but only the first and third projects visit workshops');
+    const { path, definition } = project.destination ?? {};
+    assert.ok(typeof path === 'string' && typeof definition === 'string' && definition.trim(),
+      project.id + ' needs a destination path and definition');
+    const parts = path.split('/');
+    assert.ok(Buffer.byteLength(path) <= 360 && !/[\\:\x00-\x1f\uFFFD]/.test(path) &&
+      parts.every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git'),
+      project.id + ' has an invalid destination path ' + path);
+    assert.ok(Array.isArray(project.paths) && project.paths.includes(path), path + ' is not a planted destination');
+    const source = project.sources?.[path];
+    assert.ok(typeof source === 'string' && source.trim(), path + ' needs nonempty destination source');
+    const depth = project === projects[0] ? 2 : 1;
+    assert.ok(parts.length > depth, path + ' needs at least ' + depth + ' enclosing folders for this tour');
+    routes.set(project, parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/')));
+  }
+  return routes;
+}
+
 /** Populates a new Git index with the supplied sources and empty files for the remaining paths. */
 export function plant(git, root, project) {
   const sources = project.sources ?? {};

@@ -16,7 +16,11 @@ Run `"$walk" travel` against `plugin/t3/test/installedProjectTravel.test.mjs`. C
 
 Run without `TRACEDECAY_TOUR_WORLDS` to exercise [`builtInTour`](../../../../plugin/t3/test/projectTravelWorld.mjs). The fixture plants source at the Orchard and Quarry destinations. The tour checks the working bytes against the fixture, then verifies the digest, definition, checkout ID and source revision. It also checks the declared graph states and the Orchard import.
 
-Set `TRACEDECAY_TOUR_WORLDS` to a JSON file with at least three projects. Follow the `builtInTour` shape for IDs, labels and paths. Use `sources` to plant text at listed paths. The fixture plants empty files at paths without a source entry. Custom tours exercise project crossings and scope, and check any declared `graphs` and `links`. The current custom route skips the built-in source inspections even when it plants source. Use the built-in route for the destination byte and definition checks.
+Set `TRACEDECAY_TOUR_WORLDS` to a JSON file with at least three projects. Follow `builtInTour` for IDs, labels, and paths. Give the first project a resident. Use `sources` to plant text at listed paths. The fixture plants empty files at other paths. The tour checks any declared `graphs` and `links`.
+
+In the first or third project, or both, add `"destination": {"path": "src/app/main.ts", "definition": "plantRow"}`. List the file in `paths` and supply its source in `sources`. Use at least two enclosing folders in the first project and one in the third. The tour follows each path through **Next street** as needed, checks the source and definition, and verifies the return pose. Other projects cannot declare destinations.
+
+Omit `destination` to skip the workshop. The first project still needs two nested folders on its first streets. The second and third each need a folder on the first street.
 
 ## Gotchas
 
