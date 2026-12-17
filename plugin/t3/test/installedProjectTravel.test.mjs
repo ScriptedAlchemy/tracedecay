@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { identity as expectedIdentity } from '../src/schema.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 import { openPanel } from './openPanel.mjs';
+import { builtInTour, hasSource, placeProgram, plant, sha256 } from './projectTravelWorld.mjs';
 
 // What is real here and what stands in for T3's web shell.
 //
@@ -23,29 +25,11 @@ import { openPanel } from './openPanel.mjs';
 // with the scope that T3's own pluginPageLink and validatePluginPageSearch produce. T3's router, session and
 // lease checks are not run. T3 covers those in HostWorkspacePanel.browser.test.tsx.
 
-// Optional JSON with other worlds, each a project ID, a label and a list of repository paths. Only the paths
-// are planted, as empty files. Without it the three small worlds below are used.
+// Optional JSON with other worlds, each a project ID, a label, a list of repository paths and optional sources
+// for some of them. Other paths are planted as empty files. Without it the worlds of projectTravelWorld.mjs are used.
 const worldsFile = process.env.TRACEDECAY_TOUR_WORLDS;
 // Optional directory for screenshots and a log of every runtime read.
 const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
-
-const builtIn = {
-  projects: [
-    { id: 'orchard', label: 'Orchard', resident: 'Gardener', paths: [
-      'README.md', 'package.json', 'docs/guide.md', 'src/index.ts',
-      'src/app/main.ts', 'src/app/routes.ts', 'src/lib/tree.ts',
-    ] },
-    { id: 'harbor', label: 'Harbor', resident: 'Keeper', paths: [
-      'Cargo.toml', 'crates/keel/src/lib.rs', 'crates/sail/Cargo.toml', 'crates/sail/src/lib.rs', 'xtask/main.rs',
-    ] },
-    { id: 'quarry', label: 'Quarry', paths: [
-      ...Array.from({ length: 13 }, (_, i) => 'src/app/file-' + i + '.ts'),
-      'go.mod', 'src/app/main.ts', 'cmd/quarry/main.go', 'internal/stone/cut.go', 'internal/stone/cut_test.go',
-    ] },
-  ],
-  // Listed to the remote from an older snapshot. The host no longer has this project and refuses the visit.
-  listedOnly: [{ id: 'harbor-retired', label: 'Harbor' }],
-};
 
 const streetSize = 12;
 const dotted = path => path.split('/').at(-1).startsWith('.');
@@ -87,7 +71,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
   skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&
     'Requires an installed TraceDecay distribution and T3_ROOT.',
 }, async t => {
-  const world = worldsFile ? JSON.parse(await readFile(worldsFile, 'utf8')) : builtIn;
+  const world = worldsFile ? JSON.parse(await readFile(worldsFile, 'utf8')) : builtInTour;
   assert.ok(world.projects.length >= 3, 'A tour needs three projects.');
   const [origin, second, third] = world.projects;
   const refusedPlace = world.listedOnly?.[0];
@@ -114,9 +98,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
     const root = join(scratch, 'worlds', project.id);
     await mkdir(root, { recursive: true });
     git(root, ['init', '-q', '-b', 'main', '--template=']);
-    const blob = git(root, ['hash-object', '-w', '--stdin'], '');
-    git(root, ['update-index', '--add', '-z', '--index-info'],
-      project.paths.map(path => `100644 ${blob}\t${path}\0`).join(''));
+    plant(git, root, project);
     git(root, ['checkout-index', '-a', '-q']);
     git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', project.label]);
     planted.set(project.id, { root, head: git(root, ['rev-parse', 'HEAD']) });
@@ -167,6 +149,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
   const visits = [];
   const walks = [];
   const covered = [];
+  const inspections = [];
 
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
@@ -181,7 +164,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
     yield* Effect.promise(async () => {
       await page.exposeFunction('tourInvoke', async (plugin, operationId, operationVersion, input, scope, deadlineMs) => {
         assert.deepEqual(plugin, identity);
-        const call = { operationId, input, scope };
+        const call = { operationId, operationVersion, input, scope };
         calls.push(call);
         try {
           call.result = await execute(runtime.invoke({
@@ -543,8 +526,45 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         t.diagnostic('gate-unloaded ' + door.pose.scene);
       }
 
-      async function visitWorkshop(panel = false, neighbor) {
-        const path = 'src/app/main.ts';
+      /** Enters a file's building, then checks what the walker read against the bytes in the checkout. */
+      async function inspect(project, door, panel) {
+        const { path, definition } = project.destination;
+        const since = calls.length;
+        await button('Enter building', street$).click();
+        const symbols = street$.getByRole('region', { name: 'Indexed symbols' });
+        await symbols.getByRole('button', { name: new RegExp('^' + definition + ' ') }).waitFor();
+        await button('Street', street$).click();
+        await symbols.waitFor({ state: 'detached' });
+        await town.locator('canvas[data-scene="street"]').waitFor();
+        const reads = calls.slice(since).filter(call => call.operationId === (panel ? 'checkout-places' : 'project-places') &&
+          call.input.path === path && call.result?.ok && call.result.value.state === 'page');
+        const start = reads.findLast(call => call.input.generation === undefined);
+        assert.ok(start, 'the walker read ' + path + ' through the runtime');
+        assert.ok(reads.every(call => call.operationVersion === '2'), 'the walker used the current places operation');
+        const pages = new Map(reads.filter(call => call.result.value.generation === start.result.value.generation)
+          .map(({ result: { value } }) => [value.offset, value]));
+        const program = placeProgram([...pages.values()].sort((a, b) => a.offset - b.offset));
+        const file = program.files.find(row => row.path === path);
+        const bytes = await readFile(join(planted.get(project.id).root, path));
+        const inspection = { project: project.id, path, checkoutId: start.input.checkoutId,
+          sourceRevision: program.revision, surveyedHead: start.result.value.head, digest: file?.digest ?? null,
+          definitions: file?.definitions.map(row => row.name) ?? [] };
+        inspections.push(inspection);
+        assert.ok(bytes.length > 0, path + ' has source');
+        assert.equal(bytes.toString('utf8'), project.sources[path]);
+        assert.equal(start.input.head, planted.get(project.id).head);
+        assert.equal(inspection.digest, sha256(bytes), 'the walker read the working bytes of ' + path);
+        assert.ok(inspection.definitions.includes(definition), path + ' defines ' + definition);
+        assert.equal(inspection.checkoutId, door.checkoutId);
+        assert.equal(inspection.sourceRevision, planted.get(project.id).head, 'the bytes come from the planted commit');
+        assert.equal(inspection.surveyedHead, planted.get(project.id).head, 'the walker asked for the surveyed commit');
+        assert.equal(start.scope.projectId, project.id);
+        if (panel) assert.equal(start.scope.threadId, threadOf(project));
+        else assert.deepEqual(start.scope, { type: 'project', environmentId, projectId: project.id });
+      }
+
+      async function visitWorkshop(project, panel = false, neighbor) {
+        const { path } = project.destination;
         const file = neighbor ?? (await roads()).find(road => road.path === path);
         assert.equal(file?.path, path);
         if (neighbor) {
@@ -552,6 +572,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           await next.selectOption(file.value);
           await checkLanding(file.checkoutId, file);
         } else await walkTo(file.value);
+        await inspect(project, file, panel);
         const straight = await renderedGate();
         await street$.evaluate(element => {
           function step(key, count) {
@@ -614,7 +635,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await enterFolder(origin, outer, 'checkout-map');
         await enterFolder(origin, inner, 'checkout-map');
         await shot('origin-inner-folder');
-        const originDoor = worldsFile ? undefined : await visitWorkshop(true);
+        const originDoor = worldsFile ? undefined : await visitWorkshop(origin, true);
 
         // The gate of the project we stand in offers no visit.
         await walkTo(projectRoad(origin));
@@ -764,10 +785,10 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           const survey = await enterFolder(third, inner, 'project-map');
           await button('Next street', street$).click();
           await checkLanding(survey.checkoutId, street(third.paths, inner).all[streetSize]);
-          const path = 'src/app/main.ts';
+          const { path } = third.destination;
           const value = await street$.getByRole('option', { name: path, exact: true }).getAttribute('value');
           assert.equal(value, JSON.stringify(['path', survey.checkoutId, path]));
-          quietDoor = await visitWorkshop(false, { path, value, checkoutId: survey.checkoutId });
+          quietDoor = await visitWorkshop(third, false, { path, value, checkoutId: survey.checkoutId });
         }
         if (quietDoor) {
           assert.notEqual(quietDoor.checkoutId, originDoor.checkoutId);
@@ -862,25 +883,45 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           assert.equal(result.value.checkoutId, input.checkoutId);
           assert.equal(result.value.head, planted.get(scope.projectId).head);
           assert.equal(result.value.head, input.head);
-          // An all-document street has no source for the native index. A directory
-          // named like a document may still contain code, so require exact file paths.
+          // The native index reads only source files. A street with none at or under its addresses,
+          // such as a folder of documents or a row of stylesheets, has no graph whatever its names.
           const project = world.projects.find(item => item.id === scope.projectId);
-          const documents = input.paths.length > 0 && input.paths.every(path =>
-            /\.(md|json)$/i.test(path) && project.paths.includes(path));
-          if (documents) {
+          if (hasSource(project.paths, input.paths)) {
+            assert.equal(result.value.state, 'partial');
+            assert.ok(result.value.coverage.filesIndexed > 0);
+          } else {
             assert.equal(result.value.state, 'unavailable');
             assert.equal(result.value.coverage.filesIndexed, 0);
             assert.deepEqual(result.value.nodes, []);
             assert.deepEqual(result.value.edges, []);
-          } else {
-            assert.equal(result.value.state, 'partial');
+          }
+          const nodes = new Map(result.value.nodes.map(node => [node.id, node]));
+          for (const edge of result.value.edges) {
+            assert.ok([edge.source, edge.target].every(id => project.paths.includes(nodes.get(id)?.path)),
+              'a road joins two planted files');
+          }
+        }
+        const pathOf = (value, id) => value.nodes.find(node => node.id === id)?.path;
+        for (const project of world.projects) {
+          const own = graphs.filter(call => call.scope.projectId === project.id);
+          for (const [directory, state] of Object.entries(project.graphs ?? {})) {
+            const paths = street(project.paths, directory).first.map(entry => entry.path);
+            const read = own.filter(call => isDeepStrictEqual(call.input.paths, paths));
+            assert.ok(read.length, project.id + ' read the graph of ' + (directory || 'the root'));
+            for (const { result } of read) assert.equal(result.value.state, state, project.id + ' ' + (directory || 'root'));
+          }
+          for (const [from, to] of project.links ?? []) {
+            assert.ok(own.some(({ result: { value } }) => value.edges.some(edge =>
+              edge.kind === 'imports' && edge.authority === 'module_resolved' &&
+              pathOf(value, edge.source) === from && pathOf(value, edge.target) === to)), from + ' imports ' + to);
           }
         }
 
         const defects = calls.filter(call => call.defect);
         assert.deepEqual(defects.map(call => [call.operationId, call.defect]), []);
         assert.deepEqual(errors, []);
-        t.diagnostic('project-travel ' + JSON.stringify({ releaseId, walks, covered, reads: calls.length, visits: visits.length, graphs: graphs.length }));
+        if (!worldsFile) assert.deepEqual(inspections.map(row => row.project), [origin.id, third.id]);
+        t.diagnostic('project-travel ' + JSON.stringify({ releaseId, walks, covered, inspections, reads: calls.length, visits: visits.length, graphs: graphs.length }));
       };
       try {
         await tour();
@@ -889,9 +930,9 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         throw error;
       } finally {
         if (evidence) await writeFile(join(evidence, 'reads.json'), JSON.stringify({
-          releaseId, walks, visits, covered, errors,
-          reads: calls.map(({ operationId, scope, input, result, defect }) => ({
-            operationId, projectId: scope.projectId, threadId: scope.threadId,
+          releaseId, walks, visits, covered, errors, inspections,
+          reads: calls.map(({ operationId, operationVersion, scope, input, result, defect }) => ({
+            operationId, operationVersion, projectId: scope.projectId, threadId: scope.threadId,
             directory: input?.directory, offset: input?.offset, pending: !result, ok: result?.ok, code: result?.code, reason: result?.reason,
             head: result?.value?.head, total: result?.value?.total, state: result?.value?.state, defect,
           })),
