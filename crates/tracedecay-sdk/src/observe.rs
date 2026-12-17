@@ -14,7 +14,8 @@
 //! or a closed [`ApplicationProblemKind`] name, never an unbounded message.
 
 use crate::client::ClientError;
-#[cfg(feature = "remote-brain")]\nuse crate::remote_client::RemoteClientError;
+#[cfg(feature = "remote-brain")]
+use crate::remote_client::RemoteClientError;
 
 pub(crate) fn headers<T, E>(send: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     {
