@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
+import { actorLabel, type Checkout, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { useThreadTravel } from './useThreadTravel.ts';
@@ -33,6 +33,12 @@ export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
   Partial<Pick<ReturnType<typeof useSurvey>, 'nearby'>>;
 
+export type CoastalOuting = {
+  previousCheckout?: { scope: string; actorId: string; checkout: Pick<Checkout, 'id' | 'branch'> };
+  file?: string | undefined;
+  follow?: string | undefined;
+  thread?: string;
+};
 type DistrictLocation = { directory: string; offset: number };
 const noEntries: readonly RepositoryEntry[] = [];
 
@@ -122,7 +128,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   people, actorsAvailable, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
   world: World;
-  outing: { file?: string | undefined; follow?: string | undefined; thread?: string } | null;
+  outing: CoastalOuting | null;
   agentsControl?: ReactNode;
   overview: boolean;
   mapTags: readonly Tag[];
@@ -160,8 +166,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const expected = ownerId === undefined || projectWork?.selectedRepository !== undefined
     ? survey?.projectCheckout : checkout;
   const query = survey?.query;
+  const surveyed = survey?.value;
+  const previous = outing?.previousCheckout;
+  const previousCheckout = projectWork?.selectedRepository === undefined && previous?.scope === scope
+    ? previous.checkout : undefined;
+  const matching = matchesCheckout(surveyed, expected) &&
+    (!previousCheckout || matchesCheckout(surveyed, previousCheckout));
   const value = query?.directory === directory && query?.offset === offset && !query.branches &&
-    !query.search && !query.filesOnly && matchesCheckout(survey?.value, expected) ? survey.value : undefined;
+    !query.search && !query.filesOnly && matching ? surveyed : undefined;
   const entries = value?.entries ?? noEntries;
   const workspace = value?.source === 'workspace';
   const [withdrawn, withdraw] = useState<typeof value>();
@@ -612,8 +624,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     </nav>
   );
   const directoryStatus = value ? undefined : survey?.busy ? <small>Reading directory…</small>
-    : survey?.value && expected && !matchesCheckout(survey.value, expected)
-      ? <small>This thread’s checkout has changed. Reopen the thread to refresh its streets.</small>
+    : surveyed && expected && !matching
+      ? <small>{previousCheckout ? 'The survey describes a different checkout or branch.'
+        : 'This thread’s checkout has changed. Reopen the thread to refresh its streets.'}</small>
     : survey?.error ? (
       <nav className="td-coast-pages" aria-label="Repository streets">
         {missedGate && <small role="status">The previous file gate could not be verified.</small>}

@@ -1132,6 +1132,10 @@ it('walks a selected sibling repository while retaining the thread actor on its 
   walkTo(walk, 'ArrowUp');
   expect(ui.queryByRole('button', { name: 'Inspect file' })).toBeNull();
 
+  view.rerender(squad({ startOnFoot: true, selectedRepository: 'registered-web', readMap: readSibling }));
+  await ui.findByRole('option', { name: 'src/index.ts' });
+  expect(ui.queryByText('The survey describes a different checkout or branch.')).toBeNull();
+
   view.rerender(squad({ ...props, readMap: readFolder }, model));
   expect(ui.queryByRole('option', { name: 'src/index.ts' })).toBeNull();
   await ui.findByRole('option', { name: 'web' });
@@ -1430,6 +1434,111 @@ async function followResident() {
   await act(() => vi.dynamicImportSettled());
   return screen.findByRole('group', { name: 'Walk Bramblewick' });
 }
+
+it.each(['during lookup', 'at the gate'])('keeps surveyed gates when all residents leave %s', async stage => {
+  let finish!: (page: RepositorySurvey) => void;
+  let lookup: AbortSignal | undefined;
+  const readMap = vi.fn(async ({ locate }: MapQuery, signal: AbortSignal) => {
+    if (!locate) return projectMap([entry('quiet.ts')]);
+    lookup = signal;
+    return new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  });
+  const inspectPath = vi.fn();
+  const work = { readMap, inspectPath };
+  const view = render(squad(work, { ...live, actors: [active, rowan] }, rowan.id));
+  const walk = await followResident();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'quiet.ts' });
+  await waitFor(() => expect(lookup).toBeDefined());
+  if (stage === 'at the gate') {
+    await act(async () => finish(projectMap([{ ...entry('child/tools.ts'), ordinal: 0 }, entry('quiet.ts')])));
+    await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+    runFrames(2);
+    expect(ui.getByRole('button', { name: 'Visit Rowan · gate · rowan-thread' })).toBeTruthy();
+  }
+
+  view.rerender(squad(work));
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(ui.getByRole('option', { name: 'quiet.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'project', 'quiet.ts']));
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(ui.queryByRole('button', { name: /Follow Rowan|Visit Rowan/ })).toBeNull();
+  if (stage === 'during lookup') {
+    expect(lookup!.aborted).toBe(true);
+    await act(async () => finish(projectMap([{ ...entry('late.ts'), ordinal: 0 }])));
+    expect(ui.queryByRole('option', { name: 'late.ts' })).toBeNull();
+  } else {
+    walkTo(walk, 'ArrowDown');
+  }
+
+  chooseFootpath(walk, 'quiet.ts');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByRole('button', { name: 'Inspect file' }));
+  expect(inspectPath).toHaveBeenCalledExactlyOnceWith('quiet.ts');
+
+  const replacement = { ...rowan, threadId: 'replacement-thread', name: 'Replacement' };
+  view.rerender(squad({ ...followWork(readMap), currentActorId: replacement.id },
+    { ...live, actors: [replacement] }));
+  await ui.findByRole('option', { name: 'quiet.ts' });
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['child/tools.ts']);
+});
+
+it.each([
+  { checkoutId: 'foreign', branch: 'main' },
+  { checkoutId: 'project', branch: 'foreign' },
+])('refuses $checkoutId $branch after the last resident leaves and a fresh reader resolves', async foreign => {
+  const original = projectMap([entry('old.ts')]);
+  const first = vi.fn<NonNullable<ProjectWork['readMap']>>().mockResolvedValueOnce(original);
+  let finish!: (page: RepositorySurvey) => void;
+  first.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(squad({ startOnFoot: true, currentActorId: active.id, readMap: first },
+    { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'old.ts' });
+  fireEvent(document, new Event('visibilitychange'));
+  await waitFor(() => expect(first).toHaveBeenCalledTimes(2));
+
+  const outside = vi.fn(async () => projectMap([entry('foreign.ts')], 0, foreign));
+  view.rerender(squad({ startOnFoot: true, readMap: outside }));
+  expect(first.mock.lastCall![1].aborted).toBe(true);
+  expect(ui.queryByRole('option', { name: 'old.ts' })).toBeNull();
+  await ui.findByText('The survey describes a different checkout or branch.');
+  expect(ui.queryByRole('option', { name: 'foreign.ts' })).toBeNull();
+  await act(async () => finish(projectMap([entry('late.ts')])));
+  expect(ui.queryByRole('option', { name: 'late.ts' })).toBeNull();
+
+  const matching = vi.fn(async () => projectMap([entry('current.ts')]));
+  view.rerender(squad({ startOnFoot: true, readMap: matching }));
+  expect(ui.queryByRole('option', { name: 'old.ts' })).toBeNull();
+  expect(await ui.findByRole('option', { name: 'current.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'project', 'current.ts']));
+  expect(ui.queryByRole('option', { name: 'foreign.ts' })).toBeNull();
+  expect(ui.queryByRole('option', { name: 'late.ts' })).toBeNull();
+
+  const newActor = { ...active, id: 'next', threadId: 'next-thread', checkout: {
+    id: foreign.checkoutId, name: 'Next checkout', branch: foreign.branch,
+  } };
+  const actors = { ...live, actors: [newActor] };
+  const wrongReader = vi.fn(async () => projectMap([entry('wrong.ts')]));
+  view.rerender(squad({ startOnFoot: true, currentActorId: newActor.id, readMap: wrongReader }, actors));
+  await ui.findByText('This thread’s checkout has changed. Reopen the thread to refresh its streets.');
+  expect(ui.queryByRole('option', { name: 'wrong.ts' })).toBeNull();
+  const next = vi.fn(async () => projectMap([entry('next.ts')], 0, foreign));
+  view.rerender(squad({ startOnFoot: true, currentActorId: newActor.id, readMap: next }, actors));
+  expect(await ui.findByRole('option', { name: 'next.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', foreign.checkoutId, 'next.ts']));
+});
+
+it('opens a surveyed project before its first resident is listed', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('quiet.ts')]));
+  render(squad({ startOnFoot: true, currentActorId: active.id, readMap }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  expect(await within(walk).findByRole('option', { name: 'quiet.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'project', 'quiet.ts']));
+  expect(walk.dataset.follow).toBeUndefined();
+});
 
 it('follows the chosen resident across edits and reads on foot until explicitly interrupted', async () => {
   const readMap = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
