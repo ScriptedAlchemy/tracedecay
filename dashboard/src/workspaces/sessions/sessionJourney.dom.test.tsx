@@ -1,6 +1,6 @@
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type JsonBodyType } from 'msw';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,18 +37,13 @@ function LocationProbe() {
   return null;
 }
 
-async function renderJourney(entry: string) {
-  // Finish cold module transforms before the DOM queries start their clocks.
-  // Navigation still uses the real route boundaries and workspace loaders.
-  const routes = WORKSPACES.filter(({ path }) => ['sessions', 'agents', 'loom'].includes(path));
-  await Promise.all(routes.map(({ load }) => load()));
-
+function renderJourney(entry: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
-          {routes.map(({ path, load }) => (
+          {WORKSPACES.map(({ path, load }) => (
             <Route key={path} path={path} element={<RouteChunkBoundary load={load} />} />
           ))}
         </Routes>
@@ -68,11 +63,14 @@ const pivots = () => screen.getByRole('navigation', { name: 'Open this session i
 
 describe('session investigation journey', () => {
   it('follows one session from Sessions to Agents to Loom and back, in scope', async () => {
-    await renderJourney('/sessions?scope=tracedecay&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
+    renderJourney('/sessions?scope=tracedecay&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
+    // React can keep the previous page visible while a cold route imports.
+    await act(() => vi.dynamicImportSettled());
     const sessionsInspector = await screen.findByRole('complementary', { name: 'Inspector' });
     expect(within(sessionsInspector).getByText('session.codex.child')).toBeTruthy();
 
     await userEvent.click(within(pivots()).getByRole('link', { name: /Open in Agents/ }));
+    await act(() => vi.dynamicImportSettled());
     expect(address.pathname).toBe('/agents');
     expectScoped();
     const inAgents = await screen.findByRole('region', { name: 'Selected session' });
@@ -82,6 +80,7 @@ describe('session investigation journey', () => {
     expect(selected.searchParams.get('sessionProvider')).toBe('codex');
 
     await userEvent.click(within(pivots()).getByRole('link', { name: /Open in Loom/ }));
+    await act(() => vi.dynamicImportSettled());
     expect(address.pathname).toBe('/loom');
     expectScoped();
     const thread = await screen.findByRole('region', { name: 'Loaded execution' });
