@@ -186,9 +186,11 @@ export function coastalScene(
   const projection = new T.Matrix4();
   // A hidden panel has no drawing area. Keep the last aspect so cameras that
   // divide by it, and the terrain they frame, stay finite.
+  let lastAspect = Number.isFinite(camera.aspect) && camera.aspect > 0 ? camera.aspect : 1;
   function canvasAspect() {
     const { clientWidth: width, clientHeight: height } = renderer.domElement;
-    return width && height ? width / height : camera.aspect;
+    if (width > 0 && height > 0) lastAspect = width / height;
+    return lastAspect;
   }
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
