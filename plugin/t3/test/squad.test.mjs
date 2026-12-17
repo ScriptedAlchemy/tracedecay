@@ -193,6 +193,51 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
   };
 }
 
+test('attests the same checkout before and after its first file change', async () => {
+  const thread = appThread('lead', { worktreePath: workspaceRoot, branch: 'main' });
+  const records = {
+    thread: [thread],
+    node: [executionNode('root', 'root_turn', null), executionNode('search', 'tool_call', 'root')],
+    'turn-item': [fileItem('search', 'search', {
+      type: 'file_search', pattern: 'Reader', status: 'running', completedAt: null,
+    })],
+  };
+  const digest = 'a'.repeat(64);
+  const observe = async (state, readCheckoutIdentity) => {
+    const source = sourceFor(thread.id, state);
+    const summary = await Effect.runPromise(readThread({ ...source, readCheckoutIdentity }, thread.id));
+    return squadForProject('project', [summary], false).actors[0];
+  };
+  const attest = revision => {
+    assert.equal(revision, 'opaque');
+    return Effect.succeed({ digest, binding: 'b'.repeat(64) });
+  };
+
+  const before = await observe(records, attest);
+  const edited = {
+    ...records,
+    'turn-item': [...records['turn-item'], fileItem('edit', 'root', {
+      status: 'running', completedAt: null,
+      changes: [{ operation: 'update', path: 'src/index.ts' }],
+    })],
+  };
+  const after = await observe(edited, attest);
+  assert.equal(before.files, undefined);
+  assert.deepEqual(after.files.map(file => [file.kind, file.path, file.checkoutId]), [
+    ['file_change', 'src/index.ts', before.checkout.id],
+  ]);
+  assert.equal(before.checkout.digest, digest);
+  assert.deepEqual(after.checkout, before.checkout);
+
+  for (const reason of ['undeclared', 'unavailable']) {
+    const unavailable = await observe(records, () => Effect.fail(new FeatureEvidenceError({ reason })));
+    assert.equal(unavailable.checkout.digest, undefined);
+    assert.equal(unavailable.files, undefined);
+  }
+  await assert.rejects(observe(records, () => Effect.fail(new FeatureEvidenceError({ reason: 'stale' }))),
+    { reason: 'stale' });
+});
+
 test('retains an oversized thread and resolves overlapping calls through its completed turn', async () => {
   const summary = await Effect.runPromise(readThread(sourceFor('lead', {
     node: [executionNode('root', 'root_turn', null), executionNode('a', 'tool_call', 'root'),
@@ -461,7 +506,9 @@ function workerStore() {
         }),
       }),
       Effect.provideService(FeatureProjectEvidence, {
-        thread: (id) => Effect.succeed(sourceFor(id, options.records ?? {}, archived.has(id), false, options.source)),
+        thread: (id) => Effect.succeed(options.threadSource
+          ? options.threadSource(id, archived.has(id))
+          : sourceFor(id, options.records ?? {}, archived.has(id), false, options.source)),
         readChanges: Effect.fn('readChanges')(function* ({ cursor }) {
           if (options.onWindow) yield* Effect.promise(() => options.onWindow(cursor));
           cursors.push(cursor);
@@ -1149,6 +1196,45 @@ test('a request keeps its T3 owner when the display budget removes its implicate
       environmentId: 'environment', projectId: 'project', threadId: 'lead', requestId: 'approval-child-189',
     });
   } });
+});
+
+test('rebuilds pre-attestation rosters with one checkout read per admitted thread', async () => {
+  const store = workerStore();
+  const admitted = Array.from({ length: 65 }, (_, index) => 'thread-' + index);
+  const ids = [...admitted, 'archived', 'foreign', 'no-checkout'];
+  const digest = 'a'.repeat(64);
+  const attestations = [];
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-16', cursor: 'old-cursor' });
+  store.records.set('thread/retired', { type: 'thread', threadId: 'retired', revision: 'old',
+    actors: [], operations: [], requests: [], gaps: [] });
+  await store.run(ids, undefined, {
+    archived: ['archived'],
+    threadSource: (id, archived) => {
+      const source = sourceFor(id, {}, archived, false, {
+        scope: id === 'foreign' ? { projectId: 'other' } : {},
+      });
+      return {
+        ...source,
+        readWorkspace: id === 'no-checkout'
+          ? source.readWorkspace.pipe(Effect.map(workspace => ({ ...workspace, cwd: '' })))
+          : source.readWorkspace,
+        readCheckoutIdentity: (revision) => Effect.sync(() => {
+          assert.equal(revision, 'opaque');
+          attestations.push(id);
+          return { digest, binding: 'b'.repeat(64) };
+        }),
+      };
+    },
+  });
+  assert.deepEqual(store.cursors, [undefined]);
+  assert.deepEqual(attestations.sort(), admitted.sort());
+  for (const id of admitted) {
+    const actor = store.records.get('thread/' + id).actors[0];
+    assert.equal(actor.checkout.digest, digest);
+    assert.equal(actor.files, undefined);
+  }
+  for (const id of ['retired', 'archived', 'foreign']) assert.equal(store.records.has('thread/' + id), false);
+  assert.equal(store.records.get('thread/no-checkout').actors[0].checkout, undefined);
 });
 
 test('a changed worker cache refreshes version 8 summaries with recorded message receipts', async () => {

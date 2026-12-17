@@ -2,7 +2,7 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { batch, box, dispose, group } from './models.ts';
 
-it('releases both renderer listeners on scene shutdown even after the last models were removed', () => {
+it('leaves reusable materials intact when the scene that used them closes', () => {
   const scene = new T.Scene();
   const street = group(scene);
   const lit = box(street, '#cba', 0, 0, 0, 1, 1, 1).material;
@@ -14,10 +14,21 @@ it('releases both renderer listeners on scene shutdown even after the last model
     dispose(street);
     expect(release).not.toHaveBeenCalled();
     dispose(scene);
-    expect(release).toHaveBeenCalledTimes(2);
+    expect(release).not.toHaveBeenCalled();
   } finally {
     for (const material of [lit, flat]) material.removeEventListener('dispose', release);
   }
+});
+
+it('disposes a texture used by two owned materials once', () => {
+  const root = new T.Group();
+  const map = new T.Texture();
+  const released = vi.fn();
+  map.addEventListener('dispose', released);
+  box(root, new T.MeshBasicMaterial({ map }), 0, 0, 0, 1, 1, 1);
+  box(root, new T.MeshStandardMaterial({ map }), 0, 1, 0, 1, 1, 1);
+  dispose(root);
+  expect(released).toHaveBeenCalledOnce();
 });
 
 it('culls the far side of a district without dropping or moving any instances', () => {

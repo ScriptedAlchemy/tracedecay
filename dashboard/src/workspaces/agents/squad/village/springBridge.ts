@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { shape } from './models.ts';
+import { shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
 import { bridgeSteps, deck, parapet, river } from './springRoutes.ts';
 import { leafBlade } from './craftedProps.ts';
@@ -107,7 +107,9 @@ function core(parent: T.Group) {
   wall.lineTo(left - seat, -0.009);
   const depth = width - 0.085;
   const fill = new T.ExtrudeGeometry(wall, { depth, curveSegments: 20, bevelEnabled: false });
-  shape(parent, fill, '#735955', 0, 0, -depth / 2).name = 'deck';
+  const deckSurface = shape(parent, fill, '#735955', 0, 0, -depth / 2);
+  deckSurface.name = 'deck';
+  deckSurface.layers.enable(walkableLayer);
 }
 
 export function archBridge(bridge: T.Group, seed: number) {

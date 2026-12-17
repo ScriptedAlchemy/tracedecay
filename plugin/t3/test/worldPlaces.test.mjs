@@ -105,7 +105,8 @@ test('places use offline definitions, captured bindings and resolved nearby call
   const helper = directory.files.get('src/helper.ts').definitions[0];
   assert.equal(directory.callers.get(helper.id)[0].id, nested.id);
   assert.deepEqual((await query({ search: 'Nested' })).hits, [{
-    path: 'src/main.ts', name: 'nested', line: 3, kind: 'function', digest: hash(scripts['src/main.ts']),
+    path: 'src/main.ts', id: nested.id, owner: 'outer', name: 'nested', line: 3, kind: 'function',
+    digest: hash(scripts['src/main.ts']),
   }]);
   const linked = join(dirname(root), 'linked');
   git('worktree', 'add', '-q', '--detach', linked);
@@ -116,6 +117,37 @@ test('places use offline definitions, captured bindings and resolved nearby call
   const result = await query({ search: 'fromLinked', checkoutId }, linked);
   assert.deepEqual(result.hits.map(hit => [hit.path, hit.line]), [['src/edited.ts', 1]]);
   assert.deepEqual((await query({ search: 'fromLinked' })).hits, []);
+});
+
+test('search hits carry the declaration ID and owner of same-line methods', async t => {
+  const contents = {
+    'src/twins.ts': 'export class Reader { run() {} } export class Writer { run() {} }\n',
+    'twins.rs': 'struct Reader; struct Writer; impl Reader { fn run(&self) {} } impl Writer { fn run(&self) {} }\n',
+  };
+  const { query, program } = await fixture(t, contents);
+  const search = await query({ search: 'run' });
+  for (const path of Object.keys(contents)) {
+    const hits = search.hits.filter(hit => hit.path === path);
+    assert.deepEqual(hits.map(hit => [hit.owner, hit.line]).sort(), [['Reader', 1], ['Writer', 1]], path);
+    const file = (await program({ path, digest: hits[0].digest })).files.find(row => row.path === path);
+    for (const hit of hits) {
+      assert.deepEqual(file.definitions.filter(row => row.id === hit.id).map(row => [row.owner, row.name]),
+        [[hit.owner, 'run']], path);
+    }
+  }
+});
+
+test('a qualified selector separates a top-level function from a same-named method', async t => {
+  const { reader } = await fixture(t, {
+    'a.ts': 'export function run() {}\nexport class Reader { run() {} }\nexport function useMethod() { new Reader().run(); }\n',
+  });
+  const inspect = symbol => reader.query(null, { path: 'a.ts', symbol });
+  assert.equal((await inspect('run')).selection, 'symbol_ambiguous');
+  const free = await inspect('a.ts::run');
+  assert.deepEqual([free.selection, free.symbols.map(row => row.line)], ['symbol', [1]]);
+  const method = await inspect('a.ts::Reader::run');
+  assert.deepEqual([method.selection, method.symbols.map(row => row.line), method.callers.map(row => row.name)],
+    ['symbol', [2], ['useMethod']]);
 });
 
 test('on a large checkout only the selected module and reachable imports need interiors', async t => {
@@ -327,13 +359,15 @@ test('installed operation handlers bind place requests and reject malformed or c
   const release = traceDecayRelease('node.js', 'web.js');
   const address = { checkoutId: hash('checkout'), head: null };
   const input = { ...address, search: 'read' };
-  const value = { ...address, state: 'search', hits: [], next: null, limitations: [] };
+  const priorHit = { path: 'src/app.ts', digest: hash('app'), kind: 'function', name: 'read', line: 1 };
+  const value = { ...address, state: 'search', hits: [{ ...priorHit, id: 'declaration', owner: '' }], next: null, limitations: [] };
   for (const [id, type, service, key] of [
     ['project-places', 'project', FeatureServiceInvocation, 'queryProjectRoot'],
     ['checkout-places', 'thread', FeatureInvocation, 'queryProjectWorker'],
   ]) {
     const handler = handlers.find(row => row.definition.localId === id);
-    assert.ok(release.operations.some(row => row.localId === id && row.scope === type));
+    assert.equal(handler.definition.version, '2');
+    assert.ok(release.operations.some(row => row.localId === id && row.scope === type && row.version === '2'));
     const invoke = (reply, scopeType = type) => Effect.runPromise(handler.handle(input).pipe(Effect.provideService(service, {
       scope: { type: scopeType, environmentId, projectId: 'project', ...(type === 'thread' && { threadId: 'thread' }) },
       [key]: (worker, resource, request) => {
@@ -342,7 +376,8 @@ test('installed operation handlers bind place requests and reject malformed or c
       },
     })));
     assert.deepEqual(await invoke(value), value);
-    for (const invalid of [{}, { ...value, checkoutId: hash('other') }, { ...value, head: 'a'.repeat(40) }])
+    for (const invalid of [{}, { ...value, hits: [priorHit] }, { ...value, checkoutId: hash('other') },
+      { ...value, head: 'a'.repeat(40) }])
       assert.deepEqual(await invoke(invalid), { state: 'unavailable' });
     if (type === 'project') assert.deepEqual(await invoke(value, 'thread'), { state: 'unavailable' });
   }

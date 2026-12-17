@@ -1,17 +1,22 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Group } from 'three';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import {
-  SourceVerificationError, type Actor, type MapQuery, type ProjectWork, type RepositoryEntry,
-  type RepositorySurvey, type Squad, type VerifiedSource,
+  SourceVerificationError, type Actor, type GraphQuery, type MapQuery, type ProjectWork, type PullRequest, type RepositoryEntry,
+  type RepositoryGraph, type RepositorySurvey, type Squad, type VerifiedSource,
 } from './model.ts';
-import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
+import { coastalHarbor } from './village/coastalHarbor.ts';
+import { dispose } from './village/models.ts';
+import { districtPlaces, districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import type { WorldView } from './village/world.ts';
 
 const position = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
 let project: (view: WorldView) => void;
+let harborScene: { harbor: ReturnType<typeof coastalHarbor>; town: Group } | undefined;
 
 vi.mock('./village/world.ts', () => ({
   mountWorld: (_: HTMLCanvasElement, show: typeof project) => {
@@ -35,7 +40,10 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: house.pick,
-    position, cast() {}, moor() {}, close,
+    position, cast() {},
+    moor: harborScene?.harbor.moor ?? (() => false),
+    sail: harborScene?.harbor.sail,
+    close,
   }),
 }));
 
@@ -56,6 +64,10 @@ afterEach(() => {
   frames.clear();
   position.mockClear();
   close.mockClear();
+  if (harborScene) {
+    dispose(harborScene.town);
+    harborScene = undefined;
+  }
   house.pick.mockReset();
   house.show.mockClear();
 });
@@ -189,6 +201,116 @@ it('discards a mapped directory when the survey reader changes and reopens at th
   await within(resumed).findByRole('option', { name: 'new.ts' });
   expect(within(resumed).queryByRole('option', { name: 'lib/private.ts' })).toBeNull();
   expect(next.mock.calls.map(([query]) => query.directory)).toEqual(['']);
+});
+
+it('reopens the mounted walk at the new root when the same thread changes checkout', async () => {
+  const previous = { checkoutId: 'project', branch: 'main' };
+  const next = { checkoutId: 'next', branch: 'other' };
+  let finishRoot!: (value: RepositorySurvey) => void;
+  const newRoot = new Promise<RepositorySurvey>(resolve => { finishRoot = resolve; });
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(projectMap([entry('lib', true)], 0, previous))
+    .mockResolvedValueOnce(projectMap([entry('lib/previous.ts')], 0, previous))
+    .mockReturnValue(newRoot);
+  const work = { startOnFoot: true, currentActorId: active.id, readMap };
+  const view = render(squad(work, { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lib' });
+  chooseFootpath(walk, 'lib');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByText('Enter folder'));
+  await ui.findByRole('option', { name: 'lib/previous.ts' });
+
+  view.rerender(squad(work, { ...live, actors: [{ ...active, checkout: { ...active.checkout! } }] }));
+  expect(ui.getByRole('option', { name: 'lib/previous.ts' })).toBeTruthy();
+
+  view.rerender(squad(work, { ...live, actors: [
+    { ...active, checkout: { id: next.checkoutId, branch: next.branch, name: 'Next checkout' } },
+  ] }));
+  expect(ui.queryByRole('option', { name: 'lib/previous.ts' })).toBeNull();
+  await waitFor(() => expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'lib', '']));
+  await act(async () => finishRoot(projectMap([entry('current.ts')], 0, next)));
+  expect(await ui.findByRole('option', { name: 'current.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'next', 'current.ts']));
+});
+
+it.each(['same checkout', 'different actor', 'different digest', 'withheld digest'] as const)(
+  'handles a file-change refresh during a held approach with %s', async change => {
+    const { checkout: original, files, ...actor } = active;
+    const checkout = { ...original!, digest: 'a'.repeat(64) };
+    const before = { ...actor, checkout };
+    const after = {
+      ...before,
+      checkout: change === 'different digest' ? { ...checkout, digest: 'b'.repeat(64) }
+        : change === 'withheld digest' ? original! : { ...checkout },
+      id: change === 'different actor' ? 'replacement' : before.id,
+      threadId: change === 'different actor' ? 'replacement-thread' : before.threadId,
+      files: [{ ...files![0]!, path: 'src/index.ts', status: 'running' as const }],
+    };
+    const entries = [{ ...entry('app', true), parcel: 0 }, { ...entry('src', true), parcel: 1 }];
+    let page = projectMap(entries);
+    const readMap = vi.fn(async (_query: MapQuery, _signal: AbortSignal) => page);
+    const readGraph = vi.fn(async (query: GraphQuery) => streetGraph(query));
+    const viewFor = (actor: Actor) => squad({ startOnFoot: true, currentActorId: actor.id, readMap, readGraph },
+      { ...live, actors: [actor] });
+    const view = render(viewFor(before));
+    const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    const ui = within(walk);
+    await ui.findByRole('option', { name: 'src' });
+    await waitFor(() => expect(readGraph).toHaveBeenCalledTimes(1));
+    const road = chooseFootpath(walk, 'src');
+    expect(document.activeElement).toBe(walk);
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    runFrames(3);
+    expect(walk.dataset.zone).toBe('Approach');
+    expect(walk.dataset.road).toBe(road);
+
+    page = { ...projectMap(entries), observedAt: 2 };
+    if (change === 'different actor') page = projectMap([entry('replacement.ts')]);
+    view.rerender(viewFor(after));
+    expect(readMap.mock.calls[0]![1].aborted).toBe(true);
+    if (change !== 'same checkout') {
+      expect(walk.dataset.zone).toBe('Market square');
+      expect(walk.dataset.road).toBe('hall');
+      expect(ui.queryByRole('option', { name: 'src' })).toBeNull();
+    }
+
+    await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+    if (change !== 'different actor') await waitFor(() => expect(readGraph).toHaveBeenCalledTimes(2));
+    expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', '']);
+    runFrames(250);
+    fireEvent.keyUp(walk, { key: 'ArrowUp' });
+    if (change === 'same checkout') {
+      expect(readGraph.mock.calls.map(([query]) => query.paths)).toEqual([['app', 'src'], ['app', 'src']]);
+      expect(walk.dataset.road).toBe(road);
+      expect(walk.dataset.zone).toBe('Gate');
+    } else {
+      expect(walk.dataset.road).toBe('hall');
+      expect(walk.dataset.zone).toBe('Market square');
+    }
+  },
+);
+
+it('keeps the new checkout on the coast when an aborted survey resolves late', async () => {
+  let finishFirst!: (value: RepositorySurvey) => void;
+  const pending = new Promise<RepositorySurvey>(resolve => { finishFirst = resolve; });
+  const first = vi.fn<NonNullable<ProjectWork['readMap']>>().mockReturnValue(pending);
+  const next = vi.fn<NonNullable<ProjectWork['readMap']>>().mockResolvedValue(
+    projectMap([entry('current.ts')], 0, { checkoutId: 'next', branch: 'other' }));
+  const view = render(squad({ startOnFoot: true, readMap: first }));
+  await waitFor(() => expect(first).toHaveBeenCalledOnce());
+
+  view.rerender(squad({ startOnFoot: true, readMap: next }));
+  expect(first.mock.calls[0]![1].aborted).toBe(true);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'current.ts' });
+
+  await act(async () => finishFirst(projectMap([entry('previous.ts')])));
+  const current = within(screen.getByRole('group', { name: 'Walk Bramblewick' }));
+  expect(current.getByRole('option', { name: 'current.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'next', 'current.ts']));
+  expect(current.queryByRole('option', { name: 'previous.ts' })).toBeNull();
 });
 
 it('takes a project with no residents into a real folder and back, and inspects the selected file', async () => {
@@ -432,6 +554,27 @@ it('keeps the entire directory window on one street and preserves addresses on r
   expect(chooseFootpath(walk, 'sample-12.ts')).toBe(keys[11]);
 });
 
+it('steps back from a street past the end of a shrunken directory to its last page', async () => {
+  const paths = Array.from({ length: 25 }, (_, i) => entry('sample-' + (i + 1) + '.ts'));
+  let current = paths;
+  const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(current, offset));
+  render(squad({ readIssues: vi.fn(), readMap }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'sample-1.ts' });
+  fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  await ui.findByRole('option', { name: 'sample-13.ts' });
+  current = paths.slice(0, 5);
+  fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  await ui.findByText('This street is no longer available.');
+  expect(ui.queryByText(/ of 5$/)).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Next street' })).toBeNull();
+  fireEvent.click(ui.getByRole('button', { name: 'Previous street' }));
+  await ui.findByRole('option', { name: 'sample-5.ts' });
+  expect(ui.queryByRole('option', { name: 'sample-6.ts' })).toBeNull();
+  expect(readMap.mock.calls.map(([query]) => query.offset)).toEqual([0, 12, 24, 0]);
+});
+
 it.each([
   { checkoutId: 'other-worktree', branch: 'main' },
   { checkoutId: 'project', branch: 'other-branch' },
@@ -514,25 +657,44 @@ it.each(['stale', 'refused'])('rechecks a %s graph from the same gate and uses t
       checkoutId, head, generation: 'new', observedAt: 1, state: 'partial',
       nodes: [{ id: 'manual', path: 'docs/api.ts', kind: 'file' }, { id: 'spec', path: 'tests/api.test.ts', kind: 'file' }],
       edges: [{ id: 'ref', source: 'spec', target: 'manual', kind: 'imports', authority: 'module_resolved' }],
-      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0,
+        limitations: [generation === 'old' ? 'Different generation coverage' : 'Current generation coverage'] },
     };
   });
   render(squad({ source: 'indexed', readMap, readGraph, readIssues: vi.fn() }));
   const walk = await openWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'docs' });
+  const coverage = within(ui.getByRole('navigation', { name: 'Repository streets' }));
+  await waitFor(() => {
+    expect(readGraph).toHaveBeenCalledWith({
+      checkoutId: 'project', head: 'head', paths: ['docs', 'tests'], projectId: 'example-project', generation: 'old',
+    }, expect.any(AbortSignal));
+    expect(coverage.queryByText('Reading links…')).toBeNull();
+  });
+  fireEvent.click(coverage.getByText('Indexed files · Partial directory'));
+  expect(coverage.queryByText('Different generation coverage')).toBeNull();
   chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   const retry = await ui.findByRole('button', { name: 'Retry connections' });
+  expect(ui.getByText(state === 'stale' ? 'Graph changed. Links hidden until refreshed.'
+    : 'Graph unavailable. You can still explore.')).toBeTruthy();
   expect(ui.queryByText(/Code link/)).toBeNull();
+  expect(ui.queryByText('Guide me to tests')).toBeNull();
   retry.focus();
   fireEvent.click(retry);
-  await ui.findByText('tests · Code link');
+  const link = await ui.findByText('tests · Code link');
+  expect(document.activeElement).toBe(walk);
   expect(readMap.mock.calls[1]![0]).toEqual(readMap.mock.calls[0]![0]);
   expect(readGraph.mock.calls.map(([query]) => query.generation)).toEqual(['old', 'new']);
   expect(walk.dataset.zone).toBe('Gate');
-  expect(document.activeElement).toBe(walk);
   expect(ui.queryByRole('button', { name: 'Retry connections' })).toBeNull();
+  fireEvent.click(link);
+  expect(ui.getByRole('button', { name: 'Guide me to tests' })).toBeTruthy();
+  walkTo(walk, 'ArrowDown');
+  const refreshed = within(ui.getByRole('navigation', { name: 'Repository streets' }));
+  fireEvent.click(refreshed.getByText('Indexed files · Partial directory'));
+  expect(refreshed.getByText('Current generation coverage')).toBeTruthy();
 });
 
 it.each(['current', 'stale', 'guessed'])('guides a walker only along a current admitted relation (%s)', async state => {
@@ -576,6 +738,150 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   expect(within(walk).getByRole('status').textContent).toContain('tests');
   walkTo(walk, 'ArrowUp');
   expect(within(walk).getByRole('status').textContent).toContain('tests');
+});
+
+const sampleFolders = Array.from({ length: 18 }, (_, i) => entry('area-' + String(i).padStart(2, '0'), true));
+
+function featuredMap(offset: number, checkoutId = 'project') {
+  return { ...projectMap(sampleFolders, offset, { checkoutId, branch: 'main' }),
+    largest: offset ? [] : sampleFolders.slice(12).map((folder, i) => ({ ...folder, ordinal: 12 + i })) };
+}
+
+function streetGraph({ paths, checkoutId, head, reviewUnused }: GraphQuery, featuredTarget = 'area-01'): RepositoryGraph {
+  const nodes = paths.map(path => ({ id: path, path: path + '/index.ts', kind: 'file' }));
+  const imports = [['area-11', 'area-10'], ['area-12', featuredTarget]] as const;
+  const edges = imports.filter(([source, target]) => paths.includes(source) && paths.includes(target))
+    .map(([source, target]) => ({ id: source + target, source, target, kind: 'imports', authority: 'module_resolved' }));
+  if (paths.includes('area-10')) nodes.push({ id: 'helper', path: 'area-10/index.ts', kind: 'function' });
+  return {
+    checkoutId, head, generation: featuredTarget, observedAt: 1, state: 'partial', nodes, edges,
+    coverage: { filesIndexed: paths.length, filesListed: paths.length, truncated: false, unresolved: 0, limitations: [] },
+    ...(reviewUnused && { unused: { limited: false, candidates: paths.includes('area-10')
+      ? [{ id: 'helper', path: 'area-10/index.ts', name: 'helper', startLine: 1 }] : [] } }),
+  };
+}
+
+it('keeps ordinary graph evidence until a walker explicitly samples a featured gate and can restore it', async () => {
+  const readMap = vi.fn(async ({ offset }: MapQuery) => featuredMap(offset));
+  let featuredTarget = 'area-01';
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async query => streetGraph(query, featuredTarget));
+  const actor = { ...active, files: ['area-11', 'area-10'].map((path, i) => ({
+    id: 'edit-' + i, path: path + '/index.ts', checkoutId: 'project', status: 'completed' as const,
+    kind: 'file_change' as const, at: '2026-09-01T00:00:0' + i + 'Z',
+  })) };
+  render(squad({ readMap, readGraph, currentActorId: actor.id }, { ...live, actors: [actor] }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  const standard = sampleFolders.slice(0, 12).map(folder => folder.path);
+  await ui.findByRole('option', { name: 'area-10' });
+  expect(readGraph.mock.calls.map(([query]) => query.paths)).toEqual([standard]);
+  const ordinaryGate = chooseFootpath(walk, 'area-10');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(await ui.findByText('area-11 · Code link'));
+  expect(ui.getByText(/Verified static graph.*1 function/)).toBeTruthy();
+  expect(ui.getByText('1 agent journeys · 0 inferred crossings')).toBeTruthy();
+
+  walkTo(walk, 'ArrowDown');
+  fireEvent.click(ui.getByRole('button', { name: 'Code warnings' }));
+  await ui.findByRole('option', { name: '⚠ area-10 · 1 unused candidate' });
+  const featuredGate = chooseFootpath(walk, 'area-12');
+  walkTo(walk, 'ArrowUp');
+  const sampleHere = ui.getByRole('button', { name: 'Sample connections here' });
+  sampleHere.focus();
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.queryByText('No verified link in this view')).toBeNull();
+  expect(readGraph.mock.calls.map(([query]) => query.paths)).toEqual([standard, standard]);
+  fireEvent.click(sampleHere);
+  const link = await ui.findByText('area-01 · Code link');
+  expect(link.closest('summary')?.textContent).toContain('Imports from');
+  fireEvent.click(link);
+  expect(ui.getByText('imports · module_resolved')).toBeTruthy();
+  expect(ui.getByRole('button', { name: 'Guide me to area-01' })).toBeTruthy();
+  const focused = readGraph.mock.calls[2]![0].paths;
+  expect(new Set(focused).size).toBe(12);
+  expect(focused).toEqual(expect.arrayContaining(['area-12', 'area-13', 'area-01']));
+  expect(focused).not.toContain('area-10');
+  const gates = districtPlaces([], featuredMap(0));
+  const here = gates.find(gate => gate.key === featuredGate)!;
+  const distance = (gate: DistrictSite) => Math.hypot(gate.x - here.x, gate.z - here.z);
+  const included = gates.filter(gate => focused.includes(gate.label));
+  const excluded = gates.filter(gate => !focused.includes(gate.label));
+  expect(Math.max(...included.map(distance))).toBeLessThanOrEqual(Math.min(...excluded.map(distance)));
+
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'area-10', ordinaryGate);
+  walkTo(walk, 'ArrowUp');
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.queryByText(/Verified static graph|unused candidate|area-11 · Code link/)).toBeNull();
+  expect(readGraph).toHaveBeenCalledTimes(3);
+  fireEvent.click(ui.getByRole('button', { name: 'Restore street sample' }));
+  fireEvent.click(await ui.findByText('area-11 · Code link'));
+  expect(ui.getByText(/Verified static graph.*1 function/)).toBeTruthy();
+  expect(ui.getByText('1 agent journeys · 0 inferred crossings')).toBeTruthy();
+  expect(ui.getByText(/1 unused candidate/, { selector: 'summary' })).toBeTruthy();
+  expect(readGraph.mock.calls[3]![0].paths).toEqual(standard);
+
+  featuredTarget = 'area-13';
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'area-12', featuredGate);
+  walkTo(walk, 'ArrowUp');
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Sample connections here' }));
+  expect(await ui.findByText('area-13 · Code link')).toBeTruthy();
+  expect(ui.queryByText('area-01 · Code link')).toBeNull();
+  expect(readGraph.mock.calls[4]![0].paths).toEqual(focused);
+  fireEvent.click(ui.getByRole('button', { name: 'Restore street sample' }));
+  expect(document.activeElement).toBe(walk);
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.queryByText('area-13 · Code link')).toBeNull();
+  expect(readGraph.mock.calls[5]![0].paths).toEqual(standard);
+  expect(readMap).toHaveBeenCalledOnce();
+});
+
+it.each(['page', 'checkout'])('drops a focused sample and its late reply on a %s change', async boundary => {
+  let checkoutId = 'project';
+  const readMap = vi.fn(async ({ offset }: MapQuery) => featuredMap(offset, checkoutId));
+  let finish!: (graph: RepositoryGraph) => void;
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>((query) =>
+    query.paths.includes('area-12') && query.paths.includes('area-01')
+      ? new Promise(resolve => { finish = resolve; })
+      : Promise.resolve(streetGraph(query)));
+  const work = { readMap, readGraph, currentActorId: active.id, startOnFoot: true };
+  const view = render(squad(work, { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'area-12' });
+  chooseFootpath(walk, 'area-12');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByRole('button', { name: 'Sample connections here' }));
+  const [focused, signal] = readGraph.mock.calls[1]!;
+  expect(ui.getByText('Checking connections…')).toBeTruthy();
+
+  if (boundary === 'page') {
+    walkTo(walk, 'ArrowDown');
+    fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  } else {
+    checkoutId = 'other';
+    view.rerender(squad(work, { ...live, actors: [
+      { ...active, checkout: { ...active.checkout!, id: checkoutId } },
+    ] }));
+  }
+  expect(signal.aborted).toBe(true);
+  await waitFor(() => expect(readGraph).toHaveBeenCalledTimes(3));
+  expect(readGraph.mock.calls[2]![0]).toMatchObject({
+    checkoutId, paths: featuredMap(boundary === 'page' ? 12 : 0).entries.map(folder => folder.path),
+  });
+  await act(async () => finish(streetGraph(focused)));
+  if (boundary === 'page') {
+    fireEvent.click(ui.getByRole('button', { name: 'Previous street' }));
+    await ui.findByRole('option', { name: 'area-10' });
+    expect(readGraph).toHaveBeenCalledTimes(4);
+  }
+  chooseFootpath(walk, 'area-12', JSON.stringify(['path', checkoutId, 'area-12']));
+  walkTo(walk, 'ArrowUp');
+  expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
+  expect(ui.getByRole('button', { name: 'Sample connections here' })).toBeTruthy();
+  expect(ui.queryByText('area-01 · Code link')).toBeNull();
 });
 
 it('keeps the project directory reachable at the guild hall with no agents or Git survey', async () => {
@@ -802,6 +1108,40 @@ it('keeps both project travel and the return to the parent folder available insi
   await within(walk).findByRole('option', { name: 'docs' });
 });
 
+it('walks a selected sibling repository while retaining the thread actor on its own checkout', async () => {
+  const actor = { ...active, checkout: { id: 'folder', name: 'Workspace', branch: null } };
+  const model = { ...live, actors: [actor] };
+  const props = { currentActorId: actor.id, startOnFoot: true };
+  const folder: RepositorySurvey = {
+    ...projectMap([entry('web', true)], 0, { checkoutId: 'folder', branch: 'main' }),
+    source: 'workspace', head: null, branch: null,
+  };
+  const readFolder = vi.fn(async () => folder);
+  const sibling = projectMap([entry('src/index.ts')], 0, { checkoutId: 'web-tree', branch: 'main' });
+  const readSibling = vi.fn(async () => sibling);
+  const view = render(squad({ ...props, readMap: readFolder }, model));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  expect(await ui.findByRole('option', { name: 'web' })).toHaveProperty('value', JSON.stringify(['path', 'folder', 'web']));
+
+  view.rerender(squad({ ...props, selectedRepository: 'registered-web', readMap: readSibling }, model));
+  expect(ui.queryByRole('option', { name: 'web' })).toBeNull();
+  expect(await ui.findByRole('option', { name: 'src/index.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'web-tree', 'src/index.ts']));
+  chooseFootpath(walk, 'src/index.ts');
+  walkTo(walk, 'ArrowUp');
+  expect(ui.queryByRole('button', { name: 'Inspect file' })).toBeNull();
+
+  view.rerender(squad({ startOnFoot: true, selectedRepository: 'registered-web', readMap: readSibling }));
+  await ui.findByRole('option', { name: 'src/index.ts' });
+  expect(ui.queryByText('The survey describes a different checkout or branch.')).toBeNull();
+
+  view.rerender(squad({ ...props, readMap: readFolder }, model));
+  expect(ui.queryByRole('option', { name: 'src/index.ts' })).toBeNull();
+  await ui.findByRole('option', { name: 'web' });
+  expect(walk.dataset.zone).toBe('Market square');
+});
+
 it('walks a workspace directory without offering Git inspection or a code graph', async () => {
   const readMap = vi.fn(async ({ directory }: MapQuery): Promise<RepositorySurvey> => ({
     ...projectMap(directory ? [entry('garden/rose.py')] : [entry('garden', true)]),
@@ -877,11 +1217,191 @@ it('retries the exact street after a failed census without leaving the current f
   expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'garden', 'garden']);
 });
 
+const gardenParcel = projectMap([{ ...entry('garden', true), ordinal: 0, parcel: 24 }]);
+const roseParcel = projectMap([{ ...entry('garden/rose.ts'), ordinal: 0, parcel: 25 }]);
+
+async function enterParcelFolder(readMap: NonNullable<ProjectWork['readMap']>) {
+  const user = userEvent.setup();
+  render(squad({ startOnFoot: true, readMap }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'garden' });
+  chooseFootpath(walk, 'garden');
+  await user.click(ui.getByRole('button', { name: 'Go to gate' }));
+  ui.getByRole('button', { name: 'Enter folder' }).focus();
+  await user.keyboard('{Enter}');
+  expect(walk.dataset.road).toBe('departure');
+  expect(walk.dataset.zone).toBe('Gate');
+  return { user, walk, ui };
+}
+
+it('reports a stalled parcel folder read at the gate and retries there by keyboard', async () => {
+  let fail!: (error: Error) => void;
+  const pending = new Promise<RepositorySurvey>((_, reject) => { fail = reject; });
+  let finish!: (value: RepositorySurvey) => void;
+  const retry = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(gardenParcel)
+    .mockReturnValueOnce(pending)
+    .mockReturnValueOnce(retry);
+
+  const { user, walk, ui } = await enterParcelFolder(readMap);
+  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+  expect.soft(ui.queryByText('Reading directory…')).not.toBeNull();
+  expect(ui.queryByText('garden')).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Retry directory' })).toBeNull();
+  await act(async () => fail(new Error('Directory read timed out')));
+  expect.soft(ui.queryByText('Directory unavailable')).not.toBeNull();
+  expect(document.activeElement).toBe(walk);
+  await user.tab();
+  await user.tab();
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Retry directory' }));
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(walk);
+  await ui.findByText('Reading directory…');
+  expect(ui.queryByText('Directory unavailable')).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Retry directory' })).toBeNull();
+
+  await act(async () => finish(roseParcel));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByRole('status').textContent).toContain('garden/rose.ts');
+  expect(document.activeElement).toBe(walk);
+  expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'garden', 'garden']);
+});
+
+it('walks automatically into the parcel folder when its first read succeeds', async () => {
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(gardenParcel)
+    .mockResolvedValueOnce(roseParcel);
+  const { walk, ui } = await enterParcelFolder(readMap);
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByRole('status').textContent).toContain('garden/rose.ts');
+  expect(document.activeElement).toBe(walk);
+});
+
+it('returns from a stalled parcel folder gate by keyboard and ignores a late automatic arrival', async () => {
+  let finish!: (value: RepositorySurvey) => void;
+  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(gardenParcel)
+    .mockReturnValueOnce(pending);
+
+  const { user, walk, ui } = await enterParcelFolder(readMap);
+  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
+  await user.tab();
+  await user.tab();
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Return to square' }));
+  await user.keyboard('{Enter}');
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(document.activeElement).toBe(walk);
+
+  await act(async () => finish(roseParcel));
+  await ui.findByRole('option', { name: 'garden/rose.ts' });
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(ui.queryByText('Reading directory…')).toBeNull();
+  expect(document.activeElement).toBe(walk);
+});
+
 const active: Actor = {
   id: 'lead', threadId: 'lead-thread', name: 'Aster', provider: 'codex', parentId: null, link: 'root',
   checkout: { id: 'project', name: 'Example', branch: 'main' }, startedAt: null, endedAt: null, status: 'idle',
   files: [{ id: 'edit', path: 'lib/active.ts', status: 'completed', kind: 'file_change', checkoutId: 'project', at: '2026-09-01T00:00:00Z' }],
 };
+
+function harborFixture(work: PullRequest[]) {
+  const town = new Group();
+  const harbor = coastalHarbor(town);
+  const sail = vi.spyOn(harbor, 'sail');
+  harborScene = { harbor, town };
+  const actor = { ...active, work };
+  render(squad({ currentActorId: actor.id, startOnFoot: true }, { ...live, actors: [actor] }));
+  return { harbor, sail };
+}
+
+async function openHarbor() {
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  if (!within(walk).queryByRole('region', { name: 'Harbor pull requests' }))
+    fireEvent.click(within(walk).getByRole('button', { name: 'Harbor' }));
+  return within(within(walk).getByRole('region', { name: 'Harbor pull requests' }));
+}
+
+function harborPullRequest(number: number, host = 'github.com', repository = 'crew/mill'): PullRequest {
+  return {
+    id: host + '/' + repository + '#' + number, key: '#' + number, kind: 'pr', scope: repository,
+    title: null, snapshot: null, linkKey: { host, repository, number },
+  };
+}
+
+it.each(['on first arrival', 'after visiting a moored PR'])('sails the fourth eligible PR %s', async arrival => {
+  const first = harborPullRequest(1);
+  const second = harborPullRequest(2);
+  const third = harborPullRequest(3);
+  const fourth = harborPullRequest(4);
+  const { harbor, sail } = harborFixture([first, second, third, fourth]);
+  let controls = await openHarbor();
+  if (arrival === 'after visiting a moored PR') {
+    fireEvent.click(controls.getByRole('button', { name: 'PR #1' }));
+    expect(screen.getByRole('heading', { name: 'github.com/crew/mill · PR #1' })).toBeTruthy();
+    await openWalk();
+    controls = await openHarbor();
+  }
+
+  const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  expect([...before.keys()]).toEqual([first.id, second.id, third.id]);
+  const picker = controls.getByRole('combobox', { name: 'Bring pull request to berth' });
+  const option = within(picker).getByRole('option', { name: 'PR #4' });
+  expect(option).toHaveProperty('value', fourth.id);
+  fireEvent.change(picker, { target: { value: fourth.id } });
+  expect(picker).toHaveProperty('value', fourth.id);
+  expect(harbor.positions).toEqual(new Map([
+    [first.id, before.get(first.id)], [second.id, before.get(second.id)], [fourth.id, before.get(third.id)],
+  ]));
+
+  const sailFourth = controls.getByRole('button', { name: 'Sail PR #4 under bridge' });
+  fireEvent.click(sailFourth);
+  fireEvent.click(sailFourth);
+  fireEvent.click(controls.getByRole('button', { name: 'Sail PR #1 under bridge' }));
+  expect(sail.mock.calls.map(([id]) => id)).toEqual([fourth.id]);
+  expect(harbor.sailing).toBe(true);
+  expect(picker).toHaveProperty('disabled', true);
+  harbor.advance(performance.now() + 900, true);
+  expect(harbor.positions.get(first.id)).toEqual(before.get(first.id));
+  expect(harbor.positions.get(second.id)).toEqual(before.get(second.id));
+  expect(harbor.positions.get(fourth.id)).not.toEqual(before.get(third.id));
+});
+
+it.each(['github.com/crew/mill', 'gitlab.com/crew/mill', 'github.com/crew/yard'])(
+  'labels, sails and visits PR #7 at %s',
+  async scope => {
+    const work = [harborPullRequest(7), harborPullRequest(7, 'gitlab.com'), harborPullRequest(7, 'github.com', 'crew/yard')];
+    const { harbor } = harborFixture(work);
+    const controls = await openHarbor();
+    const label = 'PR #7 · ' + scope;
+    const visit = controls.getByRole('button', { name: label });
+    const sailLabel = 'Sail ' + label + ' under bridge';
+    const sail = controls.getByRole('button', { name: sailLabel });
+    expect(visit.textContent).toBe(label);
+    expect(sail.textContent).toBe(sailLabel);
+    const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+    fireEvent.click(sail);
+    expect(harbor.sailing).toBe(true);
+    harbor.advance(performance.now() + 900, true);
+    const moved = [...harbor.positions].filter(([id, position]) =>
+      !position.equals(before.get(id)!));
+    expect(moved.map(([id]) => id)).toEqual([scope + '#7']);
+
+    fireEvent.click(visit);
+    expect(screen.getByRole('heading', { name: scope + ' · PR #7' })).toBeTruthy();
+  },
+);
 
 function followWork(readMap: NonNullable<ProjectWork['readMap']>) {
   return {
@@ -914,6 +1434,111 @@ async function followResident() {
   await act(() => vi.dynamicImportSettled());
   return screen.findByRole('group', { name: 'Walk Bramblewick' });
 }
+
+it.each(['during lookup', 'at the gate'])('keeps surveyed gates when all residents leave %s', async stage => {
+  let finish!: (page: RepositorySurvey) => void;
+  let lookup: AbortSignal | undefined;
+  const readMap = vi.fn(async ({ locate }: MapQuery, signal: AbortSignal) => {
+    if (!locate) return projectMap([entry('quiet.ts')]);
+    lookup = signal;
+    return new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  });
+  const inspectPath = vi.fn();
+  const work = { readMap, inspectPath };
+  const view = render(squad(work, { ...live, actors: [active, rowan] }, rowan.id));
+  const walk = await followResident();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'quiet.ts' });
+  await waitFor(() => expect(lookup).toBeDefined());
+  if (stage === 'at the gate') {
+    await act(async () => finish(projectMap([{ ...entry('child/tools.ts'), ordinal: 0 }, entry('quiet.ts')])));
+    await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+    runFrames(2);
+    expect(ui.getByRole('button', { name: 'Visit Rowan · gate · rowan-thread' })).toBeTruthy();
+  }
+
+  view.rerender(squad(work));
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(ui.getByRole('option', { name: 'quiet.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'project', 'quiet.ts']));
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(ui.queryByRole('button', { name: /Follow Rowan|Visit Rowan/ })).toBeNull();
+  if (stage === 'during lookup') {
+    expect(lookup!.aborted).toBe(true);
+    await act(async () => finish(projectMap([{ ...entry('late.ts'), ordinal: 0 }])));
+    expect(ui.queryByRole('option', { name: 'late.ts' })).toBeNull();
+  } else {
+    walkTo(walk, 'ArrowDown');
+  }
+
+  chooseFootpath(walk, 'quiet.ts');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByRole('button', { name: 'Inspect file' }));
+  expect(inspectPath).toHaveBeenCalledExactlyOnceWith('quiet.ts');
+
+  const replacement = { ...rowan, threadId: 'replacement-thread', name: 'Replacement' };
+  view.rerender(squad({ ...followWork(readMap), currentActorId: replacement.id },
+    { ...live, actors: [replacement] }));
+  await ui.findByRole('option', { name: 'quiet.ts' });
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['child/tools.ts']);
+});
+
+it.each([
+  { checkoutId: 'foreign', branch: 'main' },
+  { checkoutId: 'project', branch: 'foreign' },
+])('refuses $checkoutId $branch after the last resident leaves and a fresh reader resolves', async foreign => {
+  const original = projectMap([entry('old.ts')]);
+  const first = vi.fn<NonNullable<ProjectWork['readMap']>>().mockResolvedValueOnce(original);
+  let finish!: (page: RepositorySurvey) => void;
+  first.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(squad({ startOnFoot: true, currentActorId: active.id, readMap: first },
+    { ...live, actors: [active] }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'old.ts' });
+  fireEvent(document, new Event('visibilitychange'));
+  await waitFor(() => expect(first).toHaveBeenCalledTimes(2));
+
+  const outside = vi.fn(async () => projectMap([entry('foreign.ts')], 0, foreign));
+  view.rerender(squad({ startOnFoot: true, readMap: outside }));
+  expect(first.mock.lastCall![1].aborted).toBe(true);
+  expect(ui.queryByRole('option', { name: 'old.ts' })).toBeNull();
+  await ui.findByText('The survey describes a different checkout or branch.');
+  expect(ui.queryByRole('option', { name: 'foreign.ts' })).toBeNull();
+  await act(async () => finish(projectMap([entry('late.ts')])));
+  expect(ui.queryByRole('option', { name: 'late.ts' })).toBeNull();
+
+  const matching = vi.fn(async () => projectMap([entry('current.ts')]));
+  view.rerender(squad({ startOnFoot: true, readMap: matching }));
+  expect(ui.queryByRole('option', { name: 'old.ts' })).toBeNull();
+  expect(await ui.findByRole('option', { name: 'current.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'project', 'current.ts']));
+  expect(ui.queryByRole('option', { name: 'foreign.ts' })).toBeNull();
+  expect(ui.queryByRole('option', { name: 'late.ts' })).toBeNull();
+
+  const newActor = { ...active, id: 'next', threadId: 'next-thread', checkout: {
+    id: foreign.checkoutId, name: 'Next checkout', branch: foreign.branch,
+  } };
+  const actors = { ...live, actors: [newActor] };
+  const wrongReader = vi.fn(async () => projectMap([entry('wrong.ts')]));
+  view.rerender(squad({ startOnFoot: true, currentActorId: newActor.id, readMap: wrongReader }, actors));
+  await ui.findByText('This thread’s checkout has changed. Reopen the thread to refresh its streets.');
+  expect(ui.queryByRole('option', { name: 'wrong.ts' })).toBeNull();
+  const next = vi.fn(async () => projectMap([entry('next.ts')], 0, foreign));
+  view.rerender(squad({ startOnFoot: true, currentActorId: newActor.id, readMap: next }, actors));
+  expect(await ui.findByRole('option', { name: 'next.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', foreign.checkoutId, 'next.ts']));
+});
+
+it('opens a surveyed project before its first resident is listed', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('quiet.ts')]));
+  render(squad({ startOnFoot: true, currentActorId: active.id, readMap }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  expect(await within(walk).findByRole('option', { name: 'quiet.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'project', 'quiet.ts']));
+  expect(walk.dataset.follow).toBeUndefined();
+});
 
 it('follows the chosen resident across edits and reads on foot until explicitly interrupted', async () => {
   const readMap = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
@@ -1258,6 +1883,95 @@ it('walks between checkout-specific doors without opening a page or using the or
   expect(ui.queryByRole('option', { name: 'second · src' })).toBeNull();
 });
 
+it('keeps an open project room through a rename and a new project in its old lane', async () => {
+  const { createHash } = await import('node:crypto');
+  const path = 'src/kept.ts';
+  const data = Buffer.from(JSON.stringify({
+    format: 'bramblewick.program/1', analyzer: 'test', configuration: 'isolated', revision: 'head',
+    limitations: [], dirty: false, files: [{
+      path, digest: 'a'.repeat(64), status: 'analyzed', limitations: [], diagnostics: [],
+      definitions: [{ id: 'keep', name: 'keep', line: 1, endLine: 2, owner: '', kind: 'function',
+        exported: true, limitations: [], blocks: [{ id: 'body', exits: [], operations: [
+          { id: 'output', kind: 'return', line: 2, endLine: 2, text: 'return 42' },
+        ] }] }],
+    }],
+  }));
+  const page = {
+    state: 'page' as const, checkoutId: 'away-tree', head: 'head', gzip: false, offset: 0, next: null,
+    data: data.toString('base64'), generation: createHash('sha256').update(data).digest('hex'),
+  };
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async () => page);
+  const regionPlaces = () => (query: Parameters<typeof readPlaces>[0], signal: AbortSignal) => readPlaces(query, signal);
+  const readRegion = vi.fn(async (id: string) => projectMap(
+    id === 'away' ? [{ ...entry(path), parcel: 24 }, { ...entry('src/near.ts'), parcel: 0 }]
+      : [{ ...entry('new.ts'), parcel: 12 }], 0, { checkoutId: id + '-tree', branch: 'main' }));
+  const home = { id: 'home', label: 'Home', group: 'Team', generation: 'home-1' };
+  const away = { id: 'away', label: 'Away', group: 'Team', generation: 'away-1' };
+  const added = { id: 'added', label: 'Added', group: 'Team', generation: 'added-1' };
+  const visit = vi.fn();
+  const panel = (places: typeof away[]) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Home', places, currentId: home.id, visit, picker: null,
+      regionPlaces, readRegion: id => readRegion(id) }} />;
+  const view = render(panel([home, away]));
+  const walk = await openWalk();
+  const ui = within(walk);
+  const door = JSON.stringify(['region', away.id, 'away-tree', path]);
+  async function enter(label: string) {
+    const picker = ui.queryByLabelText('Walk to another door');
+    if (picker) {
+      const option = within(picker).getByRole<HTMLOptionElement>('option', { name: 'Project · ' + label });
+      fireEvent.change(picker, { target: { value: option.value } });
+      runFrames(3);
+    } else {
+      chooseFootpath(walk, 'Project · ' + label);
+      walkTo(walk, 'ArrowUp');
+    }
+    await act(async () => { fireEvent.click(ui.getByText('Walk into ' + label)); });
+    runFrames(3);
+  }
+  await enter('Away');
+  expect(walk.dataset.road).toBe(door);
+  fireEvent.click(ui.getByRole('button', { name: 'Enter building' }));
+  fireEvent.click(await ui.findByRole('button', { name: /^keep / }));
+  expect(ui.getByText('return 42')).toBeTruthy();
+
+  const renamed = { ...away, label: 'Renamed' };
+  view.rerender(panel([home, renamed]));
+  expect(walk.dataset.road).toBe(door);
+  expect(within(ui.getByRole('region', { name: 'Project street' })).getByText('Renamed · ' + path)).toBeTruthy();
+  expect(ui.queryByText('Away · ' + path)).toBeNull();
+  expect(ui.getByText('return 42')).toBeTruthy();
+  expect(ui.getByRole('option', { name: 'Renamed · src/near.ts' })).toBeTruthy();
+
+  view.rerender(panel([home, renamed, added]));
+  expect(walk.dataset.road).toBe(door);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByText('return 42')).toBeTruthy();
+  expect(readPlaces).toHaveBeenCalledOnce();
+  expect(readRegion.mock.calls).toEqual([['away']]);
+
+  fireEvent.click(ui.getByRole('button', { name: /Step closer/ }));
+  expect(house.show.mock.lastCall?.[0]).toMatchObject({ path, definition: { id: 'keep' }, distance: 1.5 });
+  fireEvent.click(ui.getByRole('button', { name: 'Street' }));
+  await enter('Added');
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', added.id, 'added-tree', 'new.ts']));
+  const visited = ui.getByRole<HTMLOptionElement>('option', { name: 'Renamed · ' + path });
+  expect(visited.value).toBe(door);
+  fireEvent.change(ui.getByLabelText('Walk to another door'), { target: { value: door } });
+  runFrames(3);
+  let respond!: (value: typeof page) => void;
+  readPlaces.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
+  fireEvent.click(ui.getByRole('button', { name: 'Enter building' }));
+  const signal = readPlaces.mock.calls.at(-1)![1];
+  expect(signal.aborted).toBe(false);
+  view.rerender(panel([home, { ...renamed, generation: 'away-2' }, added]));
+  expect(signal.aborted).toBe(true);
+  await act(async () => respond(page));
+  expect(ui.queryByRole('region', { name: 'Symbol directory' })).toBeNull();
+  expect(ui.queryByRole('option', { name: 'Renamed · ' + path })).toBeNull();
+  expect(ui.getByRole('option', { name: 'Added · new.ts' })).toBeTruthy();
+});
+
 it('walks between neighboring file gates by arrow or touch and offers other surveyed doors without opening them', async () => {
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
   const readMap = vi.fn(async () => projectMap([entry('a.ts'), entry('b.ts'), entry('c.ts')]));
@@ -1444,7 +2158,7 @@ it('walks from checkout search to a workbench, follows a call across streets and
   const reads: string[] = [];
   const readPlaces: ProjectWork['readPlaces'] = async query => {
     if ('search' in query) return { state: 'search', ...address, next: null, limitations: [],
-      hits: [{ ...caller, name: 'main', line: 1, kind: 'function' }] };
+      hits: [{ ...caller, id: 'main', owner: '', name: 'main', line: 1, kind: 'function' }] };
     reads.push(query.path);
     const expected = query.path === caller.path ? caller : callee;
     if (query.digest !== expected.digest) return { state: 'stale' };
@@ -1492,11 +2206,12 @@ it('keeps the chosen project when a selected global resident belongs to another 
   expect(within(walk).queryByRole('button', { name: /Visit Aster/ })).toBeNull();
 });
 
+const pagedParcels = Array.from({ length: 13 }, (_, i) => ({
+  ...entry('lot-' + i + '.ts'), ordinal: i, parcel: 24 + i,
+}));
+
 it('crosses to an assigned parcel on the next survey page and back in the same walk', async () => {
-  const paths = Array.from({ length: 13 }, (_, i) => ({
-    ...entry('lot-' + i + '.ts'), ordinal: i, parcel: 24 + i,
-  }));
-  const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(paths, offset));
+  const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(pagedParcels, offset));
   render(squad({ readMap }));
   const walk = await openWalk();
   const ui = within(walk);
@@ -1507,6 +2222,7 @@ it('crosses to an assigned parcel on the next survey page and back in the same w
     await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
     runFrames(3);
     expect(walk.dataset.zone).toBe('Gate');
+    expect(walk.dataset.road).toBe(JSON.stringify(['path', 'project', destination]));
     expect(ui.getByRole('status').textContent).toContain(destination);
     expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   }
@@ -1515,4 +2231,24 @@ it('crosses to an assigned parcel on the next survey page and back in the same w
   chooseFootpath(walk, 'lot-12.ts');
   await cross('Previous street', 'lot-0.ts');
   expect(readMap.mock.calls.map(([query]) => query.offset)).toEqual([0, 12, 0]);
+});
+
+it('stays at the square when paging from the guild hall', async () => {
+  const readMap = async ({ offset }: MapQuery) => projectMap(pagedParcels, offset);
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap }}
+    projectTravel={{ title: 'Quarry', picker: null }} />);
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lot-4.ts' });
+  chooseFootpath(walk, 'lot-4.ts');
+  fireEvent.click(ui.getByRole('button', { name: 'Projects' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Return to square' }));
+  expect(walk.dataset.road).toBe('hall');
+  expect(walk.dataset.zone).toBe('Market square');
+  fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  await ui.findByText('13–13 of 13');
+  runFrames(3);
+  expect(walk.dataset.follow).not.toBe('walking');
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(walk.dataset.road).toBe('hall');
 });

@@ -1,4 +1,4 @@
-import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
+import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
@@ -13,6 +13,8 @@ export function useProjectTravel() {
   return useContext(Travel);
 }
 
+// Newer hosts name each project incarnation. The pinned SDK predates that field.
+type Destination = PluginProjectDestination & { readonly generation?: string };
 const noProjects: ReturnType<PluginProjectNavigation['getSnapshot']> = [];
 const empty = () => noProjects;
 const idle = () => () => {};
@@ -24,8 +26,11 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
   children: ReactNode;
 }) {
   const selector = useRef<HTMLSelectElement>(null);
-  const projects = useSyncExternalStore(navigation?.subscribe ?? idle, navigation?.getSnapshot ?? empty, navigation?.getSnapshot ?? empty);
-  const places = useMemo(() => projects.map(({ projectId: id, label }) => ({ id, label, group: environmentId })),
+  const projects: readonly Destination[] = useSyncExternalStore(navigation?.subscribe ?? idle,
+    navigation?.getSnapshot ?? empty, navigation?.getSnapshot ?? empty);
+  // A new generation renames the region, so a replaced root withdraws its streets and rooms.
+  const places = useMemo(() => projects.map(({ projectId: id, label, generation }) =>
+    ({ id, label, group: environmentId, ...(generation !== undefined && { generation }) })),
     [projects, environmentId]);
   const current = places.find(place => place.id === projectId);
   const labels = new Map<string, number>();

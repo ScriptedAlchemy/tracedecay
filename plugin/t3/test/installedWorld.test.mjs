@@ -226,12 +226,14 @@ test('the installed world travels between projects and preserves owning approval
       assert.equal(map.ok, true);
       assert.ok(map.value.entries.some(entry => entry.path === path));
       const { checkoutId, head } = map.value;
-      const search = await invoke(scope, 'project-places', '1', { checkoutId, head, search: symbol.name }, 20_000);
+      const search = await invoke(scope, 'project-places', '2', { checkoutId, head, search: symbol.name }, 20_000);
       assert.equal(search.ok, true);
       assert.equal(search.value.state, 'search');
       const hit = search.value.hits.find(row => row.path === path && row.name === symbol.name);
       assert.equal(hit?.digest, createHash('sha256').update(otherBytes).digest('hex'));
       assert.notEqual(hit.digest, initial.sourceIdentity.sha256);
+      assert.equal(typeof hit.id, 'string');
+      assert.equal(typeof hit.owner, 'string');
       await travel.selectOption(projectId);
       await button('Visit project').click();
       await page.waitForFunction(id => document.querySelector('.td-project-navigation-controls select')?.value === id, projectId);

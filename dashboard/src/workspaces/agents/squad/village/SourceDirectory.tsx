@@ -75,8 +75,7 @@ export function SourceDirectory({ visit, close, show, pickDefinition }: {
     const walk = target.closest<HTMLElement>('.td-walk');
     target.focus({ preventScroll: true });
     return () => {
-      const { activeElement, body } = target.ownerDocument;
-      if (activeElement === body || target.contains(activeElement)) walk?.focus({ preventScroll: true });
+      if (target.contains(target.ownerDocument.activeElement)) walk?.focus({ preventScroll: true });
     };
   }, []);
   useEffect(() => {
@@ -133,6 +132,7 @@ export function SourceDirectory({ visit, close, show, pickDefinition }: {
         e.stopPropagation();
         if (e.key === 'Escape') {
           e.preventDefault();
+          if (e.repeat) return;
           if (symbol) choose('');
           else close();
         }

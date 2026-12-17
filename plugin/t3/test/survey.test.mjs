@@ -95,6 +95,35 @@ test('folder pages stay bounded and lose admission when the folder becomes a che
   assert.equal((await query()).state, 'unavailable');
 });
 
+for (const gitRoot of [true, false]) {
+  test(`a ${gitRoot ? 'Git' : 'workspace'} directory revision covers doors outside the returned page`, async t => {
+    const { root, git, read } = await surveyFixture(t, { gitRoot });
+    for (let i = 0; i < 13; i++) {
+      await writeFile(join(root, 'entry-' + String(i).padStart(2, '0') + '.ts'), 'export const value = 1;');
+    }
+    if (gitRoot) {
+      git('add', '.');
+      git('commit', '-qm', 'seed');
+    }
+
+    const first = await read();
+    const nextPage = () => read({ offset: 12 });
+    const next = await nextPage();
+    assert.match(first.directoryRevision, /^[a-f0-9]{64}$/);
+    assert.equal(next.directoryRevision, first.directoryRevision);
+    await writeFile(join(root, 'entry-00.ts'), 'export const value = 2;');
+    assert.equal((await nextPage()).directoryRevision, first.directoryRevision);
+
+    await rename(join(root, 'entry-00.ts'), join(root, 'entry-00-moved.ts'));
+    const changed = await nextPage();
+    assert.equal(changed.head, first.head);
+    assert.equal(changed.total, first.total);
+    assert.deepEqual(changed.entries, next.entries);
+    assert.notEqual(changed.directoryRevision, first.directoryRevision);
+    assert.equal((await read()).directoryRevision, changed.directoryRevision);
+  });
+}
+
 test('searching a replacement keeps the original address on the earlier rename', async (t) => {
   const { root, git, read } = await surveyFixture(t);
   await writeFile(join(root, 'z'), 'original');

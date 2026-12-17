@@ -4,7 +4,7 @@ import { firstLane, quay } from './avenue.ts';
 import { avenueDistance, avenueX } from './streetDistance.ts';
 import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, setback, streetHeight, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
-import { dispose, v } from './models.ts';
+import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
 
@@ -87,7 +87,7 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
   }
 });
 
-it('supports both sides of the avenue through every streamed join, the crest and the turn to a file', () => {
+it.each([-0.012, 0.012])('supports the avenue at offset %f through every streamed join, the crest and the turn to a file', side => {
   const { site, focus, down, paving, close } = walk(12);
   try {
     const route = districtRoute(site);
@@ -99,13 +99,11 @@ it('supports both sides of the avenue through every streamed join, the crest and
     for (let d = avenueDistance(site.lane) - 1; d < route.length * 16; d += 0.5) samples.push(d);
     samples.push(route.length * 16);
     for (const distance of samples.sort((a, b) => a - b)) {
-      for (const side of [-0.012, 0.012]) {
-        const { at } = route.position({ path: site.key, side, distance: distance / 16, facing: 1 });
-        focus(at.z);
-        const hit = down(at.x, at.z);
-        expect(hit?.point.y, at.toArray().join(', ')).toBeCloseTo(at.y, 4);
-        expect((hit?.object as T.Mesh).material).toBe(paving);
-      }
+      const { at } = route.position({ path: site.key, side, distance: distance / 16, facing: 1 });
+      focus(at.z);
+      const hit = down(at.x, at.z);
+      expect(hit?.point.y, at.toArray().join(', ')).toBeCloseTo(at.y, 4);
+      expect((hit?.object as T.Mesh).material).toBe(paving);
     }
   } finally {
     close();
@@ -255,6 +253,42 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
   }
 });
 
+it('moves the end garden and hillside as a street grows without moving the first door', () => {
+  const { scene, streets, focus, down, paving, close } = walk(0);
+  try {
+    const entries = Array.from({ length: 7 }, (_, i) => ({
+      path: 'door' + i + '.ts', folder: false, files: 1, extension: '.ts', changed: 0,
+    }));
+    const sites = districtPlaces([], { checkoutId: 'local', entries, total: entries.length, largest: [] });
+    const first = sites[0]!, last = sites.at(-1)!;
+    const end = () => scene.getObjectByName('street-end-garden')!;
+    const grow = (count: number) => {
+      streets.update(sites.slice(0, count), []);
+      focus(first.lane);
+      return end().getWorldPosition(v());
+    };
+    const initial = grow(1);
+    const oldGarden = end();
+    const door = scene.getObjectByName(first.key)!;
+    const foundation = door.matrixWorld.clone();
+    expect(initial.x).toBeGreaterThan(last.x);
+    const grown = grow(sites.length);
+    expect(scene.getObjectById(oldGarden.id)).toBeUndefined();
+    expect(grown.x).toBeLessThan(last.x - 2.75);
+    expect(scene.getObjectByName(first.key)).toBe(door);
+    expect(door.matrixWorld).toEqual(foundation);
+    for (let x = first.x; x >= last.x; x -= .25) {
+      const hit = down(x, first.lane + laneBend(x, first.lane))!;
+      expect((hit.object as T.Mesh).material).toBe(paving);
+      expect(hit.point.y).toBeCloseTo(first.y, 4);
+    }
+    expect(grow(1)).toEqual(initial);
+    expect(grow(sites.length)).toEqual(grown);
+  } finally {
+    close();
+  }
+});
+
 it('replaces a vacant orchard across a section boundary with the newly surveyed street', () => {
   const { scene, streets, site, paving, focus, down, close } = walk(2);
   try {
@@ -301,6 +335,68 @@ it('grows low flower terraces beside the avenue and yields the land to a surveye
     expect((down(next.x, lane + laneBend(next.x, lane))?.object as T.Mesh).material).toBe(paving);
   } finally {
     close();
+  }
+});
+
+it('plants no empty section an express trip crosses and finishes the neighborhood where it stops', () => {
+  const trip = walk(40), still = walk(40);
+  const middle = neighbor(trip.site, firstLane + laneSpacing * 41);
+  const sites = [departingLane(trip.site), { ...departingLane(middle), key: 'middle' }];
+  const occupied = (start: number) => [trip.site.lane, middle.lane].some(lane => lane >= start && lane < start + 2 * laneSpacing);
+  const meadows = new Set<T.Object3D>();
+  const planted = () => trip.scene.getObjectsByProperty('name', 'street-meadow').filter(meadow => !meadows.has(meadow))
+    .map(meadow => (meadows.add(meadow), meadow.parent!.position.z));
+  const landscape = (scene: T.Scene) => {
+    scene.updateMatrixWorld(true);
+    const parts: string[] = [];
+    scene.traverse(part => {
+      if (!(part instanceof T.Mesh) || !['street-meadow', 'orchard-terraces'].includes(part.parent?.name ?? '')) return;
+      const copies = part instanceof T.InstancedMesh ? Array.from(part.instanceMatrix.array) : [];
+      parts.push(part.geometry.type + part.material.name + part.matrixWorld.elements + copies);
+    });
+    return parts.sort();
+  };
+  try {
+    trip.streets.update(sites, []);
+    trip.focus(trip.site.lane);
+    expect(planted().length).toBeGreaterThan(0);
+    let z = trip.site.lane, crossed = 0;
+    for (; z > firstLane + 8 * laneSpacing; z -= 6 * laneSpacing) {
+      trip.focus(z);
+      for (const start of planted()) {
+        expect(occupied(start), 'planted vacant tile at ' + start).toBe(true);
+        expect(trip.scene.getObjectsByProperty('name', 'street-end-garden')
+          .some(end => end.parent!.parent!.position.z === start)).toBe(true);
+      }
+      expect(trip.down(avenueX(z), z)?.point.y).toBeCloseTo(streetHeight(z), 4);
+      crossed++;
+    }
+    expect(crossed).toBeGreaterThan(5);
+    expect(meadows.size).toBeGreaterThan(5);
+    // Arrive with a single step, as reduced motion does. The ground and its
+    // heights are complete at once. The planting needs one further frame.
+    trip.focus(firstLane);
+    expect(planted()).toEqual([]);
+    expect(trip.down(avenueX(firstLane), firstLane)?.point.y).toBeCloseTo(streetHeight(firstLane), 4);
+    const ray = new T.Raycaster(v(-30, 48, firstLane), v(0, -1, 0));
+    ray.layers.set(walkableLayer);
+    expect(ray.intersectObjects(trip.scene.children)[0]?.object.name).toBe('street-hillside');
+    expect(trip.streets.trace(0, true)).toBe(true);
+    trip.focus(firstLane);
+    expect(planted()).toHaveLength(3);
+    expect(trip.streets.trace(0, true)).toBe(false);
+    still.streets.update(sites, []);
+    still.focus(firstLane);
+    expect(landscape(trip.scene)).toEqual(landscape(still.scene));
+    // Withdrawing the streets before that frame drops the pending planting.
+    trip.focus(trip.site.lane);
+    expect(trip.streets.trace(0, true)).toBe(true);
+    trip.streets.update([], []);
+    expect(trip.streets.trace(0, true)).toBe(false);
+    expect(trip.scene.getObjectsByProperty('name', 'street-hillside')).toHaveLength(0);
+  } finally {
+    trip.close();
+    still.close();
   }
 });
 
