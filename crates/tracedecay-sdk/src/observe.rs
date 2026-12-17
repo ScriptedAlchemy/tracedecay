@@ -10,8 +10,8 @@
 //! `sdk.http.headers` / `sdk.http.body_decode` remain the send vs decode split.
 //! Span names are static, never a URL, tool name, operation id, or payload.
 //!
-//! Error class is the typed [`ClientError`] / [`RemoteClientError`] variant,
-//! or a closed [`ApplicationProblemKind`] name, never an unbounded message.
+//! Error classes use typed client error variants or application problem kinds.
+//! The spans never include an unbounded error message.
 
 use crate::client::ClientError;
 #[cfg(feature = "remote-brain")]
