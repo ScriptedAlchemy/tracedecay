@@ -13,6 +13,14 @@ repository = "https://github.com/ScriptedAlchemy/tracedecay"
 default = []
 remote-brain = ["tracedecay-contracts/remote-brain"]
 
+[package.metadata.bazel.test_features.remote_client_proxy]
+default-features = false
+features = ["remote-brain"]
+
+[package.metadata.bazel.test_features.sdk_suite]
+default-features = false
+features = ["remote-brain"]
+
 [lib]
 doctest = false
 
