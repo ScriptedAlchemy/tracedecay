@@ -196,17 +196,13 @@ impl TraceDecay {
         project_root: &Path,
         open_options: &TraceDecayOpenOptions,
     ) -> bool {
-        let option_resolved_store_exists = open_options
+        if open_options.profile_root.is_none() && open_options.global_db_path.is_none() {
+            return storage::has_repository_identity_marker(project_root);
+        }
+        open_options
             .resolved_profile_root()
-            .and_then(|profile_root| {
-                tracedecay_runtime_core::storage::resolve_layout(project_root, &profile_root)
-            })
-            .is_ok_and(|layout| layout.graph_db_path.exists());
-        let has_explicit_location =
-            open_options.profile_root.is_some() || open_options.global_db_path.is_some();
-        option_resolved_store_exists
-            || (!has_explicit_location
-                && tracedecay_runtime_core::storage::has_repository_identity_marker(project_root))
+            .and_then(|profile_root| storage::resolve_layout(project_root, &profile_root))
+            .is_ok_and(|layout| layout.graph_db_path.exists())
     }
 
     pub async fn has_initialized_store_with_options(
@@ -364,35 +360,25 @@ mod tests {
     }
 
     #[test]
-    fn explicit_profile_options_do_not_fall_back_to_repository_marker() {
+    fn only_default_options_accept_a_repository_marker_without_a_store() {
         let root = tempfile::tempdir().expect("project root");
-        std::process::Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(root.path())
-            .status()
-            .expect("run git init")
-            .success()
-            .then_some(())
-            .expect("initialize git fixture");
         let profile = tempfile::tempdir().expect("profile root");
-        tracedecay_runtime_core::storage::write_repository_identity_marker(
-            root.path(),
-            "identity-cleanup-fixture",
-        )
-        .expect("write repository marker");
+        let initialized = |options| TraceDecay::is_initialized_with_options(root.path(), options);
+        let defaults = TraceDecayOpenOptions::default();
+        assert!(!initialized(&defaults));
+        storage::pin_fixture_repository_identity(root.path(), "proj_marker")
+            .expect("pin repository identity");
+        assert!(initialized(&defaults));
 
-        assert!(
-            TraceDecay::is_initialized_with_options(root.path(), &TraceDecayOpenOptions::default()),
-            "default discovery may use the repository marker"
-        );
-        assert!(
-            !TraceDecay::is_initialized_with_options(
-                root.path(),
-                &TraceDecayOpenOptions::for_profile(
-                    &tracedecay_runtime_core::config::ProfileRoot::new(profile.path().to_path_buf())
-                ),
-            ),
-            "explicit profile selection must require its own graph store"
-        );
+        let profile_only = TraceDecayOpenOptions {
+            profile_root: Some(profile.path().to_path_buf()),
+            global_db_path: None,
+        };
+        let global_only = TraceDecayOpenOptions {
+            profile_root: None,
+            global_db_path: Some(profile.path().join("global.db")),
+        };
+        assert!(!initialized(&profile_only));
+        assert!(!initialized(&global_only));
     }
 }
