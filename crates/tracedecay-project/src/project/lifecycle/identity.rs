@@ -264,40 +264,6 @@ impl TraceDecay {
         resolved.await
     }
 
-    #[test]
-    fn explicit_profile_options_do_not_fall_back_to_repository_marker() {
-        let root = tempfile::tempdir().expect("project root");
-        std::process::Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(root.path())
-            .status()
-            .expect("run git init")
-            .success()
-            .then_some(())
-            .expect("initialize git fixture");
-        let profile = tempfile::tempdir().expect("profile root");
-        tracedecay_runtime_core::storage::write_repository_identity_marker(
-            root.path(),
-            "identity-cleanup-fixture",
-        )
-        .expect("write repository marker");
-
-        assert!(
-            TraceDecay::is_initialized_with_options(root.path(), &TraceDecayOpenOptions::default()),
-            "default discovery may use the repository marker"
-        );
-        assert!(
-            !TraceDecay::is_initialized_with_options(
-                root.path(),
-                &TraceDecayOpenOptions::for_profile(
-                    &tracedecay_runtime_core::config::ProfileRoot::new(profile.path())
-                ),
-            ),
-            "explicit profile selection must require its own graph store"
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +359,38 @@ mod tests {
                     .canonicalize()
                     .expect("canonical hermetic profile")
             )
+        );
+    }
+    #[test]
+    fn explicit_profile_options_do_not_fall_back_to_repository_marker() {
+        let root = tempfile::tempdir().expect("project root");
+        std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .status()
+            .expect("run git init")
+            .success()
+            .then_some(())
+            .expect("initialize git fixture");
+        let profile = tempfile::tempdir().expect("profile root");
+        tracedecay_runtime_core::storage::write_repository_identity_marker(
+            root.path(),
+            "identity-cleanup-fixture",
+        )
+        .expect("write repository marker");
+
+        assert!(
+            TraceDecay::is_initialized_with_options(root.path(), &TraceDecayOpenOptions::default()),
+            "default discovery may use the repository marker"
+        );
+        assert!(
+            !TraceDecay::is_initialized_with_options(
+                root.path(),
+                &TraceDecayOpenOptions::for_profile(
+                    &tracedecay_runtime_core::config::ProfileRoot::new(profile.path())
+                ),
+            ),
+            "explicit profile selection must require its own graph store"
         );
     }
 }
