@@ -9,8 +9,12 @@ import type CoastalWalk from './village/CoastalWalk.tsx';
 import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
 
 vi.mock('./village/CoastalWalk.tsx', () => ({
-  default: ({ overview, people, visit, exit }: ComponentProps<typeof CoastalWalk>) => overview ? null : <>
+  default: ({ overview, people, visit, exit, requests }: ComponentProps<typeof CoastalWalk>) => overview ? null : <>
     {people.map(({ actor }) => <button key={actor.id} onClick={() => visit(actor.id)}>Visit {actor.name}</button>)}
+    {people.filter(row => row.requests).map(({ actor }) => (
+      <button key={'door:' + actor.id} onClick={event => requests?.(event.currentTarget, actor.id)}>Show requests at {actor.name}</button>
+    ))}
+    <button onClick={event => requests?.(event.currentTarget)}>Requests</button>
     <button onClick={exit}>Map overview</button>
   </>,
 }));
@@ -915,5 +919,49 @@ describe('SquadView', () => {
     expect(open).not.toHaveBeenCalled();
     await userEvent.click(attention().getByRole('button', { name: 'Open request' }));
     expect(open).toHaveBeenCalledWith(approval.owner);
+  });
+
+  it('leads Attention with the requests of the resident at the door, whoever is selected', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      const alder = actor('Alder', { threadId: 'thread-alder' });
+      const birch = actor('Birch', { threadId: 'thread-birch' });
+      const pending = (resident: Actor, precision: 'exact' | 'ancestor'): AttentionRequest => ({
+        ...approval,
+        owner: { ...owner, threadId: resident.threadId! },
+        implicated: { actorId: resident.id, precision },
+      });
+      const model = squad({ actors: [alder, birch], requests: [pending(alder, 'exact'), pending(birch, 'ancestor')] });
+      for (const selectedId of [alder.id, null]) {
+        const open = vi.fn().mockResolvedValue(undefined);
+        const onSelect = vi.fn();
+        const view = render(<SquadView model={model} selectedId={selectedId} onSelect={onSelect} onOpenRequest={open}
+          projectWork={{ startOnFoot: true }} />);
+        if (selectedId) {
+          await user.click(screen.getByRole('button', { name: 'Close details' }));
+          await user.click(screen.getByRole('button', { name: 'Walk Bramblewick' }));
+        }
+        onSelect.mockClear();
+        await user.click(await screen.findByRole('button', { name: 'Show requests at Birch' }));
+        const [first, second] = attention().getAllByRole('listitem');
+        expect(first!.textContent).toMatch(/Ancestor match ·\s+Birch/);
+        expect(second!.textContent).toMatch(/Exact actor match ·\s+Alder/);
+        const request = within(first!).getByRole('button', { name: 'Open request' });
+        expect(document.activeElement).toBe(request);
+        expect(onSelect).not.toHaveBeenCalled();
+        expect(fireEvent.keyDown(request, { key: 'Enter', repeat: true })).toBe(false);
+        expect(open).not.toHaveBeenCalled();
+        await user.keyboard('{Enter}');
+        expect(open).toHaveBeenCalledExactlyOnceWith(pending(birch, 'ancestor').owner);
+        await user.click(screen.getByRole('button', { name: 'Close details' }));
+        await user.click(screen.getByRole('button', { name: 'Requests' }));
+        expect(attention().getAllByRole('listitem')[0]!.textContent).toMatch(/Exact actor match ·\s+Alder/);
+        view.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

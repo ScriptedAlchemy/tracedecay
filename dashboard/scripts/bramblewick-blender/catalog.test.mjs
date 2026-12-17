@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
+import { exportCollection } from './collection.cjs';
 
 const run = promisify(execFile);
 const cli = join(import.meta.dirname, 'catalog.cjs');
@@ -35,14 +37,88 @@ test('list discovers the production model categories and unique IDs', async t =>
   assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length);
   const categories = new Map(entries.map(entry => [entry.id, entry.category]));
   for (const [id, category] of [
-    ['operation-await', 'Function rooms'], ['operation-call', 'Function rooms'],
-    ['mill', 'Homes'], ['landmark-library', 'Landmarks'], ['folder', 'Repository'],
+    ['operation-await', 'Operation benches'], ['operation-call', 'Operation benches'],
+    ['mill', 'Resident buildings'], ['landmark-library', 'District landmarks'], ['folder', 'Directory buildings'],
     ['rabbit', 'Residents'], ['operator-walking', 'Operator actions'], ['stations', 'Work yards'],
-    ['boat-repair', 'Harbor'], ['request-lantern', 'Signals and deliveries'], ['district', 'Landscape'],
-    ['boat-steamer', 'Fleet'], ['spring-workshop', 'Spring street'],
+    ['boat-repair', 'Boats'], ['request-lantern', 'Signs'], ['district', 'Town scenes'],
+    ['boat-steamer', 'Boats'], ['spring-workshop', 'Landmarks'], ['traveller', 'Operator actions'],
+    ['spring-promenade', 'Roads and paving'], ['street', 'Town scenes'], ['spring-bridge', 'Bridges'],
+    ['hanging-sign', 'Signs'], ['import-both', 'Arrows'], ['standpipe', 'Pipes'], ['conduit', 'Pipes'],
   ]) {
     assert.equal(categories.get(id), category, id);
   }
+});
+
+test('the artist library separates façades from paving and keeps alternate preset names searchable', async t => {
+  const { catalog, dir } = await inScratch(t);
+  const library = join(dir, 'library');
+  await catalog('collection', library);
+  const { assets } = await json(library, 'collection.json');
+  const byId = new Map(assets.map(asset => [asset.id, asset]));
+  const kit = assets.find(asset => asset.source === 'streets.glb.gz');
+  assert.equal(kit.category, 'Building facades');
+  assert.ok(kit.roots.includes('mill'));
+  assert.equal(byId.get('spring-promenade').category, 'Roads and paving');
+  assert.match(byId.get('landmark-mill').title, /Windmill/);
+  assert.match(byId.get('mill').title, /Watermill/);
+  assert.ok(byId.get('rabbit').aliases.includes('Residents/resident'));
+  assert.ok(byId.get('operator-composing').aliases.includes('Operator actions/traveller-writing'));
+  assert.equal(byId.has('traveller-writing'), false);
+  assert.notEqual(byId.get('import-in').sha256, byId.get('import-out').sha256);
+  const other = join(dir, 'repeat');
+  await catalog('collection', other);
+  assert.deepEqual((await json(other, 'collection.json')).assets, assets);
+});
+
+test('the artist library refuses a packed bundle without the street façades', async t => {
+  const { dir } = await inScratch(t);
+  const packed = join(dir, 'packed');
+  await mkdir(packed);
+  for (const name of ['garden', 'house', 'workshop']) {
+    await writeFile(join(packed, name + '.glb.gz'), gzipSync(Buffer.from('glTF')));
+  }
+  const library = join(dir, 'library');
+  const generate = async () => assert.fail('exported a preset from an incomplete bundle');
+  await assert.rejects(exportCollection(library, [{ id: 'rabbit', category: 'Residents', title: 'Rabbit' }], generate, packed),
+    /Missing streets\.glb\.gz/);
+  await assert.rejects(readdir(library), { code: 'ENOENT' });
+});
+
+test('a failed preset leaves the collection destination available for a retry', async t => {
+  const { dir } = await inScratch(t);
+  const library = join(dir, 'library');
+  const entries = [
+    { id: 'rabbit', category: 'Residents', title: 'Rabbit' },
+    { id: 'resident', category: 'Residents', title: 'Resident' },
+  ];
+  const model = Buffer.alloc(48);
+  model.write('glTF');
+  model.writeUInt32LE(2, 4);
+  model.writeUInt32LE(model.length, 8);
+  model.writeUInt32LE(28, 12);
+  model.write('JSON{"asset":{"version":"2.0"}} ', 16);
+
+  const failure = new Error('Preset generation failed');
+  await assert.rejects(exportCollection(library, entries, async ({ model: id }) => {
+    if (id === 'resident') throw failure;
+    return model;
+  }), error => error === failure);
+  await assert.rejects(readdir(library), { code: 'ENOENT' });
+
+  await exportCollection(library, entries, async () => model);
+  const manifest = await readFile(join(library, 'collection.json'));
+  const rabbit = JSON.parse(manifest).assets.find(asset => asset.id === 'rabbit');
+  assert.deepEqual(rabbit.aliases, ['Residents/resident']);
+  await assert.rejects(exportCollection(library, entries, async () => assert.fail('overwrote the library')),
+    { code: 'EEXIST' });
+  assert.deepEqual(await readFile(join(library, 'collection.json')), manifest);
+  assert.deepEqual(await readFile(join(library, rabbit.path)), model);
+
+  const existing = join(dir, 'existing');
+  await mkdir(existing);
+  await assert.rejects(exportCollection(existing, entries, async () => assert.fail('overwrote an existing directory')),
+    { code: 'EEXIST' });
+  assert.deepEqual(await readdir(existing), []);
 });
 
 test('export and verify editable rabbit parts, including a nested mesh isolated by ID', async t => {

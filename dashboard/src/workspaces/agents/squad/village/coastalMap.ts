@@ -5,10 +5,12 @@ import { failedCI, type Destination } from './work.ts';
 import { neighborhoods, type Resident } from './residents.ts';
 import type { Moment } from './playback.ts';
 import type { Tag, WorldView } from './world.ts';
-import { v } from './models.ts';
+import { v, walkableLayer } from './models.ts';
 
 const streetSpan = 68;
 const homeSpan = 40;
+const targetLift = .9;
+const up = v(0, 1, 0);
 
 type CameraPose = { position: T.Vector3; rotation: T.Quaternion; fov: number };
 function capture(camera: T.PerspectiveCamera): CameraPose {
@@ -21,6 +23,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   select: (id: string) => void, visitWork: (id: string) => void,
   walk: (index: number, district: boolean) => void, wake: () => void) {
   let residents: ReturnType<typeof coastalResidents> | undefined;
+  let terrain: T.Scene | undefined;
   let pages: ReturnType<typeof neighborhoods> = [];
   let people: Resident[] = [];
   let chosen: string | null = null, visiting: string | null = null;
@@ -147,7 +150,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       }
       width = Math.min(width, span, fit);
     }
-    target.y += .9;
+    target.y += targetLift;
   }
   function position(camera: T.PerspectiveCamera, at: T.Vector3, overview: boolean) {
     lens = camera;
@@ -222,6 +225,18 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       show(view);
     }
   }
+  function overview(camera: T.PerspectiveCamera, width: number) {
+    // Show the faces of the hills and houses when surveying a street.
+    // Keep the steep angle for picking a single door and for wide maps.
+    const span = width / camera.aspect;
+    const street = T.MathUtils.smoothstep(span, 12, 24) * (1 - T.MathUtils.smoothstep(span, 30, 56));
+    const pitch = 1.12 - .28 * street;
+    const distance = span / (2 * Math.tan(Math.PI / 9));
+    camera.position.set(target.x, target.y + Math.sin(pitch) * distance, target.z + Math.cos(pitch) * distance);
+    camera.lookAt(target);
+    camera.fov = 40;
+    return Math.hypot(width, span) * (.64 + .24 * street);
+  }
   function frame(camera: T.PerspectiveCamera, path: string, now: number, reduced: boolean,
     actors: ReadonlyMap<string, T.Vector3>, vessels: ReadonlyMap<string, T.Vector3>) {
     if (!street) return;
@@ -244,12 +259,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     let radius = 0;
     if (active) {
       frameTarget(aspect);
-      const pitch = 1.12;
-      const distance = width / aspect / (2 * Math.tan(Math.PI / 9));
-      camera.position.set(target.x, target.y + Math.sin(pitch) * distance, target.z + Math.cos(pitch) * distance);
-      camera.lookAt(target);
-      camera.fov = 40;
-      radius = Math.hypot(width, width / aspect) * .64;
+      radius = overview(camera, width);
     } else {
       camera.position.copy(street.position);
       camera.quaternion.copy(street.rotation);
@@ -290,23 +300,66 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     return active ? { center: target, radius } : undefined;
   }
 
-  function zoom(factor: number, x = 0, z = 0) {
+  function cursorAt(x: number, y: number) {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    return new T.Vector2((x - rect.left) * 2 / rect.width - 1, 1 - (y - rect.top) * 2 / rect.height);
+  }
+  function pointerRay(cursor?: T.Vector2) {
+    if (!cursor || !lens) return;
+    const ray = new T.Raycaster();
+    ray.setFromCamera(cursor, lens);
+    return ray;
+  }
+  function planeAt(ray: T.Raycaster, y: number) {
+    return ray.ray.intersectPlane(new T.Plane(up, -y), v());
+  }
+  function terrainAt(ray: T.Raycaster) {
+    if (!terrain) return;
+    ray.layers.set(walkableLayer);
+    const world = new T.Matrix4(), instance = new T.Matrix4(), normal = new T.Matrix3();
+    for (const { face, object, point, instanceId } of ray.intersectObject(terrain)) {
+      if (!face) continue;
+      world.copy(object.matrixWorld);
+      if (instanceId !== undefined && object instanceof T.InstancedMesh) {
+        object.getMatrixAt(instanceId, instance);
+        world.multiply(instance);
+      }
+      // A terrace's retaining face and a stair's riser do not carry a walker.
+      if (face.normal.clone().applyNormalMatrix(normal.getNormalMatrix(world)).y < Math.SQRT1_2) continue;
+      let part: T.Object3D | null = object;
+      while (part?.visible) part = part.parent;
+      if (!part) return point;
+    }
+  }
+  function zoom(factor: number, cursor?: T.Vector2) {
     if (!active) return;
     const next = T.MathUtils.clamp(width / factor, 6, fit);
-    if (next >= fit) return reset();
+    if (next >= fit && !cursor) return reset();
+    if (next === width) return;
+    const ray = pointerRay(cursor);
+    if (ray && cursor && lens) {
+      const anchor = terrainAt(ray) ?? planeAt(ray, target.y);
+      if (anchor) {
+        // The pitch changes with the span. Translate the next lens until its
+        // ray crosses the anchor's height at the same world point.
+        const camera = lens.clone(false);
+        overview(camera, next);
+        camera.updateProjectionMatrix();
+        camera.updateMatrixWorld();
+        ray.setFromCamera(cursor, camera);
+        const hit = planeAt(ray, anchor.y);
+        if (hit) {
+          target.x += anchor.x - hit.x;
+          target.z += anchor.z - hit.z;
+          transition = undefined;
+        }
+      }
+    }
     full = false;
     pending = undefined;
-    target.x += (width - next) * x;
-    target.z += (width - next) * z;
     width = next;
     wake();
-  }
-  function groundAt(x: number, y: number) {
-    if (!lens) return;
-    const rect = canvas.getBoundingClientRect();
-    const ray = new T.Raycaster();
-    ray.setFromCamera(new T.Vector2((x - rect.left) * 2 / rect.width - 1, 1 - (y - rect.top) * 2 / rect.height), lens);
-    return ray.ray.intersectPlane(new T.Plane(v(0, 1, 0), -target.y), v());
   }
   canvas.onpointerdown = e => {
     if (!active || e.button !== 0) return;
@@ -323,12 +376,13 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     const other = [...pointers.values()].find(p => p !== prev);
     if (other) zoom(point.distanceTo(other) / Math.max(1, prev.distanceTo(other)));
     else if (drag) {
-      const a = groundAt(prev.x, prev.y), b = groundAt(point.x, point.y);
+      const from = pointerRay(cursorAt(prev.x, prev.y)), to = pointerRay(cursorAt(point.x, point.y));
+      const a = from && planeAt(from, target.y), b = to && planeAt(to, target.y);
       if (a && b) {
         full = false;
-        target.add(a.sub(b));
-        target.x = T.MathUtils.clamp(target.x, bounds.min.x - 4, bounds.max.x + 4);
-        target.z = T.MathUtils.clamp(target.z, bounds.min.z - 4, bounds.max.z + 4);
+        pending = undefined;
+        target.x = T.MathUtils.clamp(target.x + a.x - b.x, bounds.min.x - 4, bounds.max.x + 4);
+        target.z = T.MathUtils.clamp(target.z + a.z - b.z, bounds.min.z - 4, bounds.max.z + 4);
         wake();
       }
     }
@@ -344,9 +398,13 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     else if (pin?.key.startsWith('work:')) visitWork(pin.key.slice(5));
     else if (pin) select(pin.key);
     else {
-      const at = groundAt(e.clientX, e.clientY);
+      const ray = pointerRay(cursorAt(e.clientX, e.clientY));
+      if (!ray) return;
+      const ground = terrainAt(ray);
+      const at = ground ? ground.addScaledVector(up, targetLift) : planeAt(ray, target.y);
       if (!at) return;
       full = false;
+      pending = undefined;
       target.copy(at);
       width = Math.min(width, 15);
       wake();
@@ -356,15 +414,15 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   function wheel(e: WheelEvent) {
     if (!active) return;
     e.preventDefault();
-    const point = groundAt(e.clientX, e.clientY);
-    if (point) zoom(Math.exp(-T.MathUtils.clamp(e.deltaY, -120, 120) * .003),
-      (point.x - target.x) / width, (point.z - target.z) / width);
+    const cursor = cursorAt(e.clientX, e.clientY);
+    if (cursor) zoom(Math.exp(-T.MathUtils.clamp(e.deltaY, -120, 120) * .003), cursor);
   }
   canvas.addEventListener('wheel', wheel, { passive: false });
   return {
     update, reset, visit, zoom, plan, position, frame,
-    attach(root: T.Group) {
+    attach(root: T.Group, ground?: T.Scene) {
       residents = coastalResidents(root);
+      terrain = ground;
       dirty = true;
     },
     presence(visit?: OperatorVisit) {

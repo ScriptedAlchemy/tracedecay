@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Checkout, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
 
 export interface Plot {
   key: string;
@@ -8,24 +8,26 @@ export interface Plot {
 }
 
 const root: MapQuery = { directory: '', offset: 0, branches: false };
-type MapRead = NonNullable<ProjectWork['readMap']>;
-type SurveyResult = { read: MapRead; value: RepositorySurvey };
-export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: string) {
+type SurveyReader = { read: NonNullable<ProjectWork['readMap']> };
+type SurveyResult = { reader: SurveyReader; value: RepositorySurvey };
+export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: string, checkout?: Checkout, actorId?: string) {
+  const reader = useMemo<SurveyReader | undefined>(() => read && !stale ? { read } : undefined,
+    [read, stale, actorId, checkout?.id, checkout?.branch, checkout?.digest]);
   const [query, go] = useState(root);
   const adopted = useRef<MapQuery | null>(null);
   const cancel = useRef<() => void>(undefined);
   const [revision, refresh] = useState(0);
   const [data, save] = useState<SurveyResult & { query: MapQuery }>();
   const [rootData, saveRoot] = useState<SurveyResult>();
-  const [project, saveProject] = useState<{ read: MapRead; id: string; branch: string | null }>();
-  const [status, setStatus] = useState<{ read: MapRead; query: MapQuery; state: 'busy' | 'error' }>();
-  function accept(reader: MapRead, next: MapQuery, value: RepositorySurvey) {
+  const [project, saveProject] = useState<{ reader: SurveyReader; id: string; branch: string | null }>();
+  const [status, setStatus] = useState<{ reader: SurveyReader; query: MapQuery; state: 'busy' | 'error' }>();
+  function accept(reader: SurveyReader, next: MapQuery, value: RepositorySurvey) {
     setStatus(undefined);
-    save({ read: reader, query: next, value });
+    save({ reader, query: next, value });
     if (!next.branches && !next.search) {
-      saveRoot({ read: reader, value });
+      saveRoot({ reader, value });
       if (!next.directory && !next.offset && !next.filesOnly)
-        saveProject({ read: reader, id: value.checkoutId, branch: value.branch });
+        saveProject({ reader, id: value.checkoutId, branch: value.branch });
     }
   }
   useEffect(() => {
@@ -34,11 +36,11 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
     save(undefined);
     saveRoot(undefined);
     saveProject(undefined);
-  }, [read, stale]);
+  }, [reader]);
   useEffect(() => {
     setStatus(undefined);
-    if (!read || stale) return;
-    const reader = read;
+    if (!reader) return;
+    const activeReader = reader;
     let active: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
     function schedule(delay: number) {
@@ -47,15 +49,15 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
       timer = setTimeout(async () => {
         active?.abort();
         const controller = (active = new AbortController());
-        setStatus({ read: reader, query, state: 'busy' });
+        setStatus({ reader: activeReader, query, state: 'busy' });
         try {
-          const value = await reader(query, controller.signal);
-          if (!controller.signal.aborted) accept(reader, query, value);
+          const value = await activeReader.read(query, controller.signal);
+          if (!controller.signal.aborted) accept(activeReader, query, value);
         } catch {
           if (!controller.signal.aborted) {
             save(undefined);
             saveRoot(undefined);
-            setStatus({ read: reader, query, state: 'error' });
+            setStatus({ reader: activeReader, query, state: 'error' });
           }
         } finally {
           if (!controller.signal.aborted) schedule(120000);
@@ -73,27 +75,27 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
       cancel.current = undefined;
     };
     return cancel.current;
-  }, [read, stale, query, revision, files]);
-  const current = !stale && status?.read === read && status?.query === query ? status.state : undefined;
+  }, [reader, query, revision, files]);
+  const current = status?.reader === reader && status?.query === query ? status.state : undefined;
   return {
     query,
     go,
-    nearby: read && !stale ? {
-      read,
+    nearby: reader ? {
+      reader,
       adopt(next: MapQuery, value: RepositorySurvey) {
         // A refresh can settle in the same batch, before the query effect cleans up.
         cancel.current?.();
         adopted.current = next;
-        accept(read, next, value);
+        accept(reader, next, value);
         if (next === query) refresh((r) => r + 1);
         else go(next);
       },
     } : undefined,
-    rootData: !stale && rootData?.read === read ? rootData?.value : undefined,
-    projectCheckout: !stale && project?.read === read ? project : undefined,
+    rootData: rootData?.reader === reader ? rootData?.value : undefined,
+    projectCheckout: project?.reader === reader ? project : undefined,
     refresh: () => refresh((r) => r + 1),
     busy: current === 'busy',
     error: current === 'error',
-    value: !stale && data?.read === read && data?.query === query ? data.value : undefined,
+    value: data?.reader === reader && data?.query === query ? data.value : undefined,
   };
 }

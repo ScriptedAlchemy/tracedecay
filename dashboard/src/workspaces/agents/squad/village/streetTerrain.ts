@@ -1,12 +1,12 @@
 import * as T from 'three';
 import { avenue, type DistrictSite, laneBend, parcelSpacing, streetClearance } from './coastalDistrict.ts';
 import { avenueHeight, avenueOffset, firstLane, laneSpacing, quay } from './avenue.ts';
-import { batch, dispose, group, shape } from './models.ts';
+import { batch, dispose, group, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
 import { region } from './region.ts';
 import { glowPost } from './springRiver.ts';
 import { river } from './springRoutes.ts';
-import { flowerFields, streetOrchard } from './streetOrchard.ts';
+import { flowerFields, streetEnd, streetOrchard } from './streetOrchard.ts';
 import { type Front, streetRoad } from './streetRoad.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
@@ -18,7 +18,10 @@ const laneOrigin = firstLane - quay;
 const stepsPerMeter = 2;
 const westEdge = avenue - 0.8, eastEdge = avenue + 1.16;
 const margin = 2.75;
+const foundationEdge = (left: number) => Math.floor(left - margin);
 const lastColumn = -4; // Keep the last fixed column west of the tightest bend.
+const outcrop = new T.IcosahedronGeometry(1);
+outcrop.userData.shared = true;
 
 // Sweep the retaining wall, curb and paving along exactly the same sections.
 // Vertices stay local to the tile, even for a file millions of addresses away.
@@ -35,7 +38,7 @@ function avenueRamp(parent: T.Group, paving: T.Material, start: number, end: num
     uv.setXY(i, (x + 10) / 20, (quay - start % 32 - local) / 32);
   }
   tile.computeVertexNormals();
-  shape(parent, tile, paving, 0, 0, 0);
+  shape(parent, tile, paving, 0, 0, 0).layers.enable(walkableLayer);
   function wall(left: number, right: number, base: number, top: number, tint: string) {
     const stone = new T.BoxGeometry(1, 1, length, 1, 1, steps);
     const points = stone.getAttribute('position');
@@ -81,7 +84,7 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     const junction = westEdge + avenueOffset(lane);
     // Shared world columns make the seam between differently sized terraces
     // agree. Bend only the east rim to meet the swept avenue at every sample.
-    const leftEdge = Math.floor(left - margin);
+    const leftEdge = foundationEdge(left);
     const width = lastColumn - leftEdge + 1;
     const base = new T.BoxGeometry(width, y + 1.32, laneSpacing, width, 1, laneSpacing * stepsPerMeter);
     const points = base.getAttribute('position'), uv = base.getAttribute('uv');
@@ -103,7 +106,7 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     }
     base.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
     base.computeVertexNormals();
-    shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start);
+    shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start).layers.enable(walkableLayer);
     streetRoad(parent, seed, paving, start, lane, left, junction, fronts.get(lane) ?? []);
     for (let at = left + parcelSpacing / 2; at < junction - .7; at += parcelSpacing) {
       for (const side of [-1, 1]) glowPost(parent, at, y, lane - start + laneBend(at, lane) + side * 1.94, 1.14);
@@ -118,6 +121,7 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
   const positions: number[] = [], colors: number[] = [], uv: number[] = [], faces: number[] = [];
   const tint = meadowTint(seed);
   const promenade = new T.Color('#8a8856');
+  const shale = new T.Color('#877867');
   const phase = brush(seed)() * Math.PI * 2;
   // Reach beyond the fog from the outermost house in the west and the avenue in the east.
   const west = -60, east = 46;
@@ -135,6 +139,10 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
     const z = start + row;
     const lane = start + laneOrigin + Math.floor(row / laneSpacing) * laneSpacing;
     const dz = z - lane;
+    const left = lanes.get(lane);
+    // End the ridge at the shared row. The next lane can grow to a different
+    // width, even when it belongs to a tile that hasn't loaded yet.
+    const crest = left === undefined ? 0 : T.MathUtils.smoothstep(laneSpacing / 2 - Math.abs(dz), 0, 6);
     const base = avenueHeight(z - laneSpacing / 2) - .12;
     // The uphill terrace needs soil above its cellar roof, including behind
     // the deeper houses. Bring the soil up on the inside of the shared seam.
@@ -145,7 +153,11 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       const westBank = col < -1;
       const bend = westBank ? terraceBend(x, lane, dz) : 0;
       const fold = Math.sin(x * 0.13 + z * 0.09 + phase) + Math.cos(z * 0.18 - phase);
-      const rise = (1 - streetClearance(x, z)) * (3.8 + fold * 1.2 + 2 * Math.sin(x * 0.21 - z * 0.04));
+      const outer = (1 - streetClearance(x, z)) * (3.8 + fold * 1.2 + 2 * Math.sin(x * 0.21 - z * 0.04));
+      const end = left === undefined ? 0 : crest * T.MathUtils.smoothstep(foundationEdge(left) - x, 4.8, 16);
+      const eastBank = T.MathUtils.smoothstep(col, 6, 14) * T.MathUtils.smoothstep(z, mouth + 5, mouth + 15);
+      const ridge = Math.max(end, eastBank) * (6.4 + fold * 1.3 + Math.sin(x * .34 + z * .28));
+      const rise = Math.max(outer, ridge);
       const step = Math.floor(rise);
       const bank = (westBank ? shelf : base) + step + T.MathUtils.smoothstep(rise - step, 0.68, 1);
       let y = bank;
@@ -158,6 +170,7 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       uv.push(x / 4, row / 4);
       const color = tint(x, z);
       if (row < 0) color.lerp(promenade, T.MathUtils.smoothstep(x, -30, -23));
+      if (ridge > 0) color.lerp(shale, T.MathUtils.smoothstep(rise - step, .42, .9) * .76);
       colors.push(color.r, color.g, color.b);
       if (row === -upstream || col === west || (row <= 0 ? col > bankEdge : col > 0 && z <= mouth)) continue;
       const i = index(row, col), above = index(row - 1, col);
@@ -170,62 +183,89 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
   soil.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
   soil.setIndex(faces);
   soil.computeVertexNormals();
-  shape(parent, soil, surface('earth', true), 0, 0, 0).name = 'street-hillside';
+  const ground = shape(parent, soil, surface('earth', true), 0, 0, 0);
+  ground.name = 'street-hillside';
+  ground.layers.enable(walkableLayer);
 
-  // Plant at mesh vertices so a sloping or terraced field cannot leave roots in midair.
-  const garden = group(parent);
-  garden.name = 'street-meadow';
-  if (upstream) {
-    const random = brush(seed ^ 0x7ae2);
-    for (let col = bankEdge - 2; col >= bankEdge - 12; col -= 2) {
-      const row = -3 - Math.floor(random() * 5);
-      const tree = streetTree(garden, land.tree, seed ^ col, foliage[land.crowns[-col % 4]!]!);
-      tree.position.fromArray(positions, 3 * index(row, col));
-      tree.position.y -= .09;
-      tree.scale.setScalar(.85 + random() * .45);
-    }
-  }
-  const orchards = group(parent);
-  orchards.name = 'orchard-terraces';
-  for (let offset = 0; offset < span; offset += laneSpacing) {
-    const middle = offset + laneOrigin;
-    const lane = start + middle;
-    const left = lanes.get(lane);
-    const orchard = lane >= mouth + 6 && (left !== undefined || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
-    const fields = !orchard && lane >= mouth + laneSpacing;
-    if (fields) flowerFields(orchards, seed, lane, start);
-    if (orchard) streetOrchard(orchards, seed, lane, start, left !== undefined);
-    for (const side of [-1, 1]) {
-      if (side > 0 && lane < mouth + 6) continue;
-      const plantedSide = left === undefined ? -1 : 1;
-      if (orchard && side === plantedSide) continue;
-      const random = brush(seed ^ Math.imul(lane * side, 2654435761));
-      const edge = side < 0 && left !== undefined ? Math.floor((left - margin - eastEdge - avenueOffset(lane)) / 2) : 0;
-      const row = middle + Math.floor(random() * 5) - 2;
-      const col = edge + side * ((fields ? side < 0 ? 9 : 5 : 3) + Math.floor(random() * 4));
-      const stamp = Math.floor(random() * 0x100000000);
-      const tree = streetTree(garden, land.tree, stamp, foliage[land.crowns[stamp % 4]!]!);
-      tree.scale.setScalar(0.8 + random() * 0.65);
-      tree.position.fromArray(positions, 3 * index(row, col));
-      tree.position.y -= 0.09;
-      if (fields) continue;
-      // Low clusters follow the same bank without projecting over the footpath.
-      for (const dz of [-3, 3]) {
-        const shrub = streetTree(garden, 0, stamp + dz, foliage[dz < 0 ? 0 : 3]!);
-        shrub.scale.setScalar(0.45 + random() * 0.35);
-        shrub.position.fromArray(positions, 3 * index(row + dz, edge + side * 2));
-        shrub.position.y -= 0.06;
-      }
-      for (let j = 0; j < 3; j++) {
-        const flowers = meadowClump(garden, stamp + j, j !== 1);
-        flowers.position.fromArray(positions, 3 * index(row + j - 1, edge + side));
-        flowers.position.y -= 0.04;
-        flowers.scale.setScalar(1 + random() * 0.6);
+  return function plant() {
+    // Plant at mesh vertices so a sloping or terraced field cannot leave roots in midair.
+    const garden = group(parent);
+    garden.name = 'street-meadow';
+    if (upstream) {
+      const random = brush(seed ^ 0x7ae2);
+      for (let col = bankEdge - 2; col >= bankEdge - 12; col -= 2) {
+        const row = -3 - Math.floor(random() * 5);
+        const tree = streetTree(garden, land.tree, seed ^ col, foliage[land.crowns[-col % 4]!]!);
+        tree.position.fromArray(positions, 3 * index(row, col));
+        tree.position.y -= .09;
+        tree.scale.setScalar(.85 + random() * .45);
       }
     }
-  }
-  batch(garden);
-  batch(orchards);
+    const orchards = group(parent);
+    orchards.name = 'orchard-terraces';
+    for (let offset = 0; offset < span; offset += laneSpacing) {
+      const middle = offset + laneOrigin;
+      const lane = start + middle;
+      const left = lanes.get(lane);
+      const orchard = lane >= mouth + 6 && (left !== undefined || nearby(lane - laneSpacing) || nearby(lane + laneSpacing));
+      const fields = !orchard && lane >= mouth + laneSpacing;
+      if (fields) flowerFields(orchards, seed, lane, start);
+      if (orchard) streetOrchard(orchards, seed, lane, start, left !== undefined);
+      if (left !== undefined) streetEnd(orchards, seed, lane, start, foundationEdge(left));
+      for (const side of [-1, 1]) {
+        if (side > 0 && lane < mouth + 6) continue;
+        const edge = side < 0 && left !== undefined ? Math.floor((foundationEdge(left) - eastEdge - avenueOffset(lane)) / 2) : 0;
+        // Scatter stone and stands of trees along the two slopes. Both use the
+        // *drawn* vertex coordinates, including the bend of this street.
+        if (side < 0 ? left !== undefined : lane >= mouth + 12) {
+          const random = brush(seed ^ Math.imul(lane * side, 0x92d783));
+          for (let i = 0; i < 14; i++) {
+            const row = middle + i - 7;
+            const col = edge + side * ((side < 0 ? 3 : 7) + Math.floor(random() * 3));
+            const at = 3 * index(row, col);
+            const rock = shape(garden, outcrop, surface('stone'), 0, 0, 0,
+              .94 + random(), 1.16 + random() * 1.45, 1 + random() * .72);
+            rock.userData.tint = i % 3 ? '#a08d78' : '#887968';
+            rock.position.fromArray(positions, at);
+            rock.position.y -= .53;
+            rock.rotation.set(random() * .45, random() * Math.PI, side * .24);
+            if (i % 3 !== 1) continue;
+            const stamp = Math.floor(random() * 0x100000000);
+            const tree = streetTree(garden, i % 2 ? 1 : land.tree, stamp, foliage[land.crowns[stamp % 4]!]!);
+            tree.position.fromArray(positions, 3 * index(row, col + side * 3));
+            tree.position.y -= .09;
+            tree.scale.setScalar(1.06 + random() * .92);
+          }
+        }
+        const plantedSide = left === undefined ? -1 : 1;
+        if (orchard && side === plantedSide) continue;
+        const random = brush(seed ^ Math.imul(lane * side, 2654435761));
+        const row = middle + Math.floor(random() * 5) - 2;
+        const col = edge + side * ((fields ? side < 0 ? 9 : 5 : 3) + Math.floor(random() * 4));
+        const stamp = Math.floor(random() * 0x100000000);
+        const tree = streetTree(garden, land.tree, stamp, foliage[land.crowns[stamp % 4]!]!);
+        tree.scale.setScalar(0.8 + random() * 0.65);
+        tree.position.fromArray(positions, 3 * index(row, col));
+        tree.position.y -= 0.09;
+        if (fields) continue;
+        // Low clusters follow the same bank without projecting over the footpath.
+        for (const dz of [-3, 3]) {
+          const shrub = streetTree(garden, 0, stamp + dz, foliage[dz < 0 ? 0 : 3]!);
+          shrub.scale.setScalar(0.45 + random() * 0.35);
+          shrub.position.fromArray(positions, 3 * index(row + dz, edge + side * 2));
+          shrub.position.y -= 0.06;
+        }
+        for (let j = 0; j < 3; j++) {
+          const flowers = meadowClump(garden, stamp + j, j !== 1);
+          flowers.position.fromArray(positions, 3 * index(row + j - 1, edge + side));
+          flowers.position.y -= 0.04;
+          flowers.scale.setScalar(1 + random() * 0.6);
+        }
+      }
+    }
+    batch(garden);
+    batch(orchards);
+  };
 }
 
 export type MapBounds = { center: T.Vector3; radius: number };
@@ -234,11 +274,16 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
   let streets = new Map<number, Map<number, number>>();
   let fronts = new Map<number, Front[]>();
   const mounted = new Map<number, T.Group>();
+  // Render the ground during fast travel. Defer planting vacant sections
+  // until the walker slows down or stops.
+  const unplanted = new Map<number, () => void>();
   const section = (z: number) => Math.floor((z - quay) / span);
-  let last = quay, current: string | undefined;
+  let last = quay, current: string | undefined, walker: number | undefined;
   function clear() {
     for (const ground of mounted.values()) dispose(ground);
     mounted.clear();
+    unplanted.clear();
+    walker = undefined;
     streets.clear();
     fronts.clear();
     current = undefined;
@@ -246,6 +291,9 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
   }
   return {
     clear,
+    get settling() {
+      return unplanted.size > 0;
+    },
     update(lanes: ReadonlyMap<number, number>, sites: Iterable<DistrictSite>) {
       if (!lanes.size) return clear();
       const previous = streets;
@@ -283,6 +331,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         if (changed) {
           dispose(ground);
           mounted.delete(index);
+          unplanted.delete(index);
           current = undefined;
         }
       }
@@ -294,7 +343,9 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       const first = overview ? section(overview.center.z - overview.radius) : index;
       const end = overview ? section(overview.center.z + overview.radius) : index;
       const key = [index, first, end].join(',');
-      if (!streets.size || current === key) return false;
+      if (!streets.size || current === key && !unplanted.size) return false;
+      const fast = walker !== undefined && Math.abs(index - walker) > 1;
+      walker = index;
       current = key;
       const wanted = new Set<number>();
       for (let i = Math.max(0, index - 2); i <= index + 2; i++) wanted.add(i);
@@ -303,6 +354,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         if (wanted.has(i)) continue;
         dispose(ground);
         mounted.delete(i);
+        unplanted.delete(i);
       }
       for (const i of wanted) {
         if (mounted.has(i)) continue;
@@ -311,8 +363,14 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const lanes = streets.get(i) ?? new Map<number, number>();
         terraces(ground, lanes, fronts, seed, paving, start, Math.min(last, start + span));
         batch(ground);
-        hillside(ground, lanes, seed, start, lane => streets.get(section(lane))?.has(lane) ?? false);
+        const plant = hillside(ground, lanes, seed, start, lane => streets.get(section(lane))?.has(lane) ?? false);
+        if (fast && !lanes.size) unplanted.set(i, plant);
+        else plant();
         mounted.set(i, ground);
+      }
+      if (!fast) {
+        for (const plant of unplanted.values()) plant();
+        unplanted.clear();
       }
       return true;
     },

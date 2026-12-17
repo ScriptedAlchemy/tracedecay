@@ -33,7 +33,7 @@ type Input = {
 export function useThreadTravel({ destination, following, thread, people, suspended, work, owner, neighbors, survey, value,
   travel, names, homes, enter }: Input) {
   const explicit = following !== undefined;
-  const read = survey?.nearby?.read;
+  const reader = survey?.nearby?.reader;
   const withoutMap = explicit && !work?.readMap && !survey;
   const journey = work?.journey;
   const signal = work?.operator;
@@ -113,22 +113,22 @@ export function useThreadTravel({ destination, following, thread, people, suspen
     // that fallback to conceal a denied, stale, or mismatched lookup.
     if (withoutMap) return local && home ? go(home) : blocked();
     if (!value) {
-      if (survey?.value || !read) blocked();
+      if (survey?.value || !reader) blocked();
       return;
     }
     if (!destination && (explicit || path) && (value.source || mismatch)) return blocked();
     if (!path) return home ? go(home) : blocked();
-    if (!read || value.source === 'workspace') return blocked();
+    if (!reader || value.source === 'workspace') return blocked();
     const controller = new AbortController();
     const { signal } = controller;
-    void locateStreet(path, value, read, signal).then(street => {
+    void locateStreet(path, value, reader.read, signal).then(street => {
       if (signal.aborted) return;
       if (!street) return blocked();
       enterStreet.current(street.page, street.query, street.parents);
       go(JSON.stringify(['path', value.checkoutId, path]));
     }).catch(() => { if (!signal.aborted) blocked(); });
     return () => controller.abort();
-  }, [id, pending, unknown, error, read, destination, value, survey?.value, path, home, actor?.id, via]);
+  }, [id, pending, unknown, error, reader, destination, value, survey?.value, path, home, actor?.id, via]);
 
   if (!enabled || !automatic) return;
   const phase = paused ? 'paused' : unknown ? 'unknown' : current?.phase ?? 'finding';

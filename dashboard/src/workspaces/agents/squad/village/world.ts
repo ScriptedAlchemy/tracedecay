@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { coastalMap } from './coastalMap.ts';
 import { streetKit } from './streetKit.ts';
+import { closeGraphics } from './worldGraphics.ts';
 import type { Journey } from './threadTravel.ts';
 import type { PublicCoast } from './coastalScene.ts';
 
@@ -161,6 +162,7 @@ export function mountWorld(
       };
     },
     close() {
+      if (closed) return;
       closed = true;
       cancelAnimationFrame(frame);
       resize.disconnect();
@@ -169,12 +171,7 @@ export function mountWorld(
       map.close();
       if (fence) gl.deleteSync(fence);
       if (bridge && neutral && !gl.isContextLost()) bridge.park(renderer, kit, coast);
-      else {
-        coast?.dispose();
-        kit.close();
-        renderer.dispose();
-        renderer.forceContextLoss();
-      }
+      else closeGraphics({ renderer, kit, coast });
     },
   };
 }
