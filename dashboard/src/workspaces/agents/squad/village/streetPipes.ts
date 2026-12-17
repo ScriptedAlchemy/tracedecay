@@ -12,7 +12,7 @@ wheel.userData.shared = true;
 
 // Start at the actual rail on the mounted house. Work in the house frame so
 // the same fitting faces the street on both sides, including on a bend.
-function standpipe(parent: T.Group, site: DistrictSite, rail: T.Object3D) {
+export function standpipe(parent: T.Group, site: Pick<DistrictSite, 'key'>, rail: T.Object3D) {
   const house = rail.parent!;
   const mount = group(parent);
   mount.name = 'code-standpipe';
@@ -70,7 +70,8 @@ function standpipe(parent: T.Group, site: DistrictSite, rail: T.Object3D) {
 
 // A trunk can carry many different relations. Mark only the last stretch
 // at each gate, where the direction relative to that building is unambiguous.
-function importPlate(parent: T.Group, site: DistrictSite, incoming: boolean, outgoing: boolean) {
+export function importPlate(parent: T.Group, site: Pick<DistrictSite, 'x' | 'y' | 'z' | 'side'>,
+  incoming: boolean, outgoing: boolean) {
   const plate = group(parent, site.x, site.y, site.z - site.side * 1.08);
   disc(plate, brass, 0, .019, 0, .35, .037);
   disc(plate, iron, 0, .034, 0, .306, .018);
@@ -88,7 +89,7 @@ function importPlate(parent: T.Group, site: DistrictSite, incoming: boolean, out
 // A glazed conduit is recessed into the paving. Only the brass lip, the
 // inspection window and direction markers sit above grade (< 6 cm). Adjacent
 // links may share a trunk. A crossing is never a new graph junction.
-function inlay(root: T.Object3D, a: T.Vector3, b: T.Vector3, glass: string, collar: boolean) {
+export function inlay(root: T.Object3D, a: T.Vector3, b: T.Vector3, glass: string, collar: boolean) {
   const size = a.distanceTo(b);
   if (size < .001) return;
   const at = v().lerpVectors(a, b, .5);

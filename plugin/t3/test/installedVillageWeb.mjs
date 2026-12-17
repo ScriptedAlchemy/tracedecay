@@ -1,3 +1,4 @@
+import '~/i18n/initializeI18n';
 import { createHashHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
 import { scopedThreadKey, scopeThreadRef } from '@t3tools/client-runtime/environment';
 import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
@@ -21,7 +22,7 @@ import { useOperatorPresenceSnapshot } from '~/components/plugins/useOperatorPre
 import { initializeFederatedFeaturePlugins } from '~/federation/featurePlugins';
 import { loadHostRemote } from '~/federation/host';
 import { I18nProvider } from '~/i18n/I18nProvider';
-import { initializeI18n } from '~/i18n/initializeI18n';
+import { startI18n, whenLocaleReady } from '~/i18n/runtime';
 import { startWorkspaceFocusIn } from '~/lib/workspaceFocus';
 import { AppAtomRegistryProvider } from '~/rpc/atomRegistry';
 
@@ -68,7 +69,8 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
   window.permissions = permissions;
   window.sources = [];
   window.destinations = [];
-  initializeI18n();
+  startI18n();
+  await whenLocaleReady();
   startWorkspaceFocusIn(document);
   const outlet = document.createElement('div');
   outlet.style.display = 'contents';

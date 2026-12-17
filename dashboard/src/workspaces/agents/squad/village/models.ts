@@ -4,6 +4,7 @@ import { sharedSurface, surface } from './surfaces.ts';
 import { indexedRaycast } from './raycast.ts';
 export const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 export const tau = Math.PI * 2;
+export const walkableLayer = 1;
 export function group(parent: T.Object3D, x = 0, y = 0, z = 0) {
   const g = new T.Group();
   g.position.set(x, y, z);
@@ -133,7 +134,7 @@ export function batch(root: T.Object3D, cellSize?: number) {
   const sets = new Map<string, T.Mesh<T.BufferGeometry, T.Material>[]>();
   root.traverse((m) => {
     if (!(m instanceof T.Mesh) || m instanceof T.InstancedMesh || m.material.transparent) return;
-    const key = m.geometry.uuid + m.material.uuid;
+    const key = m.geometry.uuid + m.material.uuid + m.layers.mask;
     const set = sets.get(key) ?? [];
     set.push(m);
     sets.set(key, set);
@@ -143,6 +144,7 @@ export function batch(root: T.Object3D, cellSize?: number) {
   function emit(chunks: T.Mesh<T.BufferGeometry, T.Material>[]) {
     const { geometry, material } = chunks[0]!;
     const draw = new T.InstancedMesh(geometry, material, chunks.length);
+    draw.layers.mask = chunks[0]!.layers.mask;
     draw.castShadow = draw.receiveShadow = !(material instanceof T.MeshBasicMaterial);
     chunks.forEach((o, i) => {
       draw.setMatrixAt(i, matrix.multiplyMatrices(inverse, o.matrixWorld));
@@ -171,30 +173,31 @@ export function batch(root: T.Object3D, cellSize?: number) {
   }
 }
 
+export function isMaterialTemplate(material: T.Material) {
+  return sharedSurface(material) || material.userData.shared === true ||
+    material === flat || material === untextured || material === painted;
+}
+
 export function dispose(root: T.Object3D) {
-  // Shared materials retain each renderer through its disposal listener, even
-  // when all the meshes that used them have left the scene.
-  if (root instanceof T.Scene) {
-    white.dispose();
-    flat.dispose();
-  }
   const materials = new Set<T.Material>();
   const geometry = new Set<T.BufferGeometry>();
   root.traverse((m) => {
     if (m instanceof T.InstancedMesh) m.dispose();
     if (m instanceof T.Mesh || m instanceof T.Sprite) {
       if (m instanceof T.Mesh) geometry.add(m.geometry);
-      materials.add(m.material);
+      if (Array.isArray(m.material)) for (const material of m.material) materials.add(material);
+      else materials.add(m.material);
     }
   });
+  const textures = new Set<T.Texture>();
   for (const m of materials) {
-    if (sharedSurface(m) || m.userData.shared === true) continue;
-    const textures = new Set(Object.values(m).filter((value): value is T.Texture => value instanceof T.Texture));
-    for (const texture of textures) texture.dispose();
-    if (m !== white && m !== flat && m !== untextured && m !== painted) m.dispose();
+    if (isMaterialTemplate(m) || m.userData.shared === 'world') continue;
+    for (const value of Object.values(m)) if (value instanceof T.Texture) textures.add(value);
+    m.dispose();
   }
+  for (const texture of textures) texture.dispose();
   // Shared source profiles can still belong to other live actors and districts.
   // Instance buffers are released above; only explicitly shared geometry stays.
-  for (const g of geometry) if (g.userData.shared !== true) g.dispose();
+  for (const g of geometry) if (g.userData.shared !== true && g.userData.shared !== 'world') g.dispose();
   root.removeFromParent();
 }

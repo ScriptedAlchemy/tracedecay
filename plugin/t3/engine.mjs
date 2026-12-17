@@ -401,6 +401,10 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes };
 }
 
+function directoryRevision(ordered, parcels) {
+  return digest(JSON.stringify(ordered.map(({ path, folder }) => [path, folder, parcels?.get(path)])));
+}
+
 function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, parcels) {
   const children = new Map();
   const files = [];
@@ -462,7 +466,10 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   const largest = !offset ? ordered.filter(child => child.folder)
     .sort((a, b) => b.files - a.files).slice(0, 6)
     .map(child => ({ ...entry(child), ordinal: ordered.indexOf(child) })) : [];
-  return { partial, count, total: ordered.length, largest, entries: ordered.slice(offset, offset + 12).map(entry) };
+  return {
+    partial, count, total: ordered.length, largest, directoryRevision: directoryRevision(ordered, parcels),
+    entries: ordered.slice(offset, offset + 12).map(entry),
+  };
 }
 
 // A directory census uses Git's index and visible paths, independent of the
@@ -591,7 +598,7 @@ async function survey(
     behind: null,
     ...delta.get(row.name),
   }));
-  let entries = [], largest = [];
+  let entries = [], largest = [], revision;
   const changes = [];
   let total = visible.length;
   let count = 0;
@@ -655,7 +662,7 @@ async function survey(
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, land.parcels);
     if (!page) return unavailable;
     partial ||= page.partial;
-    ({ count, total, largest, entries } = page);
+    ({ count, total, largest, entries, directoryRevision: revision } = page);
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
@@ -681,6 +688,7 @@ async function survey(
     entries,
     count,
     total,
+    ...(revision !== undefined && { directoryRevision: revision }),
     changes,
     partial,
     observedAt: Date.now(),
@@ -873,6 +881,7 @@ async function workspacePage(root, identity, query, signal) {
   return {
     source: 'workspace', checkoutId: digest(JSON.stringify([environmentId, root])), branch: null, head: null,
     baseline: null, shallow: false, partial: true, observedAt: Date.now(), tips: [], largest: [], changes: [],
+    ...(!needle && !filesOnly && { directoryRevision: directoryRevision(children) }),
     count: children.length, total: children.length, entries: children.slice(offset, offset + 12),
   };
 }
@@ -881,7 +890,7 @@ export function createReader(project, addon) {
   return boundReader(project, addon ? require(addon) : loadStagedEngine());
 }
 
-function boundReader({ workspaceRoot, projectId }, api) {
+function boundReader({ workspaceRoot, projectId }, api, selection) {
   verifyEngineAddon(api);
   const { CodeEngine, catalog, rankBatch } = api;
   let languages, placePage;
@@ -891,7 +900,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
   const { signal } = stop;
   const lookup = path => repository(path, signal).catch(() => null);
   const folder = folderBinding(workspaceRoot);
-  const binding = lookup(workspaceRoot);
+  const binding = selection ? Promise.resolve(selection) : lookup(workspaceRoot);
   const generations = new Map();
   function clearGeneration(root) {
     const retained = generations.get(root);
@@ -1000,7 +1009,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
       clearGeneration(root);
       return null;
     }
-    const checkout = await boundCheckout();
+    const checkout = selection ?? await boundCheckout();
     if (!checkout || checkout.root.length > 4096) return unavailable;
     let result;
     let stillBound;
@@ -1291,12 +1300,38 @@ async function serve() {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let reader, api, project;
   const repositories = new Map();
+  const stop = new AbortController();
   function shutdown() {
+    stop.abort();
     lines.close();
     process.stdin.destroy();
     reader?.close();
-    for (const entry of repositories.values()) entry.close();
+    for (const entry of repositories.values()) entry.reader.close();
     repositories.clear();
+  }
+  async function query({ repositoryRoot: root, worktreePath, input }) {
+    if (root === undefined) return reader.query(worktreePath, input);
+
+    // Only the host envelope authorizes a fresh selection. This replaces the
+    // reader's initial checkout lookup. Its final check stays pinned.
+    const checkout = await repository(root, stop.signal).catch(() => null);
+    let entry = repositories.get(root);
+    repositories.delete(root);
+    if (entry && !sameCheckout(entry.checkout, checkout)) {
+      entry.reader.close();
+      entry = undefined;
+    }
+    if (!checkout) return unavailable;
+    if (!entry) {
+      if (repositories.size >= 2) {
+        const oldest = repositories.keys().next().value;
+        repositories.get(oldest).reader.close();
+        repositories.delete(oldest);
+      }
+      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, checkout) };
+    }
+    repositories.set(root, entry);
+    return entry.reader.query(null, input);
   }
   process.once('SIGTERM', shutdown);
   try {
@@ -1309,23 +1344,7 @@ async function serve() {
         reader = boundReader(project, api);
         continue;
       }
-      // Only the host can select a registered repository on the envelope.
-      let selected = reader;
-      const root = frame.repositoryRoot;
-      if (root !== undefined && root !== project.workspaceRoot) {
-        selected = repositories.get(root);
-        if (!selected) {
-          if (repositories.size >= 2) {
-            const oldest = repositories.keys().next().value;
-            repositories.get(oldest).close();
-            repositories.delete(oldest);
-          }
-          selected = boundReader({ ...project, workspaceRoot: root }, api);
-        }
-        repositories.delete(root);
-        repositories.set(root, selected);
-      }
-      const value = await selected.query(root === undefined ? frame.worktreePath : null, frame.input).catch(() => ({ state: 'unavailable' }));
+      const value = await query(frame).catch(() => unavailable);
       const reply = JSON.stringify({ id: frame.id, value });
       process.stdout.write((Buffer.byteLength(reply) <= frameBytes ? reply :
         JSON.stringify({ id: frame.id, value: unavailable })) + '\n');
@@ -1511,9 +1530,9 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   const term = search.toLowerCase();
   const matches = [];
   for (const { path, digest, definitions } of files) {
-    for (const { name, kind, line } of definitions) {
-      if (name.length <= 512 && kind.length <= 128 && name.toLowerCase().includes(term)) {
-        matches.push({ path, digest, name, kind, line });
+    for (const { id, owner, name, kind, line } of definitions) {
+      if (name.length <= 512 && kind.length <= 128 && owner.length <= 2048 && name.toLowerCase().includes(term)) {
+        matches.push({ path, digest, id, owner, name, kind, line });
       }
     }
   }

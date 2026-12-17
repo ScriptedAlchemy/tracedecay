@@ -111,7 +111,7 @@ export type RepositorySurvey = {
   readonly largest: readonly RepositoryEntry[];
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
 } & (
-  | { readonly source?: 'workspace' }
+  | { readonly source?: 'workspace'; readonly directoryRevision?: string }
   | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string; readonly omitted?: number }
 );
 export interface MapQuery {
@@ -213,6 +213,8 @@ export type PlaceQuery = CheckoutAddress & (
 export interface PlaceHit {
   path: string;
   digest: string;
+  id: string;
+  owner: string;
   name: string;
   kind: string;
   line: number;
@@ -243,6 +245,8 @@ export interface ProjectWork {
     readonly path: string;
     readonly camera?: VillageViewpoint;
   };
+  /** Opaque ID of a repository explicitly selected in the thread's project folder. */
+  readonly selectedRepository?: string;
   readonly currentActorId?: string;
   readonly operator?: OperatorVisit;
   inspectPath?: (path: string, symbol?: string) => void;
@@ -359,7 +363,8 @@ export function actorOmissions(coverage: Squad['coverage']): string {
   return coverage.omittedActors === undefined ? 'Omitted: unknown' : coverage.omittedActors + ' omitted';
 }
 
-export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string };
+// The host's opaque generation changes when a project ID gets a new root or incarnation.
+export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
 export interface ProjectTravel {
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
   readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;

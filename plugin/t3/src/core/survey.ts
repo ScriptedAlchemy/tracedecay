@@ -15,8 +15,10 @@ const repositoryEntry = Schema.Struct({
   bytes: Schema.optionalKey(nonnegative),
   path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
 });
+const checkoutId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 export const Survey = Schema.Struct({
   source: Schema.optionalKey(Schema.Literal('workspace')),
+  directoryRevision: Schema.optionalKey(checkoutId),
   checkoutId: Schema.String, branch: nullable, head: nullable, baseline: nullable, shallow: Schema.Boolean,
   count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
@@ -31,7 +33,6 @@ export const Survey = Schema.Struct({
   })),
 });
 
-const checkoutId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const head = Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)));
 export const graphInput = Schema.Struct({
   paths: Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(12)), checkoutId, head,
@@ -96,7 +97,8 @@ export const Places = Schema.Union([
     offset: nonnegative, next: Schema.NullOr(nonnegative), data: Schema.NonEmptyString.check(Schema.isMaxLength(56000)) }),
   Schema.Struct({ ...address, state: Schema.Literal('search'), next: Schema.NullOr(nonnegative),
     hits: Schema.Array(Schema.Struct({
-      path: codePath, digest: checkoutId, kind: identifier, name: identifier, line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      path: codePath, digest: checkoutId, id: identifier, owner: Schema.String.check(Schema.isMaxLength(2048)),
+      kind: identifier, name: identifier, line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
     })).check(Schema.isMaxLength(40)),
     limitations: Schema.Array(identifier).check(Schema.isMaxLength(32)),
   }),
