@@ -157,7 +157,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   });
   const trail = useRef<DistrictLocation[]>([]);
   const { directory, offset } = location;
-  const expected = ownerId === undefined ? survey?.projectCheckout : checkout;
+  const expected = ownerId === undefined || projectWork?.selectedRepository !== undefined
+    ? survey?.projectCheckout : checkout;
   const query = survey?.query;
   const value = query?.directory === directory && query?.offset === offset && !query.branches &&
     !query.search && !query.filesOnly && matchesCheckout(survey?.value, expected) ? survey.value : undefined;

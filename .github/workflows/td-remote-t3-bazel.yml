@@ -184,6 +184,7 @@ jobs:
             plugin/t3/test/residentEvidence*.test.mjs plugin/t3/test/checkoutRetention.test.mjs \
             plugin/t3/test/backgroundConsumerSearch.test.mjs \
             plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
+            plugin/t3/test/repositorySelection.test.mjs \
             plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
             plugin/t3/test/cleanAdoption.test.mjs
 

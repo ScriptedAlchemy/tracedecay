@@ -3,6 +3,7 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import * as SchemaGetter from 'effect/SchemaGetter';
+import * as Tuple from 'effect/Tuple';
 import { ProviderChoice } from './generationModel.ts';
 import { Places, RepositoryGraph, Survey, graphInput, placesInput, surveyInput } from './core/survey.ts';
 
@@ -160,17 +161,25 @@ export const readSquad = defineFeatureOperation({
 const survey = {
   version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
 } as const;
+// T3 issues a repository ID to one thread. A project read has no thread to check it against.
+const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(Schema.String.check(Schema.isBetweenLength(1, 512))) });
 export const projectSurvey = defineFeatureOperation({ ...survey, localId: 'project-map', scope: 'project' });
-export const threadSurvey = defineFeatureOperation({ ...survey, localId: 'checkout-map', scope: 'thread' });
+export const threadSurvey = defineFeatureOperation({
+  ...survey, input: selectable(surveyInput), localId: 'checkout-map', scope: 'thread',
+});
 
 const graph = {
   version: '1', access: 'read', input: graphInput, output: RepositoryGraph, error: FeatureProjectStorageError,
 } as const;
 export const projectGraph = defineFeatureOperation({ ...graph, localId: 'project-graph', scope: 'project' });
-export const threadGraph = defineFeatureOperation({ ...graph, localId: 'checkout-graph', scope: 'thread' });
+export const threadGraph = defineFeatureOperation({
+  ...graph, input: selectable(graphInput), localId: 'checkout-graph', scope: 'thread',
+});
 
 const places = {
   version: '2', access: 'read', input: placesInput, output: Places, error: FeatureProjectStorageError,
 } as const;
 export const projectPlaces = defineFeatureOperation({ ...places, localId: 'project-places', scope: 'project' });
-export const threadPlaces = defineFeatureOperation({ ...places, localId: 'checkout-places', scope: 'thread' });
+export const threadPlaces = defineFeatureOperation({
+  ...places, input: placesInput.mapMembers(Tuple.map(selectable)), localId: 'checkout-places', scope: 'thread',
+});

@@ -447,11 +447,16 @@ const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDeca
   return yield* queryProjectRoot('project', 'engine', { survey: { ...input, environmentId: scope.environmentId } })
     .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
 }));
-const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* (input) {
+// T3 resolves a repository ID it registered for this thread and rechecks it when the worker
+// returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.
+const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* ({ repository, ...input }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return yield* unavailableMap();
-  return yield* queryProjectWorker('project', 'engine', { survey: { ...input, environmentId: scope.environmentId } })
-    .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
+  return yield* queryProjectWorker('project', 'engine', { survey: { ...input, environmentId: scope.environmentId } }, repository)
+    .pipe(Effect.flatMap(decodeSurvey),
+      // A registered repository has Git history. A folder page means the checkout is gone.
+      Effect.filterOrFail(survey => repository === undefined || !survey.source),
+      Effect.mapError(unavailableMap));
 }));
 
 const decodeGraph = Schema.decodeUnknownEffect(RepositoryGraph);
@@ -469,10 +474,10 @@ const projectWorldGraph = implementFeatureOperation(projectGraph, Effect.fn('Tra
     .pipe(Effect.flatMap(decodeGraph), Effect.map(graph => graph.checkoutId === input.checkoutId && graph.head === input.head
       ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
 }));
-const checkoutWorldGraph = implementFeatureOperation(threadGraph, Effect.fn('TraceDecay.checkoutWorldGraph')(function* (input) {
+const checkoutWorldGraph = implementFeatureOperation(threadGraph, Effect.fn('TraceDecay.checkoutWorldGraph')(function* ({ repository, ...input }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return unavailableGraph(input);
-  return yield* queryProjectWorker('project', 'engine', { worldGraph: { ...input, environmentId: scope.environmentId } })
+  return yield* queryProjectWorker('project', 'engine', { worldGraph: { ...input, environmentId: scope.environmentId } }, repository)
     .pipe(Effect.flatMap(decodeGraph), Effect.map(graph => graph.checkoutId === input.checkoutId && graph.head === input.head
       ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
 }));
@@ -489,10 +494,10 @@ const projectDirectory = implementFeatureOperation(projectPlaces, Effect.fn('Tra
   return yield* queryProjectRoot('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } })
     .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
 }));
-const checkoutDirectory = implementFeatureOperation(threadPlaces, Effect.fn('TraceDecay.checkoutPlaces')(function* (input) {
+const checkoutDirectory = implementFeatureOperation(threadPlaces, Effect.fn('TraceDecay.checkoutPlaces')(function* ({ repository, ...input }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return unavailablePlaces();
-  return yield* queryProjectWorker('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } })
+  return yield* queryProjectWorker('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } }, repository)
     .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
 }));
 

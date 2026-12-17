@@ -1,6 +1,6 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Actor, RequestOwner, Squad, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { beginVisit, crossing as pageCrossing } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
@@ -15,6 +15,7 @@ import { SummaryPanel } from './SummaryPanel.tsx';
 import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
+import { createRepositorySelection, noRepositories, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { bindWorldReaders } from './worldReaders.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, readSquad, type ThreadSummary } from './schema.ts';
@@ -50,6 +51,8 @@ function restorePanelStates(): Map<string, PanelState> {
 }
 
 const panelStates = restorePanelStates();
+const idle = () => () => {};
+const noChoice = () => noRepositories;
 const projectGates = new Map<string, FileGate>();
 
 type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
@@ -102,9 +105,16 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     ? operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity)
     : undefined;
   const threadId = workspace?.scope.threadId;
-  const worldReaders = useMemo(() => bindWorldReaders(client, threadId === undefined
-    ? { type: 'project', environmentId, projectId }
-    : { environmentId, projectId, threadId }), [client, environmentId, projectId, threadId]);
+  // T3 registers repositories for a thread. The project page has no thread to ask.
+  const repositories = useMemo(() => threadId === undefined ? undefined
+    : createRepositorySelection(client, { environmentId, projectId, threadId }), [client, environmentId, projectId, threadId]);
+  useEffect(() => () => repositories?.close(), [repositories]);
+  const repositoryChoice = useSyncExternalStore(repositories?.subscribe ?? idle, repositories?.getSnapshot ?? noChoice);
+  const repository = repositoryChoice.selected;
+  const worldReaders = useMemo(() => repositories?.readers(repositoryChoice.selected)
+    ?? bindWorldReaders(client, { type: 'project', environmentId, projectId }),
+  [repositories, repositoryChoice, client, environmentId, projectId]);
+  const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
@@ -356,6 +366,17 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     }}>
     {!model && (pageBridge || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
     {!model && utilities}
+    {repositories && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
+      <div className="td-project-navigation-controls">
+        {repositoryChoice.offered.length > 0 && <label>Repository
+          <select value={repository ?? ''} onFocus={() => repositories.refresh(2000)}
+            onChange={event => repositories.choose(event.currentTarget.value || undefined)}>
+            <option value="">{projectFolderLabel}</option>
+            {repositoryChoice.offered.map(({ id }) => <option key={id} value={id}>{repositoryNames.get(id)}</option>)}
+          </select>
+        </label>}
+        {repositoryChoice.withdrawn && <p role="status">That repository is no longer available. Showing the project folder.</p>}
+      </div>}
     {(notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || notice}</p>}
     {model && <SquadView
       model={warning ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
@@ -374,8 +395,12 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
           ...(!workspace && { returnGate: (checkoutId: string) => projectGates.get(gateKey(checkoutId)) }),
         }),
         ...(__TRACEDECAY_HAS_ENGINE__ && { ...worldReaders, startOnFoot: !!projectTravel || !!visit }),
-        ...(workspace && canInspect && !notice && !model.coverage.stale && {
-          inspectPath,
+        ...(repository !== undefined && { selectedRepository: repository }),
+        // The Tools drawer reads this thread's checkout. A path in a chosen repository is not a path there.
+        ...(workspace && canInspect && !notice && !model.coverage.stale && repository === undefined && {
+          inspectPath: (path, symbol) => {
+            if (repositories?.getSnapshot().selected === undefined) inspectPath(path, symbol);
+          },
         }),
         async readIssues(signal) {
           const result = await client.invoke(identity, openIssues, {}, {
@@ -386,11 +411,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         },
         ...(workspace && current && {
           currentActorId: current.id,
-          ...(visit && !notice && !model.coverage.stale && {
+          ...(visit && !notice && !model.coverage.stale && repository === undefined && {
             journey: visit.journey,
             ...(typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
           }),
-          ...(operator && { operator }),
+          ...(operator && repository === undefined && { operator }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
           async readChecks(item, signal) {
             const link = current.work?.find(w => w.id === item.id);

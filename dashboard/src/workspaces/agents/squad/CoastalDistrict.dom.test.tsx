@@ -1108,6 +1108,36 @@ it('keeps both project travel and the return to the parent folder available insi
   await within(walk).findByRole('option', { name: 'docs' });
 });
 
+it('walks a selected sibling repository while retaining the thread actor on its own checkout', async () => {
+  const actor = { ...active, checkout: { id: 'folder', name: 'Workspace', branch: null } };
+  const model = { ...live, actors: [actor] };
+  const props = { currentActorId: actor.id, startOnFoot: true };
+  const folder: RepositorySurvey = {
+    ...projectMap([entry('web', true)], 0, { checkoutId: 'folder', branch: 'main' }),
+    source: 'workspace', head: null, branch: null,
+  };
+  const readFolder = vi.fn(async () => folder);
+  const sibling = projectMap([entry('src/index.ts')], 0, { checkoutId: 'web-tree', branch: 'main' });
+  const readSibling = vi.fn(async () => sibling);
+  const view = render(squad({ ...props, readMap: readFolder }, model));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  expect(await ui.findByRole('option', { name: 'web' })).toHaveProperty('value', JSON.stringify(['path', 'folder', 'web']));
+
+  view.rerender(squad({ ...props, selectedRepository: 'registered-web', readMap: readSibling }, model));
+  expect(ui.queryByRole('option', { name: 'web' })).toBeNull();
+  expect(await ui.findByRole('option', { name: 'src/index.ts' })).toHaveProperty(
+    'value', JSON.stringify(['path', 'web-tree', 'src/index.ts']));
+  chooseFootpath(walk, 'src/index.ts');
+  walkTo(walk, 'ArrowUp');
+  expect(ui.queryByRole('button', { name: 'Inspect file' })).toBeNull();
+
+  view.rerender(squad({ ...props, readMap: readFolder }, model));
+  expect(ui.queryByRole('option', { name: 'src/index.ts' })).toBeNull();
+  await ui.findByRole('option', { name: 'web' });
+  expect(walk.dataset.zone).toBe('Market square');
+});
+
 it('walks a workspace directory without offering Git inspection or a code graph', async () => {
   const readMap = vi.fn(async ({ directory }: MapQuery): Promise<RepositorySurvey> => ({
     ...projectMap(directory ? [entry('garden/rose.py')] : [entry('garden', true)]),

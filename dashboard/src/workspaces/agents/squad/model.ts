@@ -245,6 +245,8 @@ export interface ProjectWork {
     readonly path: string;
     readonly camera?: VillageViewpoint;
   };
+  /** Opaque ID of a repository explicitly selected in the thread's project folder. */
+  readonly selectedRepository?: string;
   readonly currentActorId?: string;
   readonly operator?: OperatorVisit;
   inspectPath?: (path: string, symbol?: string) => void;
