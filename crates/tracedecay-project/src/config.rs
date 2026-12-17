@@ -209,14 +209,9 @@ pub async fn resolve_runtime_configuration_for_registered_database(
         runtime_configuration_cache().route(&target);
         return Ok(configuration.with_project_root(&target.project_root));
     }
-    // Cold cache: adopt the durable current revision through the canonical
-    // open path and publish it. A fresh store mints the canonical initial
-    // revision, the daemon owns this store, and branch administration must
-    // run for a registered project it has not opened yet, while an
-    // initialized-but-unreadable store surfaces a typed authority error.
-    open_runtime_configuration_for_registered_database(project_root, layout, database)
-        .await
-        .map(OpenedRuntimeConfiguration::into_pin)
+    // On a miss, open the exact store validated before the cache lookup.
+    let store = GlobalDbConfigurationControlStore::new_registered(database.as_ref());
+    open_runtime_configuration_from_store(target, &store).await
 }
 
 /// Installs the root-owned pin cache the lower crates (hooks, dashboard,
@@ -240,7 +235,6 @@ pub(crate) fn install_usecase_runtime_configuration_authority() -> Result<()> {
 /// A fresh project receives one canonical registry-backed revision.
 /// Once any revision exists, open always reads that durable current revision;
 /// a corrupt or ambiguous history is never replaced with local defaults.
-#[tracing::instrument(name = "daemon.config.open", level = "trace", skip_all)]
 pub(crate) async fn open_runtime_configuration_for_registered_database(
     project_root: &Path,
     layout: &tracedecay_runtime_core::storage::StoreLayout,
@@ -286,7 +280,7 @@ pub async fn read_or_initialize_profile_configuration(
 async fn initialize_canonical_project_configuration(
     store: &GlobalDbConfigurationControlStore<'_>,
     target: &RuntimeConfigurationTarget,
-) -> Result<()> {
+) -> Result<ConfigurationRevisionId> {
     let registry = registry::ConfigurationRegistry::core()
         .map_err(|error| config_error(format!("configuration registry unavailable: {error}")))?;
     let target_layer = ConfigurationLayerIdV1::Project {
@@ -317,27 +311,33 @@ async fn initialize_canonical_project_configuration(
     store
         .initialize_canonical(&initial_revision_id, &resolution, now_micros())
         .await
-        .map_err(map_configuration_error)
+        .map_err(map_configuration_error)?;
+    Ok(initial_revision_id)
 }
 
+#[tracing::instrument(name = "daemon.config.open", level = "trace", skip_all)]
 async fn open_runtime_configuration_from_store(
     target: RuntimeConfigurationTarget,
     store: &GlobalDbConfigurationControlStore<'_>,
 ) -> Result<PinnedRuntimeConfiguration> {
-    if let Err(error) = store.current().await {
-        if !store
-            .is_uninitialized()
-            .await
-            .map_err(map_configuration_error)?
-        {
-            return Err(map_configuration_error(error));
+    // Convergence reads the snapshot under its write transaction. Keep only
+    // the expected revision here, including the one just initialized.
+    let revision_id = match store.current().await {
+        Ok(current) => current.revision_id,
+        Err(error) => {
+            if !store
+                .is_uninitialized()
+                .await
+                .map_err(map_configuration_error)?
+            {
+                return Err(map_configuration_error(error));
+            }
+            initialize_canonical_project_configuration(store, &target).await?
         }
-        initialize_canonical_project_configuration(store, &target).await?;
-    }
+    };
     let daemon_binding = daemon_project_source_binding(&target)?;
-    let current = store.current().await.map_err(map_configuration_error)?;
     let current = match store
-        .converge_registered_registry_shape(&current.revision_id, now_micros())
+        .converge_registered_registry_shape(&revision_id, now_micros())
         .await
     {
         Ok(state) => state,

@@ -391,11 +391,8 @@ fn setting_key(key_name: &str) -> Result<SettingKey> {
         .map_err(|error| config_error(format!("invalid runtime setting key '{key_name}': {error}")))
 }
 
-/// Typed readers over a resolved snapshot. Every runtime materializer (this
-/// crate's shared settings and the daemon-only policy the composition root
-/// layers on top) reads through these, so a missing or mistyped setting is
-/// reported identically wherever it is consumed.
-pub fn required_setting<'a>(
+/// Read a resolved setting without falling back to a local default.
+fn required_setting<'a>(
     snapshot: &'a ConfigurationSnapshotV1,
     key_name: &str,
 ) -> Result<&'a ConfigurationValueV1> {
@@ -407,7 +404,7 @@ pub fn required_setting<'a>(
     })
 }
 
-pub fn required_bool(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<bool> {
+fn required_bool(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<bool> {
     match required_setting(snapshot, key_name)? {
         ConfigurationValueV1::Boolean(value) => Ok(*value),
         value => Err(config_error(format!(
@@ -417,7 +414,7 @@ pub fn required_bool(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Resu
     }
 }
 
-pub fn required_unsigned(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<u64> {
+fn required_unsigned(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<u64> {
     match required_setting(snapshot, key_name)? {
         ConfigurationValueV1::Unsigned(value) => Ok(*value),
         value => Err(config_error(format!(
@@ -427,7 +424,7 @@ pub fn required_unsigned(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> 
     }
 }
 
-pub fn required_usize(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<usize> {
+fn required_usize(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<usize> {
     let value = required_unsigned(snapshot, key_name)?;
     usize::try_from(value).map_err(|_| {
         config_error(format!(
@@ -436,10 +433,7 @@ pub fn required_usize(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Res
     })
 }
 
-pub fn required_string_list(
-    snapshot: &ConfigurationSnapshotV1,
-    key_name: &str,
-) -> Result<Vec<String>> {
+fn required_string_list(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<Vec<String>> {
     match required_setting(snapshot, key_name)? {
         ConfigurationValueV1::StringList(value) => Ok(value.clone()),
         value => Err(config_error(format!(

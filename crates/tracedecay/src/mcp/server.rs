@@ -856,8 +856,9 @@ impl McpServer {
         // snapshot when it opens. Copy it once so catch-up, sync-on-read,
         // the staleness banner, and telemetry never re-read input,
         // a database, or IPC per call.
-        let sync_config = cg.get_config().sync.clone();
-        let telemetry_config = cg.get_config().telemetry.clone();
+        let config = cg.get_config();
+        let sync_config = config.sync.clone();
+        let timings_enabled = config.telemetry.timings;
         let diagnostics_lsp = match diagnostics_lsp {
             Some(diagnostics_lsp) => diagnostics_lsp,
             None => {
@@ -1004,7 +1005,7 @@ impl McpServer {
             hook_project_routes: project_routes,
             scope_prefix,
             shutdown: tracedecay_daemon_service::ShutdownCoordinatorV1::default(),
-            timings_enabled: AtomicBool::new(telemetry_config.timings),
+            timings_enabled: AtomicBool::new(timings_enabled),
             last_edit_refresh_admission_at: AtomicI64::new(0),
             worktree_mismatch,
             startup_catch_up: Arc::new(StartupCatchUpMachineV1::default()),
