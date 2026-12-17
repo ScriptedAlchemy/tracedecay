@@ -1,6 +1,7 @@
 import type { PublicCoast } from './coastalScene.ts';
 import type { WebGLRenderer } from 'three';
 import type { StreetKit } from './streetKit.ts';
+import { closeGraphics, type WorldGraphics } from './worldGraphics.ts';
 import type { ProjectWork, RepositorySurvey } from '../model.ts';
 import type { Resident } from './residents.ts';
 import { restorePose, type WalkPose, type Road, type RoadBounds } from './walkRoad.ts';
@@ -14,15 +15,13 @@ export type RoomAddress = {
 type Position = { pose: WalkPose; lane?: DistrictSite };
 // A page may retain its public coast alongside the cleared renderer and street kit.
 export function crossing() {
-  let held: { renderer: WebGLRenderer; kit: StreetKit; coast?: PublicCoast | undefined } | undefined;
+  let held: WorldGraphics | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function release() {
     clearTimeout(timer);
-    held?.coast?.dispose();
-    held?.kit.close();
-    held?.renderer.dispose();
-    held?.renderer.forceContextLoss();
+    const expired = held;
     held = undefined;
+    if (expired) closeGraphics(expired);
   }
   return {
     park(renderer: WebGLRenderer, kit: StreetKit, coast?: PublicCoast) {

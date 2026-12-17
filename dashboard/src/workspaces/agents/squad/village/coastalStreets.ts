@@ -273,7 +273,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let surveyView = false;
   let routes: readonly WorldRoute[] = [];
   let layout = '', visible = '', focus = '';
-  paving.userData.shared = true;
+  paving.userData.shared = 'world';
   return {
     release() {
       released = true;
