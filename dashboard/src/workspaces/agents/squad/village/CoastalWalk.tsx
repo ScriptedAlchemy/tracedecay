@@ -384,8 +384,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }, [pipes, map.routes, trace]);
   const start = useCallback(() => graphics.start(district, pipes, { workshop, hall, growth }, housing.doors),
     [graphics, district, pipes, workshop, hall, growth, housing]);
-  const [priority, prioritize] = useState<string>();
-  const manifest = replay ? [] : harborManifest(people, checkout, underway ?? workId ?? priority);
+  const [choice, chooseBerth] = useState<{ id: string; visiting: string | undefined }>();
+  const priority = choice && choice.visiting === workId ? choice.id : workId;
+  const manifest = replay ? [] : harborManifest(people, checkout, underway ?? priority);
   const boats = manifest.slice(0, capacity);
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const posts = useMemo(() => residentPosts(people, sites, evidence, scope), [people, sites, evidence, scope]);
@@ -540,16 +541,18 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
       <strong>{checkout?.name} · Harbor</strong>
       {manifest.length > capacity && <select aria-label="Bring pull request to berth"
-        disabled={!!underway} value={boats[0]?.id} onChange={event => prioritize(event.currentTarget.value)}>
+        disabled={!!underway} value={boats[0]?.id}
+        onChange={event => chooseBerth({ id: event.currentTarget.value, visiting: workId })}>
         {manifest.map(boat => <option key={boat.id} value={boat.id}>{boat.label}</option>)}
       </select>}
       {boats.map(boat => (
         <div key={boat.id}>
           <button type="button" onClick={() => visitBoat(boat.id)}>{boat.label}</button>
-          <button type="button" aria-label={'Sail ' + boat.label + ' under bridge'}
-            aria-disabled={!!underway} onClick={() => {
-              if (graphics.sail(boat.id, () => setSailing(undefined))) setSailing(boat.id);
-            }}>{underway === boat.id ? 'Sailing…' : 'Sail under bridge'}</button>
+          <button type="button" aria-disabled={!!underway} onClick={() => {
+            if (!underway && graphics.sail(boat.id, () => setSailing(undefined))) setSailing(boat.id);
+          }}>
+            {underway === boat.id ? `Sailing ${boat.label} under bridge…` : `Sail ${boat.label} under bridge`}
+          </button>
         </div>
       ))}
     </section>

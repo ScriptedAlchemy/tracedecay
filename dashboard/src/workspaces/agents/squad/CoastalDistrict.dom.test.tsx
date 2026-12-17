@@ -1,10 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Group } from 'three';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import {
-  SourceVerificationError, type Actor, type MapQuery, type ProjectWork, type RepositoryEntry,
+  SourceVerificationError, type Actor, type MapQuery, type ProjectWork, type PullRequest, type RepositoryEntry,
   type RepositorySurvey, type Squad, type VerifiedSource,
 } from './model.ts';
+import { coastalHarbor } from './village/coastalHarbor.ts';
+import { dispose } from './village/models.ts';
 import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import type { WorldView } from './village/world.ts';
@@ -12,6 +15,7 @@ import type { WorldView } from './village/world.ts';
 const position = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
 let project: (view: WorldView) => void;
+let harborScene: { harbor: ReturnType<typeof coastalHarbor>; town: Group } | undefined;
 
 vi.mock('./village/world.ts', () => ({
   mountWorld: (_: HTMLCanvasElement, show: typeof project) => {
@@ -35,7 +39,10 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: house.pick,
-    position, cast() {}, moor() {}, close,
+    position, cast() {},
+    moor: harborScene?.harbor.moor ?? (() => false),
+    sail: harborScene?.harbor.sail,
+    close,
   }),
 }));
 
@@ -56,6 +63,10 @@ afterEach(() => {
   frames.clear();
   position.mockClear();
   close.mockClear();
+  if (harborScene) {
+    dispose(harborScene.town);
+    harborScene = undefined;
+  }
   house.pick.mockReset();
   house.show.mockClear();
 });
@@ -975,6 +986,93 @@ const active: Actor = {
   checkout: { id: 'project', name: 'Example', branch: 'main' }, startedAt: null, endedAt: null, status: 'idle',
   files: [{ id: 'edit', path: 'lib/active.ts', status: 'completed', kind: 'file_change', checkoutId: 'project', at: '2026-09-01T00:00:00Z' }],
 };
+
+function harborFixture(work: PullRequest[]) {
+  const town = new Group();
+  const harbor = coastalHarbor(town);
+  const sail = vi.spyOn(harbor, 'sail');
+  harborScene = { harbor, town };
+  const actor = { ...active, work };
+  render(squad({ currentActorId: actor.id, startOnFoot: true }, { ...live, actors: [actor] }));
+  return { harbor, sail };
+}
+
+async function openHarbor() {
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  if (!within(walk).queryByRole('region', { name: 'Harbor pull requests' }))
+    fireEvent.click(within(walk).getByRole('button', { name: 'Harbor' }));
+  return within(within(walk).getByRole('region', { name: 'Harbor pull requests' }));
+}
+
+function harborPullRequest(number: number, host = 'github.com', repository = 'crew/mill'): PullRequest {
+  return {
+    id: host + '/' + repository + '#' + number, key: '#' + number, kind: 'pr', scope: repository,
+    title: null, snapshot: null, linkKey: { host, repository, number },
+  };
+}
+
+it.each(['on first arrival', 'after visiting a moored PR'])('sails the fourth eligible PR %s', async arrival => {
+  const first = harborPullRequest(1);
+  const second = harborPullRequest(2);
+  const third = harborPullRequest(3);
+  const fourth = harborPullRequest(4);
+  const { harbor, sail } = harborFixture([first, second, third, fourth]);
+  let controls = await openHarbor();
+  if (arrival === 'after visiting a moored PR') {
+    fireEvent.click(controls.getByRole('button', { name: 'PR #1' }));
+    expect(screen.getByRole('heading', { name: 'github.com/crew/mill · PR #1' })).toBeTruthy();
+    await openWalk();
+    controls = await openHarbor();
+  }
+
+  const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  expect([...before.keys()]).toEqual([first.id, second.id, third.id]);
+  const picker = controls.getByRole('combobox', { name: 'Bring pull request to berth' });
+  const option = within(picker).getByRole('option', { name: 'PR #4' });
+  expect(option).toHaveProperty('value', fourth.id);
+  fireEvent.change(picker, { target: { value: fourth.id } });
+  expect(picker).toHaveProperty('value', fourth.id);
+  expect(harbor.positions).toEqual(new Map([
+    [first.id, before.get(first.id)], [second.id, before.get(second.id)], [fourth.id, before.get(third.id)],
+  ]));
+
+  const sailFourth = controls.getByRole('button', { name: 'Sail PR #4 under bridge' });
+  fireEvent.click(sailFourth);
+  fireEvent.click(sailFourth);
+  fireEvent.click(controls.getByRole('button', { name: 'Sail PR #1 under bridge' }));
+  expect(sail.mock.calls.map(([id]) => id)).toEqual([fourth.id]);
+  expect(harbor.sailing).toBe(true);
+  expect(picker).toHaveProperty('disabled', true);
+  harbor.advance(performance.now() + 900, true);
+  expect(harbor.positions.get(first.id)).toEqual(before.get(first.id));
+  expect(harbor.positions.get(second.id)).toEqual(before.get(second.id));
+  expect(harbor.positions.get(fourth.id)).not.toEqual(before.get(third.id));
+});
+
+it.each(['github.com/crew/mill', 'gitlab.com/crew/mill', 'github.com/crew/yard'])(
+  'labels, sails and visits PR #7 at %s',
+  async scope => {
+    const work = [harborPullRequest(7), harborPullRequest(7, 'gitlab.com'), harborPullRequest(7, 'github.com', 'crew/yard')];
+    const { harbor } = harborFixture(work);
+    const controls = await openHarbor();
+    const label = 'PR #7 · ' + scope;
+    const visit = controls.getByRole('button', { name: label });
+    const sailLabel = 'Sail ' + label + ' under bridge';
+    const sail = controls.getByRole('button', { name: sailLabel });
+    expect(visit.textContent).toBe(label);
+    expect(sail.textContent).toBe(sailLabel);
+    const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+    fireEvent.click(sail);
+    expect(harbor.sailing).toBe(true);
+    harbor.advance(performance.now() + 900, true);
+    const moved = [...harbor.positions].filter(([id, position]) =>
+      !position.equals(before.get(id)!));
+    expect(moved.map(([id]) => id)).toEqual([scope + '#7']);
+
+    fireEvent.click(visit);
+    expect(screen.getByRole('heading', { name: scope + ' · PR #7' })).toBeTruthy();
+  },
+);
 
 function followWork(readMap: NonNullable<ProjectWork['readMap']>) {
   return {
