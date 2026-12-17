@@ -37,13 +37,18 @@ function LocationProbe() {
   return null;
 }
 
-function renderJourney(entry: string) {
+async function renderJourney(entry: string) {
+  // Finish cold module transforms before the DOM queries start their clocks.
+  // Navigation still uses the real route boundaries and workspace loaders.
+  const routes = WORKSPACES.filter(({ path }) => ['sessions', 'agents', 'loom'].includes(path));
+  await Promise.all(routes.map(({ load }) => load()));
+
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
-          {WORKSPACES.map(({ path, load }) => (
+          {routes.map(({ path, load }) => (
             <Route key={path} path={path} element={<RouteChunkBoundary load={load} />} />
           ))}
         </Routes>
@@ -63,7 +68,7 @@ const pivots = () => screen.getByRole('navigation', { name: 'Open this session i
 
 describe('session investigation journey', () => {
   it('follows one session from Sessions to Agents to Loom and back, in scope', async () => {
-    renderJourney('/sessions?scope=tracedecay&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
+    await renderJourney('/sessions?scope=tracedecay&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
     const sessionsInspector = await screen.findByRole('complementary', { name: 'Inspector' });
     expect(within(sessionsInspector).getByText('session.codex.child')).toBeTruthy();
 
