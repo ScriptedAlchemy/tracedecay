@@ -14,7 +14,7 @@ export function streetKit() {
   let source: Group | undefined;
   let facades: Facades | undefined;
   let pending: Promise<Facades | undefined> | undefined;
-  function share(models: Group, shared: boolean) {
+  function share(models: Group, shared: 'world' | false) {
     models.traverse(part => {
       if (part instanceof Mesh) {
         part.geometry.userData.shared = shared;
@@ -29,7 +29,7 @@ export function streetKit() {
       dispose(models);
       return;
     }
-    share(models, true);
+    share(models, 'world');
     source = models;
     facades = style => models.getObjectByName(style)!.clone();
     return facades;
