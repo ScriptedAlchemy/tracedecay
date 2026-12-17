@@ -20,4 +20,4 @@ pub use timestamp::{
     parse_rfc3339_timestamp_micros, parse_yyyy_mm_dd_utc_start,
 };
 pub use tool_result::{accounted_tool_result, accounted_tool_result_with_recorded_output};
-pub use tracedecay_domain::observation::ObservationRecordParseErrorV1;
+use tracedecay_domain::observation::ObservationRecordParseErrorV1;
