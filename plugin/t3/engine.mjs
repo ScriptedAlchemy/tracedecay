@@ -1226,6 +1226,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
   }
 
   async function withTemporaryEngine(worktree, read) {
+    signal.throwIfAborted();
     const engine = new CodeEngine(projectId, worktree);
     const cancel = () => engine.cancel();
     signal.addEventListener('abort', cancel, { once: true });

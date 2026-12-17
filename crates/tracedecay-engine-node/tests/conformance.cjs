@@ -6,6 +6,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate: immediate } = require('node:timers/promises');
+const { promiseHooks } = require('node:v8');
 
 const addon = process.env.TRACEDECAY_ENGINE_ADDON;
 assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
@@ -138,6 +139,31 @@ test('admission rejects invalid and oversized source rosters', async t => {
   const indexed = await engine.index([{ path: 'src/lib.rs', source: 'fn first() {}' }]);
   assert.equal(indexed.coverage.filesIndexed, 1);
   assert.equal((await engine.impact('src/lib.rs')).selection, 'file');
+});
+
+test('failed jobs reject cancellation while their promises settle', async t => {
+  const engine = new CodeEngine('fixture.failures', 'checkout');
+  t.after(() => engine.close());
+
+  // A rejection handler runs after N-API releases the job. Observe the
+  // settlement itself to exercise the interval before that release.
+  async function rejected(pending, reason) {
+    let accepted;
+    const stop = promiseHooks.onSettled(promise => {
+      if (promise === pending) accepted = engine.cancel();
+    });
+    try {
+      await assert.rejects(pending, reason);
+      assert.equal(accepted, false);
+    } finally {
+      stop();
+    }
+  }
+
+  await rejected(engine.facts(), /no indexed generation/);
+  const indexed = await engine.index([{ path: 'lib.rs', source: 'pub fn target() {}' }]);
+  await rejected(engine.index([]), /no admissible files/);
+  assert.equal((await engine.impact('lib.rs')).generation, indexed.generation);
 });
 
 test('concurrent engines keep identical checkouts scoped to their projects', async t => {

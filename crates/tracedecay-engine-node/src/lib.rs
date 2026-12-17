@@ -63,12 +63,19 @@ impl Control {
         Ok(())
     }
 
+    fn run<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let result = self.checkpoint().and_then(|()| work());
+        // N-API keeps the job alive while settling the promise. Mark failures
+        // terminal here too, so cancel() can only win before the outcome is set.
+        self.finish()?;
+        result
+    }
+
     fn finish(&self) -> Result<()> {
-        self.checkpoint()?;
         self.state
             .compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| cancelled())?;
-        Ok(())
+        self.checkpoint()
     }
 }
 
@@ -121,13 +128,12 @@ struct EngineState {
 }
 
 impl EngineState {
-    fn index(
+    fn build(
         &mut self,
         files: Vec<SourceFile>,
         commit: Option<CommitId>,
         control: &Control,
-    ) -> Result<Indexed> {
-        control.checkpoint()?;
+    ) -> Result<(Generation, Indexed)> {
         let memory = RESIDENT_MEMORY.get_or_init(|| {
             Arc::new(ProcessResidentMemoryV1::new(
                 detected_process_resident_memory_limit_v1(),
@@ -145,17 +151,14 @@ impl EngineState {
             ),
         };
         let _entered = runtime.enter();
-        let (next, indexed) = build_generation(
+        build_generation(
             &self.scope,
             files,
             commit,
             self.generation.as_ref(),
             memory,
             control,
-        )?;
-        control.finish()?;
-        self.generation = Some(next);
-        Ok(indexed)
+        )
     }
 }
 
@@ -166,15 +169,14 @@ struct Job {
 
 impl Job {
     fn read<T>(&self, query: impl FnOnce(&Generation, &Control) -> Result<T>) -> Result<T> {
-        self.control.checkpoint()?;
-        let engine = self.engine.lock().map_err(native_error)?;
-        let generation = engine
-            .generation
-            .as_ref()
-            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-        let result = query(generation, &self.control)?;
-        self.control.finish()?;
-        Ok(result)
+        self.control.run(|| {
+            let engine = self.engine.lock().map_err(native_error)?;
+            let generation = engine
+                .generation
+                .as_ref()
+                .ok_or_else(|| native_error("code engine has no indexed generation"))?;
+            query(generation, &self.control)
+        })
     }
 }
 
@@ -388,11 +390,18 @@ impl Task for IndexJob {
     type JsValue = Indexed;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.job.engine.lock().map_err(native_error)?.index(
-            std::mem::take(&mut self.files),
-            self.commit.take(),
-            &self.job.control,
-        )
+        let job = &self.job;
+        let (mut engine, next, indexed) = job.control.run(|| {
+            let mut engine = job.engine.lock().map_err(native_error)?;
+            let (next, indexed) = engine.build(
+                std::mem::take(&mut self.files),
+                self.commit.take(),
+                &job.control,
+            )?;
+            Ok((engine, next, indexed))
+        })?;
+        engine.generation = Some(next);
+        Ok(indexed)
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
