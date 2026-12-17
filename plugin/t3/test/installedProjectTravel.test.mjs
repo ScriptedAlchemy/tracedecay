@@ -373,8 +373,6 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         return road;
       }
 
-      // Folder and page crossings now walk to the first surveyed gate.
-      // Verify the actual address before choosing another road or neighbor.
       async function checkLanding(checkoutId, first) {
         const address = JSON.stringify(['path', checkoutId, first.path]);
         await page.waitForFunction(key => {
@@ -390,6 +388,11 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           assert.notEqual(landings.at(-1)?.path, path, 'the built-in second page requires a walk to another door');
         }
         for (const first of landings) {
+          // Paging from the guild hall changes the survey without starting a walk.
+          const departure = (await roads()).find(road => road.path !== undefined);
+          assert.ok(departure, project.id + ' has no surveyed road toward ' + path);
+          assert.equal(departure.checkoutId, checkoutId);
+          await turnTo(departure.value);
           const next = button('Next street', street$);
           assert.ok(await next.count(), project.id + ' has no next street toward ' + path);
           await next.click();

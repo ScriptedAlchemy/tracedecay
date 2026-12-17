@@ -2206,11 +2206,12 @@ it('keeps the chosen project when a selected global resident belongs to another 
   expect(within(walk).queryByRole('button', { name: /Visit Aster/ })).toBeNull();
 });
 
+const pagedParcels = Array.from({ length: 13 }, (_, i) => ({
+  ...entry('lot-' + i + '.ts'), ordinal: i, parcel: 24 + i,
+}));
+
 it('crosses to an assigned parcel on the next survey page and back in the same walk', async () => {
-  const paths = Array.from({ length: 13 }, (_, i) => ({
-    ...entry('lot-' + i + '.ts'), ordinal: i, parcel: 24 + i,
-  }));
-  const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(paths, offset));
+  const readMap = vi.fn(async ({ offset }: MapQuery) => projectMap(pagedParcels, offset));
   render(squad({ readMap }));
   const walk = await openWalk();
   const ui = within(walk);
@@ -2221,6 +2222,7 @@ it('crosses to an assigned parcel on the next survey page and back in the same w
     await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
     runFrames(3);
     expect(walk.dataset.zone).toBe('Gate');
+    expect(walk.dataset.road).toBe(JSON.stringify(['path', 'project', destination]));
     expect(ui.getByRole('status').textContent).toContain(destination);
     expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   }
@@ -2229,4 +2231,24 @@ it('crosses to an assigned parcel on the next survey page and back in the same w
   chooseFootpath(walk, 'lot-12.ts');
   await cross('Previous street', 'lot-0.ts');
   expect(readMap.mock.calls.map(([query]) => query.offset)).toEqual([0, 12, 0]);
+});
+
+it('stays at the square when paging from the guild hall', async () => {
+  const readMap = async ({ offset }: MapQuery) => projectMap(pagedParcels, offset);
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap }}
+    projectTravel={{ title: 'Quarry', picker: null }} />);
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lot-4.ts' });
+  chooseFootpath(walk, 'lot-4.ts');
+  fireEvent.click(ui.getByRole('button', { name: 'Projects' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Return to square' }));
+  expect(walk.dataset.road).toBe('hall');
+  expect(walk.dataset.zone).toBe('Market square');
+  fireEvent.click(ui.getByRole('button', { name: 'Next street' }));
+  await ui.findByText('13–13 of 13');
+  runFrames(3);
+  expect(walk.dataset.follow).not.toBe('walking');
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(walk.dataset.road).toBe('hall');
 });
