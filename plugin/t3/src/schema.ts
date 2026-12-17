@@ -170,7 +170,7 @@ export const projectGraph = defineFeatureOperation({ ...graph, localId: 'project
 export const threadGraph = defineFeatureOperation({ ...graph, localId: 'checkout-graph', scope: 'thread' });
 
 const places = {
-  version: '1', access: 'read', input: placesInput, output: Places, error: FeatureProjectStorageError,
+  version: '2', access: 'read', input: placesInput, output: Places, error: FeatureProjectStorageError,
 } as const;
 export const projectPlaces = defineFeatureOperation({ ...places, localId: 'project-places', scope: 'project' });
 export const threadPlaces = defineFeatureOperation({ ...places, localId: 'checkout-places', scope: 'thread' });

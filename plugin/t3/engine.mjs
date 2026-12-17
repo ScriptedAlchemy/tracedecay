@@ -1520,9 +1520,9 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   const term = search.toLowerCase();
   const matches = [];
   for (const { path, digest, definitions } of files) {
-    for (const { name, kind, line } of definitions) {
-      if (name.length <= 512 && kind.length <= 128 && name.toLowerCase().includes(term)) {
-        matches.push({ path, digest, name, kind, line });
+    for (const { id, owner, name, kind, line } of definitions) {
+      if (name.length <= 512 && kind.length <= 128 && owner.length <= 2048 && name.toLowerCase().includes(term)) {
+        matches.push({ path, digest, id, owner, name, kind, line });
       }
     }
   }

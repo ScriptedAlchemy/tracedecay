@@ -44,9 +44,11 @@ function qualifiedName(file: SourceFile, definition: Definition) {
   return [file.path, definition.owner, definition.name].filter(Boolean).join('::');
 }
 
+// A bare name selects every declaration with that name in the file,
+// including a top-level function and a method.
 function impactSymbol(file: SourceFile, definition: Definition) {
-  const { id, name, owner } = definition;
-  if (!owner || !file.definitions.some(other => other.id !== id && other.name === name)) return name;
+  const { id, name } = definition;
+  if (!file.definitions.some(other => other.id !== id && other.name === name)) return name;
   return qualifiedName(file, definition);
 }
 
@@ -230,14 +232,13 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       search('');
       const definitions = index.files.get(name)?.definitions;
       const match = address && 'name' in address ? address : hit;
-      const exact = address && 'definition' in address ? address : undefined;
-      const choices = exact ? definitions?.filter(d => d.id === exact.definition)
-        : match && definitions?.filter(d => d.name === match.name && d.line === match.line && d.kind === match.kind);
+      const wanted = address && 'definition' in address ? address.definition : match?.id;
+      const choices = wanted === undefined ? undefined : definitions?.filter(d => d.id === wanted &&
+        (!match || d.name === match.name && d.owner === match.owner && d.kind === match.kind && d.line === match.line));
       if (match && choices?.length !== 1) {
-        // Search has no declaration ID. Two callbacks can share a name and line.
         found(undefined);
         search(match.name);
-        if (address) fail('Choose a declaration. The search result has no unique address in this file.');
+        fail('Choose a declaration. The search result has no unique address in this file.');
       }
       const room = choices?.length === 1 ? choices[0] : undefined;
       const bench = address && 'back' in address && 'definition' in address ? address : undefined;
@@ -578,14 +579,17 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           {results && <section aria-label="Checkout matches">
             <small>{results.hits.length} {results.hits.length === 1 ? 'match' : 'matches'} for “{searched}” · Partial search</small>
             {results.limitations.map(reason => <small key={reason}>{reason}</small>)}
-            <ul>{results.hits.map((hit, i) => <li key={i}>
-              <button type="button" disabled={busy} onClick={() => void openFile(hit.path, hit)}>
-                {hit.name} <small>{hit.path} · {hit.kind} · L{hit.line}</small>
-              </button>
-              {travel && checkoutId && revision !== undefined && hit.path !== path &&
-                <button type="button" disabled={busy} aria-label={'Walk to ' + hit.name + ' in ' + hit.path}
-                  onClick={() => depart({ ...hit, checkoutId, head: revision, back: [] })}>Walk to building</button>}
-            </li>)}</ul>
+            <ul>{results.hits.map((hit, i) => {
+              const label = [hit.owner, hit.name].filter(Boolean).join('.');
+              return <li key={i}>
+                <button type="button" disabled={busy} onClick={() => void openFile(hit.path, hit)}>
+                  {label} <small>{hit.path} · {hit.kind} · L{hit.line}</small>
+                </button>
+                {travel && checkoutId && revision !== undefined && hit.path !== path &&
+                  <button type="button" disabled={busy} aria-label={'Walk to ' + label + ' in ' + hit.path}
+                    onClick={() => depart({ ...hit, checkoutId, head: revision, back: [] })}>Walk to building</button>}
+              </li>;
+            })}</ul>
             {results.next !== null && <button type="button" disabled={busy}
               onClick={() => void find(results.next!)}>More results</button>}
             <button type="button" onClick={() => { cancelRequest(); found(undefined); }}>Clear results</button>

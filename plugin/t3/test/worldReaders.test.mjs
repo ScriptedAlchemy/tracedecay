@@ -14,7 +14,7 @@ const survey = { ...address, branch: 'feature', baseline: null, shallow: false, 
   partial: false, observedAt: 1, tips: [], largest: [], changes: [],
   entries: [{ path: 'src/app.ts', folder: false, files: 1, changed: 0, extension: 'ts' }] };
 const places = { ...address, state: 'search', next: null, limitations: [],
-  hits: [{ path: 'src/app.ts', kind: 'function', name: 'run', line: 1, digest: 'c'.repeat(64) }] };
+  hits: [{ path: 'src/app.ts', id: 'run-definition', owner: '', kind: 'function', name: 'run', line: 1, digest: 'c'.repeat(64) }] };
 const graph = { ...address, state: 'partial', generation: 'd'.repeat(64), observedAt: 1,
   nodes: [{ id: 'run', path: 'src/app.ts', kind: 'function' }], edges: [],
   coverage: { filesListed: 1, filesIndexed: 1, unresolved: 0, truncated: false, limitations: [] } };

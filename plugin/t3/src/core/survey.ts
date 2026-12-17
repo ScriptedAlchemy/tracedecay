@@ -97,7 +97,8 @@ export const Places = Schema.Union([
     offset: nonnegative, next: Schema.NullOr(nonnegative), data: Schema.NonEmptyString.check(Schema.isMaxLength(56000)) }),
   Schema.Struct({ ...address, state: Schema.Literal('search'), next: Schema.NullOr(nonnegative),
     hits: Schema.Array(Schema.Struct({
-      path: codePath, digest: checkoutId, kind: identifier, name: identifier, line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      path: codePath, digest: checkoutId, id: identifier, owner: Schema.String.check(Schema.isMaxLength(2048)),
+      kind: identifier, name: identifier, line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
     })).check(Schema.isMaxLength(40)),
     limitations: Schema.Array(identifier).check(Schema.isMaxLength(32)),
   }),

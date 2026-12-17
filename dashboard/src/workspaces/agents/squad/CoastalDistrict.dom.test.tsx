@@ -1729,7 +1729,7 @@ it('walks from checkout search to a workbench, follows a call across streets and
   const reads: string[] = [];
   const readPlaces: ProjectWork['readPlaces'] = async query => {
     if ('search' in query) return { state: 'search', ...address, next: null, limitations: [],
-      hits: [{ ...caller, name: 'main', line: 1, kind: 'function' }] };
+      hits: [{ ...caller, id: 'main', owner: '', name: 'main', line: 1, kind: 'function' }] };
     reads.push(query.path);
     const expected = query.path === caller.path ? caller : callee;
     if (query.digest !== expected.digest) return { state: 'stale' };

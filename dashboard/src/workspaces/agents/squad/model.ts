@@ -213,6 +213,8 @@ export type PlaceQuery = CheckoutAddress & (
 export interface PlaceHit {
   path: string;
   digest: string;
+  id: string;
+  owner: string;
   name: string;
   kind: string;
   line: number;
