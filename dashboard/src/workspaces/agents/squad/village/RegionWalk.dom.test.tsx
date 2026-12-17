@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import type { ProjectTravel, ProjectWork, RepositorySurvey } from '../model.ts';
+import type { ProjectTravel, ProjectWork, RepositoryGraph, RepositorySurvey } from '../model.ts';
 import { surveySize } from './coastalDistrict.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 
@@ -124,3 +124,88 @@ it('withdraws renamed project gates during paging and reads each visited page on
   expect(result.current.sites).toHaveLength(total);
   expect(reads()).toEqual([['', 0], ['', surveySize], ['', surveySize * 2]]);
 });
+
+it('keeps distinct parcels when the survey callback changes and the first reserved row moves', async () => {
+  const home = { id: 'home', label: 'Home', group: 'Projects', generation: 'home-1' };
+  const visited = { ...away, generation: 'away-1' };
+  const places = [home, visited];
+  const { result, rerender } = renderHook(({ places, row }) => useRegionWalk('scope', {
+    title: 'Projects', picker: null, currentId: home.id, places,
+    readRegion: async (_id, { directory }) => survey([directory ? 'src/next.ts' : 'first.ts']),
+  }, row), { initialProps: { places, row: 1 } });
+  await act(() => result.current.enter(visited));
+  await act(() => result.current.enter(visited, 'src'));
+  const before = result.current.sites;
+  const destination = result.current.course?.to;
+  expect(before).toHaveLength(2);
+  expect(destination).toBe(before[1]!.key);
+
+  rerender({ places, row: 1 });
+  expect(result.current.sites).toEqual(before);
+  rerender({ places, row: 2 });
+  expect(result.current.course?.to).toBe(destination);
+  const moved = result.current.sites;
+  expect(moved.map(site => site.key)).toEqual(before.map(site => site.key));
+  expect(moved[0]!.lane).toBeGreaterThan(before[0]!.lane);
+  expect(moved[1]!.lane).toBe(moved[0]!.lane);
+  expect(moved[1]!.side).not.toBe(moved[0]!.side);
+
+  rerender({ places: [{ ...home, generation: 'home-2' }, visited], row: 2 });
+  expect(result.current.sites).toHaveLength(0);
+  expect(result.current.course).toBeUndefined();
+});
+
+it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legacy registry'] as const)(
+  'retires visited doors and pending reads on %s', async change => {
+    const visited = change === 'legacy registry' ? away : { ...away, generation: 'away-1' };
+    const neighbor = { ...other, generation: 'other-1' };
+    const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>();
+    const regionPlaces = () => readPlaces;
+    let finishSurvey!: (page: RepositorySurvey) => void;
+    let finishGraph!: (graph: RepositoryGraph) => void;
+    const lateSurvey = new Promise<RepositorySurvey>(resolve => { finishSurvey = resolve; });
+    const lateGraph = new Promise<RepositoryGraph>(resolve => { finishGraph = resolve; });
+    const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (id, { directory }) => directory
+      ? lateSurvey : survey([id + '.ts']));
+    const graph: RepositoryGraph = {
+      checkoutId: 'checkout', head: 'head', generation: 'graph', observedAt: 1, state: 'partial',
+      nodes: [], edges: [], coverage: { filesListed: 1, filesIndexed: 1, truncated: false, unresolved: 0, limitations: [] },
+    };
+    const readRegionGraph = vi.fn<NonNullable<ProjectTravel['readRegionGraph']>>(async id =>
+      id === visited.id ? lateGraph : graph);
+    const travel: ProjectTravel = { title: 'Projects', picker: null, places: [visited, neighbor], readRegion, readRegionGraph, regionPlaces };
+    const { result, rerender } = renderHook(({ scope, travel }: { scope: string; travel: ProjectTravel }) =>
+      useRegionWalk(scope, travel, 1), { initialProps: { scope: 'scope', travel } });
+    await act(() => result.current.enter(neighbor));
+    await act(async () => { void result.current.enter(visited); });
+    const address = result.current.sites.find(site => site.region?.project.id === visited.id)!.key;
+    expect(result.current.directories.get(address)?.read).toBe(readPlaces);
+    await act(async () => { void result.current.enter(visited, 'late'); });
+    const surveySignal = readRegion.mock.calls.at(-1)![2];
+    const graphSignal = readRegionGraph.mock.calls.at(-1)![2];
+    expect(surveySignal.aborted).toBe(false);
+    expect(graphSignal.aborted).toBe(false);
+
+    rerender({
+      scope: change === 'scope' ? 'new-scope' : 'scope',
+      travel: { ...travel,
+        places: change === 'removal' ? [neighbor] : change === 'generation' ?
+          [{ ...visited, generation: 'away-2' }, neighbor] : change === 'legacy registry' ?
+          [visited, neighbor, { id: 'new', label: 'New', group: 'Projects' }] : travel.places,
+        regionPlaces: change === 'room reader' ? () => vi.fn<NonNullable<ProjectWork['readPlaces']>>() : regionPlaces,
+        readRegionGraph: change === 'graph reader' ? async () => graph : readRegionGraph,
+      },
+    });
+    expect(surveySignal.aborted).toBe(true);
+    expect(graphSignal.aborted).toBe(true);
+    expect(result.current.directories.has(address)).toBe(false);
+    await act(async () => {
+      finishSurvey(survey(['late.ts']));
+      finishGraph(graph);
+    });
+    expect([...result.current.directories.values()].map(door => door.site.region?.entry.path))
+      .toEqual(change === 'scope' || change === 'room reader' || change === 'graph reader' ? [] : ['other.ts']);
+    expect(result.current.course).toBeUndefined();
+    expect(result.current.notice).toBe('');
+  },
+);

@@ -1883,6 +1883,95 @@ it('walks between checkout-specific doors without opening a page or using the or
   expect(ui.queryByRole('option', { name: 'second · src' })).toBeNull();
 });
 
+it('keeps an open project room through a rename and a new project in its old lane', async () => {
+  const { createHash } = await import('node:crypto');
+  const path = 'src/kept.ts';
+  const data = Buffer.from(JSON.stringify({
+    format: 'bramblewick.program/1', analyzer: 'test', configuration: 'isolated', revision: 'head',
+    limitations: [], dirty: false, files: [{
+      path, digest: 'a'.repeat(64), status: 'analyzed', limitations: [], diagnostics: [],
+      definitions: [{ id: 'keep', name: 'keep', line: 1, endLine: 2, owner: '', kind: 'function',
+        exported: true, limitations: [], blocks: [{ id: 'body', exits: [], operations: [
+          { id: 'output', kind: 'return', line: 2, endLine: 2, text: 'return 42' },
+        ] }] }],
+    }],
+  }));
+  const page = {
+    state: 'page' as const, checkoutId: 'away-tree', head: 'head', gzip: false, offset: 0, next: null,
+    data: data.toString('base64'), generation: createHash('sha256').update(data).digest('hex'),
+  };
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async () => page);
+  const regionPlaces = () => (query: Parameters<typeof readPlaces>[0], signal: AbortSignal) => readPlaces(query, signal);
+  const readRegion = vi.fn(async (id: string) => projectMap(
+    id === 'away' ? [{ ...entry(path), parcel: 24 }, { ...entry('src/near.ts'), parcel: 0 }]
+      : [{ ...entry('new.ts'), parcel: 12 }], 0, { checkoutId: id + '-tree', branch: 'main' }));
+  const home = { id: 'home', label: 'Home', group: 'Team', generation: 'home-1' };
+  const away = { id: 'away', label: 'Away', group: 'Team', generation: 'away-1' };
+  const added = { id: 'added', label: 'Added', group: 'Team', generation: 'added-1' };
+  const visit = vi.fn();
+  const panel = (places: typeof away[]) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
+    projectTravel={{ title: 'Home', places, currentId: home.id, visit, picker: null,
+      regionPlaces, readRegion: id => readRegion(id) }} />;
+  const view = render(panel([home, away]));
+  const walk = await openWalk();
+  const ui = within(walk);
+  const door = JSON.stringify(['region', away.id, 'away-tree', path]);
+  async function enter(label: string) {
+    const picker = ui.queryByLabelText('Walk to another door');
+    if (picker) {
+      const option = within(picker).getByRole<HTMLOptionElement>('option', { name: 'Project · ' + label });
+      fireEvent.change(picker, { target: { value: option.value } });
+      runFrames(3);
+    } else {
+      chooseFootpath(walk, 'Project · ' + label);
+      walkTo(walk, 'ArrowUp');
+    }
+    await act(async () => { fireEvent.click(ui.getByText('Walk into ' + label)); });
+    runFrames(3);
+  }
+  await enter('Away');
+  expect(walk.dataset.road).toBe(door);
+  fireEvent.click(ui.getByRole('button', { name: 'Enter building' }));
+  fireEvent.click(await ui.findByRole('button', { name: /^keep / }));
+  expect(ui.getByText('return 42')).toBeTruthy();
+
+  const renamed = { ...away, label: 'Renamed' };
+  view.rerender(panel([home, renamed]));
+  expect(walk.dataset.road).toBe(door);
+  expect(within(ui.getByRole('region', { name: 'Project street' })).getByText('Renamed · ' + path)).toBeTruthy();
+  expect(ui.queryByText('Away · ' + path)).toBeNull();
+  expect(ui.getByText('return 42')).toBeTruthy();
+  expect(ui.getByRole('option', { name: 'Renamed · src/near.ts' })).toBeTruthy();
+
+  view.rerender(panel([home, renamed, added]));
+  expect(walk.dataset.road).toBe(door);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByText('return 42')).toBeTruthy();
+  expect(readPlaces).toHaveBeenCalledOnce();
+  expect(readRegion.mock.calls).toEqual([['away']]);
+
+  fireEvent.click(ui.getByRole('button', { name: /Step closer/ }));
+  expect(house.show.mock.lastCall?.[0]).toMatchObject({ path, definition: { id: 'keep' }, distance: 1.5 });
+  fireEvent.click(ui.getByRole('button', { name: 'Street' }));
+  await enter('Added');
+  expect(walk.dataset.road).toBe(JSON.stringify(['region', added.id, 'added-tree', 'new.ts']));
+  const visited = ui.getByRole<HTMLOptionElement>('option', { name: 'Renamed · ' + path });
+  expect(visited.value).toBe(door);
+  fireEvent.change(ui.getByLabelText('Walk to another door'), { target: { value: door } });
+  runFrames(3);
+  let respond!: (value: typeof page) => void;
+  readPlaces.mockImplementationOnce(() => new Promise(resolve => { respond = resolve; }));
+  fireEvent.click(ui.getByRole('button', { name: 'Enter building' }));
+  const signal = readPlaces.mock.calls.at(-1)![1];
+  expect(signal.aborted).toBe(false);
+  view.rerender(panel([home, { ...renamed, generation: 'away-2' }, added]));
+  expect(signal.aborted).toBe(true);
+  await act(async () => respond(page));
+  expect(ui.queryByRole('region', { name: 'Symbol directory' })).toBeNull();
+  expect(ui.queryByRole('option', { name: 'Renamed · ' + path })).toBeNull();
+  expect(ui.getByRole('option', { name: 'Added · new.ts' })).toBeTruthy();
+});
+
 it('walks between neighboring file gates by arrow or touch and offers other surveyed doors without opening them', async () => {
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
   const readMap = vi.fn(async () => projectMap([entry('a.ts'), entry('b.ts'), entry('c.ts')]));

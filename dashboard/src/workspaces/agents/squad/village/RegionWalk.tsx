@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ProjectTravel, RepositorySurvey, TravelPlace } from '../model.ts';
+import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
 import { regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription } from './buildingProfile.ts';
@@ -11,6 +11,8 @@ type Street = {
   directory: string;
   offset: number;
   survey: RepositorySurvey;
+  occupied: number;
+  read: ProjectWork['readPlaces'];
   sites: DistrictSite[];
 };
 
@@ -20,28 +22,51 @@ function sameCheckout(a: RepositorySurvey, b: RepositorySurvey) {
 }
 
 export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, firstRow: number) {
-  const projects = (travel?.places ?? []).filter(place => place.id !== travel?.currentId)
-    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  const registry = JSON.stringify([scope, travel?.currentId, !!travel?.readRegion, firstRow, projects]);
+  const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
+  const canRead = !!readRegion;
+  const { projects, registry, scopeKey } = useMemo(() => {
+    const current = places?.find(place => place.id === currentId);
+    const ordered = (places ?? []).filter(place => place.id !== currentId)
+      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    return {
+      projects: new Map(ordered.map((project, index) => [project.id, { project, row: firstRow + index }])),
+      registry: JSON.stringify([firstRow, ordered]),
+      scopeKey: JSON.stringify([scope, currentId, current?.generation, canRead]),
+    };
+  }, [places, currentId, firstRow, scope, canRead]);
   const active = useRef<AbortController | undefined>(undefined);
-  const readGraph = travel?.readRegionGraph;
   const pending = useRef(new Set<AbortController>());
-  const [world, setWorld] = useState<{ registry: string; readGraph: typeof readGraph; streets: Street[] }>(
-    { registry, readGraph, streets: [] });
+  const [world, setWorld] = useState<{
+    scopeKey: string; registry: string; readGraph: typeof readGraph; regionPlaces: typeof regionPlaces; streets: Street[];
+  }>({ scopeKey, registry, readGraph, regionPlaces, streets: [] });
   const [course, walk] = useState<Course>();
   const [notice, tell] = useState('');
   const streets = world.streets;
   const sites = useMemo(() => streets.flatMap(street => street.sites), [streets]);
-  if (registry !== world.registry || readGraph !== world.readGraph) {
-    setWorld({ registry, readGraph, streets: [] });
-    walk(undefined);
+  // T3 recreates readRegion on render. Its graph and room readers follow the host read capability.
+  const sameAuthority = scopeKey === world.scopeKey && readGraph === world.readGraph && regionPlaces === world.regionPlaces;
+  if (!sameAuthority || registry !== world.registry) {
+    const retained = sameAuthority ? streets.flatMap(street => {
+      const slot = projects.get(street.project.id);
+      if (!slot?.project.generation || slot.project.generation !== street.project.generation) return [];
+      const { project, row } = slot;
+      const sites = regionStreet(project, street.survey.checkoutId, street.survey.entries,
+        row, projects.size, street.occupied).map((site, i) => {
+        const profile = street.sites[i]?.profile;
+        return profile ? { ...site, profile } : site;
+      });
+      return [{ ...street, project, sites }];
+    }) : [];
+    setWorld({ scopeKey, registry, readGraph, regionPlaces, streets: retained });
+    // The walk samples geometry per course. Replan if its door still exists.
+    walk(course && retained.some(street => street.sites.some(site => site.key === course.to)) ? { ...course } : undefined);
     tell('');
   }
   useLayoutEffect(() => () => {
     active.current?.abort();
     for (const request of pending.current) request.abort();
     pending.current.clear();
-  }, [registry, readGraph]);
+  }, [scopeKey, registry, readGraph, regionPlaces]);
 
   function cancel() {
     active.current?.abort();
@@ -53,8 +78,10 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     cancel();
     walk({ to, ...(arrival && { arrival }) });
   }
-  async function enter(project: TravelPlace, directory = '', offset = 0) {
-    if (!travel?.readRegion || !projects.some(place => place.id === project.id)) return;
+  async function enter(destination: TravelPlace, directory = '', offset = 0) {
+    const slot = projects.get(destination.id);
+    if (!readRegion || !slot) return;
+    const { project, row } = slot;
     cancel();
     function invalidate(message: string) {
       setWorld(previous => ({ ...previous, streets: previous.streets.filter(street => street.project.id !== project.id) }));
@@ -64,7 +91,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     active.current = controller;
     tell('Reading ' + project.label + '…');
     try {
-      const survey = await travel.readRegion(project.id, { directory, offset, branches: false }, controller.signal);
+      const survey = await readRegion(project.id, { directory, offset, branches: false }, controller.signal);
       if (controller.signal.aborted) return;
       if (survey.source === 'indexed' && survey.projectId !== project.id) throw new Error('Wrong project');
       const prior = streets.filter(street => street.project.id === project.id);
@@ -86,9 +113,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       }
       // Local files already occupy the even lanes. Only visiting projects need reserved rows.
       if (survey.entries.length > surveySize) throw new Error('Street exceeds the survey limit');
-      const row = firstRow + projects.findIndex(place => place.id === project.id);
-      const occupied = prior.reduce((count, street) => count + street.sites.length, 0);
-      const next = known?.sites.map((site, i) => ({ ...site, region: { project, entry: survey.entries[i]! } })) ?? regionStreet(project, survey.checkoutId, survey.entries, row, projects.length, occupied);
+      const occupied = known?.occupied ?? prior.reduce((count, street) => count + street.sites.length, 0);
+      const next = regionStreet(project, survey.checkoutId, survey.entries, row, projects.size, occupied);
       if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No surveyed doors here.');
       const occupiedLots = (known ? [] : sites).concat(next);
       if (new Set(occupiedLots.map(s => s.key)).size !== occupiedLots.length ||
@@ -98,7 +124,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       }
       // A visit admits doors immediately. A slow or refused graph read must
       // neither stall the walk nor reuse the previous visit's evidence.
-      const fresh = { project, directory, offset, survey, sites: next.map(({ profile, ...site }) => site) };
+      const fresh: Street = { project, directory, offset, survey, occupied, sites: next,
+        read: survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) };
       setWorld(previous => ({ ...previous, streets: known
         ? previous.streets.map(row => row.sites[0]?.key === next[0]!.key ? fresh : row)
         : [...previous.streets, fresh] }));
@@ -132,7 +159,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   function gate(site: DistrictSite) {
     if (!site.region) return;
     const { project, entry } = site.region;
-    const street = streets.find(row => row.sites.includes(site))!;
+    const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
     return <section className="td-coast-card" aria-label="Project street">
       <strong>{project.label} · {entry.path}</strong>
@@ -149,11 +176,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       {notice && <small role="status">{notice}</small>}
     </section>;
   }
-  const regionPlaces = travel?.regionPlaces;
-  const directories = useMemo(() => new Map(streets.flatMap(street => {
-    const read = street.survey.source === 'workspace' ? undefined : regionPlaces?.(street.project.id);
-    return street.sites.map(site => [site.key, { site, survey: street.survey, read }] as const);
-  })), [streets, regionPlaces]);
+  const directories = useMemo(() => new Map(streets.flatMap(street =>
+    street.sites.map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const))), [streets]);
   return { sites, gate, enter, notice, course, cancel, go, directories,
     finish(success: boolean) {
       walk(undefined);
