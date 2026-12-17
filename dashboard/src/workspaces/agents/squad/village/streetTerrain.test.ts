@@ -87,7 +87,7 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
   }
 });
 
-it('supports both sides of the avenue through every streamed join, the crest and the turn to a file', () => {
+it.each([-0.012, 0.012])('supports the avenue at offset %f through every streamed join, the crest and the turn to a file', side => {
   const { site, focus, down, paving, close } = walk(12);
   try {
     const route = districtRoute(site);
@@ -99,13 +99,11 @@ it('supports both sides of the avenue through every streamed join, the crest and
     for (let d = avenueDistance(site.lane) - 1; d < route.length * 16; d += 0.5) samples.push(d);
     samples.push(route.length * 16);
     for (const distance of samples.sort((a, b) => a - b)) {
-      for (const side of [-0.012, 0.012]) {
-        const { at } = route.position({ path: site.key, side, distance: distance / 16, facing: 1 });
-        focus(at.z);
-        const hit = down(at.x, at.z);
-        expect(hit?.point.y, at.toArray().join(', ')).toBeCloseTo(at.y, 4);
-        expect((hit?.object as T.Mesh).material).toBe(paving);
-      }
+      const { at } = route.position({ path: site.key, side, distance: distance / 16, facing: 1 });
+      focus(at.z);
+      const hit = down(at.x, at.z);
+      expect(hit?.point.y, at.toArray().join(', ')).toBeCloseTo(at.y, 4);
+      expect((hit?.object as T.Mesh).material).toBe(paving);
     }
   } finally {
     close();
