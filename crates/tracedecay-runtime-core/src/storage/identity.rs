@@ -355,31 +355,22 @@ fn stored_dir_marker_names_project(stored_common_dir: &Path, expected_project_id
 /// state.
 #[cfg(any(test, feature = "test-helpers", feature = "test-transport"))]
 pub fn pin_fixture_repository_identity(project_root: &Path, project_id: &str) -> Result<()> {
-    if crate::worktree::git_common_dir(project_root).is_none() {
-        let git = crate::git::try_git_program().map_err(|error| TraceDecayError::Config {
+    // A temp directory can be nested in a checkout. Discovery alone would
+    // select the enclosing repository and overwrite its identity marker.
+    if !project_root.join(".git").try_exists()?
+        && crate::git::git_output(project_root, &["init", "--quiet"]).is_none()
+    {
+        return Err(TraceDecayError::Config {
+            message: format!("git init failed in fixture '{}'", project_root.display()),
+        });
+    }
+    if crate::worktree::git_worktree_root(project_root) != Some(project_root.canonicalize()?) {
+        return Err(TraceDecayError::Config {
             message: format!(
-                "cannot git init fixture '{}': {error}",
+                "fixture '{}' is not a checkout root",
                 project_root.display()
             ),
-        })?;
-        let status = std::process::Command::new(git)
-            .args(["init", "--quiet"])
-            .current_dir(project_root)
-            .status()
-            .map_err(|e| TraceDecayError::Config {
-                message: format!(
-                    "failed to run git init in fixture '{}': {e}",
-                    project_root.display()
-                ),
-            })?;
-        if !status.success() {
-            return Err(TraceDecayError::Config {
-                message: format!(
-                    "git init failed in fixture '{}': {status}",
-                    project_root.display()
-                ),
-            });
-        }
+        });
     }
     if !write_repository_identity_marker(project_root, project_id)? {
         return Err(TraceDecayError::Config {
