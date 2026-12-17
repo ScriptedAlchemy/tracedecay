@@ -115,6 +115,18 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   return places;
 }
 
+export function focusedGraphSample(census: Census, offset: number, path: string): readonly RepositoryEntry[] {
+  const sites = districtPlaces([], census, offset);
+  const gate = sites.find(site => site.entry?.path === path);
+  if (!gate?.entry) return census.entries;
+
+  const distance = (site: DistrictSite) => Math.hypot(site.x - gate.x, site.z - gate.z);
+  const neighbors = sites.filter(site => site.entry && site.entry.path !== path)
+    .sort((a, b) => distance(a) - distance(b))
+    .slice(0, surveySize - 1);
+  return [gate.entry, ...neighbors.map(site => site.entry!)];
+}
+
 export function regionStreet(project: TravelPlace, checkoutId: string, entries: readonly RepositoryEntry[],
   firstRow: number, projectCount: number, occupied: number): DistrictSite[] {
   // Survey pages are a transport boundary. Fill the next vacant doorstep

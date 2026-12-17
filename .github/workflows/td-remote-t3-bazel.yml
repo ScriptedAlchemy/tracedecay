@@ -138,7 +138,7 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             dashboard/scripts/bramblewick-index/index.test.mjs plugin/t3/test/worldPlaces.test.mjs \
-            plugin/t3/test/worldGraph.test.mjs plugin/t3/test/readerRetention.test.mjs \
+            plugin/t3/test/projectTravelWorld.test.mjs plugin/t3/test/worldGraph.test.mjs plugin/t3/test/readerRetention.test.mjs \
             plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs
 
       - name: Exercise standalone history, portable installation and CodeGraph behavior
@@ -151,7 +151,7 @@ jobs:
       - name: Test native reads, packaging, and offline activation
         run: |
           bash .github/tools/remote-canary/node-test.sh \
-            plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/projectCode.test.mjs \
+            plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/nativeStaging.test.mjs plugin/t3/test/projectCode.test.mjs \
             plugin/t3/test/distribution.test.mjs \
             plugin/t3/test/peerActivity.test.mjs plugin/t3/test/portableParity.test.mjs
           # Two upgrade cases require a previous distribution and its pin.
@@ -167,7 +167,7 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh dashboard/scripts/bramblewick-blender/catalog.test.mjs \
             plugin/t3/test/panel*.test.mjs plugin/t3/test/fileRelationships*.test.mjs \
-            plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs \
+            plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs plugin/t3/test/worldReaders.test.mjs \
             plugin/t3/test/adoptedConsumerPanel.test.mjs
 
       - name: Test replay, consent, domain reads and adoption against the T3 host
@@ -184,6 +184,7 @@ jobs:
             plugin/t3/test/residentEvidence*.test.mjs plugin/t3/test/checkoutRetention.test.mjs \
             plugin/t3/test/backgroundConsumerSearch.test.mjs \
             plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
+            plugin/t3/test/repositorySelection.test.mjs \
             plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
             plugin/t3/test/cleanAdoption.test.mjs
 

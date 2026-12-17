@@ -49,11 +49,14 @@ async function load() {
     for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey }] = await Promise.all([
+    const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
+      { ProjectNavigation, useProjectTravel }, { useRegionWalk }] = await Promise.all([
       import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'),
-      import('../src/client.tsx'), import('../src/backgroundConsumerSearch.ts'),
+      import('../src/client.tsx'), import('../src/backgroundConsumerSearch.ts'), import('../src/ProjectNavigation.tsx'),
+      import('../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'),
     ]);
-    return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom };
+    return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
+      ProjectNavigation, useProjectTravel, useRegionWalk };
   })();
   return loaded;
 }
@@ -251,6 +254,58 @@ test('restoring the same controller after removal permits a fresh visit and igno
     assert.equal(panel.calls.length, 1, 'Restoring navigation does not restart the current project read');
   });
 
+test('a destination replaced under the same ID and title withdraws its streets and rooms before another read',
+  { skip, timeout: 30000 }, async t => {
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk } = await load();
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const entries = [{ path: 'src/index.ts', folder: false, files: 1, changed: 0, extension: '.ts' }];
+    const survey = { checkoutId: 'beta-tree', branch: 'main', head: 'head', baseline: null, shallow: false, count: 1,
+      total: 1, partial: false, observedAt: 1, tips: [], largest: [], changes: [], entries };
+    const reads = [];
+    const host = destinations([
+      { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-1' },
+    ]);
+    host.navigation.readProject = async (_identity, operation, _input, options) => {
+      reads.push([operation.localId, options.scope.projectId]);
+      return operation.localId === 'project-map' ? { ok: true, value: survey } : forbidden;
+    };
+    let region;
+    function Region() {
+      region = useRegionWalk('scope', useProjectTravel(), 1);
+      return null;
+    }
+    const container = document.createElement('div');
+    const view = createRoot(container);
+    t.after(() => act(() => view.unmount()));
+    await act(() => view.render(createElement(ProjectNavigation, {
+      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
+    }, createElement(Region))));
+    const visit = () => act(() => region.enter({ id: 'beta', label: 'Visited', group: origin.environmentId }));
+    const doors = () => region.sites.filter(site => site.region?.project.id === 'beta').length;
+    const rooms = () => [...region.directories.values()].filter(door => door.site.region?.project.id === 'beta' && door.read).length;
+    await visit();
+    assert.equal(doors(), 1);
+    assert.equal(rooms(), 1);
+    const visited = reads.length;
+
+    await act(() => host.update([
+      { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-1' },
+    ]));
+    assert.equal(doors(), 1, 'A republished snapshot with the same incarnation keeps the visited street');
+    assert.equal(rooms(), 1, 'A republished snapshot with the same incarnation keeps the open room');
+
+    await act(() => host.update([
+      { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-2' },
+    ]));
+    assert.equal(doors(), 0, 'The replaced root leaves no streets under the same ID and title');
+    assert.equal(rooms(), 0, 'The replaced root leaves no open room reader');
+    assert.equal(reads.length, visited, 'Withdrawal happens before any further destination read');
+    await visit();
+    assert.equal(doors(), 1);
+    assert.deepEqual(reads.at(-2), ['project-map', 'beta']);
+  });
+
 test('a selected decision can travel without forwarding its thread, result or source actions',
   { skip, timeout: 30000 }, async t => {
     const { decisionResultKey } = await load();
@@ -276,4 +331,78 @@ test('a selected decision can travel without forwarding its thread, result or so
     assert.equal(panel.calls.length, 2);
     assert.deepEqual(panel.calls.at(-1).scope, { type: 'project', environmentId: origin.environmentId, projectId: 'beta' });
     assert.equal(panel.selector().value, 'beta');
+  });
+
+test('the project page restores the lead request once when the host confirms focus after departure',
+  { skip, timeout: 30000 }, async t => {
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const scope = { environmentId: 'env', projectId: 'library' };
+    const owner = { ...scope, threadId: 'lead', requestId: 'library-review' };
+    const actor = (name, parent) => ({
+      name, id: JSON.stringify(['thread', name.toLowerCase()]), provider: 'codex', parentId: parent?.id ?? null,
+      link: parent ? 'linked' : 'root', status: 'waiting', startedAt: null, endedAt: null,
+    });
+    const lead = actor('Lead');
+    const tester = actor('Tester', lead);
+    const reviewer = actor('Reviewer', tester);
+    const id = 'a'.repeat(64) + '.' + 'f'.repeat(64);
+    const read = async operation => {
+      if (operation.localId === 'project-map') return { ok: true, value: {
+        source: 'workspace', checkoutId: '0'.repeat(64), branch: null, head: null, baseline: null, shallow: false,
+        count: 0, total: 0, partial: true, observedAt: 1, tips: [], largest: [], changes: [], entries: [],
+      } };
+      if (operation.localId === 'project-repositories') return { ok: true, value: { repositories: [{ id, name: 'api' }] } };
+      return operation.localId === 'squad' ? { ok: true, value: {
+        revision: 1, state: 'ready', next: null, threads: [{
+          type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
+          actors: [lead, tester, reviewer], operations: [], requests: [{
+            owner: { ...owner, requestId: 'build' }, kind: 'command', reason: 'Check the build',
+            implicated: { actorId: lead.id, precision: 'exact' }, response: { type: 'live' },
+          }, {
+            owner, kind: 'command', reason: 'Check the library changes',
+            implicated: { actorId: reviewer.id, precision: 'ancestor' }, response: { type: 'live' },
+          }],
+        }],
+      } } : forbidden;
+    };
+    let focus = Promise.withResolvers();
+    const opened = [];
+    const props = { scope, actions: { openRuntimeRequest(request) { opened.push(request); return focus.promise; } } };
+    const visit = () => mount(t, 'navigation.page', props, read);
+    const first = await visit();
+    const card = container => [...container.querySelectorAll('li.td-squad-request')]
+      .find(row => row.textContent.includes(owner.requestId));
+    const button = container => card(container).querySelector('button[aria-describedby]');
+    await first.act(() => first.container.querySelector('[aria-label="Requests"]').click());
+    await first.act(() => card(first.container).querySelector('.td-squad-link').click());
+    await first.act(() => button(first.container).click());
+    assert.deepEqual(opened, [{ kind: 'runtime-request', ...owner }]);
+    await first.unmount();
+    await first.act(async () => focus.resolve({ status: 'completed' }));
+    const back = await visit();
+    assert.match(back.container.querySelector('[aria-label="Selected agent"]').textContent, /Reviewer/);
+    assert.equal(document.activeElement.tagName, 'BUTTON');
+    assert.equal(document.activeElement.textContent, 'Open request');
+    assert.equal(document.activeElement, button(back.container));
+    await back.unmount();
+    const again = await visit();
+    assert.notEqual(document.activeElement, button(again.container));
+    assert.equal(opened.length, 1);
+
+    await again.act(() => document.dispatchEvent(new window.Event('visibilitychange')));
+    await again.settle();
+    assert.ok(again.selector());
+    focus = Promise.withResolvers();
+    await again.act(() => button(again.container).click());
+    assert.equal(opened.length, 2);
+    for (const value of [id, '']) {
+      await again.select(value);
+      assert.equal(again.selector().value, value);
+    }
+    await again.unmount();
+    await again.act(async () => focus.resolve({ status: 'completed' }));
+    const changed = await visit();
+    assert.notEqual(document.activeElement, button(changed.container),
+      'A round trip to another repository cancels the pending return');
   });

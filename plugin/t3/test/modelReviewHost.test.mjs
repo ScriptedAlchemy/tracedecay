@@ -11,6 +11,7 @@ import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/con
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
+import * as FetchHttpClient from 'effect/http/FetchHttpClient';
 import * as Layer from 'effect/Layer';
 import { currentFixtureHost, fixtureHost, serverImports } from './fixtureHost.mjs';
 import { drainGeneration, generationWorker, providerLayer } from './generationFixture.mjs';
@@ -256,10 +257,10 @@ async function reviewEndpoint(t, output) {
   const { layer } = await load('textGeneration/TextGenerators');
   const connection = { baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
     apiKey: 'fixture', featureInstructions: 'private generator instructions' };
-  const generators = layer.pipe(Layer.provide(layerTest({ textGenerators: {
+  const generators = layer.pipe(Layer.provide([FetchHttpClient.layer, layerTest({ textGenerators: {
     'local-openai': { ...connection, kind: 'openaiCompatible' },
     'local-anthropic': { ...connection, kind: 'anthropic' },
-  } })));
+  } })]));
   return { requests, started: started.promise, closed: closed.promise, drain: await drainGeneration(generators) };
 }
 

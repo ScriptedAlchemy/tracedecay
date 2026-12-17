@@ -131,7 +131,12 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       }
       await reach('src');
       await street.getByRole('button', { name: 'Enter folder' }).click();
-      await reach(path);
+      // The departing lane also reports Gate. Wait for the file door.
+      await street.getByRole('button', { name: 'Inspect file', exact: true }).waitFor({ timeout: 17000 });
+      const [kind, , landed] = JSON.parse(await street.getAttribute('data-road'));
+      assert.deepEqual([kind, landed], ['path', path]);
+      assert.equal(await street.getAttribute('data-zone'), 'Gate');
+      assert.equal(await street.locator('.td-walk-sign > strong').textContent(), path);
       await street.getByRole('button', { name: 'Enter building', exact: true }).click();
       const directory = street.getByRole('region', { name: 'Indexed symbols' });
       await directory.getByRole('button', { name: /^separate/ }).waitFor({ timeout: 15_000 });
@@ -155,13 +160,38 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       await page.locator('.td-world-tools > summary').click();
       await page.waitForFunction(() => document.activeElement?.classList.contains('td-walk-enter'));
       assert.equal(await fileDoor.evaluate(b => b === document.activeElement), true);
+      const returnDeadline = performance.now() + 17_000;
+      const returnTimeout = new Error('Walking back through Approach to Market square exceeded 17 seconds');
+      const returnTime = () => {
+        const remaining = returnDeadline - performance.now();
+        if (remaining <= 0) throw returnTimeout;
+        return Math.ceil(remaining);
+      };
+      const walkBack = async () => {
+        try {
+          await page.keyboard.down('ArrowDown');
+          await page.locator('.td-walk[data-zone="Approach"]').waitFor({ timeout: returnTime() });
+        } finally {
+          await page.keyboard.up('ArrowDown');
+        }
+        assert.equal(await street.evaluate(element => element === document.activeElement), true);
+        await street.getByRole('button', { name: 'Return to square', exact: true }).press('Enter', { timeout: returnTime() });
+        await page.locator('.td-walk[data-zone="Market square"]').waitFor({ timeout: returnTime() });
+        returnTime();
+      };
+      let returnTimer;
       try {
-        await page.keyboard.down('ArrowDown');
-        await page.locator('.td-walk[data-zone="Market square"]').waitFor({ timeout: 17000 });
+        await Promise.race([
+          new Promise((_, reject) => { returnTimer = setTimeout(() => reject(returnTimeout), returnTime()); }),
+          walkBack(),
+        ]);
       } finally {
-        await page.keyboard.up('ArrowDown');
+        clearTimeout(returnTimer);
       }
       assert.equal(await street.evaluate(element => element === document.activeElement), true);
+      const footpath = street.getByRole('combobox', { name: 'Village footpath' });
+      assert.equal(await footpath.inputValue(),
+        await footpath.getByRole('option', { name: path, exact: true }).getAttribute('value'));
       await street.getByRole('button', { name: 'Map overview' }).click();
       await street.waitFor({ state: 'detached' });
 

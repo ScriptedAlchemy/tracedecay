@@ -267,6 +267,21 @@ it.each(['Reader', 'Writer'])('inspects the selected %s method when names collid
   expect(inspect).toHaveBeenCalledWith(file.path, file.path + '::' + owner + '::run');
 });
 
+it('inspects a top-level function by its qualified name when a method shares its name', async () => {
+  const definitions = [['free', '', 'function'], ['method', 'Reader', 'method']].map(([id, owner, kind], index) => ({
+    id: id!, owner: owner!, kind: kind!, name: 'run', line: index + 1, endLine: index + 1,
+    exported: false, blocks: [], limitations: [],
+  }));
+  const page = placePage({ ...program, files: [{ ...program.files[0]!, definitions }] });
+  const inspect = vi.fn();
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision="rev"
+    readPlaces={async () => page} show={vi.fn()} inspect={inspect} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^run src/ }));
+  fireEvent.click(button('Inspect impact'));
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(file.path, file.path + '::run');
+});
+
 it('keeps the entire qualified name at the impact limit', async () => {
   const path = 'a'.repeat(240) + '.ts';
   const inspect = await openMethod(path, 'Reader');
@@ -285,14 +300,14 @@ it('keeps the file available when a qualified impact query is too long', async (
 
 it('searches on submit, rechecks the selected hit digest and rejects stale results', async () => {
   const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input => 'path' in input
-    ? { state: 'stale' } : { ...address, state: 'search', hits: [{ ...file, name: 'nested', line: 3,
-      kind: 'function' }], next: null, limitations: ['Partial'] });
+    ? { state: 'stale' } : { ...address, state: 'search', hits: [{ ...file, id: 'child', owner: 'main', name: 'nested',
+      line: 3, kind: 'function' }], next: null, limitations: ['Partial'] });
   render(<Symbols checkoutId="fixture" revision="rev" readPlaces={readPlaces} show={vi.fn()} />);
   fireEvent.click(button('Symbols'));
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'nested' } });
   expect(readPlaces).not.toHaveBeenCalled();
   fireEvent.click(button('Find'));
-  fireEvent.click(await screen.findByRole('button', { name: /^nested / }));
+  fireEvent.click(await screen.findByRole('button', { name: /^main[.]nested / }));
   expect(readPlaces.mock.calls[1]![0]).toEqual({ ...address, ...file });
   expect((await screen.findByRole('alert')).textContent).toContain('checkout changed');
   expect(screen.queryByLabelText('Block')).toBeNull();
@@ -465,18 +480,50 @@ it('never applies a workbench to a different gate, revision, analysis or operati
   }
 });
 
-it('requires a choice on arrival for two search hits with the same name, line and kind', async () => {
-  const show = vi.fn();
+// Two classes declare run() on the same line of one file.
+const twins = (() => {
   const source = program.files[0]!;
   const main = source.definitions[0]!;
-  const index = { ...program, files: [{ ...source, definitions: [main, { ...main, id: 'other', owner: 'other' }] }] };
-  const arrival = { ...address, ...file, name: main.name, kind: main.kind, line: main.line, back: [] };
+  return { ...program, files: [{ ...source, definitions: ['Reader', 'Writer'].map(owner =>
+    ({ ...main, id: owner, owner, name: 'run', kind: 'method' })) }] };
+})();
+const twinHit = (owner: string) => ({ ...file, id: owner, owner, name: 'run', kind: 'method', line: position.line });
+
+it.each(['Reader', 'Writer'])('opens the %s room from its same-line checkout search hit', async owner => {
+  const show = vi.fn();
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input => 'path' in input ? placePage(twins)
+    : { ...address, state: 'search', hits: ['Reader', 'Writer'].map(twinHit), next: null, limitations: [] });
   render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
-    readPlaces={async () => placePage(index)} show={show} arrival={arrival} />);
+    readPlaces={readPlaces} show={show} />);
+  fireEvent.click(button('Enter building'));
+  await screen.findByRole('button', { name: /^Reader[.]run src/ });
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search this checkout' }), { target: { value: 'run' } });
+  fireEvent.click(button('Find'));
+  const hits = await screen.findByRole('region', { name: 'Checkout matches' });
+  fireEvent.click(within(hits).getByRole('button', { name: new RegExp('^' + owner + '[.]run src') }));
+  expect(await screen.findByText(new RegExp('^' + owner + ' · method'))).toBeTruthy();
+  expect(show.mock.lastCall?.[0].definition.id).toBe(owner);
+  expect(readPlaces.mock.calls.at(-1)![0]).toEqual({ ...address, path: file.path, digest: file.digest });
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it.each(['Reader', 'Writer'])('arrives in the %s room from a same-line search hit', async owner => {
+  const show = vi.fn();
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={async () => placePage(twins)} show={show} arrival={{ ...address, ...twinHit(owner), back: [] }} />);
+  expect(await screen.findByText(new RegExp('^' + owner + ' · method'))).toBeTruthy();
+  expect(show.mock.lastCall?.[0].definition.id).toBe(owner);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it.each(['Gone', 'Writer'])('requires a choice on arrival when the search hit carries the wrong ID %s', async id => {
+  const show = vi.fn();
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={async () => placePage(twins)} show={show} arrival={{ ...address, ...twinHit('Reader'), id, back: [] }} />);
   expect((await screen.findByRole('alert')).textContent).toContain('no unique address');
   expect(show.mock.calls.some(([view]) => view?.definition)).toBe(false);
-  fireEvent.click(button(/^other.main src/));
-  expect(show.mock.lastCall?.[0].definition.id).toBe('other');
+  fireEvent.click(button(/^Writer.run src/));
+  expect(show.mock.lastCall?.[0].definition.id).toBe('Writer');
 });
 
 it('can walk from a remote source preview without losing the originating call or its distance', async () => {
@@ -520,4 +567,65 @@ it('links native declarations in the same building and follows static callers wi
   fireEvent.click(view.container.querySelector('.td-file-front')!);
   expect(button(/Called by main/)).toBeTruthy();
   expect(show.mock.calls.some(([room]) => room?.definition)).toBe(false);
+});
+
+const checkout = { path: file.path, checkoutId: address.checkoutId, revision: address.head,
+  readPlaces: async () => placePage(program) };
+
+it('returns focus to the walk when an open directory is replaced, without taking it from the composer', async () => {
+  const composer = render(<textarea aria-label="Composer" />).getByLabelText('Composer');
+  const street = (key: string) => <div className="td-walk" tabIndex={0}>
+    <Symbols key={key} {...checkout} show={vi.fn()} />
+  </div>;
+  const view = render(street('second'));
+  const walk = view.container.firstChild;
+  fireEvent.click(button('Enter building'));
+  (await screen.findByRole('button', { name: /^main src/ })).focus();
+  view.rerender(street('first'));
+  expect(document.activeElement).toBe(walk);
+  fireEvent.click(button('Enter building'));
+  await screen.findByRole('button', { name: /^main src/ });
+  composer.focus();
+  view.rerender(street('second'));
+  expect(document.activeElement).toBe(composer);
+});
+
+it('focuses the directory when keyboard Back leaves a resumed room, then Escape returns to the walk', async () => {
+  const composer = render(<textarea aria-label="Composer" />).getByLabelText('Composer');
+  composer.focus();
+  const resume = { ...address, path: file.path, digest: file.digest, definition: 'main' };
+  const view = render(<div className="td-walk" tabIndex={0}>
+    <Symbols resume={resume} {...checkout} show={vi.fn()} />
+  </div>);
+  const back = await screen.findByRole('button', { name: 'Back' });
+  expect(document.activeElement).toBe(composer);
+  back.focus();
+  fireEvent.keyDown(back, { key: 'Enter' });
+  fireEvent.click(back);
+  const panel = screen.getByRole('region', { name: 'Symbol directory' });
+  expect(screen.getByRole('region', { name: 'Indexed symbols' })).toBeTruthy();
+  expect(document.activeElement).toBe(panel);
+  fireEvent.keyDown(panel, { key: 'Escape' });
+  expect(panel.isConnected).toBe(false);
+  expect(document.activeElement).toBe(view.container.firstChild);
+});
+
+it('goes back one level per Escape press and keeps a held repeat inside the directory', async () => {
+  const escaped = vi.fn();
+  document.addEventListener('keydown', escaped);
+  const view = render(<div className="td-walk" tabIndex={0}><Symbols {...checkout} show={vi.fn()} /></div>);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button('Follow nested'));
+  const panel = screen.getByRole('region', { name: 'Symbol directory' });
+  const heading = () => panel.querySelector('header strong')?.textContent;
+  const press = (repeat: boolean) => fireEvent.keyDown(document.activeElement!, { key: 'Escape', repeat });
+  for (const [repeat, expected] of [[false, 'main'], [true, 'main'], [false, 'Symbol directory'], [true, 'Symbol directory']] as const) {
+    press(repeat);
+    expect(heading()).toBe(expected);
+  }
+  press(false);
+  expect(document.activeElement).toBe(view.container.firstChild);
+  document.removeEventListener('keydown', escaped);
+  expect(escaped).not.toHaveBeenCalled();
 });

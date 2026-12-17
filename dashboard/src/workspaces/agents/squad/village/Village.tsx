@@ -19,7 +19,7 @@ import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
 import type { ProjectWork, SquadViewProps } from '../model.ts';
 import type { WorldView } from './world.ts';
-import type { CoastalSurvey } from './CoastalWalk.tsx';
+import type { CoastalOuting, CoastalSurvey } from './CoastalWalk.tsx';
 import './Village.css';
 
 const CoastalWalk = lazy(() => import('./CoastalWalk.tsx'));
@@ -159,7 +159,10 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<{ owner: string | undefined; file?: string | undefined; follow?: string; thread?: string; gate?: ProjectWork['returnGate'] } | null>(() =>
+  const [outing, setOuting] = useState<(CoastalOuting & {
+    owner: string | undefined;
+    gate?: ProjectWork['returnGate'];
+  }) | null>(() =>
     live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
       ? { owner: projectWork.currentActorId, gate: projectWork.returnGate } : null);
   const [overview, setOverview] = useState(!outing);
@@ -267,9 +270,29 @@ export function Village({
   useEffect(() => {
     if (stale) { setOuting(null); setOverview(true); }
   }, [stale]);
+  const lastStreetOwner = useRef<CoastalOuting['previousCheckout']>(undefined);
+  const streetActor = outing?.owner === undefined ? undefined : actors.get(outing.owner);
+  const currentActor = projectWork?.currentActorId === undefined ? undefined : actors.get(projectWork.currentActorId);
+  const streetScope = scope ?? '';
   useLayoutEffect(() => {
-    if (!actorsAvailable && outing?.follow) setOuting({ owner: outing.owner });
-  }, [actorsAvailable, outing]);
+    if (outing?.owner === undefined) lastStreetOwner.current = undefined;
+    else if (streetActor?.threadId) {
+      lastStreetOwner.current = streetActor.checkout
+        ? { scope: streetScope, actorId: streetActor.id, checkout: streetActor.checkout } : undefined;
+    }
+    if (!outing) return;
+    if (!people.length && outing.owner !== undefined) {
+      const last = lastStreetOwner.current;
+      const previousCheckout = last?.scope === streetScope && last.actorId === outing.owner ? last : undefined;
+      setOuting({ owner: undefined, ...(previousCheckout && { previousCheckout }), gate: outing.gate });
+    } else if (outing.previousCheckout && currentActor?.threadId && currentActor.checkout && !currentActor.retained &&
+        currentActor.id !== outing.previousCheckout.actorId) {
+      setOuting({ owner: currentActor.id });
+    } else if ((!actorsAvailable || !people.length) && outing.follow) {
+      const { previousCheckout } = outing;
+      setOuting({ owner: outing.owner, ...(previousCheckout && { previousCheckout }) });
+    }
+  }, [actorsAvailable, currentActor, outing, people.length, streetActor, streetScope]);
   useLayoutEffect(() => {
     if (!walking && returnToWalk.current) {
       returnToWalk.current = false;
@@ -302,7 +325,10 @@ export function Village({
     setExploring(false);
     onDismissDrawer?.();
     rewind(null);
-    if (!outing || file) setOuting({ owner: streetOwner()?.actor.id, file });
+    if (!outing || file) {
+      lastStreetOwner.current = undefined;
+      setOuting({ owner: streetOwner()?.actor.id, file });
+    }
     setOverview(false);
   }
   // A roster pick is an inspection. Only an explicit follow request may move
@@ -320,6 +346,7 @@ export function Village({
     setExploring(false);
     setVisiting(null);
     onDismissDrawer?.();
+    lastStreetOwner.current = undefined;
     setOuting({ owner, follow: id, thread: target.threadId });
     setOverview(false);
     town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });

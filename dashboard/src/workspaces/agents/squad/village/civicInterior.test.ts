@@ -1,12 +1,12 @@
 import * as T from 'three';
 import { describe, expect, it } from 'vitest';
-import type { Actor, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import type { Actor, RepositoryEntry, RepositoryGraph, RepositorySurvey } from '../model.ts';
 import type { BuildingProfile } from './buildingProfile.ts';
 import { civicHouse } from './civicHouse.ts';
 import { civicBuilding, civicPage, civicPlan, civicRoomLimit, type CivicAction, type CivicRoom } from './civicInterior.ts';
 import { dispose } from './models.ts';
 import type { Resident } from './residents.ts';
-import type { WorldRoute } from './worldmap.ts';
+import { worldMap, type WorldRoute } from './worldmap.ts';
 
 const checkout = { id: 'checkout-a', name: 'repo', branch: 'main' };
 function resident(id: string, actor: Partial<Actor> = {}, extra: Partial<Resident> = {}): Resident {
@@ -64,6 +64,26 @@ describe('civic plan', () => {
     expect(actions(plan.actions)).toEqual(['enter-folder']);
     expect(plan.facts).toContain('12 declarations');
     expect(plan.provenance.join(' ')).toContain('Revision abc123');
+  });
+
+  it.each([
+    { reverseAuthority: 'heuristic_candidate', a: '1 verified edge · Incoming', z: '1 verified edge · Outgoing' },
+    { reverseAuthority: 'name_resolved', a: '2 verified edges · Outgoing · Incoming', z: '2 verified edges · Outgoing · Incoming' },
+  ])('labels folder links with a $reverseAuthority reverse edge', ({ reverseAuthority, a, z }) => {
+    const entries = [{ ...folder, path: 'a' }, { ...folder, path: 'z' }];
+    const graph: RepositoryGraph = {
+      checkoutId: survey.checkoutId, head: survey.head, generation: 'sample', observedAt: 0, state: 'partial',
+      nodes: [{ id: 'module-1', path: 'z/index.ts', kind: 'file' }, { id: 'module-2', path: 'a/index.ts', kind: 'file' }],
+      edges: [
+        { id: 'import', source: 'module-1', target: 'module-2', kind: 'imports', authority: 'module_resolved' },
+        { id: 'call', source: 'module-2', target: 'module-1', kind: 'calls', authority: reverseAuthority },
+      ],
+      coverage: { filesListed: 2, filesIndexed: 2, unresolved: 0, truncated: false, limitations: [] },
+    };
+    const { routes } = worldMap(entries, survey, graph);
+    const links = entries.map(entry => civicPlan({ kind: 'folder', key: entry.path, entry, survey, residents: [],
+      routes, sites: new Map(), warnings: 0 }).rooms.find(room => room.kind === 'link'));
+    expect(links).toMatchObject([{ title: 'z', detail: a }, { title: 'a', detail: z }]);
   });
 
   it('offers no action the walk cannot perform', () => {
