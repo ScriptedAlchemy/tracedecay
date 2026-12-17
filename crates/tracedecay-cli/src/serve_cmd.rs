@@ -170,11 +170,14 @@ fn proxy_serve_handshake(
     // mirrors the same default fallback in resolve_daemon_initialize_route.
     let auto_init_root = (!ambient_discovery
         && !initialized
-        && tracedecay_project::config::cached_runtime_configuration(profile.data_dir(), &resolved_path)
-            .map_or_else(
-                |_| tracedecay_configuration::SyncConfig::default().auto_init,
-                |configuration| configuration.config().sync.auto_init,
-            ))
+        && tracedecay_project::config::cached_runtime_configuration(
+            profile.data_dir(),
+            &resolved_path,
+        )
+        .map_or_else(
+            |_| tracedecay_configuration::SyncConfig::default().auto_init,
+            |configuration| configuration.config().sync.auto_init,
+        ))
     .then(|| tracedecay_runtime_core::worktree::git_worktree_root(&resolved_path))
     .flatten()
     .filter(|root| !profile.is_ambient_project_root(root));
