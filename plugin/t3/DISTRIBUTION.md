@@ -262,23 +262,29 @@ to repeat the smoke with corrupted-copy refusals.
 
 ## Select a release or roll back
 
-Keep the two distributions in separate directories. Set
-`T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to the chosen distribution's
+For an external T3 server, keep the two distributions in separate directories.
+Set `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to the chosen distribution's
 `plugin-artifacts/` directory and serve its matching `public/` files. Clear
 explicit `T3CODE_FEATURE_PLUGINS`, `T3CODE_PLUGIN_ARTIFACT_STORE`, and
 `T3CODE_PLUGIN_ARTIFACT_LOCK` overrides to use the package's selection and
 lock. Select one release of `tracedecay/workspace` per T3 process.
+
+Packaged T3 Desktop sets `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to its
+bundle's `plugin-artifacts/` directory when launching its local backend,
+overriding any value inherited from the launch environment. To select a
+different bundled release, use the Desktop build that includes that release
+and its matching web assets.
 
 Before rolling back, choose **Stop review** for each pending decision review
 and **Disable summaries** in each thread where you enabled them. A provider
 may already have accepted an in-flight request. Stopping it cannot guarantee
 that the provider will cancel the charge.
 
-Stop T3, select the previous distribution's artifact store and
-public files, and restart with the same T3 profile. The profile owns project
-data and delivery receipts. T3 refuses access to a project collection if the
-selected release falls below the collection's persisted reader compatibility
-floor.
+To roll back, stop T3 and restart with the same profile. For an external server,
+select the previous distribution's artifact store and matching public files.
+For T3 Desktop, start the build that bundles the previous release. The profile
+owns project data and delivery receipts. T3 refuses access to a project collection
+if the selected release falls below the collection's persisted reader compatibility floor.
 
 If the previous release cannot display summary history or stop pending work,
 reopen the same profile with the compatible release. Check the review status

@@ -64,7 +64,6 @@ const pivots = () => screen.getByRole('navigation', { name: 'Open this session i
 describe('session investigation journey', () => {
   it('follows one session from Sessions to Agents to Loom and back, in scope', async () => {
     renderJourney('/sessions?scope=tracedecay&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
-    // React can keep the previous page visible while a cold route imports.
     await act(() => vi.dynamicImportSettled());
     const sessionsInspector = await screen.findByRole('complementary', { name: 'Inspector' });
     expect(within(sessionsInspector).getByText('session.codex.child')).toBeTruthy();
@@ -74,6 +73,7 @@ describe('session investigation journey', () => {
     expect(address.pathname).toBe('/agents');
     expectScoped();
     const inAgents = await screen.findByRole('region', { name: 'Selected session' });
+    expect(sessionsInspector.isConnected).toBe(false);
     const sessionLink = within(inAgents).getByRole('link', { name: /Open in Sessions/ });
     const selected = new URL(sessionLink.getAttribute('href')!, 'https://dashboard.test');
     expect(selected.searchParams.get('sessionId')).toBe('session.codex.child');
@@ -84,6 +84,7 @@ describe('session investigation journey', () => {
     expect(address.pathname).toBe('/loom');
     expectScoped();
     const thread = await screen.findByRole('region', { name: 'Loaded execution' });
+    expect(inAgents.isConnected).toBe(false);
     expect(thread.textContent).toContain('session.codex.child');
     expect(thread.textContent).toContain('codex');
 
@@ -93,6 +94,7 @@ describe('session investigation journey', () => {
     expect(new URLSearchParams(address.search).get('sessionId')).toBe('session.codex.child');
     expect(new URLSearchParams(address.search).get('sessionProvider')).toBe('codex');
     const back = await screen.findByRole('complementary', { name: 'Inspector' });
+    expect(thread.isConnected).toBe(false);
     expect(within(back).getByText('session.codex.child')).toBeTruthy();
   }, 30_000);
 });

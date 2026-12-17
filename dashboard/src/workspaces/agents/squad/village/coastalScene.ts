@@ -3,6 +3,7 @@ import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { batch, dispose, group } from './models.ts';
+import { renderWorld } from './worldGraphics.ts';
 import { footShadow, lamplight } from './streetDetails.ts';
 import { addresses, coastalRoute, coastalCamera, districtOverlook, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
@@ -165,7 +166,7 @@ export function coastalScene(
   let shop = district(frontage, front, seed);
   let details = singlePass ? staticDetails(frontage) : undefined;
   const residents = group(town);
-  map.attach(residents);
+  map.attach(residents, scene);
   let outdoors: { at: T.Vector3; path: string; retreat: number } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
@@ -525,7 +526,7 @@ export function coastalScene(
         coast.details?.(frustum, camera, canvas.height);
         details(frustum, camera, canvas.height);
       }
-      renderer.render(scene, camera);
+      renderWorld(renderer, scene, camera);
       drawn = interior?.view;
       // Publish identity only after submission, never on selection or fetch.
       const mounted = gate && (civicBuilding(gate) ? scene.getObjectByName('landmark-' + gate)?.parent : streets.building(gate));
