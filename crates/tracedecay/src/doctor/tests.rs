@@ -58,7 +58,7 @@ fn capture_health_checks_profile_without_a_project_and_only_the_selected_project
 }
 
 #[test]
-fn capture_health_reports_pre_log_ledgers_only_without_a_daemon_census() {
+fn capture_health_reports_pre_log_ledgers_missing_from_the_daemon_census() {
     let temp = tempfile::tempdir().unwrap();
     let profile = tracedecay_runtime_core::config::ProfileRoot::new(temp.path());
     let project = tempfile::tempdir().unwrap();
@@ -72,11 +72,16 @@ fn capture_health_reports_pre_log_ledgers_only_without_a_daemon_census() {
 
     let mut dc = DoctorCounters::quiet();
     let ledgers = check_persisted_state(&mut dc, &profile, project.path());
-    assert_eq!(ledgers, [codex.clone()]);
-    report_offline_hook_resets(&mut dc, true, &ledgers);
+    assert_eq!(ledgers.len(), 1);
+    assert_eq!(ledgers[0].root, codex);
+    report_unlisted_hook_resets(
+        &mut dc,
+        &[ResettableStoreV1::ProfileHookAdmissions],
+        &ledgers,
+    );
     assert!(dc.checks.is_empty());
 
-    report_offline_hook_resets(&mut dc, false, &ledgers);
+    report_unlisted_hook_resets(&mut dc, &[], &ledgers);
     assert_eq!(
         doctor_result(&dc, false),
         DoctorCompletion::PendingOperatorAction
@@ -89,6 +94,50 @@ fn capture_health_reports_pre_log_ledgers_only_without_a_daemon_census() {
     assert_eq!(std::fs::read_dir(&codex).unwrap().count(), 2);
 }
 
+#[test]
+fn capture_health_only_suppresses_resets_for_the_reported_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = tracedecay_runtime_core::config::ProfileRoot::new(temp.path());
+    let project = tempfile::tempdir().unwrap();
+    let id = "proj_blocked_capture";
+    tracedecay_runtime_core::storage::pin_fixture_repository_identity(project.path(), id).unwrap();
+    let layout =
+        tracedecay_runtime_core::storage::resolve_layout(project.path(), profile.data_dir())
+            .unwrap();
+    let profile_host = profile
+        .data_dir()
+        .join(PROFILE_HOOK_ADMISSIONS_DIR)
+        .join("codex");
+    let project_host = layout
+        .data_root
+        .join(PROJECT_HOOK_ADMISSIONS_DIR)
+        .join("pi");
+    for root in [&profile_host, &project_host] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("admissions.v1.bin"), b"TDL1").unwrap();
+    }
+    let mut dc = DoctorCounters::quiet();
+    let ledgers = check_persisted_state(&mut dc, &profile, project.path());
+    assert_eq!(ledgers.len(), 2);
+    let mut reported = vec![
+        ResettableStoreV1::ProfileHookAdmissions,
+        ResettableStoreV1::ProjectHookAdmissions {
+            project_id: "proj_elsewhere".to_owned(),
+        },
+    ];
+    report_unlisted_hook_resets(&mut dc, &reported, &ledgers);
+    assert_eq!(dc.checks.len(), 1);
+    let message = &dc.checks[0].message;
+    assert!(message.contains(&project_host.display().to_string()));
+    assert!(!message.contains(&profile_host.display().to_string()));
+    reported.push(ResettableStoreV1::ProjectHookAdmissions {
+        project_id: id.to_owned(),
+    });
+    let mut covered = DoctorCounters::quiet();
+    report_unlisted_hook_resets(&mut covered, &reported, &ledgers);
+    assert!(covered.checks.is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn capture_health_refuses_a_linked_admission_directory() {
@@ -97,7 +146,7 @@ fn capture_health_refuses_a_linked_admission_directory() {
     let directory = temp.path().join(PROFILE_HOOK_ADMISSIONS_DIR);
     std::os::unix::fs::symlink(other.path(), &directory).unwrap();
     let mut dc = DoctorCounters::quiet();
-    check_hook_admission_logs(&mut dc, &directory, &mut Vec::new());
+    check_hook_admission_logs(&mut dc, &directory, None, &mut Vec::new());
     assert_eq!(doctor_result(&dc, false), DoctorCompletion::Issues(1));
     assert!(
         dc.checks[0]
