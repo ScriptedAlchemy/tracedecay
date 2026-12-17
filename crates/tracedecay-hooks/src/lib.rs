@@ -131,9 +131,6 @@ pub const fn stock_event_support(
             NativeHostIdentityV1::CursorCloud,
             SessionBoundary | PromptBoundary | ToolLifecycle | SavedEdit | TestLifecycle,
         ) => Unavailable,
-        (NativeHostIdentityV1::Hermes, SessionBoundary | ToolLifecycle) => Native,
-        (NativeHostIdentityV1::Hermes, SavedEdit | TestLifecycle) => ReceiptDerived,
-        (NativeHostIdentityV1::Hermes, PromptBoundary) => Unavailable,
         (NativeHostIdentityV1::Kiro, PromptBoundary) => Native,
         (
             NativeHostIdentityV1::Kiro,
@@ -532,21 +529,12 @@ mod tests {
             "Cursor Desktop captures cannot prove a Cursor Cloud callback"
         );
         assert_eq!(
-            stock_event_support(NativeHostIdentityV1::Hermes, HookEventFamily::TestLifecycle),
-            HookEventSupportV1::ReceiptDerived
-        );
-        assert_eq!(
             stock_event_support(
                 NativeHostIdentityV1::ClaudeCode,
                 HookEventFamily::ToolLifecycle
             ),
             HookEventSupportV1::Native,
             "the checked-in Claude PostToolUse capture proves this native family"
-        );
-        assert_eq!(
-            stock_event_support(NativeHostIdentityV1::Hermes, HookEventFamily::ToolLifecycle),
-            HookEventSupportV1::Native,
-            "the checked-in Hermes post_tool_call capture proves this native family"
         );
         assert_eq!(
             stock_event_support(NativeHostIdentityV1::Codex, HookEventFamily::ToolLifecycle),

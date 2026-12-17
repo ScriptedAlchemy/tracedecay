@@ -185,7 +185,7 @@ function TemporalBody({
 
   const chain = useEnvelope(
     ['loom', 'chain', selectedLane?.id ?? 'none'],
-    `/api/plugins/hermes-lcm/session/${encodeURIComponent(selectedLane?.sessionId ?? '')}?limit=200`,
+    `/api/lcm/session/${encodeURIComponent(selectedLane?.sessionId ?? '')}?limit=200`,
     LcmSessionPayloadV1Schema,
     { enabled: selectedLane != null },
   );

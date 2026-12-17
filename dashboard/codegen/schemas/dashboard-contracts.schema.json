@@ -16043,8 +16043,7 @@
             "agents",
             "opencode",
             "kimi",
-            "kiro",
-            "hermes"
+            "kiro"
           ],
           "items": {
             "$ref": "#/$defs/SkillInstallTarget"
@@ -23273,8 +23272,7 @@
         "agents",
         "opencode",
         "kimi",
-        "kiro",
-        "hermes"
+        "kiro"
       ],
       "type": "string"
     },

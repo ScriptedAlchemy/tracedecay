@@ -15,9 +15,6 @@ mod generated {
 /// `"{CARGO_PKG_VERSION}+{full_sha}"` plus `".dirty"` when the source tree
 /// carried uncommitted changes: the version every CLI surface reports.
 pub(crate) use generated::PRODUCT_BUILD_VERSION;
-/// Full 40-hex commit sha this binary was built from; stamped into generated
-/// host plugins as their `generator_commit` provenance.
-pub(crate) use generated::PRODUCT_FULL_SHA;
 
 /// Registers this binary's own provider for unit tests that reach a daemon
 /// handshake.

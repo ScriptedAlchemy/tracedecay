@@ -208,8 +208,6 @@ pub enum ConfigurationError {
     PlanStale,
     #[error("configuration policy widening is forbidden")]
     PolicyWideningForbidden,
-    #[error("projectless Hermes requires a user profile authority")]
-    ProjectlessProfileRequired,
     #[error("configuration idempotency key conflicts with prior input")]
     IdempotencyConflict,
     #[error("configuration mutation authority is stale, expired, or tampered")]

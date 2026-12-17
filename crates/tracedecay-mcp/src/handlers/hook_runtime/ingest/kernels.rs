@@ -1,17 +1,11 @@
 //! Provider capture kernels for `ingest_transcript`.
 //!
-//! Every supported `(provider, user_scope, payload_route)` route resolves to
-//! one kernel that owns all of that provider's capture logic and reports its
-//! result through the shared [`TranscriptCaptureOutcome`]. The dispatch site
-//! therefore carries no per-provider control flow: it looks the kernel up in
+//! Every supported `(provider, user_scope)` route resolves to one kernel that
+//! owns all of that provider's capture logic and reports its result through
+//! the shared [`TranscriptCaptureOutcome`]. The dispatch site therefore
+//! carries no per-provider control flow: it looks the kernel up in
 //! [`transcript_capture_kernel`], awaits it, and assembles the response from
 //! whichever optional fields the outcome carries.
-//!
-//! `payload_route` is part of the key because a provider can be reached two
-//! ways: `TraceDecay` scanning the host's own on-disk sources, or the host
-//! inlining a turn's messages in the request. Both are capture routes and both
-//! belong in the registry, expressing the second one as a branch above the
-//! lookup is what previously let it skip admission entirely.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -29,7 +23,6 @@ use tracedecay_project::project::TraceDecay;
 use tracedecay_sessions::admission::HostAdmissionStatus;
 use tracedecay_sessions::observation::ObservationCancellation;
 use tracedecay_sessions::runtime::hosts::claude_observation::ClaudeObservationIngestStats;
-use tracedecay_sessions::runtime::hosts::hermes::HermesSweepOutcome;
 use tracedecay_sessions::runtime::snapshot_observation::SnapshotCaptureOutcome;
 
 use super::super::{required_field, required_user_db};
@@ -40,28 +33,6 @@ use crate::handlers::SessionAuthorities;
 use crate::{
     hook_admission_error, map_claude_observation_ingest_error, map_transcript_ingest_error,
 };
-
-/// Which payload shape a hook ingest request carries.
-///
-/// Part of the capture-registry key, so an inline-payload route is a first
-/// class entry rather than a branch that bypasses the registry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TranscriptPayloadRouteV1 {
-    /// `TraceDecay` scans the host's own on-disk transcript sources.
-    SourceScan,
-    /// The host inlined this turn's messages in the request.
-    InlineMessages,
-}
-
-impl TranscriptPayloadRouteV1 {
-    pub(super) fn from_request(request: &HookIngestTranscriptRequestV1) -> Self {
-        if request.messages.is_some() {
-            Self::InlineMessages
-        } else {
-            Self::SourceScan
-        }
-    }
-}
 
 /// Everything a capture kernel may borrow for one ingest pass.
 #[derive(Clone)]
@@ -161,109 +132,34 @@ transcript_capture_kernels! {
     ClaudeProfileKernelV1 => capture_claude_profile,
     CodexProfileKernelV1 => capture_codex_profile,
     CursorProfileKernelV1 => capture_cursor_profile,
-    HermesProfileKernelV1 => capture_hermes_profile,
     KiroProfileKernelV1 => capture_kiro_profile,
     CodexProjectKernelV1 => capture_codex_project,
     CursorProjectKernelV1 => capture_cursor_project,
-    HermesProjectKernelV1 => capture_hermes_project,
     KiroProjectKernelV1 => capture_kiro_project,
     PiProjectKernelV1 => capture_pi_project,
-    HermesCallbackKernelV1 => capture_hermes_callback,
 }
 
-/// The `(provider, user_scope, payload_route)` capture registry.
-const TRANSCRIPT_CAPTURE_KERNELS: &[(
-    &str,
-    bool,
-    TranscriptPayloadRouteV1,
-    &dyn TranscriptCaptureKernelV1,
-)] = &[
-    (
-        "claude",
-        true,
-        TranscriptPayloadRouteV1::SourceScan,
-        &ClaudeProfileKernelV1,
-    ),
-    (
-        "codex",
-        true,
-        TranscriptPayloadRouteV1::SourceScan,
-        &CodexProfileKernelV1,
-    ),
-    (
-        "cursor",
-        true,
-        TranscriptPayloadRouteV1::SourceScan,
-        &CursorProfileKernelV1,
-    ),
-    (
-        "hermes",
-        true,
-        TranscriptPayloadRouteV1::SourceScan,
-        &HermesProfileKernelV1,
-    ),
-    (
-        "kiro",
-        true,
-        TranscriptPayloadRouteV1::SourceScan,
-        &KiroProfileKernelV1,
-    ),
-    (
-        "codex",
-        false,
-        TranscriptPayloadRouteV1::SourceScan,
-        &CodexProjectKernelV1,
-    ),
-    (
-        "cursor",
-        false,
-        TranscriptPayloadRouteV1::SourceScan,
-        &CursorProjectKernelV1,
-    ),
-    (
-        "hermes",
-        false,
-        TranscriptPayloadRouteV1::SourceScan,
-        &HermesProjectKernelV1,
-    ),
-    (
-        "kiro",
-        false,
-        TranscriptPayloadRouteV1::SourceScan,
-        &KiroProjectKernelV1,
-    ),
-    (
-        "pi",
-        false,
-        TranscriptPayloadRouteV1::SourceScan,
-        &PiProjectKernelV1,
-    ),
-    (
-        "hermes",
-        true,
-        TranscriptPayloadRouteV1::InlineMessages,
-        &HermesCallbackKernelV1,
-    ),
-    (
-        "hermes",
-        false,
-        TranscriptPayloadRouteV1::InlineMessages,
-        &HermesCallbackKernelV1,
-    ),
+/// The `(provider, user_scope)` capture registry.
+const TRANSCRIPT_CAPTURE_KERNELS: &[(&str, bool, &dyn TranscriptCaptureKernelV1)] = &[
+    ("claude", true, &ClaudeProfileKernelV1),
+    ("codex", true, &CodexProfileKernelV1),
+    ("cursor", true, &CursorProfileKernelV1),
+    ("kiro", true, &KiroProfileKernelV1),
+    ("codex", false, &CodexProjectKernelV1),
+    ("cursor", false, &CursorProjectKernelV1),
+    ("kiro", false, &KiroProjectKernelV1),
+    ("pi", false, &PiProjectKernelV1),
 ];
 
 /// Resolves the capture kernel registered for one transcript route, if any.
 pub(super) fn transcript_capture_kernel(
     provider: &str,
     user_scope: bool,
-    payload_route: TranscriptPayloadRouteV1,
 ) -> Option<&'static dyn TranscriptCaptureKernelV1> {
     TRANSCRIPT_CAPTURE_KERNELS
         .iter()
-        .find(|(id, scope, route, _)| {
-            *id == provider && *scope == user_scope && *route == payload_route
-        })
-        .map(|(_, _, _, kernel)| *kernel)
+        .find(|(id, scope, _)| *id == provider && *scope == user_scope)
+        .map(|(_, _, kernel)| *kernel)
 }
 
 async fn capture_claude_profile(
@@ -341,24 +237,6 @@ async fn capture_cursor_profile(
     Ok(cursor_capture_outcome(stats))
 }
 
-async fn capture_hermes_profile(
-    ctx: TranscriptCaptureContext<'_>,
-) -> Result<TranscriptCaptureOutcome> {
-    ctx.profile_root()?;
-    let global_db = ctx.global_db()?;
-    let roots = registered_project_roots(global_db).await?;
-    let outcome =
-        tracedecay_sessions::runtime::hosts::hermes::ingest_user_sessions_capped_with_admission(
-            ctx.facade,
-            &roots,
-            ctx.max_new_bytes,
-            ctx.cancellation,
-        )
-        .await
-        .ok_or_else(|| config_error("Hermes transcript source is unavailable"))?;
-    hermes_capture_outcome(&outcome)
-}
-
 async fn capture_kiro_profile(
     ctx: TranscriptCaptureContext<'_>,
 ) -> Result<TranscriptCaptureOutcome> {
@@ -389,22 +267,6 @@ async fn capture_kiro_profile(
         snapshot: Some(capture),
         ..TranscriptCaptureOutcome::default()
     })
-}
-
-async fn capture_hermes_project(
-    ctx: TranscriptCaptureContext<'_>,
-) -> Result<TranscriptCaptureOutcome> {
-    let project = ctx.project()?;
-    let outcome = tracedecay_sessions::runtime::hosts::hermes::ingest_for_project_capped_with_admission_and_cancellation(
-        project.project_root(),
-        project_observation_id(project)?,
-        ctx.facade,
-        ctx.max_new_bytes,
-        ctx.cancellation,
-    )
-    .await
-    .ok_or_else(|| config_error("Hermes transcript source is unavailable"))?;
-    hermes_capture_outcome(&outcome)
 }
 
 async fn capture_codex_project(
@@ -469,75 +331,6 @@ fn cursor_capture_outcome(
         admission_owns_commit: true,
         ..TranscriptCaptureOutcome::default()
     }
-}
-
-/// Hook capture of one Hermes sweep. A skipped `state.db` is a retryable
-/// source failure. An incomplete projection drain is deferred work, same as
-/// a byte-cap stop.
-fn hermes_capture_outcome(outcome: &HermesSweepOutcome) -> Result<TranscriptCaptureOutcome> {
-    if outcome.source_failures > 0 {
-        return Err(hook_admission_error(
-            HostAdmissionStatus::Unavailable,
-            "source_scan_partial",
-            true,
-            format!(
-                "Hermes transcript source scan failed for {} source(s)",
-                outcome.source_failures
-            ),
-        ));
-    }
-    Ok(TranscriptCaptureOutcome {
-        messages_upserted: outcome.stats.messages_upserted,
-        source_deferred: outcome.deferred_by_byte_cap || outcome.projection_drain_deferred,
-        ..TranscriptCaptureOutcome::default()
-    })
-}
-
-/// Commits one Hermes turn the host inlined in the request.
-///
-/// The messages are already in hand, so there is no source to scan: each one
-/// is admitted through the observation authority a `state.db` sweep row goes
-/// through, and the scope's projection drain turns it into the raw LCM rows
-/// the temporal refresh the caller joins then projects for retrieval.
-async fn capture_hermes_callback(
-    ctx: TranscriptCaptureContext<'_>,
-) -> Result<TranscriptCaptureOutcome> {
-    let session_id = required_field(ctx.request.session_id.as_deref(), "session_id")?;
-    let messages = ctx
-        .request
-        .messages
-        .as_ref()
-        .filter(|messages| !messages.is_empty())
-        .ok_or_else(|| config_error("Hermes turn callback requires non-empty messages"))?;
-    let (scope, project_root) = if ctx.user_scope {
-        (ObservationScopeV1::Profile, None)
-    } else {
-        let project = ctx.project()?;
-        (
-            ObservationScopeV1::Project {
-                project_id: project_observation_id(project)?,
-            },
-            Some(project.project_root()),
-        )
-    };
-    let admitted = tracedecay_sessions::runtime::hosts::hermes::capture_turn_callback(
-        ctx.facade,
-        &scope,
-        project_root,
-        session_id,
-        messages,
-        ctx.cancellation,
-    )
-    .await
-    .map_err(|error| map_transcript_ingest_error(&error))?;
-    drain_host_observation_projections(ctx.facade, &scope, ctx.cancellation).await?;
-    Ok(TranscriptCaptureOutcome {
-        messages_upserted: admitted.committed,
-        observations_committed: admitted.committed,
-        exact_duplicate: admitted.committed == 0 && admitted.duplicates > 0,
-        admission_owns_commit: true,
-        ..TranscriptCaptureOutcome::default()
-    })
 }
 
 async fn capture_kiro_project(
@@ -640,38 +433,6 @@ mod tests {
         );
 
         assert_eq!(outcome.messages_upserted, 3);
-        assert!(outcome.source_deferred);
-    }
-
-    #[test]
-    fn hermes_skipped_source_is_a_typed_failure() {
-        let mut sweep = HermesSweepOutcome {
-            source_failures: 1,
-            ..HermesSweepOutcome::default()
-        };
-        sweep.stats.messages_upserted = 3;
-
-        let error = match hermes_capture_outcome(&sweep) {
-            Err(error) => error,
-            Ok(_) => panic!("skipped Hermes sources must fail the hook capture"),
-        };
-        let data = crate::structured_hook_error_data(&error).unwrap();
-
-        assert_eq!(data["status"], "unavailable");
-        assert_eq!(data["reason_code"], "source_scan_partial");
-        assert_eq!(data["retryable"], true);
-    }
-
-    #[test]
-    fn hermes_deferred_projection_drain_is_source_deferred() {
-        let outcome = match hermes_capture_outcome(&HermesSweepOutcome {
-            projection_drain_deferred: true,
-            ..HermesSweepOutcome::default()
-        }) {
-            Ok(outcome) => outcome,
-            Err(error) => panic!("deferred drain is not a source failure: {error}"),
-        };
-
         assert!(outcome.source_deferred);
     }
 }

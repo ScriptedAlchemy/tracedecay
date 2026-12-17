@@ -212,7 +212,7 @@ create a second watcher, parser, chunker, vector store, or scheduler.
   deleted-and-recreated worktree receives a new identity even at the same path.
 - Project facts, sessions, messages, and LCM remain project-wide across
   branches and worktrees. Code queries select exact worktree/ref snapshots.
-  Account-wide and verified projectless Hermes data retain
+  Account-wide and verified projectless data retain
   `UserProfileId` authority; no synthetic project or worktree-local fallback
   database is created.
 - Project moves and worktree deletion preserve project/session/fact identity

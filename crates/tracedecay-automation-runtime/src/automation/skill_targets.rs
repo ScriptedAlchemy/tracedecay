@@ -201,9 +201,6 @@ pub fn export_prompt_skill_index(
     target: SkillInstallTarget,
     prompt_path: &Path,
 ) -> Result<SkillInstallSummary> {
-    if target == SkillInstallTarget::Hermes {
-        return Err(hermes_host_owned_error());
-    }
     let skills = load_active_managed_skills_for_target(profile_root, target)?;
     let existing = match fs::read_to_string(prompt_path) {
         Ok(contents) => contents,
@@ -468,7 +465,6 @@ fn target_marker_slug(target: SkillInstallTarget) -> &'static str {
         SkillInstallTarget::OpenCode => "opencode",
         SkillInstallTarget::Kimi => "kimi",
         SkillInstallTarget::Kiro => "kiro",
-        SkillInstallTarget::Hermes => "hermes",
     }
 }
 
@@ -640,12 +636,6 @@ fn safe_relative_path(path: &Path) -> Result<&Path> {
         }
     }
     Ok(path)
-}
-
-fn hermes_host_owned_error() -> TraceDecayError {
-    config_error(
-        "Hermes owns profile skills, pending approvals, usage telemetry, and curator state; TraceDecay does not export managed skills into Hermes",
-    )
 }
 
 #[cfg(test)]

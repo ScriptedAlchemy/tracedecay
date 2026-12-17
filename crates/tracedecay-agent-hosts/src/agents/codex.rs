@@ -106,7 +106,6 @@ impl AgentIntegration for CodexIntegration {
             profile: ctx.profile.clone(),
             tracedecay_bin: ctx.tracedecay_bin.clone(),
             project_root: Some(project_path.to_path_buf()),
-            dashboard: ctx.dashboard,
             serve_args: ctx.serve_args.clone(),
         };
         uninstall_codex_repo_plugin_if_present(&local)

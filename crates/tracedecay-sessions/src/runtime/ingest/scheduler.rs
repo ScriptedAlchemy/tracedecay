@@ -83,7 +83,6 @@ pub(super) fn merge_project_provider_backpressure(
 pub(super) const USER_CATCH_UP_PROVIDERS: &[SessionProvider] = &[
     SessionProvider::Codex,
     SessionProvider::Cursor,
-    SessionProvider::Hermes,
     SessionProvider::Claude,
     SessionProvider::Kiro,
     SessionProvider::Kimi,

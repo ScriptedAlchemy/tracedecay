@@ -127,7 +127,7 @@ async fn lcm_doctor_rejects_an_unknown_storage_scope() {
     let refused = handle_real_server_tool_call_raw(
         &server,
         "tracedecay_lcm_doctor",
-        json!({ "storage_scope": "hermes_profile" }),
+        json!({ "storage_scope": "profile" }),
     )
     .await;
 

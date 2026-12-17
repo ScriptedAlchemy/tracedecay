@@ -1457,10 +1457,10 @@ mod tests {
     fn hook_boundary_protects_credential_ids_once_across_durable_receipt_joins() {
         let raw = ["AKIA", "SYNTHETIC", "CANARY", "6"].concat();
         let protected = tracedecay_privacy::protect_sensitive_structural_id(&raw).unwrap();
-        // The sender-side wire shape the Hermes plugin emits; production only
+        // The sender-side wire shape a host emits; production only
         // deserializes these events.
         let params = serde_json::to_value(tracedecay_hooks::core_events::DaemonHookEvent {
-            agent: HostIntegrationIdV1::Hermes.as_wire().to_string(),
+            agent: HostIntegrationIdV1::Codex.as_wire().to_string(),
             event: "terminalReceipt".to_string(),
             rel_paths: Vec::new(),
             command: None,

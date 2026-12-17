@@ -232,7 +232,6 @@ pub fn decode_native_hook_event(
         NativeHostIdentityV1::CursorDesktop | NativeHostIdentityV1::CursorCloud => {
             decode_cursor(&raw)?
         }
-        NativeHostIdentityV1::Hermes => decode_hermes(&raw)?,
         NativeHostIdentityV1::Kiro => decode_kiro(&raw)?,
         NativeHostIdentityV1::KimiCode => decode_kimi(&raw)?,
         NativeHostIdentityV1::OpenCode => decode_opencode_event(&raw)?,
@@ -460,74 +459,6 @@ struct CursorStopEvent {
 }
 
 #[derive(Deserialize)]
-struct HermesWriteEvent {
-    #[serde(rename = "cwd")]
-    _cwd: IgnoredAny,
-    extra: HermesToolExtra,
-    #[serde(rename = "session_id")]
-    _session_id: IgnoredAny,
-    #[serde(rename = "tool_input")]
-    _tool_input: IgnoredAny,
-    tool_name: String,
-}
-
-#[derive(Deserialize)]
-struct HermesToolExtra {
-    status: String,
-    tool_call_id: String,
-}
-
-#[derive(Deserialize)]
-struct HermesTerminalReceiptEvent {
-    agent: String,
-    #[serde(rename = "event")]
-    _event: IgnoredAny,
-    route: HermesTerminalReceiptRoute,
-    receipt: HermesTerminalReceipt,
-}
-
-#[derive(Deserialize)]
-struct HermesTerminalReceiptRoute {
-    session_id: String,
-}
-
-#[derive(Deserialize)]
-struct HermesTerminalReceipt {
-    tool_call_id: String,
-    status: String,
-}
-
-#[derive(Deserialize)]
-struct HermesSessionEndEvent {
-    #[serde(rename = "cwd")]
-    _cwd: IgnoredAny,
-    #[serde(rename = "extra")]
-    _extra: HermesSessionEndExtra,
-    #[serde(rename = "session_id")]
-    _session_id: IgnoredAny,
-    tool_input: Option<IgnoredAny>,
-    tool_name: Option<IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-struct HermesSessionEndExtra {
-    #[serde(rename = "completed")]
-    _completed: IgnoredAny,
-    #[serde(rename = "interrupted")]
-    _interrupted: IgnoredAny,
-    #[serde(rename = "model")]
-    _model: IgnoredAny,
-    #[serde(rename = "platform")]
-    _platform: IgnoredAny,
-    #[serde(rename = "task_id")]
-    _task_id: IgnoredAny,
-    #[serde(rename = "telemetry_schema_version")]
-    _telemetry_schema_version: IgnoredAny,
-    #[serde(rename = "turn_id")]
-    _turn_id: IgnoredAny,
-}
-
-#[derive(Deserialize)]
 struct KimiPostToolUseEvent {
     #[serde(rename = "session_id")]
     _session_id: IgnoredAny,
@@ -675,60 +606,6 @@ fn decode_cursor(raw: &Value) -> Result<NativeHookSignalV1, NativeHookDecodeErro
             ))
         }
         _ => Err(NativeHookDecodeError::UnsupportedNativeEvent),
-    }
-}
-
-fn decode_hermes(raw: &Value) -> Result<NativeHookSignalV1, NativeHookDecodeError> {
-    if let Some(event_bus_name) = raw.get("event") {
-        return match event_bus_name.as_str().filter(|value| !value.is_empty()) {
-            Some("turnCompleted" | "turnIngested") => Ok(NativeHookSignalV1::SessionBoundary(
-                HookBoundaryV1::TurnComplete,
-            )),
-            Some("terminalReceipt") => {
-                let event = decode_shape::<HermesTerminalReceiptEvent>(raw)?;
-                if event.agent != "hermes"
-                    || event.route.session_id.is_empty()
-                    || event.receipt.tool_call_id.is_empty()
-                {
-                    return Err(NativeHookDecodeError::MissingTypedIdentity);
-                }
-                hermes_terminal_tool_signal(&event.receipt.status)
-            }
-            Some(_) => Err(NativeHookDecodeError::UnsupportedNativeEvent),
-            None => Err(NativeHookDecodeError::MalformedPayload),
-        };
-    }
-
-    match event_name(raw, "hook_event_name")? {
-        "post_tool_call" => {
-            let event = decode_shape::<HermesWriteEvent>(raw)?;
-            if event.tool_name.is_empty() || event.extra.tool_call_id.is_empty() {
-                return Err(NativeHookDecodeError::MalformedPayload);
-            }
-            hermes_terminal_tool_signal(&event.extra.status)
-        }
-        "on_session_end" => {
-            let event = decode_shape::<HermesSessionEndEvent>(raw)?;
-            if event.tool_name.is_some() || event.tool_input.is_some() {
-                return Err(NativeHookDecodeError::MalformedPayload);
-            }
-            Ok(NativeHookSignalV1::SessionBoundary(
-                HookBoundaryV1::TurnComplete,
-            ))
-        }
-        _ => Err(NativeHookDecodeError::UnsupportedNativeEvent),
-    }
-}
-
-fn hermes_terminal_tool_signal(status: &str) -> Result<NativeHookSignalV1, NativeHookDecodeError> {
-    match status {
-        "ok" | "success" | "completed" => Ok(NativeHookSignalV1::ToolLifecycle(
-            HookLifecyclePhaseV1::Completed,
-        )),
-        "error" | "failed" => Ok(NativeHookSignalV1::ToolLifecycle(
-            HookLifecyclePhaseV1::Failed,
-        )),
-        _ => Err(NativeHookDecodeError::MalformedPayload),
     }
 }
 
@@ -894,21 +771,6 @@ mod tests {
                 NativeHostIdentityV1::CursorDesktop,
                 include_bytes!("../fixtures/host_events/cursor/after-file-edit.json"),
                 NativeHookSignalV1::SavedEdit,
-            ),
-            (
-                NativeHostIdentityV1::Hermes,
-                include_bytes!("../fixtures/host_events/hermes/saved-edit.json"),
-                NativeHookSignalV1::ToolLifecycle(HookLifecyclePhaseV1::Completed),
-            ),
-            (
-                NativeHostIdentityV1::Hermes,
-                include_bytes!("../fixtures/host_events/hermes/terminal-receipt.json"),
-                NativeHookSignalV1::ToolLifecycle(HookLifecyclePhaseV1::Completed),
-            ),
-            (
-                NativeHostIdentityV1::Hermes,
-                include_bytes!("../fixtures/host_events/hermes/stop.json"),
-                NativeHookSignalV1::SessionBoundary(HookBoundaryV1::TurnComplete),
             ),
             (
                 NativeHostIdentityV1::KimiCode,
@@ -1165,54 +1027,6 @@ mod tests {
                 decode_native_hook_event(host, &payload).map(|decoded| decoded.signal),
                 Ok(signal),
                 "{host:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn hermes_hook_discriminators_do_not_alias_event_bus_variants() {
-        for fixture in [
-            include_bytes!("../fixtures/host_events/hermes/saved-edit.json").as_slice(),
-            include_bytes!("../fixtures/host_events/hermes/stop.json").as_slice(),
-        ] {
-            let mut payload = serde_json::from_slice::<Value>(fixture).unwrap();
-            let hook_event_name = payload
-                .as_object_mut()
-                .unwrap()
-                .remove("hook_event_name")
-                .unwrap();
-            payload["event"] = hook_event_name;
-
-            assert_eq!(
-                decode_native_hook_event(
-                    NativeHostIdentityV1::Hermes,
-                    &serde_json::to_vec(&payload).unwrap()
-                ),
-                Err(NativeHookDecodeError::UnsupportedNativeEvent)
-            );
-        }
-    }
-
-    #[test]
-    fn hermes_turn_completion_and_ingestion_are_truthful_native_boundaries() {
-        for event in ["turnCompleted", "turnIngested"] {
-            let payload = serde_json::json!({
-                "agent": "hermes",
-                "event": event,
-                "route": {"session_id": "session.hermes"},
-                "receipt": {
-                    "status": "success",
-                    "transcript_watermark": "message.hermes"
-                }
-            });
-            assert_eq!(
-                decode_native_hook_event(
-                    NativeHostIdentityV1::Hermes,
-                    &serde_json::to_vec(&payload).unwrap(),
-                )
-                .unwrap()
-                .signal,
-                NativeHookSignalV1::SessionBoundary(HookBoundaryV1::TurnComplete)
             );
         }
     }

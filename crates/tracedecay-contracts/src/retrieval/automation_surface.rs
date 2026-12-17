@@ -1,5 +1,5 @@
-//! Canonical CLI/MCP wire contracts for the automation-run, managed-skill and
-//! Hermes-inventory reads the project's graph-tool owner answers.
+//! Canonical CLI/MCP wire contracts for the automation-run and managed-skill
+//! reads the project's graph-tool owner answers.
 //!
 //! Presentation-only transport keys such as `format` are removed before these
 //! request bodies are decoded.
@@ -12,9 +12,8 @@ use serde_json::Value;
 
 use crate::automation::{
     AgentTaskKind, AutomationRunArtifact, AutomationRunArtifactKind, AutomationRunLedgerRecord,
-    AutomationRunStatus, AutomationTrigger, HermesSkillBridgeSnapshot, ManagedSkill,
-    ManagedSkillMetadata, ManagedSkillState, SkillImprovementRecommendation,
-    SkillStaleRecommendation, SkillUsageRecord,
+    AutomationRunStatus, AutomationTrigger, ManagedSkill, ManagedSkillMetadata, ManagedSkillState,
+    SkillImprovementRecommendation, SkillStaleRecommendation, SkillUsageRecord,
 };
 
 /// Largest automation run page one list call returns.
@@ -215,22 +214,4 @@ pub struct SkillViewResultV1 {
     pub improvement_recommendation: Option<SkillImprovementRecommendation>,
     pub support_files_included: bool,
     pub support_file_summaries: Vec<SkillSupportFileSummaryV1>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HermesSkillBridgeSurfaceRequestV1 {
-    /// Include bounded SKILL.md contents (default: false).
-    #[serde(default)]
-    pub include_skill_bodies: bool,
-    /// Include staged Hermes skill-write payloads (default: false).
-    #[serde(default)]
-    pub include_pending_payloads: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HermesSkillBridgeResultV1 {
-    pub status: AutomationReadStatusV1,
-    pub bridge: HermesSkillBridgeSnapshot,
 }

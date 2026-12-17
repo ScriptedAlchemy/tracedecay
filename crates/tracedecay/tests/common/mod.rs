@@ -61,16 +61,6 @@ pub fn repository_path(relative: impl AsRef<Path>) -> PathBuf {
     repository_layout::repository_path(relative)
 }
 
-/// Host-installer source and template assets that live in
-/// `crates/tracedecay-agent-hosts`. Tests assert over the *source* of the
-/// generated guidance, so every suite must read the same authority; keeping the
-/// `include_str!` sites here means one edit repoints them all after a move.
-pub mod host_sources {
-    pub const HERMES_SKILL_MD: &str = include_str!(
-        "../../../../crates/tracedecay-agent-hosts/src/agents/hermes/templates/skill.md"
-    );
-}
-
 static EMPTY_LCM_DB_TEMPLATE: OnceCell<Vec<u8>> = OnceCell::const_new();
 static EMPTY_GLOBAL_DB_TEMPLATE: OnceCell<Vec<u8>> = OnceCell::const_new();
 static EMPTY_GRAPH_DB_TEMPLATE: OnceCell<Vec<u8>> = OnceCell::const_new();

@@ -15,16 +15,14 @@ pub enum SessionProvider {
     Kiro,
     Kimi,
     OpenCode,
-    Hermes,
     Pi,
 }
 
 impl SessionProvider {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 11] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
-        Self::Hermes,
         Self::Kiro,
         Self::Pi,
         Self::Kimi,
@@ -47,7 +45,6 @@ impl SessionProvider {
             Self::Kiro => "kiro",
             Self::Kimi => "kimi",
             Self::OpenCode => "opencode",
-            Self::Hermes => "hermes",
             Self::Pi => "pi",
         }
     }
@@ -64,7 +61,6 @@ impl SessionProvider {
             "kiro" => Some(Self::Kiro),
             "kimi" => Some(Self::Kimi),
             "opencode" => Some(Self::OpenCode),
-            "hermes" => Some(Self::Hermes),
             "pi" => Some(Self::Pi),
             _ => None,
         }
@@ -78,12 +74,6 @@ impl SessionProvider {
         !matches!(self, Self::Vibe)
     }
 
-    /// Whether this provider's driver scans every destination store in one pass,
-    /// so a per-destination catch-up loop must skip it once user ingestion ran.
-    pub const fn scans_all_destinations(self) -> bool {
-        matches!(self, Self::Hermes)
-    }
-
     /// Whether the production provider driver persists bounded sweep coverage.
     pub const fn writes_typed_history_coverage(self) -> bool {
         matches!(self, Self::Kimi | Self::OpenCode | Self::Pi)
@@ -92,11 +82,11 @@ impl SessionProvider {
 
 pub const MESSAGE_SEARCH_PROVIDER_IDS: &[&str] = &[
     "all", "cursor", "claude", "codex", "vibe", "cline", "roo-code", "kilo", "kiro", "kimi",
-    "opencode", "hermes", "pi",
+    "opencode", "pi",
 ];
 
 pub const EXPECTED_MESSAGE_SEARCH_PROVIDER: &str =
-    "all, cursor, claude, codex, vibe, cline, roo-code, kilo, kiro, kimi, opencode, hermes, or pi";
+    "all, cursor, claude, codex, vibe, cline, roo-code, kilo, kiro, kimi, opencode, or pi";
 
 /// Decodes the workspace path used by Kiro's `workspace-sessions` directory.
 ///
@@ -186,7 +176,7 @@ mod tests {
         assert_eq!(
             ProviderScope::parse_optional(Some("unknown")),
             Err(
-                "unknown session provider 'unknown' (expected all, cursor, claude, codex, vibe, cline, roo-code, kilo, kiro, kimi, opencode, hermes, or pi)"
+                "unknown session provider 'unknown' (expected all, cursor, claude, codex, vibe, cline, roo-code, kilo, kiro, kimi, opencode, or pi)"
                     .to_owned()
             )
         );

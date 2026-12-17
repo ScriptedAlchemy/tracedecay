@@ -13,11 +13,11 @@ use tracedecay_contracts::retained_surfaces::{MessageRelationshipScopeV1, Messag
 pub mod compression;
 pub mod compression_decision;
 pub mod compression_policy;
+pub mod compression_request;
 pub mod contracts;
 pub mod dag;
 pub mod extraction;
 pub mod gc;
-pub mod hermes;
 mod maintenance;
 pub mod payload;
 pub mod query;
@@ -50,7 +50,7 @@ pub const LCM_SCAN_PAGE_ROWS: i64 = 512;
 /// proves such a scan is complete.
 pub const LCM_SCAN_PAGE_MAX_BYTES: i64 = 32 * 1024 * 1024;
 
-pub use hermes::{LcmCompressionRequest, LcmSummarizerMode};
+pub use compression_request::{LcmCompressionRequest, LcmSummarizerMode};
 pub use raw::derived_text_for_index;
 pub use schema::LCM_SCHEMA_VERSION;
 pub use types::{

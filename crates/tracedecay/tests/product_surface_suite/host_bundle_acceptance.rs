@@ -320,7 +320,6 @@ fn component_set_dry_run_ignores_operator_lsp_entries() {
             expected_host: HostKindV1::OpenCode,
             expected_components: default_components(HostKindV1::OpenCode),
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [31; 16],
@@ -421,7 +420,6 @@ fn native_host_evidence_is_embedded_and_covers_every_advertised_native_route() {
         HostKindV1::ClaudeCode,
         HostKindV1::CursorDesktop,
         HostKindV1::Codex,
-        HostKindV1::Hermes,
         HostKindV1::KimiCode,
         HostKindV1::OpenCode,
         HostKindV1::Pi,
@@ -686,9 +684,6 @@ fn embedded_component_sets_complete_lifecycle_for_all_supported_hosts() {
                 expected_host: host,
                 expected_components: expected_components.clone(),
                 explicit_confirmation: true,
-                // Hermes binds exactly one user TraceDecay profile; other hosts
-                // must pass zero (not an ambient profile-discovery mechanism).
-                hermes_profile_bindings: u8::from(host == HostKindV1::Hermes),
                 explicit_adoption: false,
             },
             operation_id: [operation_id; 16],
@@ -914,7 +909,6 @@ fn cursor_core_drift_warns_and_reinstall_converges() {
             expected_host: HostKindV1::CursorDesktop,
             expected_components: vec![HostComponentV1::Core],
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [operation_id; 16],
@@ -1061,18 +1055,6 @@ fn authentic_host_fixtures_use_production_typed_decoders() {
             NativeHostIdentityV1::CursorDesktop,
             include_str!(
                 "../../../../crates/tracedecay-hooks/fixtures/host_events/cursor/after-file-edit.json"
-            ),
-        ),
-        (
-            NativeHostIdentityV1::Hermes,
-            include_str!(
-                "../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/saved-edit.json"
-            ),
-        ),
-        (
-            NativeHostIdentityV1::Hermes,
-            include_str!(
-                "../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/stop.json"
             ),
         ),
         (

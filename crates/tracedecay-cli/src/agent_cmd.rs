@@ -264,14 +264,13 @@ pub(crate) async fn handle_host_lifecycle_command(
     agent: Option<String>,
     operation: HostBundleCliOperation,
     options: crate::cli::HostBundleCliOptions,
-    no_dashboard: bool,
     catalog_profile: Option<CatalogProfileName>,
     automation: Option<CodexAutomationInstall>,
 ) -> tracedecay_domain::errors::Result<HostLifecycleCompletion> {
     validate_codex_automation_flags(agent.as_deref(), automation)?;
     if catalog_profile.is_some()
         && let Some(agent) = agent.as_deref()
-        && matches!(agent, "hermes" | "pi")
+        && agent == "pi"
     {
         return Err(tracedecay_domain::errors::TraceDecayError::Config {
             message: format!(
@@ -328,7 +327,8 @@ pub(crate) async fn handle_host_lifecycle_command(
             user_config
                 .installed_agents
                 .retain(|id| tracedecay_agent_hosts::agents::get_integration(id).is_ok());
-            if user_config.installed_agents.len() != before
+            if !options.dry_run
+                && user_config.installed_agents.len() != before
                 && let Err(err) = user_config.save(profile.data_dir())
             {
                 eprintln!("warning: could not save tracedecay config: {err}");
@@ -383,14 +383,6 @@ pub(crate) async fn handle_host_lifecycle_command(
                 continue;
             }
         }
-        let dashboard = match operation {
-            HostBundleCliOperation::Install => !no_dashboard,
-            // Removal must cover everything an install could have written.
-            HostBundleCliOperation::Uninstall => true,
-            HostBundleCliOperation::Update | HostBundleCliOperation::Repair => {
-                user_config.dashboard_enabled_for_agent(agent_id)
-            }
-        };
         let serve_args = match (operation, &catalog_profile) {
             (HostBundleCliOperation::Install, Some(name)) => Ok(ServeArgs::from(name.clone())),
             _ => saved_serve_args(&user_config, agent_id),
@@ -403,7 +395,7 @@ pub(crate) async fn handle_host_lifecycle_command(
                 &options,
                 &home,
                 &lifecycle_root,
-                &ComponentSetApplyContext::resolved_with(dashboard, serve_args),
+                &ComponentSetApplyContext::resolved_with(serve_args),
             )
         });
         if matches!(result, Ok(HostLifecycleResult::Applied))
@@ -446,9 +438,6 @@ pub(crate) async fn handle_host_lifecycle_command(
                 if !user_config.installed_agents.contains(agent_id) {
                     user_config.installed_agents.push(agent_id.clone());
                 }
-                user_config
-                    .agent_dashboard_enabled
-                    .insert(agent_id.clone(), !no_dashboard);
                 match catalog_profile.as_ref().map(CatalogProfileName::name) {
                     None => {}
                     Some("default") => {
@@ -464,7 +453,6 @@ pub(crate) async fn handle_host_lifecycle_command(
             // Removing one component leaves the rest of the host tracked.
             HostBundleCliOperation::Uninstall if options.component.is_none() => {
                 user_config.installed_agents.retain(|id| id != agent_id);
-                user_config.agent_dashboard_enabled.remove(agent_id);
                 user_config.agent_catalog_profile.remove(agent_id);
             }
             // A detected integration the profile config never tracked (rendered
@@ -658,7 +646,6 @@ fn canonical_host_component_set_with_tracedecay_bin(
         &requested,
         now_unix,
         tracedecay_bin,
-        crate::product_runtime::PRODUCT_FULL_SHA,
         serve_args,
     )
     .map(Some)
@@ -735,9 +722,6 @@ fn component_set_request(
                         .map(|component| component.manifest.component)
                         .collect(),
                     explicit_confirmation,
-                    hermes_profile_bindings: u8::from(
-                        host == tracedecay_agent_hosts::agents::host_bundle::HostKindV1::Hermes,
-                    ),
                     explicit_adoption,
                 },
             operation_id,
@@ -856,13 +840,12 @@ fn preview_canonical_component_set(
 > {
     let request = component_set_request(component_set, operation, options.yes, options.adopt)?;
     let mut registration =
-        CatalogHostComponentRegistrationAuthority::new_with_tracedecay_bin_and_dashboard(
+        CatalogHostComponentRegistrationAuthority::new_with_tracedecay_bin_and_serve_args(
             profile,
             agent_id,
             home,
             request.lifecycle.operation,
             context.tracedecay_bin.clone(),
-            context.dashboard,
             context.serve_args.clone(),
         )?;
     tracedecay_agent_hosts::agents::host_bundle::dry_run_host_component_set_lifecycle_with_lifecycle_root_at(
@@ -877,40 +860,37 @@ fn preview_canonical_component_set(
 }
 
 /// How one component-set lifecycle reaches the outside world: which
-/// `tracedecay` binary the written registrations invoke, and whether the
-/// dashboard component is registered alongside them.
+/// `tracedecay` binary the written registrations invoke, and with which launch
+/// arguments.
 #[derive(Clone, Debug)]
 struct ComponentSetApplyContext {
     tracedecay_bin: String,
-    dashboard: bool,
     serve_args: ServeArgs,
 }
 
 impl ComponentSetApplyContext {
-    /// The production context: the resolved installed binary, dashboard on.
+    /// The production context: the resolved installed binary.
     #[cfg(test)]
     fn resolved() -> Self {
-        Self::resolved_with(true, ServeArgs::default())
+        Self::resolved_with(ServeArgs::default())
     }
 
-    /// The production binary with the dashboard registration and launch args
-    /// decided by the caller, which is what the lifecycle commands pass through
-    /// from `--no-dashboard`, `--catalog-profile`, and the per-agent policies.
-    fn resolved_with(dashboard: bool, serve_args: ServeArgs) -> Self {
+    /// The production binary with launch args decided by the caller, which is
+    /// what the lifecycle commands pass through from `--catalog-profile` and
+    /// the per-agent policies.
+    fn resolved_with(serve_args: ServeArgs) -> Self {
         Self {
             tracedecay_bin: tracedecay_agent_hosts::agents::which_tracedecay()
                 .unwrap_or_else(|| "tracedecay".to_string()),
-            dashboard,
             serve_args,
         }
     }
 
-    /// A pinned fixture binary, dashboard on exactly as in production.
+    /// A pinned fixture binary, exactly as in production.
     #[cfg(test)]
     fn with_tracedecay_bin(tracedecay_bin: &str) -> Self {
         Self {
             tracedecay_bin: tracedecay_bin.to_string(),
-            dashboard: true,
             serve_args: ServeArgs::default(),
         }
     }
@@ -929,10 +909,8 @@ fn apply_canonical_component_set(
 ) -> std::result::Result<HostLifecycleResult, HostLifecycleError> {
     let ComponentSetApplyContext {
         tracedecay_bin,
-        dashboard,
         serve_args,
     } = context;
-    let dashboard = *dashboard;
     let request = component_set_request(
         component_set,
         operation,
@@ -950,13 +928,12 @@ fn apply_canonical_component_set(
             &mut writer,
         );
     let mut registration =
-        CatalogHostComponentRegistrationAuthority::new_with_tracedecay_bin_and_dashboard(
+        CatalogHostComponentRegistrationAuthority::new_with_tracedecay_bin_and_serve_args(
             profile,
             agent_id,
             home,
             request.lifecycle.operation,
             tracedecay_bin.to_string(),
-            dashboard,
             serve_args.clone(),
         )?;
     let preview = transaction
@@ -1105,7 +1082,6 @@ pub(crate) async fn handle_project_local_lifecycle_command(
         profile: profile.clone(),
         tracedecay_bin,
         project_root: Some(project_path.clone()),
-        dashboard: false,
         serve_args: saved_serve_args(&load_host_lifecycle_user_config(profile)?, &agent_id)?,
     };
     // Project-local lifecycle installs the host's default component set:
@@ -1262,18 +1238,13 @@ pub(crate) async fn reinstall_agent_integrations_under_lease(
     lifecycle: &tracedecay_runtime_core::lifecycle_lease::LifecycleLease,
 ) -> tracedecay_domain::errors::Result<HostLifecycleSummary> {
     let _ = lifecycle;
-    reinstall_agent_integrations_with_persisted_dashboard_policies(
-        profile,
-        agent_ids,
-        home,
-        tracedecay_bin,
-    )
-    .await
+    reinstall_agent_integrations_with_persisted_policies(profile, agent_ids, home, tracedecay_bin)
+        .await
 }
 
 /// The tracked-agent repair pass `reinstall` runs, one typed result per
 /// agent so maintenance can continue past a failing host.
-async fn reinstall_agent_integrations_with_persisted_dashboard_policies(
+async fn reinstall_agent_integrations_with_persisted_policies(
     profile: &ProfileRoot,
     agent_ids: &[String],
     home: &Path,
@@ -1308,7 +1279,6 @@ async fn reinstall_agent_integrations_with_persisted_dashboard_policies(
                     &lifecycle_root,
                     &ComponentSetApplyContext {
                         tracedecay_bin: tracedecay_bin.to_string(),
-                        dashboard: user_config.dashboard_enabled_for_agent(id),
                         serve_args,
                     },
                 )
@@ -1333,8 +1303,7 @@ mod tests {
         broker_codex_daemon_automation_project, canonical_host_component_set,
         canonical_host_component_set_with_tracedecay_bin, component_is_not_applicable,
         component_mutation_still_requires_yes, component_set_request,
-        lifecycle_invocation_confirms_plan,
-        reinstall_agent_integrations_with_persisted_dashboard_policies,
+        lifecycle_invocation_confirms_plan, reinstall_agent_integrations_with_persisted_policies,
     };
     #[cfg(unix)]
     use tracedecay_agent_hosts::agents::host_bundle::{
@@ -1406,7 +1375,7 @@ mod tests {
             &super::resolved_lifecycle_root(
                 &tracedecay_runtime_core::config::ProfileRoot::under_home(home),
             ),
-            &ComponentSetApplyContext::resolved_with(true, ServeArgs::default()),
+            &ComponentSetApplyContext::resolved_with(ServeArgs::default()),
         ) {
             Ok(HostLifecycleResult::Applied) => Ok(()),
             Ok(other) => panic!("{agent_id} did not apply its component set: {other:?}"),
@@ -1989,14 +1958,6 @@ mod tests {
         assert_eq!(
             explicit.component_set.components[0].manifest.component,
             tracedecay_agent_hosts::agents::host_bundle::HostComponentV1::ContextMcp
-        );
-        let hermes = canonical_host_component_set("hermes", None, 0)
-            .unwrap()
-            .expect("Hermes has a first-party default Core set");
-        assert_eq!(hermes.component_set.components.len(), 1);
-        assert_eq!(
-            hermes.component_set.components[0].manifest.component,
-            tracedecay_agent_hosts::agents::host_bundle::HostComponentV1::Core
         );
         // Kiro's supported route is its MCP registration alone; the degraded
         // hook route lives in Core and stays out of the default set.
@@ -2636,7 +2597,6 @@ mod tests {
                     home: expected_home.path().to_path_buf(),
                     tracedecay_bin: "tracedecay".to_string(),
                     project_root: None,
-                    dashboard: false,
                     serve_args: Default::default(),
                 },
             )
@@ -2968,7 +2928,7 @@ mod tests {
 
         let mut self_invalidating = Vec::new();
         for agent in [
-            "claude", "codex", "cursor", "hermes", "kimi", "kiro", "opencode", "pi",
+            "claude", "codex", "cursor", "kimi", "kiro", "opencode", "pi",
         ] {
             let home = tempfile::tempdir().unwrap();
             let component_set = canonical_host_component_set(agent, None, 0)
@@ -3077,7 +3037,7 @@ mod tests {
 "#;
         std::fs::write(&installed_path, original).unwrap();
 
-        let results = reinstall_agent_integrations_with_persisted_dashboard_policies(
+        let results = reinstall_agent_integrations_with_persisted_policies(
             profile,
             &["kimi".to_string()],
             home.path(),
@@ -3125,7 +3085,7 @@ mod tests {
         let code_home = home.path().join(".kimi-code");
         let tracedecay_bin = tracedecay_agent_hosts::agents::which_tracedecay()
             .unwrap_or_else(|| "tracedecay".to_string());
-        let deferred = reinstall_agent_integrations_with_persisted_dashboard_policies(
+        let deferred = reinstall_agent_integrations_with_persisted_policies(
             profile,
             &["kimi".to_string()],
             home.path(),
@@ -3166,7 +3126,7 @@ mod tests {
         )
         .unwrap();
 
-        let results = reinstall_agent_integrations_with_persisted_dashboard_policies(
+        let results = reinstall_agent_integrations_with_persisted_policies(
             profile,
             &["kimi".to_string()],
             home.path(),
@@ -3221,7 +3181,7 @@ mod tests {
 
         // A fresh home: the transaction deploys the source, registers the
         // personal marketplace, and drives `codex plugin add` in one pass.
-        let results = reinstall_agent_integrations_with_persisted_dashboard_policies(
+        let results = reinstall_agent_integrations_with_persisted_policies(
             profile,
             &["codex".to_string()],
             home.path(),
@@ -3253,7 +3213,7 @@ mod tests {
             br#"{"name":"tracedecay","version":"stale"}"#,
         )
         .unwrap();
-        let stale = reinstall_agent_integrations_with_persisted_dashboard_policies(
+        let stale = reinstall_agent_integrations_with_persisted_policies(
             profile,
             &["codex".to_string()],
             home.path(),
@@ -3275,7 +3235,7 @@ mod tests {
             &cache_manifest,
         )
         .unwrap();
-        let recovered = reinstall_agent_integrations_with_persisted_dashboard_policies(
+        let recovered = reinstall_agent_integrations_with_persisted_policies(
             profile,
             &["codex".to_string()],
             home.path(),
@@ -3595,37 +3555,5 @@ mod tests {
             std::fs::read(registration_path).unwrap(),
             b"{\"external\":true}"
         );
-    }
-
-    #[test]
-    fn hermes_receiptless_beta_plugin_is_adopted_and_refreshed() {
-        let home = tempfile::tempdir().unwrap();
-        let data_dir = home.path().join(".tracedecay");
-        std::fs::create_dir_all(home.path().join(".hermes/profiles/work")).unwrap();
-
-        run_default_component_set(
-            "hermes",
-            HostBundleCliOperation::Install,
-            home.path(),
-            false,
-        )
-        .unwrap();
-
-        std::fs::remove_dir_all(data_dir.join("host-components")).unwrap();
-        for manifest in [
-            home.path().join(".hermes/plugins/tracedecay/plugin.yaml"),
-            home.path()
-                .join(".hermes/profiles/work/plugins/tracedecay/plugin.yaml"),
-        ] {
-            let contents = std::fs::read_to_string(&manifest).unwrap();
-            std::fs::write(
-                manifest,
-                contents.replace(env!("CARGO_PKG_VERSION"), "0.1.0-beta.33"),
-            )
-            .unwrap();
-        }
-
-        run_default_component_set("hermes", HostBundleCliOperation::Install, home.path(), true)
-            .expect("a receiptless generated Hermes plugin must be adoptable");
     }
 }

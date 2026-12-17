@@ -21,7 +21,7 @@ impl TraceDecay {
     }
 
     /// Filesystem path of the project's tracedecay directory, for display in
-    /// dashboard payloads (mirrors the `path` field of the Hermes plugin API).
+    /// dashboard payloads.
     pub fn dashboard_db_path(&self) -> std::path::PathBuf {
         self.db_path()
     }

@@ -55,7 +55,7 @@ async fn compress_noop_guard_fires_before_auxiliary_summary_request() {
         .lcm_compress(limited_compress_request(
             "cursor",
             "session-1",
-            LcmSummarizerMode::HermesAuxiliary,
+            LcmSummarizerMode::Auxiliary,
             Some(10),
             None,
             None,

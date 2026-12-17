@@ -1031,11 +1031,6 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
             "skill_list",
             json!({"include_body": false}),
         ),
-        (
-            "tracedecay_hermes_skill_bridge",
-            "hermes_bridge",
-            json!({"include_skill_bodies": true}),
-        ),
     ] {
         out.push(ToolGroup {
             tool,

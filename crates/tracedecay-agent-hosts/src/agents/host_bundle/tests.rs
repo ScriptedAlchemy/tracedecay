@@ -193,7 +193,6 @@ fn execution(
             expected_host: host,
             expected_component: HostComponentV1::Core,
             explicit_confirmation: confirmed,
-            hermes_profile_bindings: u8::from(host == HostKindV1::Hermes),
             adopt_receiptless: false,
         },
         operation_id: [operation_id; 16],
@@ -287,7 +286,6 @@ fn component_set_request(
             expected_host: host,
             expected_components: vec![HostComponentV1::Core, HostComponentV1::Agent],
             explicit_confirmation: true,
-            hermes_profile_bindings: u8::from(host == HostKindV1::Hermes),
             explicit_adoption: false,
         },
         operation_id: [operation_id; 16],
@@ -941,73 +939,6 @@ fn corruption_and_external_bundle_paths_are_rejected() {
     );
 }
 
-/// Hermes carries exactly one profile binding and every other host carries
-/// none; the component-set validator and the single-component planner are two
-/// views of that one admission rule.
-#[test]
-fn hermes_profile_binding_admission_is_identical_at_both_entry_points() {
-    for (host, bindings, admitted) in [
-        (HostKindV1::Hermes, 0_u8, false),
-        (HostKindV1::Hermes, 1_u8, true),
-        (HostKindV1::Hermes, 2_u8, false),
-        (HostKindV1::OpenCode, 0_u8, true),
-        (HostKindV1::OpenCode, 1_u8, false),
-    ] {
-        let artifacts = tempfile::tempdir().unwrap();
-        let bundle = manifest(host, b"bundle");
-        let mut request = execution(host, HostBundleLifecycleOpV1::Install, 96, true);
-        request.lifecycle.hermes_profile_bindings = bindings;
-        let previewed = dry_run_host_bundle_lifecycle_with_lifecycle_root_at(
-            artifacts.path(),
-            artifacts.path(),
-            &bundle,
-            &request,
-            &verifier(&bundle),
-            &[],
-        );
-        if admitted {
-            assert!(
-                previewed.is_ok(),
-                "plan must admit {host:?} with {bindings} bindings: {:?}",
-                previewed.err()
-            );
-        } else {
-            assert!(
-                matches!(previewed, Err(HostBundleError::InvalidHermesProfileBinding)),
-                "plan must refuse {host:?} with {bindings} bindings: {:?}",
-                previewed.err()
-            );
-        }
-
-        let root = tempfile::tempdir().unwrap();
-        let mut writer = HostBundleWriterV1::open(root.path()).unwrap();
-        let set = component_set(host, b"core", b"agent");
-        let mut set_request = component_set_request(host, HostBundleLifecycleOpV1::Install, 96);
-        set_request.lifecycle.hermes_profile_bindings = bindings;
-        let set_verifier = ComponentSetVerifier::from_set(&set);
-        let mut registration = ArtifactOnlyTestRegistration;
-        let previewed = HostComponentSetTransactionV1::new(&mut writer).preview(
-            &set,
-            &set_request,
-            &set_verifier,
-            &mut registration,
-        );
-        if admitted {
-            assert!(
-                previewed.is_ok(),
-                "component set must admit {host:?} with {bindings} bindings: {:?}",
-                previewed.err()
-            );
-        } else {
-            assert!(
-                matches!(previewed, Err(HostBundleError::InvalidHermesProfileBinding)),
-                "component set must refuse {host:?} with {bindings} bindings: {:?}",
-                previewed.err()
-            );
-        }
-    }
-}
-
 #[test]
 fn lifecycle_ops_converge_cataloged_pre_receipt_artifacts_only_with_adoption() {
     let bundle = manifest(HostKindV1::KimiCode, b"expected");
@@ -1290,7 +1221,7 @@ fn receiptless_adoption_requires_provenance_or_explicit_authority() {
 fn repair_refuses_a_receiptless_artifact_whose_ownership_marker_does_not_match() {
     let bundle = manifest(HostKindV1::KimiCode, b"current");
     let artifact = &bundle.artifacts[0];
-    let foreign = expected_ownership_marker(HostKindV1::Hermes, HostComponentV1::Core);
+    let foreign = expected_ownership_marker(HostKindV1::Kiro, HostComponentV1::Core);
     assert_ne!(foreign, artifact.ownership_marker);
 
     // A foreign marker on the same deploy path is still a conflict even
@@ -1375,7 +1306,7 @@ fn doctor_discovery_mirrors_the_repair_ownership_boundary() {
         let artifact = &bundle.artifacts[0];
         let owned = Some(artifact.ownership_marker.clone());
         let foreign = Some(expected_ownership_marker(
-            HostKindV1::Hermes,
+            HostKindV1::Kiro,
             HostComponentV1::Core,
         ));
 
@@ -1462,14 +1393,14 @@ fn profile_lifecycle_dry_run_does_not_create_missing_control_root() {
     let artifacts = tempfile::tempdir().unwrap();
     let profile = tempfile::tempdir().unwrap();
     let lifecycle = profile.path().join("host-components");
-    let manifest = manifest(HostKindV1::Hermes, b"first");
+    let manifest = manifest(HostKindV1::OpenCode, b"first");
 
     let preview = dry_run_host_bundle_lifecycle_with_lifecycle_root_at(
         artifacts.path(),
         &lifecycle,
         &manifest,
         &execution(
-            HostKindV1::Hermes,
+            HostKindV1::OpenCode,
             HostBundleLifecycleOpV1::Install,
             10,
             false,
@@ -1487,8 +1418,8 @@ fn profile_lifecycle_dry_run_does_not_create_missing_control_root() {
 fn profile_owned_receipts_enumerate_only_installed_components() {
     let artifacts = tempfile::tempdir().unwrap();
     let lifecycle = tempfile::tempdir().unwrap();
-    let first = manifest(HostKindV1::Hermes, b"first");
-    let second = manifest(HostKindV1::Hermes, b"second");
+    let first = manifest(HostKindV1::OpenCode, b"first");
+    let second = manifest(HostKindV1::OpenCode, b"second");
     let mut writer =
         HostBundleWriterV1::open_with_lifecycle_root(artifacts.path(), lifecycle.path()).unwrap();
 
@@ -1496,7 +1427,7 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
         .execute(
             &first,
             &execution(
-                HostKindV1::Hermes,
+                HostKindV1::OpenCode,
                 HostBundleLifecycleOpV1::Install,
                 11,
                 true,
@@ -1509,7 +1440,7 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
         .execute(
             &second,
             &execution(
-                HostKindV1::Hermes,
+                HostKindV1::OpenCode,
                 HostBundleLifecycleOpV1::Update,
                 12,
                 true,
@@ -1523,7 +1454,7 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
         lifecycle
             .path()
             .join(HOST_BUNDLE_CONTROL_DIR)
-            .join(receipt_file(HostKindV1::Hermes, HostComponentV1::Core))
+            .join(receipt_file(HostKindV1::OpenCode, HostComponentV1::Core))
             .is_file()
     );
     assert!(
@@ -1535,24 +1466,22 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(report.components.len(), 1);
-    // Synthetic fixture bytes are not the verified embedded Hermes catalog
+    // Synthetic fixture bytes are not the verified embedded OpenCode catalog
     // entry, so Doctor surfaces Repairable (catalog drift) even when the
     // registration probe reports Current.
     assert_eq!(
         report.components[0].state,
         HostBundleComponentDoctorStateV1::Repairable
     );
-    assert_eq!(report.components[0].host, Some(HostKindV1::Hermes));
+    assert_eq!(report.components[0].host, Some(HostKindV1::OpenCode));
     assert_eq!(report.components[0].component, Some(HostComponentV1::Core));
     let repairable = inspect_installed_host_bundle_components_at(
         artifacts.path(),
         lifecycle.path(),
         &MissingRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(
@@ -1561,14 +1490,14 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
     );
     assert_eq!(
         repairable.components[0].repair_action,
-        "run `tracedecay install --agent hermes`"
+        "run `tracedecay install --agent opencode`"
     );
 
     writer
         .execute(
             &second,
             &execution(
-                HostKindV1::Hermes,
+                HostKindV1::OpenCode,
                 HostBundleLifecycleOpV1::Uninstall,
                 15,
                 true,
@@ -1581,7 +1510,6 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
         artifacts.path(),
         lifecycle.path(),
         &MissingRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert!(uninstalled.components.is_empty());
@@ -1593,7 +1521,6 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(orphaned.components.len(), 1);
@@ -1601,7 +1528,7 @@ fn profile_owned_receipts_enumerate_only_installed_components() {
         orphaned.components[0].state,
         HostBundleComponentDoctorStateV1::OrphanedRegistration
     );
-    assert_eq!(orphaned.components[0].host, Some(HostKindV1::Hermes));
+    assert_eq!(orphaned.components[0].host, Some(HostKindV1::OpenCode));
     assert!(orphaned.components[0].artifacts.is_empty());
 }
 
@@ -1630,7 +1557,6 @@ fn receipt_doctor_never_treats_unknown_embedded_bundle_as_current() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(
@@ -1666,7 +1592,6 @@ fn receipt_doctor_classifies_missing_conflicting_and_corrupt_components() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(
@@ -1682,7 +1607,6 @@ fn receipt_doctor_classifies_missing_conflicting_and_corrupt_components() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(
@@ -1705,16 +1629,16 @@ fn receipt_doctor_classifies_missing_conflicting_and_corrupt_components() {
     let foreign_receipt = HostBundleInstallReceiptV1 {
         schema_version: HOST_BUNDLE_RECEIPT_SCHEMA_VERSION,
         operation_id: [23; 16],
-        host: HostKindV1::Hermes,
+        host: HostKindV1::Kiro,
         component: HostComponentV1::Core,
         operation: HostBundleLifecycleOpV1::Install,
-        manifest_digest: manifest(HostKindV1::Hermes, b"foreign")
+        manifest_digest: manifest(HostKindV1::Kiro, b"foreign")
             .canonical_digest()
             .unwrap(),
         artifacts: vec![HostBundleReceiptArtifactV1 {
             relative_path: "plugins/tracedecay.json".to_string(),
             artifact_digest: Sha256::digest(b"foreign").into(),
-            ownership_marker: expected_ownership_marker(HostKindV1::Hermes, HostComponentV1::Core),
+            ownership_marker: expected_ownership_marker(HostKindV1::Kiro, HostComponentV1::Core),
         }],
         created_directories: Vec::new(),
         created_config: Vec::new(),
@@ -1722,7 +1646,7 @@ fn receipt_doctor_classifies_missing_conflicting_and_corrupt_components() {
     let foreign_receipt_path = lifecycle
         .path()
         .join(HOST_BUNDLE_CONTROL_DIR)
-        .join(receipt_file(HostKindV1::Hermes, HostComponentV1::Core));
+        .join(receipt_file(HostKindV1::Kiro, HostComponentV1::Core));
     std::fs::write(
         &foreign_receipt_path,
         serde_json::to_vec(&foreign_receipt).unwrap(),
@@ -1732,7 +1656,6 @@ fn receipt_doctor_classifies_missing_conflicting_and_corrupt_components() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert!(
@@ -1754,7 +1677,6 @@ fn receipt_doctor_classifies_missing_conflicting_and_corrupt_components() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(
@@ -1874,7 +1796,6 @@ fn never_activated_interactive_host_component_defers_instead_of_failing() {
         artifacts.path(),
         lifecycle.path(),
         &InteractiveActivationRegistration(HostBundleRegistrationStateV1::Repairable),
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
 
@@ -1914,7 +1835,6 @@ fn partially_materialised_interactive_host_component_still_fails() {
         artifacts.path(),
         lifecycle.path(),
         &InteractiveActivationRegistration(HostBundleRegistrationStateV1::Repairable),
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
 
@@ -1943,7 +1863,6 @@ fn unstaged_interactive_host_component_still_fails() {
         artifacts.path(),
         lifecycle.path(),
         &InteractiveActivationRegistration(HostBundleRegistrationStateV1::Missing),
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
 
@@ -1973,7 +1892,6 @@ fn non_interactive_host_missing_artifacts_still_fail() {
         artifacts.path(),
         lifecycle.path(),
         &NonInteractiveStagedRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
     )
     .unwrap();
 
@@ -2008,13 +1926,9 @@ fn stale_schema_receipts_require_an_adopting_reinstall() {
         writer.load_receipt(HostKindV1::OpenCode, HostComponentV1::Core),
         Err(HostBundleError::ReinstallRequired)
     );
-    let doctor = inspect_installed_host_bundle_components_at(
-        root.path(),
-        root.path(),
-        &CurrentRegistration,
-        crate::agents::TEST_GENERATOR_COMMIT,
-    )
-    .unwrap();
+    let doctor =
+        inspect_installed_host_bundle_components_at(root.path(), root.path(), &CurrentRegistration)
+            .unwrap();
     assert_eq!(
         doctor.components[0].state,
         HostBundleComponentDoctorStateV1::ReinstallRequired

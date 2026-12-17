@@ -63,6 +63,18 @@ fn tracked_agents(cli: &IsolatedCli) -> String {
     fs::read_to_string(cli.profile.join("config.toml")).unwrap()
 }
 
+#[test]
+fn maintenance_preview_preserves_tracking_for_retired_hosts() {
+    let cli = IsolatedCli::new();
+    fs::create_dir_all(&cli.profile).unwrap();
+    let saved = "installed_agents = [\"hermes\"]\n";
+    fs::write(cli.profile.join("config.toml"), saved).unwrap();
+
+    let output = cli.run(&["update-plugin", "--dry-run"]);
+    assert!(stderr(&output).contains("nothing to update"), "{output:?}");
+    assert_eq!(tracked_agents(&cli), saved);
+}
+
 #[cfg(unix)]
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();

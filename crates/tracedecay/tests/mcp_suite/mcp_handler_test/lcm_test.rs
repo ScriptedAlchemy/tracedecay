@@ -35,13 +35,13 @@ async fn lcm_tools_reject_invalid_storage_routing_arguments() {
     for (removed, value, expected) in [
         (
             "storage_scope",
-            json!("hermes_profile"),
+            json!("profile"),
             "storage_scope must be one of",
         ),
         (
-            "hermes_home",
-            json!("/tmp/hermes"),
-            "unknown parameter `hermes_home`",
+            "profile_home",
+            json!("/tmp/profile"),
+            "unknown parameter `profile_home`",
         ),
     ] {
         let mut args = json!({"provider": "cursor"});
@@ -2902,13 +2902,13 @@ async fn lcm_status_over_mcp_counts_the_requested_session() {
     let rejected = handle_real_server_tool_call_raw(
         &server,
         "tracedecay_lcm_status",
-        json!({"hermes_home": "/tmp/not-a-profile"}),
+        json!({"profile_home": "/tmp/not-a-profile"}),
     )
     .await;
     assert_eq!(
         route_refusal(&rejected),
         application_invalid_request_error(
-            "unknown parameter `hermes_home` for `tracedecay_lcm_status`"
+            "unknown parameter `profile_home` for `tracedecay_lcm_status`"
         )
     );
     server.shutdown().await;

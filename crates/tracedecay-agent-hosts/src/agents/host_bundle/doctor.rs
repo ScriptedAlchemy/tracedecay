@@ -163,7 +163,6 @@ pub fn inspect_installed_host_bundle_components_at(
     artifact_root: &Path,
     lifecycle_root: &Path,
     registrations: &impl HostBundleRegistrationInspectorV1,
-    generator_commit: &str,
 ) -> Result<HostBundleDoctorReportV1, HostBundleError> {
     match fs::symlink_metadata(lifecycle_root) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -285,7 +284,6 @@ pub fn inspect_installed_host_bundle_components_at(
             receipt.host,
             receipt.component,
             0,
-            generator_commit,
             &registrations.serve_args(receipt.host),
         )
         .ok()

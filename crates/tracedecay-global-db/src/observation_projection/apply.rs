@@ -769,8 +769,8 @@ pub(super) async fn retire_replaced_codex_output(
 /// The projected rendering is derived state. The canonical origin is captured
 /// once and survives rendering repairs. A projector that owns the output also
 /// owns the row's session, so the row is first moved onto that session.
-/// A Hermes body belongs to the Hermes LCM turn authority: an existing Hermes
-/// row keeps its body and takes only the projection's session columns. Shared
+/// A row stored by the retired Hermes provider keeps its body and takes only
+/// the projection's session columns, so retained history is never rewritten. Shared
 /// with released-rendering convergence, which reaches the same row through a
 /// different admission path and must not write it a second way.
 pub(super) async fn supersede_projected_message(
@@ -802,7 +802,7 @@ pub(super) async fn supersede_projected_message(
                 ],
             )
             .await
-            .map_err(|error| storage("supersede projected Hermes message", error))?;
+            .map_err(|error| storage("supersede retained-provider message", error))?;
         if updated == 1 {
             return Ok(());
         }

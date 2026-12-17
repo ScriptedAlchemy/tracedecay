@@ -111,16 +111,6 @@ const VIBE_CONFIGS: &[(&str, &[u8])] = &[
         b"# Operator instructions\n\nKeep this text.\n",
     ),
 ];
-const HERMES_CONFIGS: &[(&str, &[u8])] = &[
-    (
-        ".hermes/config.yaml",
-        b"theme: dark\nplugins:\n  enabled:\n    - foreign\n",
-    ),
-    (
-        ".hermes/profiles/review/config.yaml",
-        b"theme: light\nplugins:\n  enabled:\n    - foreign\n",
-    ),
-];
 const KIRO_CONFIGS: &[(&str, &[u8])] = &[
     (
         ".kiro/settings/mcp.json",
@@ -207,7 +197,6 @@ fn host_case(host: HostKindV1) -> HostCase {
         HostKindV1::Zed => ZED_CONFIGS,
         HostKindV1::Antigravity => ANTIGRAVITY_CONFIGS,
         HostKindV1::Vibe => VIBE_CONFIGS,
-        HostKindV1::Hermes => HERMES_CONFIGS,
         HostKindV1::Kiro => KIRO_CONFIGS,
         HostKindV1::KimiCode => &[],
         // ChatGPT keeps no config-native registration surface; its staged
@@ -630,22 +619,6 @@ fn native_feedback(case: HostCase) -> Vec<(&'static str, &'static str, Vec<u8>)>
                     .to_vec(),
             )]
         }
-        HostKindV1::Hermes => vec![
-            (
-                "edit",
-                "hook-hermes-terminal-receipt",
-                include_bytes!(
-                    "../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/saved-edit.json"
-                )
-                .to_vec(),
-            ),
-            (
-                "stop",
-                "hook-hermes-terminal-receipt",
-                include_bytes!("../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/stop.json")
-                    .to_vec(),
-            ),
-        ],
         HostKindV1::KimiCode => vec![
             (
                 "edit",
@@ -733,8 +706,7 @@ fn lifecycle_requires_absent_host_binary(host: HostKindV1) -> bool {
 fn production_cli_completes_deterministic_lifecycle_for_config_native_hosts() {
     // The writer-level acceptance suite covers every host. This CLI journey
     // keeps one representative for each distinct lifecycle shape: OpenCode's
-    // config-native bundle, Cline's MCP-only bundle, and Hermes' standalone
-    // core integration.
+    // config-native bundle and Cline's MCP-only bundle.
     for host in [
         HostKindV1::OpenCode,
         HostKindV1::Cline,
@@ -743,7 +715,6 @@ fn production_cli_completes_deterministic_lifecycle_for_config_native_hosts() {
         HostKindV1::Zed,
         HostKindV1::Antigravity,
         HostKindV1::Vibe,
-        HostKindV1::Hermes,
         HostKindV1::Pi,
     ] {
         let case = host_case(host);
@@ -936,245 +907,6 @@ fn production_cli_installs_vibe_project_components_without_touching_siblings() {
     let prompt = fs::read_to_string(&prompt).unwrap();
     assert!(prompt.contains("Keep this text."));
     assert!(prompt.contains("## Prefer tracedecay MCP tools"));
-}
-
-/// `plugin_api.py` loads its embed helpers from the sibling `embed_proxy.py`,
-/// so every install, update, and opt-out must carry or remove the pair.
-#[cfg(unix)]
-#[test]
-fn hermes_dashboard_deploys_embed_helpers_beside_plugin_api() {
-    let cli = IsolatedCli::new();
-    let case = host_case(HostKindV1::Hermes);
-    seed_host(case, &cli);
-    let python = std::env::split_paths(&hermetic_path::<&Path>(&[]))
-        .map(|dir| dir.join("python3"))
-        .find(|candidate| candidate.is_file())
-        .expect("python3 in a system dir");
-    let plugins = [
-        cli.home.path().join(".hermes/plugins/tracedecay"),
-        cli.home
-            .path()
-            .join(".hermes/profiles/review/plugins/tracedecay"),
-    ];
-    let deployed_upstream = |plugin: &Path| {
-        let loader = r#"
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("deployed_embed_proxy", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-print(module.dashboard_upstream("http://127.0.0.1:7341/?token=ab12"))
-"#;
-        let output = Command::new(&python)
-            .args(["-I", "-B", "-c", loader])
-            .arg(plugin.join("dashboard/embed_proxy.py"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}: {}",
-            plugin.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let expected = "('http://127.0.0.1:7341', {'Authorization': 'Basic dHJhY2VkZWNheTphYjEy'})\n";
-
-    assert_success(
-        case.id,
-        "install",
-        cli.run(&["install", "--agent", case.id]),
-    );
-    for plugin in &plugins {
-        assert!(plugin.join("dashboard/plugin_api.py").is_file());
-        assert_eq!(deployed_upstream(plugin), expected);
-    }
-
-    fs::remove_file(plugins[0].join("dashboard/embed_proxy.py")).unwrap();
-    assert_success(case.id, "update", cli.run(&["update-plugin"]));
-    assert_eq!(deployed_upstream(&plugins[0]), expected);
-
-    assert_success(
-        case.id,
-        "install --no-dashboard",
-        cli.run(&["install", "--agent", case.id, "--no-dashboard"]),
-    );
-    for plugin in &plugins {
-        assert!(plugin.join("plugin.yaml").is_file());
-        assert!(!plugin.join("dashboard").exists(), "{}", plugin.display());
-    }
-}
-
-/// Hermes imports the deployed plugin package and dashboard `plugin_api.py`
-/// with bytecode caching on, so `__pycache__` appears beside them; opt-out and
-/// uninstall must still remove the generated directories.
-#[cfg(unix)]
-#[test]
-fn hermes_opt_out_and_uninstall_remove_plugin_after_python_imported_it() {
-    let cli = IsolatedCli::new();
-    let case = host_case(HostKindV1::Hermes);
-    seed_host(case, &cli);
-    let python = std::env::split_paths(&hermetic_path::<&Path>(&[]))
-        .map(|dir| dir.join("python3"))
-        .find(|candidate| candidate.is_file())
-        .expect("python3 in a system dir");
-    let plugin = cli.home.path().join(".hermes/plugins/tracedecay");
-    let cached_modules = |dir: &Path| -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir.join("__pycache__"))
-            .unwrap()
-            .map(|entry| {
-                let name = entry.unwrap().file_name().into_string().unwrap();
-                name.split('.').next().unwrap().to_string()
-            })
-            .collect();
-        names.sort();
-        names
-    };
-
-    assert_success(
-        case.id,
-        "install",
-        cli.run(&["install", "--agent", case.id]),
-    );
-    let hermes_loader = r#"
-import sys
-# Apple Python redirects bytecode into a platform cache by default. Exercise
-# plugin-local caches explicitly: those are the artifacts uninstall must remove.
-sys.pycache_prefix = None
-sys.dont_write_bytecode = False
-import importlib, importlib.util, types
-from pathlib import Path
-plugin = Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location(
-    "tracedecay_plugin", plugin / "__init__.py", submodule_search_locations=[str(plugin)]
-)
-package = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = package
-spec.loader.exec_module(package)
-importlib.import_module("tracedecay_plugin.cli")
-
-class Router:
-    def __getattr__(self, name):
-        return lambda *args, **kwargs: (lambda handler: handler)
-
-fastapi = types.ModuleType("fastapi")
-fastapi.APIRouter, fastapi.HTTPException, fastapi.Request = Router, Exception, object
-concurrency = types.ModuleType("fastapi.concurrency")
-concurrency.run_in_threadpool = None
-responses = types.ModuleType("fastapi.responses")
-responses.JSONResponse = responses.Response = responses.StreamingResponse = object
-sys.modules.update(
-    {"fastapi": fastapi, "fastapi.concurrency": concurrency, "fastapi.responses": responses}
-)
-spec = importlib.util.spec_from_file_location("tracedecay_api", plugin / "dashboard/plugin_api.py")
-spec.loader.exec_module(importlib.util.module_from_spec(spec))
-"#;
-    let output = Command::new(&python)
-        .args(["-I", "-c", hermes_loader])
-        .arg(&plugin)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        cached_modules(&plugin),
-        ["__init__", "cli", "schemas", "tools"]
-    );
-    assert_eq!(
-        cached_modules(&plugin.join("dashboard")),
-        ["embed_proxy", "plugin_api"]
-    );
-
-    assert_success(
-        case.id,
-        "install --no-dashboard",
-        cli.run(&["install", "--agent", case.id, "--no-dashboard"]),
-    );
-    assert!(plugin.join("plugin.yaml").is_file());
-    assert!(
-        !plugin.join("dashboard").exists(),
-        "opt-out left {:?}",
-        fs::read_dir(plugin.join("dashboard")).map(|entries| entries
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>())
-    );
-
-    assert_success(
-        case.id,
-        "uninstall",
-        cli.run(&["uninstall", "--agent", case.id]),
-    );
-    assert!(
-        !plugin.exists(),
-        "uninstall left {:?}",
-        fs::read_dir(&plugin).map(|entries| entries
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>())
-    );
-}
-
-#[test]
-fn hermes_dashboard_opt_out_survives_install_update_and_reinstall() {
-    let cli = IsolatedCli::new();
-    let case = host_case(HostKindV1::Hermes);
-    seed_host(case, &cli);
-
-    let bin_literal = serde_json::to_string(&cli.installed_bin()).unwrap();
-    let assert_dashboard_absent = || {
-        for plugin in [
-            cli.home.path().join(".hermes/plugins/tracedecay"),
-            cli.home
-                .path()
-                .join(".hermes/profiles/review/plugins/tracedecay"),
-        ] {
-            let manifest = fs::read_to_string(plugin.join("plugin.yaml")).unwrap();
-            assert!(
-                manifest.starts_with("name: tracedecay\nkind: standalone\n"),
-                "{}: {manifest}",
-                plugin.display()
-            );
-            let tools = fs::read_to_string(plugin.join("tools.py")).unwrap();
-            assert!(
-                tools.contains(&format!(
-                    r#"TRACEDECAY_BIN = os.environ.get("TRACEDECAY_BIN") or {bin_literal}"#
-                )),
-                "{}: tools.py must invoke the installed binary",
-                plugin.display()
-            );
-            let skill = fs::read_to_string(plugin.join("skills/tracedecay/SKILL.md")).unwrap();
-            assert!(skill.starts_with("---\nname: tracedecay\n"), "{skill}");
-            assert!(!plugin.join("dashboard/manifest.json").exists());
-            assert!(!plugin.join("dashboard/plugin_api.py").exists());
-            assert!(!plugin.join("dashboard/embed_proxy.py").exists());
-            assert!(!plugin.join("dashboard/dist/index.js").exists());
-        }
-        let config: toml::Value =
-            toml::from_str(&fs::read_to_string(cli.profile.join("config.toml")).unwrap()).unwrap();
-        assert_eq!(
-            config["agent_dashboard_enabled"]["hermes"].as_bool(),
-            Some(false),
-            "the opt-out must persist: {config}"
-        );
-    };
-
-    assert_success(
-        case.id,
-        "install --no-dashboard",
-        cli.run(&["install", "--agent", case.id, "--no-dashboard"]),
-    );
-    assert_dashboard_absent();
-    assert_success(
-        case.id,
-        "reinstall preflight",
-        cli.run(&["reinstall", "--dry-run"]),
-    );
-    assert_dashboard_absent();
-    assert_success(case.id, "update", cli.run(&["update-plugin"]));
-    assert_dashboard_absent();
-    assert_success(case.id, "reinstall", cli.run(&["reinstall"]));
-    assert_dashboard_absent();
 }
 
 /// Codex activation is part of the component transaction: without its CLI

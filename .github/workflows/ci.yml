@@ -349,9 +349,6 @@ jobs:
       - name: Test the ranked-tail trim replay against the Rust rule cases
         run: bazel run //scripts:test-measure-ranked-tail-trim.py
 
-      - name: Test the Hermes dashboard embed helpers
-        run: python3 -m unittest discover -s dashboard/hermes-wrapper -p 'test_*.py'
-
       - name: Check superseded Actions cache selection and Rust cache lineage
         run: |
           python3 scripts/test-prune-superseded-actions-caches.py
@@ -1138,58 +1135,6 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
-
-  hermes-integration:
-    name: Hermes integration (stock)
-    needs: debug-cli
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_hosts }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # Stock (upstream) Hermes pin. The generated plugin must keep working
-      # against this exact upstream commit. Bump deliberately after rerunning
-      # scripts/hermes_stock_integration.sh against the new ref locally.
-      HERMES_UPSTREAM_REPO: https://github.com/NousResearch/hermes-agent.git
-      HERMES_UPSTREAM_REF: 3ef6bbd201263d354fd83ec55b3c306ded2eb72a
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Fetch the debug CLI built once for this run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: debug-tracedecay-cli
-          path: target/debug
-      - name: Restore the executable bit the artifact store drops
-        run: chmod +x target/debug/tracedecay
-
-      - name: Clone stock Hermes at pinned ref
-        run: |
-          set -euo pipefail
-          git init -q "$RUNNER_TEMP/hermes-upstream"
-          git -C "$RUNNER_TEMP/hermes-upstream" remote add origin "$HERMES_UPSTREAM_REPO"
-          git -C "$RUNNER_TEMP/hermes-upstream" fetch --depth 1 origin "$HERMES_UPSTREAM_REF"
-          git -C "$RUNNER_TEMP/hermes-upstream" checkout --detach FETCH_HEAD
-
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: ${{ runner.temp }}/hermes-upstream/uv.lock
-          cache-suffix: hermes-${{ env.HERMES_UPSTREAM_REF }}
-
-      - name: Run generated-plugin unit checks (no Hermes required)
-        env:
-          TRACEDECAY_BIN: ${{ github.workspace }}/target/debug/tracedecay
-        run: uv run --no-project --with PyYAML==6.0.3 python scripts/hermes_plugin_unit_check.py
-
-      - name: Set up stock Hermes environment
-        working-directory: ${{ runner.temp }}/hermes-upstream
-        run: uv sync --frozen --no-dev
-
-      - name: Run stock Hermes integration checks
-        env:
-          TRACEDECAY_BIN: ${{ github.workspace }}/target/debug/tracedecay
-          HERMES_UPSTREAM_DIR: ${{ runner.temp }}/hermes-upstream
-        run: scripts/hermes_stock_integration.sh
 
   host-stock-integration:
     name: Claude Code + OpenCode integration (stock)

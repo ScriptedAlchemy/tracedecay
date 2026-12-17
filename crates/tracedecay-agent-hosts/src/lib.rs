@@ -20,9 +20,8 @@
 //! ## Packaging
 //!
 //! `publish = false`. Several `include_str!`/`include_bytes!` sites (plugin
-//! bundle generation, the Hermes dashboard wrapper, packaged-host-event and
-//! transcript-golden fixtures) reach up through `../../../../…` into
-//! repository-root `plugin/`, `dashboard/hermes-wrapper/`, and
+//! bundle generation, packaged-host-event and transcript-golden fixtures)
+//! reach up through `../../../../…` into repository-root `plugin/` and
 //! `tests/fixtures/`, outside this crate's package root. `cargo package
 //! --list` succeeds because it only enumerates this crate's own tracked
 //! files; a real standalone package build would still fail to resolve those

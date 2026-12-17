@@ -535,7 +535,7 @@ fn user_storage_scope_dispatch_never_invents_a_project_from_cwd() {
         None,
         "tracedecay_lcm_status",
         &mut json!({
-            "provider": "hermes",
+            "provider": "claude",
             "storage_scope": "user",
         }),
     );
@@ -925,7 +925,7 @@ fn args_payload_optional_null_is_absent() {
         &d,
         &[
             "--args".to_string(),
-            r#"{"provider":"hermes","session_id":"s1","prompt":"what changed?","query":null}"#
+            r#"{"provider":"claude","session_id":"s1","prompt":"what changed?","query":null}"#
                 .to_string(),
         ],
     )
@@ -935,8 +935,9 @@ fn args_payload_optional_null_is_absent() {
 
 #[test]
 fn dispatch_routing_keys_bypass_unknown_key_gate() {
-    // LCM response handles can target a separate live project, and Hermes
-    // may forward cwd; these must keep flowing through the gate.
+    // LCM response handles can target a separate live project, and
+    // integration layers may forward cwd; these must keep flowing through the
+    // gate.
     let d = def("fact_store_list");
     let parsed = parse_invocation(
         &d,

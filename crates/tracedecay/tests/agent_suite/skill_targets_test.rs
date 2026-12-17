@@ -837,44 +837,6 @@ command = "other"
     }
 }
 
-#[tokio::test]
-async fn hermes_target_uses_native_plugin_overlay() {
-    let temp = tempdir();
-    let profile_root = temp.path().join("profile");
-    let prompt_path = temp.path().join("HERMES.md");
-    let plugin_root = temp.path().join("plugin");
-
-    create_managed_skill(&profile_root, draft("repo-hygiene", "Repository hygiene"))
-        .await
-        .unwrap();
-
-    let err = export_prompt_skill_index(
-        &host_io(),
-        &profile_root,
-        SkillInstallTarget::Hermes,
-        &prompt_path,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("Hermes owns profile skills"));
-    assert!(!prompt_path.exists());
-
-    let summary = install_managed_skills(
-        &host_io(),
-        &profile_root,
-        SkillInstallTarget::Hermes,
-        &plugin_root,
-    )
-    .unwrap();
-    assert_eq!(summary.exported_count, 1);
-    assert_eq!(summary.exported[0].id, "repo-hygiene");
-    assert!(
-        plugin_root
-            .join("skills/agent-managed/repo-hygiene/SKILL.md")
-            .is_file()
-    );
-}
-
 /// A lifecycle pass must converge a host prompt index against the store.
 ///
 /// Reconciling only the materialized `SKILL.md` files left the index writing

@@ -1,6 +1,5 @@
-//! The graph-tool owner's automation-ledger, managed-skill, Hermes-inventory
-//! and analytics reads, computed under the authorities the serving MCP server
-//! admitted.
+//! The graph-tool owner's automation-ledger, managed-skill and analytics
+//! reads, computed under the authorities the serving MCP server admitted.
 
 use serde_json::Value;
 use tracedecay_automation_runtime::automation::registered_run_store::RegisteredAutomationRunStore;
@@ -13,7 +12,7 @@ use tracedecay_mcp::handlers::automation_runs::{
     compute_run_artifact_view, compute_run_list, compute_run_view,
 };
 use tracedecay_mcp::handlers::skills::{
-    SkillReadAuthority, compute_hermes_skill_bridge, compute_skill_list, compute_skill_view,
+    SkillReadAuthority, compute_skill_list, compute_skill_view,
 };
 use tracedecay_mcp::handlers::unknown_tool_error;
 use tracedecay_project::project::TraceDecay;
@@ -22,8 +21,8 @@ use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
 use super::ToolCallRegistryOptions;
 
-/// Operations the owner answers from the ledger, the profile skill store, the
-/// Hermes install or the analytics stores instead of the code graph.
+/// Operations the owner answers from the ledger, the profile skill store or
+/// the analytics stores instead of the code graph.
 pub(super) fn is_automation_read(operation: ApplicationSurfaceOperation) -> bool {
     matches!(
         operation,
@@ -32,7 +31,6 @@ pub(super) fn is_automation_read(operation: ApplicationSurfaceOperation) -> bool
             | ApplicationSurfaceOperation::AutomationRunArtifactView
             | ApplicationSurfaceOperation::SkillList
             | ApplicationSurfaceOperation::SkillView
-            | ApplicationSurfaceOperation::HermesSkillBridge
             | ApplicationSurfaceOperation::Analytics
     )
 }
@@ -102,9 +100,6 @@ pub(super) async fn compute_automation_read(
         }
         ApplicationSurfaceOperation::SkillList => compute_skill_list(&skills, args).await,
         ApplicationSurfaceOperation::SkillView => compute_skill_view(&skills, args).await,
-        ApplicationSurfaceOperation::HermesSkillBridge => {
-            compute_hermes_skill_bridge(options.profile.and_then(ProfileRoot::home), args)
-        }
         ApplicationSurfaceOperation::Analytics => {
             let (deadline, cancellation) = admitted_control(options, "analytics")?;
             compute_analytics(

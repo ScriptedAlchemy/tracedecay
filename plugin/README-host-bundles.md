@@ -52,7 +52,7 @@ uses its JSON or TOML library to preserve unrelated host configuration.
   ChatGPT cloud reachability (Secure MCP Tunnel or a hosted HTTPS
   deployment) is a documented prerequisite, not a verified route; see
   `plugin/chatgpt-extension/README.md`.
-- **Cursor cloud, Codex, Hermes, and Kiro:** only their evidenced hook, MCP,
+- **Cursor cloud, Codex, and Kiro:** only their evidenced hook, MCP,
   and CLI routes are declared. Missing LSP/native-diagnostics APIs stay typed
   unavailable.
 - **Cline:** the lifecycle owns only `mcpServers.tracedecay` in the user MCP

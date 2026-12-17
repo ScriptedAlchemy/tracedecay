@@ -403,7 +403,7 @@ impl CompressionPublish {
                 )
             }));
         if !unchanged {
-            self.summarizer = CompressionSummarizerAdapter::HermesAuxiliary;
+            self.summarizer = CompressionSummarizerAdapter::Auxiliary;
         }
     }
 }
@@ -887,7 +887,7 @@ fn auxiliary_summary_response(
 
     Some(compression_response(
         NEEDS_SUMMARY_STATUS,
-        "hermes_auxiliary_not_available",
+        "auxiliary_summarizer_not_available",
         Vec::new(),
         replay_messages,
         context.existing_frontier.clone(),

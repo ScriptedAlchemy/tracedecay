@@ -1,5 +1,5 @@
 use tracedecay_domain::errors::TraceDecayError;
-use tracedecay_sessions::admission::{HostAdmissionOutcome, HostAdmissionStatus};
+use tracedecay_sessions::admission::HostAdmissionStatus;
 use tracedecay_sessions::runtime::hosts::claude_observation::ClaudeObservationIngestError;
 
 /// Builds a hook-runtime error that carries the admission status its authority
@@ -53,15 +53,6 @@ pub fn map_claude_observation_ingest_error(
         failure.reason_code,
         failure.retryable,
         error.to_string(),
-    )
-}
-
-pub fn map_host_admission_outcome(outcome: &HostAdmissionOutcome) -> TraceDecayError {
-    hook_admission_error(
-        outcome.status,
-        outcome.reason_code.unwrap_or("canonical_admission_failed"),
-        outcome.retryable,
-        "projectless Hermes receipt host admission failed",
     )
 }
 

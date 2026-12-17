@@ -55,7 +55,6 @@ fn install_droid(home: &Path) -> Result<(), HostBundleError> {
             expected_host: HostKindV1::FactoryDroid,
             expected_components: vec![HostComponentV1::ContextMcp],
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [7; 16],

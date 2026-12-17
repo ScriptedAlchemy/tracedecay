@@ -1,12 +1,9 @@
-//! Read-only managed-skill and Hermes-inventory reads.
+//! Read-only managed-skill reads.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tracedecay_automation_runtime::automation::hermes_skill_bridge::{
-    HermesSkillBridgeOptions, load_standard_hermes_skill_bridge,
-};
 use tracedecay_automation_runtime::automation::managed_skills::{
     ManagedSkill, list_managed_skills, load_managed_skill,
 };
@@ -17,9 +14,8 @@ use tracedecay_automation_runtime::automation::skill_usage::{
 };
 use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1};
 use tracedecay_contracts::retrieval::{
-    AutomationReadStatusV1, HermesSkillBridgeResultV1, HermesSkillBridgeSurfaceRequestV1,
-    SkillListEntryV1, SkillListResultV1, SkillListSurfaceRequestV1, SkillSupportFileSummaryV1,
-    SkillViewResultV1, SkillViewSurfaceRequestV1,
+    AutomationReadStatusV1, SkillListEntryV1, SkillListResultV1, SkillListSurfaceRequestV1,
+    SkillSupportFileSummaryV1, SkillViewResultV1, SkillViewSurfaceRequestV1,
 };
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::RegisteredGlobalDb;
@@ -193,29 +189,6 @@ pub async fn compute_skill_view(
             improvement_recommendation,
             support_files_included: request.include_support_files,
             support_file_summaries,
-        })),
-        Vec::new(),
-    ))
-}
-
-#[tracing::instrument(name = "mcp.automation.hermes_bridge.total", level = "trace", skip_all)]
-pub fn compute_hermes_skill_bridge(
-    user_home: Option<&Path>,
-    args: &Value,
-) -> Result<GraphToolCompletionV1> {
-    let request: HermesSkillBridgeSurfaceRequestV1 =
-        decode_primitive_request(args, "tracedecay_hermes_skill_bridge")?;
-    let bridge = load_standard_hermes_skill_bridge(
-        user_home,
-        HermesSkillBridgeOptions {
-            include_skill_bodies: request.include_skill_bodies,
-            include_pending_payloads: request.include_pending_payloads,
-        },
-    )?;
-    Ok(graph_tool_completion(
-        GraphToolResultV1::HermesSkillBridge(Box::new(HermesSkillBridgeResultV1 {
-            status: AutomationReadStatusV1::Ok,
-            bridge,
         })),
         Vec::new(),
     ))

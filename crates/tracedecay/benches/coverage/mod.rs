@@ -273,15 +273,6 @@ pub(crate) fn seed_transcripts(isolation_root: &Path, repos: &[(String, std::pat
         return;
     };
     for (name, dir) in repos {
-        if crate::repos::small_fixture_enabled() {
-            let skill = home.join(".hermes/skills/fixture-inventory/SKILL.md");
-            let seeded = skill.parent().ok_or_else(|| std::io::Error::other("Hermes fixture has no parent"))
-                .and_then(std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&skill, "---\nname: fixture-inventory\ndescription: Inspect the isolated runtime fixture.\n---\nRead the fixture catalog before editing it.\n"));
-            if let Err(error) = seeded {
-                eprintln!("[bench] Hermes skill fixture: {error}");
-            }
-        }
         if crate::repos::small_fixture_enabled()
             && let Err(error) =
                 session::seed_host_workflow(&home, dir, session::WORKFLOW_SESSION_ID)

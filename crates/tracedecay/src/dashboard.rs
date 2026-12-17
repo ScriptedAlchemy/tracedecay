@@ -197,7 +197,7 @@ pub async fn dashboard_configuration_authorities_for_test(
 /// Composes the daemon-owned LCM read authority over the fixture's
 /// registered project-sessions store, the same `DashboardLcmReadAdapter`
 /// over the daemon session retrieval service that the MCP dashboard
-/// composition mounts in production. Without it every `hermes-lcm` and
+/// composition mounts in production. Without it every LCM and
 /// explorer session read answers `lcm_daemon_authority_unavailable`.
 #[cfg(feature = "test-transport")]
 #[doc(hidden)]
