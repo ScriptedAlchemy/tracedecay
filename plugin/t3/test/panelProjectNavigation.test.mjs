@@ -49,11 +49,14 @@ async function load() {
     for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey }] = await Promise.all([
+    const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
+      { ProjectNavigation, useProjectTravel }, { useRegionWalk }] = await Promise.all([
       import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'),
-      import('../src/client.tsx'), import('../src/backgroundConsumerSearch.ts'),
+      import('../src/client.tsx'), import('../src/backgroundConsumerSearch.ts'), import('../src/ProjectNavigation.tsx'),
+      import('../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'),
     ]);
-    return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom };
+    return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
+      ProjectNavigation, useProjectTravel, useRegionWalk };
   })();
   return loaded;
 }
@@ -249,6 +252,58 @@ test('restoring the same controller after removal permits a fresh visit and igno
     assert.equal(panel.selector().disabled, false);
     assert.doesNotMatch(panel.container.textContent, /Opening project|could not open/);
     assert.equal(panel.calls.length, 1, 'Restoring navigation does not restart the current project read');
+  });
+
+test('a destination replaced under the same ID and title withdraws its streets and rooms before another read',
+  { skip, timeout: 30000 }, async t => {
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk } = await load();
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const entries = [{ path: 'src/index.ts', folder: false, files: 1, changed: 0, extension: '.ts' }];
+    const survey = { checkoutId: 'beta-tree', branch: 'main', head: 'head', baseline: null, shallow: false, count: 1,
+      total: 1, partial: false, observedAt: 1, tips: [], largest: [], changes: [], entries };
+    const reads = [];
+    const host = destinations([
+      { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-1' },
+    ]);
+    host.navigation.readProject = async (_identity, operation, _input, options) => {
+      reads.push([operation.localId, options.scope.projectId]);
+      return operation.localId === 'project-map' ? { ok: true, value: survey } : forbidden;
+    };
+    let region;
+    function Region() {
+      region = useRegionWalk('scope', useProjectTravel(), 1);
+      return null;
+    }
+    const container = document.createElement('div');
+    const view = createRoot(container);
+    t.after(() => act(() => view.unmount()));
+    await act(() => view.render(createElement(ProjectNavigation, {
+      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
+    }, createElement(Region))));
+    const visit = () => act(() => region.enter({ id: 'beta', label: 'Visited', group: origin.environmentId }));
+    const doors = () => region.sites.filter(site => site.region?.project.id === 'beta').length;
+    const rooms = () => [...region.directories.values()].filter(door => door.site.region?.project.id === 'beta' && door.read).length;
+    await visit();
+    assert.equal(doors(), 1);
+    assert.equal(rooms(), 1);
+    const visited = reads.length;
+
+    await act(() => host.update([
+      { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-1' },
+    ]));
+    assert.equal(doors(), 1, 'A republished snapshot with the same incarnation keeps the visited street');
+    assert.equal(rooms(), 1, 'A republished snapshot with the same incarnation keeps the open room');
+
+    await act(() => host.update([
+      { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-2' },
+    ]));
+    assert.equal(doors(), 0, 'The replaced root leaves no streets under the same ID and title');
+    assert.equal(rooms(), 0, 'The replaced root leaves no open room reader');
+    assert.equal(reads.length, visited, 'Withdrawal happens before any further destination read');
+    await visit();
+    assert.equal(doors(), 1);
+    assert.deepEqual(reads.at(-2), ['project-map', 'beta']);
   });
 
 test('a selected decision can travel without forwarding its thread, result or source actions',

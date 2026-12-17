@@ -361,7 +361,8 @@ export function actorOmissions(coverage: Squad['coverage']): string {
   return coverage.omittedActors === undefined ? 'Omitted: unknown' : coverage.omittedActors + ' omitted';
 }
 
-export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string };
+// The host's opaque generation changes when a project ID gets a new root or incarnation.
+export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
 export interface ProjectTravel {
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
   readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
