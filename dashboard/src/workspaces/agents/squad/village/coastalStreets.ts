@@ -263,6 +263,9 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     homes.clear();
   }
   const plots = new Map<string, DistrictSite>();
+  const mountRadius = 23, retentionRadius = 31, overviewPadding = 5;
+  const rowOf = (z: number) => Math.floor(z / mountRadius);
+  const rows = new Map<number, DistrictSite[]>();
   let signs = new Map<string, string>();
   const ground = streetTerrain(scene, seed, paving);
   let pipes: T.Group | undefined;
@@ -292,6 +295,13 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           if (!site.facade || !sites.some(s => !s.facade && s.x === site.x && s.z === site.z))
             plots.set(site.key, site);
           lanes.set(site.lane, Math.min(lanes.get(site.lane) ?? 0, site.x));
+        }
+        rows.clear();
+        for (const site of plots.values()) {
+          const row = rowOf(site.z);
+          const occupants = rows.get(row) ?? [];
+          occupants.push(site);
+          rows.set(row, occupants);
         }
         signs = streetSigns(plots.values());
         // Opening a folder appends real doors to the same street. Keep the
@@ -330,32 +340,39 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       let changed = ground.focus(at.z, overview);
       const cell = [Math.round(at.x / 2), Math.round(at.z / 2),
         overview?.center.x, overview?.center.z, overview?.radius].join(',');
-      if (visible !== cell) {
+      if (visible !== cell || focus !== path) {
         visible = cell;
-        for (const site of plots.values()) {
-          if (site.facade && path !== site.key && !homes.has(site.key)) continue;
-          const model = homes.get(site.key);
-          const range = Math.hypot(at.x - site.x, at.z - site.z);
-          const mapped = overview && Math.hypot(overview.center.x - site.x, overview.center.z - site.z) <= overview.radius + 5;
-          if ((range < 23 || mapped) && !model) {
-            const home = parcel(scene, site, seed, signs.get(site.key));
-            homes.set(site.key, home);
-            if (facades) home.furnish(facades);
-            else if (!loading) void load();
-            changed = true;
-          } else if (model && range > 31 && !mapped) {
-            model.close();
-            homes.delete(site.key);
-            changed = true;
+        const mapped = (site: DistrictSite) => !!overview &&
+          Math.hypot(overview.center.x - site.x, overview.center.z - site.z) <= overview.radius + overviewPadding;
+        for (const [key, model] of homes) {
+          const site = model.site;
+          if ((!site.facade || path === key) &&
+              (Math.hypot(at.x - site.x, at.z - site.z) <= retentionRadius || mapped(site))) continue;
+          model.close();
+          homes.delete(key);
+          changed = true;
+        }
+        const admit = (from: number, to: number) => {
+          for (let row = rowOf(from); row <= rowOf(to); row++) {
+            for (const site of rows.get(row) ?? []) {
+              if (homes.has(site.key) || site.facade && path !== site.key) continue;
+              if (Math.hypot(at.x - site.x, at.z - site.z) >= mountRadius && !mapped(site)) continue;
+              const home = parcel(scene, site, seed, signs.get(site.key));
+              homes.set(site.key, home);
+              if (facades) home.furnish(facades);
+              else if (!loading) void load();
+              changed = true;
+            }
           }
+        };
+        admit(at.z - mountRadius, at.z + mountRadius);
+        if (overview) {
+          const radius = overview.radius + overviewPadding;
+          admit(overview.center.z - radius, overview.center.z + radius);
         }
       }
       if (focus !== path || surveyView !== !!overview || (pipes && (changed || !focus))) {
         surveyView = !!overview;
-        if (plots.get(focus)?.facade) {
-          homes.get(focus)?.close();
-          homes.delete(focus);
-        }
         focus = path;
         if (pipes) dispose(pipes);
         const source = plots.get(path)?.entry?.path;
