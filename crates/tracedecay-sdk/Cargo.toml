@@ -10,16 +10,7 @@ readme = "README.md"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
 [features]
-default = []
 remote-brain = ["tracedecay-contracts/remote-brain"]
-
-[package.metadata.bazel.test_features.remote_client_proxy]
-default-features = false
-features = ["remote-brain"]
-
-[package.metadata.bazel.test_features.sdk_suite]
-default-features = false
-features = ["remote-brain"]
 
 [lib]
 doctest = false
@@ -27,11 +18,6 @@ doctest = false
 [[test]]
 name = "remote_client_proxy"
 path = "tests/remote_client_proxy.rs"
-required-features = ["remote-brain"]
-
-[[test]]
-name = "sdk_suite"
-path = "tests/sdk_suite/main.rs"
 required-features = ["remote-brain"]
 
 [dependencies]
