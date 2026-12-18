@@ -1,16 +1,17 @@
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import {
-  AutomationConfig, SummaryGenerator, type AutomationError, type GenerationFailure, type SummaryClaim,
+  AutomationConfig, dispatchStatus, SummaryGenerator, type AutomationError, type GenerationFailure, type SummaryClaim,
   type SummaryOutcome,
 } from './contracts.ts';
-import { SummaryQueue } from './summaryQueue.ts';
+import { consentWithdrawn, SummaryQueue } from './summaryQueue.ts';
 
 export const retryDelayMs = (failures: number) =>
   Math.min(3_600_000, 30_000 * 2 ** Math.max(0, failures - 1));
 
 function failedGeneration(failure: GenerationFailure, failureCount: number, nowMs: number): SummaryOutcome {
-  const { code, sent, retryable } = failure;
+  const { code, retryable } = failure;
+  const sent = dispatchStatus(failure);
   if (sent === 'unknown') return { state: 'uncertain', code };
   const billing = sent === 'yes' ? 'charged' : 'none';
   if (!retryable) return { state: 'permanent', code, billing };
@@ -45,7 +46,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       const key = { provider: claim.provider, sessionId: claim.sessionId };
       const consent = yield* restore(Effect.suspend(() => config.summaryConsent(key)));
       if (!consent) {
-        return yield* settle(claim, { state: 'unavailable', code: 'consent-withdrawn', billing: 'none' });
+        return yield* settle(claim, { state: 'unavailable', code: consentWithdrawn, billing: 'none' });
       }
 
       // An opt-out or billing change during the pass applies to the next paid request, not the next pass.

@@ -121,6 +121,8 @@ export const SummaryEntry = Schema.Struct({
   failureCount: Schema.Int,
   nextAttemptAtMs: Schema.Int,
   billing: Billing,
+  /** When an operator last accepted an uncertain charge for this session; survives restarts. */
+  acknowledgedAtMs: Schema.NullOr(Schema.Int),
 });
 export type SummaryEntry = typeof SummaryEntry.Type;
 
@@ -135,12 +137,19 @@ export type SummaryOutcome =
   | { readonly state: 'unavailable' | 'permanent'; readonly billing: Billing; readonly code: string }
   | { readonly state: 'uncertain'; readonly code: string };
 
-/** A generation attempt that did not produce content. `sent` records whether the paid provider may have accepted it. */
+/**
+ * A generation attempt that did not produce content. `sent` records whether
+ * the paid provider may have accepted it; an adapter that cannot prove either
+ * way omits it, and the attempt is treated as possibly charged.
+ */
 export class GenerationFailure extends Data.TaggedError('GenerationFailure')<{
   readonly code: string;
-  readonly sent: 'no' | 'yes' | 'unknown';
+  readonly sent?: 'no' | 'yes' | 'unknown';
   readonly retryable: boolean;
 }> {}
+
+/** Dispatch evidence for a failed attempt. Only explicit evidence makes it `no` or `yes`. */
+export const dispatchStatus = (failure: GenerationFailure): 'no' | 'yes' | 'unknown' => failure.sent ?? 'unknown';
 
 /** `unknown` means the target may already hold the new content. */
 export class FileWriteFailure extends Data.TaggedError('FileWriteFailure')<{

@@ -1,3 +1,4 @@
+import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import {
   AutomationConfig, AutomationError, jobTaskKey, type FileJob, type RetryDecision, type RetryRequest, type SummaryKey,
@@ -26,7 +27,10 @@ export const retrySummary = Effect.fn('TraceDecay.retrySummary')(function* (inpu
   if (decision.acknowledge && acknowledgeUncertainBilling !== true)
     return { status: 'refused', reason: 'uncertain-unacknowledged' } as const;
 
-  const reopened = yield* queue.reopen(key, expectedGeneration);
+  // Accepting an uncertain charge is recorded with the reopen, so it survives a restart before the next attempt.
+  const reopened = decision.acknowledge
+    ? yield* queue.acknowledgeUncertain(key, expectedGeneration, yield* Clock.currentTimeMillis)
+    : yield* queue.reopen(key, expectedGeneration);
   return { status: 'queued', entry: reopened } as const;
 });
 

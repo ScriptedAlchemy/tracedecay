@@ -9,7 +9,12 @@ import {
 } from './contracts.ts';
 
 export interface SummaryQueueShape {
-  /** Records the newest source for a session. New coverage reopens settled work except an uncertain attempt. */
+  /**
+   * Records new source for a session. New coverage reopens settled work except
+   * an uncertain attempt or a session parked for withdrawn consent. A newest id
+   * below the recorded one is `stale`: erased or rewritten source goes through
+   * `invalidate`, never a silent skip.
+   */
   readonly observe: (key: SummaryKey, newestSourceId: number) => Effect.Effect<SummaryEntry, AutomationError>;
   readonly read: (key: SummaryKey) => Effect.Effect<SummaryEntry | null, AutomationError>;
   /** Claims due `pending` and `retryable` sessions. `uncertain` work is never claimed automatically. */
@@ -18,7 +23,25 @@ export interface SummaryQueueShape {
   readonly dispatch: (claim: SummaryClaim, nowMs: number) => Effect.Effect<SummaryClaim, AutomationError>;
   /** Settles the exact claim. Coverage that advanced during the attempt returns to `pending` unless the outcome is uncertain. */
   readonly settle: (claim: SummaryClaim, outcome: SummaryOutcome) => Effect.Effect<SummaryEntry, AutomationError>;
-  /** Returns a settled entry to `pending` when its generation still matches. Policy lives in the caller. */
+  /**
+   * Records that source from `erasedFromSourceId` on was erased or rewritten and
+   * that the newest remaining source is `newestSourceId` (0 when none remain).
+   * Coverage never again counts erased source. A summary that covered it must
+   * converge again; a running attempt settles as `pending`. An uncertain or
+   * consent-parked session keeps its state.
+   */
+  readonly invalidate: (key: SummaryKey, change: { readonly newestSourceId: number; readonly erasedFromSourceId: number }) =>
+    Effect.Effect<SummaryEntry, AutomationError>;
+  /**
+   * Durably records an operator's acceptance of an uncertain charge and returns
+   * the session to `pending`. This is the only way out of `uncertain`.
+   */
+  readonly acknowledgeUncertain: (key: SummaryKey, expectedGeneration: number, nowMs: number) =>
+    Effect.Effect<SummaryEntry, AutomationError>;
+  /**
+   * Returns a settled entry to `pending` when its generation still matches.
+   * Policy lives in the caller. An uncertain entry is `denied`: use `acknowledgeUncertain`.
+   */
   readonly reopen: (key: SummaryKey, expectedGeneration: number) => Effect.Effect<SummaryEntry, AutomationError>;
   /** Claims abandoned by a stopped process, oldest first. */
   readonly abandonedClaims: () => Effect.Effect<readonly SummaryEntry[], AutomationError>;
@@ -58,13 +81,18 @@ const schema = `CREATE TABLE IF NOT EXISTS summary_queue (
   failureCount INTEGER NOT NULL DEFAULT 0,
   nextAttemptAtMs INTEGER NOT NULL DEFAULT 0,
   billing TEXT NOT NULL DEFAULT 'none' CHECK(billing IN ('none','charged','uncertain')),
+  acknowledgedAtMs INTEGER,
+  invalidatedFromSourceId INTEGER,
   UNIQUE(provider, sessionId),
   CHECK((state = 'claimed') = (claimId IS NOT NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS summary_queue_due ON summary_queue(nextAttemptAtMs, queueId) WHERE state IN ('pending','retryable')`;
 
 const columns = `provider, sessionId, state, newestSourceId, attemptedSourceId, revision, generation, claimId,
-  dispatchedAtMs, failureCode, failureCount, nextAttemptAtMs, billing`;
+  dispatchedAtMs, failureCode, failureCount, nextAttemptAtMs, billing, acknowledgedAtMs`;
+
+/** Parked by consent withdrawal; only a consent restore reopens it. */
+export const consentWithdrawn = 'consent-withdrawn';
 
 function entry(value: unknown): Effect.Effect<SummaryEntry, AutomationError> {
   const row = value as Record<string, unknown>;
@@ -74,10 +102,15 @@ function entry(value: unknown): Effect.Effect<SummaryEntry, AutomationError> {
       ints.some(name => !Number.isSafeInteger(row[name])) ||
       (row.claimId !== null && typeof row.claimId !== 'string') ||
       (row.dispatchedAtMs !== null && !Number.isSafeInteger(row.dispatchedAtMs)) ||
+      (row.acknowledgedAtMs !== null && !Number.isSafeInteger(row.acknowledgedAtMs)) ||
       (row.failureCode !== null && typeof row.failureCode !== 'string'))
     return fail('invalid-record');
   return Effect.succeed({ ...row } as SummaryEntry);
 }
+
+/** A claimed or uncertain attempt settles against what it read; a consent-parked session stays parked. */
+const reopensOnNewSource = (current: SummaryEntry) => current.state !== 'claimed' && current.state !== 'uncertain' &&
+  !(current.state === 'unavailable' && current.failureCode === consentWithdrawn);
 
 const claimOf = (value: SummaryEntry): SummaryClaim => ({
   provider: value.provider, sessionId: value.sessionId, revision: value.revision,
@@ -116,9 +149,9 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
           .run(key.provider, key.sessionId, 'pending', newestSourceId));
         return yield* required(key);
       }
-      if (newestSourceId <= current.newestSourceId) return current;
-      // A claimed or uncertain attempt keeps its state; it settles against the coverage it read.
-      const reopen = current.state !== 'claimed' && current.state !== 'uncertain';
+      if (newestSourceId < current.newestSourceId) return yield* fail('stale');
+      if (newestSourceId === current.newestSourceId) return current;
+      const reopen = reopensOnNewSource(current);
       yield* sql(() => db.prepare(`UPDATE summary_queue SET newestSourceId=?, revision=revision+1, generation=generation+1,
         state=CASE WHEN ? THEN 'pending' ELSE state END,
         failureCode=CASE WHEN ? THEN NULL ELSE failureCode END,
@@ -152,24 +185,57 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     settle: (claim, outcome) => transaction(Effect.gen(function* () {
       const current = yield* claimed(claim);
       if (outcome.state === 'uncertain' && current.dispatchedAtMs === null) return yield* fail('invalid-input');
-      // New coverage arrived while the attempt ran: its result cannot make the session current.
-      const advanced = current.newestSourceId > claim.newestSourceId && outcome.state !== 'uncertain';
+      // Source changed while the attempt ran (new, erased or rewritten): its result cannot make the session current.
+      const advanced = current.revision !== claim.revision && outcome.state !== 'uncertain';
+      const floor = yield* sql(() => db.prepare('SELECT invalidatedFromSourceId AS floor FROM summary_queue WHERE provider=? AND sessionId=?')
+        .get(claim.provider, claim.sessionId)!.floor as number | null);
+      // The attempt read source erased during it; that part never counts as covered.
+      const attempted = floor === null ? claim.newestSourceId : Math.min(claim.newestSourceId, floor - 1);
       const state = advanced ? 'pending' : outcome.state;
       const billing = outcome.state === 'uncertain' ? 'uncertain' : outcome.billing;
       const code = advanced || outcome.state === 'current' ? null : outcome.code;
       const failureCount = advanced || outcome.state === 'current' ? 0 : current.failureCount + 1;
       const nextAttemptAtMs = !advanced && outcome.state === 'retryable' ? outcome.nextAttemptAtMs : 0;
       yield* sql(() => db.prepare(`UPDATE summary_queue SET state=?, attemptedSourceId=?, claimId=NULL, dispatchedAtMs=NULL,
-        failureCode=?, failureCount=?, nextAttemptAtMs=?, billing=?, generation=generation+1
+        failureCode=?, failureCount=?, nextAttemptAtMs=?, billing=?, invalidatedFromSourceId=NULL,
+        acknowledgedAtMs=CASE WHEN ? = 'uncertain' THEN NULL ELSE acknowledgedAtMs END, generation=generation+1
         WHERE provider=? AND sessionId=?`)
-        .run(state, claim.newestSourceId, code, failureCount, nextAttemptAtMs, billing, claim.provider, claim.sessionId));
+        .run(state, attempted, code, failureCount, nextAttemptAtMs, billing, state, claim.provider, claim.sessionId));
       return yield* required(claim);
     })),
     reopen: (key, expectedGeneration) => transaction(Effect.gen(function* () {
       const current = yield* required(key);
       if (current.generation !== expectedGeneration || current.state === 'claimed') return yield* fail('stale');
+      if (current.state === 'uncertain') return yield* fail('denied');
       yield* sql(() => db.prepare(`UPDATE summary_queue SET state='pending', failureCode=NULL, failureCount=0,
         nextAttemptAtMs=0, generation=generation+1 WHERE provider=? AND sessionId=?`).run(key.provider, key.sessionId));
+      return yield* required(key);
+    })),
+    acknowledgeUncertain: (key, expectedGeneration, nowMs) => transaction(Effect.gen(function* () {
+      const current = yield* required(key);
+      if (current.generation !== expectedGeneration || current.state !== 'uncertain') return yield* fail('stale');
+      yield* sql(() => db.prepare(`UPDATE summary_queue SET state='pending', failureCode=NULL, failureCount=0,
+        nextAttemptAtMs=0, acknowledgedAtMs=?, generation=generation+1 WHERE provider=? AND sessionId=?`)
+        .run(nowMs, key.provider, key.sessionId));
+      return yield* required(key);
+    })),
+    invalidate: (key, change) => transaction(Effect.gen(function* () {
+      const { newestSourceId, erasedFromSourceId } = change;
+      if (!Number.isSafeInteger(newestSourceId) || newestSourceId < 0 ||
+          !Number.isSafeInteger(erasedFromSourceId) || erasedFromSourceId < 1) return yield* fail('invalid-input');
+      const current = yield* required(key);
+      const attempted = Math.min(current.attemptedSourceId, erasedFromSourceId - 1);
+      const touched = erasedFromSourceId <= current.attemptedSourceId;
+      const reopen = (touched || newestSourceId > attempted) && reopensOnNewSource(current);
+      yield* sql(() => db.prepare(`UPDATE summary_queue SET newestSourceId=?, attemptedSourceId=?,
+        invalidatedFromSourceId=CASE WHEN state='claimed' THEN MIN(COALESCE(invalidatedFromSourceId, ?), ?) ELSE NULL END,
+        revision=revision+1, generation=generation+1,
+        state=CASE WHEN ? THEN 'pending' ELSE state END,
+        failureCode=CASE WHEN ? THEN NULL ELSE failureCode END,
+        failureCount=CASE WHEN ? THEN 0 ELSE failureCount END,
+        nextAttemptAtMs=CASE WHEN ? THEN 0 ELSE nextAttemptAtMs END
+        WHERE provider=? AND sessionId=?`).run(newestSourceId, attempted, erasedFromSourceId, erasedFromSourceId,
+        +reopen, +reopen, +reopen, +reopen, key.provider, key.sessionId));
       return yield* required(key);
     })),
     abandonedClaims: () => sql(() => db.prepare(`SELECT ${columns} FROM summary_queue WHERE state='claimed' ORDER BY queueId`).all())
@@ -181,8 +247,9 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       yield* sql(() => db.prepare(`UPDATE summary_queue SET state=?, claimId=NULL, dispatchedAtMs=NULL,
         failureCode=CASE WHEN ? THEN 'interrupted' ELSE failureCode END,
         billing=CASE WHEN ? THEN 'uncertain' ELSE billing END,
+        acknowledgedAtMs=CASE WHEN ? THEN NULL ELSE acknowledgedAtMs END, invalidatedFromSourceId=NULL,
         generation=generation+1 WHERE provider=? AND sessionId=?`)
-        .run(dispatched ? 'uncertain' : 'pending', +dispatched, +dispatched, key.provider, key.sessionId));
+        .run(dispatched ? 'uncertain' : 'pending', +dispatched, +dispatched, +dispatched, key.provider, key.sessionId));
       return yield* required(key);
     })),
     nextRetryAtMs: () => sql(() => db.prepare(`SELECT MIN(nextAttemptAtMs) AS next FROM summary_queue WHERE state='retryable'`).get())

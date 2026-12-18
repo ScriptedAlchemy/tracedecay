@@ -4,7 +4,7 @@ import * as Exit from 'effect/Exit';
 import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import {
-  AutomationConfig, ContentGenerator, FileSink, jobTaskKey,
+  AutomationConfig, ContentGenerator, dispatchStatus, FileSink, jobTaskKey,
   type AutomationError, type AutomationSettings, type Billing, type FileJob, type GenerationFailure, type QueuedGateDecision,
   type RunOutcome, type RunTrigger,
 } from './contracts.ts';
@@ -32,9 +32,10 @@ const indeterminate = (code: string, billing: Billing): RunOutcome => ({
 });
 
 function generationOutcome(failure: GenerationFailure, paid: boolean): RunOutcome {
-  if (failure.sent === 'unknown') return indeterminate(failure.code, paid ? 'uncertain' : 'none');
+  const sent = dispatchStatus(failure);
+  if (sent === 'unknown') return indeterminate(failure.code, paid ? 'uncertain' : 'none');
   return {
-    status: 'failed', billing: paid && failure.sent === 'yes' ? 'charged' : 'none',
+    status: 'failed', billing: paid && sent === 'yes' ? 'charged' : 'none',
     failure: { code: failure.code, retryable: failure.retryable },
   };
 }

@@ -80,9 +80,21 @@ test('the summary queue claims due work, honors coverage and never reclaims unce
     assert.deepEqual(yield* queue.claimDue(Number.MAX_SAFE_INTEGER, 8), []);
     assert.equal((yield* Effect.flip(queue.settle(second, { state: 'current', billing: 'none' }))).reason, 'stale');
 
+    // Only an explicit acknowledgement leaves `uncertain`, and it is durable.
     const latest = yield* queue.read(key);
-    assert.equal((yield* Effect.flip(queue.reopen(key, latest.generation - 1))).reason, 'stale');
-    assert.equal((yield* queue.reopen(key, latest.generation)).state, 'pending');
+    assert.equal((yield* Effect.flip(queue.reopen(key, latest.generation))).reason, 'denied');
+    assert.equal((yield* Effect.flip(queue.acknowledgeUncertain(key, latest.generation - 1, 50))).reason, 'stale');
+    const accepted = yield* queue.acknowledgeUncertain(key, latest.generation, 50);
+    assert.deepEqual([accepted.state, accepted.acknowledgedAtMs, accepted.billing], ['pending', 50, 'uncertain']);
+  }));
+  await run(Effect.gen(function* () {
+    const reopened = yield* makeSummaryQueue(file);
+    const key = { provider: 'codex', sessionId: 's1' };
+    assert.deepEqual([(yield* reopened.read(key)).state, (yield* reopened.read(key)).acknowledgedAtMs], ['pending', 50]);
+    const [claim] = yield* reopened.claimDue(0, 8);
+    const settled = yield* reopened.settle(yield* reopened.dispatch(claim, 60), { state: 'current', billing: 'charged' });
+    // The acceptance stays on record after the session converges; a new uncertain outcome clears it.
+    assert.deepEqual([settled.state, settled.acknowledgedAtMs, settled.billing], ['current', 50, 'charged']);
   }));
 });
 
