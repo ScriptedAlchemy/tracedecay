@@ -252,7 +252,7 @@ jobs:
 
   native-search:
     name: Packaged native search (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: ${{ matrix.timeout }}
     defaults:
       run:
@@ -262,14 +262,14 @@ jobs:
       matrix:
         include:
           - target: linux-x64-glibc
-            runner: ubuntu-22.04
+            runner: '"ubuntu-22.04"'
             bazel-config: ci
             bazel-jobs: auto
             seed-cache: ci-linux-test-v2
             redirect-temp: "false"
             timeout: 180
           - target: win32-x64
-            runner: windows-latest
+            runner: '"windows-latest"'
             bazel-config: ci-windows
             bazel-jobs: "2"
             seed-cache: ci-windows-test-v2
