@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { historyBusy } from '../standaloneHistory.ts';
+import { isHistoryBusy } from '../historyFile.ts';
 import {
   AutomationError, type Billing, type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
 } from './contracts.ts';
@@ -60,7 +60,7 @@ export class SummaryQueue extends Context.Service<SummaryQueue, SummaryQueueShap
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
 const sql = <A>(work: () => A) => Effect.try({
   try: work,
-  catch: error => new AutomationError({ reason: historyBusy(error) ? 'busy' : 'unavailable' }),
+  catch: error => new AutomationError({ reason: isHistoryBusy(error) ? 'busy' : 'unavailable' }),
 });
 
 const states: readonly SummaryState[] = ['pending', 'claimed', 'retryable', 'current', 'unavailable', 'permanent', 'uncertain'];

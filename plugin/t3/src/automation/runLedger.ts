@@ -3,7 +3,7 @@ import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
-import { historyBusy } from '../standaloneHistory.ts';
+import { isHistoryBusy } from '../historyFile.ts';
 import { AutomationError, RunRecord, type RunOutcome, type RunTrigger } from './contracts.ts';
 
 const maxRecords = 64;
@@ -51,7 +51,7 @@ const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationEr
 
 const sql = <A>(work: () => A) => Effect.try({
   try: work,
-  catch: error => new AutomationError({ reason: historyBusy(error) ? 'busy' : 'unavailable' }),
+  catch: error => new AutomationError({ reason: isHistoryBusy(error) ? 'busy' : 'unavailable' }),
 });
 
 const schema = `CREATE TABLE IF NOT EXISTS automation_runs (

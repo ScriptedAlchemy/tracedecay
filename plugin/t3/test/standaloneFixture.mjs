@@ -54,7 +54,8 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   await Promise.all([
     copyFile(join(source, 'standalone.mjs'), cli),
     !resources && cp(join(source, '../..', planner), join(root, planner)),
-    copyFile(join(source, 'src/standaloneHistory.ts'), join(plugin, 'src/standaloneHistory.ts')),
+    ...['standaloneHistory.ts', 'historyArchive.ts', 'historyCapture.ts', 'historyExport.ts', 'historyFile.ts', 'historyImport.ts'].map(name =>
+      copyFile(join(source, 'src', name), join(plugin, 'src', name))),
     ...['plan.ts', 'read.ts', 'standalone.ts', 'standaloneConversation.ts'].map(name =>
       copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),
     copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
