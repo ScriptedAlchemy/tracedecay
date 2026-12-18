@@ -14,7 +14,6 @@ pub mod effect_recovery;
 pub mod effect_runtime;
 mod exact_run;
 pub mod executable_lookup;
-pub mod hermes_skill_bridge;
 pub mod host_io;
 pub mod host_receipts;
 mod job_webhook;

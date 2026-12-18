@@ -1343,14 +1343,6 @@ pub fn production_doctor_report_reader(
             };
             let host_project_root = project_root.clone();
             let host_components_root = profile_root.join("host-components");
-            // Staleness comparison against the installed plugins' provenance
-            // headers requires this binary's exact generator commit.
-            let generator_commit = tracedecay_project::product_runtime::product_runtime()
-                .map_err(|_| ApplicationContractError::Inconsistent {
-                    field: "registered product runtime source provenance",
-                })?
-                .source()
-                .full_sha;
             let host_scan = tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
                 let _span = tracing::trace_span!("daemon.doctor.host_scan").entered();
                 {
@@ -1370,7 +1362,6 @@ pub fn production_doctor_report_reader(
                             tracedecay_agent_hosts::agents::inspect_receipt_backed_host_components(
                                 &context,
                                 &host_components_root,
-                                generator_commit,
                             )
                             .as_ref()
                             .map_or(

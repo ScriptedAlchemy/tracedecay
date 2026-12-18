@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from 'react-router';
 import '../theme/tailwind.css';
 import { installDashboardAuthentication } from '../data/auth/install.ts';
-import { applyEmbeddedPublicPath, dashboardRouterBasename } from './embedBasename.ts';
 import { createDashboardRouter } from './router.tsx';
 import { ScopedEventsProvider } from './runtime.tsx';
 
@@ -29,9 +28,7 @@ if (storedTheme === 'light' || storedTheme === 'dark') {
   document.documentElement.dataset['theme'] = storedTheme;
 }
 
-const embedBasename = dashboardRouterBasename(window.location.pathname);
-applyEmbeddedPublicPath(embedBasename);
-const router = createDashboardRouter(embedBasename);
+const router = createDashboardRouter();
 
 createRoot(rootEl).render(
   <React.StrictMode>

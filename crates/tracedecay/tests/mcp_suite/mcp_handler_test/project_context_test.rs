@@ -15,7 +15,7 @@ use tracedecay_runtime_core::path_safety::canonical_root_identity;
 
 #[tokio::test]
 async fn project_context_returns_the_project_the_caller_named() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let registry_dir = test_temp_dir();
     let alpha_root = registry_dir.path().join("alpha-checkout");
     fs::create_dir_all(&alpha_root).expect("alpha checkout");
@@ -275,7 +275,7 @@ async fn project_context_returns_the_project_the_caller_named() {
 
 #[tokio::test]
 async fn project_context_reports_a_broken_registry_read_as_a_tool_error() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let registry_dir = test_temp_dir();
     let registry_path = registry_dir.path().join("global.db");
     let runtime =

@@ -1565,8 +1565,8 @@ pub(in super::super) fn stored_output_digest(
 
 /// Whether `actual` is exactly the row the projector stores for `message`.
 ///
-/// A Hermes body is written by the Hermes LCM turn authority rather than the
-/// projector, so a Hermes row is compared on its session columns alone. A
+/// A body stored by the retired Hermes provider was not written by the
+/// projector, so such a row is compared on its session columns alone. A
 /// body the sanitizer refuses has no projected row to match.
 pub(in super::super) fn stored_row_matches(
     actual: &SessionMessageRecord,

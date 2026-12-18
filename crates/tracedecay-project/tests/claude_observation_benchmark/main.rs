@@ -52,12 +52,6 @@ const NATIVE_PROVIDER_FIXTURES: &[(&str, &str)] = &[
         ),
     ),
     (
-        "tests/fixtures/provider_normalization/hermes/assistant_tool_call.input.json",
-        include_str!(
-            "../../../../tests/fixtures/provider_normalization/hermes/assistant_tool_call.input.json"
-        ),
-    ),
-    (
         "tests/fixtures/provider_normalization/kiro/workspace_session.input.json",
         include_str!(
             "../../../../tests/fixtures/provider_normalization/kiro/workspace_session.input.json"

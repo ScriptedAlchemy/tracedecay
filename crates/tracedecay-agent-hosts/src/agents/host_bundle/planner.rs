@@ -14,9 +14,7 @@ use tracedecay_domain::canonical_json_bytes;
 use tracedecay_host_integration::host_bundle_stale_preview;
 use tracedecay_host_integration::host_bundle_storage_failure;
 
-use super::control::{
-    read_receipt_at, validate_component_set_request, validate_hermes_profile_bindings,
-};
+use super::control::{read_receipt_at, validate_component_set_request};
 use super::model::{
     CompetingHostExtensionClaimV1, HostBundleExecutionRequestV1, HostBundleLifecyclePreviewV1,
     HostComponentSetExecutionRequestV1, HostComponentSetLifecyclePreviewV1,
@@ -160,9 +158,6 @@ pub struct HostBundleLifecycleRequestV1 {
     pub expected_host: HostKindV1,
     pub expected_component: HostComponentV1,
     pub explicit_confirmation: bool,
-    /// Hermes has one user-profile binding. Other hosts must pass zero here;
-    /// this is not an ambient profile-discovery mechanism.
-    pub hermes_profile_bindings: u8,
     /// Authorization to adopt receiptless observations at this component's
     /// cataloged deploy paths. True only when the operator explicitly
     /// confirmed adoption (`--yes --adopt`). A cataloged deploy path alone
@@ -194,7 +189,6 @@ pub fn plan_lifecycle_mutation(
     if !request.explicit_confirmation {
         return Err(HostBundleError::ConfirmationRequired);
     }
-    validate_hermes_profile_bindings(manifest.host, request.hermes_profile_bindings)?;
 
     for (index, state) in observed.iter().enumerate() {
         validate_relative_install_path(Path::new(&state.relative_path))?;
@@ -477,7 +471,6 @@ struct HostComponentSetPlanDigestPayloadV1 {
     operation: HostBundleLifecycleOpV1,
     host: HostKindV1,
     expected_components: Vec<HostComponentV1>,
-    hermes_profile_bindings: u8,
     base_registration_revision: [u8; 32],
     current_registration_revision: [u8; 32],
     artifact_state_revision: [u8; 32],
@@ -600,7 +593,6 @@ fn component_set_plan_digest(
         operation: request.lifecycle.operation,
         host: request.lifecycle.expected_host,
         expected_components,
-        hermes_profile_bindings: request.lifecycle.hermes_profile_bindings,
         base_registration_revision,
         current_registration_revision,
         artifact_state_revision,
@@ -748,7 +740,6 @@ pub fn dry_run_host_component_set_lifecycle_with_lifecycle_root_at<
                 expected_host: planning_request.lifecycle.expected_host,
                 expected_component: component.manifest.component,
                 explicit_confirmation: true,
-                hermes_profile_bindings: planning_request.lifecycle.hermes_profile_bindings,
                 adopt_receiptless: planning_request.lifecycle.explicit_adoption,
             },
             operation_id: planning_request.operation_id,

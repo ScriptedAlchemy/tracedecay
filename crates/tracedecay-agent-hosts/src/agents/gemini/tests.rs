@@ -84,7 +84,6 @@ fn install_context(home: &Path, tracedecay_bin: &str) -> InstallContext {
         home: home.to_path_buf(),
         tracedecay_bin: tracedecay_bin.to_string(),
         project_root: None,
-        dashboard: true,
         serve_args: Default::default(),
     }
 }

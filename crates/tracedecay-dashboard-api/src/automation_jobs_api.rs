@@ -1,6 +1,5 @@
-//! Dashboard CRUD + run endpoints for user-defined scheduled jobs
-//! (Hermes cron parity). Routes live beside the automation config
-//! endpoints:
+//! Dashboard CRUD + run endpoints for user-defined scheduled jobs.
+//! Routes live beside the automation config endpoints:
 //!
 //! - `GET/POST /api/automation/jobs`
 //! - `GET/PATCH/DELETE /api/automation/jobs/{id}`

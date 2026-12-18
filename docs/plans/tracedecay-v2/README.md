@@ -45,7 +45,7 @@ wire format without requiring a sibling version by itself.
   preserve atomic restart/retry behavior; exact no-op replay performs no writes.
 - The committed capture workload and checked-in executed benchmark result
   record the production parse/sanitize/commit/project/replay baseline.
-- Provider capture extends that path across the supported Claude, Codex, Cursor, Hermes,
+- Provider capture extends that path across the supported Claude, Codex, Cursor,
   Kiro, and Cline-family sources through one host-neutral catalog and provider
   observation contract.
 - Non-replayable events use bounded daemon-owned host admission; replayable

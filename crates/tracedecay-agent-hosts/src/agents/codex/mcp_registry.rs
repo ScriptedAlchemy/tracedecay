@@ -651,7 +651,8 @@ exit 0"#;
                 selection,
                 0,
                 tracedecay_bin,
-                crate::agents::TEST_GENERATOR_COMMIT, &crate::agents::serve_args::ServeArgs::default(),)
+                &crate::agents::serve_args::ServeArgs::default(),
+            )
             .unwrap();
         let request = HostComponentSetExecutionRequestV1 {
             lifecycle: HostComponentSetLifecycleRequestV1 {
@@ -664,7 +665,6 @@ exit 0"#;
                     .map(|component| component.manifest.component)
                     .collect(),
                 explicit_confirmation: true,
-                hermes_profile_bindings: 0,
                 explicit_adoption: false,
             },
             operation_id: [operation_id; 16],

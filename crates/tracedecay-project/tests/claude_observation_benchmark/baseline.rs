@@ -17,7 +17,7 @@ pub(super) const PROVIDER_BASELINE_CATALOG_ID: &str = "provider-observation-base
 pub(super) const PROVIDER_RECORDS_PER_REPETITION: usize = 8;
 
 pub(super) const PROVIDERS: &[&str] = &[
-    "claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo",
+    "claude", "codex", "cursor", "kiro", "cline", "roo-code", "kilo",
 ];
 const CHECKS: &[&str] = &[
     "parse",
@@ -258,9 +258,6 @@ fn provider_fixture_paths(provider: &str) -> Vec<String> {
             "tests/fixtures/provider_normalization/codex/agent_message.input.json",
         ],
         "cursor" => &["tests/fixtures/provider_normalization/cursor/tool_use.input.json"],
-        "hermes" => {
-            &["tests/fixtures/provider_normalization/hermes/assistant_tool_call.input.json"]
-        }
         "kiro" => &["tests/fixtures/provider_normalization/kiro/workspace_session.input.json"],
         "cline" | "roo-code" | "kilo" => &[
             "tests/fixtures/transcript_golden/cline_like/input/api_conversation_history.json",

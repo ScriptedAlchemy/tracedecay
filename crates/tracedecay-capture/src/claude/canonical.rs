@@ -102,7 +102,7 @@ fn normalize_record(
         let message = native.get("message").unwrap_or(native);
         // Message facts carry only provider-authored visible text. Thinking,
         // redacted thinking, tool_use, and tool_result stay typed facts so they
-        // never leak as ordinary searchable JSON (Cursor/Hermes parity).
+        // never leak as ordinary searchable JSON (Cursor parity).
         let authored_message = authored_claude_message_content(message)
             .or_else(|| tool_result_only_message_content(message))
             .map(|content| CanonicalObservationFactV1::Message {

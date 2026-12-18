@@ -9,7 +9,7 @@ Run these commands from the TraceDecay checkout. Set `CHECKOUT` to the Git
 worktree root you want to inspect. For saved decisions, set `HISTORY` to a
 SQLite file outside that worktree.
 
-See the [caller matrix](CALLER-MATRIX.md) for the CLI, MCP, hooks, LSP and Hermes checks.
+See the [caller matrix](CALLER-MATRIX.md) for the CLI, MCP, hooks and LSP checks.
 
 ## Dependencies
 

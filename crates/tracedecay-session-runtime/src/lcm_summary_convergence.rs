@@ -579,7 +579,7 @@ fn compression_request(candidate: &LcmSummaryConvergenceCandidate) -> LcmCompres
         ignore_message_patterns: Vec::new(),
         expected_current_frontier_store_id: None,
         overrides: Default::default(),
-        summarizer: LcmSummarizerMode::HermesAuxiliary,
+        summarizer: LcmSummarizerMode::Auxiliary,
     }
 }
 

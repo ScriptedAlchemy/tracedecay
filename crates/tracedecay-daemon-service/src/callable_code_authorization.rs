@@ -376,7 +376,6 @@ fn configuration_current_problem(error: ConfigurationError) -> ApplicationProble
         | ConfigurationError::PlanExpired
         | ConfigurationError::PlanStale
         | ConfigurationError::PolicyWideningForbidden
-        | ConfigurationError::ProjectlessProfileRequired
         | ConfigurationError::IdempotencyConflict
         | ConfigurationError::MutationAuthorityRejected
         | ConfigurationError::Validation(_)

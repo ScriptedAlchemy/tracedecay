@@ -11,7 +11,6 @@ pub mod codex;
 pub mod codex_app_server;
 pub mod cursor;
 pub mod cursor_composer;
-pub mod hermes;
 pub mod kimi;
 pub mod kiro;
 pub mod opencode;

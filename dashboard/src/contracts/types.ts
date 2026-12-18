@@ -4605,7 +4605,7 @@ export type SimilarResultV1 = {
   source_generation: CodeGenerationId;
 };
 
-export type SkillInstallTarget = "agents" | "claude" | "codex" | "cursor" | "hermes" | "kimi" | "kiro" | "opencode";
+export type SkillInstallTarget = "agents" | "claude" | "codex" | "cursor" | "kimi" | "kiro" | "opencode";
 
 export type SkillOutcomeRecord = {
   activated_at: number;

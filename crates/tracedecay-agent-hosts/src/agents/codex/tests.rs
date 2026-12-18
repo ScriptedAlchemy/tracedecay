@@ -50,14 +50,13 @@ fn doctor_reports_obsolete_local_plugins_without_hiding_the_personal_integration
 #[test]
 fn codex_plugin_hooks_fills_empty_seed_and_preserves_strict_schema() {
     let raw = codex_embedded_plugin_files()
-        .unwrap()
         .into_iter()
         .find_map(|(relative, contents)| (relative == "hooks/hooks.json").then_some(contents))
         .expect("codex bundle ships hooks/hooks.json");
 
     // The seed template is genuinely empty (it is not dead weight: it is the
     // base the renderer mutates in place).
-    let seed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let seed: serde_json::Value = serde_json::from_str(raw).unwrap();
     assert_eq!(seed["hooks"], json!({}));
     assert_eq!(
         seed.as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -65,7 +64,7 @@ fn codex_plugin_hooks_fills_empty_seed_and_preserves_strict_schema() {
         "Codex rejects unknown top-level hook fields"
     );
 
-    let rendered = codex_plugin_hooks(&raw, "/usr/local/bin/tracedecay").unwrap();
+    let rendered = codex_plugin_hooks(raw, "/usr/local/bin/tracedecay").unwrap();
     let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
     let top_level_keys = value.as_object().unwrap().keys().collect::<Vec<_>>();
     assert_eq!(
@@ -89,28 +88,29 @@ fn codex_plugin_hooks_fills_empty_seed_and_preserves_strict_schema() {
 }
 
 #[test]
-fn codex_plugin_mcp_pins_explorer_binary_and_plugin_relative_adapter() {
+fn codex_plugin_mcp_launches_only_the_graph_server() {
     let raw = codex_embedded_plugin_files()
-        .unwrap()
         .into_iter()
         .find_map(|(relative, contents)| (relative == ".mcp.json").then_some(contents))
         .expect("codex bundle ships .mcp.json");
     let bin = "/opt/tracedecay/bin/tracedecay";
     for scope in [InstallScope::Global, InstallScope::ProjectLocal] {
         let rendered = codex_plugin_mcp(
-            &raw,
+            raw,
             bin,
             &ServeArgs::default(),
             CodexBundlePolicy::for_scope(scope),
         )
         .unwrap();
         let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-        let explorer = &value["mcpServers"]["tracedecay-explorer"];
-        assert_eq!(explorer["command"], json!("node"));
         assert_eq!(
-            explorer["args"],
-            json!(["chatgpt-extension/embedded/server.mjs", "--binary", bin]),
-            "Codex does not expand ${{PLUGIN_ROOT}}; the adapter path must be plugin-relative"
+            value["mcpServers"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["graph"],
+            "Codex registers no MCP server besides the graph server"
         );
         let graph = &value["mcpServers"]["graph"];
         assert_eq!(graph["command"], json!(bin));
@@ -126,6 +126,48 @@ fn codex_plugin_mcp_pins_explorer_binary_and_plugin_relative_adapter() {
             graph.get("env"),
             None,
             "an exec program cannot act on a repeat-read pointer"
+        );
+    }
+}
+
+/// An install made before the explorer was retired still holds its files.
+/// Replacing it removes them, and whole-directory removal is not blocked by
+/// them as if they were operator content.
+#[test]
+fn replacing_an_install_removes_the_retired_explorer_files() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let install_dir = codex_plugin_install_dir(home.path());
+    let seed_install = |operator_note: Option<&str>| {
+        std::fs::create_dir_all(install_dir.join(".codex-plugin")).unwrap();
+        std::fs::write(
+            install_dir.join(".codex-plugin/plugin.json"),
+            r#"{"name":"tracedecay"}"#,
+        )
+        .unwrap();
+        for relative in CODEX_RETIRED_BUNDLE_RELATIVES {
+            let path = install_dir.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "retired").unwrap();
+        }
+        if let Some(note) = operator_note {
+            std::fs::write(install_dir.join(note), "operator").unwrap();
+        }
+    };
+
+    seed_install(None);
+    remove_codex_plugin_install(&install_dir).unwrap();
+    assert!(
+        !install_dir.exists(),
+        "retired explorer files must not block removing the managed install"
+    );
+
+    seed_install(Some("operator-notes.txt"));
+    remove_codex_plugin_install(&install_dir).unwrap();
+    assert!(install_dir.join("operator-notes.txt").is_file());
+    for relative in CODEX_RETIRED_BUNDLE_RELATIVES {
+        assert!(
+            !install_dir.join(relative).exists(),
+            "{relative} should be removed even beside operator files"
         );
     }
 }
@@ -378,11 +420,10 @@ fn codex_hook_trust_state_flags_modified_when_hash_drifts() {
     // Simulate a bundle change: bump one hook's timeout so its content hash
     // drifts from what was previously trusted.
     let raw = codex_embedded_plugin_files()
-        .unwrap()
         .into_iter()
         .find_map(|(relative, contents)| (relative == "hooks/hooks.json").then_some(contents))
         .unwrap();
-    let rendered = codex_plugin_hooks(&raw, TEST_BIN).unwrap();
+    let rendered = codex_plugin_hooks(raw, TEST_BIN).unwrap();
     let mut value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
     value["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9);
     let changed_entries = codex_hook_trust_entries(&value).unwrap();
@@ -891,13 +932,12 @@ fn codex_hook_trust_followup_clears_only_after_explicit_current_trust() {
     let hooks_dir = codex_plugin_install_dir(home.path()).join("hooks");
     std::fs::create_dir_all(&hooks_dir).unwrap();
     let seed = codex_embedded_plugin_files()
-        .unwrap()
         .into_iter()
         .find_map(|(relative, contents)| (relative == "hooks/hooks.json").then_some(contents))
         .unwrap();
     std::fs::write(
         hooks_dir.join("hooks.json"),
-        codex_plugin_hooks(&seed, TEST_BIN).unwrap(),
+        codex_plugin_hooks(seed, TEST_BIN).unwrap(),
     )
     .unwrap();
 
@@ -965,7 +1005,6 @@ fn install_ctx(home: &Path) -> InstallContext {
         home: home.to_path_buf(),
         tracedecay_bin: TEST_BIN.to_string(),
         project_root: None,
-        dashboard: false,
         serve_args: Default::default(),
     }
 }
@@ -1441,7 +1480,8 @@ fn install_preview_refuses_foreign_entrypoints_as_ownership_conflict() {
             &[HostComponentV1::Core],
             0,
             TEST_BIN,
-            crate::agents::TEST_GENERATOR_COMMIT, &crate::agents::serve_args::ServeArgs::default(),)
+            &crate::agents::serve_args::ServeArgs::default(),
+        )
         .unwrap();
     let request = HostComponentSetExecutionRequestV1 {
         lifecycle: HostComponentSetLifecycleRequestV1 {
@@ -1449,7 +1489,6 @@ fn install_preview_refuses_foreign_entrypoints_as_ownership_conflict() {
             expected_host: HostKindV1::Codex,
             expected_components: vec![HostComponentV1::Core],
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [41; 16],
@@ -1534,7 +1573,6 @@ fn codex_core_request(
             expected_host: HostKindV1::Codex,
             expected_components: vec![HostComponentV1::Core],
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [43; 16],
@@ -1559,7 +1597,6 @@ fn update_retires_receipt_owned_skills_and_still_refuses_foreign_entrypoints() {
             &[HostComponentV1::Core],
             0,
             TEST_BIN,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &crate::agents::serve_args::ServeArgs::default(),
         )
         .unwrap();
@@ -1666,7 +1703,6 @@ fn doctor_separates_receipt_owned_retired_skills_from_foreign_entrypoints() {
             &[HostComponentV1::Core],
             0,
             TEST_BIN,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &crate::agents::serve_args::ServeArgs::default(),
         )
         .unwrap();

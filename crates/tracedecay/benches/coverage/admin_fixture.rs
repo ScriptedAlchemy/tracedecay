@@ -76,7 +76,6 @@ pub(crate) fn verify_admin_fixture(
             | "tracedecay_health_read"
             | "tracedecay_skill_list"
             | "tracedecay_automation_run_list"
-            | "tracedecay_hermes_skill_bridge"
     ) {
         return None;
     }
@@ -351,37 +350,6 @@ pub(crate) fn verify_admin_fixture(
                     .collect();
                 if actual["artifact_kinds"] != json!(kinds) {
                     return Err("automation listing changed durable artifact kinds".into());
-                }
-            }
-            "tracedecay_hermes_skill_bridge" => {
-                let home = root.parent().ok_or("fixture isolation root is absent")?;
-                let skills = home.join(".hermes/skills");
-                let skill = skills.join("fixture-inventory");
-                let bytes = std::fs::read_to_string(skill.join("SKILL.md"))
-                    .map_err(|error| error.to_string())?;
-                let expected = "---\nname: fixture-inventory\ndescription: Inspect the isolated runtime fixture.\n---\nRead the fixture catalog before editing it.\n";
-                let bridge = &payload["bridge"];
-                let entries = bridge["skills"]
-                    .as_array()
-                    .ok_or("Hermes bridge omitted skills")?;
-                if bytes != expected
-                    || entries.len() != 1
-                    || bridge["skill_count"] != 1
-                    || !same_path(&bridge["skills_dir"], &skills)
-                    || !same_path(&entries[0]["path"], &skill)
-                    || entries[0]["name"] != "fixture-inventory"
-                    || entries[0]["description"] != "Inspect the isolated runtime fixture."
-                    || args["include_skill_bodies"] != true
-                    || entries[0]["body_markdown"] != bytes
-                    || bridge["pending_skill_count"] != 0
-                    || bridge["usage_record_count"] != 0
-                    || bridge["pending_skills"] != json!([])
-                    || bridge["usage_records"] != json!({})
-                {
-                    return Err(
-                        "Hermes inventory did not match the literal isolated native skill file"
-                            .into(),
-                    );
                 }
             }
             _ => return Err("unsupported admin fixture operation".into()),

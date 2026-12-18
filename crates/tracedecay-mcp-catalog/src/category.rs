@@ -210,7 +210,6 @@ impl ToolCategory {
             | "configuration_unset"
             | "skill_list"
             | "skill_view"
-            | "hermes_skill_bridge"
             | "automation_run_list"
             | "automation_run_view"
             | "automation_run_artifact_view"

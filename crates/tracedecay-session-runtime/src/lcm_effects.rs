@@ -177,7 +177,7 @@ impl DaemonLcmEffectService {
 
         // The message corpus is owned once by `request`; only `summarizer`
         // changes between the planning pass and the final commit.
-        request.summarizer = LcmSummarizerMode::HermesAuxiliary;
+        request.summarizer = LcmSummarizerMode::Auxiliary;
         let mut pending = self.commit_compression(&request, None).await?;
         let mut sources_changed = false;
         loop {
@@ -246,7 +246,7 @@ impl DaemonLcmEffectService {
                 .await;
         }
 
-        request.summarizer = LcmSummarizerMode::HermesAuxiliary;
+        request.summarizer = LcmSummarizerMode::Auxiliary;
         let pending = self
             .commit_retained_compression(&request, Some(convergence_candidate), None)
             .await?;

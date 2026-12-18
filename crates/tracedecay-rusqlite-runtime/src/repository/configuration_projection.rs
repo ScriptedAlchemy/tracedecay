@@ -49,18 +49,11 @@ fn projection_encoding<T: Serialize>(value: &T) -> Result<String, DomainError> {
     }
 }
 
-fn authority_projection(
-    authority: &AuthorityRef,
-) -> (&'static str, Option<String>, Option<String>) {
+/// The pinned schema keeps a nullable `user_profile_id` column, so every
+/// projection binds it as `NULL`.
+fn authority_projection(authority: &AuthorityRef) -> (&'static str, String) {
     match authority {
-        AuthorityRef::Project(project_id) => {
-            ("project", Some(project_id.as_str().to_owned()), None)
-        }
-        AuthorityRef::ProjectlessHermes(user_profile_id) => (
-            "projectless_hermes",
-            None,
-            Some(user_profile_id.as_str().to_owned()),
-        ),
+        AuthorityRef::Project(project_id) => ("project", project_id.as_str().to_owned()),
     }
 }
 
@@ -70,7 +63,6 @@ fn source_kind_projection(source_kind: SourceKindV1) -> &'static str {
         SourceKindV1::Codex => "codex",
         SourceKindV1::Cursor => "cursor",
         SourceKindV1::GitHub => "github",
-        SourceKindV1::Hermes => "hermes",
         SourceKindV1::Kiro => "kiro",
     }
 }
@@ -102,8 +94,7 @@ pub fn configuration_projection_statements(
             .unwrap_or_default();
         for binding in bindings {
             binding.validate()?;
-            let (authority_kind, project_id, user_profile_id) =
-                authority_projection(&binding.authority);
+            let (authority_kind, project_id) = authority_projection(&binding.authority);
             let provenance_digest = canonical_sha256(&(
                 "tracedecay.configuration.source-binding-projection.v1",
                 binding,
@@ -117,8 +108,8 @@ pub fn configuration_projection_statements(
                     text(source_kind_projection(binding.source_kind)),
                     text(binding.source_locator_digest.as_str()),
                     text(authority_kind),
-                    optional_text(project_id),
-                    optional_text(user_profile_id),
+                    text(project_id),
+                    ExactSqlValue::Null,
                     text(provenance_digest.as_str()),
                 ],
             ));
@@ -131,8 +122,7 @@ pub fn configuration_projection_statements(
     {
         for rule in rules {
             rule.validate()?;
-            let (authority_kind, project_id, user_profile_id) =
-                authority_projection(&rule.authority);
+            let (authority_kind, project_id) = authority_projection(&rule.authority);
             let subject_id = canonical_sha256(&(
                 "tracedecay.configuration.access-rule-subject.v1",
                 &rule.subject,
@@ -170,8 +160,8 @@ pub fn configuration_projection_statements(
                     optional_text(operation_kind),
                     optional_text(source_kind),
                     text(authority_kind),
-                    optional_text(project_id),
-                    optional_text(user_profile_id),
+                    text(project_id),
+                    ExactSqlValue::Null,
                     text(capabilities),
                     text(rule_effect_projection(rule.effect)),
                     rule.expires_at

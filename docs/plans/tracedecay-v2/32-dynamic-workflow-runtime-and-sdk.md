@@ -213,8 +213,8 @@ later eligible fallback is a new revalidated attempt.
 The advanced workflow delivery retains typed adapters for the supported native Claude Code CLI, Codex
 app-server, and explicitly allowed Codex CLI fallback.
 
-- Claude-designated work uses the configured native Claude Code CLI. Hermes
-  Anthropic, direct API calls, and in-process SDK clients do not satisfy it.
+- Claude-designated work uses the configured native Claude Code CLI. Direct
+  API calls, and in-process SDK clients do not satisfy it.
 - Codex-designated work prefers the configured app-server. Codex CLI is
   eligible only when app-server is unsupported or absent before session start
   and the pinned Plan 20 snapshot explicitly allows that fallback.

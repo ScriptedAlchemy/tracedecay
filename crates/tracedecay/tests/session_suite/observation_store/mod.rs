@@ -282,11 +282,11 @@ fn anchor_with_aliases(
 }
 
 const CROSS_PROVIDERS: &[&str] = &[
-    "claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo",
+    "claude", "codex", "cursor", "opencode", "kiro", "cline", "roo-code", "kilo",
 ];
 
 fn native_source() -> ObservationSourceIdentityV1 {
-    provider_source("hermes", "session.observation-store-native")
+    provider_source("opencode", "session.observation-store-native")
 }
 
 fn provider_source(provider: &str, session_id: &str) -> ObservationSourceIdentityV1 {
@@ -299,7 +299,7 @@ fn provider_source(provider: &str, session_id: &str) -> ObservationSourceIdentit
 
 fn native_cursor(generation: u64, position: u64) -> ObservationSourceCursorV1 {
     provider_cursor(
-        "hermes",
+        "opencode",
         "session.observation-store-native",
         generation,
         position,
@@ -331,7 +331,7 @@ fn native_observation(
     body: &str,
 ) -> DurableObservationV1 {
     provider_observation(ProviderObservationFixture {
-        provider: "hermes",
+        provider: "opencode",
         session_id: "session.observation-store-native",
         generation,
         start,
@@ -1130,7 +1130,7 @@ async fn relocated_native_duplicate_advances_coverage_without_reinserting_observ
         41,
         42,
         "receipt.native.original",
-        "hermes.message.stable",
+        "opencode.message.stable",
         "stable payload",
     );
     let original_outcome = store
@@ -1149,7 +1149,7 @@ async fn relocated_native_duplicate_advances_coverage_without_reinserting_observ
         71,
         72,
         "receipt.native.relocated",
-        "hermes.message.stable",
+        "opencode.message.stable",
         "stable payload",
     );
     assert_eq!(relocated.observation_id(), original.observation_id());
@@ -1244,7 +1244,7 @@ async fn relocated_native_duplicate_advances_coverage_without_reinserting_observ
         72,
         73,
         "receipt.native.next",
-        "hermes.message.next",
+        "opencode.message.next",
         "next payload",
     );
     let next_outcome = store

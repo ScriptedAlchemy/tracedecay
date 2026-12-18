@@ -7986,7 +7986,7 @@ export const SimilarResultV1Schema: z.ZodObject<{
   source_generation: z.lazy(() => CodeGenerationIdSchema),
 }).strict();
 
-export const SkillInstallTargetSchema: z.ZodEnum<{ "agents": "agents"; "claude": "claude"; "codex": "codex"; "cursor": "cursor"; "hermes": "hermes"; "kimi": "kimi"; "kiro": "kiro"; "opencode": "opencode" }> = z.enum(["agents", "claude", "codex", "cursor", "hermes", "kimi", "kiro", "opencode"]);
+export const SkillInstallTargetSchema: z.ZodEnum<{ "agents": "agents"; "claude": "claude"; "codex": "codex"; "cursor": "cursor"; "kimi": "kimi"; "kiro": "kiro"; "opencode": "opencode" }> = z.enum(["agents", "claude", "codex", "cursor", "kimi", "kiro", "opencode"]);
 
 export const SkillOutcomeRecordSchema: z.ZodObject<{
   activated_at: z.ZodType<number, unknown>;

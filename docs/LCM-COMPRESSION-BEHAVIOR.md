@@ -18,7 +18,7 @@ anchors, then considers the older unsummarized backlog.
 - Backlog reaches compression eligibility only when its content meets the
   active budget and chunk rules. Forced overflow and maintenance debt can
   require earlier work.
-- If Hermes needs an auxiliary summary, the daemon returns a typed summary
+- If an auxiliary summary is needed, the daemon returns a typed summary
   request. It does not invent or persist a summary until the context engine
   provides one.
 - A supplied summary is admitted with its source range, route metadata, and
@@ -85,21 +85,21 @@ contiguous raw tail under the budget and can preserve the latest user objective
 as a system scaffold when a tool-heavy tail would otherwise lose it.
 
 Summaries are a drill-down index, not a replacement for the source archive.
-Use the native Hermes aliases or matching TraceDecay LCM operations to search,
-load, describe, and expand a session. Their coverage, source ranges, opaque
+Use the TraceDecay LCM operations to search, load, describe, and expand a
+session. Their coverage, source ranges, opaque
 continuations, anchors, and redaction state bound what a replay proves.
 
-## Hermes operations and diagnostics
+## LCM operations and diagnostics
 
-On Hermes, the current context engine exposes `lcm_grep`, `lcm_load_session`,
-`lcm_describe`, `lcm_expand`, `lcm_expand_query`, `lcm_status`, and
-`lcm_doctor`. Other hosts use the matching `tracedecay_lcm_*` operations. Use
-the schema of the surface you called; do not mix native alias fields with MCP
-fields.
+Hosts use the `tracedecay_lcm_*` operations (`tracedecay_lcm_grep`,
+`tracedecay_lcm_load_session`, `tracedecay_lcm_describe`,
+`tracedecay_lcm_expand`, `tracedecay_lcm_expand_query`,
+`tracedecay_lcm_status`, and `tracedecay_lcm_doctor`). Use the schema of the
+surface you called.
 
-Start session diagnosis with `lcm_status` and `lcm_doctor`. They are read-only
-and report session identity, retention, payload/provenance, coverage, and
-compression state. `needs_summary`, `warming`, `partial`, `unavailable`,
+Start session diagnosis with `tracedecay_lcm_status` and
+`tracedecay_lcm_doctor`. They are read-only and report session identity,
+retention, payload/provenance, coverage, and compression state. `needs_summary`, `warming`, `partial`, `unavailable`,
 `denied`, and `refresh_required` are explicit outcomes. They do not authorize a
 host to re-ingest, delete, or rebuild session storage. Retention and other
 maintenance effects are separate authorized daemon operations with their own

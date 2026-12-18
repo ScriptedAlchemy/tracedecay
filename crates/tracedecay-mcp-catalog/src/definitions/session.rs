@@ -20,7 +20,7 @@ pub(super) fn message_search_schema() -> Value {
             "provider": {
                 "type": "string",
                 "default": "all",
-                "description": "Optional explicit result scope. Omit or use 'all' for unified cross-provider recall. A scoped freshness precondition applies only to that provider, but this read never catches it up. Use 'hermes' for Hermes agent conversation history already present in the authorized profile store.",
+                "description": "Optional explicit result scope. Omit or use 'all' for unified cross-provider recall. A scoped freshness precondition applies only to that provider, but this read never catches it up.",
                 "enum": tracedecay_sessions::MESSAGE_SEARCH_PROVIDER_IDS
             },
             "project_key": {
