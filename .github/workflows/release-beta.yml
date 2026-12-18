@@ -285,6 +285,23 @@ jobs:
           path: tracedecay-beta-${{ env.RELEASE_TAG }}-${{ matrix.name }}.${{ matrix.archive }}
           if-no-files-found: error
 
+      - name: Build and test standalone release candidate
+        if: matrix.inventory_only != true && hashFiles('.github/actions/build-standalone/action.yml') != ''
+        id: standalone
+        uses: ./.github/actions/build-standalone
+        with:
+          platform: ${{ matrix.name }}
+
+      - name: Upload verified standalone release candidate
+        if: steps.standalone.outputs.path != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standalone-candidate-${{ matrix.name }}
+          path: |
+            ${{ steps.standalone.outputs.path }}
+            ${{ steps.standalone.outputs.checksums }}
+          if-no-files-found: error
+
       - name: Save compiled Bazel actions
         if: always() && !cancelled() && github.ref == 'refs/heads/master' && matrix.inventory_only != true && steps.bazel.outputs.disk-cache-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

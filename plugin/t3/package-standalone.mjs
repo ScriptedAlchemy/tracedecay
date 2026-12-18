@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
@@ -59,6 +59,24 @@ const binary = await readFile(values.addon ?? join(checkout, addonPath));
 if (pin !== undefined && createHash('sha256').update(binary).digest('hex') !== pin)
   throw new Error('The prebuilt addon differs from the trusted SHA-256 pin.');
 const version = JSON.parse(await readFile(join(checkout, '.release-please-manifest.json'), 'utf8'))['.'];
+const workspaceManifest = join(checkout, 'package.json');
+const { devDependencies: { effect: effectVersion } } = JSON.parse(await readFile(workspaceManifest, 'utf8'));
+const effectManifest = createRequire(workspaceManifest).resolve('effect/package.json');
+const effectPackage = JSON.parse(await readFile(effectManifest, 'utf8'));
+if (effectPackage.name !== 'effect' || effectPackage.version !== effectVersion ||
+    Object.keys(effectPackage.dependencies ?? {}).length ||
+    Object.keys(effectPackage.optionalDependencies ?? {}).length ||
+    Object.keys(effectPackage.peerDependencies ?? {}).length) {
+  throw new Error(`Expected self-contained effect@${effectVersion} from the workspace lockfile.`);
+}
+
+function linuxLibc() {
+  const { header, sharedObjects } = process.report.getReport();
+  if (header.glibcVersionRuntime) return 'glibc';
+  if (sharedObjects.some(path => /\/(ld-musl-|libc\.musl-)/.test(path))) return 'musl';
+  throw new Error('Cannot determine the C library required by the Linux package.');
+}
+
 await mkdir(output);
 try {
   const addon = join(output, addonPath);
@@ -77,6 +95,8 @@ try {
   await chmod(join(output, bin), 0o755);
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
+  await mkdir(join(output, 'node_modules'));
+  await cp(dirname(effectManifest), join(output, 'node_modules/effect'), { recursive: true });
   await writeFile(join(output, 'package.json'), JSON.stringify({
     name: '@tracedecay/standalone',
     version,
@@ -86,7 +106,9 @@ try {
     engines: { node: '>=26' },
     os: [process.platform],
     cpu: [process.arch],
-    dependencies: { effect: '4.2.1' },
+    ...(process.platform === 'linux' ? { libc: linuxLibc() } : {}),
+    dependencies: { effect: effectVersion },
+    bundleDependencies: ['effect'],
     files: [bin, worker, addonPath, 'NOTICE'],
   }, null, 2) + '\n');
 } catch (error) {
