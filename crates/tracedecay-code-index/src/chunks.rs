@@ -2342,7 +2342,7 @@ fn python_override_targets<'a>(
                 && target.kind == NodeKind::Method.as_str()
             {
                 overrides
-                    .entry((*target).node_id.as_str())
+                    .entry(target.node_id.as_str())
                     .or_default()
                     .push(method);
             }
@@ -2694,9 +2694,7 @@ fn resolve_file_references(
                     && reference.reference_kind == EdgeKind::Calls
                     && by_name.contains_key(reference.reference_name.as_str());
                 if let Some(mut candidate) = cross_file_reference_candidate(
-                    source,
-                    offsets,
-                    &references_by_site,
+                    || reference_evidence_span(source, offsets, &references_by_site, reference),
                     reference,
                     &by_node_id,
                     &imported_locals,
@@ -2734,9 +2732,7 @@ fn resolve_file_references(
 /// import-module binding at sealing; a dotted name never grants edge
 /// authority by itself.
 fn cross_file_reference_candidate(
-    source: &str,
-    offsets: &[u64],
-    references_by_site: &HashMap<(&str, EdgeKind, u32, u32), Vec<&UnresolvedRef>>,
+    evidence_span: impl FnOnce() -> Option<SourceSpan>,
     reference: &UnresolvedRef,
     by_node_id: &BTreeMap<&str, Option<&SymbolRow>>,
     imported_locals: &HashSet<&str>,
@@ -2804,7 +2800,7 @@ fn cross_file_reference_candidate(
     }
     let kind = canonical_relation_kind(&reference.reference_kind)?;
     let from = (*by_node_id.get(reference.from_node_id.as_str())?)?;
-    let span = reference_evidence_span(source, offsets, references_by_site, reference);
+    let span = evidence_span();
     if (value_use
         || (reference.file_path.ends_with(".java")
             && reference.reference_kind == EdgeKind::Calls
