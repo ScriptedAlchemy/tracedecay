@@ -8,7 +8,9 @@ import { createRequire } from 'node:module';
 import { delimiter, dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import * as Effect from 'effect/Effect';
 import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { ownCodeEngines, retainedCheckouts } from './src/core/codeEngines.mjs';
 
 const execute = promisify(execFile);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -16,10 +18,6 @@ const unavailable = Object.freeze({ state: 'unavailable' });
 const frameBytes = 65_536;
 const resultBytes = frameBytes - 64; // Reserve the query-v1 envelope and numeric request ID.
 const maxFile = 1024 * 1024;
-// One reader serializes native work and keeps only the two most recently used
-// physical checkouts. Their generations share the addon's process-wide resident
-// memory admission budget; thread and path aliases never create another owner.
-const retainedWorktrees = 2;
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected', 'dead-code']);
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 // Nearby context shares the roster with query matches. Only matches can
@@ -899,13 +897,22 @@ async function workspacePage(root, identity, query, signal) {
   };
 }
 
-export function createReader(project, addon) {
-  return boundReader(project, addon ? require(addon) : loadStagedEngine());
+function codeEngineOwner(api, projectId) {
+  verifyEngineAddon(api);
+  return ownCodeEngines({ open: root => new api.CodeEngine(projectId, digest(root)) });
 }
 
-function boundReader({ workspaceRoot, projectId }, api, selection) {
-  verifyEngineAddon(api);
-  const { CodeEngine, catalog, rankBatch } = api;
+export function createReader(project, addon) {
+  const api = addon ? require(addon) : loadStagedEngine();
+  const owner = codeEngineOwner(api, project.projectId);
+  const reader = boundReader(project, api, owner.engines);
+  return { ...reader, close() { reader.close(); owner.close(); } };
+}
+
+// Readers share the process owner's retained engines. Each reader serializes
+// its own native work, and the worker serializes its readers.
+function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
+  const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = {};
   let generation = 0;
@@ -914,44 +921,32 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
   const lookup = path => repository(path, signal).catch(() => null);
   const folder = folderBinding(workspaceRoot);
   const binding = selection ? Promise.resolve(selection) : lookup(workspaceRoot);
-  const generations = new Map();
   function clearGeneration(root) {
-    const retained = generations.get(root);
-    if (!retained) return;
-    generations.delete(root);
-    retained.engine.cancel();
-    retained.engine.close();
+    Effect.runSync(engines.release(root));
   }
-  function clearGenerations() {
-    for (const root of generations.keys()) clearGeneration(root);
+  function clearRepository(registered) {
+    Effect.runSync(engines.releaseWhere(({ current }) => sameCommonDirectory(current.checkout, registered)));
   }
-  function pruneGenerations() {
-    for (const { checkout } of generations.values()) {
-      try {
-        if (realpathSync.native(checkout.root) === checkout.root &&
-            directoryIdentity(checkout.root) === checkout.rootIdentity &&
-            directoryIdentity(checkout.commonDirectory) === checkout.commonIdentity) continue;
-      } catch { /* A removed checkout no longer owns a retained generation. */ }
-      clearGeneration(checkout.root);
+  function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
+    try {
+      return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
+        directoryIdentity(commonDirectory) === commonIdentity;
+    } catch {
+      return false; // A removed checkout no longer owns a retained generation.
     }
   }
-  function retainedGeneration(checkout) {
-    const retained = generations.get(checkout.root);
-    if (retained && !sameCheckout(retained.checkout, checkout)) {
+  function retainedSlot(checkout) {
+    const slot = Effect.runSync(engines.peek(checkout.root));
+    if (slot && !sameCheckout(slot.current.checkout, checkout)) {
       clearGeneration(checkout.root);
       return undefined;
     }
-    if (retained) {
-      generations.delete(checkout.root);
-      generations.set(checkout.root, retained);
-    }
-    return retained;
+    return slot;
   }
   function close() {
     stop.abort();
     land.parcels = undefined;
     placePage = undefined;
-    clearGenerations();
   }
   let busy = false;
   async function query(worktreePath, input) {
@@ -1001,14 +996,14 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
       return workspacePage(workspaceRoot, folder, input.survey, signal).catch(() => unavailable);
     }
-    pruneGenerations();
+    Effect.runSync(engines.releaseWhere(({ current }) => !present(current.checkout)));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
     if (checkoutPath.length > 4096) return unavailable;
     async function boundCheckout() {
       const main = await lookup(workspaceRoot);
       signal.throwIfAborted();
       if (!sameCheckout(registered, main)) {
-        clearGenerations();
+        clearRepository(registered);
         return null;
       }
       if (worktreePath == null) return main;
@@ -1051,11 +1046,11 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       if (graph.checkoutId !== digest(JSON.stringify([graph.environmentId, checkoutPath]))) return unavailableGraph(graph);
       if (graph.head !== ((await headOf(checkout.root, signal)) ?? null)) return unavailableGraph(graph, 'stale');
     }
-    const worktree = digest(checkout.root);
     if (input.worldPlaces) return readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample);
-    if (input.codeLineage) return withTemporaryEngine(worktree, engine =>
+    if (input.codeLineage) return withTemporaryEngine(checkout.root, engine =>
       proveLineage(checkout.root, checkoutPath, input.codeLineage, engine, signal, confirmSample));
-    const retained = retainedGeneration(checkout);
+    let slot = retainedSlot(checkout);
+    const retained = slot?.current;
     let current = retained;
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
@@ -1093,13 +1088,13 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : { state: 'missing' };
     }
     if (graph && retained?.agent && retained.fingerprint !== snapshot.fingerprint) {
-      return readMapSample(checkout, worktree, graph, snapshot, retained, confirmSample);
+      return readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
     if (!retained) {
-      while (generations.size >= retainedWorktrees) clearGeneration(generations.keys().next().value);
-      current = { checkout, engine: new CodeEngine(projectId, worktree) };
-      // Make the first index cancellable by close() before awaiting it.
-      generations.set(checkout.root, current);
+      // Evict the least recently used checkout, then retain the new engine so
+      // closing its owner can cancel the first index.
+      slot = Effect.runSync(engines.retain(checkout.root));
+      current = slot.current = { checkout, engine: slot.engine };
     }
     const reused = current.fingerprint === snapshot.fingerprint;
     if (!reused) {
@@ -1113,9 +1108,8 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
           ? await current.engine.indexRetained(changed, unchanged, snapshot.head)
           : await current.engine.index(changed, snapshot.head);
         signal.throwIfAborted();
-        current = { checkout, engine: current.engine, indexed, indexedAt: Date.now(),
+        current = slot.current = { checkout, engine: current.engine, indexed, indexedAt: Date.now(),
           generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
-        generations.set(checkout.root, current);
       } catch (error) {
         if (!retained) clearGeneration(checkout.root);
         throw error;
@@ -1218,13 +1212,13 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
     }
     if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
     const importers = moduleFacts && importingModules(input.path, moduleFacts, checked, current.indexed.sourceWindows);
-    return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree, digest: snapshot.files[0].sha,
+    return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   }
 
   // Panning to a different sample must not replace the agent's retained index
   // or change the focus used by its next status or freshness query.
-  async function readMapSample(checkout, worktree, graph, snapshot, retained, confirmSample) {
+  async function readMapSample(checkout, graph, snapshot, retained, confirmSample) {
     const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
       snapshot.failed, snapshot.omitted, snapshot.files.map(file => file.path)]));
     const verify = () => verified(checkout.root, snapshot, signal, confirmSample);
@@ -1233,7 +1227,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       if (!await verify()) return stale();
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
     }
-    return withTemporaryEngine(worktree, async engine => {
+    return withTemporaryEngine(checkout.root, async engine => {
       const { sourceWindows } = await engine.index(rankedSources(snapshot.files).map(
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head);
       signal.throwIfAborted();
@@ -1247,16 +1241,11 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
     });
   }
 
-  async function withTemporaryEngine(worktree, read) {
-    const engine = new CodeEngine(projectId, worktree);
-    const cancel = () => engine.cancel();
-    signal.addEventListener('abort', cancel, { once: true });
-    try {
-      return await read(engine);
-    } finally {
-      signal.removeEventListener('abort', cancel);
-      engine.close();
-    }
+  function withTemporaryEngine(root, read) {
+    return Effect.runPromise(engines.temporary(root, read), { signal }).catch(error => {
+      signal.throwIfAborted();
+      throw error;
+    });
   }
 
   async function readPlaces(checkout, checkoutPath, request, confirmSample) {
@@ -1279,7 +1268,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       if (!snapshot) return generation || request.digest ? stalePlaces : unavailable;
       if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return stalePlaces;
       if (search || page?.fingerprint !== snapshot.fingerprint || page.failed !== snapshot.failed || page.omitted !== snapshot.omitted) {
-        const result = await withTemporaryEngine(digest(root), engine =>
+        const result = await withTemporaryEngine(root, engine =>
           collectPlaces(root, snapshot, engine, signal, { revision, scripts, suffixes }, request));
         signal.throwIfAborted();
         if (!result) return unavailable;
@@ -1309,18 +1298,19 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
   return { query, close, ready: binding.then(() => undefined) };
 }
 
-async function serve() {
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  let reader, api, project;
+// The registered reader and each selected repository reader borrow from one
+// engine owner. Repository readers keep only their own survey and place state.
+export function createWorker(project, api) {
+  const owner = codeEngineOwner(api, project.projectId);
+  const reader = boundReader(project, api, owner.engines);
   const repositories = new Map();
   const stop = new AbortController();
-  function shutdown() {
+  function close() {
     stop.abort();
-    lines.close();
-    process.stdin.destroy();
-    reader?.close();
+    reader.close();
     for (const entry of repositories.values()) entry.reader.close();
     repositories.clear();
+    owner.close();
   }
   async function query({ repositoryRoot: root, worktreePath, input }) {
     if (root === undefined) return reader.query(worktreePath, input);
@@ -1336,28 +1326,37 @@ async function serve() {
     }
     if (!checkout) return unavailable;
     if (!entry) {
-      if (repositories.size >= 2) {
+      if (repositories.size >= retainedCheckouts) {
         const oldest = repositories.keys().next().value;
         repositories.get(oldest).reader.close();
         repositories.delete(oldest);
       }
-      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, checkout) };
+      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, owner.engines, checkout) };
     }
     repositories.set(root, entry);
     return entry.reader.query(null, input);
+  }
+  return { query, close };
+}
+
+async function serve() {
+  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let worker;
+  function shutdown() {
+    lines.close();
+    process.stdin.destroy();
+    worker?.close();
   }
   process.once('SIGTERM', shutdown);
   try {
     for await (const line of lines) {
       const frame = JSON.parse(line);
-      if (!reader) {
+      if (!worker) {
         if (frame.format !== 1 || !frame.project?.projectId) throw new Error('Expected a worker envelope');
-        project = frame.project;
-        api = loadStagedEngine();
-        reader = boundReader(project, api);
+        worker = createWorker(frame.project, loadStagedEngine());
         continue;
       }
-      const value = await query(frame).catch(() => unavailable);
+      const value = await worker.query(frame).catch(() => unavailable);
       const reply = JSON.stringify({ id: frame.id, value });
       process.stdout.write((Buffer.byteLength(reply) <= frameBytes ? reply :
         JSON.stringify({ id: frame.id, value: unavailable })) + '\n');
