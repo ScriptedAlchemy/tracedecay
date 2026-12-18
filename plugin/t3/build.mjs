@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 import { bundleWorker } from "./bundleWorker.mjs";
 import { featureSdk } from "./sdk.mjs";
-import { createRequire } from "node:module";
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
+
+const execute = promisify(execFile);
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const { values, positionals } = parseArgs({
@@ -51,12 +53,15 @@ async function link(specifier, target) {
     if (error.code !== "ENOENT") throw error;
   }
   if (current?.isSymbolicLink()) {
-    if (path.resolve(path.dirname(link), await readlink(link)) === target) return;
+    const existing = await realpath(link).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (existing === target) return;
     await rm(link);
   } else if (current !== undefined) {
     throw new Error(`Refusing to replace ${link}: not a symlink this script created.`);
   }
-  await symlink(target, link, "dir");
+  await symlink(target, link, process.platform === "win32" ? "junction" : "dir");
 }
 
 async function prepare() {
@@ -102,13 +107,16 @@ async function stageEngine() {
   const target = { ...nativeTarget(binary), minNapi: await addonNapiLevel() };
   if (targetKey(target) !== targetKey(host) || !(target.minNapi <= host.napi))
     throw new Error(`Cannot load ${targetKey(target)} Node-API ${target.minNapi} on ${targetKey(host)} Node-API ${host.napi}.`);
-  const { verifyEngineAddon } = await import("./engine.mjs");
-  // Check exactly the bytes we compress even if Bazel replaces its output concurrently.
   const temporary = await mkdtemp(path.join(tmpdir(), "tracedecay-addon-"));
   try {
     const staged = path.join(temporary, "engine.node");
     await writeFile(staged, binary, { flag: "wx", mode: 0o400 });
-    verifyEngineAddon(createRequire(import.meta.url)(staged));
+    // The child releases the DLL before Windows removes the staged copy.
+    await execute(process.execPath, ["--input-type=module", "-e", `
+import { createRequire } from "node:module";
+import { verifyEngineAddon } from ${JSON.stringify(new URL("./engine.mjs", import.meta.url).href)};
+verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
+`, staged], { timeout: 30_000 });
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

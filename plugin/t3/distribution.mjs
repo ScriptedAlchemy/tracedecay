@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { featureSdk } from './sdk.mjs';
 import { gunzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
@@ -20,11 +20,16 @@ const maxMetadataBytes = 8 * 1024 * 1024;
 const maxAddonBytes = 192 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const canRefuseLinksAtOpen = constants.O_NOFOLLOW !== undefined;
+
 export async function boundedFile(file, limit) {
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const named = canRefuseLinksAtOpen ? undefined : await lstat(file);
+  if (named && !named.isFile()) throw new Error(`Invalid or oversized file: ${file}`);
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > limit) throw new Error(`Invalid or oversized file: ${file}`);
+    if (!stat.isFile() || stat.size > limit || (named && (named.dev !== stat.dev || named.ino !== stat.ino)))
+      throw new Error(`Invalid or oversized file: ${file}`);
     const bytes = Buffer.allocUnsafe(stat.size + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -50,9 +55,19 @@ export function unpackAddon(bytes, { gzip }) {
   return addon;
 }
 
+const supported = {
+  darwin: { architectures: ['arm64', 'x64'], libcs: [undefined] },
+  linux: { architectures: ['arm64', 'x64'], libcs: ['glibc', 'musl'] },
+  win32: { architectures: ['x64'], libcs: [undefined] },
+};
+const supportedMachine = (platform, architecture) =>
+  Object.hasOwn(supported, platform) && supported[platform].architectures.includes(architecture);
+export const supportedTarget = ({ platform, architecture, libc }) =>
+  supportedMachine(platform, architecture) && supported[platform].libcs.includes(libc);
+
 export function hostTarget() {
   const { platform, arch: architecture } = process;
-  if (!['linux', 'darwin'].includes(platform) || !['x64', 'arm64'].includes(architecture))
+  if (!supportedMachine(platform, architecture))
     throw new Error(`Unsupported execution host: ${platform}-${architecture}`);
   const target = { platform, architecture, napi: Number(process.versions.napi) };
   if (platform === 'linux') {
@@ -62,6 +77,24 @@ export function hostTarget() {
     else throw new Error('Cannot determine the execution host C library.');
   }
   return target;
+}
+
+const peSignature = 0x00004550;
+const peAmd64 = 0x8664;
+const pe32Plus = 0x20b;
+const peExecutableDll = 0x2002;
+function peTarget(bytes) {
+  const pe = bytes.readUInt32LE(0x3c);
+  if (pe < 0x40 || pe + 24 > bytes.length || bytes.readUInt32LE(pe) !== peSignature)
+    throw new Error('Invalid PE header.');
+  const sections = bytes.readUInt16LE(pe + 6);
+  const optional = bytes.readUInt16LE(pe + 20);
+  const characteristics = bytes.readUInt16LE(pe + 22);
+  if (bytes.readUInt16LE(pe + 4) !== peAmd64) throw new Error('The addon is not a supported Windows x64 library.');
+  if (!sections || optional < 112 || pe + 24 + optional + sections * 40 > bytes.length
+    || bytes.readUInt16LE(pe + 24) !== pe32Plus || (characteristics & peExecutableDll) !== peExecutableDll)
+    throw new Error('Invalid PE header: expected a PE32+ x64 DLL.');
+  return { platform: 'win32', architecture: 'x64' };
 }
 
 function elfLibc(bytes) {
@@ -114,7 +147,8 @@ export function nativeTarget(bytes) {
     const architecture = { 0xb7: 'arm64', 0x3e: 'x64' }[bytes.readUInt16LE(18)];
     if (architecture) return { platform: 'linux', architecture, libc: elfLibc(bytes) };
   }
-  throw new Error('The addon is not a supported 64-bit Darwin or Linux arm64/x64 library.');
+  if (bytes.length >= 0x40 && bytes.readUInt16LE(0) === 0x5a4d) return peTarget(bytes);
+  throw new Error('The addon is not a supported 64-bit Darwin or Linux arm64/x64, or Windows x64, library.');
 }
 
 // Node-API level the addon is compiled against, from its napi crate feature.
@@ -141,7 +175,7 @@ export async function buildSnapshot(dist, release, target) {
       if (name.endsWith('mf-stats.json')) continue;
       const file = join(root, name);
       if ((await lstat(file)).isDirectory()) continue;
-      files[directory + '/' + name] = sha256(await boundedFile(file, maxFileBytes));
+      files[directory + '/' + name.split(sep).join('/')] = sha256(await boundedFile(file, maxFileBytes));
     }
   }
   return canonicalArtifactJson({ descriptorSha256: sha256(release), target, files });
@@ -224,10 +258,8 @@ export function companionManifest(variants) {
     if (keys.has(targetKey(variant))) throw new Error(`Duplicate target ${targetKey(variant)}.`);
     keys.add(targetKey(variant));
     if ((variant.platform === 'linux') !== (variant.libc !== undefined))
-      throw new Error('Linux variants require libc and Darwin variants omit it.');
-    if (!['darwin', 'linux'].includes(variant.platform) || !['arm64', 'x64'].includes(variant.architecture)
-      || (variant.platform === 'linux' && !['glibc', 'musl'].includes(variant.libc)))
-      throw new Error('Unsupported variant target.');
+      throw new Error('Linux variants require libc; Darwin and Windows variants omit it.');
+    if (!supportedTarget(variant)) throw new Error('Unsupported variant target.');
     if (declared.some(resource => resource.platforms.join() !== variant.platform
       || resource.architectures.join() !== variant.architecture))
       throw new Error('Variant worker resources differ from its target.');

@@ -19,7 +19,8 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   const git = (...args) => execFileSync('git', args, {
     cwd: root,
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
   }).trim();
   git('init', '-q', '-b', 'main');
   mkdirSync(join(root, 'src'));
