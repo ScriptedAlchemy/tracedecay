@@ -28,14 +28,14 @@ const PROBE_BODY: &str = "Read the checklist, then stop.";
 const OTHER_BODY: &str = "Leave the other skill unread.";
 const SUPPORT_BODY: &str = "alpha\nbeta\n";
 const PROBE_CHECKSUM: &str =
-    "sha256:5fc07170419d9a68b72f1e318d73315c4763985e42b296aad6bb0fc18d68c719";
+    "sha256:9cbfb859f0b37f53593ae9e06ce2784ac52a0a0757c80ce8dc1d063a0b4d4dd1";
 const PROBE_MARKDOWN: &str = "\
 ## Managed Skill: probe-skill
 **status:** ok
 **title:** Probe Skill
 **state:** active
 **category:** maintenance
-**checksum:** sha256:5fc07170419d9a68b72f1e318d73315c4763985e42b296aad6bb0fc18d68c719
+**checksum:** sha256:9cbfb859f0b37f53593ae9e06ce2784ac52a0a0757c80ce8dc1d063a0b4d4dd1
 **targets:** cursor, codex, claude, agents, opencode, kimi, kiro
 **support_files_included:** false
 
