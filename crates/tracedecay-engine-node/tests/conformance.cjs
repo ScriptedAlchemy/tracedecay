@@ -164,6 +164,27 @@ test('bounded callers follow source order across project identities', async t =>
   }
 });
 
+test('bounded native caller reads return unresolved member sites without classifying them', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  await engine.index([
+    { path: 'chunk.rs', source: 'pub struct Chunk;\nimpl Chunk { pub fn update(&mut self) {} }' },
+    { path: 'link.rs', source: 'pub fn caller(new_chunk: &mut Chunk) {\n' +
+      '  new_chunk.update();\n'.repeat(201) + '}' },
+  ]);
+  const result = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update');
+  assert.equal(result.state, 'matched');
+  assert.deepEqual(result.symbols.map(row => row.name), ['update']);
+  assert.deepEqual(result.relations, []);
+  assert.deepEqual(result.memberCalls.sources.map(row => row.name), ['caller']);
+  assert.equal(result.memberCalls.sameNameCount, 1);
+  assert.equal(result.memberCalls.truncated, true);
+  const calls = result.unresolved.filter(row => row.name === 'new_chunk.update');
+  assert.equal(calls.length, 200);
+  assert.ok(calls.every(row => row.kind === 'calls' && row.source === result.memberCalls.sources[0].id));
+  assert.ok(result.unresolved.length <= 201);
+});
+
 test('impact caps displayed symbols without dropping their callers or counting duplicate sites', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());

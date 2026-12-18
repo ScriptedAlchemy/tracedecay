@@ -1143,7 +1143,7 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
         while (limit > 0) {
           const checked = await verifySnapshot();
           if (!checked) return unavailable;
-          const rendered = renderSelection(selection, report, checked, current.indexed.sourceWindows);
+          const rendered = renderSelection(selection, report, checked, current.indexed.sourceWindows, limit);
           const size = Buffer.byteLength(JSON.stringify(rendered));
           if (size <= resultBytes) {
             Object.assign(current, census);
@@ -1993,12 +1993,29 @@ function displayReference(row, node, position, candidates) {
 
 const rustReceiverLimitation = 'Rust receiver names suggest possible direct calls. The receiver types are unresolved.';
 
-function renderSelection(selection, report, snapshot, sourceWindows) {
+// Receiver spelling can suggest a direct call without proving the receiver type.
+function receiverCandidates(method, sameNameCount, unresolved, language, site) {
+  if (method?.kind !== 'method' || method.language !== 'rust' || sameNameCount !== 1) return null;
+  const owner = method.qualifiedName.split('::').at(-2)?.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  if (!owner || !/^[a-z][a-z0-9_]*$/.test(owner)) return null;
+  const suffix = '.' + method.name;
+  return unresolved.filter(row => {
+    if (row.kind !== 'calls' || row.name.length > 512 || !row.name.endsWith(suffix) ||
+        language(row.source) !== 'rust') return false;
+    const receiver = row.name.slice(0, -suffix.length);
+    return (receiver === owner || receiver.endsWith('_' + owner)) && site(row);
+  });
+}
+
+function renderSelection(selection, report, snapshot, sourceWindows, limit) {
   if (selection.state === 'unavailable') return unavailable;
   const { indexed } = sourceEvidence(selection.files, snapshot, sourceWindows);
   if (indexed.size !== selection.files.length) return unavailable;
   const symbols = new Map();
-  for (const row of selection.symbols) {
+  const { memberCalls } = selection;
+  if (report.operation === 'callers' && selection.state === 'matched' &&
+      selection.symbols[0]?.kind === 'method' && !memberCalls) return unavailable;
+  for (const row of [...selection.symbols, ...(memberCalls?.sources ?? [])]) {
     const file = indexed.get(row.path);
     if (!file?.contains(row)) return unavailable;
     const node = displaySymbol(row, file);
@@ -2007,7 +2024,7 @@ function renderSelection(selection, report, snapshot, sourceWindows) {
   }
   const result = { ...report, coverage: { ...report.coverage, resultLimitReached: selection.truncated },
     files: [], sourceDigests: [], unresolvedReferences: [] };
-  const nodes = [...symbols.values()].map(({ node }) => node);
+  const nodes = selection.symbols.map(({ id }) => symbols.get(id).node);
   if (selection.state !== 'ambiguous') result.nodes = nodes;
   result.selection = { state: selection.state, candidates:
     selection.state === 'ambiguous' ? nodes : selection.state === 'matched' ? nodes.slice(0, 1) : [] };
@@ -2016,16 +2033,45 @@ function renderSelection(selection, report, snapshot, sourceWindows) {
     return referenceSite(edge, row, file, node);
   };
   result.edges = selection.relations.map(edge => displayRelation(edge, site(edge)));
-  for (const [index, row] of selection.unresolved.entries()) {
+  const ids = new Set(nodes.map(node => node.id));
+  const paths = memberCalls ? new Set(nodes.map(node => node.path)) : indexed.keys();
+  const target = nodes[0];
+  const guesses = memberCalls && receiverCandidates(target, memberCalls.sameNameCount, selection.unresolved,
+    id => symbols.get(id)?.file.language, site);
+  if (guesses && memberCalls.truncated) result.coverage.resultLimitReached = true;
+  if (guesses?.length) {
+    result.coverage.limitations = [...result.coverage.limitations, rustReceiverLimitation];
+    for (const row of guesses) {
+      if (result.edges.length === limit || (!ids.has(row.source) && ids.size === limit)) {
+        result.coverage.resultLimitReached = true;
+        break;
+      }
+      if (!ids.has(row.source)) {
+        const { node } = symbols.get(row.source);
+        ids.add(row.source);
+        paths.add(node.path);
+        nodes.push(node);
+      }
+      result.edges.push(displayRelation({ ...row, target: target.id, authority: 'heuristic_candidate' }, site(row)));
+    }
+    if (memberCalls.incompleteSources.some(id => ids.has(id))) result.coverage.resultLimitReached = true;
+  }
+  const possible = new Set(guesses || []);
+  const unresolved = guesses?.length ? [...guesses, ...selection.unresolved.filter(row => !possible.has(row))] : selection.unresolved;
+  for (const row of unresolved) {
+    if (!ids.has(row.source)) continue;
+    if (result.unresolvedReferences.length === limit) {
+      result.coverage.resultLimitReached = true;
+      break;
+    }
     const position = site(row);
     if (!position) return unavailable;
     result.unresolvedReferences.push(displayReference(row, symbols.get(row.source).node, position,
-      index < selection.guessedReferences ? [nodes[0].id] : []));
+      possible.has(row) ? [target.id] : []));
   }
-  if (selection.hasGuesses) result.coverage.limitations = [...result.coverage.limitations, rustReceiverLimitation];
-  for (const [path, file] of indexed) {
+  for (const path of paths) {
     result.files.push({ path });
-    if (result.sourceDigests.length < 50) result.sourceDigests.push({ path, digest: file.digest, verified: true });
+    if (result.sourceDigests.length < 50) result.sourceDigests.push({ path, digest: indexed.get(path).digest, verified: true });
     else result.coverage.resultLimitReached = true;
   }
   return result;
@@ -2159,22 +2205,6 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
     if (edge.location !== undefined) return edge.location;
     const row = symbols.get(edge.source);
     return referenceSite(edge, row, indexed.get(row.path), symbol(row.id));
-  }
-  // An unbound Rust method call can be a useful lead without proving the
-  // receiver type. Never add these guesses to the graph used for traversal.
-  function receiverCandidates(id) {
-    const method = symbols.get(id);
-    if (method.kind !== 'method' || indexed.get(method.path).language !== 'rust' ||
-        declarations.some(row => row.id !== id && row.kind === 'method' && row.name === method.name)) return [];
-    const owner = method.qualifiedName.split('::').at(-2)?.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-    if (!owner || !/^[a-z][a-z0-9_]*$/.test(owner)) return [];
-    return facts.unresolved.filter(row => {
-      const source = symbols.get(row.source);
-      if (row.kind !== 'calls' || !source || indexed.get(source.path).language !== 'rust' ||
-          row.name.length > 512 || !row.name.endsWith('.' + method.name)) return false;
-      const receiver = row.name.slice(0, -method.name.length - 1);
-      return (receiver === owner || receiver.endsWith('_' + owner)) && site(row);
-    });
   }
   // Admit whole rows and their identifiers together. Never sever an edge
   // from its endpoints or split a route to meet the worker's frame budget.
@@ -2342,7 +2372,9 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
           if (found.truncated) limited();
           for (const edge of found.edges) connect(edge);
         }
-        const guesses = operation === 'references' ? receiverCandidates(id) : [];
+        const guesses = operation === 'references' ? receiverCandidates(symbol(id),
+          declarations.filter(row => row.kind === 'method' && row.name === symbols.get(id).name).length,
+          facts.unresolved, source => indexed.get(symbols.get(source)?.path)?.language, site) ?? [] : [];
         const possible = new Set(guesses);
         if (guesses.length) {
           result.coverage.limitations = [...limitations, rustReceiverLimitation];
