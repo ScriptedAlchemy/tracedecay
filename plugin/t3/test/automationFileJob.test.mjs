@@ -7,6 +7,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
+import * as TestClock from 'effect/testing/TestClock';
 import {
   AutomationConfig, ContentGenerator, FileSink, FileWriteFailure, GenerationFailure, jobTaskKey,
 } from '../src/automation/contracts.ts';
@@ -154,7 +155,9 @@ test('a retryable generation failure imposes the job cooldown on the actual ledg
     const ledger = yield* makeRunLedger(file);
     const world = makeWorld(ledger, {
       generate: (_job, _runId, call) => call === 1
-        ? Effect.fail(new GenerationFailure({ code: 'provider-unavailable', sent: 'no', retryable: true }))
+        ? TestClock.adjust(60_000).pipe(Effect.andThen(
+          Effect.fail(new GenerationFailure({ code: 'provider-unavailable', sent: 'no', retryable: true })),
+        ))
         : Effect.succeed({ text: 'recovered', billing: 'charged' }),
     });
     const failed = yield* runJob(ledger, world, { runId: 'run-fail' });
@@ -166,7 +169,7 @@ test('a retryable generation failure imposes the job cooldown on the actual ledg
     assert.equal(world.calls.write.length, 0);
 
     const done = failed.record.completedAtMs;
-    assert.equal(typeof done, 'number');
+    assert.equal(done, failed.record.startedAtMs + 60_000);
     const records = yield* ledger.records(jobTaskKey(job.id));
     assert.deepEqual(records.map(record => record.runId), ['run-fail']);
     assert.equal(decideJob(settings, job, records, done + job.cooldownMs - 1).reason, 'cooldown');
@@ -176,7 +179,7 @@ test('a retryable generation failure imposes the job cooldown on the actual ledg
     assert.equal(retried.record.status, 'succeeded');
     const after = yield* ledger.records(jobTaskKey(job.id));
     assert.equal(decideJob(settings, job, after, retried.record.completedAtMs + job.cooldownMs).reason, 'interval');
-  }));
+  }).pipe(Effect.provide(TestClock.layer())));
 });
 
 test('generation and write failures settle with the billing and retryability they prove', async t => {

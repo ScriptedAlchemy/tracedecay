@@ -1,3 +1,4 @@
+import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Option from 'effect/Option';
@@ -43,6 +44,7 @@ function stoppedOutcome(attempt: Attempt, code: string): RunOutcome {
 }
 
 export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, runId, trigger, nowMs, gate }: FileJobInput) {
+  const startedAtNanos = yield* Clock.monotonicTimeNanos;
   const ledger = yield* RunLedger;
   const config = yield* AutomationConfig;
   const generator = yield* ContentGenerator;
@@ -82,15 +84,18 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
     });
 
     const exit = yield* Effect.exit(restore(work));
+    // Keep the supplied clock origin and measure cadence from the end of the attempt.
+    const finishedAtNanos = yield* Clock.monotonicTimeNanos;
+    const completedAtMs = nowMs + Number((finishedAtNanos - startedAtNanos) / 1_000_000n);
     if (Exit.isFailure(exit)) {
       const code = Exit.hasInterrupts(exit) ? 'interrupted' : Option.match(Exit.findErrorOption(exit), {
         onNone: () => 'unexpected-error',
         onSome: error => error.reason,
       });
-      yield* ledger.settle(runId, stoppedOutcome(attempt, code), nowMs);
+      yield* ledger.settle(runId, stoppedOutcome(attempt, code), completedAtMs);
       return yield* exit;
     }
-    const record = yield* ledger.settle(runId, exit.value, nowMs);
+    const record = yield* ledger.settle(runId, exit.value, completedAtMs);
     return { kind: 'settled', record } as const;
   }));
 });
