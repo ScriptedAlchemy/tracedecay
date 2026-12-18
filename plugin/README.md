@@ -12,11 +12,9 @@ The plugin root also carries the portable Agent Plugins manifest pair
 (`plugin.json` + `mcp.json`) that the ChatGPT lifecycle stages into
 `~/.tracedecay/host-bundle-stage/chatgpt/` for ChatGPT's own plugin or
 connector flow. Its `extensions.com.openai` block supplies the OpenAI
-presentation and hook mapping, and `mcp.json` launches both the `graph`
-server (`tracedecay serve`) and the `tracedecay-explorer` MCP App server
-from `chatgpt-extension/`. Codex still reads the `.codex-plugin/plugin.json`
-overlay its own lifecycle deploys. Its rendered MCP configuration includes
-both servers and the same explorer app assets.
+presentation and hook mapping, and `mcp.json` launches only the `graph`
+server (`tracedecay serve`). Codex still reads the `.codex-plugin/plugin.json`
+overlay its own lifecycle deploys.
 
 The manifest-driven package inventory also exposes an MCP-free core and
 independently installable MCP companions. See `README-host-bundles.md` for the
@@ -59,13 +57,9 @@ never a doubled `tracedecay`.
 - `hooks/hooks-cursor.json`: Cursor lifecycle hooks.
 - `.lsp.json`: Claude Code's single configured-language TraceDecay LSP bridge.
 - `plugin.json` + `mcp.json`: portable Agent Plugins manifests (ChatGPT and
-  Codex plugin loading). `mcp.json` declares transports explicitly and adds
-  the `tracedecay-explorer` stdio server beside `graph`.
-- `chatgpt-extension/`: the ChatGPT extension (MCP App UI + read-only MCP
-  adapter over `tracedecay serve` and the daemon application API). Commits
-  `embedded/server.mjs` and `embedded/app.html` like the Cursor native
-  extension; `pnpm run check:embedded` guards drift. See
-  `chatgpt-extension/README.md`.
+  Codex plugin loading). `mcp.json` declares the `graph` stdio transport
+  explicitly.
+- `assets/chatgpt.svg`: the icon referenced by `plugin.json`.
 - `.mcp.json`: Claude MCP config. Claude rewrites the command to the resolved
   binary path. It passes `serve --full-tool-list` because Claude Code defers
   tool schemas itself; plain `serve` lists tools outside the always-loaded set

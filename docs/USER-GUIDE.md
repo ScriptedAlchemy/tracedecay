@@ -351,7 +351,7 @@ MCP registration or native plugin tools, with permissions where available.
   leaving Devin's permission policy unchanged.
 - Codex uses Codex's plugin source, marketplace, and installed-cache flow: TraceDecay stages the source bundle and marketplace entry, then drives `codex plugin add tracedecay@personal` to install Codex's cache from that source. The plugin owns MCP, hooks, and skills. TraceDecay does not write `~/.codex/AGENTS.md`, `~/.codex/hooks.json`, or `[hooks.state]` trust hashes. Codex still asks you to trust new command hooks via `/hooks`.
 - Kimi Code CLI stages its plugin source at `~/.tracedecay/host-bundle-stage/kimi/tracedecay`; for the first install, run the printed `/plugins install <staged-path>` command in Kimi Code (it asks you to trust the plugin), then rerun TraceDecay so it can record the staged source. Later installs and updates refresh that plugin without a Kimi step: TraceDecay briefly starts `kimi web` on a loopback port and asks Kimi's own installer to reinstall it. Kimi owns `~/.kimi-code/plugins/installed.json` and its managed/cache paths.
-- ChatGPT stages its portable plugin bundle at `~/.tracedecay/host-bundle-stage/chatgpt/tracedecay`. Successful staging exits 0; registration inside ChatGPT is reported as unverifiable with installation guidance. `uninstall --agent chatgpt` removes the receipt-owned staged bytes. The same explorer is also included in the local Codex plugin, which launches it over stdio.
+- ChatGPT stages its portable plugin bundle at `~/.tracedecay/host-bundle-stage/chatgpt/tracedecay`. Successful staging exits 0; registration inside ChatGPT is reported as unverifiable with installation guidance. `uninstall --agent chatgpt` removes the receipt-owned staged bytes. The bundle declares only the `graph` MCP server.
 
 Hermes setup writes the single user integration to
 `~/.hermes/plugins/tracedecay/` and enables it in `~/.hermes/config.yaml` under
@@ -512,8 +512,7 @@ stages the portable bundle and reports the host registration as
 action. Successful `install`, `update-plugin`, and `update` exit 0; `doctor`
 checks the staged bytes and fails incomplete or damaged staging.
 `uninstall --agent chatgpt` removes the receipt-owned staged tree; host-side
-removal is performed inside ChatGPT. The local Codex plugin includes the
-same code explorer and launches it over stdio.
+removal is performed inside ChatGPT.
 
 The generated MCP entries use the resolved absolute path to the current `tracedecay` executable.
 
@@ -1035,10 +1034,6 @@ report does not prove that every possible runtime call was resolved. The read
 examines at most 16 retained evidence records, including non-call limitations,
 and discloses truncation when records remain. If the interactive catalog is
 unavailable, ordinary node metadata still returns with an unavailable report.
-
-The ChatGPT extension's symbol detail view displays the same recorded sites and
-coverage state. Sending symbol evidence to chat preserves the report and its
-graph generation alongside the separately fetched relationships.
 
 This report does not infer target edges, search the reachable frontier, read
 source bodies, or classify unmodeled dispatch from name similarity. Use its

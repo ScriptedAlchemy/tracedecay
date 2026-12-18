@@ -1023,7 +1023,7 @@ fn apply_canonical_component_set(
             != tracedecay_agent_hosts::agents::host_bundle::HostBundleLifecycleOpV1::Uninstall
     {
         eprintln!(
-            "  ChatGPT registration is unverifiable locally; install the staged bundle inside ChatGPT or follow its README to connect an MCP endpoint"
+            "  ChatGPT registration is unverifiable locally; install the staged bundle inside ChatGPT"
         );
     }
     // Hook trust is the one Codex activation step that stays host-owned, so a
