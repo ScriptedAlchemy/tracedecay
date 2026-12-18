@@ -120,6 +120,33 @@ describe('observed aging evidence', () => {
     expect(sameRoot.parent).toBeNull();
   });
 
+  it('holds occupied berths through reorder, overflow selection, removal and fresh arrivals', () => {
+    const harbor = makeHarbor();
+    const show = (ids: string[], selected: string | null = null) => {
+      const town = new Map<string, Destination>();
+      for (const id of ids) town.set(id, { item: { ...pr(), id, scope: id }, residents: [] });
+      return harbor.update(town, selected, null, new Map(), [new T.Vector3()], 0, true);
+    };
+    const a = 'example/a', b = 'example/b', c = 'example/c';
+    const initial = show([c, b]);
+    const first = initial.get(b)!;
+    const second = initial.get(c)!;
+    const reordered = show([a, b, c]);
+    expect(reordered.get(b)).toBe(first);
+    expect(reordered.get(c)).toBe(second);
+    expect(reordered.has(a)).toBe(false);
+    const chosen = show([c, b, a], a);
+    expect(chosen.size).toBe(2);
+    expect(chosen.get(b)).toBe(first);
+    const overflow = chosen.get(a)!;
+    expect(overflow.base).toEqual(second.base);
+    expect(second.root.parent).toBeNull();
+    const replaced = show([c, a]);
+    expect(replaced.get(a)).toBe(overflow);
+    expect(replaced.get(c)!.base).toEqual(first.base);
+    expect(first.root.parent).toBeNull();
+  });
+
   it('places a residentless PR once in the boat slot instead of also treating it as wild', () => {
     const item = pr({ updatedAt: '2026-12-11T00:00:00Z' });
 

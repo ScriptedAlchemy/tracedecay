@@ -103,6 +103,12 @@ export function batch(root: T.Object3D) {
 }
 
 export function dispose(root: T.Object3D) {
+  // Shared materials retain each renderer through its disposal listener, even
+  // when all the meshes that used them have left the scene.
+  if (root instanceof T.Scene) {
+    white.dispose();
+    flat.dispose();
+  }
   const materials = new Set<T.Material>();
   const geometry = new Set<T.BufferGeometry>();
   root.traverse((m) => {

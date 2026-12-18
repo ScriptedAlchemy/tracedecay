@@ -123,6 +123,16 @@ describe('SquadView', () => {
     expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Attention' }));
   });
 
+  it('deduplicates identical request records repeated by overlapping pages', () => {
+    const request = { ...approval };
+    render(<ControlledSquad
+      model={squad({ requests: [request, structuredClone(request)] })}
+      onOpenRequest={vi.fn()}
+    />);
+    expect(attention().getAllByRole('button', { name: 'Open request' })).toHaveLength(1);
+    expect(attention().getAllByText('Review the pending workspace change.')).toHaveLength(1);
+  });
+
   it('keeps a delegated worker and its simultaneous calls active while its parent is idle', async () => {
     const user = userEvent.setup();
     render(<ControlledSquad model={squad({
@@ -260,13 +270,13 @@ describe('SquadView', () => {
       expect(messageDeliveries().textContent).toContain('Worker to Lead');
       const scrub = screen.getByRole('slider', { name: /^House history/ });
       fireEvent.change(scrub, { target: { value: '0' } });
-      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Message deliveries' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Latest' }));
       expect(messageDeliveries().textContent).toContain('Worker to Lead');
 
       fireEvent.click(replay());
       expect(screen.getByRole('slider', { name: 'Replay position' })).toBeTruthy();
-      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Message deliveries' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Back to live' }));
       expect(messageDeliveries().textContent).toContain('Worker to Lead');
     } finally {
@@ -294,6 +304,23 @@ describe('SquadView', () => {
     expect(marker()?.getAttribute('style')).toBe(initial);
   });
 
+  it('keeps a removed selected actor as an explicit unavailable state without transferring it', async () => {
+    const user = userEvent.setup();
+    const lead = actor('lead');
+    const child = actor('child', { name: 'Child', parentId: 'lead', link: 'linked' });
+    const { rerender } = render(<ControlledSquad initial="child" model={squad({ actors: [lead, child] })} />);
+    expect(selected().getByRole('heading', { name: 'Child' })).toBeTruthy();
+
+    rerender(<ControlledSquad initial="child" model={squad({ actors: [lead] })} />);
+    expect(screen.getByRole('heading', { name: 'Selected agent unavailable' })).toBeTruthy();
+    expect(screen.getByText('This agent is outside the current observations.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Child' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(screen.queryByRole('heading', { name: 'Selected agent unavailable' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+  });
+
   it.each([50, 200])('folds %i agents into bounded sectors and keeps selected details and Attention in reach', async (size) => {
     const user = userEvent.setup();
     const agents = Array.from({ length: size }, (_, index) => actor(`agent-${index + 1}`));
@@ -312,6 +339,7 @@ describe('SquadView', () => {
     expect(attention().getByText('Review the pending workspace change.')).toBeTruthy();
     expect(attention().getByText(/Ancestor match/)).toBeTruthy();
     expect(attention().getByText('Live response')).toBeTruthy();
+    await user.click(attention().getByText('Request destination'));
     for (const value of Object.values(owner)) expect(attention().getByText(value)).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
 

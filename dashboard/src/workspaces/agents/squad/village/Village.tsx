@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useId, useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { neighborhoods, working, type Resident } from './residents.ts';
@@ -8,18 +8,35 @@ import { Doorstep } from './Doorstep.tsx';
 import { homeFor, observations } from './history.ts';
 import { PlaybackBar } from './PlaybackBar.tsx';
 import {
-  pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline, type Replay,
+  pauseReplay,
+  playReplay,
+  reconstruct,
+  replayFrame,
+  retained,
+  timeline,
+  type Replay,
 } from './playback.ts';
 import { useWatch } from './useWatch.ts';
-import { CheckDetails, Excursions, useOrchard } from './Orchard.tsx';
+import { CheckDetails, Excursions, useOrchard, WorkRoutes } from './Orchard.tsx';
 import { region } from './region.ts';
 import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
-import type { Actor, ProjectWork } from '../model.ts';
+import type { ProjectWork, SquadViewProps } from '../model.ts';
 import type { WorldView } from './world.ts';
 import './Village.css';
 
+type Drawer = 'Residents' | 'Requests' | 'Explore';
+
 interface VillageProps {
+  journal?: {
+    views: ReactNode;
+    residents: ReactNode;
+    attention: ReactNode;
+    detail: ReactNode;
+    returning: boolean;
+    requests: number | null;
+    partial: boolean;
+  };
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -29,9 +46,10 @@ interface VillageProps {
   scope?: string;
   projectWork?: ProjectWork | undefined;
   visitFile?: ((path: string) => void) | undefined;
-  inspect?: ((actor: Actor, path: string) => void) | undefined;
+  inspect?: SquadViewProps['onInspectFile'];
   discriminators: ReadonlyMap<string, string>;
   omissions: string;
+  partialRoster?: boolean;
 }
 type Scene = ReturnType<typeof mountWorld>;
 type Recording = Replay & { readonly speed: number };
@@ -40,16 +58,28 @@ function startReplay(replay: Replay, speed: number): Recording {
   const playing = playReplay(replay);
   if (playing.clock.state !== 'playing' || speed === 1) return { ...playing, speed };
   const now = performance.now();
-  return { ...playing, speed, clock: { state: 'playing', advanceAt: now + (playing.clock.advanceAt - now) / speed } };
+  return {
+    ...playing,
+    speed,
+    clock: { state: 'playing', advanceAt: now + (playing.clock.advanceAt - now) / speed },
+  };
 }
 
 function stopReplay(recording: Recording): Recording {
   const paused = pauseReplay(recording);
   if (paused === recording || paused.clock.state !== 'paused') return recording;
-  return { ...paused, speed: recording.speed, clock: { state: 'paused', remaining: paused.clock.remaining * recording.speed } };
+  return {
+    ...paused,
+    speed: recording.speed,
+    clock: { state: 'paused', remaining: paused.clock.remaining * recording.speed },
+  };
 }
 
 const icons = {
+  Residents: 'M5 19v-2a5 5 0 0 1 10 0v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M17 4a4 4 0 0 1 0 7m1 3q3 1 3 5',
+  Requests: 'M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20q2 2 4 0M12 2v1',
+  Explore: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
+  close: 'M6 6l12 12M18 6 6 18',
   zoomIn: 'M5 12h14M12 5v14',
   zoomOut: 'M5 12h14',
   home: 'M3 10V4h6m6 0h6v6M3 14v6h6m6 0h6v-6 M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
@@ -77,6 +107,7 @@ function Icon({ name }: { name: keyof typeof icons }) {
 }
 
 export function Village({
+  journal,
   streets,
   selectedId,
   onSelect,
@@ -89,13 +120,46 @@ export function Village({
   projectWork,
   discriminators,
   omissions,
+  partialRoster = false,
 }: VillageProps) {
+  const drawerId = useId();
+  const [drawer, setDrawer] = useState<Drawer | null>(journal?.returning ? 'Requests' : null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const sheet = useRef<HTMLDivElement | null>(null);
+  function closeDrawer() {
+    setDrawer(null);
+    const button = opener.current?.isConnected
+      ? opener.current
+      : town.current?.parentElement?.querySelector<HTMLButtonElement>(
+          '.td-village-dock [aria-expanded=true]',
+        );
+    button?.focus({ preventScroll: true });
+  }
+  function openDrawer(next: Drawer, trigger: HTMLButtonElement) {
+    if (drawer === next) return closeDrawer();
+    watch.stop();
+    opener.current = trigger;
+    setDrawer(next);
+  }
+  useLayoutEffect(() => {
+    if (drawer && !journal?.returning && !sheet.current?.contains(document.activeElement)) {
+      const panel = sheet.current;
+      (panel?.querySelector<HTMLElement>('input[type="search"]') ?? panel)?.focus({ preventScroll: true });
+    }
+  }, [drawer, journal?.returning]);
+  const previousSelection = useRef(selectedId);
+  useLayoutEffect(() => {
+    if (previousSelection.current !== selectedId && drawer === 'Residents') setDrawer(null);
+    previousSelection.current = selectedId;
+  }, [selectedId, drawer]);
   const habitat = region(squadHash(scope ?? 'Bramblewick'));
   const live = scope !== 'codex-replay';
   const town = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<Scene | null>(null);
   const replayWasOpen = useRef(false);
+  const sourceButton = useRef<HTMLButtonElement>(null);
+  const sourceReturn = useRef(projectWork?.sourceReturn);
   const [view, show] = useState<WorldView | null>(null);
   const tags = view?.tags ?? [];
   const far = view?.level === 'district';
@@ -115,14 +179,19 @@ export function Village({
   useEffect(() => {
     if (!recording || replay) return;
     setRecording(null);
-    setReplayNotice(stale ? 'Replay stopped because observations are stale.' : 'Replay stopped because recorded activity changed.');
+    setReplayNotice(
+      stale
+        ? 'Replay stopped because observations are stale.'
+        : 'Replay stopped because recorded activity changed.',
+    );
   }, [recording, replay, stale]);
   useEffect(() => {
     setRecording(null);
     setReplayNotice(null);
   }, [selectedId, scope]);
   const sceneStreets = useMemo(
-    () => (replayMoments && replayIndex !== undefined ? reconstruct(streets, replayMoments, replayIndex) : streets),
+    () =>
+      replayMoments && replayIndex !== undefined ? reconstruct(streets, replayMoments, replayIndex) : streets,
     [replayMoments, replayIndex, streets],
   );
   useEffect(() => {
@@ -142,16 +211,19 @@ export function Village({
           })
         : null;
     observer?.observe(region);
-    const timer = setTimeout(() => {
-      if (doc.hidden) return stop();
-      setRecording((current) => {
-        if (current !== replay) return current;
-        const next = replay.index + 1;
-        return next < replay.moments.length
-          ? startReplay(replayFrame(replay.moments, next), replay.speed)
-          : { ...replay, clock: { state: 'finished' } };
-      });
-    }, Math.max(0, replay.clock.advanceAt - performance.now()));
+    const timer = setTimeout(
+      () => {
+        if (doc.hidden) return stop();
+        setRecording((current) => {
+          if (current !== replay) return current;
+          const next = replay.index + 1;
+          return next < replay.moments.length
+            ? startReplay(replayFrame(replay.moments, next), replay.speed)
+            : { ...replay, clock: { state: 'finished' } };
+        });
+      },
+      Math.max(0, replay.clock.advanceAt - performance.now()),
+    );
     return () => {
       clearTimeout(timer);
       doc.removeEventListener('visibilitychange', visibility);
@@ -160,7 +232,9 @@ export function Village({
   }, [replay]);
   const pages = useMemo(() => neighborhoods(sceneStreets), [sceneStreets]);
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
-  const [historyAt, rewind] = useState<{ actor: string; id: string | null; path: string | null } | null>(null);
+  const [historyAt, rewind] = useState<{ actor: string; id: string | null; path: string | null } | null>(
+    null,
+  );
   const orchard = useOrchard(stale);
   const places = useMemo(
     () => (replay ? new Map<string, Destination>() : destinations(streets, orchard.value?.issues)),
@@ -199,9 +273,46 @@ export function Village({
       : history.length;
   const count = position === 0 && historyAt?.id ? history.length : position;
   const scrubbing = count < history.length;
-  const watch = useWatch(people, !live || paused || stale || !!replay || scrubbing || !ready, selectedId, host);
-  const frame =
-    replayMoment?.records[0]?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
+  const reportsOperator = live && projectWork?.operator !== undefined;
+  const [operatorVisible, setOperatorVisible] = useState(false);
+  useLayoutEffect(() => {
+    const region = town.current;
+    if (!region || !reportsOperator) {
+      setOperatorVisible(false);
+      return;
+    }
+    const doc = region.ownerDocument;
+    const Observer = doc.defaultView?.IntersectionObserver;
+    let intersecting = !Observer;
+    const sync = () => setOperatorVisible(intersecting && !doc.hidden);
+    const observer = Observer && new Observer(([entry]) => {
+      intersecting = !!entry?.isIntersecting;
+      sync();
+    });
+    sync();
+    observer?.observe(region);
+    doc.addEventListener('visibilitychange', sync);
+    return () => {
+      observer?.disconnect();
+      doc.removeEventListener('visibilitychange', sync);
+    };
+  }, [reportsOperator]);
+  const operator = live && operatorVisible && !stale && !replay && !scrubbing ? projectWork?.operator : undefined;
+  const hostActor = operator && actors.get(operator.actorId);
+  const hostActorId = hostActor?.id;
+  const composing = hostActorId !== undefined && operator?.state === 'composing';
+  useLayoutEffect(() => {
+    if (!loaded || hostActorId === undefined) return;
+    loaded.presence(hostActorId, composing);
+    return () => loaded.presence();
+  }, [loaded, hostActorId, composing]);
+  const watch = useWatch(
+    people,
+    !live || paused || stale || !!replay || scrubbing || !ready,
+    selectedId,
+    host,
+  );
+  const frame = replayMoment?.records[0]?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
   const visible = useMemo(
     () =>
       scrubbing && !replay
@@ -234,6 +345,7 @@ export function Village({
   const select = useRef(onSelect);
   function seek(index: number | null) {
     watch.stop();
+    setDrawer(null);
     navigation.current++;
     rewind(null);
     setVisiting(null);
@@ -261,6 +373,7 @@ export function Village({
   }
   const unavailable = useRef(onUnavailable);
   function follow(id: string) {
+    setDrawer(null);
     if (replay) return;
     navigation.current++;
     setVisiting(null);
@@ -269,6 +382,7 @@ export function Village({
   }
   const travel = useRef<(id: string) => void>(() => {});
   const visit = (id: string) => {
+    setDrawer(null);
     if (replay) return;
     navigation.current++;
     if (selectedId) onSelect(selectedId);
@@ -301,9 +415,30 @@ export function Village({
       spot?.item.id ?? null,
       replayMoment ? { moment: replayMoment, reducedMotion: paused } : undefined,
     );
+    const origin = sourceReturn.current;
+    sourceReturn.current = undefined;
+    if (origin && !stale && origin.actorId === frame && sourceButton.current &&
+        origin.checkoutDigest === chosen?.actor.checkout?.digest) {
+      if (origin.camera) loaded.restore(origin.camera);
+      sourceButton.current.focus({ preventScroll: true });
+    }
     if (replayWasOpen.current && !replayMoment && !frame) loaded.reset();
     replayWasOpen.current = !!replayMoment;
-  }, [visible, frame, links, paused, replayMoment, replayPlaying, scrubbing, stale, ready, loaded, places, spot]);
+  }, [
+    visible,
+    frame,
+    chosen,
+    links,
+    paused,
+    replayMoment,
+    replayPlaying,
+    scrubbing,
+    stale,
+    ready,
+    loaded,
+    places,
+    spot,
+  ]);
   useEffect(() => {
     const canvas = host.current!;
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -340,6 +475,7 @@ export function Village({
     };
   }, [scope]);
   function walk(next: number, fit = false) {
+    setDrawer(null);
     if (replay) {
       setRecording(stopReplay(replay));
       graphics.current?.visit(next, fit);
@@ -352,27 +488,31 @@ export function Village({
     if (chosen) onSelect(chosen.actor.id);
   }
   function reset() {
+    setDrawer(null);
     watch.stop();
     setRecording(null);
     navigation.current++;
-    if (!replay && chosen) onSelect(chosen.actor.id);
+    if (!replay && selectedId !== null) onSelect(selectedId);
     setVisiting(null);
     graphics.current?.reset();
   }
   return (
-    <>
-      <div
-        ref={town}
-        className="td-town"
-        data-ready={ready}
-        data-world="true"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') reset();
-        }}
-      >
+    <div
+      className="td-village"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        event.stopPropagation();
+        if (drawer) closeDrawer();
+        else reset();
+      }}
+    >
+      <div ref={town} className="td-town" data-ready={ready} data-world="true">
         <div
           className="td-town-viewport"
-          onPointerDown={() => navigation.current++}
+          onPointerDown={() => {
+            setDrawer(null);
+            navigation.current++;
+          }}
           onWheel={() => navigation.current++}
         >
           <canvas ref={host} aria-hidden="true" />
@@ -383,6 +523,11 @@ export function Village({
           )}
           <div className="td-town-title">
             <strong>Bramblewick</strong>
+            {hostActor && (
+              <span className="td-town-operator" style={{ pointerEvents: 'none' }}>
+                {composing ? 'You’re composing' : 'You’re here'} · {actorLabel(hostActor, discriminators)}
+              </span>
+            )}
             <span className="td-town-region">{habitat.title}</span>
             <span>
               {replay
@@ -478,9 +623,10 @@ export function Village({
                   style={pins.get(t.key)}
                   onClick={() => walk(page.index, far)}
                   aria-label={
-                    far
+                    (far
                       ? 'Neighborhood of ' + page.area.size + ' residents'
-                      : 'Visit street ' + (page.index + 1)
+                      : 'Visit street ' + (page.index + 1)) +
+                    (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '')
                   }
                 >
                   {far ? page.area.size : 'St. ' + (page.index + 1)}
@@ -524,11 +670,31 @@ export function Village({
             </span>
           )}
         </div>
-        {!replay && view && (
-          <p className="td-town-map-counts">
-            {view.detailed} visible · {view.residents - view.detailed}{' '}
-            {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
-          </p>
+      </div>
+      <div className="td-village-dock" data-replay={!!replay}>
+        {!replay && journal && (
+          <nav aria-label="Village navigation">
+            {(['Requests', 'Residents', 'Explore'] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                aria-label={item}
+                aria-controls={drawer === item ? drawerId : undefined}
+                aria-expanded={drawer === item}
+                data-alert={item === 'Requests' && !!journal.requests}
+                onClick={(event) => openDrawer(item, event.currentTarget)}
+              >
+                <Icon name={item} />
+                {item}
+                {item === 'Requests' && (
+                  <b aria-live="polite">
+                    {journal.requests ?? '?'}
+                    {journal.partial ? '+' : ''}
+                  </b>
+                )}
+              </button>
+            ))}
+          </nav>
         )}
         {(people.length > 0 || replayNotice) && (
           <PlaybackBar
@@ -545,6 +711,7 @@ export function Village({
             toggle={() => {
               if (watch.watching) watch.stop();
               else {
+                setDrawer(null);
                 navigation.current++;
                 setVisiting(null);
                 watch.start();
@@ -556,167 +723,224 @@ export function Village({
             available={moments.length > 0}
           />
         )}
-        {!replay && (
-          <Excursions
-            explore={explore}
-            places={places}
-            visit={visit}
-            selected={spot?.item.id ?? null}
-            source={projectWork}
-            orchard={orchard}
-            stale={stale}
-          />
-        )}
-        {replay || watch.watching ? null : spot ? (
-          <div className="td-town-caption td-town-destination" aria-live="polite">
-            <strong title={spot.item.title ?? spot.item.scope}>
-              {spot.item.scope} · {workName(spot.item)}
-            </strong>
-            {spot.item.title && <span>{spot.item.title}</span>}
-            <span>
-              {spot.item.kind === 'pr' && spot.item.snapshot ? 'Saved snapshot · ' : ''}
-              {stale ? 'Stale · ' : ''}
-              {workStatus(spot.item)}
-            </span>
-            {spot.item.kind === 'pr' && spot.item.snapshot && (
-              <time dateTime={spot.item.snapshot.syncedAt}>
-                Synced {new Date(spot.item.snapshot.syncedAt).toLocaleString()}
-              </time>
-            )}
-            {spot.item.kind === 'pr' && spot.item.snapshot?.state === 'open' && (
-              <span title={wearGuide}>
-                {boatWear(spot.item).days === null
-                  ? 'Update age unknown'
-                  : [
-                      wearNames[boatWear(spot.item).level],
-                      boatWear(spot.item).days + ' days since update at sync',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                {spot.item.snapshot.rebaseRequired && ' · Rebase required'}
-              </span>
-            )}
-            {spot.item.kind === 'issue' && (
-              <span>
-                {spot.residents.length ? 'Linked in this squad' : 'No link in this squad'}
-                {spot.item.stateName && orchard.value && (
-                  <>
-                    {' '}
-                    ·{' '}
-                    <time dateTime={orchard.value.observedAt}>
-                      Read {new Date(orchard.value.observedAt).toLocaleString()}
-                    </time>
-                  </>
-                )}
-              </span>
-            )}
-            {spot.item.kind === 'pr' && projectWork && (
-              <CheckDetails
-                key={JSON.stringify([
-                  spot.item.id,
-                  spot.item.snapshot?.syncedAt,
-                  projectWork.linkedHere?.includes(spot.item.id),
-                ])}
-                item={spot.item}
-                source={projectWork}
-                stale={stale}
-              />
-            )}
-            <div>
-              {spot.residents.map((actor) => (
-                <button key={actor.id} type="button" onClick={() => follow(actor.id)}>
-                  {actorLabel(actor, discriminators)}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : chosen ? (
-          <div className="td-town-caption" aria-live="polite">
-            <strong>
-              {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
-            </strong>
-            {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
-            {!scrubbing && !stale && chosen.tip && (
-              <span title={wearGuide}>
-                {tipLabel(chosen.tip.value, chosen.tip.observed, chosen.tip.baseline)}
-              </span>
-            )}
-            {!scrubbing && chosen.actor.work?.length ? (
-              <div>
-                {chosen.actor.work.map((item) => (
-                  <button key={item.id} type="button" title={item.scope} onClick={() => visit(item.id)}>
-                    {workName(item)}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {!scrubbing && chosen.active.length > 0 && (
-              <span>{chosen.active.map((o) => o.label).join(' · ')}</span>
-            )}
-            {!scrubbing && chosen.requests > 0 && (
-              <span>
-                {chosen.requests} pending {chosen.requests === 1 ? 'request' : 'requests'} · See Attention
-              </span>
-            )}
-            {!scrubbing && !chosen.requests && !chosen.active.length && (
-              <span>{actorStatus(chosen.actor)}</span>
-            )}
-            <Doorstep
-              row={chosen}
-              people={people}
-              stale={stale}
-              discriminators={discriminators}
-              history={history}
-              count={count}
-              seek={(n) =>
-                rewind(
-                  n === history.length
-                    ? null
-                    : {
-                        actor: chosen.actor.id,
-                        id: history[n - 1]?.id ?? null,
-                        path: history[n - 1]?.path ?? null,
-                      },
-                )
-              }
-              follow={follow}
-              inspect={inspect}
-              visitFile={replay ? undefined : visitFile}
-            />
-          </div>
-        ) : streets.length === 2 ? (
-          <div className="td-town-pages">
-            <button
-              type="button"
-              aria-label="Previous street"
-              disabled={index === 0}
-              onClick={() => walk(index - 1)}
-            >
-              ‹
-            </button>
-            <span>
-              {index + 1} / {streets.length}
-            </span>
-            <button
-              type="button"
-              aria-label="Next street"
-              disabled={index === streets.length - 1}
-              onClick={() => walk(index + 1)}
-            >
-              ›
-            </button>
-          </div>
-        ) : null}
       </div>
-      {!replay && streets.length > 1 && (
-        <StreetGuide
-          streets={streets}
-          index={index}
-          walk={walk}
-          discriminators={discriminators}
-          stale={stale}
-        />
+      {!replay && !watch.watching && (drawer || spot || selectedId !== null) && (
+        <div
+          className="td-village-sheet"
+          key={drawer ?? spot?.item.id ?? selectedId}
+          data-page={drawer ?? 'Visit'}
+          ref={sheet}
+          id={drawerId}
+          tabIndex={-1}
+          role="region"
+          aria-label={drawer ?? (spot ? 'Linked work' : 'Resident')}
+        >
+          <button
+            type="button"
+            className="td-village-close"
+            aria-label="Close"
+            onClick={drawer ? closeDrawer : reset}
+          >
+            <Icon name="close" />
+          </button>
+          {drawer === 'Explore' ? (
+            <>
+              {journal?.views}
+              {!replay && view && (
+                <p className="td-town-map-counts">
+                  {view.detailed} visible · {view.residents - view.detailed}{' '}
+                  {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
+                </p>
+              )}
+              {!replay && streets.length > 1 && (
+                <StreetGuide
+                  streets={streets}
+                  index={index}
+                  walk={walk}
+                  discriminators={discriminators}
+                  stale={stale}
+                />
+              )}
+              {!replay && (
+                <Excursions
+                  explore={explore}
+                  places={places}
+                  visit={visit}
+                  selected={spot?.item.id ?? null}
+                  source={projectWork}
+                  partialRoster={partialRoster}
+                  orchard={orchard}
+                  stale={stale}
+                />
+              )}
+            </>
+          ) : drawer === 'Residents' ? (
+            journal?.residents
+          ) : (
+            <>
+              {drawer === 'Requests' ? (
+                journal?.attention
+              ) : (
+                <div className="td-town-visit">
+                  {spot ? (
+                    <div className="td-town-caption td-town-destination" aria-live="polite">
+                      <strong title={spot.item.title ?? spot.item.scope}>
+                        {spot.item.scope} · {workName(spot.item)}
+                      </strong>
+                      {spot.item.title && <span>{spot.item.title}</span>}
+                      <span>
+                        {spot.item.kind === 'pr' && spot.item.snapshot ? 'Saved snapshot · ' : ''}
+                        {stale ? 'Stale · ' : ''}
+                        {workStatus(spot.item)}
+                      </span>
+                      {spot.item.kind === 'pr' && spot.item.snapshot && (
+                        <time dateTime={spot.item.snapshot.syncedAt}>
+                          Synced {new Date(spot.item.snapshot.syncedAt).toLocaleString()}
+                        </time>
+                      )}
+                      {spot.item.kind === 'pr' && spot.item.snapshot?.state === 'open' && (
+                        <span title={wearGuide}>
+                          {boatWear(spot.item).days === null
+                            ? 'Update age unknown'
+                            : [
+                                wearNames[boatWear(spot.item).level],
+                                boatWear(spot.item).days + ' days since update at sync',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                          {spot.item.snapshot.rebaseRequired && ' · Rebase required'}
+                        </span>
+                      )}
+                      {spot.item.kind === 'issue' && (
+                        <span>
+                          {spot.residents.length ? 'Linked in this squad' : partialRoster || stale
+                            ? 'No link observed · incomplete roster' : 'No link in this squad'}
+                          {spot.item.stateName && orchard.value && (
+                            <>
+                              {' '}
+                              ·{' '}
+                              <time dateTime={orchard.value.observedAt}>
+                                Read {new Date(orchard.value.observedAt).toLocaleString()}
+                              </time>
+                            </>
+                          )}
+                        </span>
+                      )}
+                      <WorkRoutes destination={spot} places={places} visit={visit} />
+                      {spot.item.kind === 'pr' && projectWork && (
+                        <CheckDetails
+                          key={JSON.stringify([
+                            spot.item.id,
+                            spot.item.snapshot?.syncedAt,
+                            projectWork.linkedHere?.includes(spot.item.id),
+                          ])}
+                          item={spot.item}
+                          source={projectWork}
+                          stale={stale}
+                        />
+                      )}
+                      <div>
+                        {spot.residents.map((actor) => (
+                          <button key={actor.id} type="button" onClick={() => follow(actor.id)}>
+                            {actorLabel(actor, discriminators)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : chosen ? (
+                    <div className="td-town-caption" aria-live="polite">
+                      <strong>
+                        {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
+                      </strong>
+                      {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
+                      {!scrubbing && !stale && chosen.tip && (
+                        <span title={wearGuide}>
+                          {tipLabel(chosen.tip.value, chosen.tip.observed, chosen.tip.baseline)}
+                        </span>
+                      )}
+                      {!scrubbing && chosen.actor.work?.length ? (
+                        <div>
+                          {chosen.actor.work.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              title={item.scope}
+                              onClick={() => visit(item.id)}
+                            >
+                              {workName(item)}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      {!scrubbing && chosen.active.length > 0 && (
+                        <span>{chosen.active.map((o) => o.label).join(' · ')}</span>
+                      )}
+                      {!scrubbing && chosen.requests > 0 && (
+                        <button
+                          type="button"
+                          onClick={(event) => openDrawer('Requests', event.currentTarget)}
+                        >
+                          {chosen.requests} pending {chosen.requests === 1 ? 'request' : 'requests'} · View
+                        </button>
+                      )}
+                      {!scrubbing && !chosen.requests && !chosen.active.length && (
+                        <span>{actorStatus(chosen.actor)}</span>
+                      )}
+                      <Doorstep
+                        row={chosen}
+                        people={people}
+                        stale={stale}
+                        discriminators={discriminators}
+                        history={history}
+                        count={count}
+                        seek={(n) =>
+                          rewind(
+                            n === history.length
+                              ? null
+                              : {
+                                  actor: chosen.actor.id,
+                                  id: history[n - 1]?.id ?? null,
+                                  path: history[n - 1]?.path ?? null,
+                                },
+                          )
+                        }
+                        follow={follow}
+                        inspect={inspect && ((actor, path) => inspect(actor, path, graphics.current?.viewpoint()))}
+                        returnButton={projectWork?.sourceReturn && { path: projectWork.sourceReturn.path, ref: sourceButton }}
+                        visitFile={replay ? undefined : visitFile}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              {!scrubbing && !spot && journal?.detail}
+            </>
+          )}
+        </div>
       )}
-    </>
+      {!replay && !drawer && !spot && !chosen && streets.length === 2 && (
+        <div className="td-town-pages">
+          <button
+            type="button"
+            aria-label="Previous street"
+            disabled={index === 0}
+            onClick={() => walk(index - 1)}
+          >
+            ‹
+          </button>
+          <span>
+            {index + 1} / {streets.length}
+          </span>
+          <button
+            type="button"
+            aria-label="Next street"
+            disabled={index === streets.length - 1}
+            onClick={() => walk(index + 1)}
+          >
+            ›
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

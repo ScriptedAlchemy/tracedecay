@@ -140,7 +140,7 @@ export function PlaybackBar({
               </li>
             ))}
           </ul>
-          <small>Recorded activity may have gaps.{live && ' The roster and Attention stay live.'}</small>
+          <small>Recorded activity may have gaps.{live && ' Return to live to view current requests.'}</small>
         </>
       )}
     </div>

@@ -12,6 +12,7 @@ export function Doorstep({
   seek,
   follow,
   inspect,
+  returnButton,
   visitFile,
   stale,
 }: {
@@ -23,6 +24,7 @@ export function Doorstep({
   seek: (n: number) => void;
   follow: (id: string) => void;
   visitFile?: ((path: string) => void) | undefined;
+  returnButton?: { path: string; ref: import('react').Ref<HTMLButtonElement> } | undefined;
   inspect?: ((actor: Actor, path: string) => void) | undefined;
   stale: boolean;
 }) {
@@ -122,7 +124,11 @@ export function Doorstep({
                 !stale &&
                 file.checkoutId &&
                 file.checkoutId === actor.checkout?.id && (
-                  <button type="button" onClick={() => inspect(actor, inspectPath)}>
+                  <button
+                    ref={returnButton?.path === inspectPath ? returnButton.ref : undefined}
+                    type="button"
+                    onClick={() => inspect(actor, inspectPath)}
+                  >
                     Inspect current file
                   </button>
                 )}

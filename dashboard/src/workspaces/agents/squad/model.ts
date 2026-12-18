@@ -1,4 +1,5 @@
 export interface Checkout {
+  readonly digest?: string;
   readonly id: string;
   readonly name: string;
   readonly branch: string | null;
@@ -14,12 +15,19 @@ interface WorkIdentity {
 export interface PullRequest extends WorkIdentity {
   readonly kind: 'pr';
   readonly linkKey?: { readonly host: string; readonly repository: string; readonly number: number };
+  readonly stack?: {
+    readonly base: string;
+    readonly layers: readonly { readonly id: string; readonly position: number }[];
+    readonly partial: boolean;
+  };
   readonly snapshot: {
     readonly state: 'open' | 'closed' | 'merged';
     readonly draft: boolean;
     readonly checks: 'passing' | 'failing' | 'pending' | null;
     readonly review: 'approved' | 'changes-requested' | 'review-required' | null;
     readonly syncedAt: string;
+    readonly headBranch?: string;
+    readonly baseBranch?: string;
     readonly updatedAt?: string;
     readonly rebaseRequired?: boolean;
   } | null;
@@ -92,7 +100,21 @@ export interface MapQuery {
   offset: number;
   branches: boolean;
 }
+export interface VillageViewpoint {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly width: number;
+}
+
 export interface ProjectWork {
+  readonly sourceReturn?: {
+    readonly actorId: string;
+    readonly checkoutDigest: string;
+    readonly path: string;
+    readonly camera?: VillageViewpoint;
+  };
+  readonly operator?: { readonly actorId: string; readonly state: 'focused' | 'composing' };
   inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readIssues(signal: AbortSignal): Promise<OpenIssues>;
@@ -202,7 +224,8 @@ export interface SquadViewProps {
   readonly onSelect: (id: string) => void;
   readonly returnToRequest?: RequestOwner;
   readonly projectWork?: ProjectWork;
-  readonly onInspectFile?: (actor: Actor, path: string) => void;
+  readonly renderEvidence?: (actor: Actor) => import('react').ReactNode;
+  readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
 }
 

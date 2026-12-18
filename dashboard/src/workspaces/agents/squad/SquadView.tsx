@@ -73,6 +73,15 @@ function ownerKey(request: AttentionRequest): string {
   return JSON.stringify([environmentId, projectId, threadId, requestId, request.response.type]);
 }
 
+function dedupeRequests(requests: readonly AttentionRequest[]): AttentionRequest[] {
+  const byKey = new Map<string, AttentionRequest>();
+  for (const request of requests) {
+    const key = ownerKey(request);
+    if (!byKey.has(key)) byKey.set(key, request);
+  }
+  return [...byKey.values()];
+}
+
 function positionStyle({ x, y }: Point): CSSProperties {
   return { left: `${x}%`, top: `${y}%` };
 }
@@ -239,12 +248,15 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, attenti
             </>
           : 'Actor attribution unavailable'}
       </p>
-      <dl className="td-squad-metadata">
-        <dt>Environment</dt><dd>{owner.environmentId}</dd>
-        <dt>Project</dt><dd>{owner.projectId}</dd>
-        <dt>Thread</dt><dd>{owner.threadId}</dd>
-        <dt>Request</dt><dd>{owner.requestId}</dd>
-      </dl>
+      <details>
+        <summary>Request destination</summary>
+        <dl className="td-squad-metadata">
+          <dt>Environment</dt><dd>{owner.environmentId}</dd>
+          <dt>Project</dt><dd>{owner.projectId}</dd>
+          <dt>Thread</dt><dd>{owner.threadId}</dd>
+          <dt>Request</dt><dd>{owner.requestId}</dd>
+        </dl>
+      </details>
       {response.type === 'not_resumable' && <p className="td-squad-muted">{response.reason}</p>}
       {blocked ? <p className="td-squad-muted">Opening is paused until the request is refreshed.</p> :
         onOpenRequest ? (
@@ -449,7 +461,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
   );
 }
 
-function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, slots, returnToRequest }: SquadViewProps & {
+function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, returnToRequest }: SquadViewProps & {
   slots: ReadonlyMap<string, number>;
 }) {
   const headingId = useId();
@@ -467,10 +479,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     deliveryFocus.current = null;
   }, [selectedId]);
   const [drilldown, setDrilldown] = useState<{ sector: number; page: number } | null>(null);
-  const [mode, setMode] = useState<'village' | 'map' | 'fallback' | 'repository'>(() =>
-    typeof WebGL2RenderingContext === 'function' && typeof IntersectionObserver === 'function'
-      && typeof ResizeObserver === 'function' ? 'village' : 'fallback',
+  const [unavailable, setUnavailable] = useState(() =>
+    typeof WebGL2RenderingContext !== 'function' || typeof IntersectionObserver !== 'function'
+      || typeof ResizeObserver !== 'function',
   );
+  const [mode, setMode] = useState<'village' | 'map' | 'repository'>(unavailable ? 'map' : 'village');
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
   const requestsBlocked = coverage.stale || coverage.requests === 'unavailable';
@@ -533,30 +546,116 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const parent = selected?.actor.parentId ? byId.get(selected.actor.parentId)?.actor : undefined;
   const deliveries = selected ? deliveryIndex.get(selected.actor.id) : undefined;
 
+  const views = (
+    <div role="group" aria-label="Squad display" className="td-squad-display">
+      {(['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || projectWork?.readMap).map((next) => (
+        <button
+          type="button" key={next}
+          className="td-squad-control"
+          aria-pressed={mode === next}
+          onClick={() => { if (next !== 'repository') survey.reset(); setMode(next); }}
+        >
+          {next === 'village' ? 'Village' : next === 'repository' ? 'Repository' : 'Map'}
+        </button>
+      ))}
+    </div>
+  );
+  const counts = (
+    <dl className="td-squad-observations" aria-label="Squad observations">
+      <Observation label="Agents" count={agents.length} coverage={coverage.actors} />
+      <Observation label="Active operations" count={model.operations.filter(({ status }) => isActive(status)).length} coverage={coverage.operations} />
+      <Observation label="Requests" count={model.requests.length} coverage={coverage.requests} />
+    </dl>
+  );
+  const requests = showVillage && selected?.requests
+    ? [...model.requests.filter(r => r.implicated?.actorId === selectedId),
+      ...model.requests.filter(r => r.implicated?.actorId !== selectedId)]
+    : model.requests;
+  const attention = (
+    <section className="td-squad-card td-squad-attention" aria-label="Attention">
+      <h3 ref={attentionHeading} tabIndex={-1}>Attention</h3>
+      {model.requests.length === 0 ? (
+        <p className="td-squad-muted">
+          {coverage.requests === 'unavailable' ? 'Request observations are unavailable.' : 'No requests observed.'}
+        </p>
+      ) : (
+        <ul>
+          {requests.map((request) => (
+            <RequestCard
+              key={JSON.stringify([ownerKey(request), requestsBlocked, Boolean(onOpenRequest)])}
+              request={request}
+              actor={request.implicated ? byId.get(request.implicated.actorId)?.actor : undefined}
+              blocked={requestsBlocked}
+              onOpenRequest={onOpenRequest}
+              onSelect={onSelect}
+              attentionHeading={attentionHeading}
+              discriminators={discriminators}
+              returnButton={returnToRequest &&
+                request.owner.environmentId === returnToRequest.environmentId &&
+                request.owner.projectId === returnToRequest.projectId &&
+                request.owner.threadId === returnToRequest.threadId &&
+                request.owner.requestId === returnToRequest.requestId ? returnButton : null}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+  const roster = (
+    <Roster agents={agents} selectedId={selectedId} onSelect={onSelect} coverage={coverage.actors} omissions={omissions} discriminators={discriminators} />
+  );
+  const detail = (
+    selected ? (
+      <>
+        <SelectedAgent
+          key={selected.actor.id}
+          agent={selected}
+          parent={parent}
+          children={childrenByParent.get(selected.actor.id) ?? []}
+          coverage={coverage.operations}
+          onSelect={onSelect}
+          locate={!showVillage && folded && !visibleById.has(selected.actor.id) ? () => showSector(selected.position) : undefined}
+          discriminators={discriminators}
+          headingRef={selectedHeading}
+          deliveries={deliveries && <MessageDeliveries
+            deliveries={deliveries}
+            selectedId={selected.actor.id}
+            onSelect={(id) => {
+              deliveryFocus.current = id;
+              onSelect(id);
+            }}
+            discriminators={discriminators}
+            slots={slots}
+          />}
+        />
+        {renderEvidence?.(selected.actor)}
+      </>
+    ) : selectedId !== null && (
+      <section className="td-squad-card" aria-label="Selected agent">
+        <h3>Selected agent unavailable</h3>
+        <p>This agent is outside the current observations.</p>
+        <button type="button" className="td-squad-control" onClick={() => onSelect(selectedId)}>Clear selection</button>
+      </section>
+    )
+  );
+  const otherOperations = (
+    unattributed.length > 0 && (
+      <details className="td-squad-card">
+        <summary>Operations without an observed actor ({unattributed.length})</summary>
+        <OperationList operations={unattributed} />
+      </details>
+    )
+  );
+
   return (
-    <section className="td-squad" aria-labelledby={headingId}>
-      <header className="td-squad-header">
-        <h2 id={headingId}>Squad</h2>
-        {((agents.length > 0 && mode !== 'fallback') || projectWork?.readMap) && (
-          <div role="group" aria-label="Squad display" className="td-squad-display">
-            {(['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || projectWork?.readMap).map((next) => (
-              <button
-                type="button" key={next}
-                className="td-squad-control"
-                aria-pressed={mode === next}
-                onClick={() => { if (next !== 'repository') survey.reset(); setMode(next); }}
-              >
-                {next === 'village' ? 'Village' : next === 'repository' ? 'Repository' : 'Map'}
-              </button>
-            ))}
-          </div>
-        )}
-        <dl className="td-squad-observations" aria-label="Squad observations">
-          <Observation label="Agents" count={agents.length} coverage={coverage.actors} />
-          <Observation label="Active operations" count={model.operations.filter(({ status }) => isActive(status)).length} coverage={coverage.operations} />
-          <Observation label="Requests" count={model.requests.length} coverage={coverage.requests} />
-        </dl>
-      </header>
+    <section className="td-squad" aria-labelledby={headingId} data-world={showVillage}>
+      <h2 id={headingId} className="td-squad-name">Squad</h2>
+      {!showVillage && <header className="td-squad-header">
+        {(agents.length > 0 || projectWork?.readMap) && views}
+        {counts}
+        {unavailable && mode === 'map' && agents.length > 0 &&
+          <p role="status">3D is unavailable. Showing the map. Choose Village to retry.</p>}
+      </header>}
       {(coverage.stale || coverage.reasons.length > 0) && (
         <div className="td-squad-coverage">
           {coverage.stale && <strong>Showing stale observations</strong>}
@@ -576,6 +675,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               <Village
                 streets={neighborhoods}
                 scope={model.scope}
+                partialRoster={coverage.actors !== 'complete'}
                 projectWork={projectWork}
                 inspect={onInspectFile}
                 visitFile={snapshot && selected?.actor.checkout?.id === snapshot.checkoutId &&
@@ -585,7 +685,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                   } : undefined}
                 selectedId={selectedId}
                 onSelect={onSelect}
-                onUnavailable={() => setMode('fallback')}
+                onUnavailable={() => { setUnavailable(true); setMode('map'); }}
+                journal={{
+                  views, attention, detail, returning: !!returnToRequest,
+                  requests: coverage.requests === 'unavailable' ? null : model.requests.length,
+                  partial: coverage.requests === 'partial',
+                  residents: <>{counts}{roster}{otherOperations}</>,
+                }}
                 stale={coverage.stale}
                 discriminators={discriminators}
                 omissions={omissions}
@@ -659,73 +765,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               </>
             )}
           </section>
-          {selected ? (
-            <SelectedAgent
-              key={selected.actor.id}
-              agent={selected}
-              parent={parent}
-              children={childrenByParent.get(selected.actor.id) ?? []}
-              coverage={coverage.operations}
-              onSelect={onSelect}
-              locate={!showVillage && folded && !visibleById.has(selected.actor.id) ? () => showSector(selected.position) : undefined}
-              discriminators={discriminators}
-              headingRef={selectedHeading}
-              deliveries={deliveries && <MessageDeliveries
-                deliveries={deliveries}
-                selectedId={selected.actor.id}
-                onSelect={(id) => {
-                  deliveryFocus.current = id;
-                  onSelect(id);
-                }}
-                discriminators={discriminators}
-                slots={slots}
-              />}
-            />
-          ) : selectedId !== null && (
-            <section className="td-squad-card" aria-label="Selected agent">
-              <h3>Selected agent unavailable</h3>
-              <p>This agent is outside the current observations.</p>
-              <button type="button" className="td-squad-control" onClick={() => onSelect(selectedId)}>Clear selection</button>
-            </section>
-          )}
-          {unattributed.length > 0 && (
-            <details className="td-squad-card">
-              <summary>Operations without an observed actor ({unattributed.length})</summary>
-              <OperationList operations={unattributed} />
-            </details>
-          )}
+          {!showVillage && detail}
+          {!showVillage && otherOperations}
         </div>
-        <aside className="td-squad-sidebar">
-          <section className="td-squad-card td-squad-attention" aria-label="Attention">
-            <h3 ref={attentionHeading} tabIndex={-1}>Attention</h3>
-            {model.requests.length === 0 ? (
-              <p className="td-squad-muted">
-                {coverage.requests === 'unavailable' ? 'Request observations are unavailable.' : 'No requests observed.'}
-              </p>
-            ) : (
-              <ul>
-                {model.requests.map((request) => (
-                  <RequestCard
-                    key={JSON.stringify([ownerKey(request), requestsBlocked, Boolean(onOpenRequest)])}
-                    request={request}
-                    actor={request.implicated ? byId.get(request.implicated.actorId)?.actor : undefined}
-                    blocked={requestsBlocked}
-                    onOpenRequest={onOpenRequest}
-                    onSelect={onSelect}
-                    attentionHeading={attentionHeading}
-                    discriminators={discriminators}
-                    returnButton={returnToRequest &&
-                      request.owner.environmentId === returnToRequest.environmentId &&
-                      request.owner.projectId === returnToRequest.projectId &&
-                      request.owner.threadId === returnToRequest.threadId &&
-                      request.owner.requestId === returnToRequest.requestId ? returnButton : null}
-                  />
-                ))}
-              </ul>
-            )}
-          </section>
-          <Roster agents={agents} selectedId={selectedId} onSelect={onSelect} coverage={coverage.actors} omissions={omissions} discriminators={discriminators} />
-        </aside>
+        {!showVillage && <aside className="td-squad-sidebar">
+          {attention}
+          {roster}
+        </aside>}
       </div>
     </section>
   );
@@ -733,6 +779,10 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
 
 export function SquadView(props: SquadViewProps) {
   const { model } = props;
+  const normalizedModel = useMemo(
+    () => ({ ...model, requests: dedupeRequests(model.requests) }),
+    [model],
+  );
   const [history, setHistory] = useState<ReadonlyMap<string, ReadonlyMap<string, number>>>(() => new Map());
   const previous = history.get(model.scope) ?? EMPTY_SLOTS;
   const slots = assignSlots(model.scope, model.actors.map(({ id }) => id), previous);
@@ -744,5 +794,5 @@ export function SquadView(props: SquadViewProps) {
     setHistory(next);
   }
 
-  return <SquadBoard key={model.scope} {...props} slots={slots} />;
+  return <SquadBoard key={model.scope} {...props} model={normalizedModel} slots={slots} />;
 }

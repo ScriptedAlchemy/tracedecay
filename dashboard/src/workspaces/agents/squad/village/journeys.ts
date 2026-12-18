@@ -5,7 +5,7 @@ import { squadHash } from '../layout.ts';
 import { riverboat, gardenSpirit } from './crafts.ts';
 import { appleTree, distress } from './signals.ts';
 import { orchardCenter, stream } from './geography.ts';
-import { ball, batch, dispose, group, v } from './models.ts';
+import { ball, batch, box, dispose, group, v } from './models.ts';
 import { boatState, failedCI, type Destination } from './work.ts';
 
 interface Pier {
@@ -15,12 +15,14 @@ interface Pier {
   seed: number;
   launch: number;
   failed: boolean;
+  layer: number | undefined;
   wear: Wear;
 }
 
 export function journeys(scene: T.Object3D) {
   let orchard: T.Group | undefined;
   const places = new Map<string, Pier>();
+  const berths = new Map<string, number>();
   const mail = new T.Group();
   let focus: string | undefined;
   let departed = -Infinity;
@@ -39,7 +41,6 @@ export function journeys(scene: T.Object3D) {
     focus = nextFocus;
     // A boat uses the pool between two bridges. Bring an overflow link into view on demand.
     const maxBoats = Math.max(2, Math.round(Math.max(...centers.map((p) => Math.abs(p.z))) / 29) * 4);
-    let boats = 0;
     const entries = [...all.values()];
     const wanted: Destination[] = [];
     function add(candidates: Destination[], cap: number) {
@@ -48,10 +49,27 @@ export function journeys(scene: T.Object3D) {
       if (chosen && candidates.includes(chosen) && !shown.includes(chosen)) shown[cap - 1] = chosen;
       wanted.push(...shown);
     }
-    add(
-      entries.filter((d) => d.item.kind === 'pr'),
-      maxBoats,
-    );
+    // Preserve the berths that are still in range. A selected overflow PR
+    // replaces only the last boat. Sorting by canonical id also makes a fresh
+    // harbor independent of roster and provider ordering.
+    const boats = entries.filter((d) => d.item.kind === 'pr');
+    for (const [id, berth] of berths)
+      if (berth >= maxBoats || all.get(id)?.item.kind !== 'pr') berths.delete(id);
+    const arrivals = boats.filter((d) => !berths.has(d.item.id))
+      .sort((a, b) => a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0);
+    const occupied = new Set(berths.values());
+    let free = 0;
+    for (const { item } of arrivals) {
+      while (occupied.has(free)) free++;
+      if (free >= maxBoats) break;
+      berths.set(item.id, free++);
+    }
+    if (selected && all.get(selected)?.item.kind === 'pr' && !berths.has(selected)) {
+      for (const [id, berth] of berths)
+        if (berth === maxBoats - 1) berths.delete(id);
+      berths.set(selected, maxBoats - 1);
+    }
+    for (const id of berths.keys()) wanted.push(all.get(id)!);
     add(
       entries.filter((d) => d.item.kind === 'issue' && d.residents.length),
       centers.length,
@@ -83,9 +101,9 @@ export function journeys(scene: T.Object3D) {
     for (const { item, residents } of wanted) {
       let base: T.Vector3;
       if (item.kind === 'pr') {
-        const slot = Math.floor(boats / 2);
-        const z = (boats % 2 ? -1 : 1) * (Math.floor(slot / 2) * 29 + (slot % 2 ? 19 : 7));
-        boats++;
+        const berth = berths.get(item.id)!;
+        const slot = Math.floor(berth / 2);
+        const z = (berth % 2 ? -1 : 1) * (Math.floor(slot / 2) * 29 + (slot % 2 ? 19 : 7));
         base = v(stream(z), 0.12, z);
       } else if (!residents.length) {
         base = grove.clone();
@@ -109,13 +127,22 @@ export function journeys(scene: T.Object3D) {
       const state = item.kind === 'pr' ? boatState(item) : 'garden';
       const last = places.get(item.id);
       const failed = failedCI(item);
+      const layer = item.kind === 'pr' ? item.stack?.layers.find((l) => l.id === item.id)?.position : undefined;
       const wear = item.kind === 'pr' ? boatWear(item).level : 0;
-      if (last?.state === state && last.wear === wear && last.failed === failed && last.base.equals(base))
+      if (last?.state === state && last.wear === wear && last.failed === failed && last.layer === layer && last.base.equals(base))
         continue;
       if (last) dispose(last.root);
       const seed = squadHash(item.id);
       const root = state === 'garden' ? gardenSpirit(scene, seed) : riverboat(scene, state, seed);
       weather(root, wear, 'boat');
+      // Indigo pennants belong only to verified native stacks. The inspector
+      // gives the exact position when more than four layers share the mast.
+      if (layer) {
+        const pennant = group(root, -0.44, 3.27, 0.28);
+        box(pennant, '#503040', 0, 0.32, 0, 0.045, 0.72, 0.045);
+        for (let n = 0; n < Math.min(4, layer); n++)
+          box(pennant, '!#9582ff', -0.27, 0.58 - n * 0.154, 0, 0.53, 0.11, 0.06);
+      }
       if (failed) distress(root, 0.28, 3.37, 0.28, 1.07);
       root.position.copy(base);
       batch(root);
@@ -125,6 +152,7 @@ export function journeys(scene: T.Object3D) {
         state,
         seed: seed % 31,
         failed,
+        layer,
         wear,
         launch: state === 'merged' && last && last.state !== 'merged' && !still ? time : -Infinity,
       });

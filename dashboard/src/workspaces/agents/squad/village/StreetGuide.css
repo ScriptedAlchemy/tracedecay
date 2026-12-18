@@ -1,5 +1,5 @@
 .td-streets {
-  background: linear-gradient(175deg, #263f35, #142b24);
+  background: transparent;
   border-top: 1px solid #917956;
   padding: 0.65rem 0.8rem;
   color: #fff2cd;
@@ -34,14 +34,14 @@
 }
 .td-streets-head span,
 .td-streets-more span {
-  color: #c5d6bc;
+  color: #dbc6ac;
 }
 .td-streets :is(button, select) {
   font: inherit;
   cursor: pointer;
-  background: #142c25;
+  background: #382831;
   color: inherit;
-  border: 1px solid #67775e;
+  border: 1px solid #966b54;
   border-radius: 8px;
   padding: 5px 9px;
 }
@@ -76,7 +76,7 @@
   padding: 2px 1px;
 }
 .td-streets button:enabled:hover {
-  background: #415342;
+  background: #705041;
 }
 .td-streets-row button[aria-current] {
   background: #504732;

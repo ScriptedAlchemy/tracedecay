@@ -360,6 +360,48 @@ it('paints the survey, focuses the selection and drops it when the directory cha
   expect(api.close).toHaveBeenCalledOnce();
 });
 
+it('turns around a focused workshop without another survey and removes the controls on exit', async () => {
+  const api = { paint: vi.fn(), focus: vi.fn(), turn: vi.fn(), close: vi.fn() };
+  gl.estate.mockReturnValue(api);
+  const user = userEvent.setup();
+  const read = reader();
+  const { container } = await root(read);
+  const target = plot(container, SQUAD);
+  target.focus();
+  await user.keyboard('{+}');
+  const before = read.mock.calls.length;
+  await user.keyboard('{ArrowRight}');
+  expect(api.turn).toHaveBeenLastCalledWith(1);
+  await user.click(screen.getByRole('button', { name: 'Rotate left' }));
+  expect(api.turn).toHaveBeenLastCalledWith(-1);
+  expect(target.getAttribute('aria-pressed')).toBe('true');
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('group', { name: 'Look around the building' })).toBeNull();
+  expect(document.activeElement).toBe(target);
+  expect(read).toHaveBeenCalledTimes(before);
+});
+
+it('crosses only a connected bridge and restores keyboard focus to the new address', async () => {
+  const api = { paint: vi.fn(), focus: vi.fn(), turn: vi.fn(), close: vi.fn() };
+  gl.estate.mockImplementation((_canvas, _seed, roads) => {
+    roads([[SQUAD, VILLAGE], ['dashboard', 'dashboard/src']]);
+    return api;
+  });
+  const user = userEvent.setup();
+  const read = reader();
+  const { container } = await root(read);
+  plot(container, SQUAD).focus();
+  await user.keyboard('{+}');
+  expect(screen.getAllByRole('button', { name: /Cross bridge to/ })).toHaveLength(1);
+  const before = read.mock.calls.length;
+  await user.click(screen.getByRole('button', { name: 'Cross bridge to village' }));
+  expect(api.focus).toHaveBeenLastCalledWith(VILLAGE);
+  expect(document.activeElement).toBe(plot(container, VILLAGE));
+  await user.click(screen.getByRole('button', { name: 'Cross bridge to squad' }));
+  expect(document.activeElement).toBe(plot(container, SQUAD));
+  expect(read).toHaveBeenCalledTimes(before);
+});
+
 it('falls back to the flat view, with every plot reachable, when the WebGL context is lost', async () => {
   const api = { paint: vi.fn(), focus: vi.fn(), close: vi.fn() };
   gl.estate.mockReturnValue(api);

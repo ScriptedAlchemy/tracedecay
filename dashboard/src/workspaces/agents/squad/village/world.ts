@@ -5,7 +5,7 @@ import { region } from './region.ts';
 import { atlas } from './atlas.ts';
 import { parcels } from './parcels.ts';
 import { journeys } from './journeys.ts';
-import { distress } from './signals.ts';
+import { districtHouses, distress, requestLantern, traveller } from './signals.ts';
 import { failedCI, type Destination } from './work.ts';
 import { creature } from './creatures.ts';
 import { landscape, landmark } from './landscape.ts';
@@ -44,12 +44,17 @@ export function mountWorld(
   walk: (street: number, district: boolean) => void,
   seed: number,
 ) {
+  const doc = canvas.ownerDocument;
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
+  const visitor = traveller(scene);
+  batch(visitor.writing);
+  batch(visitor.root);
+  let here: string | undefined;
   const port = group(scene);
   const harbor = journeys(port);
   const post = parcels(scene);
@@ -83,6 +88,7 @@ export function mountWorld(
 
   let closeUp: T.Vector3 | null = null;
   let scale = 10;
+  let frameVisit = false;
 
   const crowd = group(scene);
   const aim = v(),
@@ -133,7 +139,13 @@ export function mountWorld(
     port.visible = level !== 'district';
     if (level === 'district' && chartKey !== dimensions) {
       if (chart) dispose(chart.surface);
-      chart = atlas(districtCount, seed, middle, fit, (fit * h) / w / 0.78);
+      // Leave the title and controls clear at full extent. Panning and picking
+      // share these shifted island centers.
+      const depth = (fit * h) / w / 0.78;
+      const inset = Math.min(0.24, 135 / h);
+      const origin = middle.clone();
+      origin.z += depth * inset * 0.42;
+      chart = atlas(districtCount, seed, origin, fit, depth * (1 - inset));
       scene.add(chart.surface);
       chartKey = dimensions;
       markerKey = '';
@@ -153,16 +165,21 @@ export function mountWorld(
         if (level === 'home' || (level === 'district' && page.area.first !== page.index)) continue;
         const base = level === 'district' ? chart!.positions[pins.size]! : centerAt(page.index);
         pins.set(page.index, base);
-        const marker = group(distant, base.x, 0, base.z);
+        const marker = group(distant, base.x, base.y, base.z);
         const summary = level === 'district' ? page.area : page;
         const home = page.rows[0]!.home ?? homeFor(page.rows[0]!.actor);
         const ratio = level === 'district' ? chart!.scale : 1.59;
         marker.scale.setScalar(ratio);
-        landmark(marker, home.style, home.seed);
+        if (level === 'district') {
+          districtHouses(marker, page.area.size, home.seed);
+          const hall = group(marker, 0, 0, 0.64);
+          hall.scale.setScalar(page.area.size > 4 ? 0.84 : 1);
+          landmark(hall, home.style, home.seed);
+        } else landmark(marker, home.style, home.seed);
         weather(marker, wearOf(page.rows[0]!), 'landmark');
         if (hazards.has(page.index)) distress(marker, 2.3, 5.56, 0.48, 2.16);
         if (summary.active > 0) ball(marker, '!#95f9c1', -1, 5.42, 0, 0.43);
-        if (summary.requests > 0) ball(marker, '!#ff7028', 1, 5.42, 0, 0.57);
+        if (summary.requests > 0) requestLantern(marker);
       }
       batch(distant);
     }
@@ -223,6 +240,20 @@ export function mountWorld(
       detailed.set(id, { key, building, rig, location });
       renderer.shadowMap.needsUpdate = true;
     }
+    const operator = here && !stale && !replayMoment && citizens.find((c) => c.row.actor.id === here);
+    visitor.root.visible = false;
+    if (operator) {
+      const index = level === 'district' ? pages[operator.street]!.area.first : operator.street;
+      const at = level === 'home' ? operator.at : pins.get(index);
+      if (at && (level !== 'home' || detailed.has(operator.row.actor.id))) {
+        const ratio = level === 'home' ? 1 : level === 'district' ? chart!.scale * 1.58 : 2.65;
+        visitor.root.position.copy(at);
+        visitor.root.position.x += (level === 'home' ? Math.sign(operator.angle) * 1.63 : 1.49) * ratio;
+        visitor.root.position.z += (level === 'home' ? 0.16 : 1.19) * ratio;
+        visitor.root.scale.setScalar(ratio);
+        visitor.root.visible = true;
+      }
+    }
     work = visible.some((c) => working(c.row) || c.row.recorded?.length);
     canvas.dataset.detail = String(detailed.size);
     canvas.dataset.level = level;
@@ -240,7 +271,7 @@ export function mountWorld(
         x < half + 3 ||
         x > w - half - 3 ||
         y < 53 ||
-        y > h - 67 ||
+        y > h - 85 ||
         rects.some((r) => Math.abs(x - r.x) < r.half + half + 6 && Math.abs(y - r.y) < 41)
       )
         return;
@@ -257,7 +288,9 @@ export function mountWorld(
       if (!chosen)
         for (const [id, pier] of harbor.places)
           if (level !== 'district') tag('work:' + id, pier.base, 1.95, 39);
-      for (const [index, base] of pins)
+      // Reserve projected label space for places with waiting requests first.
+      const pending = (i: number) => level === 'district' ? pages[i]!.area.requests : pages[i]!.requests;
+      for (const [index, base] of [...pins].sort(([a], [b]) => pending(b) - pending(a)))
         tag(
           'street:' + index,
           base,
@@ -339,15 +372,16 @@ export function mountWorld(
     schedule();
   }
   function schedule() {
-    if (!closed && !frame && w && h && visible && !document.hidden) frame = requestAnimationFrame(draw);
+    if (!closed && !frame && w && h && visible && !doc.hidden) frame = requestAnimationFrame(draw);
   }
+  const pitchAt = (span: number) => 0.59 + 0.31 * T.MathUtils.smoothstep(span, 9, 34);
   function view() {
     const ratio = w / h;
     camera.left = -span / 2;
     camera.right = span / 2;
     camera.top = span / ratio / 2;
     camera.bottom = -camera.top;
-    const pitch = 0.59 + 0.31 * T.MathUtils.smoothstep(span, 9, 34);
+    const pitch = pitchAt(span);
     camera.position.set(aim.x, aim.y + Math.sin(pitch) * 640, aim.z + Math.cos(pitch) * 640);
     camera.lookAt(aim);
     camera.updateProjectionMatrix();
@@ -357,7 +391,7 @@ export function mountWorld(
   }
   function draw(now: number) {
     frame = 0;
-    if (!visible || document.hidden || closed || !w || !h) return;
+    if (!visible || doc.hidden || closed || !w || !h) return;
     const dt = T.MathUtils.clamp((now - last) / 1000, 0, 0.1);
     if (fence) {
       if (gl.clientWaitSync(fence, 0, 0) === WebGL2RenderingContext.TIMEOUT_EXPIRED) {
@@ -411,7 +445,7 @@ export function mountWorld(
     if (whole) {
       width = fit;
       target.copy(middle);
-    } else if (closeUp) focus(closeUp, scale);
+    } else if (closeUp) focus(closeUp, scale, frameVisit);
   }
   function reset() {
     whole = true;
@@ -420,13 +454,21 @@ export function mountWorld(
     width = fit;
     wake();
   }
-  function focus(pos: T.Vector3, amount: number) {
+  function focus(pos: T.Vector3, amount: number, visit = false) {
+    frameVisit = visit;
     whole = false;
     closeUp = pos;
     scale = amount;
     target.copy(pos);
     target.y = 1.16;
-    width = Math.min(fit, amount * Math.max(0.86, w / Math.max(1, h)));
+    const narrow = visit && w < 700;
+    width = Math.min(fit, amount * Math.max(0.86, (narrow ? 1.9 : 1) * w / Math.max(1, h)));
+    // The resident sheet sits below the subject on small screens and on the left elsewhere.
+    // Pan the camera itself so picking, projected labels and the visible house agree.
+    if (visit && w && h) {
+      if (narrow) target.z += (0.24 * h * width) / (w * Math.sin(pitchAt(width)));
+      else target.x -= (175 * width) / w;
+    }
     wake();
   }
   function visit(index: number, district = false): void {
@@ -525,14 +567,14 @@ export function mountWorld(
     for (const site of sites.values()) animateUntil = Math.max(animateUntil, site.launch + 3);
     const site = destination ? sites.get(destination) : undefined;
     if (site && (destination !== visiting || (closeUp && !closeUp.equals(site.base)))) {
-      focus(site.base, 8.6);
+      focus(site.base, 8.6, true);
     } else if (visiting && !destination && !id) reset();
     visiting = destination;
     if (id && (id !== chosen || closeUp)) {
       const c = citizens.find((x) => x.row.actor.id === id);
       if (c) {
         const center = c.house.clone().lerp(c.at, 0.41);
-        if (id !== chosen || !closeUp?.equals(center)) focus(center, 10.8);
+        if (id !== chosen || !closeUp?.equals(center)) focus(center, 10.8, true);
       }
     } else if (initial && !destination && streets.length > 1 && streets.length <= 12) {
       const startStreet = Math.max(
@@ -625,9 +667,27 @@ export function mountWorld(
         }
       }
     if (level !== 'home') {
-      const pin = [...pins].sort((a, b) => a[1].distanceToSquared(point) - b[1].distanceToSquared(point))[0];
-      if (pin && pin[1].distanceTo(point) < Math.max(10, (span * 22) / w)) {
-        walk(pin[0], level === 'district');
+      // Terrain heights displace roofs from the ground plane. Pick in the same
+      // screen space as the landmark and its tag, including the lantern at its side.
+      const rect = canvas.getBoundingClientRect();
+      const scale = level === 'district' ? chart!.scale : 1.59;
+      const radius = Math.max(22, (4.5 * scale * w) / span);
+      let nearest: number | undefined;
+      let best = radius;
+      for (const [index, base] of pins) {
+        temp.copy(base);
+        temp.y += 2.1 * scale;
+        temp.project(camera);
+        const dx = e.clientX - rect.left - ((1 + temp.x) * w) / 2;
+        const dy = e.clientY - rect.top - ((1 - temp.y) * h) / 2;
+        const d = Math.hypot(dx, dy);
+        if (d < best) {
+          nearest = index;
+          best = d;
+        }
+      }
+      if (nearest !== undefined) {
+        walk(nearest, level === 'district');
         return;
       }
     }
@@ -667,9 +727,26 @@ export function mountWorld(
     wake();
   });
   visibility.observe(canvas);
-  document.addEventListener('visibilitychange', wake);
+  doc.addEventListener('visibilitychange', wake);
   return {
     update,
+    presence(actorId?: string, composing = false) {
+      if (here === actorId && visitor.writing.visible === composing) return;
+      here = actorId;
+      visitor.writing.visible = composing;
+      wake();
+    },
+    viewpoint() {
+      return { x: target.x, y: target.y, z: target.z, width };
+    },
+    restore(view: import('../model.ts').VillageViewpoint) {
+      whole = false;
+      closeUp = null;
+      target.set(view.x, view.y, view.z);
+      aim.copy(target);
+      width = span = T.MathUtils.clamp(view.width, 5.4, fit);
+      wake();
+    },
     zoom,
     reset,
     visit,
@@ -678,7 +755,7 @@ export function mountWorld(
       cancelAnimationFrame(frame);
       resize.disconnect();
       visibility.disconnect();
-      document.removeEventListener('visibilitychange', wake);
+      doc.removeEventListener('visibilitychange', wake);
       canvas.removeEventListener('wheel', wheel);
       canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
       if (fence) gl.deleteSync(fence);
