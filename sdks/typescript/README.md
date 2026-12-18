@@ -37,6 +37,12 @@ mounted endpoint directly in `baseUrl`; operation requests, cancellation, and
 event streams never follow a redirect to another route or origin. A redirect
 is a protocol refusal and does not spend a stream reconnect attempt.
 
+The SDK limits each HTTP JSON response to 64 MiB after decompression.
+Set `maxResponseBytes` in `createClient` to change that limit. If a response
+exceeds it, the SDK closes the body and raises `TraceDecayMalformedResponseError`.
+Event streams keep their separate 64 KiB frame limit. The SDK disables
+outgoing trace headers on daemon requests.
+
 ## Migrating from 0.15 to 0.16
 
 - `ClientOptions.fetch` is removed. Requests no longer pass through a

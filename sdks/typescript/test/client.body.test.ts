@@ -5,8 +5,9 @@ import {
   TraceDecayAuthenticationError,
   TraceDecayDisconnectedError,
   TraceDecayMalformedResponseError,
+  TraceDecayProtocolError,
 } from "../src/client";
-import { silent, withDaemon, type Handler } from "./support/daemon";
+import { json, silent, withDaemon, type Handler } from "./support/daemon";
 
 function rejected(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(
@@ -28,6 +29,31 @@ function endless(status: number, contentType: string, prefix: string): Handler {
 }
 
 describe("JSON response ownership", () => {
+  it("limits decoded JSON bytes, closes an oversized stream, and accepts the exact limit", async () => {
+    const ack = { status: "requested", detail: "界🧪" };
+    const body = JSON.stringify(ack);
+    const limit = Buffer.byteLength(body);
+    await withDaemon([json(202, ack), endless(202, "application/json", body)], async (daemon) => {
+      const exact = daemon.client({ maxResponseBytes: limit });
+      await expect(exact.cancelOperation("request.operation")).resolves.toEqual(ack);
+      const smaller = daemon.client({ maxResponseBytes: limit - 1 });
+      const error = await rejected(smaller.cancelOperation("request.operation"));
+      expect(error).toBeInstanceOf(TraceDecayMalformedResponseError);
+      expect(error).toMatchObject({ status: 202, payload: { limitBytes: limit - 1 } });
+      await daemon.closed(1);
+      expect(daemon.requests).toHaveLength(2);
+    });
+  });
+
+  it("rejects invalid JSON byte limits before sending any requests", async () => {
+    await withDaemon([], async (daemon) => {
+      for (const maxResponseBytes of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(() => daemon.client({ maxResponseBytes })).toThrow(TraceDecayProtocolError);
+      }
+      expect(daemon.requests).toHaveLength(0);
+    });
+  });
+
   it.each([
     { label: "Error", reason: new Error("caller stopped before headers") },
     { label: "null", reason: null },

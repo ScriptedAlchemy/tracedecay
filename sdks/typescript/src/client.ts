@@ -33,6 +33,8 @@ export interface ClientOptions {
   projectId: string;
   token: string;
   origin?: string;
+  /** Maximum bytes per HTTP JSON response after decompression. Defaults to 64 MiB. */
+  maxResponseBytes?: number;
   mcp?: McpToolAdapter;
 }
 
@@ -173,6 +175,7 @@ const MAX_REQUEST_ID_BYTES = 512;
 // identifiers (512 bytes), test names (1 KiB), frontiers and terminal receipts
 // fit comfortably within 64 KiB, including JSON escaping. Raw line endings
 // count too; one additional byte detects overflow without retaining it.
+const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_SSE_FRAME_BYTES = 64 * 1024;
 const MAX_U64 = 18_446_744_073_709_551_615n;
 const UTF8_ENCODER = new TextEncoder();
@@ -660,6 +663,7 @@ export class TraceDecayClient {
   private readonly applicationRoot: string;
   private readonly token: string;
   private readonly origin: string;
+  private readonly maxResponseBytes: number;
   private readonly mcp: McpToolAdapter | undefined;
 
   constructor(options: ClientOptions) {
@@ -681,6 +685,10 @@ export class TraceDecayClient {
       throw new TraceDecayProtocolError(
         "baseUrl must be an absolute HTTP URL without credentials, query, or fragment",
       );
+    }
+    this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    if (!Number.isSafeInteger(this.maxResponseBytes) || this.maxResponseBytes < 1) {
+      throw new TraceDecayProtocolError("maxResponseBytes must be a positive safe integer");
     }
     const baseRoot = baseUrl.toString().replace(/\/+$/u, "");
     this.projectRoot = `${baseRoot}/projects/${encodeURIComponent(options.projectId)}`;
@@ -758,6 +766,7 @@ export class TraceDecayClient {
     ).pipe(
       Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual", credentials: "omit" }),
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
     );
     let response: HttpClientResponse.HttpClientResponse;
     try {
@@ -811,10 +820,18 @@ export class TraceDecayClient {
         if (signal?.aborted) throw new TraceDecayAbortError(signal.reason);
         if (reader !== undefined) {
           const decoder = new TextDecoder();
+          let remaining = this.maxResponseBytes;
           for (;;) {
             const { done, value } = await reader.read();
             if (signal?.aborted) throw new TraceDecayAbortError(signal.reason);
             if (done) break;
+            remaining -= value.byteLength;
+            if (remaining < 0) {
+              throw new TraceDecayMalformedResponseError(
+                "the daemon JSON response exceeded maxResponseBytes",
+                { status: response.status, payload: { limitBytes: this.maxResponseBytes } },
+              );
+            }
             text += decoder.decode(value, { stream: true });
           }
           text += decoder.decode();
@@ -822,6 +839,7 @@ export class TraceDecayClient {
         fullyRead = true;
       } catch (cause) {
         if (signal?.aborted) throw new TraceDecayAbortError(signal.reason);
+        if (cause instanceof TraceDecayMalformedResponseError) throw cause;
         throw new TraceDecayDisconnectedError(
           "transport failure reading the daemon response body",
           cause,

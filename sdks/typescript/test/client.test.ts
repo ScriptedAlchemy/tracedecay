@@ -1065,6 +1065,8 @@ describe("TraceDecayClient generated operation bindings", () => {
         );
         expect(requests[0]?.headers.origin).toBe("https://consumer.example");
         expect(requests[0]?.headers.authorization).toBe("Bearer sdk-secret");
+        expect(requests[0]?.headers.traceparent).toBeUndefined();
+        expect(requests[0]?.headers.b3).toBeUndefined();
         expect(requests[0]?.headers["x-tracedecay-deadline-micros"]).toBe("1800000000000003");
       },
     );
