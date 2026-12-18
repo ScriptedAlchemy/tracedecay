@@ -42,8 +42,9 @@ test('fresh portable processes plan, publish, recall, expand and retract one aut
   const installed = await installStandalone(scratch, { withAddon: false });
   const cli = (label, request, status = 0) => runCli(installed, scratch, label,
     [root, '--history', history, '--conversation'], { input: JSON.stringify(request), status });
-  assert.deepEqual(cli('oversized', { ...record, extra: 'x'.repeat(65_536) }, 1), { state: 'invalid-input' });
+  assert.deepEqual(cli('oversized', { ...record, extra: 'x'.repeat(262_144) }, 1), { state: 'invalid-input' });
   assert.deepEqual(cli('missing', recall, 1), { state: 'unavailable' });
+  assert.deepEqual(runCli(installed, scratch, 'missing-decision-read', [root, 'lib.rs', '--history', history]).decisions, []);
   assert.equal(existsSync(history), false);
   const consent = cli('capture-grant', grant);
   const saved = cli('record', capture(consent));
