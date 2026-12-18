@@ -219,6 +219,23 @@ verify an existing installation offline using the same output and trusted pin.
   cannot replace the selected release. Keep the previous installation selected
   until verification of the separate candidate succeeds.
 
+## Check the browser renderer
+
+The street uses WebGL 2. Chromium selects its graphics backend by default.
+On a headless Linux host with NVIDIA Vulkan drivers, run the panel tests
+with the prepared T3 checkout and emitted web build.
+
+```sh
+TRACEDECAY_TEST_WEBGL=nvidia T3_ROOT="$T3_ROOT" node --test --test-concurrency=1 \
+  plugin/t3/test/panel.test.mjs plugin/t3/test/panelSelection.test.mjs
+```
+
+This mode requests ANGLE Vulkan, reports the WebGL renderer and fails if
+Chromium falls back to software. It requires no CUDA toolkit. For the
+installed web build, set `TRACEDECAY_WEB_DIST` and
+`TRACEDECAY_INSTALLED_SELECTION` as in the remote canary. Browser results
+do not qualify the native worker.
+
 ## Qualify every target
 
 A companion may name a target only after its exact inventory answered a native
