@@ -1473,7 +1473,7 @@ where
                 return Ok(graph_tool_completion(
                     GraphToolResultV1::PrContext(PrContextResultV1::GitFailure(git_failure(
                         GitToolOperationV1::Diff,
-                        message,
+                        super::with_pr_project_identity(ctx, &message),
                     ))),
                     Vec::new(),
                 ));

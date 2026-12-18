@@ -26,20 +26,36 @@ fn open_project_repository(
     Ok(repo)
 }
 
+fn unresolved_revision_error(root: &std::path::Path, requested: &str, detail: &str) -> String {
+    format!(
+        "cannot resolve '{requested}' in active repository '{}' (operation: diff): {detail}. \
+         The active project boundary was not searched beyond this checkout. \
+         Select the intended registered project with project_selector.project_id after \
+         tracedecay_project_search, or open/bind a session in that checkout and retry.",
+        root.display()
+    )
+}
+
 #[tracing::instrument(name = "mcp.git.shell.resolve", level = "trace", skip_all)]
 fn resolve_pr_comparison_commit(
     repo: &gix::Repository,
     requested: &str,
 ) -> std::result::Result<gix::ObjectId, String> {
-    if requested == "HEAD" {
-        return repo
-            .rev_parse_single(requested)
-            .map_err(|error| format!("cannot resolve '{requested}': {error}"))?
+    let root = repo.workdir().map_or_else(
+        || repo.git_dir().to_path_buf(),
+        std::path::Path::to_path_buf,
+    );
+    let parse_revision = || {
+        repo.rev_parse_single(requested)
+            .map_err(|error| unresolved_revision_error(&root, requested, &error.to_string()))?
             .object()
             .map_err(|error| format!("cannot read object for '{requested}': {error}"))?
             .peel_to_commit()
             .map(|commit| commit.id)
-            .map_err(|error| format!("cannot peel '{requested}' to commit: {error}"));
+            .map_err(|error| format!("cannot peel '{requested}' to commit: {error}"))
+    };
+    if requested == "HEAD" {
+        return parse_revision();
     }
     let local = exact_reference_commit(repo, &format!("refs/heads/{requested}"), requested)?;
     let remote =
@@ -70,7 +86,7 @@ fn resolve_pr_comparison_commit(
         (_, Some(remote)) => Ok(remote),
         (None, None) => repo
             .rev_parse_single(requested)
-            .map_err(|error| format!("cannot resolve '{requested}': {error}"))?
+            .map_err(|error| unresolved_revision_error(&root, requested, &error.to_string()))?
             .object()
             .map_err(|error| format!("cannot read object for '{requested}': {error}"))?
             .peel_to_commit()
