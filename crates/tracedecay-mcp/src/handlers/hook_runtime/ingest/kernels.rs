@@ -39,7 +39,6 @@ use crate::{
 pub(super) struct TranscriptCaptureContext<'a> {
     pub(super) cg: Option<&'a TraceDecay>,
     pub(super) request: &'a HookIngestTranscriptRequestV1,
-    pub(super) user_scope: bool,
     pub(super) profile_root: Option<&'a Path>,
     pub(super) global_db: Option<&'a RegisteredGlobalDb>,
     pub(super) session_authorities: SessionAuthorities<'a>,

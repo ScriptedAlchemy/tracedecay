@@ -618,7 +618,6 @@ pub(super) async fn ingest_transcript(
         kernel.capture(TranscriptCaptureContext {
             cg,
             request,
-            user_scope,
             profile_root,
             global_db,
             session_authorities: session_authorities.clone(),

@@ -389,7 +389,6 @@ async fn capture_registry_owns_every_supported_transcript_route() {
     let context = TranscriptCaptureContext {
         cg: None,
         request: &request,
-        user_scope: false,
         profile_root: None,
         global_db: None,
         session_authorities: SessionAuthorities::default(),
