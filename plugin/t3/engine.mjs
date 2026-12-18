@@ -1209,6 +1209,7 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
   }
 
   function withTemporaryEngine(root, read) {
+    signal.throwIfAborted();
     return Effect.runPromise(engines.temporary(root, read), { signal }).catch(error => {
       signal.throwIfAborted();
       throw error;
