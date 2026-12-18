@@ -74,6 +74,17 @@ fn git_failure(operation: GitToolOperationV1, message: String) -> GitToolFailure
     }
 }
 
+/// Adds the canonical admitted project identity to a PR-context diagnostic.
+///
+/// The checkout path is already in the Git message; this keeps the registered
+/// project authority explicit without expanding the stable error contract.
+pub(super) fn with_pr_project_identity(ctx: &McpToolContext<'_>, message: &str) -> String {
+    format!(
+        "{message} Registered project ID: {}.",
+        ctx.admitted_scope().project_id.as_str()
+    )
+}
+
 /// The failure message a git-context result renders as a semantic tool
 /// error, or `None` when the result is an answer.
 pub fn git_tool_failure_message(result: &GraphToolResultV1) -> Option<String> {
