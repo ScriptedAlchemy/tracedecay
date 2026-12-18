@@ -1073,6 +1073,9 @@ fn serve_broker_socket_client_inner(
             boxed_broker_connection_phase(async move {
                 if let Some(request) = parse_branch_admin_request(first_request.parsed()) {
                     return boxed_broker_connection_phase(async move {
+                        if request.id.is_none() {
+                            return Ok(());
+                        }
                         let result = match request.action.clone() {
                             Ok(action) => engine.execute_branch_admin(&handshake, action).await,
                             Err(message) => Err(TraceDecayError::Config { message }),
@@ -1085,6 +1088,9 @@ fn serve_broker_socket_client_inner(
                 }
                 if let Some(request) = parse_branch_add_request(first_request.parsed()) {
                     return boxed_broker_connection_phase(async move {
+                        let Some(id) = request.id.clone() else {
+                            return Ok(());
+                        };
                         let response = match await_project_owner_or_disconnect(
                             &mut transport,
                             engine.project_server_for_request(
@@ -1100,11 +1106,12 @@ fn serve_broker_socket_client_inner(
                                     Some(&engine.invocation.code_index_schedulers),
                                     &handshake,
                                     &request,
+                                    id.clone(),
                                 )
                                 .await
                             }
                             Ok(None) => return Ok(()),
-                            Err(error) => project_open_error_response(request.id.clone(), &error),
+                            Err(error) => project_open_error_response(id, &error),
                         };
                         drop(setup_activity);
                         write_daemon_response(&mut transport, &response).await?;
@@ -1680,6 +1687,9 @@ impl PortableBrokerDispatch<'_> {
         setup_activity: DaemonActivity,
     ) -> Result<Option<DaemonActivity>> {
         if let Some(request) = parse_branch_admin_request(first_request.parsed()) {
+            if request.id.is_none() {
+                return Ok(None);
+            }
             let result = match request.action.clone() {
                 Ok(action) => {
                     Box::pin(
@@ -1699,6 +1709,9 @@ impl PortableBrokerDispatch<'_> {
             return Ok(None);
         }
         if let Some(request) = parse_branch_add_request(first_request.parsed()) {
+            let Some(id) = request.id.clone() else {
+                return Ok(None);
+            };
             let response = match await_project_owner_or_disconnect(
                 transport,
                 Box::pin(portable_project_server_for_request(
@@ -1721,11 +1734,12 @@ impl PortableBrokerDispatch<'_> {
                         Some(&self.invocation.code_index_schedulers),
                         handshake,
                         &request,
+                        id.clone(),
                     ))
                     .await
                 }
                 Ok(None) => return Ok(None),
-                Err(error) => project_open_error_response(request.id.clone(), &error),
+                Err(error) => project_open_error_response(id, &error),
             };
             drop(setup_activity);
             write_daemon_response(transport, &response).await?;

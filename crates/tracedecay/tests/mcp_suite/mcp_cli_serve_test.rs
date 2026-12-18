@@ -957,6 +957,14 @@ async fn unenrolled_cwd_notifications_do_not_receive_responses() {
             json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
             json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" }),
             json!({ "jsonrpc": "2.0", "method": "notifications/test_extension" }),
+            json!({
+                "jsonrpc": "2.0", "method": "tools/call",
+                "params": { "name": "tracedecay_admin_branch_add", "arguments": { "branch": "feature/a" } }
+            }),
+            json!({
+                "jsonrpc": "2.0", "method": "tools/call",
+                "params": { "name": "tracedecay_admin_branch", "arguments": {} }
+            }),
             list_tools,
             call_tool,
         ],
