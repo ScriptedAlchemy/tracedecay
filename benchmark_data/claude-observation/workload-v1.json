@@ -38,8 +38,7 @@
     ],
     "formats": [
       "jsonl",
-      "json_snapshot",
-      "sqlite"
+      "json_snapshot"
     ],
     "unique_ids": true,
     "secret_shaped_field_per_record": true
