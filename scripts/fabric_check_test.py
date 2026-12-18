@@ -1,0 +1,44 @@
+import hashlib
+import json
+import os
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from scripts import fabric_check as check
+
+
+class FabricCheckTest(unittest.TestCase):
+    def test_duplicate_provider(self):
+        host = dict(state="ready", backends=["native-vm"], platform="linux",
+                    architecture="arm64", freeSlots=1, freeCores=1, freeMemoryMiB=512,
+                    name="worker", id="same")
+        with patch.object(subprocess, "check_output", return_value=json.dumps({"machines": [host]})):
+            with self.assertRaisesRegex(ValueError, "distinct provider"):
+                check.providers(["worker", "worker"])
+
+    def test_receipt_and_suite_must_match(self):
+        suite = check.SUITES[0]
+        receipt = dict(provider={"id": "worker"}, backend={"kind": "native-vm"},
+                       job="job", root={"cache": "hit"})
+
+        def invoke(command, input, pass_fds, **kwargs):
+            line = "fabric: receipt " + json.dumps(receipt) + "\n"
+            os.write(pass_fds[0], line.encode() * copies)
+            output = json.dumps([hashlib.sha256(input).hexdigest(), counts])
+            return subprocess.CompletedProcess(command, code, output.encode(), line.encode())
+
+        with patch.object(subprocess, "run", side_effect=invoke):
+            for copies, code, counts in [(0, 0, {"test-" + suite + ".py": 1}),
+                                         (2, 0, {}), (1, 0, {}), (1, 1, {})]:
+                with self.subTest(copies=copies, code=code), self.assertRaises(
+                        RuntimeError if code else ValueError):
+                    check.run(("worker", "worker"), [suite])
+            copies, code, counts = 1, 0, {"test-" + suite + ".py": 1}
+            with self.assertRaises(ValueError):
+                check.run(("worker", "other"), [suite])
+            self.assertEqual(check.run(("worker", "worker"), [suite])["tests"], counts)
+
+
+if __name__ == "__main__":
+    unittest.main()
