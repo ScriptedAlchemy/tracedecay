@@ -1,4 +1,67 @@
-# Private Bazel execution
+# Development through Fabric
+
+Use an enrolled Fabric CLI and Python 3 on the submitting machine. From the
+repository root, run:
+
+```sh
+fabric status
+scripts/dev --dry-run bazel test //scripts:fabric_check_test
+scripts/dev bazel test //scripts:fabric_check_test
+scripts/dev bazel build //crates/tracedecay-cli:tracedecay
+scripts/dev pnpm --dir dashboard test
+scripts/dev --stdin python3 -c 'import sys; print(sys.stdin.read())'
+```
+
+The launcher passes arguments directly to `fabric run`. The selected native
+Linux guest has the **live, writable checkout** at `/workspace`, including
+untracked files. Use trusted providers and keep secrets out of the checkout.
+Guest scratch and Bazel outputs disappear at exit. Write wanted artifacts
+inside the checkout before exit. The guest gets the submitter's Git revision
+and dirty flag for Bazel stamping, without requiring access to the parent
+worktree. Avoid concurrent writes to the same files.
+
+Each command uses one eligible provider in the primary enrollment. Submit
+independent jobs concurrently to spread work. Use `--on NAME` before the
+command to pin one, or `--distributed` for a process tree compatible with
+Fabric Span. A single Rust compilation is not automatically partitioned.
+Override the defaults with `--cpus 8 --memory-mib 16384` as needed.
+Use the job ID with `fabric inspect JOB --json` to check placement or
+diagnose failures. The launcher never reruns a failed command locally.
+
+## Prepare a guest
+
+Set `TRACEDECAY_FABRIC_ROOT` to an absolute path outside the checkout, or
+install the uncompressed Linux ARM64 root tar at
+`~/.local/share/tracedecay/dev.tar`. For another architecture use a matching
+root and `--platform linux/amd64`. Fabric caches roots by digest. Prepare the
+root on a trusted connected Linux builder, for example with a disposable
+Debian container and a clean checkout mounted at `/workspace`:
+
+1. Install Bash, Git, Python 3, build-essential, unzip, zip, xz-utils, file,
+   pkg-config, libssl-dev, CA certificates, the Bazel binary in
+   `.bazelversion`, Node and the pnpm version in `package.json`. Install
+   executables inside the root filesystem. Docker export excludes mounts.
+2. From `/workspace`, fetch the actual targets, for example
+   `bazel --batch --output_user_root=/tmp/bazel fetch --repository_cache=/opt/bazel-repo-cache //scripts:fabric_check_test //crates/tracedecay-cli:tracedecay`.
+   Prepare the pnpm store with `pnpm fetch` for JavaScript work. Include
+   any other tools and offline dependencies your command needs.
+3. Export the stopped container with `docker export -o dev.tar CONTAINER`.
+   Keep credentials and machine-local configuration out of the image.
+   Refresh it when dependencies change. Guests run offline. A missing
+   dependency is a preparation failure and must be resolved on the builder.
+
+For the four self-contained Python suites, run `python3 scripts/fabric_check.py`
+directly on the submitter. It streams declared inputs to up to four ready
+Linux ARM64 providers, checks each receipt and prints counts and hashes.
+Use `--root /path/to/dev.tar` or the environment variable above to avoid
+Docker, or let Fabric export the pinned Python image. Repeat `--on NAME`
+to select specific workers.
+
+## Existing private Bazel execution
+
+The following profile is for hosts running the NativeLink infrastructure.
+Fabric guests use their own Bazel configuration and do not load the
+submitter's home configuration.
 
 The repository always expands its `tracedecay` Bazel configuration, which
 selects the pinned Rust toolchain. Add the following to the host's
