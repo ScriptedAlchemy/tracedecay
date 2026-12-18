@@ -18,7 +18,7 @@ import * as Schema from 'effect/Schema';
 import {
   configureHostedSummary, hostedSummaryCollection, hostedSummaryDomain, hostedSummarySourceDefinition, hostedSummaryTask,
   HostedSummaryLatestAttempt, HostedSummaryRecord, HostedSummaryState, HostedSummaryStep, HostedSummaryWorkflow, initialHostedSummaryState, maxHistoryPrevious, maxSourceExcerpt,
-  readHostedSummary,
+  readHostedSummary, RetiredSummaryRecord,
   maxSummarySteps, SummaryOutput, summaryPolicyVersion,
 } from './hostedDefinition.ts';
 import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
@@ -62,10 +62,7 @@ const optInKey = ({ enabledSince, optInRevision, configuration }: State) => [
   ...(configuration.enabled && configuration.multiStep ? ['multi-step'] : []),
 ] as const;
 const intervalKey = (scope: PluginOperationScope, checkout: string, { sources, coverage, policyVersion }: Pick<RecordValue, 'sources' | 'coverage' | 'policyVersion'>,
-  optIn?: ReturnType<typeof optInKey>) => digest([
-  policyVersion, scopeKey(scope), checkout, sources.map(source => source.key), ...(optIn ?? []),
-  ...(coverage === undefined ? [] : [coverage]),
-]);
+  optIn: ReturnType<typeof optInKey>) => digest([policyVersion, scopeKey(scope), checkout, sources.map(source => source.key), ...optIn, coverage]);
 const publicationRevision = ({ interval, modelSelection, statements, workflow }: Omit<Published, 'revision'>) =>
   digest([interval, ...(modelSelection.source ? [modelSelection.source] : []), modelSelection.instanceId, modelSelection.model,
     ...(modelSelection.revision === undefined ? [] : [modelSelection.revision]), ...(workflow ? [workflow.nodes] : []), statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
@@ -87,7 +84,13 @@ function rowReader<S extends Schema.ConstraintDecoder<unknown>>(schema: S) {
     return { revision, value };
   });
 }
-const loadRecord = rowReader(HostedSummaryRecord);
+const loadStored = rowReader(Schema.Union([HostedSummaryRecord, RetiredSummaryRecord]));
+const loadRecord = Effect.fn('TraceDecay.summaryRun')(function* (key: string) {
+  const { revision, value } = yield* loadStored(key);
+  if (value?.policyVersion !== 1) return { revision, value };
+  const { scope, runId, ordinal } = value;
+  return { revision, value: { status: 'retired', scope, runId, ordinal } as const };
+});
 const loadLatest = rowReader(HostedSummaryLatestAttempt);
 const loadStepRecord = rowReader(HostedSummaryStep);
 
@@ -214,9 +217,8 @@ const summarizeCompletedRun = defineFeatureTask({
     const citations = [head.citation, ...tail.map(({ citation }) => citation)] as const;
     const checkout = checkoutKey(workspace);
     const optIn = optInKey(state);
-    // Older and interrupted single calls keep their exact citation range and identity.
-    const coverage = recovered?.coverage ?? ('coverage' in selected ? selected.coverage : undefined);
-    const lineage = { sources: citations, ...(coverage && { coverage }), policyVersion: summaryPolicyVersion } as const;
+    const { coverage } = selected;
+    const lineage = { sources: citations, coverage, policyVersion: summaryPolicyVersion } as const;
     const interval = intervalKey(scope, checkout, lineage, optIn);
     if (recovered && (recovered.interval !== interval || !sameGenerationConsent(modelSelection, recovered.modelSelection))) return unchanged;
     const rows = selected.sources.map(promptRow);
@@ -229,7 +231,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const workflow = recovered?.workflow ??
       (configuration.multiStep ? { current: 0, nodes: plannedNodes, promptLimit } : undefined);
     const node = nodes[stepIndex];
-    if (!node || coverage === undefined) return yield* storageReadError();
+    if (!node) return yield* storageReadError();
     const reservation = {
       status: 'reserved', scope, checkout, interval, policyVersion: summaryPolicyVersion,
       sources: citations, coverage, runId: run.id, ordinal: run.ordinal, modelSelection,
@@ -448,7 +450,8 @@ export const hostedSummary = {
 } satisfies FeatureDomainImplementation;
 
 export const hostedSummaryStorage = {
-  declaration: hostedSummaryCollection, schema: Schema.Union([HostedSummaryRecord, HostedSummaryStep, HostedSummaryLatestAttempt]),
+  declaration: hostedSummaryCollection,
+  schema: Schema.Union([HostedSummaryRecord, HostedSummaryStep, HostedSummaryLatestAttempt, RetiredSummaryRecord]),
   migrations: [{ ...hostedSummaryCollection.migrations[0], migrate: value => Result.succeed(value) }],
 } satisfies FeatureProjectCollectionImplementation;
 
@@ -491,8 +494,7 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
   if (value?.status !== 'reserved' || value.checkout !== checkout ||
       value.ordinal <= Math.max(domain.publication?.ordinal ?? 0, domain.latestRun?.ordinal ?? 0) ||
       !sameGenerationConsent(modelSelection, value.modelSelection)) return recorded;
-  if (intervalKey(scope, checkout, value, optInKey(domain)) !== value.interval &&
-      (domain.optInRevision !== undefined || intervalKey(scope, checkout, value) !== value.interval)) return recorded;
+  if (intervalKey(scope, checkout, value, optInKey(domain)) !== value.interval) return recorded;
   const step = value.workflow === undefined ? value : (yield* loadStep(value.interval, value.workflow.current)).value;
   // A saved output can still be waiting on a retried task settlement.
   if (step === null || (value.workflow && step.output !== undefined)) return recorded;
@@ -514,12 +516,9 @@ export const loadHostedPublication = Effect.fn('TraceDecay.loadHostedPublication
       scopeKey(value.scope) !== scopeKey(scope) || value.checkout !== checkoutKey(workspace) ||
       !sameGenerationConsent(modelSelection, value.modelSelection) || !validCitations(value, value.sources) ||
       publicationRevision(value) !== value.revision) return null;
-  const validInterval = intervalKey(scope, value.checkout, value, optInKey(domain)) === value.interval;
-  if (domain.optInRevision !== undefined) return validInterval ? value : null;
-  // An unbound interval can also match a withdrawn opt-in. Require a live pointer even
-  // when a later writer included enabledSince in the digest.
-  return pointer !== undefined &&
-    (validInterval || intervalKey(scope, value.checkout, value) === value.interval) ? value : null;
+  if (intervalKey(scope, value.checkout, value, optInKey(domain)) !== value.interval) return null;
+  // Without an opt-in revision, enabledSince alone can also match a withdrawn opt-in.
+  return domain.optInRevision !== undefined || pointer !== undefined ? value : null;
 });
 
 export const readHostedStep = Effect.fn('TraceDecay.readHostedStep')(function* (publication: Published, index: number) {

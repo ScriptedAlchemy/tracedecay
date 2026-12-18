@@ -380,6 +380,25 @@ test('refuses a latest attempt whose ordinal disagrees with the saved run', asyn
 });
 
 
+test('a replay over a policy 1 reservation with saved output neither publishes nor generates', async t => {
+  const app = fixture(t);
+  app.configure(true);
+  await Effect.runPromise(app.execute());
+  app.alterRecords(record => {
+    const { coverage: _coverage, revision: _revision, statements, ...lineage } = record;
+    for (const key of Object.keys(record)) delete record[key];
+    Object.assign(record, { ...lineage, policyVersion: 1, status: 'reserved', outcome: 'completed', output: { statements } });
+  });
+  app.restoreUntrackedOptIn();
+  const retired = app.records();
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.equal(await Effect.runPromise(app.execute('task-one', 2)), true);
+  assert.equal(await Effect.runPromise(app.execute('fresh-claim')), true);
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.deepEqual(app.records(), retired);
+  assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
+});
+
 test('the model receives the same citation format and array bounds that publication requires', () => {
   const { schema } = Schema.toJsonSchemaDocument(Schema.toEncoded(SummaryOutput), { onExcessProperty: 'error' });
   const statements = schema.properties.statements;
@@ -434,7 +453,7 @@ test('explicit tool opt-in cites current public output without sending private r
   assert.equal((await app.read()).state, 'stale');
 });
 
-test('the real host preserves v1 summaries and refuses old readers after a v2 workflow write',
+test('the real host keeps policy 1 rows as stored and refuses old readers after a v2 workflow write',
   { skip: !process.env.T3_ROOT, timeout: 60_000 }, async t => {
     const app = fixture(t);
     app.configure(true);
@@ -452,10 +471,8 @@ test('the real host preserves v1 summaries and refuses old readers after a v2 wo
     const legacy = {
       declaration: { localId: hostedSummaryCollection.localId, schemaVersion: 1, minimumReaderVersion: 1, migrations: [] },
       schema: hostedSummaryStorage.schema.check(Schema.makeFilter(value =>
-        value.status === 'summary-step' || (value.status !== 'latest-attempt' &&
-          (value.policyVersion !== 1 || value.coverage !== undefined || value.workflow !== undefined ||
-            value.sources.some(source => source.role === 'tool')))
-          ? 'The v1 reader only accepts message summaries.' : undefined)),
+        value.status === 'summary-step' || (value.status !== 'latest-attempt' && value.policyVersion !== 1)
+          ? 'The v1 reader only accepts policy 1 summaries.' : undefined)),
       migrations: [],
     };
     const directory = mkdtempSync(join(tmpdir(), 'summary-reader-floor-'));

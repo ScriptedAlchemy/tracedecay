@@ -182,24 +182,29 @@ function fixture() {
     },
     requests: () => generationCalls,
     changeAtFinalWorkspaceRead: change => { onLastWorkspaceRead = change; },
-    restoreV3Publications: () => {
+    record: id => structuredClone([...records.values()].find(({ value }) => value.runId === id && value.status === 'published').value),
+    // Rewrites a publication exactly as a policy 1 writer stored it, before coverage was recorded.
+    retire: id => {
       const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-      const { configuration, enabledSince, publication } = state;
-      for (const [key, entry] of records) {
-        const row = entry.value;
-        if (row.status === 'latest-attempt') { records.delete(key); continue; }
-        delete row.coverage;
-        row.policyVersion = 1;
-        row.interval = sha([1, sha([scope.environmentId, scope.projectId, scope.threadId]), row.checkout, row.sources.map(source => source.key)]);
-        row.revision = sha([row.interval, modelSelection.instanceId, modelSelection.model, row.statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
-        if (publication.runId === row.runId) publication.revision = row.revision;
-      }
-      state = { configuration, enabledSince, publication };
+      const entry = [...records.values()].find(({ value }) => value.runId === id && value.status === 'published');
+      const { coverage: _coverage, ...row } = entry.value;
+      row.policyVersion = 1;
+      row.interval = sha([1, sha([scope.environmentId, scope.projectId, scope.threadId]), row.checkout, row.sources.map(source => source.key)]);
+      row.revision = sha([row.interval, modelSelection.instanceId, modelSelection.model, row.statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
+      entry.value = row;
+      for (const pointer of [state.publication, ...(state.previousPublications ?? [])])
+        if (pointer?.runId === id) pointer.revision = row.revision;
+      storageRevision++;
     },
-    reenableWithV3: () => {
+    unbindOptIn: () => {
+      const { optInRevision: _optInRevision, ...rest } = state;
+      state = rest;
+      domainRevision++;
+    },
+    dropPointers: () => {
       const { configuration, enabledSince } = state;
       state = { configuration, enabledSince };
-      domainRevision += 2;
+      domainRevision++;
     },
   };
 }
@@ -281,33 +286,38 @@ test('bounds the search window and still expands older saved run IDs from this o
   assert.throws(() => decodeInput({ runId: 'run-1', maxChars: 8_001 }));
 });
 
-test('carries forward the V3 active publication and requires an opt-in binding or publication pointer', async () => {
+test('refuses a policy 1 publication without rewriting it and keeps serving current ones', async () => {
   const app = fixture();
   app.configure(true);
-  await app.publish(1, 'Previous uncataloged V3 publication.');
-  await app.publish(2, 'Active V3 publication.');
-  app.restoreV3Publications();
-  assert.equal((await app.active()).summary.runId, 'run-2');
-  assert.equal((await app.history({ runId: 'run-2' })).state, 'ready');
-  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'unavailable' });
-  await app.publish(3, 'Publication after upgrade.');
-  assert.deepEqual((await app.history({ query: 'publication' })).summaries.map(({ runId }) => runId), ['run-3', 'run-2']);
-  for (let i = 4; i <= 26; i++) await app.publish(i, 'A newer summary.');
-  const trimmed = await app.history({ query: 'publication' });
-  assert.equal(trimmed.partial, true);
-  assert.deepEqual(trimmed.summaries.map(({ runId }) => runId), ['run-3']);
-  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'unavailable' });
-  assert.equal((await app.history({ runId: 'run-3' })).state, 'ready');
-  await app.publish(27, 'One more summary.');
-  // A bound timestamp without an opt-in revision cannot authorize a pointerless row.
-  assert.deepEqual(await app.history({ runId: 'run-3' }), { state: 'unavailable' });
-  assert.equal((await app.history({ runId: 'run-4' })).state, 'ready');
-  app.reenableWithV3();
-  assert.deepEqual(await app.history({ runId: 'run-4' }), { state: 'unavailable' });
-  assert.deepEqual(await app.history({ query: 'summary' }), { state: 'matches', summaries: [], partial: true });
-  app.configure(false);
+  await app.publish(1, 'Current publication.');
+  await app.publish(2, 'Retired publication.');
+  app.retire('run-2');
+  const retired = app.record('run-2');
+  assert.deepEqual(await app.active(), { state: 'stale', modelSelection });
+  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'stale' });
+  assert.equal((await app.history({ runId: 'run-1' })).state, 'ready');
+  assert.deepEqual((await app.history({ query: 'publication' })).summaries.map(({ runId }) => runId), ['run-1']);
+  await app.publish(3, 'Newer publication.');
+  assert.equal((await app.active()).summary.runId, 'run-3');
+  const matches = await app.history({ query: 'publication' });
+  assert.deepEqual(matches.summaries.map(({ runId }) => runId), ['run-3', 'run-1']);
+  assert.ok(matches.summaries.every(({ coverage }) => coverage.omittedMessages === 0));
+  assert.deepEqual(app.record('run-2'), retired);
+  assert.equal(app.requests(), 3);
+});
+
+test('without an opt-in revision a publication needs a live pointer', async () => {
+  const app = fixture();
   app.configure(true);
-  assert.deepEqual(await app.history({ runId: 'run-4' }), { state: 'unavailable' });
+  app.unbindOptIn();
+  for (let i = 1; i <= 25; i++) await app.publish(i, 'Summary ' + i + '.');
+  const matches = await app.history({ query: 'summary' });
+  assert.equal(matches.partial, true);
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'unavailable' });
+  assert.equal((await app.history({ runId: 'run-2' })).state, 'ready');
+  app.dropPointers();
+  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'unavailable' });
+  assert.deepEqual(await app.history({ query: 'summary' }), { state: 'matches', summaries: [], partial: true });
 });
 
 test('orders an attempt by its named run and refuses to guess after the run disappears', async () => {
