@@ -226,7 +226,7 @@ importers:
         version: 0.10.1(graphology-types@0.24.8)
       lucide-react:
         specifier: ^1.0.0
-        version: 1.92.0(@types/react@19.3.4)(react@19.3.1)
+        version: 1.94.0(@types/react@19.3.4)(react@19.3.1)
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -235,7 +235,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       react-router:
         specifier: ^8.0.0
-        version: 8.5.4(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       zod:
         specifier: ^4.0.0
         version: 4.6.7
@@ -305,16 +305,16 @@ importers:
         version: 2.5.0
       '@modelcontextprotocol/ext-apps':
         specifier: ^2.0.3
-        version: 2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
+        version: 2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
       '@modelcontextprotocol/node':
         specifier: ^2.1.2
-        version: 2.1.2(@modelcontextprotocol/server@2.5.0)
+        version: 2.1.2(@modelcontextprotocol/server@2.6.0)
       '@modelcontextprotocol/server':
         specifier: ^2.4.0
-        version: 2.5.0
+        version: 2.6.0
       '@openai/mcp-extensions':
         specifier: ^0.3.0
-        version: 0.3.0(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.5.0)(zod@4.6.7)
+        version: 0.3.0(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.6.0)(zod@4.6.7)
       '@tracedecay/sdk':
         specifier: workspace:*
         version: link:../../sdks/typescript
@@ -744,6 +744,10 @@ packages:
     resolution: {integrity: sha512-rnEcZtyZm/TLb0jmeeHpq4vRGFqUWjwx/6Jrlp3Bd41xAIDD6V27h8E+551bI6NjRIBybN74dUA5rWdKlKeD4A==}
     engines: {node: '>=20'}
 
+  '@modelcontextprotocol/core@2.6.0':
+    resolution: {integrity: sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==}
+    engines: {node: '>=20'}
+
   '@modelcontextprotocol/ext-apps@2.0.4':
     resolution: {integrity: sha512-B+PcbuGiaf0e5I3uy4iO5tS3Abo+5w8JvZFzHMzQdq9yVwP836zJkw2+KCGOQ0r4TM1fuQi4JdnbuWjkS4aBvg==}
     engines: {node: '>=20'}
@@ -768,8 +772,8 @@ packages:
     peerDependencies:
       '@modelcontextprotocol/server': ^2.4.0
 
-  '@modelcontextprotocol/server@2.5.0':
-    resolution: {integrity: sha512-+dFfxiExDbgLF9rvHgEHbgXUwtl2aGjHNcnPZpnlakm8CSqGj6a47tOJhHAvyk2dwiwZurvtszEtmfrfn3iI5g==}
+  '@modelcontextprotocol/server@2.6.0':
+    resolution: {integrity: sha512-pNAHpwuJ7EhB70XxG3EQOiRSe7/LMA70OaHzK38xnoUaSl/tVxTlqE2OR3fHDcwJsPyS6wNqLMlT4pvWiG7iFg==}
     engines: {node: '>=20'}
 
   '@msw/url@0.1.3':
@@ -2053,8 +2057,8 @@ packages:
     resolution: {integrity: sha512-YkzBl7mf6lJnQyG73hQg/cP4ScPVne3glI5MWlBRdHawpugolNHSQE6hQQ98JhSLldiMpC0JC38DUgZsKqXrDQ==}
     engines: {node: 20 || >=22}
 
-  lucide-react@1.92.0:
-    resolution: {integrity: sha512-132BJrvYBJKRNpi7NKbtgc/Lop5ZUIHf4QgbAObkyl3BJm14dozoOuTwxqjOitOqmaPL826wo3705qgeJmbiDQ==}
+  lucide-react@1.94.0:
+    resolution: {integrity: sha512-24k8ZpNKUwjFWDVjNwywaE6Do7tWZNidqAk2oRWxvRd8u6xVOnmrcqUHpnwAJey76Kv3HHGZb0F/doLvuunJSQ==}
     peerDependencies:
       '@types/react': '*'
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
@@ -2202,8 +2206,8 @@ packages:
       '@types/react':
         optional: true
 
-  react-router@8.5.4:
-    resolution: {integrity: sha512-3ZBpdF373JnGSbLLCleX0lLtBlazee2wglvSiyA1R0WARYs/hXHgWpkvkPBaysDYXnAYtRoaOsZtrwAV5SrQlQ==}
+  react-router@8.5.5:
+    resolution: {integrity: sha512-32uuYM/Yc647w2J5x/nbT+WNZbdoqGdUegH0Pg51nXEGdrt5VppHQzQ1V4cACcFMpdf00ohQw16eCGZwpJvATg==}
     engines: {node: '>=22.22.0'}
     peerDependencies:
       '@types/react': '>=19.2.0'
@@ -2885,26 +2889,30 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':
+  '@modelcontextprotocol/core@2.6.0':
+    dependencies:
+      zod: 4.6.7
+
+  '@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':
     dependencies:
       '@modelcontextprotocol/client': 2.5.0
-      '@modelcontextprotocol/core': 2.5.0
+      '@modelcontextprotocol/core': 2.6.0
       '@standard-schema/spec': 1.1.0
       zod: 4.6.7
     optionalDependencies:
-      '@modelcontextprotocol/server': 2.5.0
+      '@modelcontextprotocol/server': 2.6.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@modelcontextprotocol/node@2.1.2(@modelcontextprotocol/server@2.5.0)':
+  '@modelcontextprotocol/node@2.1.2(@modelcontextprotocol/server@2.6.0)':
     dependencies:
       '@hono/node-server': 2.1.5(hono@4.13.13)
-      '@modelcontextprotocol/server': 2.5.0
+      '@modelcontextprotocol/server': 2.6.0
       hono: 4.13.13
 
-  '@modelcontextprotocol/server@2.5.0':
+  '@modelcontextprotocol/server@2.6.0':
     dependencies:
-      '@modelcontextprotocol/core': 2.5.0
+      '@modelcontextprotocol/core': 2.6.0
       '@opentelemetry/api': 1.9.1
       zod: 4.6.7
 
@@ -2930,14 +2938,14 @@ snapshots:
 
   '@open-draft/until@3.0.1': {}
 
-  '@openai/mcp-extensions@0.3.0(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.5.0)(zod@4.6.7)':
+  '@openai/mcp-extensions@0.3.0(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.6.0)(zod@4.6.7)':
     dependencies:
       '@cfworker/json-schema': 4.1.1
       '@modelcontextprotocol/core': 2.5.0
       zod: 4.6.7
     optionalDependencies:
-      '@modelcontextprotocol/ext-apps': 2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
-      '@modelcontextprotocol/server': 2.5.0
+      '@modelcontextprotocol/ext-apps': 2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
+      '@modelcontextprotocol/server': 2.6.0
 
   '@opentelemetry/api@1.9.1': {}
 
@@ -3903,7 +3911,7 @@ snapshots:
 
   lru-cache@11.6.0: {}
 
-  lucide-react@1.92.0(@types/react@19.3.4)(react@19.3.1):
+  lucide-react@1.94.0(@types/react@19.3.4)(react@19.3.1):
     dependencies:
       react: 19.3.1
     optionalDependencies:
@@ -4036,7 +4044,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.4
 
-  react-router@8.5.4(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       '@remix-run/route-pattern': 0.22.1
       cookie-es: 3.1.1
