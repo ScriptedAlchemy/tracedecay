@@ -87,6 +87,9 @@ def run(provider, suites):
     receipts = [json.loads(line[len(prefix):]) for line in lines if line.startswith(prefix)]
     if len(receipts) != 1:
         raise ValueError(f"Expected one Fabric receipt from {name}, got {len(receipts)}")
+    local_jobs = [line.split()[2] for line in lines if line.startswith("fabric: job ") and len(line.split()) >= 3]
+    if len(local_jobs) != 1:
+        raise ValueError(f"Expected one local job ID for {name}")
     receipt = receipts[0]
     digest, counts = json.loads(job.stdout)
     expected = {"test-" + suite + ".py" for suite in suites}
@@ -94,7 +97,7 @@ def run(provider, suites):
             or digest != hashlib.sha256(payload).hexdigest() or set(counts) != expected
             or not all(type(count) is int and count > 0 for count in counts.values())):
         raise ValueError(f"Incomplete or mismatched results from {name}")
-    return dict(provider=name, job=receipt["job"], tests=counts, sha256=digest,
+    return dict(provider=name, job=local_jobs[0], provider_job=receipt["job"], tests=counts, sha256=digest,
                 root=receipt["root"]["cache"], elapsed_ms=round(1000 * (time.monotonic() - start)))
 
 
