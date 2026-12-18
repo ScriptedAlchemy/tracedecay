@@ -32,8 +32,6 @@ use tracedecay_hooks::{
 
 /// Generator commit passed to both bundle staging and doctor inspection so
 /// staleness comparison sees one consistent provenance.
-const GENERATOR_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
 fn parse_fixture(value: &str) -> Value {
     serde_json::from_str(value).expect("checked-in fixture parses")
 }
@@ -87,7 +85,6 @@ fn receipt_backed_doctor_checks_deployed_digests_registration_and_repair() {
         HostKindV1::KimiCode,
         HostComponentV1::Core,
         0,
-        GENERATOR_COMMIT,
         &tracedecay_agent_hosts::agents::serve_args::ServeArgs::default(),
     )
     .unwrap();
@@ -171,7 +168,6 @@ fn receipt_backed_doctor_checks_deployed_digests_registration_and_repair() {
         artifact_root.path(),
         lifecycle_root.path(),
         &CurrentRegistration,
-        GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(direct.components.len(), 1);
@@ -197,7 +193,6 @@ fn receipt_backed_doctor_checks_deployed_digests_registration_and_repair() {
             catalog_profiles: Default::default(),
         },
         lifecycle_root.path(),
-        GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(owner.components.len(), 1);
@@ -216,7 +211,6 @@ fn receipt_backed_doctor_checks_deployed_digests_registration_and_repair() {
         artifact_root.path(),
         lifecycle_root.path(),
         &CurrentRegistration,
-        GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(
@@ -237,7 +231,6 @@ fn cursor_native_extension_receipt_matches_embedded_assets() {
         HostKindV1::CursorDesktop,
         HostComponentV1::Agent,
         0,
-        GENERATOR_COMMIT,
         &tracedecay_agent_hosts::agents::serve_args::ServeArgs::default(),
     )
     .unwrap();
@@ -287,7 +280,6 @@ fn cursor_native_extension_receipt_matches_embedded_assets() {
         artifact_root.path(),
         lifecycle_root.path(),
         &CurrentRegistration,
-        GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(report.components.len(), 1);
@@ -312,15 +304,13 @@ fn component_set_dry_run_ignores_operator_lsp_entries() {
     let home = tempfile::tempdir().unwrap();
     let lifecycle = tempfile::tempdir().unwrap();
     let component_set =
-        verified_embedded_default_host_component_set(HostKindV1::OpenCode, 0, GENERATOR_COMMIT)
-            .unwrap();
+        verified_embedded_default_host_component_set(HostKindV1::OpenCode, 0).unwrap();
     let request = HostComponentSetExecutionRequestV1 {
         lifecycle: HostComponentSetLifecycleRequestV1 {
             operation: HostBundleLifecycleOpV1::Repair,
             expected_host: HostKindV1::OpenCode,
             expected_components: default_components(HostKindV1::OpenCode),
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [31; 16],
@@ -379,17 +369,12 @@ fn unsupported_host_components_are_not_advertised_or_constructible() {
         let reason = unsupported_host_component_set_reason(host)
             .unwrap_or_else(|| panic!("{host:?} must carry an exact unavailable reason"));
         assert_eq!(
-            verified_embedded_host_component_set(
-                host,
-                &[HostComponentV1::Core],
-                0,
-                GENERATOR_COMMIT
-            ),
+            verified_embedded_host_component_set(host, &[HostComponentV1::Core], 0),
             Err(HostBundleRegistryError::HostComponentSetUnavailable { host, reason }),
             "{host:?} must refuse an explicit component request with its exact reason"
         );
         assert_eq!(
-            verified_embedded_default_host_component_set(host, 0, GENERATOR_COMMIT),
+            verified_embedded_default_host_component_set(host, 0),
             Err(HostBundleRegistryError::HostComponentSetUnavailable { host, reason }),
             "{host:?} must report a typed unavailable default set, never an empty one"
         );
@@ -398,16 +383,11 @@ fn unsupported_host_components_are_not_advertised_or_constructible() {
         assert_eq!(default_components(host), vec![HostComponentV1::ContextMcp]);
         assert_eq!(unsupported_host_component_set_reason(host), None);
         assert!(
-            verified_embedded_default_host_component_set(host, 0, GENERATOR_COMMIT).is_ok(),
+            verified_embedded_default_host_component_set(host, 0).is_ok(),
             "{host:?} must package its documented MCP-only lifecycle"
         );
         assert_eq!(
-            verified_embedded_host_component_set(
-                host,
-                &[HostComponentV1::Core],
-                0,
-                GENERATOR_COMMIT
-            ),
+            verified_embedded_host_component_set(host, &[HostComponentV1::Core], 0),
             Err(HostBundleRegistryError::Incompatible),
             "{host:?} Core must remain gated by missing native hook evidence"
         );
@@ -421,7 +401,6 @@ fn native_host_evidence_is_embedded_and_covers_every_advertised_native_route() {
         HostKindV1::ClaudeCode,
         HostKindV1::CursorDesktop,
         HostKindV1::Codex,
-        HostKindV1::Hermes,
         HostKindV1::KimiCode,
         HostKindV1::OpenCode,
         HostKindV1::Pi,
@@ -635,7 +614,6 @@ fn doctor_reports_native_edit_stop_conformance_without_any_install() {
         lifecycle.path(),
         &lifecycle.path().join("absent"),
         &CurrentRegistration,
-        GENERATOR_COMMIT,
     )
     .expect("an absent lifecycle root still reports host evidence");
 
@@ -669,8 +647,7 @@ fn embedded_component_sets_complete_lifecycle_for_all_supported_hosts() {
         covered_hosts.push(host);
         let artifacts = tempfile::tempdir().unwrap();
         let lifecycle = tempfile::tempdir().unwrap();
-        let component_set =
-            verified_embedded_default_host_component_set(host, 0, GENERATOR_COMMIT).unwrap();
+        let component_set = verified_embedded_default_host_component_set(host, 0).unwrap();
         assert_eq!(
             component_set
                 .component_set
@@ -686,9 +663,6 @@ fn embedded_component_sets_complete_lifecycle_for_all_supported_hosts() {
                 expected_host: host,
                 expected_components: expected_components.clone(),
                 explicit_confirmation: true,
-                // Hermes binds exactly one user TraceDecay profile; other hosts
-                // must pass zero (not an ambient profile-discovery mechanism).
-                hermes_profile_bindings: u8::from(host == HostKindV1::Hermes),
                 explicit_adoption: false,
             },
             operation_id: [operation_id; 16],
@@ -760,7 +734,6 @@ fn embedded_component_sets_complete_lifecycle_for_all_supported_hosts() {
                 artifacts.path(),
                 lifecycle.path(),
                 &CurrentRegistration,
-                GENERATOR_COMMIT,
             )
             .unwrap()
             .components
@@ -826,7 +799,6 @@ fn embedded_component_sets_complete_lifecycle_for_all_supported_hosts() {
                 artifacts.path(),
                 lifecycle.path(),
                 &CurrentRegistration,
-                GENERATOR_COMMIT,
             )
             .unwrap()
             .components
@@ -860,7 +832,6 @@ fn embedded_component_sets_complete_lifecycle_for_all_supported_hosts() {
                 artifacts.path(),
                 lifecycle.path(),
                 &MissingRegistration,
-                GENERATOR_COMMIT,
             )
             .unwrap()
             .components
@@ -873,7 +844,6 @@ fn embedded_component_sets_complete_lifecycle_for_all_supported_hosts() {
                 artifacts.path(),
                 lifecycle.path(),
                 &CurrentRegistration,
-                GENERATOR_COMMIT,
             )
             .unwrap()
             .components
@@ -905,7 +875,6 @@ fn cursor_core_drift_warns_and_reinstall_converges() {
         HostKindV1::CursorDesktop,
         &[HostComponentV1::Core],
         0,
-        GENERATOR_COMMIT,
     )
     .unwrap();
     let request = |operation, operation_id| HostComponentSetExecutionRequestV1 {
@@ -914,7 +883,6 @@ fn cursor_core_drift_warns_and_reinstall_converges() {
             expected_host: HostKindV1::CursorDesktop,
             expected_components: vec![HostComponentV1::Core],
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [operation_id; 16],
@@ -968,7 +936,6 @@ fn cursor_core_drift_warns_and_reinstall_converges() {
         artifacts.path(),
         lifecycle.path(),
         &CurrentRegistration,
-        GENERATOR_COMMIT,
     )
     .unwrap();
     assert_eq!(
@@ -1026,7 +993,6 @@ fn cursor_core_drift_warns_and_reinstall_converges() {
             artifacts.path(),
             lifecycle.path(),
             &CurrentRegistration,
-            GENERATOR_COMMIT,
         )
         .unwrap()
         .components[0]
@@ -1061,18 +1027,6 @@ fn authentic_host_fixtures_use_production_typed_decoders() {
             NativeHostIdentityV1::CursorDesktop,
             include_str!(
                 "../../../../crates/tracedecay-hooks/fixtures/host_events/cursor/after-file-edit.json"
-            ),
-        ),
-        (
-            NativeHostIdentityV1::Hermes,
-            include_str!(
-                "../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/saved-edit.json"
-            ),
-        ),
-        (
-            NativeHostIdentityV1::Hermes,
-            include_str!(
-                "../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/stop.json"
             ),
         ),
         (

@@ -153,7 +153,7 @@ async fn automation_run_artifact_view_returns_the_exact_hash_checked_payload() {
     let project = dir.path().join("repo");
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
-    let (cg, _env) = init_test_project(&project).await;
+    let cg = init_test_project(&project).await;
     let run_store = cg.automation_run_store().unwrap();
     let dashboard_root = run_store.dashboard_root();
 

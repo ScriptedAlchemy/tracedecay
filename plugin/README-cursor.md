@@ -189,7 +189,6 @@ want to approve into `~/.cursor/permissions.json` for your account or
     "tracedecay:tracedecay_health",
     "tracedecay:tracedecay_health_delta",
     "tracedecay:tracedecay_health_read",
-    "tracedecay:tracedecay_hermes_skill_bridge",
     "tracedecay:tracedecay_hotspots",
     "tracedecay:tracedecay_impact",
     "tracedecay:tracedecay_implementations",

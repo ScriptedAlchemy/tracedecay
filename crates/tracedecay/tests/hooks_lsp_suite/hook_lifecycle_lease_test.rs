@@ -30,10 +30,6 @@ fn native_hook_commands() -> Vec<(&'static str, Vec<u8>)> {
     let codex_stop =
         include_bytes!("../../../../crates/tracedecay-hooks/fixtures/host_events/codex/stop.json")
             .to_vec();
-    let hermes_receipt = include_bytes!(
-        "../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/terminal-receipt.json"
-    )
-    .to_vec();
     let kimi_edit = include_bytes!(
         "../../../../crates/tracedecay-hooks/fixtures/host_events/kimi/post-tool-use-edit.json"
     )
@@ -77,7 +73,6 @@ fn native_hook_commands() -> Vec<(&'static str, Vec<u8>)> {
         ("hook-codex-subagent-start", codex_stop.clone()),
         ("hook-codex-post-tool-use", codex_stop.clone()),
         ("hook-codex-stop", codex_stop),
-        ("hook-hermes-terminal-receipt", hermes_receipt),
         ("hook-kimi-event", kimi_edit),
         ("hook-opencode-event", opencode_stop),
         ("hook-opencode-tool-after", opencode_tool_after),
@@ -380,14 +375,6 @@ fn native_hook_captures_only_bound_transport_spool_records() {
                 "loop_count": 0,
             }))
             .unwrap(),
-        ),
-        (
-            "hook-hermes-terminal-receipt",
-            NativeHostIdentityV1::Hermes,
-            include_bytes!(
-                "../../../../crates/tracedecay-hooks/fixtures/host_events/hermes/terminal-receipt.json"
-            )
-            .to_vec(),
         ),
         (
             "hook-kimi-event",

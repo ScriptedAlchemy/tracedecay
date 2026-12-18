@@ -1,6 +1,6 @@
-//! User-defined scheduled job tests (Hermes cron parity, audit R9):
-//! persistence round-trip, cron parsing, schedule due-decision, file
-//! delivery, pre-run command gating, and ledger recording.
+//! User-defined scheduled job tests: persistence round-trip, cron parsing,
+//! schedule due-decision, file delivery, pre-run command gating, and ledger
+//! recording.
 
 use crate::support::*;
 

@@ -442,8 +442,8 @@ function serve(routes: Record<string, { status: number; body: unknown }>) {
 const HAPPY = {
   '/api/loom/temporal': { status: 200, body: TEMPORAL },
   '/api/feedback/proximity': { status: 200, body: applicationEnvelope(PROXIMITY) },
-  '/api/plugins/hermes-lcm/session/': { status: 200, body: TEMPORAL_RETRIEVAL_UNAVAILABLE },
-  '/api/plugins/hermes-lcm/timeline': { status: 200, body: TEMPORAL_RETRIEVAL_UNAVAILABLE },
+  '/api/lcm/session/': { status: 200, body: TEMPORAL_RETRIEVAL_UNAVAILABLE },
+  '/api/lcm/timeline': { status: 200, body: TEMPORAL_RETRIEVAL_UNAVAILABLE },
 };
 
 function LocationProbe() {
@@ -550,7 +550,7 @@ describe('LoomPage', () => {
       loomRenderer: 'strata',
     });
     renderLoom(
-      { ...HAPPY, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } },
+      { ...HAPPY, '/api/lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } },
       `/loom?${params}`,
     );
     const views = within(await screen.findByRole('group', { name: 'Loom view' }));
@@ -579,7 +579,7 @@ describe('LoomPage', () => {
     const thread = encodeURIComponent(LANE('cursor', 'sess-open'));
     const encounter = PROXIMITY.page.encounters[0]!.encounter_id;
     renderLoom(
-      { ...HAPPY, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } },
+      { ...HAPPY, '/api/lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } },
       `/loom?scope=project-loom&loomSession=${thread}&loomEvent=m0&loomEncounter=${encodeURIComponent(encounter)}`,
     );
 
@@ -609,7 +609,7 @@ describe('LoomPage', () => {
     await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' });
     const urls = fetchMock.mock.calls.map((call) => String(call[0]));
     expect(urls.some((url) => url.includes('/loom/temporal'))).toBe(true);
-    expect(urls.some((url) => url.includes('/api/plugins/hermes-lcm/overview'))).toBe(false);
+    expect(urls.some((url) => url.includes('/api/lcm/overview'))).toBe(false);
     // Three dated sessions become three lanes in both the field and its exact table.
     expect(document.querySelectorAll('[data-lane-row]')).toHaveLength(3);
     expect(document.querySelectorAll('[data-navigator-lane]')).toHaveLength(3);
@@ -768,7 +768,7 @@ describe('LoomPage', () => {
       { provider: 'cursor', session_id: 'sess-open', kind: 'tool_call', message_id: 'm1', ordinal: 1, recorded_at: NOW - 6_500, label: 'Read', tool_use_id: 'toolu_read' },
       { provider: 'cursor', session_id: 'sess-open', kind: 'pull_request', message_id: 'o-pr', ordinal: 9, recorded_at: NOW - 5_500, label: 'https://github.com/acme/app/pull/7' },
     ];
-    renderLoom({ ...HAPPY, '/api/loom/temporal': { status: 200, body: temporal }, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } });
+    renderLoom({ ...HAPPY, '/api/loom/temporal': { status: 200, body: temporal }, '/api/lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } });
     const user = userEvent.setup();
     await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' });
     const lane = LANE('cursor', 'sess-open').replace(/"/g, '\\"');
@@ -936,7 +936,7 @@ describe('LoomPage', () => {
     await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' });
     const timeline = fetchMock.mock.calls
       .map((call) => new URL(String(call[0]), 'http://dashboard.test'))
-      .filter((url) => url.pathname.endsWith('/hermes-lcm/timeline'));
+      .filter((url) => url.pathname.endsWith('/lcm/timeline'));
     expect(timeline.map((url) => url.search)).toEqual(['?bucket=day&limit=400']);
   });
 
@@ -975,7 +975,7 @@ describe('LoomPage', () => {
   });
 
   it('renders chain token provenance and keeps unknown counts unknown', async () => {
-    renderLoom({ ...HAPPY, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } });
+    renderLoom({ ...HAPPY, '/api/lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } });
     await userEvent.click(await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' }));
     expect(await screen.findByText('~12 tokens · o200k approximate')).toBeTruthy();
     expect(screen.getByText('~20 tokens · o200k approximate')).toBeTruthy();
@@ -983,7 +983,7 @@ describe('LoomPage', () => {
   });
 
   it('draws undated turns in recorded order and shares one reveal cursor across field, rows and URL', async () => {
-    renderLoom({ ...HAPPY, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } });
+    renderLoom({ ...HAPPY, '/api/lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } });
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' }));
     await screen.findByText('stored ordinal 2');
@@ -1025,7 +1025,7 @@ describe('LoomPage', () => {
         chainMessage({ message_id: 'm2', role: 'assistant', content: 'third', ordinal: 2, timestamp: NOW - 4000 }),
       ],
     };
-    renderLoom({ ...HAPPY, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(dated) } });
+    renderLoom({ ...HAPPY, '/api/lcm/session/': { status: 200, body: readyEnvelope(dated) } });
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' }));
     await screen.findByText('stored ordinal 2');
@@ -1044,10 +1044,10 @@ describe('LoomPage', () => {
   it('follows a refreshed loaded tail without duplicating host refreshes or moving a paused turn', async () => {
     vi.useFakeTimers();
     try {
-      const route = '/api/plugins/hermes-lcm/session/';
+      const route = '/api/lcm/session/';
       const routes = { ...HAPPY, [route]: { status: 200, body: readyEnvelope(CHAIN) } };
       const { client } = renderLoom(routes, sessionHref('loom', { provider: 'cursor', sessionId: 'sess-open' }, useScope.getState().scope));
-      const chainReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/hermes-lcm/session/')).length;
+      const chainReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/lcm/session/')).length;
       const advance = async (ms: number) => {
         await act(() => vi.advanceTimersByTimeAsync(ms));
         await act(() => vi.advanceTimersByTimeAsync(50));
@@ -1074,21 +1074,21 @@ describe('LoomPage', () => {
   });
 
   it('follows appended admitted page members but retains or discloses an inspected identity on refetch', async () => {
-    const routes = { ...HAPPY, '/api/plugins/hermes-lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } };
+    const routes = { ...HAPPY, '/api/lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } };
     const { client } = renderLoom(routes);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' }));
     await screen.findByText('stored ordinal 2');
     const appended = [...CHAIN.messages, chainMessage({ message_id: 'm3', ordinal: 3, content: 'New admitted page member' })];
-    routes['/api/plugins/hermes-lcm/session/'].body = readyEnvelope({ ...CHAIN, messages: appended });
+    routes['/api/lcm/session/'].body = readyEnvelope({ ...CHAIN, messages: appended });
     await act(() => client.invalidateQueries({ queryKey: ['loom', 'chain'] }));
     await screen.findByText('stored ordinal 3');
     await user.click(screen.getByRole('button', { name: 'Inspect stored event m1' }));
-    routes['/api/plugins/hermes-lcm/session/'].body = readyEnvelope({ ...CHAIN, messages: appended.slice(1) });
+    routes['/api/lcm/session/'].body = readyEnvelope({ ...CHAIN, messages: appended.slice(1) });
     await act(() => client.invalidateQueries({ queryKey: ['loom', 'chain'] }));
     expect(screen.getByText('stored ordinal 1')).toBeTruthy();
     expect(screen.getByTestId('loom-url').textContent).toContain('loomEvent=m1');
-    routes['/api/plugins/hermes-lcm/session/'].body = readyEnvelope({ ...CHAIN, messages: appended.slice(2) });
+    routes['/api/lcm/session/'].body = readyEnvelope({ ...CHAIN, messages: appended.slice(2) });
     await act(() => client.invalidateQueries({ queryKey: ['loom', 'chain'] }));
     expect(await screen.findByText(/Selected event m1 is outside this loaded page/)).toBeTruthy();
     expect(document.querySelectorAll('[data-event][data-kind^="message"], [data-event][data-kind="tool_call"]')).toHaveLength(0);
@@ -1100,7 +1100,7 @@ describe('LoomPage', () => {
     const user = userEvent.setup();
     renderLoom({
       ...HAPPY,
-      '/api/plugins/hermes-lcm/session/': {
+      '/api/lcm/session/': {
         status: 200,
         body: readyEnvelope({
           ...CHAIN,
@@ -1185,7 +1185,7 @@ describe('LoomPage', () => {
     const params = new URL(link.href).searchParams;
     expect(params.get('sessionId')).toBe('sess-open');
     expect(params.get('sessionProvider')).toBe('cursor');
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/hermes-lcm/session/'))).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/lcm/session/'))).toBe(false);
   });
 
   it('reports opening and incomplete reads without asserting an empty store', async () => {
@@ -1207,7 +1207,7 @@ describe('LoomPage', () => {
         status: 200,
         body: { ...TEMPORAL, payload: { ...TEMPORAL.payload, available: false, total: 0, sessions: [] } },
       },
-      '/api/plugins/hermes-lcm/timeline': { status: 200, body: readyEnvelope(TIMELINE) },
+      '/api/lcm/timeline': { status: 200, body: readyEnvelope(TIMELINE) },
     });
     await screen.findByText(/reported its session store unavailable/);
     expect(screen.queryByText(/No thread to weave/)).toBeNull();
@@ -1216,7 +1216,7 @@ describe('LoomPage', () => {
   it('renders the empty field as an answered question when the store is genuinely empty', async () => {
     renderLoom({
       '/api/loom/temporal': { status: 200, body: { ...TEMPORAL, payload: { ...TEMPORAL.payload, total: 0, sessions: [] } } },
-      '/api/plugins/hermes-lcm/timeline': { status: 200, body: readyEnvelope(TIMELINE) },
+      '/api/lcm/timeline': { status: 200, body: readyEnvelope(TIMELINE) },
     });
     await screen.findByText('No thread to weave');
     expect(screen.getByText(/answered and holds no sessions in this scope/)).toBeTruthy();
@@ -1234,7 +1234,7 @@ describe('LoomPage', () => {
           },
         },
       },
-      '/api/plugins/hermes-lcm/timeline': { status: 200, body: readyEnvelope(TIMELINE) },
+      '/api/lcm/timeline': { status: 200, body: readyEnvelope(TIMELINE) },
     });
 
     await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' });
@@ -1253,7 +1253,7 @@ describe('LoomPage', () => {
   it('survives a timeline read failing without losing the field', async () => {
     renderLoom({
       '/api/loom/temporal': { status: 200, body: TEMPORAL },
-      '/api/plugins/hermes-lcm/timeline': { status: 500, body: { error: 'boom' } },
+      '/api/lcm/timeline': { status: 500, body: { error: 'boom' } },
     });
     await screen.findByRole('button', { name: 'Select session Deliver Git primitive runtime' });
     expect(screen.getByText('timeline read failed')).toBeTruthy();

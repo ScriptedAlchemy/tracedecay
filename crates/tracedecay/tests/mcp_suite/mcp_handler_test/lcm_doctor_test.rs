@@ -42,7 +42,7 @@ fn empty_project_doctor_report() -> Value {
 #[cfg(feature = "test-transport")]
 #[tokio::test]
 async fn lcm_doctor_diagnoses_an_empty_project_store() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let server = real_mcp_server(cg).await;
     let result = handle_real_server_tool_call(&server, "tracedecay_lcm_doctor", json!({})).await;
     let text = extract_real_server_text(&result);
@@ -59,7 +59,7 @@ async fn lcm_doctor_diagnoses_an_empty_project_store() {
 #[cfg(feature = "test-transport")]
 #[tokio::test]
 async fn status_reports_the_projection_state_the_doctor_diagnoses() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let server = real_mcp_server(cg).await;
 
     let doctor = handle_real_server_tool_call(&server, "tracedecay_lcm_doctor", json!({})).await;
@@ -86,7 +86,7 @@ async fn status_reports_the_projection_state_the_doctor_diagnoses() {
 #[cfg(feature = "test-transport")]
 #[tokio::test]
 async fn lcm_doctor_refuses_a_repair_argument_and_keeps_the_same_diagnosis() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let server = real_mcp_server(cg).await;
 
     let before = handle_real_server_tool_call(&server, "tracedecay_lcm_doctor", json!({})).await;
@@ -116,7 +116,7 @@ async fn lcm_doctor_refuses_a_repair_argument_and_keeps_the_same_diagnosis() {
 #[cfg(feature = "test-transport")]
 #[tokio::test]
 async fn lcm_doctor_rejects_an_unknown_storage_scope() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let server = real_mcp_server(cg).await;
 
     let before = handle_real_server_tool_call(&server, "tracedecay_lcm_doctor", json!({})).await;
@@ -127,7 +127,7 @@ async fn lcm_doctor_rejects_an_unknown_storage_scope() {
     let refused = handle_real_server_tool_call_raw(
         &server,
         "tracedecay_lcm_doctor",
-        json!({ "storage_scope": "hermes_profile" }),
+        json!({ "storage_scope": "profile" }),
     )
     .await;
 

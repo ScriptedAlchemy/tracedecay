@@ -115,7 +115,7 @@ impl DashboardHostAdmissionTestAuthorityV1 {
     }
 
     /// Attaches the daemon-owned LCM read authority so the test transport
-    /// serves the same `hermes-lcm`/explorer session reads production mounts.
+    /// serves the same LCM/explorer session reads production mounts.
     #[must_use]
     pub fn with_lcm_read_authority(
         mut self,
@@ -330,7 +330,7 @@ where
     let url = access.launch_url(addr);
     let app = with_dashboard_http_admission(app, addr, access);
 
-    // Stable, parseable line for wrappers (the Hermes plugin reads this).
+    // Stable, parseable line for wrappers that need the launch URL.
     println!("tracedecay dashboard listening on {url}");
     eprintln!(
         "Dashboard bound to launch project {}",

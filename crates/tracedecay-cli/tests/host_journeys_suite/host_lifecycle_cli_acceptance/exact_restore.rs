@@ -245,7 +245,6 @@ const OPERATOR_HOME: &[(&str, &[u8], u32)] = &[
     ),
     (".config/devin/config.json", b"{}\n", 0o600),
     (".factory/settings.json", b"{\"model\":\"x\"}\n", 0o644),
-    (".hermes/config.yaml", b"model: x\n", 0o644),
     (
         ".config/kilo/kilo.jsonc",
         b"// user kilo config\n{\"theme\":\"dark\"}\n",
@@ -376,7 +375,6 @@ fn assert_install_changed_surface(host: HostKindV1, home: &Path) {
         ),
         HostKindV1::Cline => assert!(installed(".cline/mcp.json").contains("\"tracedecay\"")),
         HostKindV1::Kilo => assert!(installed(".config/kilo/kilo.jsonc").contains("\"mcp\"")),
-        HostKindV1::Hermes => assert!(installed(".hermes/config.yaml").contains("- tracedecay")),
         HostKindV1::Antigravity => {
             assert!(installed(".gemini/antigravity/mcp_config.json").contains("\"tracedecay\""))
         }

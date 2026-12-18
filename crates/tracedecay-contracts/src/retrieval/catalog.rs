@@ -97,8 +97,7 @@ use crate::retrieval::{
     AnalyticsResultV1, AnalyticsSurfaceRequestV1, AutomationRunArtifactViewResultV1,
     AutomationRunArtifactViewSurfaceRequestV1, AutomationRunListResultV1,
     AutomationRunListSurfaceRequestV1, AutomationRunViewResultV1,
-    AutomationRunViewSurfaceRequestV1, HermesSkillBridgeResultV1,
-    HermesSkillBridgeSurfaceRequestV1, SkillListResultV1, SkillListSurfaceRequestV1,
+    AutomationRunViewSurfaceRequestV1, SkillListResultV1, SkillListSurfaceRequestV1,
     SkillViewResultV1, SkillViewSurfaceRequestV1,
 };
 use crate::schema_bodies::{SchemaBodyMaterialization, attach_schema_bodies};
@@ -281,7 +280,6 @@ const PRIMITIVE_READ_SPECS: &[PrimitiveReadSpec] = &[
     graph_report_spec("automation_run_artifact_view"),
     graph_report_spec("skill_list"),
     graph_report_spec("skill_view"),
-    graph_report_spec("hermes_skill_bridge"),
     graph_report_spec("analytics"),
     graph_report_spec("search"),
     owner_side_effect_spec(ApplicationSurfaceOperation::RunAffectedTests),
@@ -388,7 +386,6 @@ fn primitive_read_surfaces(spec: &PrimitiveReadSpec) -> &'static [BindingSurface
         | "automation_run_artifact_view"
         | "skill_list"
         | "skill_view"
-        | "hermes_skill_bridge"
         | "analytics"
         | "search"
         | "run_affected_tests"
@@ -614,9 +611,6 @@ fn primitive_read_description(operation: &str) -> &'static str {
         }
         "skill_view" => {
             "Read one agent-managed profile skill package and record the view in its usage summary."
-        }
-        "hermes_skill_bridge" => {
-            "Read skills, pending approvals, usage telemetry and archive counts owned by the standard Hermes install."
         }
         "analytics" => {
             "Roll up tool, hint, fact-funnel and automation-run analytics for the resolved project."
@@ -1185,11 +1179,6 @@ fn primitive_executable_schemas(
     );
     add!("skill_list", SkillListSurfaceRequestV1, SkillListResultV1);
     add!("skill_view", SkillViewSurfaceRequestV1, SkillViewResultV1);
-    add!(
-        "hermes_skill_bridge",
-        HermesSkillBridgeSurfaceRequestV1,
-        HermesSkillBridgeResultV1
-    );
     add!("analytics", AnalyticsSurfaceRequestV1, AnalyticsResultV1);
     add!("search", SearchSurfaceRequestV1, SearchResultV1);
     add!(

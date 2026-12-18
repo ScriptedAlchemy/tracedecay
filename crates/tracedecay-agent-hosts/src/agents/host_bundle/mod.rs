@@ -83,7 +83,7 @@ pub fn resolved_host_bundle_lifecycle_root(profile_root: &Path) -> PathBuf {
 
 /// Canonical stock-host enumeration shared by packaging, delivery, and
 /// conformance consumers.
-pub const fn stock_host_kinds() -> [HostKindV1; 21] {
+pub const fn stock_host_kinds() -> [HostKindV1; HostKindV1::ALL.len()] {
     HostKindV1::ALL
 }
 
@@ -101,7 +101,7 @@ const CLINE_FAMILY_TRANSCRIPT_MANIFEST_PATH: &str =
     "tests/fixtures/transcript_golden/cline_like/manifest.json";
 const CLINE_FAMILY_TRANSCRIPT_MANIFEST: &[u8] =
     include_bytes!("../../../../../tests/fixtures/transcript_golden/cline_like/manifest.json");
-static EMBEDDED_NATIVE_HOST_FIXTURES: [EmbeddedNativeHostFixtureV1; 9] = [
+static EMBEDDED_NATIVE_HOST_FIXTURES: [EmbeddedNativeHostFixtureV1; 8] = [
     EmbeddedNativeHostFixtureV1 {
         host: HostKindV1::ClaudeCode,
         bytes: include_bytes!("../../../../../tests/fixtures/packaged_host_events/claude.json"),
@@ -113,10 +113,6 @@ static EMBEDDED_NATIVE_HOST_FIXTURES: [EmbeddedNativeHostFixtureV1; 9] = [
     EmbeddedNativeHostFixtureV1 {
         host: HostKindV1::CursorDesktop,
         bytes: include_bytes!("../../../../../tests/fixtures/packaged_host_events/cursor.json"),
-    },
-    EmbeddedNativeHostFixtureV1 {
-        host: HostKindV1::Hermes,
-        bytes: include_bytes!("../../../../../tests/fixtures/packaged_host_events/hermes.json"),
     },
     EmbeddedNativeHostFixtureV1 {
         host: HostKindV1::Kiro,

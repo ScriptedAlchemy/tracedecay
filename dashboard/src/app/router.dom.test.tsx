@@ -4,7 +4,6 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { isValidElement, type ReactElement } from 'react';
 import { RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HERMES_EMBED_BASENAME } from './embedBasename.ts';
 import { createDashboardRouter } from './router.tsx';
 import { INDEX_WORKSPACE, WORKSPACES } from './workspaceCatalog.ts';
 
@@ -32,9 +31,9 @@ type Router = ReturnType<typeof createDashboardRouter>;
 
 let mounted: Router | null = null;
 
-function mountAt(url: string, basename: string | undefined): Router {
+function mountAt(url: string): Router {
   window.history.replaceState(null, '', url);
-  const router = createDashboardRouter(basename);
+  const router = createDashboardRouter();
   mounted = router;
   render(<RouterProvider router={router} />);
   return router;
@@ -61,7 +60,7 @@ afterEach(() => {
 
 describe('createDashboardRouter', () => {
   it('routes the catalog in rail order and shares the index loader with Brain', () => {
-    const router = createDashboardRouter(undefined);
+    const router = createDashboardRouter();
     try {
       const children = router.routes[0]?.children ?? [];
       const loaders = children.map((child) => {
@@ -83,18 +82,18 @@ describe('createDashboardRouter', () => {
   });
 
   it('opens the standalone dashboard at Brain and at a deep workspace link', async () => {
-    const index = mountAt('/', undefined);
+    const index = mountAt('/');
     expect(await screen.findByText('page:brain')).toBeTruthy();
     cleanup();
     index.dispose();
 
-    mountAt('/code', undefined);
+    mountAt('/code');
     expect(await screen.findByText('page:code')).toBeTruthy();
     expect(screen.queryByText('page:brain')).toBeNull();
   });
 
   it('renders every catalog workspace at its own route', async () => {
-    const router = mountAt('/', undefined);
+    const router = mountAt('/');
     expect(await screen.findByText('page:brain')).toBeTruthy();
     for (const workspace of WORKSPACES) {
       await goTo(router, `/${workspace.path}`);
@@ -103,7 +102,7 @@ describe('createDashboardRouter', () => {
   });
 
   it('returns to the previous workspace on Back', async () => {
-    const router = mountAt('/code', undefined);
+    const router = mountAt('/code');
     expect(await screen.findByText('page:code')).toBeTruthy();
 
     await goTo(router, '/loom');
@@ -113,28 +112,5 @@ describe('createDashboardRouter', () => {
     await goBack(router);
     expect(await screen.findByText('page:code')).toBeTruthy();
     expect(window.location.pathname).toBe('/code');
-  });
-
-  it('opens the embedded dashboard under the Hermes basename', async () => {
-    mountAt(HERMES_EMBED_BASENAME, HERMES_EMBED_BASENAME);
-    expect(await screen.findByText('page:brain')).toBeTruthy();
-    cleanup();
-    mounted?.dispose();
-
-    mountAt(`${HERMES_EMBED_BASENAME}/agents`, HERMES_EMBED_BASENAME);
-    expect(await screen.findByText('page:agents')).toBeTruthy();
-  });
-
-  it('keeps embedded navigation and Back under the Hermes basename', async () => {
-    const router = mountAt(`${HERMES_EMBED_BASENAME}/agents`, HERMES_EMBED_BASENAME);
-    expect(await screen.findByText('page:agents')).toBeTruthy();
-
-    await goTo(router, '/loom');
-    expect(await screen.findByText('page:loom')).toBeTruthy();
-    expect(window.location.pathname).toBe(`${HERMES_EMBED_BASENAME}/loom`);
-
-    await goBack(router);
-    expect(await screen.findByText('page:agents')).toBeTruthy();
-    expect(window.location.pathname).toBe(`${HERMES_EMBED_BASENAME}/agents`);
   });
 });

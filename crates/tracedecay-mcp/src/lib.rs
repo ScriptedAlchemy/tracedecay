@@ -72,8 +72,7 @@ pub use handlers::{
     unique_file_paths,
 };
 pub use hook_runtime::{
-    hook_admission_error, map_claude_observation_ingest_error, map_host_admission_outcome,
-    map_transcript_ingest_error,
+    hook_admission_error, map_claude_observation_ingest_error, map_transcript_ingest_error,
 };
 pub use jsonrpc::{
     ErrorCode, JsonRpcDecodeError, JsonRpcError, JsonRpcRequest, JsonRpcResponse, McpTransport,

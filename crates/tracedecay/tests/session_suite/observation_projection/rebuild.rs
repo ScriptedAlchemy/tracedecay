@@ -203,7 +203,7 @@ async fn reordered_delivery_then_frozen_frontier_rebuild_converges() {
 #[tokio::test]
 async fn canonical_provider_incremental_and_rebuild_projection_converge() {
     const PROVIDERS: [&str; 7] = [
-        "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo",
+        "codex", "cursor", "opencode", "kiro", "cline", "roo-code", "kilo",
     ];
 
     let tmp = TempDir::new().unwrap();
@@ -899,7 +899,7 @@ async fn high_generation_output_uses_constant_size_owner_state() {
 #[tokio::test]
 async fn cross_provider_projection_duplicate_reorder_conflict_and_restart_are_idempotent() {
     const PROVIDERS: [&str; 8] = [
-        "claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo",
+        "claude", "codex", "cursor", "opencode", "kiro", "cline", "roo-code", "kilo",
     ];
 
     for provider in PROVIDERS {

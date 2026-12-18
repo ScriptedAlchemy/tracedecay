@@ -39,7 +39,7 @@ const CLAMPED_LIMIT: u64 = 20_000;
 
 #[tokio::test]
 async fn tracedecay_lcm_load_session_returns_the_messages_the_caller_asked_for() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     // Message timestamps are Unix seconds. Knowledge time, which an `as_of` cutoff
     // cuts on, is that timestamp in UTC microseconds.
     let user = persist_temporal_lcm_observation(

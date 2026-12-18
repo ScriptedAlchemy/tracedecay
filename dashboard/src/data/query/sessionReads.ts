@@ -24,7 +24,7 @@ export function useSubagentTree() {
 export function useLcmTimeline(bucket: 'day' | 'hour', limit: number) {
   return useEnvelope(
     ['lcm', 'timeline', bucket, limit],
-    `/api/plugins/hermes-lcm/timeline?bucket=${bucket}&limit=${limit}`,
+    `/api/lcm/timeline?bucket=${bucket}&limit=${limit}`,
     LcmTimelinePayloadV1Schema,
   );
 }

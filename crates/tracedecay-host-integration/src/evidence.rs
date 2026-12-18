@@ -116,11 +116,6 @@ pub(crate) const HOST_REGISTRATIONS: &[HostRegistrationDescriptor] = host_regist
         Hook => "https://docs.mistral.ai/vibe/code/cli/mcp-servers",
         Mcp => "crates/tracedecay-agent-hosts/src/agents/vibe.rs",
     }
-    Hermes {
-        Cli => "src/tool_command.rs",
-        Hook => "src/agents/hermes/templates.rs",
-        Mcp => "src/agents/hermes/profile_config.rs",
-    }
     Kiro {
         Cli => "src/tool_command.rs",
         Hook => "tests/fixtures/host_events/kiro/baseline.json",
@@ -419,12 +414,6 @@ pub fn stock_host_native_fixture_evidence_from_embedded_assets(
             "afterFileEdit",
             &["saved_edit"][..],
         ),
-        HostKindV1::Hermes => (
-            "hermes",
-            "crates/tracedecay-hooks/fixtures/host_events/hermes.json",
-            "post_tool_call,on_session_end",
-            &["saved_edit", "tool_completed"][..],
-        ),
         HostKindV1::Kiro => (
             "kiro",
             "crates/tracedecay-hooks/fixtures/host_events/kiro.json",
@@ -583,7 +572,6 @@ pub fn native_host_edit_stop_conformance_evidence_from_embedded_assets(
         HostKindV1::ClaudeCode,
         HostKindV1::Codex,
         HostKindV1::CursorDesktop,
-        HostKindV1::Hermes,
         HostKindV1::Kiro,
         HostKindV1::KimiCode,
         HostKindV1::OpenCode,

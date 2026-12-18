@@ -930,7 +930,6 @@ mod tests {
             profile,
             tracedecay_bin: "/usr/bin/tracedecay".to_string(),
             project_root: None,
-            dashboard: false,
             serve_args: Default::default(),
         };
         OpenCodeIntegration
@@ -1236,7 +1235,6 @@ mod tests {
             home: home.path().to_path_buf(),
             tracedecay_bin: "/usr/bin/tracedecay".to_string(),
             project_root: Some(project.path().to_path_buf()),
-            dashboard: false,
             serve_args: Default::default(),
         };
 

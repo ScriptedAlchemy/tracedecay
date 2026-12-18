@@ -408,15 +408,6 @@ pub(super) async fn await_user_profile_host_admission_replay_for_identity(
 }
 
 #[cfg(test)]
-pub(super) async fn replay_user_profile_host_admission_for_identity(
-    store_administration: &StoreAdministration,
-    client_identity: &DaemonClientIdentity,
-) -> Result<()> {
-    await_user_profile_host_admission_replay_for_identity(store_administration, client_identity)
-        .await
-}
-
-#[cfg(test)]
 mod shutdown_owner_tests {
     use super::*;
 

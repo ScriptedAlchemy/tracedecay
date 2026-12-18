@@ -327,7 +327,6 @@ impl HostAdmissionTestRuntimeV1 {
                 project_root,
                 Some(project_id.clone()),
                 provider,
-                true,
             )
             .await
             .stats,

@@ -5,12 +5,6 @@
       "type": "stdio",
       "command": "tracedecay",
       "args": ["serve"]
-    },
-    "tracedecay-explorer": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["${PLUGIN_ROOT}/chatgpt-extension/embedded/server.mjs"],
-      "cwd": "./"
     }
   }
 }

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::baseline::ProviderBaseline;
+use super::baseline::{PROVIDERS, ProviderBaseline};
 use super::model::{PROVIDER_COMMIT_SCOPE, PROVIDER_PARSE_SCOPE, PROVIDER_REPLAY_SCOPE};
 use super::{
     BENCHMARK_COMMAND, CONCURRENCY, EVIDENCE_RUNNER, MEASURED_REPETITIONS, PROVIDER_PIPELINE_SCOPE,
@@ -61,9 +61,9 @@ fn expected() -> WorkloadManifest {
             "concurrency": CONCURRENCY
         }),
         input: json!({
-            "providers": ["claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo"],
+            "providers": PROVIDERS,
             "scopes": ["profile", "project"],
-            "formats": ["jsonl", "json_snapshot", "sqlite"],
+            "formats": ["jsonl", "json_snapshot"],
             "unique_ids": true,
             "secret_shaped_field_per_record": true
         }),
@@ -72,7 +72,7 @@ fn expected() -> WorkloadManifest {
             "schema_version": 1,
             "artifact_id": "provider-observation-performance-result-v1",
             "result_field": "provider_observation_performance",
-            "required_provider_count": 8,
+            "required_provider_count": PROVIDERS.len(),
             "records_per_repetition": super::baseline::PROVIDER_RECORDS_PER_REPETITION,
             "pipeline_scope": PROVIDER_PIPELINE_SCOPE,
             "required_phase_scopes": {
@@ -102,7 +102,6 @@ fn expected() -> WorkloadManifest {
                 "tests/fixtures/host_events/claude/baseline.json",
                 "tests/fixtures/host_events/codex/baseline.json",
                 "tests/fixtures/host_events/cursor/baseline.json",
-                "tests/fixtures/host_events/hermes/baseline.json",
                 "tests/fixtures/host_events/kiro/baseline.json"
             ],
             "fixture_identity_method": "sha256_recorded_in_runtime_readiness_catalog",

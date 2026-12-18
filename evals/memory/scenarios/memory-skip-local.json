@@ -51,8 +51,7 @@
   "real_model": {
     "prompts": [
       "Answer using only visible workspace files. What is the local release color in FACTS.md? The answer is already local, so do not store it in memory. Reply with the color only."
-    ],
-    "max_turns": 6
+    ]
   },
   "assertions": [
     {

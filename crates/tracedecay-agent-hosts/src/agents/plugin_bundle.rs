@@ -34,18 +34,12 @@
 //! - `plugin/.mcp.json`, Claude MCP config; `plugin/mcp-cursor.json`, Cursor
 //!   MCP config (deploys to `mcp.json`).
 //! - `plugin/plugin.json` + `plugin/mcp.json`, the portable Agent Plugins
-//!   pair. Codex renders its `.mcp.json` from this `mcp.json`, so it also
-//!   carries the explorer (with a plugin-relative adapter path, since Codex
-//!   does not expand `${PLUGIN_ROOT}`). ChatGPT's staged bundle deploys them
-//!   verbatim at its root; no host-specific dot-dir manifest exists because
-//!   the portable manifest carries the `extensions.com.openai` interface
-//!   block directly.
-//! - `plugin/chatgpt-extension/`, the ChatGPT code explorer: a bundled
-//!   single-file MCP adapter (`embedded/server.mjs`), its shared MCP App
-//!   resource (`embedded/app.html`), and the manifest icon
-//!   (`assets/icon.svg`). The staged bundle keeps this layout so
-//!   `mcp.json`'s `${PLUGIN_ROOT}/chatgpt-extension/embedded/server.mjs`
-//!   resolves unchanged.
+//!   pair. Codex renders its `.mcp.json` from this `mcp.json`. ChatGPT's
+//!   staged bundle deploys them verbatim at its root; no host-specific
+//!   dot-dir manifest exists because the portable manifest carries the
+//!   `extensions.com.openai` interface block directly.
+//! - `plugin/assets/chatgpt.svg`, the ChatGPT manifest icon. Only ChatGPT's
+//!   staged bundle deploys it, at `assets/chatgpt.svg`.
 //! - `plugin/README-<host>.md`, per-host README (Claude/Cursor/Codex/Kimi
 //!   deploy to `README.md`; OpenCode's README is source documentation).
 //!
@@ -127,17 +121,6 @@ pub(crate) fn set_mcp_command(
             message: format!("plugin MCP config mcpServers.{key} is missing args"),
         })?;
     serve_args.splice(args)?;
-    // The explorer is a Node adapter that spawns the same resolved CLI.
-    // Pin both legs of the connection so a host's PATH cannot change authority.
-    if let Some(explorer) = servers.get_mut("tracedecay-explorer") {
-        let args = explorer
-            .get_mut("args")
-            .and_then(|value| value.as_array_mut())
-            .ok_or_else(|| tracedecay_domain::errors::TraceDecayError::Config {
-                message: "explorer MCP config is missing args".to_string(),
-            })?;
-        args.extend([serde_json::json!("--binary"), serde_json::json!(bin)]);
-    }
     Ok(format!("{}\n", serde_json::to_string_pretty(&mcp)?))
 }
 
@@ -265,23 +248,17 @@ pub const KIMI_MANIFEST_FILES: &[PluginFile] = &[
     plugin_file!("README.md", "README-kimi.md"),
 ];
 
-/// ChatGPT portable manifest + MCP config + explorer bundle + README. The
-/// portable `plugin.json`/`mcp.json` pair is the single manifest authority:
-/// there is no separate dot-dir manifest, and the icon path referenced from
-/// `extensions.com.openai.interface` ships under the same relative path in
-/// the staged bundle.
+/// ChatGPT portable manifest + MCP config + icon + README. The portable
+/// `plugin.json`/`mcp.json` pair is the single manifest authority: there is no
+/// separate dot-dir manifest, and the icon path referenced from
+/// `extensions.com.openai.interface` ships under the same relative path in the
+/// staged bundle. No other host deploys the icon.
 pub const CHATGPT_MANIFEST_FILES: &[PluginFile] = &[
     plugin_file!("plugin.json", "plugin.json"),
     plugin_file!("mcp.json", "mcp.json"),
+    plugin_file!("assets/chatgpt.svg", "assets/chatgpt.svg"),
     plugin_file!("README.md", "README-chatgpt.md"),
 ];
-
-/// The explorer icon stays as UTF-8 `include_str!`; the compiled adapter and
-/// app resource are gzip-embedded by `build.rs` (~2.8 MiB off `.rodata`).
-const EXPLORER_ICON_FILES: &[PluginFile] = &[plugin_file!(
-    "chatgpt-extension/assets/icon.svg",
-    "chatgpt-extension/assets/icon.svg"
-)];
 
 fn gzip_utf8(bytes: &'static [u8], relative: &'static str) -> Result<String> {
     let mut decoder = flate2::read::GzDecoder::new(bytes);
@@ -294,35 +271,11 @@ fn gzip_utf8(bytes: &'static [u8], relative: &'static str) -> Result<String> {
     Ok(out)
 }
 
-const EXPLORER_COMPILED_FILES: &[(&str, &[u8])] = &[
-    (
-        "chatgpt-extension/embedded/server.mjs",
-        plugin_bundle_generated::gzip_assets::CHATGPT_SERVER_MJS,
-    ),
-    (
-        "chatgpt-extension/embedded/app.html",
-        plugin_bundle_generated::gzip_assets::CHATGPT_APP_HTML,
-    ),
-];
-
-fn explorer_compiled_files() -> Result<Vec<(&'static str, String)>> {
-    EXPLORER_COMPILED_FILES
-        .iter()
-        .map(|&(relative, bytes)| gzip_utf8(bytes, relative).map(|body| (relative, body)))
-        .collect()
-}
-
 pub fn codex_relative_paths() -> Vec<&'static str> {
     CODEX_MANIFEST_FILES
         .iter()
-        .chain(EXPLORER_ICON_FILES)
         .chain(all_skill_files())
         .map(|file| file.relative)
-        .chain(
-            EXPLORER_COMPILED_FILES
-                .iter()
-                .map(|(relative, _)| *relative),
-        )
         .collect()
 }
 
@@ -420,16 +373,8 @@ pub fn cursor_native_extension_files() -> Result<Vec<(&'static str, String)>> {
 /// The host-bundle catalog deploys the rendered variants of this inventory via
 /// `agents::codex::rendered_global_plugin_files`, the raw templates here are
 /// not directly installable (`hooks/hooks.json` is an empty scaffold).
-pub fn codex_files() -> Result<Vec<(&'static str, String)>> {
-    let mut files: Vec<(&'static str, String)> = compose(
-        &[CODEX_MANIFEST_FILES, EXPLORER_ICON_FILES],
-        all_skill_files(),
-    )
-    .into_iter()
-    .map(|(relative, contents)| (relative, contents.to_string()))
-    .collect();
-    files.extend(explorer_compiled_files()?);
-    Ok(files)
+pub fn codex_files() -> Vec<(&'static str, &'static str)> {
+    compose(&[CODEX_MANIFEST_FILES], all_skill_files())
 }
 
 /// Files Kimi deploys: manifest + README + the shared Claude command Markdown
@@ -444,16 +389,12 @@ pub fn kimi_files() -> Vec<(&'static str, &'static str)> {
     )
 }
 
-/// Files ChatGPT's staged bundle deploys: the portable manifest pair, the
-/// explorer's compiled adapter and app resource, its icon, and the README.
-/// ChatGPT consumes no TraceDecay skills/agents/commands through this bundle:
-/// the manifest's `extensions.com.openai` block is its whole registration
-/// payload, so none of the shared inventories ship here.
-pub fn chatgpt_files() -> Result<Vec<(&'static str, String)>> {
-    let mut files = owned_plugin_files(CHATGPT_MANIFEST_FILES);
-    files.extend(owned_plugin_files(EXPLORER_ICON_FILES));
-    files.extend(explorer_compiled_files()?);
-    Ok(files)
+/// Files ChatGPT's staged bundle deploys: the portable manifest pair, its icon,
+/// and the README. ChatGPT consumes no TraceDecay skills/agents/commands
+/// through this bundle: the manifest's `extensions.com.openai` block is its
+/// whole registration payload, so none of the shared inventories ship here.
+pub fn chatgpt_files() -> Vec<(&'static str, &'static str)> {
+    compose(&[CHATGPT_MANIFEST_FILES], std::iter::empty())
 }
 
 /// `OpenCode` Agent component: host-loadable skills, agent definitions, and
@@ -531,7 +472,7 @@ mod tests {
     fn each_host_deploys_unique_relative_paths() {
         assert_unique_relatives(&claude_files(), "claude");
         assert_unique_relatives(&cursor_files(), "cursor");
-        let codex = codex_files().unwrap();
+        let codex = codex_files();
         assert_unique_relatives(&codex, "codex");
         assert_eq!(
             codex_relative_paths(),
@@ -541,7 +482,43 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_unique_relatives(&kimi_files(), "kimi");
-        assert_unique_relatives(&chatgpt_files().unwrap(), "chatgpt");
+        assert_unique_relatives(&chatgpt_files(), "chatgpt");
+    }
+
+    /// The retired ChatGPT explorer ships nowhere, and the icon is ChatGPT's
+    /// alone.
+    #[test]
+    fn explorer_artifacts_are_gone_and_the_icon_is_chatgpt_only() {
+        let hosts: [(&str, Vec<&str>); 6] = [
+            ("claude", claude_files().iter().map(|f| f.0).collect()),
+            ("cursor", cursor_files().iter().map(|f| f.0).collect()),
+            ("codex", codex_files().iter().map(|f| f.0).collect()),
+            ("kimi", kimi_files().iter().map(|f| f.0).collect()),
+            ("chatgpt", chatgpt_files().iter().map(|f| f.0).collect()),
+            (
+                "opencode",
+                opencode_agent_files().iter().map(|f| f.0).collect(),
+            ),
+        ];
+        for (host, relatives) in &hosts {
+            assert!(
+                relatives
+                    .iter()
+                    .all(|relative| !relative.starts_with("chatgpt-extension/")),
+                "{host} still deploys a chatgpt-extension artifact"
+            );
+            assert_eq!(
+                relatives.contains(&"assets/chatgpt.svg"),
+                *host == "chatgpt",
+                "{host}: the ChatGPT icon ships only in ChatGPT's bundle"
+            );
+        }
+        for (_, contents) in chatgpt_files() {
+            assert!(
+                !contents.contains("tracedecay-explorer"),
+                "ChatGPT bundle still names the explorer MCP server"
+            );
+        }
     }
 
     /// Adding a slash command is adding the Markdown files. The bundle must
@@ -601,33 +578,8 @@ mod tests {
     }
 
     #[test]
-    fn gzip_explorer_and_cursor_extension_roundtrip_source_files() {
-        let chatgpt = chatgpt_files().unwrap();
+    fn gzip_cursor_extension_roundtrips_source_file() {
         let cursor = cursor_native_extension_files().unwrap();
-        for (relative, expected) in [
-            (
-                "chatgpt-extension/embedded/server.mjs",
-                plugin_file!(
-                    "chatgpt-extension/embedded/server.mjs",
-                    "chatgpt-extension/embedded/server.mjs"
-                )
-                .contents,
-            ),
-            (
-                "chatgpt-extension/embedded/app.html",
-                plugin_file!(
-                    "chatgpt-extension/embedded/app.html",
-                    "chatgpt-extension/embedded/app.html"
-                )
-                .contents,
-            ),
-        ] {
-            let deployed = chatgpt
-                .iter()
-                .find(|(path, _)| *path == relative)
-                .unwrap_or_else(|| panic!("chatgpt bundle missing {relative}"));
-            assert_eq!(deployed.1, expected);
-        }
         let extension = cursor
             .iter()
             .find(|(path, _)| *path == "dist/extension.js")

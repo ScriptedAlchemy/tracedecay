@@ -766,15 +766,15 @@ mod tests {
     }
 
     #[test]
-    fn infers_hermes_skill_view_from_real_metadata_and_result_shapes() {
+    fn infers_bare_skill_view_from_metadata_and_result_shapes() {
         let events = infer_usage_events(
             Some("skill_view"),
-            Some(include_str!(
-                "../../../tests/fixtures/analytics/hermes_skill_view_metadata.json"
-            )),
-            Some(include_str!(
-                "../../../tests/fixtures/analytics/hermes_skill_view_text.json"
-            )),
+            Some(
+                r#"{"tool_calls":[{"function":{"name":"skill_view","arguments":{"name":"github-pr-workflow"}}}]}"#,
+            ),
+            Some(
+                r#"{"success":true,"name":"github-pr-workflow","path":"github/github-pr-workflow/SKILL.md"}"#,
+            ),
         );
         assert_usage_event(&events, UsageKind::Tool, "skill_view", UsageCategory::Other);
         assert_usage_event(

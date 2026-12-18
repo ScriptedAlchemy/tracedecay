@@ -99,7 +99,7 @@ rust_test(
     aliases = aliases(normal = True, normal_dev = True),
     rustc_flags = perf_rustc_flags(1),
     crate_features = ["test-helpers", "test-transport"],
-    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/claude_observation_benchmark/**", "tests/fixtures/**", "vendor/**"], allow_empty = True) + ["//benchmark_data:claude-observation", "//tests:fixtures_provider_normalization_claude", "//tests:fixtures_provider_normalization_codex", "//tests:fixtures_provider_normalization_cursor", "//tests:fixtures_provider_normalization_hermes", "//tests:fixtures_provider_normalization_kiro", "//tests:fixtures_transcript_golden_cline_like_input"],
+    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/claude_observation_benchmark/**", "tests/fixtures/**", "vendor/**"], allow_empty = True) + ["//benchmark_data:claude-observation", "//tests:fixtures_provider_normalization_claude", "//tests:fixtures_provider_normalization_codex", "//tests:fixtures_provider_normalization_cursor", "//tests:fixtures_provider_normalization_kiro", "//tests:fixtures_transcript_golden_cline_like_input"],
     data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/claude_observation_benchmark/**", "tests/fixtures/**", "vendor/**"], allow_empty = True) + ["//tests:fixtures"] + ["//benchmark_data:claude-observation"],
 )
 
