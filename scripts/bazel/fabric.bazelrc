@@ -1,4 +1,3 @@
 # Keep output links out of the live checkout and use the guest's offline inputs.
 build --symlink_prefix=/
 common --repository_cache=/opt/bazel-repo-cache
-common --lockfile_mode=off
