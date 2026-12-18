@@ -1,4 +1,6 @@
-use tracedecay_code_extraction::incremental::{ParseCompleteness, ParseDocumentIdentity};
+use tracedecay_code_extraction::incremental::{
+    ParseCompleteness, ParseDocumentIdentity, ParsePartialReason,
+};
 use tracedecay_code_extraction::{
     ExtractionArtifactV1, LanguageExtractor as ParserLanguageExtractor, SchemaEvidenceIssueV1,
 };
@@ -57,13 +59,36 @@ pub(super) fn parse_for_indexing(
         )?
     };
     if let ParseCompleteness::Partial { reasons } = report.completeness {
-        extraction
-            .artifact
-            .result
-            .errors
-            .push(format!("retained parse incomplete: {reasons:?}"));
-        if let Some(evidence) = &mut extraction.artifact.schema_evidence {
-            evidence.mark_partial(SchemaEvidenceIssueV1::ParseError);
+        // A statement terminator the parser inserted inside an extracted
+        // callable loses no declaration and no call owner. Report every other
+        // recovery with its first site.
+        let unaccounted = report
+            .syntax
+            .first_unaccounted(&extraction.artifact.result.nodes);
+        // Only the C family uses statement macros with this recovery.
+        // Other grammars keep their existing incomplete-file contract.
+        let syntax_only = matches!(language.as_str(), "c" | "cpp")
+            && !report.syntax.inserted_terminators.is_empty()
+            && reasons
+                .iter()
+                .all(|reason| *reason == ParsePartialReason::SyntaxErrors);
+        if unaccounted.is_some() || !syntax_only {
+            let site = unaccounted.map_or_else(String::new, |site| {
+                format!(
+                    "; first {:?} at {}:{}",
+                    site.kind,
+                    site.start.row + 1,
+                    site.start.column + 1
+                )
+            });
+            extraction
+                .artifact
+                .result
+                .errors
+                .push(format!("retained parse incomplete: {reasons:?}{site}"));
+            if let Some(evidence) = &mut extraction.artifact.schema_evidence {
+                evidence.mark_partial(SchemaEvidenceIssueV1::ParseError);
+            }
         }
     }
     Ok((extraction.artifact, parsed_len))

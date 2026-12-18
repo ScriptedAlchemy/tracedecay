@@ -28,12 +28,12 @@ flags to target another project.
 For more help on a command: tracedecay <command> --help";
 
 pub(crate) const INIT_LONG_ABOUT: &str = "\
-Enrolls the repository and requests its first code generation. Returns once \
+Enrolls the repository and requests code-index reconciliation. Returns once \
 the daemon accepts the request; the default receipt is typed `not_ready` / \
 `code_index_reconciliation_requested` and indexing continues in the \
-background. Pass `--wait` to hold until that generation is ready: it holds \
-while the daemon reports indexing, restoration, or source verification in \
-flight, exits 75 after two minutes with \
+background. Pass `--wait` to verify the checkout and hold until its current \
+generation can serve graph queries. This includes the graph catalog's first \
+warm. The wait exits 75 after two minutes with \
 no reported work toward the generation, and fails at once when convergence \
 is parked or the code-index mount failed. Check \
 `tracedecay status --json` for current generation coverage: converging or \
@@ -57,7 +57,7 @@ pub(crate) const INIT_AFTER_HELP: &str = "\
 Examples:
   tracedecay daemon install-service              Start the daemon init brokers through
   tracedecay init                                Enroll and request the first index
-  tracedecay init --wait                         Enroll and hold until the first generation is ready
+  tracedecay init --wait                         Enroll and wait for the current graph
   tracedecay init /path/to/repo                  Enroll another repository
   tracedecay projects list                      Find a registered project id
   tracedecay init /new/path --adopt-project proj_abc123
@@ -705,7 +705,12 @@ one exact observation and \
 renders the honest remote shard coverage next to the caller's own pending \
 local spool. `revoke` asks the running daemon to revoke every enrollment of \
 a node it provisioned; that node's later capture, transfer and replay are \
-refused as revoked, and its unredeemed grants can no longer enroll it. Protocol actions take a typed `RemoteProtocolRequestV1` \
+refused as revoked, and its unredeemed grants can no longer enroll it. \
+`ledger` and `export` read the running daemon's own records and need no \
+listener, credential or query policy: `ledger` reads a project's replayed \
+observations with their receipts, replay provenance and writer fences, and \
+`export` writes every node-store table and replayed-observation ledger to a \
+new JSON Lines file sealed by a SHA-256 trailer. Protocol actions take a typed `RemoteProtocolRequestV1` \
 JSON body from `--request-file` (`-` reads stdin) and send credentials only \
 from files. `--json` emits one canonical JSON line.";
 
@@ -732,6 +737,8 @@ Examples:
   tracedecay remote failover --endpoint https://brain.example/remote/ \\
       --credential-file cred.bin --request-file failover.json
   tracedecay remote revoke --node-id node.lost   Revoke a lost machine's node
+  tracedecay remote ledger --project-id project.x --observation-id OBSERVATION_ID --json
+  tracedecay remote export --output remote-brain.jsonl
 
 Related: tracedecay daemon (local HTTP + optional Remote Brain TLS listener),
 tracedecay doctor (same operational identities).";

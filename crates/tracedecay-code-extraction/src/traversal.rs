@@ -96,18 +96,24 @@ impl ShadowedCallNames {
         self.names.iter().any(|bound| bound == name)
     }
 
-    /// Removes Calls refs owned by `owner_id` whose exact call name is bound.
-    ///
-    /// Keeping the retention predicate here ensures Rust and TypeScript use
-    /// exactly the same owner, edge-kind, and exact-name filtering semantics.
     pub(crate) fn retain_unshadowed_calls(
         &self,
         unresolved_refs: &mut Vec<UnresolvedRef>,
         owner_id: &str,
     ) {
+        self.retain_unshadowed_refs(unresolved_refs, owner_id, &[EdgeKind::Calls]);
+    }
+
+    /// Rust bindings also shadow function values passed as callbacks.
+    pub(crate) fn retain_unshadowed_refs(
+        &self,
+        unresolved_refs: &mut Vec<UnresolvedRef>,
+        owner_id: &str,
+        kinds: &[EdgeKind],
+    ) {
         unresolved_refs.retain(|reference| {
             reference.from_node_id != owner_id
-                || reference.reference_kind != EdgeKind::Calls
+                || !kinds.contains(&reference.reference_kind)
                 || !self.contains(&reference.reference_name)
         });
     }
@@ -304,6 +310,26 @@ function nestedCall() {}
                 "value.run".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn value_use_filtering_depends_on_the_language() {
+        let mut shadows = ShadowedCallNames::default();
+        shadows.record("callback".to_owned());
+        let mut refs = vec![UnresolvedRef {
+            from_node_id: "owner".to_owned(),
+            reference_name: "callback".to_owned(),
+            reference_kind: EdgeKind::ValueUse,
+            line: 1,
+            column: 0,
+            file_path: "test.rs".to_owned(),
+            unmodeled_import: None,
+            argument_count: None,
+        }];
+        shadows.retain_unshadowed_calls(&mut refs, "owner");
+        assert_eq!(refs.len(), 1);
+        shadows.retain_unshadowed_refs(&mut refs, "owner", &[EdgeKind::Calls, EdgeKind::ValueUse]);
+        assert!(refs.is_empty());
     }
 
     #[test]

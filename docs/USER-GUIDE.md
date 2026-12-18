@@ -1117,7 +1117,7 @@ result as complete.
 
 | Tool | What it does |
 |------|-------------|
-| `tracedecay_dead_code` | Find symbols with no indexed incoming edges as candidates for an unused-code review; external and unresolved callers may be absent from the graph. |
+| `tracedecay_dead_code` | Review functions and methods with no indexed use. Recognized callbacks count as uses. Check freshness and inspect overrides, bound handlers, macros and top-level calls before removal. The count covers the returned page. |
 | `tracedecay_unmounted_files` | Find source files no build root reaches, indexed as healthy symbols, yet no compiler, bundler, or test runner ever loads them. Reports one section per ecosystem with its own verdict and blind spots. |
 | `tracedecay_circular` | Detect circular file dependencies. |
 | `tracedecay_recursion` | Detect recursive and mutually-recursive call cycles. |

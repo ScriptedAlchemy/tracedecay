@@ -169,6 +169,58 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.throws(() => engine.facts(), { code: 'Closing' });
 });
 
+test('Python imports survive call removal and rebind only to a current declaration', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const target = { path: 'src/defs.py', source: 'def greet():\n    pass\n' };
+  const path = 'src/use.py';
+  const statement = 'from defs import (\n    greet as alias,\n)';
+  const source = '# 😀\n' + statement + '\n';
+  const withCall = source + 'def invoke():\n    alias()\n';
+  await engine.index([target, { path, source: withCall }]);
+  const first = await engine.facts(true);
+  const id = first.symbols.find(row => row.name === 'greet').id;
+  assert.equal(first.imports[0].targetSymbol, id);
+  await engine.indexRetained([{ path, source }], [{ path: target.path, digest: digest(target.source) }]);
+  const facts = await engine.facts(true);
+  const [row] = facts.imports;
+  assert.equal(row.moduleChecked, true);
+  assert.equal(row.targetPath, target.path);
+  assert.equal(row.targetSymbol, id);
+  assert.equal(Buffer.from(source).subarray(row.statementStart, row.statementEnd).toString(), statement);
+  assert.equal(facts.relations.some(edge => edge.kind === 'calls'), false);
+  await engine.indexRetained([{ ...target, source: target.source.replace('greet', 'other') }],
+    [{ path, digest: digest(source) }]);
+  const [changed] = (await engine.facts(true)).imports;
+  assert.equal(changed.targetPath, target.path);
+  assert.equal(changed.targetSymbol, undefined);
+});
+
+test('retained TypeScript bindings refer to their own parser statement after target changes', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'use.ts';
+  const statement = 'import {\n  first, second as other\n} from "./defs";';
+  const source = '/* 😀 */ ' + statement + ' // comment\n';
+  const bytes = Buffer.from(source);
+  const target = { path: 'defs.ts', source: 'export function first() {}\nexport function second() {}\n' };
+  await engine.index([target, { path, source }]);
+  const bindings = async () => {
+    const { imports } = await engine.facts(true);
+    assert.deepEqual(imports.map(row => row.importedName), ['first', 'second']);
+    for (const row of imports) {
+      assert.equal(bytes.subarray(row.statementStart, row.statementEnd).toString(), statement);
+      assert.equal(bytes.subarray(row.startByte, row.startByte + row.importedName.length).toString(), row.importedName);
+    }
+    return imports;
+  };
+  assert.ok((await bindings()).every(row => row.targetSymbol));
+  await engine.indexRetained([{ ...target, source: target.source.replace('first', 'third') }], [{ path, digest: digest(source) }]);
+  const [first, second] = await bindings();
+  assert.equal(first.targetSymbol, undefined);
+  assert.ok(second.targetSymbol);
+});
+
 test('retained indexing matches a full rebuild and rejects an invalid or cancelled replacement', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   const other = new CodeEngine('fixture.project', 'other.worktree');
@@ -198,6 +250,88 @@ test('retained indexing matches a full rebuild and rejects an invalid or cancell
   const next = await engine.facts(true);
   await engine.index([{ path, source }, ...changed]);
   assert.deepEqual(await engine.facts(true), next);
+});
+
+test('retained edits rebind calls and import evidence to the current roster', async t => {
+  const retain = ({ path, source }) => ({ path, digest: digest(source) });
+  const withoutGeneration = ({ generation, ...result }) => result;
+  const engine = new CodeEngine('fixture.incremental', 'fixture.worktree');
+  t.after(() => engine.close());
+  const firstHead = '1'.repeat(40);
+  const nextHead = '2'.repeat(40);
+  const definition = { path: 'defs.ts', source: 'export function greet() { return 1; }\n' };
+  const statement = 'import { greet } from "./defs";';
+  const caller = {
+    path: 'use.ts',
+    source: '/* 😀 */ ' + statement + '\nexport function invoke() { greet(); }\n',
+  };
+  const unaffected = Array.from({ length: 8 }, (_, i) => ({
+    path: 'unit' + i + '.ts',
+    source: 'export function unit' + i + '() {}\n',
+  }));
+  const stable = [...unaffected, caller];
+  await engine.index([...stable, definition], firstHead);
+  const original = (await engine.facts(true)).imports[0].targetSymbol;
+  assert.ok(original);
+
+  async function compare(supplied, retained, targetPath, importText, head) {
+    const indexed = await engine.indexRetained(supplied, retained.map(retain), head);
+    const cold = new CodeEngine('fixture.incremental', 'fixture.worktree');
+    try {
+      const expected = await cold.index([...supplied, ...retained], head);
+      assert.deepEqual(withoutGeneration(indexed), withoutGeneration(expected));
+      assert.equal(indexed.headCommit, head);
+      const facts = await engine.facts(true);
+      assert.deepEqual(facts, await cold.facts(true));
+      const [binding] = facts.imports;
+      assert.equal(binding.moduleChecked, true);
+      assert.equal(binding.targetPath, targetPath);
+      const source = [...supplied, ...retained].find(file => file.path === caller.path).source;
+      assert.equal(
+        Buffer.from(source).subarray(binding.statementStart, binding.statementEnd).toString(),
+        importText,
+      );
+      if (targetPath) {
+        const symbol = facts.symbols.find(row => row.path === targetPath && row.name === 'greet');
+        assert.equal(binding.targetSymbol, symbol.id);
+        const actual = await engine.impact(targetPath, 'greet');
+        assert.equal(actual.generation, indexed.generation);
+        assert.deepEqual(actual.callers.map(row => row.name), ['invoke']);
+        assert.deepEqual(withoutGeneration(actual), withoutGeneration(await cold.impact(targetPath, 'greet')));
+      } else {
+        assert.equal(binding.targetSymbol, undefined);
+        assert.ok(facts.unresolved.some(row => row.name === 'greet' && row.kind === 'calls'));
+      }
+      return { facts, indexed };
+    } finally {
+      cold.close();
+    }
+  }
+
+  const sameSources = await compare([], [...stable, definition], definition.path, statement, nextHead);
+  assert.equal(sameSources.facts.imports[0].targetSymbol, original);
+  const bodyEdit = { ...definition, source: definition.source.replace('return 1', 'return 2') };
+  const body = await compare([bodyEdit], stable, definition.path, statement, nextHead);
+  assert.notEqual(body.facts.imports[0].targetSymbol, original);
+  await compare([], stable, undefined, statement, nextHead);
+  await compare([definition], stable, definition.path, statement, nextHead);
+
+  const moved = { ...definition, path: 'moved.ts' };
+  const movedStatement = statement.replace('./defs', './moved');
+  const retargeted = { ...caller, source: caller.source.replace(statement, movedStatement) };
+  await compare([moved, retargeted], unaffected, moved.path, movedStatement, nextHead);
+  const latest = await compare([caller], [...unaffected, moved], undefined, statement, nextHead);
+
+  // Tokens from removed, edited, or cancelled generations have no authority.
+  await assert.rejects(engine.indexRetained([], [retain(definition)]), /do not match the active generation/);
+  await assert.rejects(engine.indexRetained([], [retain(retargeted)]), /do not match the active generation/);
+  const cancelled = engine.indexRetained([bodyEdit], [...stable, moved].map(retain), nextHead);
+  assert.throws(() => engine.indexRetained([definition], stable.map(retain)), /in-flight/);
+  assert.equal(engine.cancel(), true);
+  await assert.rejects(cancelled, { code: 'Cancelled' });
+  assert.deepEqual(await engine.facts(true), latest.facts);
+  assert.equal((await engine.impact(caller.path, 'invoke')).generation, latest.indexed.generation);
+  await compare([bodyEdit], [...stable, moved], definition.path, statement, nextHead);
 });
 
 const fact = {
@@ -318,4 +452,43 @@ test('rankBatch lowercases uppercase Greek sigma without folding final sigma', a
   const [exact, lowercase, finalSigma] = await rankBatch('ΟΣ', [], candidates, 1);
   assert.deepEqual(lowercase, exact);
   assert.ok(finalSigma.scoreMillionths < exact.scoreMillionths);
+});
+
+test('partial extraction paths survive reuse and clear after a repair', async t => {
+  const engine = new CodeEngine('partial-paths', 'workspace');
+  t.after(() => engine.close());
+  const broken = { path: 'broken.rs', source: 'fn broken(v: V) { v.(ok()); } fn ok() {}', pathRank: 0 };
+  const healthy = { path: 'healthy.rs', source: 'fn healthy() {}', pathRank: 1 };
+  const indexed = await engine.index([broken, healthy]);
+  assert.deepEqual(indexed.partialPaths, [broken.path]);
+  const retained = await engine.indexRetained([{ ...healthy, source: 'fn other() {}' }],
+    [{ path: broken.path, digest: digest(broken.source), pathRank: 0 }]);
+  assert.deepEqual(retained.partialPaths, [broken.path]);
+  const repaired = await engine.index([{ ...broken, source: 'fn repaired() {}' }, healthy]);
+  assert.deepEqual(repaired.partialPaths, []);
+});
+
+test('Python direct instance calls bind within a class and abstain after self is reassigned', async t => {
+  const engine = new CodeEngine('fixture.python', 'fixture.receiver');
+  t.after(() => engine.close());
+  const source = [
+    'class Reader:',
+    '    def start(self):',
+    '        self._peek()',
+    '    def _peek(self): pass',
+    'class Other:',
+    '    def start(self):',
+    '        self = Reader()',
+    '        self._rebound()',
+    '    def _rebound(self): pass',
+    '    def _peek(self): pass',
+    '',
+  ].join('\n');
+  await engine.index([{ path: 'reader.py', source }]);
+  const facts = await engine.facts(true);
+  const names = new Map(facts.symbols.map(symbol => [symbol.id, symbol.qualifiedName]));
+  const calls = facts.relations.filter(edge => edge.kind === 'calls')
+    .map(edge => [names.get(edge.source), names.get(edge.target)]);
+  assert.deepEqual(calls.filter(([, name]) => name.endsWith('::_peek') || name.endsWith('::_rebound')),
+    [['reader.py::Reader::start', 'reader.py::Reader::_peek']]);
 });

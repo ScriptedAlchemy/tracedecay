@@ -44,6 +44,18 @@ pub(super) fn module_source_node(node: TsNode<'_>) -> Option<TsNode<'_>> {
     })
 }
 
+/// A decoded empty string cannot provide a module resolution target.
+pub(super) fn module_specifier_value(
+    source: &[u8],
+    node: TsNode<'_>,
+) -> Result<Option<String>, String> {
+    let value = string_literal_value(source, node)?;
+    if value.as_deref() == Some("") {
+        return Err("module specifier is empty".to_owned());
+    }
+    Ok(value)
+}
+
 /// Only direct `require(...)` and `import(...)` syntax names a module here.
 /// An absent/nonliteral argument remains an expression, not an empty literal.
 pub(super) fn module_call<'tree>(
@@ -90,7 +102,7 @@ pub(super) fn extract_module_references(source: &str, tree: &Tree) -> TypeScript
         };
         if let Some((kind, argument)) = reference {
             let value = match argument {
-                Some(argument) => string_literal_value(source.as_bytes(), argument),
+                Some(argument) => module_specifier_value(source.as_bytes(), argument),
                 None => Ok(None),
             };
             match value {
@@ -224,6 +236,26 @@ const text = "import('./string')";
             .expect("import-equals binding");
         assert_eq!(equals.local_name.as_deref(), Some("Equals"));
         assert_eq!(equals.imported_name.as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn empty_module_specifiers_limit_reachability_without_losing_known_imports() {
+        let source = "import '';\nexport * from '';\nrequire('');\nimport(``);\nimport './known';";
+        let observed = references(source, "ts");
+        assert_eq!(observed.errors.len(), 4, "{:?}", observed.errors);
+        assert!(
+            observed
+                .errors
+                .iter()
+                .all(|error| error.ends_with("module specifier is empty"))
+        );
+        assert_eq!(
+            observed.references,
+            [super::TypeScriptModuleReference {
+                kind: TypeScriptModuleReferenceKind::Static,
+                specifier: TypeScriptModuleSpecifier::Literal("./known".into()),
+            }]
+        );
     }
 
     #[test]

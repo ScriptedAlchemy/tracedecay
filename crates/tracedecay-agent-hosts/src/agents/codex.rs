@@ -23,6 +23,7 @@
 //! (`codex mcp add`/`remove`). A `Core`-bearing set must not also register a
 //! standalone server: the plugin bundle already carries `.mcp.json`.
 
+use super::host_component_registration::{display_paths, partition_receipt_owned};
 use super::serve_args::ServeArgs;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1320,9 +1321,13 @@ fn announce_codex_hook_trust(home: &Path, tracedecay_bin: &str) -> Result<()> {
     let outcome = sync_codex_hook_trust(home, tracedecay_bin)?;
     if outcome.trusted > 0 || outcome.skipped.is_empty() {
         eprintln!(
-            "\x1b[32m✔\x1b[0m Trusted {} Codex hook(s) in {}",
+            "\x1b[32m✔\x1b[0m Recorded command trust for {} Codex hook(s) in {}",
             outcome.trusted,
             config_path.display()
+        );
+        eprintln!(
+            "  Codex also checks the plugin fingerprint itself. If hooks report `modified` after \
+             this change, review them with /hooks inside Codex."
         );
     }
     if !outcome.skipped.is_empty() {
@@ -1996,18 +2001,39 @@ fn group_has_subcommand(group: &serde_json::Value, subcommand: &str) -> bool {
 // Healthcheck helpers
 
 fn doctor_check_plugin(dc: &mut DoctorCounters, profile_root: &Path, home: &Path) {
-    match codex_foreign_bundle_entrypoints(profile_root, home) {
-        Ok(foreign) if foreign.is_empty() => {}
-        Ok(foreign) => dc.fail(&format!(
-            "The current TraceDecay bundle does not account for {}. Codex loads these files as part of the \
-             plugin. Review their ownership before moving them out of {} and retrying the update.",
-            foreign
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-            codex_plugin_install_dir(home).display()
-        )),
+    match codex_foreign_bundle_entrypoints(profile_root, home).and_then(|unexpected| {
+        partition_receipt_owned(
+            profile_root,
+            home,
+            super::host_bundle::HostKindV1::Codex,
+            &[
+                super::host_bundle::HostComponentV1::Core,
+                super::host_bundle::HostComponentV1::ContextMcp,
+            ],
+            unexpected,
+        )
+        .map_err(|error| TraceDecayError::Config {
+            message: format!("could not read the Codex install receipt: {error}"),
+        })
+    }) {
+        Ok((retired, foreign)) => {
+            if !retired.is_empty() {
+                dc.warn(&format!(
+                    "An earlier TraceDecay release shipped {}, and Codex still loads them as part of \
+                     the plugin. Run `tracedecay update-plugin` to retire them.",
+                    display_paths(&retired)
+                ));
+            }
+            if !foreign.is_empty() {
+                dc.fail(&format!(
+                    "The current TraceDecay bundle does not account for {}, and no TraceDecay install \
+                     receipt records them. Codex loads these files as part of the plugin. Review their \
+                     ownership before moving them out of {} and retrying the update.",
+                    display_paths(&foreign),
+                    codex_plugin_install_dir(home).display()
+                ));
+            }
+        }
         Err(error) => dc.fail(&format!(
             "could not inventory the Codex plugin source: {error}"
         )),
@@ -2251,17 +2277,17 @@ fn doctor_check_hooks(
                         .and_then(toml::Value::as_str)
                         .is_some_and(|hash| !hash.trim().is_empty())
                 });
-                if has_content_hashes {
-                    dc.info(&format!(
-                        "Codex command hashes match {}. The plugin fingerprint and runtime trust remain unverified. Check `/hooks` in Codex after plugin updates.",
-                        config_path.display()
-                    ));
+                // Calling hooks/list can itself pin the plugin fingerprint in Codex.
+                let fingerprint = if has_content_hashes {
+                    "TraceDecay cannot verify the recorded plugin fingerprints (trusted_content_hash)."
                 } else {
-                    dc.warn(&format!(
-                        "Codex command hashes match {}, but at least one hook lacks `trusted_content_hash`. Codex may skip these hooks. Check the plugin fingerprint and trust status in Codex with `/hooks`.",
-                        config_path.display()
-                    ));
-                }
+                    "At least one hook lacks trusted_content_hash. Codex can pin a fingerprint separately."
+                };
+                dc.warn(&format!(
+                    "Codex hook commands match the trust entries configured in {}. Codex admission is unverified. \
+                     {fingerprint} After an update, check /hooks in Codex for skipped or modified hooks.",
+                    config_path.display()
+                ));
             }
             CodexHookTrustState::Trusted => dc.pending(&format!(
                 "Codex hook trust records in {} lack an explicit [hooks.state] table. Review the TraceDecay hooks with `/hooks` in Codex.",

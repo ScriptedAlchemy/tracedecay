@@ -232,9 +232,14 @@ mod profile_watch;
 mod projectless;
 mod remote_deletion;
 mod remote_drain;
+mod remote_export;
 mod remote_join;
 mod remote_revocation;
 pub use remote_drain::{RemoteNodeDrainReceiptV1, live_remote_drain};
+pub use remote_export::{
+    RemoteExportInventoryV1, RemoteNodeExportRequestV1, live_remote_export_inventory,
+    live_remote_ledger, live_remote_node_export,
+};
 pub use remote_join::{RemoteNodeJoinRequestV1, live_remote_join};
 pub use remote_revocation::{RemoteNodeRevocationV1, live_remote_node_revocation};
 mod project_composition;

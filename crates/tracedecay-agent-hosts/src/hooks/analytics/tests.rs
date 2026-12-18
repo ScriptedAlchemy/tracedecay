@@ -322,6 +322,57 @@ fn payload_bytes_are_length_only_and_omit_forbidden_content() {
 }
 
 #[test]
+fn profile_hook_records_unavailable_separately_from_rejection_and_acceptance() {
+    crate::hooks::block_on_hook_test_runtime(async {
+        let event = r#"{"hook_event_name":"SessionStart","session_id":"session-123"}"#;
+        for (response, reason) in [
+            (
+                serde_json::json!({"action":"hook_v2_profile_admit","status":"unavailable"}),
+                "hook_v2_profile_admission_unavailable",
+            ),
+            (
+                serde_json::json!({"action":"hook_v2_profile_admit","status":"rejected","disposition":"catchup_required"}),
+                "hook_v2_catchup_required",
+            ),
+            (
+                serde_json::json!({"action":"hook_v2_profile_admit","status":"accepted","disposition":"accepted"}),
+                "hook_v2_accepted",
+            ),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let runtime =
+                crate::ports::hook_runtime::crate_test_runtime(ProfileRoot::new(profile.path()));
+            let _guard = crate::hooks::TestDaemonHookActionGuard::install([response]);
+            let span = record_hook_invoked(
+                &runtime,
+                None,
+                HostIntegrationIdV1::Codex,
+                "SessionStart",
+                event,
+            );
+            let outcome = crate::hooks::dispatch::dispatch_for_scope(
+                &runtime,
+                NativeHostIdentityV1::Codex,
+                event,
+                None,
+                Some(&span),
+                Instant::now(),
+            )
+            .await;
+            let _ = outcome.into_recorded_guidance(&span);
+            drop(span);
+            let rows = read_analytics_rows(&profile.path().join(HOOK_ANALYTICS_FILENAME));
+            let completed = rows
+                .iter()
+                .find(|row| row["event"] == "hook_completed")
+                .unwrap();
+            assert_eq!(completed["disposition"]["reason_code"], reason);
+            assert_eq!(completed["disposition"]["retryable"], false);
+        }
+    });
+}
+
+#[test]
 fn capture_health_reports_store_refusals_without_persisting_their_details() {
     let reset = TraceDecayError::reset_required("private authority", "private reason");
     let detail = tracedecay_contracts::ApplicationProblemDetailV1::from_reset_required(

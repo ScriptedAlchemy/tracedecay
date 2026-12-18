@@ -1625,6 +1625,236 @@ cfg_rt! { pub fn plain() {} }
     assert_eq!(calls, vec![("handler", 0)]);
 }
 
+#[test]
+fn file_macro_registration_lists_keep_callback_tokens_without_inventing_calls() {
+    let source = "fn registered_case() {}\nsuite! { registered_case, }\nstruct Cases;\nimpl Cases { declare! { registered_case, } }\n";
+    let result = RustExtractor.extract_artifact("src/lib.rs", source).result;
+    let uses = result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| reference.reference_name == "registered_case")
+        .map(|r| (r.reference_kind, r.line, r.column))
+        .collect::<Vec<_>>();
+    assert_eq!(uses, [(EdgeKind::ValueUse, 1, 9)]);
+}
+
+#[test]
+fn impl_macro_method_arguments_retain_scoped_uses_of_the_written_tokens() {
+    let source = r#"macro_rules! forward {
+    ($entry:ident) => { forward!($entry, default_handler); };
+    ($entry:ident, $handler:ident) => {
+        fn $entry(self) { self.$handler(); }
+    };
+}
+macro_rules! declare {
+    ($entry:ident, $handler:ident) => {
+        fn $entry(self) { stringify!(self.$handler()); }
+    };
+}
+struct Reader<T>(T);
+impl<T> Reader<T> {
+    fn int(&self) {}
+    fn uint(&self) {}
+    fn float(&self) {}
+}
+trait Decode {}
+impl<T> Decode for &mut Reader<T> {
+    forward!(read_int, int);
+    forward!(read_uint, /* handler */ uint);
+    forward!(read_float, float);
+    forward!(read_default);
+    declare!(read_other, int);
+}
+fn int() {}
+struct Other;
+impl Other { fn uint(&self) {} }
+"#;
+    let result = RustExtractor.extract_artifact("src/de.rs", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let references = result
+        .unresolved_refs
+        .iter()
+        .filter_map(|reference| {
+            let owner = result
+                .nodes
+                .iter()
+                .find(|node| node.id == reference.from_node_id)?;
+            (owner.kind == NodeKind::MacroInvocation).then_some((
+                owner.name.as_str(),
+                reference.reference_kind,
+                reference.reference_name.as_str(),
+                reference.line,
+                reference.column,
+                reference.argument_count,
+            ))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        references,
+        [
+            ("forward!", EdgeKind::ValueUse, "Reader::int", 19, 23, None),
+            ("forward!", EdgeKind::ValueUse, "Reader::uint", 20, 38, None),
+            (
+                "forward!",
+                EdgeKind::ValueUse,
+                "Reader::float",
+                21,
+                25,
+                None
+            ),
+        ]
+    );
+    assert!(
+        result
+            .nodes
+            .iter()
+            .any(|node| node.name == "declare!" && node.kind == NodeKind::MacroInvocation)
+    );
+    assert!(!result.nodes.iter().any(|node| node.name == "read_int"));
+}
+
+#[test]
+fn function_local_impl_owns_its_direct_and_macro_nested_calls() {
+    let source = r#"fn escape(_source: &str) {}
+fn callback() {}
+fn wrapper() {
+    struct Adapter;
+    impl Write for Adapter {
+        fn write_str(&self, text: &str) {
+            match escape(text) { () => {} }
+            outer!(inner!(crate::ser::escape /* keep the comment */ (text)));
+            outer!(items.map(callback));
+            outer!(escape { field: callback });
+            outer!(path::Container::<T>::escape(text));
+        }
+    }
+}
+"#;
+    let result = RustExtractor.extract_artifact("src/ser.rs", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let method = result
+        .nodes
+        .iter()
+        .find(|node| node.name == "write_str")
+        .expect("nested method");
+    assert_eq!(method.kind, NodeKind::Method);
+    assert_eq!(
+        method.qualified_name,
+        "src/ser.rs::wrapper::<Adapter as Write>::write_str"
+    );
+    let wrapper = result
+        .nodes
+        .iter()
+        .find(|node| node.name == "wrapper")
+        .expect("outer function");
+    let observed = result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| {
+            matches!(
+                reference.reference_kind,
+                EdgeKind::Calls | EdgeKind::ValueUse
+            )
+        })
+        .map(|reference| {
+            assert_eq!(
+                reference.from_node_id, method.id,
+                "outer owner was {}",
+                wrapper.id
+            );
+            (
+                reference.reference_kind,
+                reference.reference_name.as_str(),
+                reference.line,
+                reference.column,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        observed,
+        [
+            (EdgeKind::Calls, "escape", 6, 18),
+            (EdgeKind::Calls, "outer", 7, 12),
+            (EdgeKind::Calls, "crate::ser::escape", 7, 38),
+            (EdgeKind::Calls, "outer", 8, 12),
+            (EdgeKind::Calls, "items.map", 8, 25),
+            (EdgeKind::ValueUse, "callback", 8, 29),
+            (EdgeKind::Calls, "outer", 9, 12),
+            (EdgeKind::Calls, "outer", 10, 12),
+        ]
+    );
+}
+
+#[test]
+fn grouped_rust_reexport_aliases_keep_their_paths_and_private_imports_stay_imports() {
+    let path = "crates/core/flags/mod.rs";
+    let source = r#"pub(crate) use crate::flags::{
+    complete::{bash::generate as generate_complete_bash},
+    doc::{help::generate_long as generate_help_long, version::generate_long as generate_version_long},
+};
+use crate::flags::private::unused as private_import;
+"#;
+    let artifact = RustExtractor.extract_artifact(path, source);
+    assert!(
+        artifact.result.errors.is_empty(),
+        "{:?}",
+        artifact.result.errors
+    );
+    let rows = artifact
+        .imports
+        .iter()
+        .map(|row| {
+            (
+                row.module_specifier.as_str(),
+                row.imported_name.as_deref(),
+                row.local_name.as_deref(),
+                row.reexport_scope.as_ref(),
+                &source[row.span.start_byte as usize..row.span.end_byte as usize],
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            (
+                "crate::flags::complete::bash",
+                Some("generate"),
+                Some("generate_complete_bash"),
+                Some(&ImportReexportScopeV1::Crate),
+                "bash::generate as generate_complete_bash"
+            ),
+            (
+                "crate::flags::doc::help",
+                Some("generate_long"),
+                Some("generate_help_long"),
+                Some(&ImportReexportScopeV1::Crate),
+                "help::generate_long as generate_help_long"
+            ),
+            (
+                "crate::flags::doc::version",
+                Some("generate_long"),
+                Some("generate_version_long"),
+                Some(&ImportReexportScopeV1::Crate),
+                "version::generate_long as generate_version_long"
+            ),
+            (
+                "crate::flags::private",
+                Some("unused"),
+                Some("private_import"),
+                None,
+                "crate::flags::private::unused as private_import"
+            ),
+        ]
+    );
+    assert!(
+        artifact
+            .result
+            .unresolved_refs
+            .iter()
+            .all(|reference| reference.reference_kind == EdgeKind::Uses)
+    );
+}
+
 /// Calls through a `use` the extractor sees only inside one scope, with the
 /// name each call carries to the resolver and the unmodeled-import shape it
 /// is marked with.

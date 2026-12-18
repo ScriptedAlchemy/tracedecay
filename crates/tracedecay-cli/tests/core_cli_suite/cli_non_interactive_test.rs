@@ -1629,7 +1629,7 @@ fn init_skips_gitignore_prompt_when_stdin_not_a_terminal() {
 }
 
 #[test]
-fn init_wait_holds_until_first_generation_is_ready() {
+fn init_wait_serves_the_current_graph_on_the_first_dead_code_read() {
     let home = TempDir::new().unwrap();
     let project = TempDir::new().unwrap();
     std::fs::create_dir_all(project.path().join("src")).unwrap();
@@ -1642,22 +1642,49 @@ fn init_wait_holds_until_first_generation_is_ready() {
         crate::common::spawn_tracedecay_daemon_logged(home.path(), &daemon_log, |command| {
             command.env("RUST_LOG", "info");
         });
-    let mut command = tracedecay_command(home.path(), project.path());
-    command.args(["init", "--wait"]);
-    let output = run_with_timeout(command, cli_timeout());
-    assert!(
-        output.status.success(),
-        "init --wait should succeed once the first generation is ready\nstdout:\n{}\nstderr:\n{}\ndaemon:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-        std::fs::read_to_string(&daemon_log)
-            .unwrap_or_else(|error| format!("daemon log unavailable: {error}"))
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("first generation ready"),
-        "init --wait must report a ready receipt\nstderr:\n{stderr}"
-    );
+    let init_wait = || {
+        let mut command = tracedecay_command(home.path(), project.path());
+        command.args(["init", "--wait"]);
+        let output = run_with_timeout(command, cli_timeout());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stderr.contains("current graph generation ready"),
+            "init --wait should report graph readiness\nstdout:\n{}\nstderr:\n{stderr}\ndaemon:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            std::fs::read_to_string(&daemon_log)
+                .unwrap_or_else(|error| format!("daemon log unavailable: {error}"))
+        );
+    };
+    let dead_code = || {
+        let mut command = tracedecay_command(home.path(), project.path());
+        command.args([
+            "tool",
+            "dead_code",
+            "--args",
+            r#"{"format":"json","path":"control.ts"}"#,
+            "--json",
+        ]);
+        let output = run_with_timeout(command, cli_timeout());
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .expect("dead_code should print an MCP result envelope");
+        assert!(
+            output.status.success() && envelope["isError"] != true,
+            "dead_code should serve immediately after init --wait: {envelope}"
+        );
+        let payload = envelope
+            .get("structuredContent")
+            .filter(|payload| payload.is_object())
+            .cloned()
+            .unwrap_or_else(|| {
+                serde_json::from_str(envelope["content"][0]["text"].as_str().unwrap()).unwrap()
+            });
+        assert_eq!(payload["freshness"]["state"], "fresh", "{payload}");
+        payload
+    };
+
+    init_wait();
+    let original = dead_code();
+    assert_eq!(original["symbols"], serde_json::json!([]));
 
     let mut status = tracedecay_command(home.path(), project.path());
     status.args(["status", "--json"]);
@@ -1684,6 +1711,24 @@ fn init_wait_holds_until_first_generation_is_ready() {
             .is_some_and(|count| count > 0),
         "init --wait must serve the fixture's indexed symbol\n{payload}"
     );
+
+    std::fs::write(
+        project.path().join("control.ts"),
+        "function disconnectedControl() {}\n\
+         function registeredControl() {}\n\
+         function directControl() {}\n\
+         [1].map(registeredControl); directControl();\n",
+    )
+    .unwrap();
+    init_wait();
+    let edited = dead_code();
+    let names = edited["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| symbol["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["disconnectedControl"], "{edited}");
 }
 
 /// Allocate a short socket path within the caller's private fixture root.

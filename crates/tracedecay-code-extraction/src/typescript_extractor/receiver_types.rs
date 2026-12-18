@@ -321,6 +321,172 @@ fn binding_owner<'t>(
     None
 }
 
+/// What a lexical name denotes at one site, enough to tell an ambient global
+/// (a test framework's `test`) from a value the source declares itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum LexicalBinding {
+    /// No enclosing scope declares a value with this name.
+    Ambient,
+    /// An ESM import binding or a CommonJS `require(...)` initializer.
+    Module,
+    /// A function declaration, including the enclosing function's own name.
+    Function,
+    /// A parameter, local variable, class, or ambiguous declaration.
+    Local,
+}
+
+/// Per-tree memo of classified scope bindings. Entries hold no tree nodes, so
+/// the extraction state can keep it across visits without a tree lifetime.
+#[derive(Default)]
+pub(super) struct LexicalBindingCache {
+    scopes: HashMap<usize, HashMap<String, Option<LexicalBinding>>>,
+    hoisted: HashMap<usize, HashSet<String>>,
+}
+
+pub(super) fn lexical_binding(
+    state: &ExtractionState<'_>,
+    site: TsNode<'_>,
+    name: &str,
+    cache: &mut LexicalBindingCache,
+) -> LexicalBinding {
+    let mut parent = site.parent();
+    while let Some(scope) = parent {
+        if is_scope(scope) {
+            let declared = cache.scopes.entry(scope.id()).or_insert_with(|| {
+                let mut found = HashMap::new();
+                bindings_in_scope(state, scope, scope, &mut found);
+                found
+                    .into_iter()
+                    .map(|(name, binding)| (name, classify_binding(state, binding)))
+                    .collect()
+            });
+            // A type-only declaration never shadows a value; keep looking.
+            if let Some(Some(binding)) = declared.get(name) {
+                return *binding;
+            }
+            let body_scope = is_function(scope)
+                && scope.child_by_field_name("body").is_some_and(|body| {
+                    body.start_byte() <= site.start_byte() && site.end_byte() <= body.end_byte()
+                });
+            if (body_scope || scope.kind() == "program")
+                && cache
+                    .hoisted
+                    .entry(scope.id())
+                    .or_insert_with(|| {
+                        let mut found = HashSet::new();
+                        collect_var_bindings(state, scope, scope, &mut found);
+                        found
+                    })
+                    .contains(name)
+            {
+                return LexicalBinding::Local;
+            }
+        }
+        parent = scope.parent();
+    }
+    LexicalBinding::Ambient
+}
+
+fn classify_binding(
+    state: &ExtractionState<'_>,
+    binding: ScopeBinding<'_>,
+) -> Option<LexicalBinding> {
+    let ScopeBinding::Declared(declaration) = binding else {
+        return Some(LexicalBinding::Local);
+    };
+    Some(match declaration.kind() {
+        "interface_declaration" | "type_alias_declaration" => return None,
+        "function_declaration" | "generator_function_declaration" => LexicalBinding::Function,
+        "import_specifier" | "namespace_import" => LexicalBinding::Module,
+        "identifier"
+            if declaration
+                .parent()
+                .is_some_and(|parent| parent.kind() == "import_clause") =>
+        {
+            LexicalBinding::Module
+        }
+        "variable_declarator"
+            if declaration
+                .child_by_field_name("value")
+                .and_then(|value| super::module_references::module_call(state.source, value))
+                .is_some_and(|(kind, _)| {
+                    kind == super::module_references::TypeScriptModuleReferenceKind::Require
+                }) =>
+        {
+            LexicalBinding::Module
+        }
+        _ => LexicalBinding::Local,
+    })
+}
+
+pub(super) fn module_value_bindings(
+    state: &ExtractionState<'_>,
+    root: TsNode<'_>,
+) -> HashSet<String> {
+    let mut bindings = HashMap::new();
+    bindings_in_scope(state, root, root, &mut bindings);
+    bindings
+        .into_iter()
+        .filter_map(|(name, binding)| {
+            let ScopeBinding::Declared(declaration) = binding else {
+                return None;
+            };
+            matches!(
+                declaration.kind(),
+                "function_declaration"
+                    | "generator_function_declaration"
+                    | "class_declaration"
+                    | "abstract_class_declaration"
+                    | "variable_declarator"
+                    | "import_specifier"
+                    | "namespace_import"
+                    | "identifier"
+            )
+            .then_some(name)
+        })
+        .collect()
+}
+
+pub(super) fn is_indexable_value_binding<'t>(
+    state: &ExtractionState<'_>,
+    site: TsNode<'t>,
+    name: &str,
+    lookup: &mut ReceiverLookup<'t>,
+) -> bool {
+    let module_binding = state.module_value_bindings.contains(name);
+    let mut parent = site.parent();
+    while let Some(scope) = parent {
+        if scope.kind() == "program" {
+            return module_binding;
+        }
+        if is_scope(scope) {
+            if is_function(scope)
+                && scope.child_by_field_name("body").is_some_and(|body| {
+                    body.start_byte() <= site.start_byte() && site.end_byte() <= body.end_byte()
+                })
+                && lookup.has_var_binding(state, scope, name)
+            {
+                return false;
+            }
+            match lookup.binding_in_scope(state, scope, name) {
+                ScopeBinding::Missing => {}
+                // Nested named callbacks have their own symbol. Do not send
+                // a shadowing local name to a same-named module declaration.
+                ScopeBinding::Declared(declaration) => {
+                    return !module_binding
+                        && matches!(
+                            declaration.kind(),
+                            "function_declaration" | "generator_function_declaration"
+                        );
+                }
+                ScopeBinding::Blocked => return false,
+            }
+        }
+        parent = scope.parent();
+    }
+    false
+}
+
 fn collect_writes<'t>(
     state: &ExtractionState<'_>,
     scope: TsNode<'t>,
@@ -726,6 +892,41 @@ mod tests {
                 "doubling receiver names must not rescan the whole scope per name: {small} -> {large}, written={written}",
             );
         }
+    }
+
+    fn framework_call_walk(calls: usize) -> usize {
+        let mut source = String::from("describe('suite', () => {\n");
+        for index in 0..calls {
+            source.push_str(&format!(
+                "  test('case {index}', () => {{ check({index}); }});\n"
+            ));
+        }
+        source.push_str("});\n");
+        SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.set(0));
+        let artifact = TypeScriptExtractor.extract_artifact("suite.test.ts", &source);
+        let visits = SCOPE_LOOKUP_NODE_VISITS.with(|visits| visits.replace(0));
+        assert!(artifact.result.errors.is_empty());
+        assert_eq!(
+            artifact
+                .result
+                .nodes
+                .iter()
+                .filter(|node| node.name.starts_with("case "))
+                .count(),
+            calls,
+        );
+        visits
+    }
+
+    #[test]
+    fn framework_call_binding_walks_grow_with_source_size() {
+        let small = framework_call_walk(128);
+        let large = framework_call_walk(256);
+        assert!(small > 0);
+        assert!(
+            large <= small * 3,
+            "doubling test calls must not rescan their shared suite scope per call: {small} -> {large}",
+        );
     }
 
     #[test]

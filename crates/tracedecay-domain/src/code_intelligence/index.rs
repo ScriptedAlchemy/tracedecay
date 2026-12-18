@@ -297,6 +297,7 @@ pub enum RelationEdgeKindV1 {
     Annotates,
     Returns,
     Receives,
+    ValueUse,
 }
 
 impl RelationEdgeKindV1 {
@@ -313,6 +314,7 @@ impl RelationEdgeKindV1 {
             Self::Annotates => "annotates",
             Self::Returns => "returns",
             Self::Receives => "receives",
+            Self::ValueUse => "value_use",
         }
     }
 }
@@ -569,6 +571,7 @@ mod tests {
             (RelationEdgeKindV1::Annotates, "annotates"),
             (RelationEdgeKindV1::Returns, "returns"),
             (RelationEdgeKindV1::Receives, "receives"),
+            (RelationEdgeKindV1::ValueUse, "value_use"),
         ] {
             assert_eq!(
                 serde_json::to_value(kind).expect("serialize"),

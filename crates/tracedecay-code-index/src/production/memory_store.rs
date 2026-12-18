@@ -47,6 +47,31 @@ impl MemorySealedPublicationStoreV1 {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Seed a private publication store with the active generation of one
+    /// scope. Its immutable manifest and charged packs are shared. The fork
+    /// starts with one generation and commits independently of the source.
+    pub fn fork_active(&self, scope: &CodeIndexGenerationScopeV1) -> Option<Self> {
+        let state = self.state();
+        let (generation, manifest, payloads) = state.active.get(scope)?.clone();
+        let segments = payloads
+            .packs
+            .keys()
+            .cloned()
+            .map(|digest| (digest, Arc::clone(&payloads)))
+            .collect();
+        Some(Self {
+            state: Arc::new(Mutex::new(MemorySealedStateV1 {
+                segments,
+                active: BTreeMap::from([(
+                    scope.clone(),
+                    (generation.clone(), Arc::clone(&manifest), payloads),
+                )]),
+                manifests: HashMap::from([(generation, manifest)]),
+                ..MemorySealedStateV1::default()
+            })),
+        })
+    }
+
     /// A reader over every physical payload pack this store holds.
     pub fn pack_reader(&self) -> Arc<SealedSegmentReaderV1> {
         let state = Arc::clone(&self.state);

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 /// Tree-sitter based Python source code extractor.
 ///
 /// Parses Python source files and emits nodes and edges for the code graph.
@@ -20,6 +20,22 @@ use crate::types::{
 /// Extracts code graph nodes and edges from Python source files using tree-sitter.
 pub struct PythonExtractor;
 
+/// A function binds its locals for the whole body, but a definition is
+/// available as a value only after its defaults and decorators execute.
+/// Class suites bind in statement order and are not closure scopes.
+#[derive(Default)]
+struct Scope {
+    locals: HashSet<String>,
+    definitions: HashMap<String, String>,
+    class: Option<ClassScope>,
+}
+
+struct ClassScope {
+    path: String,
+    members: HashSet<String>,
+    imported_base: Option<String>,
+}
+
 /// Internal state used during AST traversal.
 ///
 /// Borrows the caller's source for the lifetime of the walk: copying the
@@ -36,8 +52,9 @@ struct ExtractionState<'s> {
     file_path: String,
     source: &'s [u8],
     timestamp: u64,
-    /// Depth of class nesting. > 0 means we are inside a class.
-    class_depth: usize,
+    scopes: Vec<Scope>,
+    module_imports: HashSet<String>,
+    local_calls: Vec<UnresolvedRef>,
 }
 
 impl<'s> ExtractionState<'s> {
@@ -53,7 +70,9 @@ impl<'s> ExtractionState<'s> {
             file_path: file_path.to_string(),
             source: source.as_bytes(),
             timestamp,
-            class_depth: 0,
+            scopes: Vec::new(),
+            module_imports: HashSet::new(),
+            local_calls: Vec::new(),
         }
     }
 
@@ -68,6 +87,41 @@ impl<'s> ExtractionState<'s> {
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>()
             .join("::")
+    }
+
+    fn in_class(&self) -> bool {
+        self.scopes
+            .last()
+            .is_some_and(|scope| scope.class.is_some())
+    }
+
+    fn relative_name(&self, name: &str) -> String {
+        self.node_stack
+            .iter()
+            .skip(1)
+            .map(|(part, _)| part.as_str())
+            .chain(std::iter::once(name))
+            .collect::<Vec<_>>()
+            .join("::")
+    }
+
+    fn bind_definition(&mut self, name: &str) {
+        let qualified = self.relative_name(name);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.locals.insert(name.to_owned());
+            scope.definitions.insert(name.to_owned(), qualified);
+        }
+    }
+
+    fn binding(&self, name: &str) -> Option<&Scope> {
+        self.scopes
+            .iter()
+            .rev()
+            .enumerate()
+            .find_map(|(depth, scope)| {
+                ((depth == 0 || scope.class.is_none()) && scope.locals.contains(name))
+                    .then_some(scope)
+            })
     }
 
     /// Returns the current parent node ID, or None if at file root level.
@@ -104,12 +158,48 @@ impl PythonExtractor {
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
             Self::visit_node(&mut state, child);
+            let first_import = state.imports.len();
             Self::collect_import_evidence(&mut state, child);
+            if child.kind() == "import_from_statement" {
+                for row in &state.imports[first_import..] {
+                    if let Some(local) = &row.local_name {
+                        state.module_imports.insert(local.clone());
+                    }
+                }
+            } else if !state.module_imports.is_empty() {
+                let mut rebound = HashSet::new();
+                Self::local_binding_names(&state, child, &mut rebound);
+                for name in rebound {
+                    state.module_imports.remove(&name);
+                }
+            }
             Self::visit_module_scope_calls(&mut state, &file_node_id, child);
         });
 
         state.node_stack.pop();
 
+        // Retain dynamic calls for diagnostics, but never let a local parameter
+        // or reassigned name bind to an unrelated declaration or import.
+        if !state.local_calls.is_empty() {
+            let names = state
+                .nodes
+                .iter()
+                .filter(|node| matches!(node.kind, NodeKind::Function | NodeKind::Class))
+                .map(|node| node.name.as_str())
+                .chain(
+                    state
+                        .imports
+                        .iter()
+                        .filter_map(|row| row.local_name.as_deref()),
+                )
+                .collect::<HashSet<_>>();
+            state.unresolved_refs.extend(
+                state
+                    .local_calls
+                    .drain(..)
+                    .filter(|reference| !names.contains(reference.reference_name.as_str())),
+            );
+        }
         let imports = std::mem::take(&mut state.imports);
         crate::parsed_extraction::ParsedExtractionArtifactV1::complete(
             ExtractionArtifactV1::with_imports(Self::build_result(state, start), imports),
@@ -214,20 +304,6 @@ impl PythonExtractor {
         }
     }
 
-    /// Visit all children of a node.
-    fn visit_children(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
-        let mut cursor = node.walk();
-        if cursor.goto_first_child() {
-            loop {
-                let child = cursor.node();
-                Self::visit_node(state, child);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
-        }
-    }
-
     /// Visit a single AST node, dispatching on its type.
     fn visit_node(state: &mut ExtractionState<'_>, node: TsNode<'_>) {
         match node.kind() {
@@ -239,7 +315,7 @@ impl PythonExtractor {
             "decorated_definition" => Self::visit_decorated_definition(state, node),
             "import_statement" => Self::visit_import(state, node),
             "import_from_statement" => Self::visit_import_from(state, node),
-            "expression_statement" if state.class_depth == 0 => {
+            "expression_statement" if state.scopes.is_empty() => {
                 // Check for module-level assignments that look like constants.
                 let mut cursor = node.walk();
                 if cursor.goto_first_child() {
@@ -304,20 +380,24 @@ impl PythonExtractor {
         })
     }
 
-    /// Extract a function definition. If inside a class (`class_depth` > 0), it becomes a Method.
+    /// Only definitions in a class suite are methods, including decorated methods.
     fn visit_function(state: &mut ExtractionState<'_>, node: TsNode<'_>, is_async: bool) {
         let name = find_direct_child_by_kind(node, "identifier").map_or_else(
             || "<anonymous>".to_string(),
             |n| state.node_text(n).to_string(),
         );
 
-        let in_class = state.class_depth > 0;
+        let in_class = state.in_class();
         let kind = if in_class {
             NodeKind::Method
         } else {
             NodeKind::Function
         };
-        let visibility = Self::python_visibility(&name);
+        let visibility = if !in_class && !state.scopes.is_empty() {
+            Visibility::Private
+        } else {
+            Self::python_visibility(&name)
+        };
         let signature = Some(Self::extract_function_signature(state, node));
         let docstring = Self::extract_docstring(state, node);
         let start_line = node.start_position().row as u32;
@@ -365,9 +445,7 @@ impl PythonExtractor {
             });
         }
 
-        // The body, and default values (`timeout=default_timeout()`), which
-        // run when the definition does.
-        Self::extract_call_sites(state, node, &id);
+        Self::extract_callable(state, node, &id, Some(name), false);
     }
 
     /// Extract a class definition.
@@ -436,24 +514,50 @@ impl PythonExtractor {
             Self::extract_call_sites(state, arguments, &id);
         }
 
+        let path = state.relative_name(&name);
         state.node_stack.push((name.clone(), id.clone()));
-        state.class_depth += 1;
-        if let Some(body) = find_direct_child_by_kind(node, "block") {
-            Self::visit_children(state, body);
-            // Class-body statements (`rows = field(default_factory=list)`)
-            // run when the class is defined; the class owns their calls.
+        if let Some(body) = node.child_by_field_name("body") {
+            let mut members = HashSet::new();
+            Self::local_binding_names(state, body, &mut members);
+            let imported_base = Self::imported_base(state, node);
+            state.scopes.push(Scope {
+                class: Some(ClassScope {
+                    path,
+                    members,
+                    imported_base,
+                }),
+                ..Scope::default()
+            });
             let mut cursor = body.walk();
             for statement in body.named_children(&mut cursor) {
-                if !matches!(
-                    statement.kind(),
-                    "function_definition" | "class_definition" | "decorated_definition"
-                ) {
-                    Self::extract_call_sites(state, statement, &id);
+                match statement.kind() {
+                    "function_definition"
+                    | "class_definition"
+                    | "decorated_definition"
+                    | "import_statement"
+                    | "import_from_statement" => Self::visit_node(state, statement),
+                    _ => Self::extract_call_sites(state, statement, &id),
                 }
             }
+            state.scopes.pop();
         }
-        state.class_depth -= 1;
         state.node_stack.pop();
+        state.bind_definition(&name);
+    }
+
+    // A single named base imported from another module can be looked up by
+    // the module resolver. Do not choose a base in a multiple-inheritance MRO.
+    fn imported_base(state: &ExtractionState<'_>, class: TsNode<'_>) -> Option<String> {
+        let bases = class.child_by_field_name("superclasses")?;
+        let base = bases.named_child(0)?;
+        if bases.named_child_count() != 1
+            || base.kind() != "identifier"
+            || state.node_stack.len() != 2
+        {
+            return None;
+        }
+        let name = state.node_text(base);
+        state.module_imports.contains(name).then(|| name.to_owned())
     }
 
     /// Extract a decorated definition (decorator + function or class).
@@ -475,7 +579,7 @@ impl PythonExtractor {
             let kind = match inner.kind() {
                 "class_definition" => NodeKind::Class,
                 _ => {
-                    if state.class_depth > 0 {
+                    if state.in_class() {
                         NodeKind::Method
                     } else {
                         NodeKind::Function
@@ -537,6 +641,27 @@ impl PythonExtractor {
                     if let Some(target_id) = inner_id.clone() {
                         // `@app.route("/")` is called to wrap the definition.
                         Self::extract_call_sites(state, child, &target_id);
+                        // Applying a decorator passes the definition as a value.
+                        // Decorator nodes themselves aren't published symbols.
+                        // Preserve the executable site without inventing a call
+                        // to the decorated function.
+                        if let Some(parent) = state.parent_node_id() {
+                            let (site, contains) = crate::common::module_scope_init_block(
+                                &state.file_path,
+                                state.source,
+                                parent,
+                                child,
+                                state.timestamp,
+                            );
+                            state.edges.push(contains);
+                            state.edges.push(Edge {
+                                source: site.id.clone(),
+                                target: target_id.clone(),
+                                kind: EdgeKind::ValueUse,
+                                line: Some(start_line),
+                            });
+                            state.nodes.push(site);
+                        }
                         state.edges.push(Edge {
                             source: dec_id,
                             target: target_id,
@@ -950,12 +1075,8 @@ impl PythonExtractor {
         false
     }
 
-    /// Recursively find call nodes inside a given node and create unresolved
-    /// Calls references. A nested `def` or `class` inside a function body is
-    /// not a graph symbol, so calls in it (a decorator's `wrapper`, a closure)
-    /// belong to the enclosing function, as lambda calls do.
     fn extract_call_sites(state: &mut ExtractionState<'_>, node: TsNode<'_>, fn_node_id: &str) {
-        Self::extract_scoped_calls(state, node, fn_node_id, &HashSet::new());
+        Self::extract_scoped_calls(state, node, fn_node_id, false);
     }
 
     fn binding_names(state: &ExtractionState<'_>, node: TsNode<'_>, names: &mut HashSet<String>) {
@@ -1018,58 +1139,216 @@ impl PythonExtractor {
         }
     }
 
+    fn extract_callable(
+        state: &mut ExtractionState<'_>,
+        node: TsNode<'_>,
+        owner: &str,
+        name: Option<String>,
+        instance_body: bool,
+    ) {
+        let body = node.child_by_field_name("body");
+        // Defaults and annotations use the enclosing bindings.
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if Some(child) != body {
+                Self::extract_scoped_calls(state, child, owner, instance_body);
+            }
+        }
+        let Some(body) = body else { return };
+        let mut scope = Scope::default();
+        Self::local_binding_names(state, body, &mut scope.locals);
+        let mut method = false;
+        if let Some(parameters) = node.child_by_field_name("parameters") {
+            method = state.in_class()
+                && name.is_some()
+                && node
+                    .parent()
+                    .and_then(|block| block.parent())
+                    .is_some_and(|parent| parent.kind() == "class_definition")
+                && !scope.locals.contains("self")
+                && parameters
+                    .named_child(0)
+                    .is_some_and(|first| state.node_text(first) == "self");
+            Self::binding_names(state, parameters, &mut scope.locals);
+        }
+        if let Some(name) = &name {
+            state.bind_definition(name);
+            state.node_stack.push((name.clone(), owner.to_owned()));
+        }
+        state.scopes.push(scope);
+        Self::extract_scoped_calls(state, body, owner, method);
+        state.scopes.pop();
+        if name.is_some() {
+            state.node_stack.pop();
+        }
+    }
+
     fn extract_scoped_calls(
         state: &mut ExtractionState<'_>,
         node: TsNode<'_>,
         owner: &str,
-        inherited: &HashSet<String>,
+        instance_body: bool,
     ) {
-        if matches!(node.kind(), "function_definition" | "lambda") {
-            let body = node.child_by_field_name("body");
-            // Defaults run in the enclosing scope, not the new callable's scope.
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                if Some(child) != body {
-                    Self::extract_scoped_calls(state, child, owner, inherited);
-                }
+        match node.kind() {
+            "function_definition" | "class_definition" | "decorated_definition" => {
+                Self::visit_node(state, node);
+                return;
             }
-            if let Some(body) = body {
-                let mut bound = inherited.clone();
-                if let Some(parameters) = node.child_by_field_name("parameters") {
-                    Self::binding_names(state, parameters, &mut bound);
-                }
-                Self::local_binding_names(state, body, &mut bound);
-                Self::extract_scoped_calls(state, body, owner, &bound);
+            "lambda" => {
+                Self::extract_callable(state, node, owner, None, instance_body);
+                return;
             }
-            return;
+            _ => {}
         }
         if node.kind() == "call"
-            && let Some(callee) = node.named_child(0)
+            && let Some(callee) = node.child_by_field_name("function")
         {
-            let name = state.node_text(callee).to_owned();
-            if !name.split('.').next().is_some_and(|head| {
-                inherited.contains(head)
-                    && state
-                        .imports
-                        .iter()
-                        .any(|import| import.local_name.as_deref() == Some(head))
-            }) {
-                state.unresolved_refs.push(UnresolvedRef {
+            let direct = Self::instance_member(state, callee, instance_body);
+            let raw = state.node_text(callee);
+            let head = raw.split('.').next().unwrap_or(raw);
+            let binding = state.binding(head);
+            let local = binding.and_then(|scope| scope.definitions.get(raw));
+            if direct.is_some()
+                || local.is_some()
+                || binding.is_none()
+                || !state
+                    .imports
+                    .iter()
+                    .any(|row| row.local_name.as_deref() == Some(head))
+            {
+                let dynamic = callee.kind() == "identifier" && binding.is_some() && local.is_none();
+                let (name, site) = direct
+                    .unwrap_or_else(|| (local.cloned().unwrap_or_else(|| raw.to_owned()), callee));
+                let calls = if dynamic {
+                    &mut state.local_calls
+                } else {
+                    &mut state.unresolved_refs
+                };
+                calls.push(UnresolvedRef {
                     from_node_id: owner.to_owned(),
                     reference_name: name,
                     reference_kind: EdgeKind::Calls,
-                    line: node.start_position().row as u32,
-                    column: node.start_position().column as u32,
+                    line: site.start_position().row as u32,
+                    column: site.start_position().column as u32,
                     file_path: state.file_path.clone(),
                     unmodeled_import: None,
                     argument_count: None,
                 });
             }
         }
+        Self::record_value_use(state, node, owner, instance_body);
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            Self::extract_scoped_calls(state, child, owner, inherited);
+            Self::extract_scoped_calls(state, child, owner, instance_body);
         }
+        // Assignment evaluates the RHS before replacing any binding, including
+        // for a chain like `clear = pop = update = _fail`.
+        let target = match node.kind() {
+            "assignment" | "augmented_assignment" => node.child_by_field_name("left"),
+            "named_expression" => node.child_by_field_name("name"),
+            "delete_statement" => node.named_child(0),
+            _ => None,
+        };
+        if let Some(target) = target
+            && !state.scopes.is_empty()
+        {
+            let mut names = HashSet::new();
+            Self::binding_names(state, target, &mut names);
+            if let Some(scope) = state.scopes.last_mut() {
+                for name in names {
+                    scope.definitions.remove(&name);
+                    scope.locals.insert(name);
+                }
+            }
+        }
+    }
+
+    // A direct receiver has a class-scoped lookup key. Keep the actual token
+    // for citations, and leave arbitrary chains like self.child.run unbound.
+    fn instance_member<'a>(
+        state: &ExtractionState<'_>,
+        value: TsNode<'a>,
+        instance_body: bool,
+    ) -> Option<(String, TsNode<'a>)> {
+        if !instance_body
+            || value.kind() != "attribute"
+            || value.has_error()
+            || state.node_text(value.child_by_field_name("object")?) != "self"
+        {
+            return None;
+        }
+        let token = value.child_by_field_name("attribute")?;
+        let member = state.node_text(token);
+        let class = state.scopes.iter().rev().nth(1)?.class.as_ref()?;
+        if !class.members.contains(member)
+            && let Some(base) = &class.imported_base
+        {
+            return Some((format!("{base}.{member}"), token));
+        }
+        Some((format!("{}::{member}", class.path), token))
+    }
+
+    fn record_value_use(
+        state: &mut ExtractionState<'_>,
+        value: TsNode<'_>,
+        owner: &str,
+        instance_body: bool,
+    ) {
+        if !matches!(value.kind(), "identifier" | "attribute") || value.has_error() {
+            return;
+        }
+        let Some(parent) = value.parent() else { return };
+        let used_as_value = match parent.kind() {
+            "argument_list"
+            | "list"
+            | "tuple"
+            | "set"
+            | "return_statement"
+            | "parenthesized_expression"
+            | "decorator" => true,
+            "conditional_expression" => parent.named_child(1) != Some(value),
+            "assignment" => parent.child_by_field_name("right") == Some(value),
+            "keyword_argument" | "pair" | "default_parameter" | "typed_default_parameter" => {
+                parent.child_by_field_name("value") == Some(value)
+            }
+            "lambda" => parent.child_by_field_name("body") == Some(value),
+            _ => false,
+        };
+        if !used_as_value {
+            return;
+        }
+        let name = state.node_text(value);
+        let head = name.split('.').next().unwrap_or(name);
+        let receiver = Self::instance_member(state, value, instance_body);
+        let reference_name = if let Some((qualified, _)) = receiver {
+            qualified
+        } else if let Some(scope) = state.binding(head) {
+            let Some(local) = scope.definitions.get(name) else {
+                return;
+            };
+            local.clone()
+        } else {
+            name.to_owned()
+        };
+        let token = if value.kind() == "attribute" {
+            let Some(attribute) = value.child_by_field_name("attribute") else {
+                return;
+            };
+            attribute
+        } else {
+            value
+        };
+        let position = token.start_position();
+        state.unresolved_refs.push(UnresolvedRef {
+            from_node_id: owner.to_owned(),
+            reference_name,
+            reference_kind: EdgeKind::ValueUse,
+            line: position.row as u32,
+            column: position.column as u32,
+            file_path: state.file_path.clone(),
+            unmodeled_import: None,
+            argument_count: None,
+        });
     }
 
     /// Determine Python visibility:

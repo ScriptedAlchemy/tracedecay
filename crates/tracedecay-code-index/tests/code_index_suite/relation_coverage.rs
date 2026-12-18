@@ -587,6 +587,135 @@ fn a_same_file_call_with_two_candidates_makes_both_callers_partial() {
 }
 
 #[test]
+fn python_scoped_callbacks_and_inherited_methods_keep_token_evidence() {
+    let source = r#"from .base import Application as Base
+class Web(Base):
+    def dispatch(self): return self._find_error_handler()
+class Hooks:
+    def _fail(self): pass
+    clear = pop = _fail
+    del _fail
+def sort(rows):
+    def sort_key(item): return item
+    return sorted(rows, key=sort_key)
+def unrelated(): return sort_key()
+"#;
+    let graph = sealed_graph_of(&[
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/base.py",
+            "class Application:\n    def _find_error_handler(self): pass\n",
+        ),
+        ("pkg/web.py", source),
+    ]);
+    for (owner, target, token, kind) in [
+        (
+            "Web::dispatch",
+            "pkg/base.py::Application::_find_error_handler",
+            "_find_error_handler",
+            RelationEdgeKindV1::Calls,
+        ),
+        (
+            "Hooks",
+            "pkg/web.py::Hooks::_fail",
+            "_fail",
+            RelationEdgeKindV1::ValueUse,
+        ),
+        (
+            "sort",
+            "pkg/web.py::sort::sort_key",
+            "sort_key",
+            RelationEdgeKindV1::ValueUse,
+        ),
+    ] {
+        let target_id = graph.symbol(target);
+        let owner_id = graph.symbol(&format!("pkg/web.py::{owner}"));
+        let edges: Vec<_> = graph
+            .generation
+            .edges()
+            .iter()
+            .filter(|edge| edge.to_occurrence == target_id && edge.kind == kind)
+            .collect();
+        assert_eq!(edges.len(), 1, "{target}");
+        assert_eq!(edges[0].from_occurrence, owner_id);
+        let span = edges[0].evidence_span;
+        assert_eq!(
+            &source[span.start_byte as usize..span.end_byte as usize],
+            token
+        );
+        if kind == RelationEdgeKindV1::ValueUse {
+            assert!(graph.callers(target).is_empty());
+        }
+    }
+}
+
+#[test]
+fn python_self_dispatch_marks_only_related_overrides_as_possible_values() {
+    let source = r#"class Parameter:
+    def parse(self): return self._parse_decls()
+    def _parse_decls(self): pass
+class Option(Parameter):
+    def _parse_decls(self): pass
+class Argument(Parameter):
+    def _parse_decls(self): pass
+class Range:
+    def convert(self): return self._clamp(1) or self._clamp(2)
+    def _clamp(self, n): pass
+class IntRange(Range, int):
+    def _clamp(self, n): pass
+class FloatRange(Range, float):
+    def _clamp(self, n): pass
+class Server:
+    def run(self): return self._create_socket_and_bind()
+    def _create_socket_and_bind(self): pass
+class SecureServer(Server):
+    def _create_socket_and_bind(self): pass
+class Unrelated:
+    def _create_socket_and_bind(self): pass
+class Idle:
+    def _clamp(self, n): pass
+class IdleChild(Idle):
+    def _clamp(self, n): pass
+"#;
+    let graph = sealed_graph_of(&[("api.py", source)]);
+    for (owner, target, count) in [
+        ("Parameter::parse", "Option::_parse_decls", 1),
+        ("Parameter::parse", "Argument::_parse_decls", 1),
+        ("Range::convert", "IntRange::_clamp", 2),
+        ("Range::convert", "FloatRange::_clamp", 2),
+        ("Server::run", "SecureServer::_create_socket_and_bind", 1),
+        ("Server::run", "Unrelated::_create_socket_and_bind", 0),
+        ("Range::convert", "IdleChild::_clamp", 0),
+    ] {
+        let qualified = format!("api.py::{target}");
+        let target_id = graph.symbol(&qualified);
+        let owner_id = graph.symbol(&format!("api.py::{owner}"));
+        let candidates: Vec<_> = graph
+            .generation
+            .edges()
+            .iter()
+            .filter(|edge| {
+                edge.to_occurrence == target_id && edge.kind == RelationEdgeKindV1::ValueUse
+            })
+            .collect();
+        assert_eq!(candidates.len(), count, "{target}");
+        for edge in candidates {
+            assert_eq!(edge.from_occurrence, owner_id);
+            assert_eq!(
+                edge.authority,
+                tracedecay_domain::EdgeAuthorityV1::HeuristicCandidate
+            );
+            let span = edge.evidence_span;
+            assert_eq!(
+                &source[span.start_byte as usize..span.end_byte as usize],
+                target.rsplit("::").next().unwrap()
+            );
+        }
+        assert!(graph.callers(&qualified).is_empty());
+    }
+}
+
+#[test]
 fn a_same_file_python_call_with_two_candidates_makes_its_callees_partial() {
     let graph = sealed_graph_of(&[(
         "py/units.py",
@@ -703,6 +832,64 @@ fn rust_reexport_graph() -> SealedGraph {
 }
 
 #[test]
+fn rust_function_local_impl_calls_are_attributed_without_bare_method_matching() {
+    let graph = sealed_graph_of(&[(
+        "src/lib.rs",
+        "fn helper() {}\nfn outer() { struct Adapter; impl Adapter { fn relay(&self) { helper(); } } }\nfn ignored() { relay(); }",
+    )]);
+    assert_eq!(
+        graph.callers("src/lib.rs::helper"),
+        ["src/lib.rs::outer::Adapter::relay"]
+    );
+    assert!(
+        graph
+            .callers("src/lib.rs::outer::Adapter::relay")
+            .is_empty()
+    );
+}
+
+#[test]
+fn rust_impl_macro_member_binds_as_a_scoped_value_use() {
+    let graph = sealed_graph_of(&[(
+        "src/de.rs",
+        "macro_rules! delegate { ($entry:ident, $member:ident) => { fn $entry(self) { self.$member(); } }; }
+struct Reader<T>(T);
+impl<T> Reader<T> { fn decode(&self) {} }
+trait Decode {}
+impl<T> Decode for &mut Reader<T> { delegate!(read, decode); }
+fn decode() {}
+",
+    )]);
+    let method_name = "src/de.rs::Reader<T>::decode";
+    let sources = |target| {
+        graph
+            .reader
+            .callers(
+                &[graph.symbol(target)],
+                &[RelationEdgeKindV1::ValueUse],
+                100,
+                Arc::new(NeverCancelled),
+            )
+            .expect("value uses")
+            .into_iter()
+            .flatten()
+            .map(|edge| {
+                edge.neighbor
+                    .metadata
+                    .expect("macro invocation metadata")
+                    .qualified_name
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sources(method_name),
+        ["src/de.rs::<&mut Reader<T> as Decode>::delegate!"]
+    );
+    assert!(sources("src/de.rs::decode").is_empty());
+    assert!(graph.callers(method_name).is_empty());
+}
+
+#[test]
 fn rust_reexports_preserve_import_sites_and_real_calls() {
     let graph = rust_reexport_graph();
 
@@ -719,6 +906,42 @@ fn rust_reexports_preserve_import_sites_and_real_calls() {
         ],
         "raw adjacency retains module-owned re-export sites for dependencies and rename"
     );
+}
+
+#[test]
+fn rust_binary_with_explicit_path_binds_crate_reexport_aliases() {
+    let graph = sealed_graph_of(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"runner\"\n[[bin]]\nname = \"runner\"\npath = \"tools/core/main.rs\"\n",
+        ),
+        (
+            "tools/core/main.rs",
+            "mod flags;\nfn run() { flags::long_help(); flags::long_version(); }",
+        ),
+        (
+            "tools/core/flags/mod.rs",
+            "mod help; mod version;\npub(crate) use crate::flags::{help::generate as long_help, version::generate as long_version};\nuse crate::flags::help::unused;",
+        ),
+        (
+            "tools/core/flags/help.rs",
+            "pub(crate) fn generate() {}\npub(crate) fn unused() {}",
+        ),
+        ("tools/core/flags/version.rs", "pub(crate) fn generate() {}"),
+        (
+            "other/core/main.rs",
+            "mod flags;\nfn lookalike() { flags::long_help(); }",
+        ),
+        ("other/core/flags/mod.rs", "pub(crate) fn long_help() {}"),
+    ]);
+
+    for target in [
+        "tools/core/flags/help.rs::generate",
+        "tools/core/flags/version.rs::generate",
+    ] {
+        assert_eq!(graph.callers(target), ["tools/core/main.rs::run"]);
+    }
+    assert!(graph.callers("tools/core/flags/help.rs::unused").is_empty());
 }
 
 #[test]
@@ -823,4 +1046,252 @@ fn rust_caller_keys_preserve_physical_truncation_when_import_owners_are_hidden()
     );
     assert_eq!(receipt.point_reads.graph_staging, 0);
     assert_eq!(receipt.catalog_symbols, 1);
+}
+
+#[test]
+fn callable_value_uses_preserve_source_tokens_and_are_not_callers() {
+    let sources = [
+        (
+            "handlers.ts",
+            "export function write() {}\nexport function spare() {}\n",
+        ),
+        (
+            "map.tsx",
+            "import * as handlers from './handlers';\nimport { spare } from './handlers';\nfunction Card() { return null; }\nexport function mount() { return <Card onClick={handlers.write} />; }\n// spare\n",
+        ),
+        (
+            "options.py",
+            "def _parse(value): return value\ndef _spare(value): return value\n",
+        ),
+        (
+            "setup.py",
+            "from options import _parse as convert, _spare\nregister(type=convert)\n# register(type=_spare)\n",
+        ),
+        (
+            "src/lib.rs",
+            "mod handlers;\nuse crate::handlers::{write as write_one, spare};\nfn main() { [1].into_iter().map(write_one).count(); }\n// spare\n",
+        ),
+        (
+            "src/handlers.rs",
+            "pub fn write(n: i32) -> i32 { n }\npub fn spare(n: i32) -> i32 { n }\n",
+        ),
+    ];
+    let graph = sealed_graph_of(&sources);
+    for (file, target, token) in [
+        ("map.tsx", "handlers.ts::write", "write"),
+        ("setup.py", "options.py::_parse", "convert"),
+        ("src/lib.rs", "src/handlers.rs::write", "write_one"),
+    ] {
+        let occurrence = graph.symbol(target);
+        let edges = graph
+            .generation
+            .edges()
+            .iter()
+            .filter(|edge| {
+                edge.to_occurrence == occurrence && edge.kind == RelationEdgeKindV1::ValueUse
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), 1, "{target}: {edges:?}");
+        let input = sources.iter().find(|(path, _)| *path == file).unwrap().1;
+        let cite = edges[0].evidence_span;
+        assert_eq!(
+            &input[cite.start_byte as usize..cite.end_byte as usize],
+            token
+        );
+        let callers = graph
+            .reader
+            .callers(
+                &[occurrence],
+                &[RelationEdgeKindV1::Calls],
+                32,
+                Arc::new(NeverCancelled),
+            )
+            .expect("sealed caller adjacency");
+        assert!(callers[0].is_empty(), "{target}: {callers:?}");
+        assert!(!graph.callers_partial(target), "{target}");
+    }
+    assert_eq!(graph.callers("map.tsx::Card"), ["map.tsx::mount"]);
+    for unused in [
+        "handlers.ts::spare",
+        "options.py::_spare",
+        "src/handlers.rs::spare",
+    ] {
+        let occurrence = graph.symbol(unused);
+        assert!(
+            graph.generation.edges().iter().all(|edge| {
+                edge.to_occurrence != occurrence || edge.kind != RelationEdgeKindV1::ValueUse
+            }),
+            "{unused}"
+        );
+    }
+    let candidates = graph
+        .reader
+        .unreferenced_symbols(
+            None,
+            100,
+            100,
+            &|metadata, _| metadata.simple_name == "spare" || metadata.simple_name == "_spare",
+            Arc::new(NeverCancelled),
+        )
+        .expect("import-only targets remain candidates");
+    assert_eq!(candidates.len(), 3, "{candidates:?}");
+}
+
+#[test]
+fn swift_cross_file_names_are_candidates_only_within_a_single_target() {
+    let graph = sealed_graph_of(&[
+        (
+            "Sources/Kit/Helpers/A.swift",
+            "internal func encodeVisible() {}\nprivate func hiddenHelper() {}\nfunc duplicateHelper() {}",
+        ),
+        ("Sources/Kit/Helpers/B.swift", "func duplicateHelper() {}"),
+        (
+            "Sources/Kit/Core/Main.swift",
+            "func launch() { encodeVisible(); hiddenHelper(); duplicateHelper(); otherModuleHelper() }",
+        ),
+        (
+            "Sources/Other/A.swift",
+            "internal func otherModuleHelper() {}",
+        ),
+    ]);
+    let target = "Sources/Kit/Helpers/A.swift::encodeVisible";
+    assert_eq!(
+        graph.callers(target),
+        ["Sources/Kit/Core/Main.swift::launch"]
+    );
+    let id = graph.symbol(target);
+    assert!(
+        graph
+            .generation
+            .edges()
+            .iter()
+            .any(|edge| edge.to_occurrence == id
+                && edge.kind == RelationEdgeKindV1::Calls
+                && edge.authority == tracedecay_domain::EdgeAuthorityV1::NameResolved)
+    );
+    assert!(
+        graph
+            .callers("Sources/Kit/Helpers/A.swift::hiddenHelper")
+            .is_empty()
+    );
+    assert!(
+        graph
+            .callers("Sources/Other/A.swift::otherModuleHelper")
+            .is_empty()
+    );
+    for name in ["A", "B"] {
+        let target = format!("Sources/Kit/Helpers/{name}.swift::duplicateHelper");
+        assert!(graph.callers(&target).is_empty());
+        assert!(graph.callers_partial(&target));
+    }
+}
+
+#[test]
+fn framework_route_exports_are_implicit_entrypoints_without_synthetic_calls() {
+    let graph = sealed_graph_of(&[
+        (
+            "rsbuild/src/routes.ts",
+            "import { route } from '@react-router/dev/routes'; export default [route('products/:id', 'routes/item.tsx')];",
+        ),
+        (
+            "rsbuild/src/routes/item.tsx",
+            "export default function Item() {}\nexport async function clientLoader() {}\nfunction privateHelper() {}\nexport function publicHelper() {}",
+        ),
+        (
+            "vite/app/routes.ts",
+            "import { index } from '@react-router/dev/routes'; export default [index('routes/home.tsx')];",
+        ),
+        (
+            "vite/app/routes/home.tsx",
+            "function Home() {}\nexport default Home;\nfunction load() {}\nexport { load as loader };\nexport function action() {}\nfunction meta() {}",
+        ),
+        (
+            "vite/app/root.tsx",
+            "export default function App() {}\nexport function Layout() {}\nexport function ErrorBoundary() {}",
+        ),
+        (
+            "plain/routes/item.tsx",
+            "export default function Unregistered() {}\nexport function loader() {}",
+        ),
+        (
+            "next/src/app/product/[id]/page.tsx",
+            "export default function Product() {}\nexport function generateMetadata() {}\nfunction localHelper() {}",
+        ),
+        (
+            "next/src/app/api/revalidate/route.ts",
+            "export async function POST() {}\nexport function unrelated() {}",
+        ),
+        (
+            "next/pages/[slug].tsx",
+            "export default function Page() {}\nexport function getServerSideProps() {}",
+        ),
+        (
+            "next/src/app/private-helper.ts",
+            "export function generateMetadata() {}",
+        ),
+    ]);
+    let dead = graph
+        .reader
+        .unreferenced_symbols(
+            None,
+            100,
+            1000,
+            &|metadata, _| metadata.kind == "function",
+            Arc::new(NeverCancelled),
+        )
+        .expect("scan public and private declarations");
+    let names = dead
+        .iter()
+        .map(|row| row.metadata.as_ref().unwrap().simple_name.as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        names,
+        BTreeSet::from([
+            "privateHelper",
+            "publicHelper",
+            "meta",
+            "Unregistered",
+            "loader",
+            "localHelper",
+            "unrelated",
+            "generateMetadata"
+        ])
+    );
+    for target in [
+        "rsbuild/src/routes/item.tsx::Item",
+        "vite/app/routes/home.tsx::load",
+        "next/src/app/api/revalidate/route.ts::POST",
+    ] {
+        assert!(graph.callers(target).is_empty());
+    }
+}
+
+#[test]
+fn go_package_callbacks_bind_across_files_without_claiming_an_invocation() {
+    let graph = sealed_graph_of(&[
+        (
+            "handlers/register.go",
+            "package handlers\nfunc register() { attach(handler) }\n",
+        ),
+        ("handlers/impl.go", "package handlers\nfunc handler() {}\n"),
+        ("other/impl.go", "package other\nfunc handler() {}\n"),
+    ]);
+    let target = "handlers/impl.go::handler";
+    let id = graph.symbol(target);
+    let other = graph.symbol("other/impl.go::handler");
+    assert!(
+        graph
+            .generation
+            .edges()
+            .iter()
+            .any(|edge| edge.to_occurrence == id && edge.kind == RelationEdgeKindV1::ValueUse)
+    );
+    assert!(
+        graph
+            .generation
+            .edges()
+            .iter()
+            .all(|edge| edge.to_occurrence != other || edge.kind != RelationEdgeKindV1::ValueUse)
+    );
+    assert!(graph.callers(target).is_empty());
 }

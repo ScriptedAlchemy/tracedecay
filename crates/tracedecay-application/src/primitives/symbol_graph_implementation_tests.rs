@@ -171,6 +171,7 @@ fn store(with_scope_pressure: bool) -> CodeGraphProjectionStore {
             code_graph_symbol_record_property(
                 symbol.occurrence.clone(),
                 Some(CodeGraphSymbolBindingV1 {
+                    source_redacted: false,
                     file: id("file.implementation.fixture"),
                     logical_path: Some(if symbol.qualified_name.starts_with("vendor/") {
                         "vendor/generated.rs".to_owned()

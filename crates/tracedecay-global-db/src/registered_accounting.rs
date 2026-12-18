@@ -1,11 +1,15 @@
 use std::path::Path;
 
-use tracedecay_runtime_core::db::engine::{Executor as _, Value};
+use tracedecay_runtime_core::db::engine::{Executor as _, Row, Value};
 
 use super::{
     RegisteredGlobalDb, SavingsDay, SavingsTotal, global_db_operation_error,
     push_optional_analytics_filter,
 };
+
+// A reporting policy for gain, independent of the model or provider.
+// Keep the original counterfactual available to audit and other readers.
+const GAIN_BASELINE_CAP_TOKENS: u64 = 200_000;
 
 impl RegisteredGlobalDb {
     #[tracing::instrument(
@@ -157,17 +161,7 @@ impl RegisteredGlobalDb {
             .read_snapshot()
             .await
             .map_err(|error| format!("failed to begin savings snapshot: {error}"))?;
-        let (sql, values) = savings_scope_query(
-            "SELECT COALESCE(SUM(CASE
-                    WHEN before_tokens > after_tokens
-                    THEN before_tokens - after_tokens
-                    ELSE 0 END), 0),
-                    COUNT(*),
-                    COALESCE(MAX(id), 0)
-             FROM savings_ledger",
-            project_id,
-            since,
-        );
+        let (sql, values) = savings_scope_query("COALESCE(MAX(id), 0)", project_id, since);
         let mut rows = snapshot
             .query(&sql, values)
             .await
@@ -177,21 +171,10 @@ impl RegisteredGlobalDb {
             .await
             .map_err(|error| format!("failed to read savings totals: {error}"))?
             .ok_or_else(|| "savings totals query returned no row".to_string())?;
-        Ok((
-            SavingsTotal {
-                saved_tokens: row
-                    .get::<i64>(0)
-                    .map_err(|error| format!("failed to decode saved tokens: {error}"))?
-                    .max(0) as u64,
-                calls: row
-                    .get::<i64>(1)
-                    .map_err(|error| format!("failed to decode savings calls: {error}"))?
-                    .max(0) as u64,
-            },
-            row.get::<i64>(2)
-                .map_err(|error| format!("failed to decode savings watermark: {error}"))?
-                .max(0),
-        ))
+        let watermark = row
+            .get::<i64>(0)
+            .map_err(|error| format!("failed to decode savings watermark: {error}"))?;
+        Ok((decode_savings(&row)?, watermark))
     }
 
     /// Per-day savings-ledger aggregation, newest day first. `Ok(vec![])` is
@@ -208,17 +191,8 @@ impl RegisteredGlobalDb {
             .read_snapshot()
             .await
             .map_err(|error| format!("failed to begin savings history snapshot: {error}"))?;
-        let (mut sql, values) = savings_scope_query(
-            "SELECT (ts / 86400) * 86400 AS day,
-                    COALESCE(SUM(CASE
-                        WHEN before_tokens > after_tokens
-                        THEN before_tokens - after_tokens
-                        ELSE 0 END), 0),
-                    COUNT(*)
-             FROM savings_ledger",
-            project.as_deref(),
-            since,
-        );
+        let (mut sql, values) =
+            savings_scope_query("(ts / 86400) * 86400 AS day", project.as_deref(), since);
         sql.push_str(" GROUP BY day ORDER BY day DESC");
         let mut rows = snapshot
             .query(&sql, values)
@@ -230,24 +204,45 @@ impl RegisteredGlobalDb {
             .await
             .map_err(|error| format!("failed to read savings history row: {error}"))?
         {
+            let total = decode_savings(&row)?;
             history.push(SavingsDay {
                 day: row
                     .get::<i64>(0)
                     .map_err(|error| format!("failed to decode savings history day: {error}"))?,
-                saved_tokens: row
-                    .get::<i64>(1)
-                    .map_err(|error| {
-                        format!("failed to decode savings history saved tokens: {error}")
-                    })?
-                    .max(0) as u64,
-                calls: row
-                    .get::<i64>(2)
-                    .map_err(|error| format!("failed to decode savings history calls: {error}"))?
-                    .max(0) as u64,
+                saved_tokens: total.saved_tokens,
+                calls: total.calls,
+                capped_saved_tokens: total.capped_saved_tokens,
+                baseline_calls: total.baseline_calls,
+                capped_calls: total.capped_calls,
+                baseline_cap_tokens: total.baseline_cap_tokens,
+                hook_response_estimated_tokens: total.hook_response_estimated_tokens,
+                hook_response_calls: total.hook_response_calls,
             });
         }
         Ok(history)
     }
+}
+
+fn decode_savings(row: &Row) -> Result<SavingsTotal, String> {
+    let count = |index, label: &str| -> Result<u64, String> {
+        let value = row
+            .get::<i64>(index)
+            .map_err(|error| format!("failed to decode {label}: {error}"))?;
+        u64::try_from(value).map_err(|_| format!("{label} cannot be negative: {value}"))
+    };
+    let hook_response_calls = count(6, "hook response calls")?;
+    Ok(SavingsTotal {
+        saved_tokens: count(1, "raw savings")?,
+        calls: count(2, "calls")?,
+        capped_saved_tokens: count(3, "capped savings")?,
+        baseline_calls: count(4, "baseline calls")?,
+        capped_calls: count(5, "capped calls")?,
+        baseline_cap_tokens: GAIN_BASELINE_CAP_TOKENS,
+        hook_response_estimated_tokens: (hook_response_calls > 0)
+            .then(|| count(7, "hook response tokens"))
+            .transpose()?,
+        hook_response_calls,
+    })
 }
 
 fn tokens_saved_query(project_path: Option<&str>) -> (String, Vec<Value>) {
@@ -265,11 +260,29 @@ fn tokens_saved_query(project_path: Option<&str>) -> (String, Vec<Value>) {
     (sql, values)
 }
 
-fn savings_scope_query(select: &str, project_id: Option<&str>, since: i64) -> (String, Vec<Value>) {
+fn savings_scope_query(
+    first_column: &str,
+    project_id: Option<&str>,
+    since: i64,
+) -> (String, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut values = Vec::new();
     push_optional_analytics_filter(&mut clauses, &mut values, "project_path", project_id);
     values.push(Value::Integer(since));
     clauses.push(format!("ts >= ?{}", values.len()));
-    (format!("{select} WHERE {}", clauses.join(" AND ")), values)
+    // The same settled rows supply savings and hook costs, including history.
+    let sql = format!(
+        "SELECT {first_column},
+                COALESCE(SUM(MAX(before_tokens - after_tokens, 0)), 0),
+                COUNT(*),
+                COALESCE(SUM(MAX(MIN(before_tokens, {cap}) - after_tokens, 0)), 0),
+                COUNT(*) FILTER (WHERE before_tokens > 0),
+                COUNT(*) FILTER (WHERE before_tokens > {cap}),
+                COUNT(*) FILTER (WHERE tool_name = 'tracedecay_hook_runtime'),
+                SUM(after_tokens) FILTER (WHERE tool_name = 'tracedecay_hook_runtime')
+         FROM savings_ledger WHERE {}",
+        clauses.join(" AND "),
+        cap = GAIN_BASELINE_CAP_TOKENS,
+    );
+    (sql, values)
 }

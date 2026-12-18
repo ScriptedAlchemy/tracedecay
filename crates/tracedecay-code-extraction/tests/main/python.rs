@@ -520,7 +520,7 @@ class Server:
 }
 
 #[test]
-fn test_py_calls_inside_nested_defs_and_lambdas_belong_to_the_enclosing_function() {
+fn test_py_nested_defs_own_their_calls_and_lambdas_keep_the_lexical_owner() {
     let source = r#"
 def traced(fn):
     def wrapper(*args):
@@ -530,18 +530,20 @@ def traced(fn):
 "#;
     let result = PythonExtractor.extract_artifact("traced.py", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let traced = result
-        .nodes
-        .iter()
-        .find(|n| n.name == "traced")
-        .expect("traced");
-    let calls: Vec<_> = result
-        .unresolved_refs
-        .iter()
-        .filter(|r| r.reference_kind == EdgeKind::Calls && r.from_node_id == traced.id)
-        .map(|r| r.reference_name.as_str())
-        .collect();
-    assert_eq!(calls, ["record", "fn", "sorted", "rank"]);
+    assert_eq!(
+        calls_by_owner(&result),
+        [
+            ("function", "traced", 1, vec!["sorted", "rank"]),
+            ("function", "wrapper", 2, vec!["record", "fn"]),
+        ]
+    );
+    assert!(
+        result
+            .unresolved_refs
+            .iter()
+            .any(|reference| reference.reference_kind == EdgeKind::ValueUse
+                && reference.reference_name == "traced::wrapper")
+    );
 }
 
 #[test]
@@ -599,7 +601,7 @@ fn imported_calls_respect_callable_bindings_and_default_scope() {
         ("local", 0),
         ("namespace", 0),
         ("defaults", 1),
-        ("decorated", 0),
+        ("decorated", 1),
     ] {
         let owner = result
             .nodes
@@ -614,5 +616,195 @@ fn imported_calls_respect_callable_bindings_and_default_scope() {
             })
             .count();
         assert_eq!(calls, expected, "{name}");
+    }
+    assert!(
+        result
+            .unresolved_refs
+            .iter()
+            .any(|reference| reference.reference_kind == EdgeKind::Calls
+                && reference.reference_name == "decorated::callback")
+    );
+}
+
+#[test]
+fn nested_callbacks_keep_exact_declaration_ranges_and_distinct_lexical_bindings() {
+    let source = r#"def sort_key(item): return item
+def process(rows):
+    def sort_key(item):
+        return rank(item)
+    def inner():
+        return sort_key(1)
+    def shadow(sort_key):
+        return sorted(rows, key=sort_key)
+    return sorted(rows, key=sort_key)
+class Queue:
+    def process(self, rows):
+        async def sort_key(item): return item
+        return sorted(rows, key=sort_key)
+def rebind(rows):
+    def sort_key(item): return item
+    sort_key = other
+    return sorted(rows, key=sort_key)
+"#;
+    let result = PythonExtractor.extract_artifact("core.py", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let symbol = |path: &str| {
+        result
+            .nodes
+            .iter()
+            .find(|n| n.qualified_name == path)
+            .unwrap()
+    };
+    let key = symbol("core.py::process::sort_key");
+    assert_eq!(key.kind, NodeKind::Function);
+    assert_eq!(key.visibility, Visibility::Private);
+    assert_eq!(
+        (
+            key.start_line,
+            key.start_column,
+            key.end_line,
+            key.end_column
+        ),
+        (2, 4, 3, 25)
+    );
+    assert_eq!(key.signature.as_deref(), Some("def sort_key(item)"));
+    assert!(result.edges.iter().any(|e| e.kind == EdgeKind::Contains
+        && e.source == symbol("core.py::process").id
+        && e.target == key.id));
+    let method_key = symbol("core.py::Queue::process::sort_key");
+    assert!(method_key.is_async);
+    assert_eq!(method_key.kind, NodeKind::Function);
+    assert_ne!(key.id, method_key.id);
+    assert!(
+        result
+            .unresolved_refs
+            .iter()
+            .any(|r| r.from_node_id == key.id
+                && r.reference_kind == EdgeKind::Calls
+                && r.reference_name == "rank")
+    );
+    let sites = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_name.ends_with("sort_key"))
+        .map(|r| {
+            (
+                r.reference_kind,
+                r.reference_name.as_str(),
+                r.line,
+                r.column,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sites,
+        [
+            (EdgeKind::Calls, "process::sort_key", 5, 15),
+            (EdgeKind::ValueUse, "process::sort_key", 8, 28),
+            (EdgeKind::ValueUse, "Queue::process::sort_key", 12, 32),
+        ]
+    );
+}
+
+#[test]
+fn class_alias_chains_read_only_the_live_method_binding() {
+    let source = r#"def _fail(): pass
+class NullSession:
+    def _fail(self): raise RuntimeError()
+    __setitem__ = clear = pop = update = _fail
+    del _fail
+class Other:
+    def _fail(self): pass
+    _fail = replacement
+    clear = pop = _fail
+    def run(self): return _fail()
+"#;
+    let result = PythonExtractor.extract_artifact("hooks.py", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let class = result
+        .nodes
+        .iter()
+        .find(|n| n.name == "NullSession")
+        .unwrap();
+    let uses = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_name.ends_with("_fail"))
+        .map(|r| {
+            (
+                r.reference_kind,
+                r.reference_name.as_str(),
+                r.line,
+                r.column,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        uses,
+        [
+            (EdgeKind::ValueUse, "NullSession::_fail", 3, 41),
+            (EdgeKind::Calls, "_fail", 9, 26),
+        ]
+    );
+    assert!(
+        result
+            .unresolved_refs
+            .iter()
+            .any(|r| r.from_node_id == class.id && r.reference_name == "NullSession::_fail")
+    );
+}
+
+#[test]
+fn self_dispatch_preserves_static_owners_and_single_imported_base_evidence() {
+    let source = r#"from .sansio.app import App as Base
+class Web(Base):
+    def dispatch(self): return self._find_error_handler()
+class Customized(Base):
+    def dispatch(self): return self._find_error_handler()
+    def _find_error_handler(self): pass
+class Mixed(Base, Other):
+    def dispatch(self): return self._find_error_handler()
+class Parameter:
+    def parse(self): return self._parse_decls()
+    def _parse_decls(self): pass
+class Option(Parameter):
+    def _parse_decls(self): pass
+class Range:
+    def convert(self): return self._clamp(1)
+    def _clamp(self, n): pass
+class IntRange(Range, int):
+    def _clamp(self, n): pass
+class Server:
+    def run(self): return self._create_socket_and_bind()
+    def _create_socket_and_bind(self): pass
+class Secure(Server):
+    def _create_socket_and_bind(self): pass
+"#;
+    let result = PythonExtractor.extract_artifact("web.py", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(
+        calls_by_owner(&result),
+        [
+            ("method", "dispatch", 2, vec!["Base._find_error_handler"]),
+            (
+                "method",
+                "dispatch",
+                4,
+                vec!["Customized::_find_error_handler"]
+            ),
+            ("method", "dispatch", 7, vec!["Mixed::_find_error_handler"]),
+            ("method", "parse", 9, vec!["Parameter::_parse_decls"]),
+            ("method", "convert", 14, vec!["Range::_clamp"]),
+            ("method", "run", 19, vec!["Server::_create_socket_and_bind"]),
+        ]
+    );
+    for reference in result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_kind == EdgeKind::Calls)
+    {
+        let token = reference.reference_name.rsplit([':', '.']).next().unwrap();
+        let line = source.lines().nth(reference.line as usize).unwrap();
+        assert!(line[reference.column as usize..].starts_with(token));
     }
 }

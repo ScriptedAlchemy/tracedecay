@@ -1,7 +1,7 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
 //! Byte spans refer exclusively to the sanitized file digest returned with them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use napi::Result;
 use napi_derive::napi;
@@ -15,6 +15,7 @@ use tracedecay_domain::{
     SourceSpan, SymbolOccurrenceId,
 };
 
+use crate::capture::PreparedFile;
 use crate::{Control, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
@@ -66,6 +67,9 @@ pub struct Symbol {
     pub signature: Option<String>,
     pub visibility: String,
     pub test: bool,
+    // Only available when the transitive join was too expensive. This is
+    // an exclusion for negative evidence, never proof of test reachability.
+    pub potential_test: Option<bool>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -87,6 +91,8 @@ pub struct Import {
     pub target_path: Option<String>,
     pub target_symbol: Option<String>,
     pub imported_name: Option<String>,
+    pub statement_start: Option<u32>,
+    pub statement_end: Option<u32>,
     pub start_byte: u32,
 }
 
@@ -139,6 +145,7 @@ pub(crate) fn symbol(
         signature: row.signature.clone(),
         visibility: row.visibility.clone(),
         test,
+        potential_test: None,
     }
 }
 
@@ -193,8 +200,10 @@ pub(crate) fn is_bound(
 // before selector resolution would silently turn ambiguous names into hits.
 pub(crate) fn read(
     sealed: &CodeIndexPublishedGenerationV1,
+    prepared: &BTreeMap<String, PreparedFile>,
     control: &Control,
     resolve_imports: bool,
+    test_attribution_limited: bool,
 ) -> Result<Facts> {
     let mut bytes = 8_usize * 1024 * 1024;
     let mut charge = |size: usize| -> Result<()> {
@@ -240,6 +249,9 @@ pub(crate) fn read(
             }
         }
     }
+    let roots = test_attribution_limited
+        .then(|| crate::generation::potential_test_roots(sealed, control))
+        .transpose()?;
     let mut symbols = Vec::new();
     for row in &sealed.symbols().symbols {
         let &(path, span) = spans
@@ -251,7 +263,9 @@ pub(crate) fn read(
                 + row.qualified_name.len()
                 + row.signature.as_ref().map_or(0, String::len),
         )?;
-        symbols.push(symbol(row, path, span, tests.contains(&row.occurrence)));
+        let mut entry = symbol(row, path, span, tests.contains(&row.occurrence));
+        entry.potential_test = roots.as_ref().map(|ids| ids.contains(&row.occurrence));
+        symbols.push(entry);
     }
     let mut relations = Vec::new();
     let mut bound = HashSet::new();
@@ -271,11 +285,7 @@ pub(crate) fn read(
     }
     let mut imports = Vec::new();
     let mut targets = if resolve_imports && !sealed.imports().is_empty() {
-        Some(
-            sealed
-                .typescript_import_targets(control)
-                .map_err(production_error)?,
-        )
+        Some(sealed.import_targets(control).map_err(production_error)?)
     } else {
         None
     };
@@ -287,10 +297,14 @@ pub(crate) fn read(
             .map_err(production_error)?
             .flatten();
         let module_checked = target.is_some();
+        let statement = prepared
+            .get(&row.logical_path)
+            .filter(|_| module_checked)
+            .and_then(|file| file.import_statement(row.span));
         let target_path = target.as_ref().and_then(|row| row.path);
         let target_symbol = target.and_then(|row| row.symbol);
         charge(
-            160 + row.logical_path.len()
+            192 + row.logical_path.len()
                 + row.module_specifier.len()
                 + target_path.map_or(0, str::len)
                 + target_symbol.as_ref().map_or(0, |id| id.as_str().len())
@@ -303,6 +317,8 @@ pub(crate) fn read(
             target_path: target_path.map(str::to_owned),
             target_symbol: target_symbol.map(|id| id.to_string()),
             imported_name: row.imported_name.clone(),
+            statement_start: statement.map(|span| span.start_byte as u32),
+            statement_end: statement.map(|span| span.end_byte as u32),
             start_byte: row.span.start_byte as u32,
         });
     }

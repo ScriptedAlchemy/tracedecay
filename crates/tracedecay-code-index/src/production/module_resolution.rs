@@ -51,7 +51,7 @@ pub(super) fn caller_scope<'r>(
     language: &str,
     reference: &'r CodeIndexUnresolvedReferenceV1,
 ) -> Option<&'r SymbolOccurrenceId> {
-    (language == "ruby").then_some(&reference.from_occurrence)
+    matches!(language, "java" | "ruby").then_some(&reference.from_occurrence)
 }
 
 type SymbolRef = (usize, Arc<LineageSymbolRecordV1>);
@@ -99,6 +99,10 @@ pub(super) struct ModuleImportIndexV1<'a, T> {
     java_packages: HashMap<&'a str, Vec<usize>>,
     /// File index to its Java package name.
     java_file_packages: HashMap<usize, &'a str>,
+    /// Java callers by occurrence and their parser-observed base types.
+    java_files: HashMap<usize, &'a dyn ResolutionFileFactsV1>,
+    java_symbols: HashMap<&'a SymbolOccurrenceId, &'a LineageSymbolRecordV1>,
+    java_bases: HashMap<&'a SymbolOccurrenceId, Vec<&'a str>>,
     /// Ruby symbols by occurrence: a caller's lexical module nesting.
     ruby_symbols: HashMap<&'a SymbolOccurrenceId, &'a LineageSymbolRecordV1>,
     /// Constant names a Ruby module or class definition introduces.
@@ -148,6 +152,9 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
             go_packages: HashMap::new(),
             java_packages: HashMap::new(),
             java_file_packages: HashMap::new(),
+            java_files: HashMap::new(),
+            java_symbols: HashMap::new(),
+            java_bases: HashMap::new(),
             ruby_symbols: HashMap::new(),
             ruby_constants: HashSet::new(),
             ruby_load_path: HashMap::new(),
@@ -221,6 +228,26 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
                 .or_default()
                 .push((file_index, symbol));
             self.register_declaration(language, file_index, symbol, charge)?;
+        }
+        if language == "java" {
+            reserve_resolution_map(&mut self.java_files, charge)?;
+            self.java_files.insert(file_index, file);
+            for reference in file.unresolved_references().iter().filter(|reference| {
+                matches!(
+                    reference.kind,
+                    RelationEdgeKindV1::Extends | RelationEdgeKindV1::Implements
+                )
+            }) {
+                if !self.java_bases.contains_key(&reference.from_occurrence) {
+                    reserve_resolution_map(&mut self.java_bases, charge)?;
+                }
+                let bases = self
+                    .java_bases
+                    .entry(&reference.from_occurrence)
+                    .or_default();
+                reserve_resolution_vec(bases, 1, charge)?;
+                bases.push(&reference.reference_name);
+            }
         }
         for row in file.callable_arities() {
             if !self.arities.contains_key(&row.occurrence) {
@@ -307,6 +334,10 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
                 }
                 self.java_file_packages.insert(file_index, name);
             }
+            "java" => {
+                reserve_resolution_map(&mut self.java_symbols, charge)?;
+                self.java_symbols.insert(&symbol.occurrence, symbol);
+            }
             "ruby" => {
                 if !self.ruby_symbols.contains_key(&symbol.occurrence) {
                     reserve_resolution_map(&mut self.ruby_symbols, charge)?;
@@ -384,14 +415,31 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
         reference: &CodeIndexUnresolvedReferenceV1,
         charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
     ) -> Result<Option<ImportBindingOutcomeV1>, CodeIndexProductionErrorV1> {
-        if reference.kind != RelationEdgeKindV1::Calls {
+        let source = &self.files[index];
+        if source.language() == "java"
+            && matches!(
+                reference.kind,
+                RelationEdgeKindV1::Extends | RelationEdgeKindV1::Implements
+            )
+        {
+            let Some(owner) = self.java_symbols.get(&reference.from_occurrence) else {
+                return Ok(None);
+            };
+            return Ok(self
+                .java_base(index, source.binding()?, owner, &reference.reference_name)
+                .map(|(index, symbol)| ImportBindingOutcomeV1::Bound(index, symbol)));
+        }
+        if reference.kind != RelationEdgeKindV1::Calls
+            && !(matches!(source.language(), "python" | "go")
+                && reference.kind == RelationEdgeKindV1::ValueUse)
+        {
             return Ok(None);
         }
-        let source = &self.files[index];
         let name = reference.reference_name.as_str();
         let language = source.language();
         let target = match language {
-            "python" | "go" | "java" => {
+            "java" => self.java_call(index, source.binding()?, reference),
+            "python" | "go" => {
                 let Some(segments) = identifier_path(name, &["."]) else {
                     return Ok(None);
                 };
@@ -399,7 +447,6 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
                 match language {
                     "python" => self.python_call(file, &segments)?,
                     "go" => self.go_call(index, file, &segments),
-                    "java" => self.java_call(index, file, &segments, reference.argument_count),
                     _ => None,
                 }
             }
@@ -423,7 +470,7 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
         };
         Ok(Some(match target {
             TargetV1::Symbol((target_index, symbol))
-                if relation_target_kind_is_compatible(RelationEdgeKindV1::Calls, &symbol.kind) =>
+                if relation_target_kind_is_compatible(reference.kind, &symbol.kind) =>
             {
                 ImportBindingOutcomeV1::Bound(target_index, symbol)
             }
@@ -559,6 +606,30 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
             return self.python_glob_member(file, name, 0);
         }
         Ok(None)
+    }
+
+    /// Keep the direct module dependency distinct from the declaration
+    /// reached through a package re-export. An ambiguous binding has no edge.
+    pub(super) fn python_import_target(
+        &self,
+        binding: &CodeIndexImportEvidenceV1,
+    ) -> Result<super::ResolvedImport<'a>, CodeIndexProductionErrorV1> {
+        let from = &binding.logical_path;
+        let module = self.python_module(from, &binding.module_specifier);
+        let path = match module {
+            TargetV1::ModuleFile(index) => Some(self.files[index].logical_path()),
+            _ => None,
+        };
+        let target = self.python_row_target(from, binding, 0)?;
+        let symbol = match &target {
+            TargetV1::Symbol((_, row)) => Some(row.occurrence.clone()),
+            _ => None,
+        };
+        let path = path.or_else(|| match target {
+            TargetV1::ModuleFile(index) => Some(self.files[index].logical_path()),
+            _ => None,
+        });
+        Ok(super::ResolvedImport { path, symbol })
     }
 
     fn python_row_target(
@@ -862,16 +933,58 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
         &self,
         index: usize,
         file: &dyn ResolutionFileFactsV1,
-        segments: &[&str],
-        arguments: Option<u32>,
+        reference: &CodeIndexUnresolvedReferenceV1,
     ) -> Option<TargetV1> {
+        let name = reference.reference_name.as_str();
+        let arguments = reference.argument_count;
+        let segments = identifier_path(name, &["."])?;
         let (method, qualifier) = segments.split_last()?;
-        if qualifier.is_empty() {
-            return self.java_static_import(file, method, arguments);
+        let caller = self.java_symbols.get(&reference.from_occurrence)?;
+        let scopes = caller
+            .qualified_name
+            .rmatch_indices("::")
+            .map(|(end, _)| &caller.qualified_name[..end]);
+        if qualifier.is_empty()
+            || *qualifier == ["this"]
+            || *qualifier == ["super"]
+            || matches!(qualifier, [_, "this" | "super"])
+        {
+            let explicit = qualifier.last().copied();
+            let mut depth = 0;
+            for scope in scopes {
+                let class = match self.java_type_at(index, scope) {
+                    Ok(Some(class)) => class,
+                    Ok(None) => continue,
+                    Err(()) => return Some(TargetV1::Unresolved),
+                };
+                if let [owner, _] = qualifier
+                    && class.simple_name != *owner
+                {
+                    continue;
+                }
+                let inherited = explicit == Some("super");
+                if depth >= MAX_FORWARDING_DEPTH {
+                    return Some(TargetV1::Unresolved);
+                }
+                if let Some(target) =
+                    self.java_lookup_member(index, class, method, arguments, inherited)
+                {
+                    return Some(target);
+                }
+                if explicit.is_some() {
+                    return Some(TargetV1::Unresolved);
+                }
+                depth += 1;
+            }
+            return if qualifier.is_empty() {
+                self.java_static_import(file, method, arguments)
+                    .or(Some(TargetV1::Opaque))
+            } else {
+                Some(TargetV1::Unresolved)
+            };
         }
         let class = match qualifier {
             [simple] => self.java_class_name(index, file, simple)?,
-            // A fully qualified `a.b.C.m()`.
             _ => {
                 let qualified = qualifier.join(".");
                 self.java_class(&qualified)?;
@@ -879,6 +992,215 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
             }
         };
         Some(self.java_class_member(&class, method, arguments))
+    }
+
+    fn java_type_at(
+        &self,
+        index: usize,
+        qualified: &str,
+    ) -> Result<Option<&Arc<LineageSymbolRecordV1>>, ()> {
+        let mut types = self
+            .by_qualified
+            .get(qualified)
+            .into_iter()
+            .flatten()
+            .filter(|(file, symbol)| {
+                *file == index
+                    && matches!(
+                        NodeKind::from_str(&symbol.kind),
+                        Some(
+                            NodeKind::Class
+                                | NodeKind::InnerClass
+                                | NodeKind::Interface
+                                | NodeKind::Enum
+                        )
+                    )
+            })
+            .map(|(_, symbol)| *symbol);
+        let first = types.next();
+        if types.next().is_some() {
+            return Err(());
+        }
+        Ok(first)
+    }
+
+    fn java_base(
+        &self,
+        index: usize,
+        file: &dyn ResolutionFileFactsV1,
+        class: &LineageSymbolRecordV1,
+        name: &str,
+    ) -> Option<SymbolRef> {
+        if let Some(segments) = identifier_path(name, &["."])
+            && segments.len() == 1
+        {
+            for (end, _) in class.qualified_name.rmatch_indices("::") {
+                let container = &class.qualified_name[..end];
+                match self
+                    .java_type_at(index, &format!("{container}::{name}"))
+                    .ok()?
+                {
+                    None => {}
+                    Some(base) if base.occurrence != class.occurrence => {
+                        return Some((index, Arc::clone(base)));
+                    }
+                    _ => return None,
+                }
+            }
+            return self
+                .java_class_name(index, file, name)
+                .and_then(|name| self.java_class(&name));
+        }
+        self.java_class(name)
+    }
+
+    /// No JDK sources are required to rule out a name on these platform
+    /// interfaces. Use their full names only, after project lookup. The
+    /// Object methods are checked separately by java_lookup_member.
+    fn java_platform_base_excludes(
+        &self,
+        index: usize,
+        file: &dyn ResolutionFileFactsV1,
+        owner: &LineageSymbolRecordV1,
+        base: &str,
+        method: &str,
+    ) -> bool {
+        let qualified;
+        let name = if base.contains('.') {
+            base
+        } else {
+            // An ambiguous nested declaration must not fall through to an import.
+            for (end, _) in owner.qualified_name.rmatch_indices("::") {
+                let key = format!("{}::{base}", &owner.qualified_name[..end]);
+                if !matches!(self.java_type_at(index, &key), Ok(None)) {
+                    return false;
+                }
+            }
+            let Some(import) = self.java_class_name(index, file, base) else {
+                return false;
+            };
+            qualified = import;
+            &qualified
+        };
+        match name {
+            "java.io.Serializable" | "java.lang.Cloneable" => true,
+            "java.lang.reflect.Type" => method != "getTypeName",
+            "java.lang.reflect.ParameterizedType" => !matches!(
+                method,
+                "getTypeName" | "getActualTypeArguments" | "getRawType" | "getOwnerType"
+            ),
+            "java.lang.reflect.WildcardType" => {
+                !matches!(method, "getTypeName" | "getLowerBounds" | "getUpperBounds")
+            }
+            "java.lang.reflect.GenericArrayType" => {
+                !matches!(method, "getTypeName" | "getGenericComponentType")
+            }
+            _ => false,
+        }
+    }
+
+    /// A declared member name shadows lexically enclosing types even when
+    /// no overload is selected. An unseen base may declare the name.
+    fn java_lookup_member(
+        &self,
+        index: usize,
+        class: &LineageSymbolRecordV1,
+        name: &str,
+        arguments: Option<u32>,
+        bases_only: bool,
+    ) -> Option<TargetV1> {
+        let mut work = vec![(index, class.occurrence.clone(), bases_only)];
+        let mut visited = HashSet::new();
+        let mut winner = None;
+        let mut unknown = false;
+        while let Some((owner_index, owner_id, skip_members)) = work.pop() {
+            if visited.len() >= MAX_FORWARDING_DEPTH {
+                return Some(TargetV1::Unresolved);
+            }
+            if !visited.insert(owner_id.clone()) {
+                continue;
+            }
+            let Some(owner) = self.java_symbols.get(&owner_id) else {
+                return Some(TargetV1::Unresolved);
+            };
+            if !skip_members {
+                let key = format!("{}::{name}", owner.qualified_name);
+                let mut candidates = self
+                    .by_qualified
+                    .get(key.as_str())
+                    .into_iter()
+                    .flatten()
+                    .filter(|(file, candidate)| {
+                        *file == owner_index
+                            && matches!(
+                                NodeKind::from_str(&candidate.kind),
+                                Some(NodeKind::Method | NodeKind::AbstractMethod)
+                            )
+                            && (owner_id == class.occurrence || candidate.visibility != "private")
+                            && (owner_index == index
+                                || candidate.visibility == "public"
+                                || self.java_file_packages.get(&owner_index)
+                                    == self.java_file_packages.get(&index))
+                    })
+                    .peekable();
+                if candidates.peek().is_some() {
+                    let mut applicable = candidates.filter(|(_, candidate)| {
+                        arguments
+                            .zip(self.arities.get(&candidate.occurrence))
+                            .is_some_and(|(arguments, arity)| arity.accepts(arguments))
+                    });
+                    let selected = match (applicable.next(), applicable.next()) {
+                        (Some((file, candidate)), None) => {
+                            TargetV1::Symbol((*file, Arc::clone(candidate)))
+                        }
+                        _ => TargetV1::Unresolved,
+                    };
+                    if owner_id == class.occurrence {
+                        return Some(selected);
+                    }
+                    if winner.replace(selected).is_some() {
+                        return Some(TargetV1::Unresolved);
+                    }
+                    continue;
+                }
+            }
+            let bases = self.java_bases.get(&owner_id).into_iter().flatten();
+            for base in bases {
+                let binding = self.java_files.get(&owner_index).copied();
+                if let Some((base_file, base)) =
+                    binding.and_then(|file| self.java_base(owner_index, file, owner, base))
+                {
+                    if work.len() >= MAX_FORWARDING_DEPTH {
+                        return Some(TargetV1::Unresolved);
+                    }
+                    work.push((base_file, base.occurrence.clone(), false));
+                } else if !binding.is_some_and(|file| {
+                    self.java_platform_base_excludes(owner_index, file, owner, base, name)
+                }) {
+                    unknown = true;
+                }
+            }
+        }
+        // All classes have the Object methods even without an explicit base.
+        // Their declaration can shadow a homonym on an enclosing type.
+        if unknown
+            || (winner.is_none()
+                && matches!(
+                    name,
+                    "clone"
+                        | "equals"
+                        | "finalize"
+                        | "getClass"
+                        | "hashCode"
+                        | "notify"
+                        | "notifyAll"
+                        | "toString"
+                        | "wait"
+                ))
+        {
+            return Some(TargetV1::Unresolved);
+        }
+        winner
     }
 
     /// A bare call through `import static a.C.m` or `import static a.C.*`:

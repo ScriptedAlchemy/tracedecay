@@ -322,8 +322,10 @@ fn test_fixture_python() {
         contained_children(&result, "Connection"),
         [
             "__init__",
+            "<module>",
             "connect",
             "disconnect",
+            "<module>",
             "is_connected",
             "Config"
         ]
@@ -337,6 +339,19 @@ fn test_fixture_python() {
         .iter()
         .filter(|n| n.kind == NodeKind::Method)
         .collect();
+
+    // Decorator applications consume a method value at class definition time.
+    for name in ["connect", "is_connected"] {
+        let target = methods.iter().find(|n| n.name == name).unwrap();
+        assert!(result.edges.iter().any(|edge| {
+            edge.kind == EdgeKind::ValueUse
+                && edge.target == target.id
+                && result
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == edge.source && n.kind == NodeKind::InitBlock)
+        }));
+    }
 
     // Async method
     let connect = methods
@@ -572,6 +587,8 @@ fn test_fixture_cpp() {
             "~Rectangle",
             "area",
             "perimeter",
+            "push",
+            "size",
         ]
     );
     assert_eq!(
@@ -611,6 +628,10 @@ fn test_fixture_cpp() {
         ref_names(&result, EdgeKind::Calls),
         [
             "std::sqrt",
+            "data_.reserve",
+            "data_.size",
+            "data_.push_back",
+            "data_.size",
             "shape.name",
             "shape.area",
             "shape.perimeter",

@@ -610,6 +610,56 @@ fn cancellation_denies_catalog_and_adjacency_reads() {
 }
 
 #[test]
+fn unreferenced_symbols_refuses_a_needed_over_budget_neighborhood() {
+    let reader = reader(&store_for(production_manifest()));
+    let scope = Some("src");
+    let admit_all = |_: &LineageSymbolRecordV1, _: Option<&str>| true;
+    assert!(matches!(
+        reader.unreferenced_symbols(scope, 1, 2, &admit_all, request()),
+        Err(CodeGraphProjectionError::BudgetExhausted { limit: 2, .. })
+    ));
+    let page = reader
+        .unreferenced_symbols(scope, 1, 3, &admit_all, request())
+        .expect("complete candidate evidence at the exact budget");
+    assert_eq!(page[0].occurrence.as_str(), "sym.beta.runner");
+
+    let cancelled = Arc::new(CancelAfter {
+        observations: AtomicU64::new(0),
+        allowed: 4,
+    });
+    assert_eq!(
+        reader.unreferenced_symbols(scope, 1, 3, &admit_all, cancelled),
+        Err(CodeGraphProjectionError::Cancelled)
+    );
+}
+
+#[test]
+fn unreferenced_symbols_excludes_unresolved_calls_from_outside_scope() {
+    let unresolved = [CodeIndexUnresolvedReferenceV1 {
+        from_occurrence: id("sym.gamma.main"),
+        reference_name: "object.Runner".to_owned(),
+        kind: RelationEdgeKindV1::Calls,
+        evidence_span: SourceSpan {
+            start_byte: 0,
+            end_byte: 1,
+        },
+        unmodeled_import: None,
+        argument_count: None,
+        ambiguous_local: false,
+    }];
+    let reader = reader(&store_for(production_manifest_with_unresolved_calls(
+        &unresolved,
+    )));
+    let page = reader
+        .unreferenced_symbols(Some("src/beta.rs"), 2, 3, &|_, _| true, request())
+        .expect("scoped unreferenced symbols");
+    assert!(
+        page.is_empty(),
+        "Runner stays uncertain despite its zero in-degree"
+    );
+}
+
+#[test]
 fn edges_among_induces_only_edges_whose_endpoints_are_both_members() {
     let reader = reader(&store_for(production_manifest()));
     let members = [
@@ -870,7 +920,7 @@ fn neighbor_kind_rank(kind: RelationEdgeKindV1) -> u8 {
         RelationEdgeKindV1::Calls => 0,
         RelationEdgeKindV1::Implements => 1,
         RelationEdgeKindV1::TypeOf => 2,
-        RelationEdgeKindV1::Uses => 3,
+        RelationEdgeKindV1::Uses | RelationEdgeKindV1::ValueUse => 3,
         RelationEdgeKindV1::Contains => 4,
         RelationEdgeKindV1::Extends
         | RelationEdgeKindV1::Annotates
@@ -1387,6 +1437,37 @@ fn resident_admission_preserves_catalog_failures_and_never_joins_a_transition() 
     drop(transition);
     assert!(!store.warm_clock.engine_rewarming());
     assert_eq!(store.interactive_catalog_scan_builds(), 0);
+}
+
+#[test]
+fn initial_catalog_wait_reports_pending_then_accepts_a_completed_warm() {
+    let store = store_for(production_manifest());
+    store.warm_serving_engine().expect("canonical engine warm");
+    store
+        .mark_interactive_catalog_warming()
+        .expect("background warm marked");
+    assert!(matches!(
+        store.await_initial_catalog_warm(Duration::ZERO),
+        Ok(CodeGraphServingWarmthV1::Warming(_))
+    ));
+    assert_eq!(store.interactive_catalog_scan_builds(), 0);
+
+    store
+        .warm_interactive_catalog_with_cancellation(None, request())
+        .expect("background owner warms the catalog");
+    assert_eq!(
+        store.await_initial_catalog_warm(Duration::ZERO),
+        Ok(CodeGraphServingWarmthV1::Warm)
+    );
+    assert!(matches!(
+        store.release_interactive_catalog(),
+        CodeGraphCatalogReleaseV1::Released { .. }
+    ));
+    assert!(matches!(
+        store.await_initial_catalog_warm(Duration::ZERO),
+        Ok(CodeGraphServingWarmthV1::Warming(_))
+    ));
+    assert_eq!(store.interactive_catalog_scan_builds(), 1);
 }
 
 #[test]

@@ -345,6 +345,18 @@ impl DaemonHttpApplicationRegistry {
                 post(super::remote_revocation::revoke_remote_node),
             )
             .route("/remote-status", get(remote_operational_status))
+            .route(
+                "/remote-nodes/inventory",
+                get(super::remote_export::remote_export_inventory),
+            )
+            .route(
+                "/remote-nodes/export",
+                post(super::remote_export::export_remote_node),
+            )
+            .route(
+                "/remote-ledger",
+                post(super::remote_export::read_remote_ledger),
+            )
             // Deletion lifecycle intake. The upstream lanes mounted this at
             // `/remote/deletions`; at this tip `/remote` is a nest point for the
             // Remote Brain router, so the local admission surface uses the same

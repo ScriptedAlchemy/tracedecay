@@ -16,7 +16,8 @@
 //! projection authority, not a second authority. Per-seed adjacency reads go
 //! straight to the snapshot's kind-filtered relation fan-outs.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::time::Instant;
@@ -24,7 +25,7 @@ use std::time::Instant;
 use tracedecay_contracts::{RequestCostReceiptV1, StorePointReadsV1};
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, FileOccurrenceId, NodeKind, RelationEdgeKindV1,
-    SanitizedCodeFileV1, SymbolOccurrenceId, repository_path_matches_scope,
+    SanitizedCodeFileV1, SymbolOccurrenceId, path_matches_scope, repository_path_matches_scope,
 };
 use tracedecay_graph_db::{
     GraphBudgetKind, GraphCancellation, GraphEntityId, GraphProjectionIdentity, GraphReadMeter,
@@ -41,12 +42,16 @@ use super::{
     load_symbol_record, symbol_entity_id,
 };
 use crate::lineage::LineageSymbolRecordV1;
+use crate::{
+    is_test_case_owner_kind, is_test_framework_callback, is_test_marker, name_discovered_test,
+};
 
 mod build_charge;
 mod carry;
 mod catalog;
 mod imports;
 mod models;
+mod routes;
 
 use self::build_charge::CatalogBuildChargeV1;
 pub(super) use self::models::InteractiveCatalog;
@@ -701,48 +706,6 @@ impl CodeGraphInteractiveReader {
             .map(|gaps| !gaps.is_empty())
     }
 
-    /// The queried symbols that some unresolved call site names, read in one
-    /// catalog pass. Such a symbol may be called even with no incoming edge.
-    pub fn targets_with_unresolved_callers(
-        &self,
-        targets: &[SymbolOccurrenceId],
-        request_cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<BTreeSet<SymbolOccurrenceId>, CodeGraphProjectionError> {
-        let cancellation = self.read_cancellation(request_cancellation)?;
-        let catalog = self.catalog(Arc::clone(&cancellation))?;
-        let mut named = BTreeMap::<&String, bool>::new();
-        let mut reached = BTreeSet::new();
-        for target in targets {
-            catalog::check_cancelled(cancellation.as_ref())?;
-            let Some(name) = catalog
-                .symbols
-                .get(target)
-                .and_then(|symbol| symbol.metadata.as_ref())
-                .map(|metadata| &metadata.simple_name)
-            else {
-                continue;
-            };
-            let is_named = match named.get(name) {
-                Some(is_named) => *is_named,
-                None => {
-                    let is_named = catalog
-                        .unresolved_call_sources
-                        .get(name)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|source| catalog.symbols.get(source))
-                        .any(|source| source.unresolved_calls_naming(name).next().is_some());
-                    named.insert(name, is_named);
-                    is_named
-                }
-            };
-            if is_named {
-                reached.insert(target.clone());
-            }
-        }
-        Ok(reached)
-    }
-
     /// The kinds of unresolved call site that can name one of the queried
     /// methods: receiver or import calls without exact target evidence, and
     /// calls under a `use` shape the extractor could not model.
@@ -947,6 +910,77 @@ impl CodeGraphInteractiveReader {
             None,
             limit,
         )))
+    }
+
+    /// Merges the requested files' ordered occurrence lists and hydrates only
+    /// the selected page. The budget covers the full requested file set, even
+    /// when the cursor or page size skips most of its symbols.
+    pub fn symbols_in_logical_files_page(
+        &self,
+        logical_paths: &HashSet<String>,
+        after: Option<&SymbolOccurrenceId>,
+        limit: usize,
+        max_symbols_examined: usize,
+        request_cancellation: Arc<dyn GraphCancellation>,
+    ) -> Result<CodeGraphSymbolPageV1, CodeGraphProjectionError> {
+        require_positive(limit, "code graph file-symbol page limit")?;
+        require_positive(max_symbols_examined, "code graph file-symbol scan limit")?;
+        let cancellation = self.read_cancellation(request_cancellation)?;
+        if logical_paths.is_empty() {
+            return Ok(CodeGraphSymbolPageV1 {
+                symbols: Vec::new(),
+                has_more: false,
+            });
+        }
+        let catalog = self.catalog(Arc::clone(&cancellation))?;
+        let mut examined = 0_usize;
+        let mut lists = Vec::new();
+        let mut heads = Vec::new();
+        for path in logical_paths {
+            catalog::check_cancelled(cancellation.as_ref())?;
+            let Some(ids) = catalog
+                .by_logical_path
+                .get(path)
+                .and_then(|file| catalog.by_file.get(file))
+            else {
+                continue;
+            };
+            examined = examined.saturating_add(ids.len());
+            if examined > max_symbols_examined {
+                return Err(CodeGraphProjectionError::BudgetExhausted {
+                    budget: "file-symbol scan".to_owned(),
+                    limit: max_symbols_examined as u64,
+                });
+            }
+            let start = after.map_or(0, |after| ids.partition_point(|id| id <= after));
+            let mut remaining = ids[start..].iter();
+            if let Some(id) = remaining.next() {
+                heads.push(Reverse((id, lists.len())));
+                lists.push(remaining);
+            }
+        }
+        let mut heads = BinaryHeap::from(heads);
+        let mut symbols = Vec::new();
+        while symbols.len() < limit {
+            let Some(Reverse((id, list))) = heads.pop() else {
+                break;
+            };
+            catalog::check_cancelled(cancellation.as_ref())?;
+            let summary = catalog.summary(id).ok_or_else(|| {
+                CodeGraphProjectionError::Corrupt(
+                    "file-symbol index points to a missing symbol".to_owned(),
+                )
+            })?;
+            symbols.push(summary);
+            if let Some(next) = lists[list].next() {
+                heads.push(Reverse((next, list)));
+            }
+        }
+        catalog::check_cancelled(cancellation.as_ref())?;
+        Ok(CodeGraphSymbolPageV1 {
+            symbols: self.served_from_catalog(symbols),
+            has_more: !heads.is_empty(),
+        })
     }
 
     pub fn file_by_logical_path(
@@ -1747,6 +1781,274 @@ impl CodeGraphInteractiveReader {
         })
     }
 
+    /// Symbol count and whether every symbol has metadata and a logical path.
+    /// Missing paths sort first in the source index. The kind counts include
+    /// exactly the symbols with metadata.
+    pub fn symbol_summary_census(
+        &self,
+        file_limit: Option<usize>,
+        request_cancellation: Arc<dyn GraphCancellation>,
+    ) -> Result<(usize, bool), CodeGraphProjectionError> {
+        let cancellation = self.read_cancellation(request_cancellation)?;
+        let catalog = self.catalog(cancellation)?;
+        if let Some(limit) = file_limit
+            && catalog.files.len() > limit
+        {
+            return Err(CodeGraphProjectionError::BudgetExhausted {
+                budget: "file census".to_owned(),
+                limit: limit as u64,
+            });
+        }
+        let symbols = catalog.symbols.len();
+        let with_metadata = catalog.symbols_by_kind.values().copied().sum::<u64>();
+        let first = catalog
+            .source_order
+            .first()
+            .and_then(|&index| catalog.symbols.get_index(index));
+        let complete = symbols as u64 == with_metadata
+            && (symbols == 0 || first.is_some_and(|(_, record)| source_key(record).0.is_some()));
+        Ok((symbols, complete))
+    }
+
+    /// Source-ordered candidates without incoming use, unresolved calls, or
+    /// test entrypoint evidence. Scope admits candidates, while reverse edge
+    /// and unresolved lookups can reach any source in the pinned generation.
+    /// The page stops as soon as enough candidates have fully checked evidence.
+    #[tracing::instrument(name = "code_graph.unreferenced_symbols", level = "trace", skip_all)]
+    pub fn unreferenced_symbols(
+        &self,
+        path_prefix: Option<&str>,
+        limit: usize,
+        max_relations: usize,
+        admit: &dyn Fn(&LineageSymbolRecordV1, Option<&str>) -> bool,
+        request_cancellation: Arc<dyn GraphCancellation>,
+    ) -> Result<Vec<CodeGraphSymbolSummaryV1>, CodeGraphProjectionError> {
+        let cancellation = self.read_cancellation(request_cancellation)?;
+        let catalog = self.catalog(Arc::clone(&cancellation))?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let relation_kinds = code_relation_kinds(&[])?;
+        let start = path_prefix.map_or(0, |prefix| {
+            catalog.source_order.partition_point(|&index| {
+                catalog
+                    .symbols
+                    .get_index(index)
+                    .and_then(|(_, record)| source_key(record).0)
+                    < Some(prefix)
+            })
+        });
+        let mut candidates = catalog.source_order[start..].iter().enumerate();
+        let mut symbols = Vec::new();
+        let mut remaining_relations = max_relations;
+        let mut exhausted = false;
+        let mut batch_size = limit.min(256);
+        let mut batch = Vec::new();
+        while symbols.len() < limit && !exhausted {
+            batch.clear();
+            while batch.len() < batch_size {
+                let Some((index, &position)) = candidates.next() else {
+                    exhausted = true;
+                    break;
+                };
+                let (occurrence, record) =
+                    catalog.symbols.get_index(position).ok_or_else(|| {
+                        CodeGraphProjectionError::Corrupt(
+                            "source index points to a missing symbol".to_owned(),
+                        )
+                    })?;
+                if index.is_multiple_of(1024) {
+                    catalog::check_cancelled(cancellation.as_ref())?;
+                }
+                let (metadata, binding, path) = record
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| {
+                        let binding = record.binding.as_ref()?;
+                        Some((metadata, binding, binding.logical_path.as_deref()?))
+                    })
+                    .ok_or_else(|| {
+                        CodeGraphProjectionError::Unavailable(
+                            "verified symbol has no metadata or logical path".to_owned(),
+                        )
+                    })?;
+                if path_prefix.is_some_and(|prefix| !path.starts_with(prefix)) {
+                    exhausted = true;
+                    break;
+                }
+                if !path_matches_scope(path, path_prefix) {
+                    continue;
+                }
+                let language = catalog
+                    .files
+                    .get(&binding.file)
+                    .and_then(|file| file.language.as_ref())
+                    .map(|language| language.as_str());
+                if binding.source_redacted
+                    || !admit(metadata, language)
+                    || is_test_framework_callback(metadata)
+                    || (language.is_some_and(crate::chunks::is_typescript_family)
+                        && routes::is_entrypoint(&catalog, path, metadata))
+                {
+                    continue;
+                }
+                // C++ prototypes, definitions and overloads may share a lookup
+                // key. Without overload resolution absence at one declaration
+                // cannot establish that the function is unused.
+                if language == Some("cpp")
+                    && metadata.kind == "function"
+                    && catalog
+                        .by_qualified_name
+                        .get(metadata.qualified_name.as_str())
+                        .is_some_and(|ids| ids.len() > 1)
+                {
+                    continue;
+                }
+                if unresolved_call_names_symbol(
+                    &catalog,
+                    &metadata.simple_name,
+                    cancellation.as_ref(),
+                )? {
+                    continue;
+                }
+                batch.push((occurrence, record, metadata, path));
+            }
+            // Zero total in-degree proves absence of every incoming relation.
+            // For nonzero degree the row kind matters, especially Contains.
+            // A batch may extend beyond the end of the requested page. Only
+            // refuse an oversized neighborhood after the earlier candidates
+            // have had a chance to fill the page.
+            let mut batch_relations = 0_usize;
+            let mut over_budget = false;
+            let admissible = batch
+                .iter()
+                .take_while(|(_, record, _, _)| {
+                    let count = usize::try_from(record.incoming).unwrap_or(usize::MAX);
+                    over_budget = count > remaining_relations - batch_relations;
+                    if !over_budget {
+                        batch_relations += count;
+                    }
+                    !over_budget
+                })
+                .count();
+            let batch_prefix = &batch[..admissible];
+            let starts = batch_prefix
+                .iter()
+                .filter(|(_, record, _, _)| record.incoming != 0)
+                .map(|(occurrence, _, _, _)| symbol_entity_id(occurrence))
+                .collect::<Result<Vec<_>, _>>()?;
+            let rows = if starts.is_empty() {
+                Vec::new()
+            } else {
+                self.snapshot.incoming_relations(
+                    &starts,
+                    &relation_kinds,
+                    remaining_relations,
+                    Arc::clone(&cancellation),
+                )?
+            };
+            if rows.len() != starts.len() {
+                return Err(CodeGraphProjectionError::Corrupt(
+                    "code graph adjacency batch shape does not match its seeds".to_owned(),
+                ));
+            }
+            remaining_relations -= batch_relations;
+            let mut rows = rows.into_iter();
+            for &(occurrence, record, metadata, path) in batch_prefix {
+                catalog::check_cancelled(cancellation.as_ref())?;
+                let mut referenced = false;
+                let mut owner = None;
+                if record.incoming != 0 {
+                    let incoming = rows.next().ok_or_else(|| {
+                        CodeGraphProjectionError::Corrupt(
+                            "code graph adjacency is missing a candidate's incoming rows"
+                                .to_owned(),
+                        )
+                    })?;
+                    let hydrated = incoming.len() as u64;
+                    for relation in incoming {
+                        catalog::check_cancelled(cancellation.as_ref())?;
+                        let edge =
+                            seed_edge_record(occurrence, &relation, AdjacencyDirection::Incoming)?;
+                        match edge.kind {
+                            RelationEdgeKindV1::Annotates => {
+                                referenced |= catalog
+                                    .symbols
+                                    .get(&edge.from_occurrence)
+                                    .and_then(|symbol| symbol.metadata.as_ref())
+                                    .is_some_and(|marker| {
+                                        is_test_marker(marker)
+                                            || (path.ends_with(".java")
+                                                && is_java_callback_marker(marker))
+                                    });
+                            }
+                            RelationEdgeKindV1::Contains => {
+                                // Match the canonical edge fold's lowest owner occurrence.
+                                if let Some(parent) = catalog
+                                    .symbols
+                                    .get(&edge.from_occurrence)
+                                    .and_then(|symbol| symbol.metadata.as_ref())
+                                    .filter(|parent| is_test_case_owner_kind(&parent.kind))
+                                    && owner.is_none_or(|current: &LineageSymbolRecordV1| {
+                                        parent.occurrence < current.occurrence
+                                    })
+                                {
+                                    owner = Some(parent);
+                                }
+                            }
+                            RelationEdgeKindV1::Uses
+                                if NodeKind::from_str(&metadata.kind)
+                                    .is_some_and(|kind| kind.is_callable_kind()) =>
+                            {
+                                // A private import only introduces a binding. Its reads and
+                                // re-exports carry their own evidence.
+                                referenced |= !catalog
+                                    .symbols
+                                    .get(&edge.from_occurrence)
+                                    .and_then(|symbol| symbol.metadata.as_ref())
+                                    .is_some_and(|source| {
+                                        source.kind == NodeKind::Use.as_str()
+                                            && source.visibility == "private"
+                                    });
+                            }
+                            _ => referenced = true,
+                        }
+                    }
+                    // The compact reverse index can coalesce parallel sites
+                    // from one source. A validated use already excludes this
+                    // candidate. Never infer absence from an incomplete list.
+                    if hydrated > record.incoming || (hydrated < record.incoming && !referenced) {
+                        return Err(CodeGraphProjectionError::Corrupt(
+                            "code graph adjacency does not establish a candidate's liveness"
+                                .to_owned(),
+                        ));
+                    }
+                }
+                if !referenced
+                    && !name_discovered_test(
+                        path,
+                        &metadata.simple_name,
+                        owner.map(|parent| parent.simple_name.as_str()),
+                    )
+                {
+                    symbols.push(InteractiveCatalog::symbol_summary(occurrence, record));
+                    if symbols.len() == limit {
+                        break;
+                    }
+                }
+            }
+            if over_budget && symbols.len() < limit {
+                return Err(CodeGraphProjectionError::BudgetExhausted {
+                    budget: GraphBudgetKind::Read.as_str().to_owned(),
+                    limit: max_relations as u64,
+                });
+            }
+            batch_size = (batch_size * 2).min(256);
+        }
+        catalog::check_cancelled(cancellation.as_ref())?;
+        Ok(self.served_from_catalog(symbols))
+    }
+
     /// Semantic edges induced among a symbol set: edges whose endpoints are
     /// both members. `max_relations` bounds the batch-wide fan-out examined.
     ///
@@ -1766,12 +2068,8 @@ impl CodeGraphInteractiveReader {
         let members: BTreeSet<&SymbolOccurrenceId> = occurrences.iter().collect();
         let admitted: BTreeSet<RelationEdgeKindV1> = kinds.iter().copied().collect();
         // Seeds are chunked because the store bounds one batch traversal's
-        // starts (`MAX_BATCH_TRAVERSAL_STARTS`, 100k). A whole-repo census -
-        // dead code, unused symbols - legitimately has more seeds than that,
-        // and refusing it turned a complete answer into a typed budget error.
-        // The bound exists to cap one call's working set, which chunking
-        // preserves: each traversal still costs at most one chunk, and the
-        // per-seed relation budget is unchanged.
+        // starts, which keeps a health census with more seeds from exceeding
+        // the per-call working-set limit.
         let mut edges: Vec<CanonicalRelationEdgeV1> = Vec::new();
         for chunk in occurrences.chunks(SEMANTIC_NEIGHBOR_SEED_CHUNK) {
             let starts = entity_ids(chunk)?;
@@ -2328,6 +2626,52 @@ impl CodeGraphInteractiveReader {
         }
         Ok(batches)
     }
+}
+
+// Framework callbacks run without a call in the project. Do not treat
+// ordinary annotations (e.g. Deprecated) as proof of a runtime entry point.
+fn is_java_callback_marker(marker: &LineageSymbolRecordV1) -> bool {
+    marker.kind == "annotation_usage"
+        && matches!(
+            marker.simple_name.rsplit('.').next(),
+            Some(
+                "PostConstruct"
+                    | "PreDestroy"
+                    | "BeforeExperiment"
+                    | "AfterExperiment"
+                    | "Test"
+                    | "Before"
+                    | "After"
+                    | "BeforeEach"
+                    | "AfterEach"
+                    | "BeforeAll"
+                    | "AfterAll"
+            )
+        )
+}
+
+fn unresolved_call_names_symbol(
+    catalog: &InteractiveCatalog,
+    name: &str,
+    cancellation: &dyn GraphCancellation,
+) -> Result<bool, CodeGraphProjectionError> {
+    // A carried catalog can also have non-call limitations in this posting.
+    for source in catalog
+        .unresolved_call_sources
+        .get(name)
+        .into_iter()
+        .flatten()
+    {
+        catalog::check_cancelled(cancellation)?;
+        if catalog
+            .symbols
+            .get(source)
+            .is_some_and(|source| source.unresolved_calls_naming(name).next().is_some())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn resolve_from_index(

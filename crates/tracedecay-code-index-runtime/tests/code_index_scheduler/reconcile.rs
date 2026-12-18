@@ -1379,7 +1379,7 @@ fn retained_stale_rust_extractor_generation_is_refused_and_rebuilt() {
             .iter()
             .find(|(language, _)| language.as_str() == "rust")
             .map(|(_, revision)| revision.as_str()),
-        Some("extractor.rust.v21")
+        Some("extractor.rust.v23")
     );
 }
 
@@ -3979,6 +3979,14 @@ async fn refused_decode_of_a_graph_serving_publication_seats_on_the_follow_up_pa
             Arc::new(tracedecay_graph_db::NeverCancelled),
         )
         .expect("graph evidence reader");
+    // This fixture injects a store directly, bypassing the publisher
+    // that normally schedules its first catalog warm. Ready waits for it.
+    graph_store
+        .warm_interactive_catalog_with_cancellation(
+            None,
+            Arc::new(tracedecay_graph_db::NeverCancelled),
+        )
+        .expect("the injected graph finishes its first catalog warm");
     text.install_graph_serving(
         reader,
         Some(graph_store),
@@ -8775,6 +8783,42 @@ async fn fresh_wait_catches_an_unreported_save_and_returns_after_its_reindex() {
     assert_ne!(
         registry.latest_generation_id(fixture.path()).await,
         Some(before)
+    );
+    assert_eq!(
+        served_texts_containing(&registry, fixture.path(), "fn source").await,
+        vec![
+            "pub fn source() -> u32 { 2 }".to_owned(),
+            "pub fn source() -> u32 { 2 }\n".to_owned()
+        ]
+    );
+    registry.shutdown().await;
+}
+
+/// A ready predecessor cannot satisfy a wait after an unreported save.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ready_wait_catches_an_unreported_save_even_with_a_serving_predecessor() {
+    let (fixture, _store, registry) =
+        settled_fresh_wait_fixture("pub fn source() -> u32 { 1 }\n").await;
+    let before = registry
+        .latest_generation_id(fixture.path())
+        .await
+        .expect("initial generation");
+    fixture.edit("src/lib.rs", "pub fn source() -> u32 { 2 }\n");
+
+    let ready = registry
+        .wait_for_readiness(
+            fixture.path(),
+            CodeIndexReadinessTargetV1::Ready,
+            SERVING_SEAT_FAILURE_CEILING,
+        )
+        .await
+        .expect("readiness read");
+    let CodeIndexReadinessWaitReadV1::Reached { reading } = ready else {
+        panic!("the saved source must become ready: {ready:?}");
+    };
+    assert_ne!(
+        reading.latest_generation_id.as_deref(),
+        Some(before.as_str())
     );
     assert_eq!(
         served_texts_containing(&registry, fixture.path(), "fn source").await,

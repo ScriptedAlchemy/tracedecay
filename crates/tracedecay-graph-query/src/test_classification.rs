@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 use tracedecay_code_index::graph_projection::CodeGraphSymbolSummaryV1;
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::{
-    is_test_file, is_test_framework_callback, is_test_gate_marker, is_test_marker,
-    name_discovered_test,
+    is_test_case_owner_kind, is_test_file, is_test_framework_callback, is_test_gate_marker,
+    is_test_marker, name_discovered_test,
 };
 use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1, SymbolOccurrenceId};
 
@@ -35,11 +35,6 @@ pub(crate) struct TestClassification {
     /// runner-eligible methods.
     owners: HashMap<String, String>,
 }
-
-/// `Contains` parent kinds that can hold a name-discovered test-case
-/// class's methods: a class, a Java nested class, an Objective-C
-/// `@implementation`, or a Swift extension of the test class.
-const OWNER_KINDS: &[&str] = &["class", "inner_class", "impl", "extension"];
 
 impl TestClassification {
     /// `symbols` pairs records with their logical paths. `edges` must hold the
@@ -85,7 +80,7 @@ impl TestClassification {
                         .push(&edge.to_occurrence);
                     if let Some(owner) = by_occurrence
                         .get(&edge.from_occurrence)
-                        .filter(|owner| OWNER_KINDS.contains(&owner.kind.as_str()))
+                        .filter(|owner| is_test_case_owner_kind(&owner.kind))
                     {
                         classification
                             .owners

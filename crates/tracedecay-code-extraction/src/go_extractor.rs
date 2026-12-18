@@ -19,6 +19,10 @@ use crate::types::{
     generate_node_id,
 };
 
+// Only inspect scopes for the queried name. Large generated functions
+// may contain thousands of unrelated locals.
+type GoShadowBindings<'s> = std::collections::HashMap<&'s str, Vec<std::ops::Range<usize>>>;
+
 /// Extracts code graph nodes and edges from Go source files using tree-sitter.
 pub struct GoExtractor;
 
@@ -417,7 +421,8 @@ impl GoExtractor {
         Self::extract_type_params(state, node, &id);
 
         if let Some(body) = find_direct_child_by_kind(node, "block") {
-            Self::extract_call_sites(state, body, &id);
+            let shadowed = Self::function_shadow_bindings(state, node);
+            Self::extract_call_sites(state, body, &id, &shadowed);
         }
     }
 
@@ -503,7 +508,8 @@ impl GoExtractor {
         }
 
         if let Some(body) = find_direct_child_by_kind(node, "block") {
-            Self::extract_call_sites(state, body, &id);
+            let shadowed = Self::function_shadow_bindings(state, node);
+            Self::extract_call_sites(state, body, &id, &shadowed);
         }
     }
 
@@ -1311,7 +1317,8 @@ impl GoExtractor {
         }
         // `var registry = build()` runs at package initialization; the
         // variable owns its initializer's calls.
-        Self::extract_call_sites(state, node, &id);
+        let shadowed = Self::function_shadow_bindings(state, node);
+        Self::extract_call_sites(state, node, &id, &shadowed);
     }
 
     /// Extract the receiver type from a `method_declaration`, create a
@@ -1613,11 +1620,18 @@ impl GoExtractor {
         }
     }
 
-    /// Recursively find `call_expression` nodes inside a given node and create
-    /// unresolved Calls references. A `func_literal` is not a graph symbol, so
-    /// calls in its body (`go func() { work() }()`) belong to the enclosing
-    /// function.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
+    /// Recursively find call expressions and callable value positions.
+    ///
+    /// A `func_literal` is not a graph symbol, so calls in its body
+    /// (`go func() { work() }()`) belong to the enclosing function. Value
+    /// uses are distinct from calls: passing a function as a callback does
+    /// not invoke it.
+    fn extract_call_sites(
+        state: &mut ExtractionState,
+        node: TsNode<'_>,
+        fn_node_id: &str,
+        shadowed: &GoShadowBindings<'_>,
+    ) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1638,11 +1652,186 @@ impl GoExtractor {
                         argument_count: None,
                     });
                 }
-                Self::extract_call_sites(state, child, fn_node_id);
+                Self::record_value_use(state, child, fn_node_id, shadowed);
+                Self::extract_call_sites(state, child, fn_node_id, shadowed);
                 if !cursor.goto_next_sibling() {
                     break;
                 }
             }
+        }
+    }
+
+    /// Lexical bindings that can shadow a file-scope callable. Scope and
+    /// declaration end keep a nested parameter from suppressing an outer use.
+    fn function_shadow_bindings<'s>(
+        state: &ExtractionState<'s>,
+        node: TsNode<'_>,
+    ) -> GoShadowBindings<'s> {
+        let mut bindings = GoShadowBindings::new();
+        Self::collect_local_shadow_bindings(state, node, &mut bindings);
+        bindings
+    }
+
+    fn collect_local_shadow_bindings<'s>(
+        state: &ExtractionState<'s>,
+        node: TsNode<'_>,
+        bindings: &mut GoShadowBindings<'s>,
+    ) {
+        let mut bind = |name: TsNode<'_>, scope: TsNode<'_>| {
+            bindings
+                .entry(state.node_text(name))
+                .or_default()
+                .push(node.end_byte()..scope.end_byte());
+        };
+        match node.kind() {
+            "parameter_declaration" | "variadic_parameter_declaration" => {
+                if let Some(function) = node.parent().and_then(|list| list.parent())
+                    && matches!(
+                        function.kind(),
+                        "function_declaration" | "method_declaration" | "func_literal"
+                    )
+                {
+                    for name in node.children_by_field_name("name", &mut node.walk()) {
+                        bind(name, function);
+                    }
+                }
+            }
+            "var_spec" | "const_spec" | "type_spec" => {
+                let scope = Self::binding_scope(node);
+                for name in node.children_by_field_name("name", &mut node.walk()) {
+                    bind(name, scope);
+                }
+            }
+            "short_var_declaration" | "range_clause" => {
+                if let Some(left) = node.child_by_field_name("left") {
+                    let scope = Self::binding_scope(node);
+                    for name in left.named_children(&mut left.walk()) {
+                        if name.kind() == "identifier" {
+                            bind(name, scope);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for child in node.named_children(&mut node.walk()) {
+            Self::collect_local_shadow_bindings(state, child, bindings);
+        }
+    }
+
+    fn binding_scope(node: TsNode<'_>) -> TsNode<'_> {
+        let mut current = node;
+        while let Some(parent) = current.parent() {
+            if matches!(
+                parent.kind(),
+                "block"
+                    | "if_statement"
+                    | "for_statement"
+                    | "expression_switch_statement"
+                    | "type_switch_statement"
+                    | "select_statement"
+            ) {
+                return parent;
+            }
+            current = parent;
+        }
+        node
+    }
+
+    fn record_value_use(
+        state: &mut ExtractionState,
+        value: TsNode<'_>,
+        owner: &str,
+        shadowed: &GoShadowBindings<'_>,
+    ) {
+        if value.has_error() {
+            return;
+        }
+        let (name, token) = match value.kind() {
+            "identifier" => {
+                if state.node_text(value) == "_" {
+                    return;
+                }
+                (state.node_text(value).to_owned(), value)
+            }
+            "selector_expression" => {
+                let Some(field) = value.child_by_field_name("field") else {
+                    return;
+                };
+                (state.node_text(value).to_owned(), field)
+            }
+            _ => return,
+        };
+        let head = name.split('.').next().unwrap_or(name.as_str());
+        if shadowed.get(head).is_some_and(|scopes| {
+            scopes
+                .iter()
+                .any(|scope| scope.contains(&value.start_byte()))
+        }) {
+            return;
+        }
+        let Some(parent) = value.parent() else {
+            return;
+        };
+        let used_as_value = match parent.kind() {
+            "argument_list" => true,
+            "variadic_argument" => parent
+                .parent()
+                .is_some_and(|grandparent| grandparent.kind() == "argument_list"),
+            "parenthesized_expression" => true,
+            "send_statement" => parent
+                .child_by_field_name("value")
+                .is_some_and(|child| child == value),
+            "expression_list" => Self::expression_list_is_value(parent),
+            "literal_element" => Self::literal_element_is_value(parent),
+            _ => false,
+        };
+        if !used_as_value {
+            return;
+        }
+
+        let position = token.start_position();
+        state.unresolved_refs.push(UnresolvedRef {
+            from_node_id: owner.to_owned(),
+            reference_name: name,
+            reference_kind: EdgeKind::ValueUse,
+            line: position.row as u32,
+            column: position.column as u32,
+            file_path: state.file_path.clone(),
+            unmodeled_import: None,
+            argument_count: None,
+        });
+    }
+
+    fn expression_list_is_value(list: TsNode<'_>) -> bool {
+        let Some(owner) = list.parent() else {
+            return false;
+        };
+        match owner.kind() {
+            "assignment_statement" => owner
+                .child_by_field_name("right")
+                .is_some_and(|right| right == list),
+            "short_var_declaration" => owner
+                .child_by_field_name("right")
+                .is_some_and(|right| right == list),
+            "var_spec" | "const_spec" => owner
+                .child_by_field_name("value")
+                .is_some_and(|value| value == list),
+            "return_statement" => true,
+            _ => false,
+        }
+    }
+
+    fn literal_element_is_value(element: TsNode<'_>) -> bool {
+        let Some(container) = element.parent() else {
+            return false;
+        };
+        match container.kind() {
+            "literal_value" => true,
+            "keyed_element" => container
+                .child_by_field_name("value")
+                .is_some_and(|value| value == element),
+            _ => false,
         }
     }
 

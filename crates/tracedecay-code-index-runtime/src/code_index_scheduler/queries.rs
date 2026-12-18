@@ -800,6 +800,7 @@ fn relation_edge_kind_name(kind: RelationEdgeKindV1) -> &'static str {
     match kind {
         RelationEdgeKindV1::Calls => "calls",
         RelationEdgeKindV1::Uses => "uses",
+        RelationEdgeKindV1::ValueUse => "value_use",
         RelationEdgeKindV1::TypeOf => "typeof",
         RelationEdgeKindV1::Contains => "contains",
         RelationEdgeKindV1::Implements => "implements",

@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use tracedecay_code_extraction::{
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedTypeScriptTypeRowV1,
-    ExtractionArtifactV1, SchemaEvidenceIssueV1,
+    ExtractionArtifactV1, SchemaEvidenceIssueV1, TypeScriptExtractor,
 };
 use tracedecay_domain::{
     CodeGenerationId, ComplexityAnalysisV1, ContentDigest, Edge, ExtractorRevision,
@@ -27,6 +27,29 @@ use super::{
 };
 
 const PARSER_IMPORT_ROWS_DIGEST_SEPARATOR: &str = "tracedecay.code-index-parser-import-rows.v1";
+
+/// Binding spans identify individual imported names. File relationships also
+/// need the whole statement, including multiline clauses and the terminator.
+/// Keep these presentation spans separate from the sealed binding authority.
+pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan>, String> {
+    let tree = if extension.eq_ignore_ascii_case("py") {
+        tracedecay_code_extraction::ts_provider::parse_extractor_source("python", "Python", source)?
+    } else {
+        TypeScriptExtractor::parse_source(source, extension)?
+    };
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    Ok(root
+        .named_children(&mut cursor)
+        .filter(|node| {
+            matches!(node.kind(), "import_statement" | "import_from_statement") && !node.has_error()
+        })
+        .map(|node| SourceSpan {
+            start_byte: node.start_byte() as u64,
+            end_byte: node.end_byte() as u64,
+        })
+        .collect())
+}
 
 /// The output of one language extractor for one validated file. Identical
 /// input, registry, and extractor revisions produce stable canonical rows
@@ -760,26 +783,21 @@ mod tests {
             .extract(&file, &descriptor, &NeverCancelled)
             .expect("extraction succeeds");
 
-        // extractor.rust.v8 records restricted `pub` re-export scope as a
-        // typed value and no longer fabricates receiver types for method
-        // initializers; v9 adds the clone-body token bound and v10 the byte
-        // bound; v11 drops the bare method name of a dotted call and types
-        // `self` from the enclosing impl or trait; v12 binds a receiver typed
-        // by a type parameter with one trait bound to `Trait::method`; v13
-        // retains parser-positioned receiver-call evidence; v14 extracts
-        // item-list macro bodies and binds `#[cfg]` variants; v15 qualifies
-        // calls through block-scoped `use` declarations; v16 qualifies calls
-        // through inline-module and glob `use` declarations; v17 gives
-        // `const`/`static` initializers their calls; v18 binds calls inside
-        // macro arguments and in-file `self::`/`super::`/`crate::` paths; v19
-        // spells `Self::f` calls by the enclosing type; v20 retains associated
-        // owner uses and parser-positioned generic call paths; v21 rejects
-        // non-callable struct targets. The revision is part of the batch
-        // identity, so the pinned digest moves with it.
-        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v21");
+        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v23");
+        // The sample has calls but no callable values, so changing only the
+        // revision reproduces its previous canonical rows fingerprint.
+        let mut previous = descriptor;
+        previous.extractor_revision = ExtractorRevision::new("extractor.rust.v21").unwrap();
+        let historical = extractor
+            .extract(&file, &previous, &NeverCancelled)
+            .unwrap();
         assert_eq!(
-            extraction.batch().rows_digest.as_str(),
+            historical.batch().rows_digest.as_str(),
             "sha256:f843db0c24eb1f9d3333e45372e4748d4f5d98cdf731bde62c774c616d9ef951"
+        );
+        assert_ne!(
+            extraction.batch().rows_digest,
+            historical.batch().rows_digest
         );
     }
 

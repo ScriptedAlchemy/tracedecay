@@ -1,10 +1,10 @@
 use super::daemon::{admin_cli_result, admin_cli_result_mismatch};
 use tracedecay_contracts::retrieval::{
-    AdminCliGainHistoryV1, AdminCliGainTotalV1, AdminCliResultV1, AdminCliSurfaceRequestV1,
+    AdminCliGainHistoryV1, AdminCliResultV1, AdminCliSurfaceRequestV1,
 };
 use tracedecay_runtime_core::config::ProfileRoot;
 
-/// Convert raw tokens-saved into a USD estimate using Sonnet input pricing.
+/// Convert estimated tokens saved into a USD estimate using Sonnet input pricing.
 /// Sonnet is the default agent target; output-token savings are not relevant
 /// for retrieval savings.
 ///
@@ -54,9 +54,16 @@ fn handle_gain_inner<'a>(
         let project_filter: Option<String> = if all {
             None
         } else {
-            std::env::current_dir()
-                .ok()
-                .map(|p| p.to_string_lossy().into_owned())
+            let project = std::env::current_dir().map_err(|error| {
+                tracedecay_domain::errors::TraceDecayError::Config {
+                    message: format!("cannot determine the project for gain: {error}"),
+                }
+            })?;
+            Some(project.into_os_string().into_string().map_err(|_| {
+                tracedecay_domain::errors::TraceDecayError::Config {
+                    message: "gain requires a UTF-8 project path".to_owned(),
+                }
+            })?)
         };
 
         let result = admin_cli_result(
@@ -74,57 +81,63 @@ fn handle_gain_inner<'a>(
             else {
                 return Err(admin_cli_result_mismatch("gain_query history"));
             };
-            let rows = rows
-                .into_iter()
-                .map(|row| tracedecay_global_db::SavingsDay {
-                    day: row.day,
-                    saved_tokens: row.saved_tokens,
-                    calls: row.calls,
-                })
-                .collect::<Vec<_>>();
             if json_output {
                 let arr: Vec<_> = rows
                     .iter()
                     .map(|r| {
                         serde_json::json!({
                             "day": r.day,
+                            "range": range,
+                            "project": project_filter.as_deref().unwrap_or("ALL"),
                             "saved_tokens": r.saved_tokens,
                             "calls": r.calls,
+                            "raw_saved_tokens": r.raw_saved_tokens,
+                            "baseline_calls": r.baseline_calls,
+                            "capped_calls": r.capped_calls,
+                            "baseline_cap_tokens": r.baseline_cap_tokens,
+                            "hook_response_estimated_tokens": r.hook_response_estimated_tokens,
+                            "hook_response_calls": r.hook_response_calls,
                             "usd": estimate_dollars_saved(r.saved_tokens),
                         })
                     })
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&arr)?);
             } else {
-                crate::display::print_gain_history(&rows, estimate_dollars_saved);
+                crate::display::print_gain_history(
+                    project_filter.as_deref().unwrap_or("ALL projects"),
+                    range,
+                    &rows,
+                    estimate_dollars_saved,
+                );
             }
             return Ok(());
         }
 
-        let AdminCliResultV1::GainTotal(AdminCliGainTotalV1 {
-            saved_tokens,
-            calls,
-        }) = result
-        else {
+        let AdminCliResultV1::GainTotal(total) = result else {
             return Err(admin_cli_result_mismatch("gain_query"));
         };
-        let usd = estimate_dollars_saved(saved_tokens);
+        let usd = estimate_dollars_saved(total.saved_tokens);
 
         if json_output {
             let out = serde_json::json!({
                 "range": range,
-                "project": project_filter.clone().unwrap_or_else(|| "ALL".to_string()),
-                "saved_tokens": saved_tokens,
-                "calls": calls,
+                "project": project_filter.as_deref().unwrap_or("ALL"),
+                "saved_tokens": total.saved_tokens,
+                "calls": total.calls,
                 "usd": usd,
+                "raw_saved_tokens": total.raw_saved_tokens,
+                "baseline_calls": total.baseline_calls,
+                "capped_calls": total.capped_calls,
+                "baseline_cap_tokens": total.baseline_cap_tokens,
+                "hook_response_estimated_tokens": total.hook_response_estimated_tokens,
+                "hook_response_calls": total.hook_response_calls,
             });
             println!("{}", serde_json::to_string_pretty(&out)?);
         } else {
             crate::display::print_gain_total(
                 project_filter.as_deref().unwrap_or("ALL projects"),
                 range,
-                saved_tokens,
-                calls,
+                &total,
                 usd,
             );
         }

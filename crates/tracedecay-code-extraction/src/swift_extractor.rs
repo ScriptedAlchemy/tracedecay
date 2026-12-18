@@ -3,7 +3,7 @@
 /// Parses Swift source files and emits nodes and edges for the code graph.
 use std::time::Instant;
 
-use tree_sitter::{Node as TsNode, Tree};
+use tree_sitter::{Node as TsNode, Point, Tree};
 
 use crate::common::local_node_id;
 use crate::complexity::{SWIFT_COMPLEXITY, count_complexity};
@@ -84,10 +84,13 @@ impl SwiftExtractor {
         let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
         let file_node_id = file_node.id.clone();
         state.nodes.push(file_node);
-        state.node_stack.push((file_path.to_string(), file_node_id));
+        state
+            .node_stack
+            .push((file_path.to_string(), file_node_id.clone()));
 
         let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
             Self::visit_node(&mut state, child);
+            Self::visit_module_scope_calls(&mut state, &file_node_id, child);
         });
 
         state.node_stack.pop();
@@ -922,6 +925,9 @@ impl SwiftExtractor {
             });
         }
 
+        // An initializer or computed accessor runs its calls as the property.
+        Self::extract_call_sites(state, node, &id);
+
         Self::extract_annotations_from_modifiers(state, node, &id);
     }
 
@@ -1161,35 +1167,7 @@ impl SwiftExtractor {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
-                let child = cursor.node();
-                match child.kind() {
-                    "call_expression" => {
-                        // Extract the callee name. In Swift tree-sitter, a call_expression
-                        // has the function being called as its first child.
-                        let callee_name = Self::extract_callee_name(state, child);
-                        if let Some(name) = callee_name {
-                            state.unresolved_refs.push(UnresolvedRef {
-                                from_node_id: fn_node_id.to_string(),
-                                reference_name: name,
-                                reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
-                                file_path: state.file_path.clone(),
-                                unmodeled_import: None,
-                                argument_count: None,
-                            });
-                        }
-                        Self::extract_call_sites(state, child, fn_node_id);
-                    }
-                    // Skip nested definitions to avoid polluting call sites.
-                    "function_declaration"
-                    | "init_declaration"
-                    | "class_declaration"
-                    | "protocol_declaration" => {}
-                    _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
-                    }
-                }
+                Self::extract_call_site(state, cursor.node(), fn_node_id);
                 if !cursor.goto_next_sibling() {
                     break;
                 }
@@ -1197,11 +1175,141 @@ impl SwiftExtractor {
         }
     }
 
-    /// Extract the callee name from a `call_expression`.
+    /// Record the call or selector `node` is, then those beneath it.
+    fn extract_call_site(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
+        match node.kind() {
+            "call_expression" => {
+                // Extract the callee name. In Swift tree-sitter, a call_expression
+                // has the function being called as its first child.
+                if let Some((name, position)) = Self::extract_callee(state, node) {
+                    state.unresolved_refs.push(UnresolvedRef {
+                        from_node_id: fn_node_id.to_string(),
+                        reference_name: name,
+                        reference_kind: EdgeKind::Calls,
+                        line: position.row as u32,
+                        column: position.column as u32,
+                        file_path: state.file_path.clone(),
+                        unmodeled_import: None,
+                        argument_count: None,
+                    });
+                }
+                Self::extract_call_sites(state, node, fn_node_id);
+            }
+            "selector_expression" => Self::record_selector(state, node, fn_node_id),
+            // Skip nested definitions to avoid polluting call sites.
+            "function_declaration"
+            | "init_declaration"
+            | "class_declaration"
+            | "protocol_declaration" => {}
+            _ => Self::extract_call_sites(state, node, fn_node_id),
+        }
+    }
+
+    /// Give a file-scope statement's calls (`run()` in `main.swift`, a
+    /// top-level `if`/`for` body) a `<module>` owner. Declarations own their
+    /// calls; a statement the parser could not read cleanly owns none.
+    fn visit_module_scope_calls(
+        state: &mut ExtractionState<'_>,
+        file_node_id: &str,
+        statement: TsNode<'_>,
+    ) {
+        if matches!(
+            statement.kind(),
+            "import_declaration"
+                | "class_declaration"
+                | "protocol_declaration"
+                | "function_declaration"
+                | "init_declaration"
+                | "property_declaration"
+                | "typealias_declaration"
+                | "associatedtype_declaration"
+                | "comment"
+                | "multiline_comment"
+                | "directive"
+                | "diagnostic"
+        ) || statement.has_error()
+        {
+            return;
+        }
+        let (owner, contains) = crate::common::module_scope_init_block(
+            &state.file_path,
+            state.source,
+            file_node_id,
+            statement,
+            state.timestamp,
+        );
+        let before = state.unresolved_refs.len();
+        Self::extract_call_site(state, statement, &owner.id);
+        if state.unresolved_refs.len() > before {
+            state.nodes.push(owner);
+            state.edges.push(contains);
+        }
+    }
+
+    /// A selector literal inside a type names a method for runtime dispatch.
+    /// Only the current type's bare, self-qualified, or type-qualified form
+    /// is resolved here; overloads remain ambiguous in the file resolver.
+    fn record_selector(state: &mut ExtractionState<'_>, selector: TsNode<'_>, owner: &str) {
+        if state.class_depth == 0 || selector.has_error() {
+            return;
+        }
+        let Some(expression) = selector.named_child(0) else {
+            return;
+        };
+        let token = match expression.kind() {
+            "simple_identifier" => expression,
+            "navigation_expression" => {
+                let Some(receiver) = expression.child_by_field_name("target") else {
+                    return;
+                };
+                let receiver = state.node_text(receiver);
+                if !matches!(receiver, "self" | "Self")
+                    && !state
+                        .node_stack
+                        .last()
+                        .is_some_and(|(name, _)| name == receiver)
+                {
+                    return;
+                }
+                let Some(token) = expression
+                    .child_by_field_name("suffix")
+                    .and_then(|suffix| suffix.child_by_field_name("suffix"))
+                else {
+                    return;
+                };
+                if token.kind() != "simple_identifier" {
+                    return;
+                }
+                token
+            }
+            _ => return,
+        };
+        let name = state.node_text(token);
+        let qualified_prefix = state.qualified_prefix();
+        let Some((_, qualified_owner)) = qualified_prefix.split_once("::") else {
+            return;
+        };
+        let position = token.start_position();
+        state.unresolved_refs.push(UnresolvedRef {
+            from_node_id: owner.to_owned(),
+            reference_name: format!("{qualified_owner}::{name}"),
+            reference_kind: EdgeKind::ValueUse,
+            line: position.row as u32,
+            column: position.column as u32,
+            file_path: state.file_path.clone(),
+            unmodeled_import: None,
+            argument_count: None,
+        });
+    }
+
+    /// Extract the callee name from a `call_expression`, with the position of
+    /// the token that spells it.
     ///
     /// In Swift, `call_expression` children are: callee (`simple_identifier` or `navigation_expression`)
-    /// followed by `call_suffix` with `value_arguments`.
-    fn extract_callee_name(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
+    /// followed by `call_suffix` with `value_arguments`. A member call is
+    /// positioned at its member token (`b` in `a.b()`), the site the sealed
+    /// edge cites, rather than at the start of its receiver.
+    fn extract_callee(state: &ExtractionState, node: TsNode<'_>) -> Option<(String, Point)> {
         let first_child = node.named_child(0)?;
         match first_child.kind() {
             "navigation_expression" => {
@@ -1216,19 +1324,22 @@ impl SwiftExtractor {
                             if let Some(ident) =
                                 find_direct_child_by_kind(child, "simple_identifier")
                             {
-                                last_name = Some(state.node_text(ident).to_string());
+                                last_name = Some(ident);
                             }
                         } else if child.kind() == "simple_identifier" && last_name.is_none() {
-                            last_name = Some(state.node_text(child).to_string());
+                            last_name = Some(child);
                         }
                         if !cursor.goto_next_sibling() {
                             break;
                         }
                     }
                 }
-                last_name
+                last_name.map(|token| (state.node_text(token).to_string(), token.start_position()))
             }
-            _ => Some(state.node_text(first_child).to_string()),
+            _ => Some((
+                state.node_text(first_child).to_string(),
+                first_child.start_position(),
+            )),
         }
     }
 

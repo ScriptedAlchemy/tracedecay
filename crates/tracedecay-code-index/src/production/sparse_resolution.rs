@@ -68,6 +68,48 @@ pub(super) fn moves_name_lookups(
         )
         || import_shapes(before) != import_shapes(after)
         || package_declarations(before) != package_declarations(after)
+        || (after.extraction.language.as_str() == "java"
+            && (java_base_declarations(before) != java_base_declarations(after)
+                || java_types(before) != java_types(after)))
+}
+
+// A newly resolvable base may introduce or shadow a method even if the
+// class naming that base is unchanged. Body-only edits retain sparse lookup.
+fn java_types(file: &FileGenerationArtifactsV1) -> BTreeSet<(&str, &str)> {
+    file.artifacts
+        .symbols
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.kind.as_str(),
+                "class" | "inner_class" | "interface" | "enum"
+            )
+        })
+        .map(|row| (row.identity.as_str(), row.visibility.as_str()))
+        .collect()
+}
+
+/// A changed superclass or interface can change an inherited member lookup
+/// whose call site only names the method, not its declaring type.
+fn java_base_declarations(file: &FileGenerationArtifactsV1) -> BTreeSet<(&str, &str)> {
+    let symbols = &file.artifacts.symbols;
+    file.artifacts
+        .unresolved_references
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.kind,
+                tracedecay_domain::RelationEdgeKindV1::Extends
+                    | tracedecay_domain::RelationEdgeKindV1::Implements
+            )
+        })
+        .filter_map(|row| {
+            let i = symbols
+                .binary_search_by(|symbol| symbol.occurrence.cmp(&row.from_occurrence))
+                .ok()?;
+            Some((symbols[i].identity.as_str(), row.reference_name.as_str()))
+        })
+        .collect()
 }
 
 /// Manifests whose symbols name crates, Go modules, workspace packages, and

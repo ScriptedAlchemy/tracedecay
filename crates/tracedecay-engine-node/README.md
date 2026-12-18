@@ -4,7 +4,7 @@ Build the addon and run its conformance test from the TraceDecay root.
 
 ```sh
 bazel build //crates/tracedecay-engine-node:addon
-TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node node --test crates/tracedecay-engine-node/tests/conformance.cjs
+TRACEDECAY_ENGINE_ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node node --test crates/tracedecay-engine-node/tests/*.cjs
 ```
 
 Load the built `.node` file with `require` or `createRequire`. Each engine owns one project and worktree scope.

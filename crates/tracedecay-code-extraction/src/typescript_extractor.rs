@@ -2,6 +2,8 @@
 ///
 /// Parses TypeScript (.ts, .tsx) and JavaScript (.js, .jsx) source files and
 /// emits nodes and edges for the code graph.
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use tree_sitter::{Node as TsNode, Tree};
@@ -45,6 +47,10 @@ struct ExtractionState<'s> {
     errors: Vec<String>,
     imports: Vec<ExtractedImportEvidenceV1>,
     typescript_types: Vec<ExtractedTypeScriptTypeRowV1>,
+    module_value_bindings: HashSet<String>,
+    /// Scope bindings classified while deciding whether a call names an
+    /// ambient test framework. Keyed by node id within this one tree.
+    lexical_bindings: RefCell<receiver_types::LexicalBindingCache>,
     /// Stack of (name, `node_id`) for building qualified names and parent edges.
     node_stack: Vec<(String, String)>,
     file_path: String,
@@ -64,6 +70,8 @@ impl<'s> ExtractionState<'s> {
             errors: Vec::new(),
             imports: Vec::new(),
             typescript_types: Vec::new(),
+            module_value_bindings: HashSet::new(),
+            lexical_bindings: RefCell::default(),
             node_stack: Vec::new(),
             file_path: file_path.to_string(),
             source: source.as_bytes(),
@@ -143,6 +151,9 @@ impl TypeScriptExtractor {
         }
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
+
+        state.module_value_bindings =
+            receiver_types::module_value_bindings(&state, tree.root_node());
 
         let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
         let file_node_id = file_node.id.clone();
@@ -1749,11 +1760,142 @@ impl TypeScriptExtractor {
                         argument_count: None,
                     });
                 }
+                Self::record_value_use(state, child, fn_node_id, lookup);
                 Self::extract_call_sites_with_lookup(state, child, fn_node_id, lookup);
                 if !cursor.goto_next_sibling() {
                     break;
                 }
             }
+        }
+    }
+
+    /// Observe bare functions and namespace members in value positions. A
+    /// property key, binding, type, or ordinary callee has its own syntax.
+    /// `f.bind(x)` passes `f` on as a value; `f.call(x)` and `f.apply(x)`
+    /// invoke `f` at that site.
+    fn record_value_use<'t>(
+        state: &mut ExtractionState<'_>,
+        value: TsNode<'t>,
+        owner: &str,
+        lookup: &mut receiver_types::ReceiverLookup<'t>,
+    ) {
+        if !matches!(
+            value.kind(),
+            "identifier" | "member_expression" | "shorthand_property_identifier"
+        ) || value.has_error()
+        {
+            return;
+        }
+        // Type assertions and parentheses keep the operand's position:
+        // `register(handler as Middleware)` still passes `handler`.
+        let mut operand = value;
+        let mut parent = value.parent();
+        while let Some(wrapper) = parent
+            && Self::transparent_operand(wrapper) == Some(operand)
+        {
+            operand = wrapper;
+            parent = wrapper.parent();
+        }
+        let Some(parent) = parent else { return };
+        let reference_kind = if parent.kind() == "member_expression" {
+            Self::function_method_use(state, parent, operand)
+        } else {
+            Self::passes_value(value, parent, operand).then_some(EdgeKind::ValueUse)
+        };
+        let Some(reference_kind) = reference_kind else {
+            return;
+        };
+        let name = state.node_text(value);
+        let head = name.split('.').next().unwrap_or(name);
+        if !receiver_types::is_indexable_value_binding(state, value, head, lookup) {
+            return;
+        }
+        let token = if value.kind() == "member_expression" {
+            let Some(property) = value.child_by_field_name("property") else {
+                return;
+            };
+            property
+        } else {
+            value
+        };
+        let position = token.start_position();
+        state.unresolved_refs.push(UnresolvedRef {
+            from_node_id: owner.to_owned(),
+            reference_name: name.to_owned(),
+            reference_kind,
+            line: position.row as u32,
+            column: position.column as u32,
+            file_path: state.file_path.clone(),
+            unmodeled_import: None,
+            argument_count: None,
+        });
+    }
+
+    /// Whether `parent` evaluates `operand` as a value it keeps or passes on,
+    /// rather than calling it, binding it, or reading it as a key or type.
+    fn passes_value(value: TsNode<'_>, parent: TsNode<'_>, operand: TsNode<'_>) -> bool {
+        match parent.kind() {
+            "arguments" | "array" | "jsx_expression" | "spread_element" | "return_statement" => {
+                true
+            }
+            "object" => value.kind() == "shorthand_property_identifier",
+            "variable_declarator"
+            | "pair"
+            | "required_parameter"
+            | "optional_parameter"
+            | "public_field_definition"
+            | "field_definition" => parent.child_by_field_name("value") == Some(operand),
+            "assignment_expression" | "assignment_pattern" => {
+                parent.child_by_field_name("right") == Some(operand)
+            }
+            "ternary_expression" => parent.child_by_field_name("condition") != Some(operand),
+            "arrow_function" => parent.child_by_field_name("body") == Some(operand),
+            _ => false,
+        }
+    }
+
+    /// The operand of a wrapper that changes only the static type or the
+    /// grouping of an expression, never its runtime value.
+    fn transparent_operand(wrapper: TsNode<'_>) -> Option<TsNode<'_>> {
+        let mut cursor = wrapper.walk();
+        let mut children = wrapper
+            .named_children(&mut cursor)
+            .filter(|child| !child.is_extra());
+        match wrapper.kind() {
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => children.next(),
+            // `<Middleware>handler`: the type argument precedes the operand.
+            "type_assertion" => children.last(),
+            _ => None,
+        }
+    }
+
+    /// `f.bind(x)` is a use of `f` as a value; `f.call(x)` and `f.apply(x)`
+    /// call `f`. Only the receiver of an immediately invoked
+    /// `Function.prototype` member qualifies, not `f.bind` read as a value.
+    fn function_method_use(
+        state: &ExtractionState<'_>,
+        member: TsNode<'_>,
+        operand: TsNode<'_>,
+    ) -> Option<EdgeKind> {
+        if member.child_by_field_name("object") != Some(operand) {
+            return None;
+        }
+        let call = member.parent()?;
+        if call.kind() != "call_expression" || call.child_by_field_name("function") != Some(member)
+        {
+            return None;
+        }
+        let property = member.child_by_field_name("property")?;
+        if property.kind() != "property_identifier" {
+            return None;
+        }
+        match state.node_text(property) {
+            "bind" => Some(EdgeKind::ValueUse),
+            "call" | "apply" => Some(EdgeKind::Calls),
+            _ => None,
         }
     }
 

@@ -397,6 +397,14 @@ pub struct AdminCliGainDayV1 {
     pub day: i64,
     pub saved_tokens: u64,
     pub calls: u64,
+    pub raw_saved_tokens: u64,
+    pub baseline_calls: u64,
+    pub capped_calls: u64,
+    pub baseline_cap_tokens: u64,
+    /// Response text recorded in the savings ledger. No settled hook calls
+    /// means unknown. Hosts may forward only part of a response to the model.
+    pub hook_response_estimated_tokens: Option<u64>,
+    pub hook_response_calls: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -404,6 +412,14 @@ pub struct AdminCliGainDayV1 {
 pub struct AdminCliGainTotalV1 {
     pub saved_tokens: u64,
     pub calls: u64,
+    pub raw_saved_tokens: u64,
+    pub baseline_calls: u64,
+    pub capped_calls: u64,
+    pub baseline_cap_tokens: u64,
+    /// Response text recorded in the savings ledger. No settled hook calls
+    /// means unknown. Hosts may forward only part of a response to the model.
+    pub hook_response_estimated_tokens: Option<u64>,
+    pub hook_response_calls: u64,
 }
 
 #[cfg(test)]
@@ -494,9 +510,33 @@ mod tests {
             ),
             (
                 "gain_history",
-                json!({"history": [{"day": 0, "saved_tokens": 1, "calls": 2}]}),
+                json!({
+                    "history": [{
+                        "day": 0,
+                        "saved_tokens": 1,
+                        "calls": 2,
+                        "raw_saved_tokens": 1,
+                        "baseline_calls": 1,
+                        "capped_calls": 0,
+                        "baseline_cap_tokens": 200000,
+                        "hook_response_estimated_tokens": null,
+                        "hook_response_calls": 0,
+                    }]
+                }),
             ),
-            ("gain_total", json!({"saved_tokens": 1, "calls": 2})),
+            (
+                "gain_total",
+                json!({
+                    "saved_tokens": 1,
+                    "calls": 2,
+                    "raw_saved_tokens": 1,
+                    "baseline_calls": 1,
+                    "capped_calls": 0,
+                    "baseline_cap_tokens": 200000,
+                    "hook_response_estimated_tokens": 120,
+                    "hook_response_calls": 1,
+                }),
+            ),
             (
                 "analytics_diagnostics",
                 json!({"available": false, "source": "x"}),

@@ -35,6 +35,7 @@ use tracedecay_runtime_core::git_repository::GitRepositoryAuthority;
 use tracedecay_runtime_core::lifecycle_lease::{
     LifecycleLease, SharedLeaseAttempt, try_acquire_shared_for_profile,
 };
+use tracedecay_sessions::admission::{HostAdmissionStatus, HostAdmissionTelemetryDisposition};
 
 use super::analytics::{HookTimingSpan, elapsed_us};
 use super::daemon_ports::{
@@ -586,23 +587,31 @@ async fn dispatch_profile_scoped(
     let Ok(Ok(response)) = response else {
         return unavailable();
     };
-    let accepted = matches!(
-        HookRuntimeResultV1::deserialize(&response),
+    match HookRuntimeResultV1::deserialize(&response) {
         Ok(HookRuntimeResultV1::HookV2ProfileAdmit(
             HookV2ProfileAdmissionResultV1::Accepted {
                 disposition: HookRuntimeDispositionV1::Accepted,
-            } | HookV2ProfileAdmissionResultV1::ExactDuplicate {
-                disposition: HookRuntimeDispositionV1::Accepted,
             }
-        ))
-    );
-    if accepted {
-        HookDispatch::Handled {
+            | HookV2ProfileAdmissionResultV1::ExactDuplicate {
+                disposition: HookRuntimeDispositionV1::Accepted,
+            },
+        )) => HookDispatch::Handled {
             guidance: None,
             disposition: HookTransportDispositionV1::Accepted,
+        },
+        Ok(HookRuntimeResultV1::HookV2ProfileAdmit(
+            HookV2ProfileAdmissionResultV1::Unavailable {},
+        )) => {
+            if let Some(span) = telemetry {
+                span.note_disposition(HostAdmissionTelemetryDisposition::from_parts(
+                    HostAdmissionStatus::Degraded,
+                    Some(false),
+                    Some("hook_v2_profile_admission_unavailable".to_owned()),
+                ));
+            }
+            unavailable()
         }
-    } else {
-        unavailable()
+        _ => unavailable(),
     }
 }
 

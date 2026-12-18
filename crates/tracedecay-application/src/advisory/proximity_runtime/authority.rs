@@ -1323,6 +1323,7 @@ mod tests {
         CodeGraphSymbolSummaryV1 {
             occurrence: SymbolOccurrenceId::new(id).unwrap(),
             binding: Some(CodeGraphSymbolBindingV1 {
+                source_redacted: false,
                 file: FileOccurrenceId::new("file.proximity").unwrap(),
                 logical_path: Some("src/lib.rs".to_owned()),
                 source_span: Some(span),

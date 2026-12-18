@@ -452,12 +452,46 @@ fn go_edits_seal_over_the_parent_like_a_cold_build() {
 fn java_edits_seal_over_the_parent_like_a_cold_build() {
     assert_eq!(
         differential_counts("java"),
+        // Renaming and restoring each of the ten classes changes which
+        // previously unresolved bases can supply an inherited method.
         DifferentialCounts {
-            sparse: 66,
-            cold: 2,
-            moved: 66,
+            sparse: 46,
+            cold: 22,
+            moved: 46,
         }
     );
+}
+
+#[test]
+fn java_inherited_call_rebinds_when_a_third_file_supplies_a_base() {
+    let mut tree = vec![
+        (
+            "Base.java".to_owned(),
+            "class Missing { int read() { return 1; } }".to_owned(),
+        ),
+        (
+            "Caller.java".to_owned(),
+            "class Caller extends Middle { int run() { return read(); } }".to_owned(),
+        ),
+        (
+            "Middle.java".to_owned(),
+            "class Middle extends Base {}".to_owned(),
+        ),
+    ];
+    // Keep one edited file below the large-change threshold so that
+    // name invalidation alone decides between sparse and full resolution.
+    tree.extend((0..7).map(|i| (format!("Other{i}.java"), format!("class Other{i} {{}}"))));
+    let mut available = tree.clone();
+    available[0].1 = "class Base { int read() { return 1; } }".to_owned();
+    let mut counts = DifferentialCounts::default();
+    assert_seals_like_cold(&tree, None, &available, 0, &mut counts);
+    assert_seals_like_cold(&available, None, &tree, 0, &mut counts);
+    assert_eq!(counts.cold, 2);
+
+    let mut body = available.clone();
+    body[0].1 = "class Base { int read() { return 2; } }".to_owned();
+    assert_seals_like_cold(&available, None, &body, 0, &mut counts);
+    assert_eq!(counts.sparse, 1);
 }
 
 #[test]

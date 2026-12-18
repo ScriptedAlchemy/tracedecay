@@ -810,6 +810,8 @@ pub(crate) fn code_graph_symbol_bindings(
             continue;
         };
         let candidate = CodeGraphSymbolBindingV1 {
+            source_redacted: chunk.sensitivity.level
+                == tracedecay_domain::SensitivityLevelV1::Redacted,
             file: chunk.anchor.file_occurrence_id.clone(),
             logical_path,
             source_span: symbol_spans.get(&symbol).copied(),
@@ -823,6 +825,7 @@ pub(crate) fn code_graph_symbol_bindings(
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 let current = entry.get_mut();
                 if current.file != candidate.file
+                    || current.source_redacted != candidate.source_redacted
                     || current.logical_path != candidate.logical_path
                     || current.language_descriptor_revision
                         != candidate.language_descriptor_revision

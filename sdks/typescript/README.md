@@ -104,6 +104,35 @@ deadlines to the daemon for admission. `UNAVAILABLE_OPERATIONS` lists cataloged
 operations that lack a canonical schema or SDK transport. The generator does not
 create callable methods for them. Malformed or unavailable contracts fail closed.
 
+## Reading after a save
+
+An ordinary code query can return the last verified index before the daemon
+has observed a save. If the next query must include an external edit, use
+the same project's MCP adapter to request a fresh index first. The adapter's
+`callTool` returns the decoded tool payload (`structuredContent` for the
+CLI JSON response). The status operation requires this adapter even when
+code queries use HTTP.
+
+```ts
+import { createClient, type ClientOptions, type McpToolAdapter } from "@tracedecay/sdk";
+
+export async function findAfterSave(options: ClientOptions, mcp: McpToolAdapter, name: string) {
+  const client = createClient({ ...options, mcp });
+  const status = await client.operations.status({
+    wait_for: { state: "fresh", timeout_ms: 10_000 },
+  });
+  if (!("wait" in status) || status.wait?.outcome !== "reached") {
+    throw new Error("The saved source could not be verified");
+  }
+  return client.operations.find_exact_symbol({ name });
+}
+```
+
+Use `ready` when the next operation also needs a warmed graph. A plain
+status request or `graph_ready` alone can describe an older generation.
+A wait verifies the source as of that request. Check the returned source
+or generation again if another writer can edit the checkout concurrently.
+
 ## HTTP cancellation and failures
 
 Pass an `AbortSignal` in the operation options or in

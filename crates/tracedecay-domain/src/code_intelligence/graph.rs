@@ -180,6 +180,7 @@ wire_enum! {
         Extends => "extends",
         Annotates => "annotates",
         Receives => "receives",
+        ValueUse => "value_use",
     }
 }
 

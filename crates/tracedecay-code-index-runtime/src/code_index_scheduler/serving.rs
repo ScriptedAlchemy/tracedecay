@@ -2390,7 +2390,7 @@ impl LatestCodeTextGenerationV1 {
                 CodeGraphServingReadinessV1::Warming { reason }
             }
             Some(Ok(CodeGraphServingWarmthV1::Failed(reason))) => {
-                CodeGraphServingReadinessV1::Unavailable { reason }
+                CodeGraphServingReadinessV1::Refused { reason }
             }
             Some(Err(error)) => CodeGraphServingReadinessV1::Unavailable {
                 reason: error.to_string(),

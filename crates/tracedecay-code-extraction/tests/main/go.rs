@@ -440,6 +440,162 @@ func run() {
 }
 
 #[test]
+fn go_callback_registrations_are_value_uses_not_calls() {
+    let source = r#"package chi
+
+import h "example.com/handlers"
+
+func encoderGzip(w interface{}, level int) interface{} { return w }
+func encoderDeflate(w interface{}, level int) interface{} { return w }
+func customHandler() {}
+func paginate() {}
+func listArticles() {}
+func getArticle() {}
+func randomErrorMiddleware() {}
+func panickingHandler() {}
+
+func registerCallbacks(c *Compressor, r Router) {
+	c.SetEncoder("deflate", encoderDeflate)
+	c.SetEncoder("gzip", encoderGzip)
+	r.Method("GET", "/", Handler(customHandler))
+	r.With(paginate).Get("/", listArticles)
+	r.Get("/", getArticle)
+	r.Use(randomErrorMiddleware)
+	r.Get("/", panickingHandler)
+	register(h.External)
+}
+
+var packageCallback = customHandler
+var callbacks = []func(){listArticles}
+var routes = map[string]func(){"get": getArticle}
+var config = Config{Handler: panickingHandler}
+
+func assigned() {
+	var saved func()
+	saved = encoderGzip
+	alias := encoderDeflate
+	register(alias)
+}
+"#;
+    let result = GoExtractor
+        .extract_artifact("middleware/callbacks.go", source)
+        .result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+
+    let values: Vec<_> = result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| reference.reference_kind == EdgeKind::ValueUse)
+        .map(|reference| {
+            (
+                reference.reference_name.as_str(),
+                reference.line,
+                reference.column,
+            )
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("encoderDeflate", 14, 25),
+            ("encoderGzip", 15, 22),
+            ("customHandler", 16, 30),
+            ("paginate", 17, 8),
+            ("listArticles", 17, 27),
+            ("getArticle", 18, 12),
+            ("randomErrorMiddleware", 19, 7),
+            ("panickingHandler", 20, 12),
+            ("h.External", 21, 12),
+            ("customHandler", 24, 22),
+            ("listArticles", 25, 25),
+            ("getArticle", 26, 38),
+            ("panickingHandler", 27, 29),
+            ("encoderGzip", 31, 9),
+            ("encoderDeflate", 32, 10),
+        ]
+    );
+
+    let call_names: Vec<_> = result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| reference.reference_kind == EdgeKind::Calls)
+        .map(|reference| reference.reference_name.as_str())
+        .collect();
+    for callback in [
+        "encoderGzip",
+        "encoderDeflate",
+        "customHandler",
+        "paginate",
+        "listArticles",
+        "getArticle",
+        "randomErrorMiddleware",
+        "panickingHandler",
+    ] {
+        assert!(
+            !call_names.contains(&callback),
+            "callback value was also emitted as a call: {callback} in {call_names:?}"
+        );
+    }
+}
+
+#[test]
+fn go_callback_values_respect_local_shadowing_and_import_aliases() {
+    let source = r#"package main
+
+import aliased "example.com/handlers"
+
+func realHandler() {}
+
+func outer() {
+	callback := realHandler
+	register(callback)
+	{
+		callback := aliased.Shadowed
+		register(callback)
+	}
+	register(callback)
+}
+
+func parameter(handler func()) {
+	register(handler)
+	local := realHandler
+	register(local)
+	if local := realHandler; local != nil {
+		register(local)
+	}
+}
+
+func importAlias() {
+	register(aliased.Real)
+}
+"#;
+    let result = GoExtractor.extract_artifact("main.go", source).result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let values: Vec<_> = result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| reference.reference_kind == EdgeKind::ValueUse)
+        .map(|reference| {
+            (
+                reference.reference_name.as_str(),
+                reference.line,
+                reference.column,
+            )
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("realHandler", 7, 13),
+            ("aliased.Shadowed", 10, 22),
+            ("realHandler", 18, 10),
+            ("realHandler", 20, 13),
+            ("aliased.Real", 26, 18),
+        ]
+    );
+}
+
+#[test]
 fn go_interface_method_specs_are_methods_the_interface_contains() {
     let source = "package shapes\n\
 \n\
@@ -790,4 +946,26 @@ type Many = []Base
             field("name"),
         ]
     );
+}
+
+#[test]
+fn go_func_literal_parameters_shadow_only_inside_the_literal() {
+    let source = r#"package callbacks
+func handle() {}
+func register() {
+    listen(handle)
+    run(func(handle func()) { listen(handle) })
+    listen(handle)
+}
+var setup = func(handle func()) { listen(handle) }
+"#;
+    let result = GoExtractor.extract_artifact("callbacks.go", source).result;
+    assert!(result.errors.is_empty());
+    let spans = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_kind == EdgeKind::ValueUse && r.reference_name == "handle")
+        .map(|r| (r.line, r.column))
+        .collect::<Vec<_>>();
+    assert_eq!(spans, [(3, 11), (5, 11)]);
 }

@@ -562,3 +562,126 @@ static int counter = 0;
     assert_eq!(statics[0].name, "counter");
     assert_eq!(statics[0].visibility, Visibility::Private);
 }
+
+#[test]
+fn c_callback_arguments_preserve_sites_and_exclude_shadowed_parameters() {
+    let source = "static void done(void) {}\nvoid start(void) { submit(done); submit(&done); }\nvoid other(void (*done)(void)) { submit(done); }\n";
+    let result = CExtractor.extract_artifact("callback.c", source).result;
+    let uses: Vec<_> = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_kind == EdgeKind::ValueUse)
+        .map(|r| (r.reference_name.as_str(), r.line, r.column))
+        .collect();
+    assert_eq!(uses, [("done", 1, 26), ("done", 1, 41)]);
+}
+
+#[test]
+fn c_conditional_callback_assignments_preserve_rhs_tokens_only() {
+    let source = r#"#ifndef DISABLED
+static void report(void) {}
+#if ENABLED
+void init(State *s) {
+  s->error = report;
+  s->debug = &report;
+}
+#else
+void reset(State *s) { s->error = report; }
+#endif
+#endif
+void shadow(State *s, void (*report)(void)) { s->error = report; }
+void local(State *s) { Handler report = get(); s->error = report; }
+void ignore(State *s) {
+  s->error = s->report;
+  s->error = choose(report);
+  s->bits |= report;
+  report = s->error;
+#if CHECK(report)
+  update();
+#endif
+}
+"#;
+    let result = CExtractor.extract_artifact("callbacks.c", source).result;
+    let uses = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_name == "report")
+        .map(|r| {
+            let owner = result
+                .nodes
+                .iter()
+                .find(|n| n.id == r.from_node_id)
+                .unwrap();
+            (owner.name.as_str(), &r.reference_kind, r.line, r.column)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        uses,
+        [
+            ("init", &EdgeKind::ValueUse, 4, 13),
+            ("init", &EdgeKind::ValueUse, 5, 14),
+            ("reset", &EdgeKind::ValueUse, 8, 34),
+            ("ignore", &EdgeKind::ValueUse, 15, 20),
+        ]
+    );
+}
+
+#[test]
+fn c_split_conditional_headers_keep_only_the_parsed_definition() {
+    let source = r#"static void debug_cb(void) {}
+#ifdef WIDE
+int wide_main(int argc) {
+#else
+int main(int argc) {
+#endif
+  set_debug_cb(debug_cb);
+  return work(argc);
+}
+"#;
+    let result = CExtractor.extract_artifact("entry.c", source).result;
+    let caller = result.nodes.iter().find(|n| n.name == "main").unwrap();
+    assert_eq!((caller.start_line, caller.end_line), (4, 8));
+    assert!(!result.nodes.iter().any(|n| n.name == "wide_main"));
+    let uses = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_name == "debug_cb" || r.reference_name == "work")
+        .map(|r| (&r.from_node_id, &r.reference_kind, r.line, r.column))
+        .collect::<Vec<_>>();
+    assert!(uses.contains(&(&caller.id, &EdgeKind::ValueUse, 6, 15)));
+    assert!(uses.contains(&(&caller.id, &EdgeKind::Calls, 7, 9)));
+    assert_eq!(uses.len(), 2);
+}
+
+#[test]
+fn c_global_array_names_come_from_the_declaration() {
+    let result = CExtractor
+        .extract_artifact(
+            "tables.c",
+            concat!(
+                "struct entry;\n",
+                "static const struct entry entries[COUNT] = { initial };\n",
+                "int grid[ROWS][COLS];\n",
+                "const char *labels[] = { first, second };\n",
+            ),
+        )
+        .result;
+    let mut globals = result
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Static)
+        .map(|node| node.name.as_str())
+        .collect::<Vec<_>>();
+    globals.sort_unstable();
+    assert_eq!(globals, ["entries", "grid", "labels"]);
+    let entries = result
+        .nodes
+        .iter()
+        .find(|node| node.name == "entries")
+        .unwrap();
+    assert_eq!(entries.visibility, Visibility::Private);
+    assert_eq!(
+        entries.signature.as_deref(),
+        Some("static const struct entry entries[COUNT]")
+    );
+}

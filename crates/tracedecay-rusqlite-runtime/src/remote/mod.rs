@@ -51,6 +51,7 @@ mod crypto;
 mod drain;
 mod enrollment;
 mod enrollment_lifecycle;
+mod export;
 mod identity;
 mod membership;
 mod policy;
@@ -70,6 +71,10 @@ pub use crypto::{CredentialDerivedSpoolKeyringV1, RemoteSpoolKeyV1, RemoteSpoolK
 use enrollment::{
     enrollment_one_row, enrollment_row_text, load_authority_state, load_enrollment,
     map_enrollment_error,
+};
+pub use export::{
+    MAX_REMOTE_NODE_EXPORT_PAGE_ROWS, RemoteNodeExportCellV1, RemoteNodeExportErrorV1,
+    RemoteNodeExportPageV1, RemoteNodeExportRowV1, remote_node_export_tables,
 };
 use identity::{adopt_runtime_binding, bind_node_identity, provision_node_identity};
 use promotion_gate::{promotion_pending, promotion_pending_in};

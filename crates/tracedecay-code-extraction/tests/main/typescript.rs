@@ -1870,3 +1870,224 @@ export let mutable = Fx.fn(() => 1);
     }
     assert_eq!(kind("mutable"), NodeKind::VarField);
 }
+
+#[test]
+fn typescript_callable_values_exclude_shadowed_names_and_declaration_spelling() {
+    let source = r#"function localHandler() {}
+function registered() {}
+function ignored() {}
+function delegate(localHandler: () => void) { subscribe(localHandler); }
+subscribe({ registered });
+const effects = [registered];
+const config = { ignored: "ignored" };
+// subscribe(ignored);
+"#;
+    let result = TypeScriptExtractor
+        .extract_artifact("registry.ts", source)
+        .result;
+    let uses = result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| reference.reference_kind == EdgeKind::ValueUse)
+        .map(|reference| {
+            (
+                reference.reference_name.as_str(),
+                reference.line,
+                reference.column,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(uses, [("registered", 4, 12), ("registered", 5, 17)]);
+}
+
+/// `(kind, name, line, column)` of every Calls or ValueUse reference owned by
+/// the node named `owner`.
+fn references_from<'a>(
+    result: &'a ExtractionResult,
+    owner: &str,
+) -> Vec<(EdgeKind, &'a str, u32, u32)> {
+    let owners = result
+        .nodes
+        .iter()
+        .filter(|node| node.name == owner)
+        .map(|node| node.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(owners.len(), 1, "one owner named {owner}");
+    result
+        .unresolved_refs
+        .iter()
+        .filter(|reference| {
+            reference.from_node_id == owners[0]
+                && matches!(
+                    reference.reference_kind,
+                    EdgeKind::Calls | EdgeKind::ValueUse
+                )
+        })
+        .map(|reference| {
+            (
+                reference.reference_kind,
+                reference.reference_name.as_str(),
+                reference.line,
+                reference.column,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn javascript_locally_declared_test_names_are_calls_not_test_registrations() {
+    let source = r#"describe('format', function(){
+  it('negotiates', function(done){
+    var test = request(app).get('/')
+    test.set('X-Forwarded-For', 'client')
+    test.expect(200, expectedAddress(test._server), done)
+  })
+  test(app)
+})
+function test(app) {
+  return app
+}
+function expectedAddress(server) { return server.address() }
+"#;
+    let result = TypeScriptExtractor
+        .extract_artifact("test/res.format.js", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let functions = ts_functions(&result)
+        .into_iter()
+        .map(|node| (node.name.as_str(), node.start_line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        functions,
+        [
+            ("format", 0),
+            ("negotiates", 1),
+            ("test", 8),
+            ("expectedAddress", 11)
+        ],
+        "a local `test` binding registers no test node"
+    );
+    let negotiates = references_from(&result, "negotiates");
+    for call in [
+        (EdgeKind::Calls, "test.set", 3, 4),
+        (EdgeKind::Calls, "test.expect", 4, 4),
+        (EdgeKind::Calls, "expectedAddress", 4, 21),
+    ] {
+        assert!(negotiates.contains(&call), "{call:?} in {negotiates:?}");
+    }
+    assert!(
+        references_from(&result, "format").contains(&(EdgeKind::Calls, "test", 6, 2)),
+        "the suite calls the declared helper"
+    );
+}
+
+#[test]
+fn typescript_imported_required_and_ambient_test_frameworks_still_register_tests() {
+    let source = r#"import { test } from '@playwright/test';
+const { beforeEach } = require('node:test');
+const it = base.extend({});
+describe('suite', () => {
+  beforeEach(() => { reset(); });
+  it('runs', async () => { run(); });
+  it.use({ locale: 'en' });
+});
+test('top', () => { top(); });
+test('wrapped', wrap(async () => { inner(); }));
+"#;
+    let result = TypeScriptExtractor
+        .extract_artifact("suite.spec.ts", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut functions = ts_functions(&result)
+        .into_iter()
+        .map(|node| node.name.as_str())
+        .collect::<Vec<_>>();
+    functions.sort_unstable();
+    assert_eq!(
+        functions,
+        ["beforeEach", "runs", "suite", "top", "wrapped"],
+        "a local binding without a title and callback is an ordinary call"
+    );
+    assert!(references_from(&result, "beforeEach").contains(&(EdgeKind::Calls, "reset", 4, 21)));
+    assert!(references_from(&result, "runs").contains(&(EdgeKind::Calls, "run", 5, 27)));
+    assert!(references_from(&result, "suite").contains(&(EdgeKind::Calls, "it.use", 6, 2)));
+    let wrapped = references_from(&result, "wrapped");
+    assert!(
+        wrapped.contains(&(EdgeKind::Calls, "wrap", 9, 16)),
+        "{wrapped:?}"
+    );
+    assert!(
+        wrapped.contains(&(EdgeKind::Calls, "inner", 9, 35)),
+        "{wrapped:?}"
+    );
+}
+
+#[test]
+fn javascript_bound_functions_are_values_and_call_apply_are_calls() {
+    let source = r#"function logerror(err) {}
+function handle(req, res) {
+  var done = finalhandler(req, res, { onerror: logerror.bind(this) });
+  logerror.call(this, 1);
+  logerror.apply(this, []);
+  return logerror.name;
+}
+function shadow(logerror) { register(logerror.bind(this)); logerror.call(this); }
+"#;
+    let result = TypeScriptExtractor
+        .extract_artifact("lib/application.js", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let logerror = |owner| {
+        references_from(&result, owner)
+            .into_iter()
+            .filter(|(_, name, _, _)| *name == "logerror")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        logerror("handle"),
+        [
+            (EdgeKind::ValueUse, "logerror", 2, 47),
+            (EdgeKind::Calls, "logerror", 3, 2),
+            (EdgeKind::Calls, "logerror", 4, 2),
+        ],
+        "bind passes the function on; call and apply invoke it"
+    );
+    assert!(
+        logerror("shadow").is_empty(),
+        "a parameter shadows the declaration"
+    );
+}
+
+#[test]
+fn typescript_type_assertions_keep_callable_value_positions() {
+    let source = r#"describe('applyMiddleware', () => {
+  it('warns', () => {
+    function dispatchingMiddleware(store: Store) { return store; }
+    expect(() => applyMiddleware(dispatchingMiddleware as Middleware)(createStore)).toThrow();
+    register(<Middleware>dispatchingMiddleware, dispatchingMiddleware!, (dispatchingMiddleware), dispatchingMiddleware satisfies Middleware);
+    (dispatchingMiddleware as Middleware)(store);
+    const typed: Middleware = dispatchingMiddleware as unknown as Middleware;
+  });
+});
+"#;
+    let result = TypeScriptExtractor
+        .extract_artifact("test/applyMiddleware.spec.ts", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let uses = references_from(&result, "warns")
+        .into_iter()
+        .filter(|(kind, _, _, _)| *kind == EdgeKind::ValueUse)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        uses,
+        [
+            (EdgeKind::ValueUse, "dispatchingMiddleware", 3, 33),
+            (EdgeKind::ValueUse, "dispatchingMiddleware", 4, 25),
+            (EdgeKind::ValueUse, "dispatchingMiddleware", 4, 48),
+            (EdgeKind::ValueUse, "dispatchingMiddleware", 4, 73),
+            (EdgeKind::ValueUse, "dispatchingMiddleware", 4, 97),
+            (EdgeKind::ValueUse, "dispatchingMiddleware", 6, 30),
+        ],
+        "an asserted callee is not a value; asserted arguments and initializers are"
+    );
+}

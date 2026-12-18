@@ -11,7 +11,9 @@ use crate::types::{
 };
 
 use super::ExtractionState;
-use super::module_references::{TypeScriptModuleReferenceKind, module_call, module_source_node};
+use super::module_references::{
+    TypeScriptModuleReferenceKind, module_call, module_source_node, module_specifier_value,
+};
 use super::string_literals::string_literal_value;
 
 /// Preserve the statement-level graph row while collecting binding evidence
@@ -494,11 +496,19 @@ fn evidence_location(
 }
 
 fn extract_module_specifier(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Option<String> {
-    module_source_node(node).and_then(|source| import_literal_value(state, source))
+    module_source_node(node).and_then(|source| import_module_specifier(state, source))
 }
 
-fn import_literal_value(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Option<String> {
-    match string_literal_value(state.source, node) {
+fn import_module_specifier(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Option<String> {
+    report_import_literal(state, node, module_specifier_value(state.source, node))
+}
+
+fn report_import_literal(
+    state: &mut ExtractionState<'_>,
+    node: TsNode<'_>,
+    value: Result<Option<String>, String>,
+) -> Option<String> {
+    match value {
         Ok(value) => value,
         Err(error) => {
             state.errors.push(format!(
@@ -513,7 +523,7 @@ fn import_literal_value(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Op
 
 fn binding_name(state: &mut ExtractionState<'_>, node: TsNode<'_>) -> Option<String> {
     if matches!(node.kind(), "string" | "template_string") {
-        import_literal_value(state, node)
+        report_import_literal(state, node, string_literal_value(state.source, node))
     } else {
         Some(state.node_text(node).to_owned())
     }
@@ -555,7 +565,7 @@ pub(super) fn visit_require_declarator(state: &mut ExtractionState<'_>, declarat
     else {
         return;
     };
-    let Some(module_specifier) = import_literal_value(state, argument) else {
+    let Some(module_specifier) = import_module_specifier(state, argument) else {
         return;
     };
     let Some(module_kind) = import_module_kind("typescript", &module_specifier) else {

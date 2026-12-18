@@ -117,7 +117,7 @@ fn context_related_kind_rank(kind: RelationEdgeKindV1) -> u8 {
         RelationEdgeKindV1::TypeOf => 3,
         RelationEdgeKindV1::Returns => 4,
         RelationEdgeKindV1::Receives => 5,
-        RelationEdgeKindV1::Uses => 6,
+        RelationEdgeKindV1::Uses | RelationEdgeKindV1::ValueUse => 6,
         RelationEdgeKindV1::Annotates => 7,
         RelationEdgeKindV1::Contains => 8,
     }

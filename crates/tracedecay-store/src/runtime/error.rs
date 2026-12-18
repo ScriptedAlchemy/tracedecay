@@ -163,7 +163,7 @@ pub enum RuntimeCancellationStageV1 {
 ///
 /// Expected admission, interruption, fencing, consistency, and unsupported
 /// decisions belong in submit outcomes or read coverage. This error channel is
-/// reserved for infrastructure failure, detected corruption, and the two
+/// reserved for infrastructure failure, detected corruption, and
 /// observation-writer refusals that callers must classify structurally.
 #[derive(Clone, Debug, Error, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -179,6 +179,8 @@ pub enum StorageRuntimeErrorV1 {
     },
     #[error("observation cursor advance receipt collided with different contents")]
     ObservationCursorAdvanceCollision,
+    #[error("sanitization receipt identifier collided with different contents")]
+    SanitizationReceiptCollision,
     #[error("observation cursor-advance ledger disagrees with immutable coverage")]
     ObservationCursorAdvanceLedgerDisagreement {
         disagreement: Box<CursorAdvanceLedgerDisagreementV1>,

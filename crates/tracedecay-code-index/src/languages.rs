@@ -290,15 +290,26 @@ impl StaticLanguageRegistry {
             // bindings from references in defaults and generic bounds.
             // TypeScript v18 (Svelte and Astro v14) binds calls to immutable
             // function expressions and imported Effect.fn wrappers.
+            // C, C++, Rust, TypeScript, Python and Swift record callable values and
+            // selectors independently of calls. Svelte and Astro reuse the
+            // TypeScript extractor. Position-preserving grammar retries affect
+            // C, C++ (including Metal), and TypeScript (including masked scripts).
             let extractor_revision = match language.as_str() {
-                "rust" => 21,
-                "typescript" => 18,
-                "svelte" | "astro" => 14,
-                "go" => 10,
-                "java" => 8,
-                "ruby" | "protobuf" | "python" => 7,
+                // Changed callable, scope and source-range evidence invalidates
+                // retained extractions even when the source digest is unchanged.
+                "rust" => 23,
+                "typescript" => 21,
+                "svelte" | "astro" => 17,
+                "python" | "java" => 9,
+                "swift" | "ruby" | "protobuf" => 7,
+                "go" => 11,
+                // C retains array declarators. C++ and Metal retain template
+                // members and the declared names of overloaded operators.
+                "c" => 10,
+                "cpp" => 11,
                 "sql" | "dart" | "kotlin" | "csharp" => 6,
-                "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 6,
+                "metal" => 9,
+                "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 6,
                 _ => 5,
             };
             let descriptor = LanguageDescriptorV1 {
@@ -489,7 +500,7 @@ mod tests {
         assert!(rust.stable_member_spans);
         assert!(rust.capabilities.extraction);
         assert_eq!(rust.root_markers, vec!["Cargo.toml".to_owned()]);
-        assert_eq!(rust.extractor_revision.as_str(), "extractor.rust.v21");
+        assert_eq!(rust.extractor_revision.as_str(), "extractor.rust.v23");
 
         assert_eq!(
             registry

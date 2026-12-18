@@ -10,9 +10,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_code_extraction::{
@@ -2181,21 +2182,24 @@ pub(crate) fn rust_type_path_alias_for_trait_impl_method(path: &str) -> Option<S
 
 /// Whether `qualified_name`'s file-relative path is a UFCS trait-impl method
 /// (`file.rs::<Type as Trait>::method`).
-pub(crate) fn rust_qualified_name_is_ufcs_trait_impl(qualified_name: &str) -> bool {
+pub fn rust_qualified_name_is_ufcs_trait_impl(qualified_name: &str) -> bool {
     qualified_name
         .split_once("::")
         .is_some_and(|(_, relative)| rust_type_path_alias_for_trait_impl_method(relative).is_some())
 }
 
-/// Resolve same-file symbol references (calls and other extractor reference
-/// kinds) into relation edges, and retain the references this file cannot
-/// bind as typed cross-file candidates. Only an UNAMBIGUOUS kind-compatible
-/// name match against this file's own symbol table resolves; ambiguous or
-/// unmatched references stay unresolved rather than guessing. Cross-file
-/// resolution requires the whole generation's symbol set and runs at sealing.
 fn reference_name_suffix_start(candidate: &str, reference_name: &str) -> Option<usize> {
     let prefix = candidate.strip_suffix(reference_name)?;
     (prefix.is_empty() || prefix.ends_with('.') || prefix.ends_with("::")).then_some(prefix.len())
+}
+
+// The extractors pin the terminal identifier's start. Keep spelling such
+// as an import alias or a Rust raw identifier in the citation.
+fn value_use_token(source: &str) -> Option<&str> {
+    static TOKEN: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(r"^(?:r#)?[$_\p{XID_Start}][$_\u{200c}\u{200d}\p{XID_Continue}]*").ok()
+    });
+    TOKEN.as_ref()?.find(source).map(|token| token.as_str())
 }
 
 fn reference_evidence_span(
@@ -2204,6 +2208,9 @@ fn reference_evidence_span(
     references_by_site: &HashMap<(&str, EdgeKind, u32, u32), Vec<&UnresolvedRef>>,
     reference: &UnresolvedRef,
 ) -> Option<SourceSpan> {
+    if reference.reference_name.is_empty() {
+        return None;
+    }
     let line_start = offsets.get(reference.line as usize).copied()?;
     let site_start = usize::try_from(line_start.checked_add(u64::from(reference.column))?).ok()?;
     let raw_source_at_site = source.get(site_start..)?;
@@ -2212,6 +2219,33 @@ fn reference_evidence_span(
     // token so a sealed edge can discharge the same site's limitation.
     let rust_call = matches!(reference.reference_kind, EdgeKind::Calls | EdgeKind::TypeOf)
         && reference.file_path.ends_with(".rs");
+    let python_method = reference.reference_kind == EdgeKind::Calls
+        && reference.file_path.ends_with(".py")
+        && (reference.reference_name.contains("::")
+            // Inherited self.method() is looked up as ImportedBase.method.
+            || (reference.reference_name.contains('.')
+                && !raw_source_at_site.starts_with(&reference.reference_name)));
+    if reference.reference_kind == EdgeKind::ValueUse || python_method {
+        let token = value_use_token(raw_source_at_site)?;
+        if python_method && reference.reference_name.rsplit([':', '.']).next() != Some(token) {
+            return None;
+        }
+        return Some(SourceSpan {
+            start_byte: site_start as u64,
+            end_byte: site_start.checked_add(token.len())? as u64,
+        });
+    }
+    if reference.reference_kind == EdgeKind::Calls
+        && reference.file_path.ends_with(".java")
+        && !reference.reference_name.starts_with("new ")
+    {
+        let member = reference.reference_name.rsplit('.').next()?;
+        let token = value_use_token(raw_source_at_site)?;
+        return (token == member).then_some(SourceSpan {
+            start_byte: site_start as u64,
+            end_byte: site_start.checked_add(token.len())? as u64,
+        });
+    }
     let source_at_site = raw_source_at_site;
     if rust_call {
         let token = if source_at_site.starts_with(&reference.reference_name) {
@@ -2224,7 +2258,7 @@ fn reference_evidence_span(
         } else {
             reference.reference_name.rsplit(['.', ':']).next()?
         };
-        if source_at_site.starts_with(token) {
+        if !token.is_empty() && source_at_site.starts_with(token) {
             return Some(SourceSpan {
                 start_byte: u64::try_from(site_start).ok()?,
                 end_byte: u64::try_from(site_start.checked_add(token.len())?).ok()?,
@@ -2257,6 +2291,72 @@ fn reference_evidence_span(
         })
 }
 
+/// A direct subclass may override a method invoked via self. Index only
+/// unique module-level classes and their own, uniquely named methods.
+/// The caller does not tell us which subclass, if any, ran.
+fn python_override_targets<'a>(
+    symbols: &'a [SymbolRow],
+    references: &[UnresolvedRef],
+    relative: &BTreeMap<String, Vec<&'a SymbolRow>>,
+) -> HashMap<&'a str, Vec<&'a SymbolRow>> {
+    let mut bases: HashMap<&str, Vec<&SymbolRow>> = HashMap::new();
+    for reference in references
+        .iter()
+        .filter(|r| r.reference_kind == EdgeKind::Extends)
+    {
+        if let Some([base]) = relative.get(&reference.reference_name).map(Vec::as_slice)
+            && base.kind == NodeKind::Class.as_str()
+            && is_file_scope_symbol(base)
+        {
+            bases
+                .entry(reference.from_node_id.as_str())
+                .or_default()
+                .push(*base);
+        }
+    }
+    let mut overrides: HashMap<&'a str, Vec<&'a SymbolRow>> = HashMap::new();
+    for method in symbols
+        .iter()
+        .filter(|row| row.kind == NodeKind::Method.as_str())
+    {
+        let Some(class) = method.parent.and_then(|i| symbols.get(i)) else {
+            continue;
+        };
+        let Some(parents) = bases.get(class.node_id.as_str()) else {
+            continue;
+        };
+        if !is_file_scope_symbol(class)
+            || relative.get(&class.name).is_none_or(|rows| rows.len() != 1)
+            || relative
+                .get(&format!("{}::{}", class.name, method.name))
+                .is_none_or(|rows| rows.len() != 1)
+            || (method.name.starts_with("__") && !method.name.ends_with("__"))
+        {
+            continue;
+        }
+        for base in parents {
+            if base.start_line < class.start_line
+                && let Some([target]) = relative
+                    .get(&format!("{}::{}", base.name, method.name))
+                    .map(Vec::as_slice)
+                && target.kind == NodeKind::Method.as_str()
+            {
+                overrides
+                    .entry((*target).node_id.as_str())
+                    .or_default()
+                    .push(method);
+            }
+        }
+    }
+    overrides
+}
+
+/// Resolve same-file symbol references (calls and other extractor reference
+/// kinds) into relation edges, and retain the references this file cannot
+/// bind as typed cross-file candidates. Only an UNAMBIGUOUS kind-compatible
+/// name match against this file's own symbol table resolves; ambiguous or
+/// unmatched references stay unresolved rather than guessing. Cross-file
+/// resolution requires the whole generation's symbol set and runs at sealing.
 fn resolve_file_references(
     language: &str,
     source: &str,
@@ -2277,6 +2377,17 @@ fn resolve_file_references(
         .filter_map(|binding| binding.local_name.as_deref())
         .collect::<HashSet<&str>>();
     let typescript = is_typescript_family(language);
+    let value_imports = if matches!(language, "rust" | "python") {
+        imports
+            .iter()
+            .filter(|binding| binding.namespace == ImportNamespaceV1::Value)
+            .filter_map(|binding| binding.local_name.as_deref())
+            .collect::<HashSet<_>>()
+    } else {
+        HashSet::new()
+    };
+    let has_value_glob =
+        matches!(language, "rust" | "python") && imports.iter().any(|binding| binding.is_glob);
     let mut typescript_imports: HashMap<&str, Vec<ImportNamespaceV1>> = HashMap::new();
     if typescript {
         for binding in imports.iter().filter(|binding| !binding.is_public) {
@@ -2403,10 +2514,23 @@ fn resolve_file_references(
     };
     let mut resolved = Vec::new();
     let mut retained = Vec::new();
+    let python_overrides = if language == "python" {
+        python_override_targets(symbols, unresolved, &by_file_relative_name)
+    } else {
+        HashMap::new()
+    };
     // A receiver call is gap evidence only; one site per caller and callee
     // spelling is all of it, so a minified loop does not retain thousands.
     for reference in unresolved {
-        let candidates = if reference.reference_name.contains("::") {
+        let java_lookup = language == "java"
+            && matches!(
+                reference.reference_kind,
+                EdgeKind::Calls | EdgeKind::Extends | EdgeKind::Implements
+            );
+        let candidates = if java_lookup {
+            // Java calls and base types require lexical and package binding.
+            None
+        } else if reference.reference_name.contains("::") {
             by_file_relative_name.get(reference.reference_name.as_str())
         } else {
             by_name.get(reference.reference_name.as_str())
@@ -2415,6 +2539,7 @@ fn resolve_file_references(
         // same-named module-scope declaration would be a redeclaration error,
         // so only a declaration nested in a function scope that encloses the
         // reference (a helper inside a `describe` callback) shadows it.
+        let value_use = reference.reference_kind == EdgeKind::ValueUse;
         let shadows_import = typescript
             && !reference.reference_name.contains("::")
             && typescript_imports
@@ -2423,7 +2548,9 @@ fn resolve_file_references(
                     namespaces
                         .iter()
                         .any(|namespace| match reference.reference_kind {
-                            EdgeKind::Calls => *namespace == ImportNamespaceV1::Value,
+                            EdgeKind::Calls | EdgeKind::ValueUse => {
+                                *namespace == ImportNamespaceV1::Value
+                            }
                             _ => *namespace != ImportNamespaceV1::SideEffect,
                         })
                 });
@@ -2440,13 +2567,35 @@ fn resolve_file_references(
                     reference_target_kind_is_compatible(reference.reference_kind, &target.kind)
                         && (language != "rust"
                             || reference.reference_kind != EdgeKind::Calls
+                            || reference.reference_name.contains("::")
+                            || !rust_is_function_local_symbol(symbols, target))
+                        // Python closures and instance calls supply their lexical path.
+                        // A bare name cannot reach into another callable or class.
+                        && (language != "python" || reference.reference_kind != EdgeKind::Calls
+                            || reference.reference_name.contains("::") || is_file_scope_symbol(target))
+                        && (!value_use
+                            || reference.reference_name.contains("::")
+                            // Within an inline Rust module, a bare callback can
+                            // name a function declared beside its owner. A
+                            // same-named item in a sibling module cannot bind.
+                            || (language == "rust"
+                                && target.kind == NodeKind::Function.as_str()
+                                && target.parent.is_some_and(|parent| {
+                                    symbols.get(parent).is_some_and(|scope| scope.kind == NodeKind::Module.as_str())
+                                        && by_node_id.get(reference.from_node_id.as_str())
+                                            .copied().flatten().is_some_and(|from| from.parent == Some(parent))
+                                }))
+                            || (typescript
+                                && target.kind == NodeKind::Function.as_str()
+                                && from_span.is_some_and(|from| {
+                                    encloses_in_function_scope(symbols, target, from)
+                                }))
+                            || (is_file_scope_symbol(target)
+                                && !value_imports.contains(reference.reference_name.as_str())))
+                        && (language != "rust"
+                            || reference.reference_kind != EdgeKind::Calls
                             || target.kind != NodeKind::Struct.as_str()
                             || target.arity.is_some())
-                        && (language != "java"
-                            || reference
-                                .argument_count
-                                .zip(target.arity)
-                                .is_none_or(|(arguments, arity)| arity.accepts(arguments)))
                         && !(typescript
                             && target.kind == NodeKind::Function.as_str()
                             && target
@@ -2479,9 +2628,16 @@ fn resolve_file_references(
                 let Some(kind) = canonical_relation_kind(&reference.reference_kind) else {
                     continue;
                 };
-                let evidence_span =
-                    reference_evidence_span(source, offsets, &references_by_site, reference)
-                        .unwrap_or(from.span);
+                let evidence_span = match reference_evidence_span(
+                    source,
+                    offsets,
+                    &references_by_site,
+                    reference,
+                ) {
+                    Some(span) => span,
+                    None if value_use => continue,
+                    None => from.span,
+                };
                 for target in &compatible {
                     if target.node_id == reference.from_node_id
                         && dotted_duplicate_sites.contains(&(
@@ -2492,6 +2648,23 @@ fn resolve_file_references(
                         ))
                     {
                         continue;
+                    }
+                    if kind == RelationEdgeKindV1::Calls
+                        && let Some(overrides) = python_overrides.get(target.node_id.as_str())
+                        && from.parent == target.parent
+                        && from.kind == NodeKind::Method.as_str()
+                    {
+                        // These are possible method values at this lookup token.
+                        // Never assert a runtime caller for each implementation.
+                        resolved.extend(overrides.iter().map(|candidate| {
+                            CanonicalRelationEdgeV1 {
+                                from_occurrence: from.occurrence.clone(),
+                                to_occurrence: candidate.occurrence.clone(),
+                                kind: RelationEdgeKindV1::ValueUse,
+                                authority: EdgeAuthorityV1::HeuristicCandidate,
+                                evidence_span,
+                            }
+                        }));
                     }
                     resolved.push(CanonicalRelationEdgeV1 {
                         from_occurrence: from.occurrence.clone(),
@@ -2506,6 +2679,20 @@ fn resolve_file_references(
             // resolution. Several it cannot choose between: a disclosed
             // caller gap. Java overloads resolve through Java's own rules.
             _ => {
+                // A Go callback can be declared by a sibling package file
+                // without an import. Package binding decides it at sealing.
+                if value_use
+                    && language != "go"
+                    && !has_value_glob
+                    && !reference.reference_name.contains(['.', ':'])
+                    && !imported_locals.contains(reference.reference_name.as_str())
+                    && !value_imports.contains(reference.reference_name.as_str())
+                {
+                    continue;
+                }
+                let java_local_method = java_lookup
+                    && reference.reference_kind == EdgeKind::Calls
+                    && by_name.contains_key(reference.reference_name.as_str());
                 if let Some(mut candidate) = cross_file_reference_candidate(
                     source,
                     offsets,
@@ -2514,6 +2701,7 @@ fn resolve_file_references(
                     &by_node_id,
                     &imported_locals,
                     &rust_root_modules,
+                    java_local_method,
                 ) {
                     candidate.ambiguous_local = !compatible.is_empty() && language != "java";
                     retained.push(candidate);
@@ -2553,16 +2741,22 @@ fn cross_file_reference_candidate(
     by_node_id: &BTreeMap<&str, Option<&SymbolRow>>,
     imported_locals: &HashSet<&str>,
     rust_root_modules: &HashSet<&str>,
+    java_local_method: bool,
 ) -> Option<CodeIndexUnresolvedReferenceV1> {
     let rust = reference.file_path.ends_with(".rs");
-    let typescript = typescript_family_path(&reference.file_path);
+    let value_use = reference.reference_kind == EdgeKind::ValueUse;
+    let typescript = typescript_family_path(&reference.file_path)
+        || (value_use && path_has_extension(&reference.file_path, &["mts", "cts", "mjs", "cjs"]));
     let module_import = module_import_language_path(&reference.file_path);
-    let explicitly_imported = (typescript || module_import)
+    let explicitly_imported = (typescript || module_import || (rust && value_use))
         && imported_locals.contains(reference.reference_name.as_str());
     // `ns.f()` through an imported module namespace binds at sealing, where
     // the namespace's module is known.
     let imported_member_call = typescript
-        && reference.reference_kind == EdgeKind::Calls
+        && matches!(
+            reference.reference_kind,
+            EdgeKind::Calls | EdgeKind::ValueUse
+        )
         && typescript_member_call_path(&reference.reference_name)
             .is_some_and(|(head, _)| imported_locals.contains(head));
     let computed_member = (typescript && reference.reference_kind == EdgeKind::Calls)
@@ -2581,9 +2775,19 @@ fn cross_file_reference_candidate(
     // through the file's imports, its package, or its loaded files; one the
     // seal cannot bind remains a disclosed caller gap.
     let module_member_call = module_import
-        && reference.reference_kind == EdgeKind::Calls
+        && matches!(
+            reference.reference_kind,
+            EdgeKind::Calls | EdgeKind::ValueUse
+        )
         && reference.reference_name.contains('.');
-    if !receiver_call
+    let java_base = reference.file_path.ends_with(".java")
+        && matches!(
+            reference.reference_kind,
+            EdgeKind::Extends | EdgeKind::Implements
+        );
+    if !java_base
+        && !java_local_method
+        && !receiver_call
         && !imported_member_call
         && !module_member_call
         && (reference.reference_name.contains('.')
@@ -2600,6 +2804,15 @@ fn cross_file_reference_candidate(
     }
     let kind = canonical_relation_kind(&reference.reference_kind)?;
     let from = (*by_node_id.get(reference.from_node_id.as_str())?)?;
+    let span = reference_evidence_span(source, offsets, references_by_site, reference);
+    if (value_use
+        || (reference.file_path.ends_with(".java")
+            && reference.reference_kind == EdgeKind::Calls
+            && !reference.reference_name.starts_with("new ")))
+        && span.is_none()
+    {
+        return None;
+    }
     Some(CodeIndexUnresolvedReferenceV1 {
         from_occurrence: from.occurrence.clone(),
         reference_name: computed_member.map_or_else(
@@ -2607,14 +2820,13 @@ fn cross_file_reference_candidate(
             |member| format!("{TYPESCRIPT_COMPUTED_RECEIVER}{member}"),
         ),
         kind,
-        evidence_span: reference_evidence_span(source, offsets, references_by_site, reference)
-            .map_or(from.span, |span| match computed_member {
-                Some(member) => SourceSpan {
-                    start_byte: span.end_byte - member.len() as u64,
-                    ..span
-                },
-                None => span,
-            }),
+        evidence_span: span.map_or(from.span, |span| match computed_member {
+            Some(member) => SourceSpan {
+                start_byte: span.end_byte - member.len() as u64,
+                ..span
+            },
+            None => span,
+        }),
         unmodeled_import: reference.unmodeled_import,
         argument_count: reference.argument_count,
         ambiguous_local: false,
@@ -2695,6 +2907,30 @@ pub(crate) fn is_typescript_family(language: &str) -> bool {
     )
 }
 
+/// Rust function-local declarations can only bind within their block.
+/// The graph records item parents, but has no identity for individual
+/// blocks; a bare name is insufficient to select one of these declarations.
+fn rust_is_function_local_symbol(symbols: &[SymbolRow], symbol: &SymbolRow) -> bool {
+    let mut parent_index = symbol.parent;
+    while let Some(parent) = parent_index.and_then(|index| symbols.get(index)) {
+        if matches!(
+            NodeKind::from_str(&parent.kind),
+            Some(NodeKind::Function | NodeKind::Method)
+        ) {
+            return true;
+        }
+        parent_index = parent.parent;
+    }
+    false
+}
+
+fn is_file_scope_symbol(symbol: &SymbolRow) -> bool {
+    symbol
+        .qualified_name
+        .split_once("::")
+        .is_some_and(|(_, name)| name == symbol.name)
+}
+
 /// Whether `target` is declared directly in a function-like scope whose span
 /// contains the referencing symbol's span.
 fn encloses_in_function_scope(symbols: &[SymbolRow], target: &SymbolRow, from: SourceSpan) -> bool {
@@ -2757,6 +2993,14 @@ pub(crate) fn relation_target_kind_is_compatible(
                 // Rust tuple constructors target the struct; Rust resolution
                 // also requires the parser's callable arity evidence.
                 | NodeKind::Struct
+        ),
+        RelationEdgeKindV1::ValueUse => matches!(
+            target_kind,
+            NodeKind::Function
+                | NodeKind::Method
+                | NodeKind::StructMethod
+                | NodeKind::ArrowFunction
+                | NodeKind::Class
         ),
         RelationEdgeKindV1::TypeOf => matches!(
             target_kind,
@@ -2848,6 +3092,7 @@ fn canonical_relation_kind(kind: &EdgeKind) -> Option<RelationEdgeKindV1> {
         EdgeKind::Contains => Some(RelationEdgeKindV1::Contains),
         EdgeKind::Calls => Some(RelationEdgeKindV1::Calls),
         EdgeKind::Uses => Some(RelationEdgeKindV1::Uses),
+        EdgeKind::ValueUse => Some(RelationEdgeKindV1::ValueUse),
         EdgeKind::Implements => Some(RelationEdgeKindV1::Implements),
         EdgeKind::TypeOf => Some(RelationEdgeKindV1::TypeOf),
         EdgeKind::Extends => Some(RelationEdgeKindV1::Extends),

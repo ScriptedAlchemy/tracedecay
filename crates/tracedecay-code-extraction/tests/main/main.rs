@@ -55,6 +55,8 @@ mod msbasic2;
 mod nix;
 #[cfg(feature = "lang-objc")]
 mod objc;
+#[cfg(feature = "medium-grammars")]
+mod parse_recovery;
 #[cfg(feature = "lang-pascal")]
 mod pascal;
 #[cfg(feature = "lang-perl")]

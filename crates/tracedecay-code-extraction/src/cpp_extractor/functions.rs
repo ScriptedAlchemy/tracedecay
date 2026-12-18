@@ -42,7 +42,8 @@ impl CppExtractor {
         let end_line = node.end_position().row as u32;
         let start_column = node.start_position().column as u32;
         let end_column = node.end_position().column as u32;
-        let qualified_name = format!("{}::{}", state.qualified_prefix(), name);
+        let prefix = state.qualified_prefix();
+        let qualified_name = format!("{prefix}::{name}");
         let kind = if in_class {
             if is_pure_virtual {
                 NodeKind::AbstractMethod
@@ -92,6 +93,16 @@ impl CppExtractor {
         Self::extract_annotations(state, node, &id);
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
             Self::extract_call_sites(state, body, &id);
+            if !in_class {
+                state.callbacks.record_values(
+                    node,
+                    &id,
+                    &prefix,
+                    &state.file_path,
+                    state.source,
+                    &mut state.unresolved_refs,
+                );
+            }
         }
     }
 
@@ -254,6 +265,9 @@ impl CppExtractor {
         node: TsNode<'_>,
     ) -> Option<&'a str> {
         if let Some(declarator) = find_descendant_by_kind(node, "function_declarator") {
+            if let Some(operator) = find_direct_child_by_kind(declarator, "operator_name") {
+                return Some(state.node_str(operator));
+            }
             if let Some(dtor) = find_direct_child_by_kind(declarator, "destructor_name") {
                 return Some(state.node_str(dtor));
             }

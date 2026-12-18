@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
 
+use tracedecay_code_index::graph_projection::CodeGraphServingWarmthV1;
 use tracedecay_contracts::code_index_freshness::{
-    CodeIndexConvergenceParkedV1, CodeIndexFreshnessReadFailureV1, CodeIndexReadinessTargetV1,
-    CodeIndexReadinessV1, CodeIndexReadinessWaitReadV1, CodeIndexWorktreeFreshnessV1,
+    CodeGraphServingReadinessV1, CodeIndexConvergenceParkedV1, CodeIndexFreshnessReadFailureV1,
+    CodeIndexReadinessTargetV1, CodeIndexReadinessV1, CodeIndexReadinessWaitReadV1,
+    CodeIndexWorktreeFreshnessV1,
 };
 
 use tracedecay_contracts::ResolvedScope;
@@ -479,10 +481,10 @@ impl CodeIndexSchedulerRegistryV1 {
     /// watermark or posts the wake for a proven change, so a reading taken
     /// after it cannot report an edit no hook announced as fresh. The sweep
     /// stats files against digests earlier sweeps proved and reads bytes
-    /// only where a stat moved, without the scheduler mutex. `ready` and
-    /// `graph_ready` accept a reading that already satisfies them, the answer
-    /// a plain status read gives; a pending `ready` still sweeps first.
-    /// `fresh` and `ready` are reached only once the worker has also finished
+    /// only where a stat moved, without the scheduler mutex. `ready` also
+    /// sweeps and waits for the generation's first interactive catalog warm.
+    /// `graph_ready` observes the native graph seat without a source sweep
+    /// or a catalog wait. `fresh` and `ready` only reach after the worker finishes
     /// the pass behind that reading: its graph tail seats the decoded
     /// generation and binds the source proof to that seat under a counted
     /// step, so a wait that ended before the tail was followed by reads
@@ -521,26 +523,17 @@ impl CodeIndexSchedulerRegistryV1 {
         deadline: Instant,
         last: &tokio::sync::Mutex<Option<Box<CodeIndexWorktreeFreshnessV1>>>,
     ) -> Result<CodeIndexReadinessWaitReadV1, CodeIndexFreshnessReadFailureV1> {
-        if target != CodeIndexReadinessTargetV1::Fresh
+        if target == CodeIndexReadinessTargetV1::GraphReady
             && let Some(reading) = self
-                .dashboard_freshness_read_with_source_admission(
-                    project_root,
-                    target != CodeIndexReadinessTargetV1::GraphReady,
-                )
+                .dashboard_freshness_read_with_source_admission(project_root, false)
                 .await?
         {
-            *last.lock().await = Some(Box::new(reading.clone()));
-            if reading.readiness(target) == CodeIndexReadinessV1::Reached
-                && (target == CodeIndexReadinessTargetV1::GraphReady
-                    || self
-                        .subscribe_owner_activity(project_root)
-                        .await
-                        .is_some_and(|activity| activity.pass_finished()))
-            {
+            if reading.readiness(target) == CodeIndexReadinessV1::Reached {
                 return Ok(CodeIndexReadinessWaitReadV1::Reached {
                     reading: Box::new(reading),
                 });
             }
+            *last.lock().await = Some(Box::new(reading));
         }
         // The caller's budget bounds the sweep, and an unproven source cannot
         // be reported as reached.
@@ -568,6 +561,64 @@ impl CodeIndexSchedulerRegistryV1 {
                 });
             }
         }
+        loop {
+            let waited = self
+                .wait_for_readiness_seat(project_root, target, deadline, last)
+                .await?;
+            let CodeIndexReadinessWaitReadV1::Reached { reading } = &waited else {
+                return Ok(waited);
+            };
+            if target != CodeIndexReadinessTargetV1::Ready
+                || !matches!(
+                    reading.code_graph_serving,
+                    Some(CodeGraphServingReadinessV1::Warming { .. })
+                )
+            {
+                return Ok(waited);
+            }
+            let Some(text) = self
+                .retained_text_owner_for_root(project_root)
+                .await
+                .filter(|text| {
+                    reading.latest_generation_id.as_deref()
+                        == Some(text.metadata().manifest().generation_id.as_str())
+                })
+            else {
+                // The seat changed after the reading; sample the new owner.
+                continue;
+            };
+            let store = text
+                .interactive_graph_store()
+                .map_err(|_| CodeIndexFreshnessReadFailureV1::ReadFailed)?;
+            if store.interactive_catalog_has_completed_a_warm() {
+                return Ok(waited);
+            }
+            let warmed = native_runtime::spawn_blocking(move || {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                store
+                    .await_initial_catalog_warm(remaining)
+                    .map(|warmth| (warmth, store.interactive_catalog_has_completed_a_warm()))
+            })
+            .await
+            .map_err(|_| CodeIndexFreshnessReadFailureV1::ReadFailed)?
+            .map_err(|_| CodeIndexFreshnessReadFailureV1::ReadFailed)?;
+            if matches!(warmed, (CodeGraphServingWarmthV1::Warming(_), false)) {
+                return Ok(CodeIndexReadinessWaitReadV1::TimedOut {
+                    last: last.lock().await.take(),
+                });
+            }
+            // Re-read the owner after success or failure. A later generation
+            // may have taken the seat while the catalog warmed.
+        }
+    }
+
+    async fn wait_for_readiness_seat(
+        &self,
+        project_root: &Path,
+        target: CodeIndexReadinessTargetV1,
+        deadline: Instant,
+        last: &tokio::sync::Mutex<Option<Box<CodeIndexWorktreeFreshnessV1>>>,
+    ) -> Result<CodeIndexReadinessWaitReadV1, CodeIndexFreshnessReadFailureV1> {
         let waited = self
             .wait_for_seat(project_root, deadline, |owner_settled| async move {
                 let Some(freshness) = self

@@ -1698,7 +1698,66 @@ async fn savings_ledger_refuses_unrepresentable_token_counts() {
         .await
         .expect("read the committed savings row");
     assert_eq!(total.saved_tokens, i64::MAX as u64);
+    assert_eq!(total.capped_saved_tokens, 200_000);
     assert_eq!(total.calls, 1);
+    assert_eq!(total.capped_calls, 1);
+}
+
+#[tokio::test]
+async fn savings_cap_each_baseline_and_scope_hook_responses_to_the_same_rows() {
+    let harness = RegisteredGlobalDbHarness::open("savings-baseline-cap").await;
+    let database = &harness.registered;
+    for (project, tool, before, after, timestamp) in [
+        ("/project", "tracedecay_pr_context", 3_000_000, 4_000, 10),
+        ("/project", "tracedecay_search", 1_000, 200, 11),
+        ("/project", "tracedecay_hook_runtime", 0, 120, 12),
+        ("/project", "tracedecay_hook_runtime", 0, 30, 9),
+        ("/other", "tracedecay_hook_runtime", 0, 60, 12),
+        ("/project", "tracedecay_search", 200_000, 200_001, 86_400),
+    ] {
+        database
+            .try_record_savings(project, tool, before, after, timestamp)
+            .await
+            .unwrap();
+    }
+    let total = database.sum_savings(Some("/project"), 10).await.unwrap();
+    assert_eq!(total.capped_saved_tokens, 196_800);
+    assert_eq!(total.saved_tokens, 2_996_800);
+    assert_eq!(total.calls, 4);
+    assert_eq!(total.baseline_calls, 3);
+    assert_eq!(total.capped_calls, 1);
+    assert_eq!(total.baseline_cap_tokens, 200_000);
+    assert_eq!(total.hook_response_estimated_tokens, Some(120));
+    assert_eq!(total.hook_response_calls, 1);
+
+    let history = database
+        .savings_history(Some("/project"), 10)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].day, 86_400);
+    assert_eq!(history[0].capped_saved_tokens, 0);
+    assert_eq!(history[0].hook_response_estimated_tokens, None);
+    assert_eq!(history[0].hook_response_calls, 0);
+    assert_eq!(history[1].day, 0);
+    assert_eq!(history[1].capped_saved_tokens, 196_800);
+    assert_eq!(history[1].saved_tokens, 2_996_800);
+    assert_eq!(history[1].capped_calls, 1);
+    assert_eq!(history[1].hook_response_estimated_tokens, Some(120));
+
+    let all = database.sum_savings(None, 0).await.unwrap();
+    assert_eq!(all.hook_response_estimated_tokens, Some(210));
+    assert_eq!(all.hook_response_calls, 3);
+    database
+        .try_record_savings("/project", "tracedecay_hook_runtime", 0, 0, 86_401)
+        .await
+        .unwrap();
+    let empty_response = database
+        .sum_savings(Some("/project"), 86_401)
+        .await
+        .unwrap();
+    assert_eq!(empty_response.hook_response_estimated_tokens, Some(0));
+    assert_eq!(empty_response.hook_response_calls, 1);
 }
 
 #[tokio::test]

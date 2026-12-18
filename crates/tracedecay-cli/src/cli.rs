@@ -97,11 +97,9 @@ pub enum Commands {
         /// belongs to a different project is refused.
         #[arg(long = "adopt-project")]
         adopt_project: Option<String>,
-        /// Hold until the first code generation is ready, for as long as the
-        /// daemon reports indexing, restoration, or source verification in
-        /// flight. Without this flag, init returns a typed not-ready receipt
-        /// once reconciliation is requested and the index continues in the
-        /// background.
+        /// Verify the worktree and wait for its current graph generation to
+        /// serve. Without this flag, init returns once reconciliation is
+        /// requested and the index continues in the background.
         #[arg(long)]
         wait: bool,
     },
@@ -669,6 +667,43 @@ pub enum RemoteAction {
     Failover {
         #[command(flatten)]
         authority: RemoteAuthorityArgs,
+    },
+    /// Read a project's replayed observations from the running daemon without
+    /// the Remote Brain listener, an enrollment credential or a query policy.
+    /// Each observation carries its stored JSON, sanitization receipt, replay
+    /// provenance and the writer fences, read from one committed snapshot.
+    Ledger {
+        /// Registered project id the observations were replayed into
+        #[arg(long, value_name = "PROJECT")]
+        project_id: String,
+        /// Read exactly this canonical observation identity
+        #[arg(long, value_name = "ID", conflicts_with = "after_sequence")]
+        observation_id: Option<String>,
+        /// Page observations committed after this sequence
+        #[arg(long, value_name = "SEQUENCE")]
+        after_sequence: Option<u64>,
+        /// Most observations one page returns
+        #[arg(long, default_value_t = 100)]
+        limit: u16,
+        /// Emit one canonical JSON object and newline
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write every Remote Brain record this daemon holds to a new JSON Lines
+    /// file: each node store table verbatim and each replayed project's full
+    /// observation ledger. Encrypted spool frames stay encrypted; drain and
+    /// replay pending frames first. Needs no Remote Brain listener.
+    Export {
+        /// New file to create; an existing file is refused
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+        /// Also export this project's ledger (repeatable). Projects named by a
+        /// published writer or mounted as a replay target are always included.
+        #[arg(long = "project-id", value_name = "PROJECT")]
+        project_ids: Vec<String>,
+        /// Emit the export summary as one canonical JSON object and newline
+        #[arg(long)]
+        json: bool,
     },
     /// Revoke every enrollment and unredeemed grant of a node this daemon
     /// provisioned, such as a lost machine; its enrollment, capture, transfer

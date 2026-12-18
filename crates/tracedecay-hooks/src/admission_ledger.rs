@@ -51,6 +51,7 @@ use tracedecay_private_fs::framed_log::{
     DirectorySyncPolicy, atomic_write as shared_atomic_write, read_bounded as shared_read_bounded,
     sync_directory as shared_sync_directory, truncate_file as shared_truncate_file,
     validate_regular_or_missing as shared_validate_regular,
+    with_owned_temp_publish as shared_owned_temp_publish,
 };
 
 use crate::{
@@ -220,6 +221,20 @@ pub enum HookAdmissionLedgerError {
     ResetRequired,
 }
 
+impl HookAdmissionLedgerError {
+    /// Retrying the same admission cannot clear these on-disk failures.
+    pub const fn is_persistent(self) -> bool {
+        matches!(
+            self,
+            Self::RecordUndecodable
+                | Self::InvalidLogLength
+                | Self::ResetRequired
+                | Self::UnsafePath
+                | Self::OrderExhausted
+        )
+    }
+}
+
 /// Bounded recovery report for an opened ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -366,7 +381,9 @@ impl HookAdmissionLedgerV1 {
 
     /// Open (and bounded-recover) the ledger for one host. A root still
     /// holding the pre-log shape is refused with
-    /// [`HookAdmissionLedgerError::ResetRequired`] and left untouched.
+    /// [`HookAdmissionLedgerError::ResetRequired`] and left untouched, as is
+    /// a log that does not decode. A torn tail is truncated only after its
+    /// bytes are preserved beside the log.
     #[tracing::instrument(name = "hooks.admission.open", level = "trace", skip_all)]
     pub fn open(
         root: impl Into<PathBuf>,
@@ -416,6 +433,7 @@ impl HookAdmissionLedgerV1 {
             if let Some(bytes) = bytes {
                 let (expired, admitted, valid_end) = ledger.replay(&bytes, now)?;
                 if valid_end < bytes.len() {
+                    preserve_torn_tail(&ledger.root, valid_end, &bytes[valid_end..], now)?;
                     shared_truncate_file(&path, valid_end as u64)
                         .map_err(|_| HookAdmissionLedgerError::Io)?;
                 }
@@ -1238,6 +1256,25 @@ fn scan_log(
 
 fn log_path(root: &Path) -> PathBuf {
     root.join(LOG_FILE)
+}
+
+/// Publishes a byte-exact copy of a truncated tail beside the log, never
+/// replacing an existing file.
+fn preserve_torn_tail(
+    root: &Path,
+    offset: usize,
+    tail: &[u8],
+    now: UtcMicros,
+) -> Result<(), HookAdmissionLedgerError> {
+    let destination = root.join(format!("{LOG_FILE}.torn-tail.{}.{offset}", now.0));
+    shared_owned_temp_publish(
+        &destination,
+        "hook-admissions-torn-tail",
+        tracedecay_private_fs::framed_log::rename_noreplace,
+        |file| file.write_all(tail),
+        DIRECTORY_POLICY,
+    )
+    .map_err(|_| HookAdmissionLedgerError::Io)
 }
 
 fn log_header() -> [u8; HEADER_BYTES] {
@@ -2370,9 +2407,77 @@ mod tests {
 
         assert_eq!(report.truncated_tail_bytes, 20);
         assert_eq!(report.live_records, 1);
+        let valid_end = bytes.len() - 20;
+        assert_eq!(
+            fs::read(
+                root.path()
+                    .join(format!("{LOG_FILE}.torn-tail.3.{valid_end}"))
+            )
+            .unwrap(),
+            &bytes[valid_end..],
+            "the truncated tail survives byte-for-byte beside the log"
+        );
+        assert_eq!(fs::read(&path).unwrap(), &bytes[..valid_end]);
         assert_eq!(
             ledger.admit(&envelope(9, 5), UtcMicros(4)).unwrap(),
             HookAdmissionDecisionV1::ExactDuplicate
         );
+    }
+
+    /// A final frame whose length runs past the end of the file reads as a
+    /// torn append, but a corrupt length field reads the same way. The open
+    /// keeps the cut bytes instead of discarding what it cannot verify.
+    #[test]
+    fn a_frame_length_past_the_end_is_preserved_before_truncation() {
+        let root = TestDir::new("ledger-overlong");
+        {
+            let mut ledger = open(root.path(), UtcMicros(1));
+            ledger.admit(&envelope(9, 5), UtcMicros(2)).unwrap();
+        }
+        let path = log_path(root.path());
+        let valid = fs::read(&path).unwrap();
+        let mut bytes = valid.clone();
+        bytes.extend_from_slice(&(ORDERED_ADMITTED_BODY_BYTES as u32 + 64).to_le_bytes());
+        bytes.push(FRAME_ORDERED_ADMITTED);
+        bytes.extend_from_slice(&[0x5a; 40]);
+        fs::write(&path, &bytes).unwrap();
+        // The preserved name is taken: the open refuses rather than
+        // replacing it or truncating without a copy.
+        let taken = root
+            .path()
+            .join(format!("{LOG_FILE}.torn-tail.3.{}", valid.len()));
+        fs::write(&taken, b"earlier evidence").unwrap();
+        assert!(matches!(
+            HookAdmissionLedgerV1::open(
+                root.path(),
+                NativeHostIdentityV1::ClaudeCode,
+                HookAdmissionLedgerLimitsV1::stock(),
+                UtcMicros(3),
+            ),
+            Err(HookAdmissionLedgerError::Io)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(&taken).unwrap(), b"earlier evidence");
+
+        let (_, report) = HookAdmissionLedgerV1::open(
+            root.path(),
+            NativeHostIdentityV1::ClaudeCode,
+            HookAdmissionLedgerLimitsV1::stock(),
+            UtcMicros(4),
+        )
+        .unwrap();
+        assert_eq!(
+            report.truncated_tail_bytes,
+            (bytes.len() - valid.len()) as u64
+        );
+        assert_eq!(
+            fs::read(
+                root.path()
+                    .join(format!("{LOG_FILE}.torn-tail.4.{}", valid.len()))
+            )
+            .unwrap(),
+            &bytes[valid.len()..]
+        );
+        assert_eq!(fs::read(&path).unwrap(), valid);
     }
 }

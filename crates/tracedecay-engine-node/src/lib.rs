@@ -427,7 +427,7 @@ impl Task for FactsJob {
             .generation
             .as_ref()
             .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-        let result = facts::read(generation.sealed(), &self.0.control, self.1)?;
+        let result = generation.facts(&self.0.control, self.1)?;
         self.0.control.finish()?;
         Ok(result)
     }

@@ -516,8 +516,14 @@ async fn gain_query(
                 .into_iter()
                 .map(|row| AdminCliGainDayV1 {
                     day: row.day,
-                    saved_tokens: row.saved_tokens,
+                    saved_tokens: row.capped_saved_tokens,
                     calls: row.calls,
+                    raw_saved_tokens: row.saved_tokens,
+                    baseline_calls: row.baseline_calls,
+                    capped_calls: row.capped_calls,
+                    baseline_cap_tokens: row.baseline_cap_tokens,
+                    hook_response_estimated_tokens: row.hook_response_estimated_tokens,
+                    hook_response_calls: row.hook_response_calls,
                 })
                 .collect(),
         }));
@@ -527,8 +533,14 @@ async fn gain_query(
         .await
         .map_err(accounting_error)?;
     Ok(AdminCliResultV1::GainTotal(AdminCliGainTotalV1 {
-        saved_tokens: total.saved_tokens,
+        saved_tokens: total.capped_saved_tokens,
         calls: total.calls,
+        raw_saved_tokens: total.saved_tokens,
+        baseline_calls: total.baseline_calls,
+        capped_calls: total.capped_calls,
+        baseline_cap_tokens: total.baseline_cap_tokens,
+        hook_response_estimated_tokens: total.hook_response_estimated_tokens,
+        hook_response_calls: total.hook_response_calls,
     }))
 }
 

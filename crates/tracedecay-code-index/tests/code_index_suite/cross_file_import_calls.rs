@@ -233,6 +233,7 @@ fn language_for(path: &str) -> &'static str {
         Some("py") => "python",
         Some("go" | "mod") => "go",
         Some("java") => "java",
+        Some("swift") => "swift",
         Some("rb") => "ruby",
         Some("rs") => "rust",
         Some("toml") => "toml",
@@ -722,4 +723,104 @@ fn unbindable_project_calls_are_disclosed_and_external_calls_are_not() {
             "{language}"
         );
     }
+}
+
+#[test]
+fn java_calls_follow_inner_and_inherited_scopes_with_exact_member_tokens() {
+    let source = r#"
+import java.io.Serializable;
+import java.lang.reflect.ParameterizedType;
+class Adapter {
+    private static String getTypeName() { return ""; }
+    abstract static class Nested implements Serializable, ParameterizedType {
+        int ok() { return outerOnly(6); }
+        String inheritedName() { return getTypeName(); }
+    }
+    static class Lookalike implements other.Serializable {
+        int uncertain() { return outerOnly(7); }
+    }
+    private static int outerOnly(int v) { return v; }
+    private int choose(int v) { return v; }
+    private int value = choose(1);
+    private static class LocalBase<T> {
+        final int inherited() { return 2; }
+    }
+    Object create() {
+        return new LocalBase<String>() {
+            int choose(int v) { return v + 1; }
+            int write() {
+                return choose(2) + inherited() + outerOnly(3)
+                    + Adapter.this.<Integer>choose(4);
+            }
+        };
+    }
+    Object unknown() {
+        return new external.Unknown() {
+            int uncertain() { return outerOnly(5); }
+        };
+    }
+}
+class Unrelated {
+    int outerOnly(int v) { return v; }
+}
+"#;
+    let files = vec![("Adapter.java".to_owned(), source.to_owned())];
+    let request = fixture_tree_request(
+        "java-lexical-callers",
+        1,
+        &files,
+        &BTreeSet::from(["Adapter.java".to_owned()]),
+    );
+    let generation = cold_generation(
+        &applying_owner()
+            .build_and_publish(request, &ActiveControl)
+            .expect("fixture publishes"),
+    );
+    let names = generation
+        .symbols()
+        .symbols
+        .iter()
+        .map(|symbol| {
+            (
+                &symbol.occurrence,
+                symbol
+                    .qualified_name
+                    .strip_prefix("Adapter.java::")
+                    .unwrap(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let calls = generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+        .map(|edge| {
+            (
+                names[&edge.from_occurrence],
+                names[&edge.to_occurrence],
+                &source
+                    [edge.evidence_span.start_byte as usize..edge.evidence_span.end_byte as usize],
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let write = "Adapter::create::<anonymous:0>::write";
+    assert_eq!(
+        calls,
+        BTreeSet::from([
+            ("Adapter::value", "Adapter::choose", "choose"),
+            ("Adapter::Nested::ok", "Adapter::outerOnly", "outerOnly"),
+            (write, "Adapter::choose", "choose"),
+            (write, "Adapter::create::<anonymous:0>::choose", "choose"),
+            (write, "Adapter::LocalBase::inherited", "inherited"),
+            (write, "Adapter::outerOnly", "outerOnly"),
+        ])
+    );
+    assert_eq!(
+        disclosed_gaps(&generation, "Adapter.java"),
+        BTreeSet::from([
+            "new external.Unknown".to_owned(),
+            "outerOnly".to_owned(),
+            "getTypeName".to_owned()
+        ])
+    );
 }

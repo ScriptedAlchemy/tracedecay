@@ -249,14 +249,14 @@ const INIT_WAIT_STALL_WINDOW: Duration = Duration::from_secs(120);
 fn init_queued_not_ready_receipt(project_path: &Path) -> String {
     format!(
         "enrolled {}; first generation not ready (code_index_reconciliation_requested)\n\
-         poll `tracedecay status` until graph_statistics.state is available, or rerun `tracedecay init --wait`",
+         check `tracedecay status --json` for coverage, or run `tracedecay init --wait` for graph readiness",
         project_path.display()
     )
 }
 
 fn init_ready_receipt(project_path: &Path) -> String {
     format!(
-        "enrolled {}; first generation ready",
+        "enrolled {}; current graph generation ready",
         project_path.display()
     )
 }
@@ -355,7 +355,7 @@ where
                 return Err(first_generation_wait_refusal(
                     CODE_INDEX_READINESS_WAIT_UNAVAILABLE,
                     format!(
-                        "init --wait cannot reach a ready first generation: {reason}{park_detail}"
+                        "init --wait cannot reach a ready graph generation: {reason}{park_detail}"
                     ),
                 ));
             }
@@ -373,7 +373,7 @@ where
                 return Err(first_generation_wait_refusal(
                     CODE_INDEX_READINESS_WAIT_UNAVAILABLE,
                     format!(
-                        "init --wait cannot reach a ready first generation: {message}; {remediation}"
+                        "init --wait cannot reach a ready graph generation: {message}; {remediation}"
                     ),
                 ));
             }
@@ -486,7 +486,7 @@ where
             return Err(first_generation_wait_refusal(
                 CODE_INDEX_READINESS_WAIT_TIMED_OUT,
                 format!(
-                    "init --wait stopped waiting for the first generation: {stall} for \
+                    "init --wait stopped waiting for graph readiness: {stall} for \
                      {}s; last state: {last_state}{progress_suffix}",
                     stall_window.as_secs()
                 ),
@@ -496,14 +496,14 @@ where
             return Err(first_generation_wait_refusal(
                 CODE_INDEX_READINESS_WAIT_TIMED_OUT,
                 format!(
-                    "init --wait stopped waiting for the first generation: no observed \
+                    "init --wait stopped waiting for graph readiness: no observed \
                      capture, parse, text, or native graph work for {}s; last state: \
                      {last_state}{progress_suffix}",
                     stall_window.as_secs(),
                 ),
             ));
         }
-        eprintln!("first generation not ready yet: {last_state}{progress_suffix}");
+        eprintln!("graph generation not ready yet: {last_state}{progress_suffix}");
     }
 }
 

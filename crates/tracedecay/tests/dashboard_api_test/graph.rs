@@ -529,6 +529,7 @@ fn relation_kind(kind: &EdgeKind) -> RelationEdgeKindV1 {
         EdgeKind::Contains => RelationEdgeKindV1::Contains,
         EdgeKind::Calls => RelationEdgeKindV1::Calls,
         EdgeKind::Uses => RelationEdgeKindV1::Uses,
+        EdgeKind::ValueUse => RelationEdgeKindV1::ValueUse,
         EdgeKind::Implements => RelationEdgeKindV1::Implements,
         EdgeKind::TypeOf => RelationEdgeKindV1::TypeOf,
         EdgeKind::Returns => RelationEdgeKindV1::Returns,

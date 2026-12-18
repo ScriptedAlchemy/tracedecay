@@ -211,15 +211,44 @@ fn print_table_rows(rows: &[Vec<(&str, String)>], cell_width: usize, num_cols: u
 pub fn print_gain_total(
     project: &str,
     range: &str,
-    saved_tokens: u64,
-    calls: u64,
+    total: &tracedecay_contracts::retrieval::AdminCliGainTotalV1,
     usd: Option<f64>,
 ) {
-    let saved_str = format_token_count(saved_tokens);
     println!("  {:<28} {:>12}", "Scope", project);
     println!("  {:<28} {:>12}", "Range", range);
-    println!("  {:<28} {:>12}", "Tool calls", calls);
-    println!("  {:<28} {:>12}", "Tokens saved", saved_str);
+    println!("  {:<28} {:>12}", "Tool calls", total.calls);
+    println!(
+        "  {:<28} {:>12}",
+        "Calls with a baseline", total.baseline_calls
+    );
+    println!(
+        "  {:<28} {:>12}",
+        "Baseline cap per call", total.baseline_cap_tokens
+    );
+    println!("  {:<28} {:>12}", "Capped baselines", total.capped_calls);
+    println!(
+        "  {:<28} {:>12}",
+        "Tokens saved (estimate)",
+        format_token_count(total.saved_tokens)
+    );
+    if total.capped_calls > 0 {
+        println!(
+            "  {:<28} {:>12}",
+            "Raw savings (uncapped)",
+            format_token_count(total.raw_saved_tokens)
+        );
+    }
+    println!(
+        "  {:<28} {:>12}",
+        "Recorded hook responses", total.hook_response_calls
+    );
+    println!(
+        "  {:<28} {:>12}",
+        "Hook response tokens (est.)",
+        total
+            .hook_response_estimated_tokens
+            .map_or_else(|| "unknown".to_owned(), format_token_count)
+    );
     println!(
         "  {:<28} {:>12}",
         "USD saved (Sonnet input)",
@@ -228,24 +257,33 @@ pub fn print_gain_total(
 }
 
 pub fn print_gain_history<F: Fn(u64) -> Option<f64>>(
-    rows: &[tracedecay_global_db::SavingsDay],
+    project: &str,
+    range: &str,
+    rows: &[tracedecay_contracts::retrieval::AdminCliGainDayV1],
     to_usd: F,
 ) {
+    println!("  Scope {project}  Range {range}");
+    if let Some(day) = rows.first() {
+        println!("  Baseline cap per call {} tokens", day.baseline_cap_tokens);
+    }
     println!(
-        "  {:<12} {:>10} {:>8} {:>10}",
-        "Day (UTC)", "Tokens", "Calls", "USD"
+        "  {:<12} {:>10} {:>8} {:>10} {:>8} {:>10} {:>10}",
+        "Day (UTC)", "Saved est.", "Calls", "Baselines", "Capped", "Hook est.", "USD"
     );
     for r in rows {
-        let days_since_epoch = r.day / 86_400;
-        let date = format_yyyy_mm_dd(days_since_epoch);
-        let saved_str = format_token_count(r.saved_tokens);
-        let usd = to_usd(r.saved_tokens);
+        let date = format_yyyy_mm_dd(r.day / 86_400);
         println!(
-            "  {:<12} {:>10} {:>8} {:>10}",
+            "  {:<12} {:>10} {:>8} {:>10} {:>8} {:>10} {:>10}",
             date,
-            saved_str,
+            format_token_count(r.saved_tokens),
             r.calls,
-            usd.map_or_else(|| "unavailable".to_owned(), |value| format!("${value:.2}"))
+            r.baseline_calls,
+            r.capped_calls,
+            r.hook_response_estimated_tokens
+                .map_or_else(|| "unknown".to_owned(), format_token_count),
+            to_usd(r.saved_tokens)
+                .map_or_else(|| "unavailable".to_owned(), |value| format!("${value:.2}"))
         );
     }
+    println!("  Hook estimates cover recorded response tokens. Model input is unknown.");
 }

@@ -470,3 +470,253 @@ fn test_swift_annotation_extraction() {
         .collect();
     assert_eq!(annot_refs, ["objc", "discardableResult", "available"]);
 }
+
+/// The source text a reference's recorded `line`/`column` points at.
+fn swift_site<'a>(source: &'a str, reference: &UnresolvedRef) -> &'a str {
+    let line = source
+        .lines()
+        .nth(reference.line as usize)
+        .expect("reference line exists");
+    &line[reference.column as usize..]
+}
+
+fn swift_call_refs<'a>(result: &'a ExtractionResult, name: &str) -> Vec<&'a UnresolvedRef> {
+    result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_kind == EdgeKind::Calls && r.reference_name == name)
+        .collect()
+}
+
+fn swift_owner<'a>(result: &'a ExtractionResult, reference: &UnresolvedRef) -> &'a Node {
+    result
+        .nodes
+        .iter()
+        .find(|n| n.id == reference.from_node_id)
+        .expect("reference owner is an extracted node")
+}
+
+#[test]
+fn test_swift_file_scope_calls_have_module_owner() {
+    // A `main.swift` script: `usedSwift()` and `run()` execute at file scope,
+    // `insideFunction()` inside `run`, and `unusedSwift` is never called.
+    let source = r#"private func unusedSwift() {}
+private func usedSwift() {}
+private func insideFunction() {}
+func run() { insideFunction() }
+usedSwift()
+run()
+"#;
+    let result = SwiftExtractor.extract_artifact("main.swift", source).result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+
+    for (name, line) in [("usedSwift", 4), ("run", 5)] {
+        let calls = swift_call_refs(&result, name);
+        assert_eq!(calls.len(), 1, "{name}: {calls:?}");
+        let owner = swift_owner(&result, calls[0]);
+        assert_eq!(owner.kind, NodeKind::InitBlock, "{name} owner");
+        assert_eq!(owner.name, "<module>");
+        assert_eq!(owner.start_line, line);
+        assert_eq!(calls[0].line, line);
+        assert!(swift_site(source, calls[0]).starts_with(name));
+        // The init block hangs off the file, like a Java static initializer.
+        let file = result
+            .nodes
+            .iter()
+            .find(|n| n.kind == NodeKind::File)
+            .expect("file node");
+        assert!(
+            result.edges.iter().any(|e| e.kind == EdgeKind::Contains
+                && e.source == file.id
+                && e.target == owner.id),
+            "{name}: file contains its module owner"
+        );
+    }
+
+    // A call inside a function is still owned by that function.
+    let inner = swift_call_refs(&result, "insideFunction");
+    assert_eq!(inner.len(), 1);
+    assert_eq!(swift_owner(&result, inner[0]).name, "run");
+    // Declaring a function is not calling it.
+    assert!(swift_call_refs(&result, "unusedSwift").is_empty());
+    assert_eq!(
+        result
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::InitBlock)
+            .count(),
+        2,
+        "one owner per statement that calls something"
+    );
+}
+
+#[test]
+fn test_swift_file_scope_without_calls_adds_no_module_owner() {
+    // Declarations, imports, comments, string text, and call-free statements
+    // own nothing; mentioning a name is not calling it.
+    let source = r#"import Foundation
+
+// unused()
+/* alsoUnused() */
+let text = "unused()"
+var counter = 0
+counter += 1
+func unused() {}
+struct Holder {
+    func method() {}
+}
+extension Holder {
+    func extra() {}
+}
+"#;
+    let result = SwiftExtractor.extract_artifact("lib.swift", source).result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    assert!(
+        result.nodes.iter().all(|n| n.kind != NodeKind::InitBlock),
+        "no call, no module owner: {:?}",
+        result.nodes.iter().map(|n| &n.name).collect::<Vec<_>>()
+    );
+    assert!(
+        result
+            .unresolved_refs
+            .iter()
+            .all(|r| r.reference_kind != EdgeKind::Calls),
+        "refs: {:?}",
+        result.unresolved_refs
+    );
+}
+
+#[test]
+fn test_swift_file_scope_control_flow_calls_and_initializers() {
+    // A top-level statement owns the calls of its nested blocks; a top-level
+    // initializer is run by its own constant, not by a module owner.
+    let source = r#"let configured = build()
+if enabled {
+    start()
+} else {
+    stop()
+}
+for item in items {
+    visit(item)
+}
+func build() -> Int { 1 }
+func start() {}
+func stop() {}
+func visit(_ item: Int) {}
+"#;
+    let result = SwiftExtractor.extract_artifact("main.swift", source).result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+
+    for name in ["start", "stop", "visit"] {
+        let calls = swift_call_refs(&result, name);
+        assert_eq!(calls.len(), 1, "{name}: {calls:?}");
+        assert_eq!(swift_owner(&result, calls[0]).kind, NodeKind::InitBlock);
+    }
+    let build = swift_call_refs(&result, "build");
+    assert_eq!(build.len(), 1);
+    let owner = swift_owner(&result, build[0]);
+    assert_eq!(
+        (owner.kind.clone(), owner.name.as_str()),
+        (NodeKind::Const, "configured")
+    );
+}
+
+#[test]
+fn test_swift_property_initializer_and_accessor_calls_are_owned() {
+    let source = r#"struct Config {
+    var size = defaultSize()
+    var label: String {
+        format(size)
+    }
+    func defaultSize() -> Int { 1 }
+    func format(_ value: Int) -> String { "" }
+}
+"#;
+    let result = SwiftExtractor
+        .extract_artifact("config.swift", source)
+        .result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let initializer = swift_call_refs(&result, "defaultSize");
+    assert_eq!(initializer.len(), 1);
+    let owner = swift_owner(&result, initializer[0]);
+    assert_eq!(
+        (owner.kind.clone(), owner.name.as_str()),
+        (NodeKind::Property, "size")
+    );
+    let accessor = swift_call_refs(&result, "format");
+    assert_eq!(accessor.len(), 1);
+    assert_eq!(swift_owner(&result, accessor[0]).name, "label");
+}
+
+#[test]
+fn test_swift_member_call_sites_point_at_the_member_token() {
+    // Minimized from swift-argument-parser's `zshEscaped`: the inner call's
+    // receiver is `self`, so a site at the call's start never read
+    // `zshEscapingSingleQuotes` and the sealed edge lost its line.
+    let source = r#"extension String {
+  fileprivate func zshEscapingSingleQuotes() -> String { self }
+  fileprivate func zshEscapingMetacharacters() -> String { self }
+  fileprivate func zshEscaped() -> String {
+    self.zshEscapingSingleQuotes().zshEscapingMetacharacters()
+  }
+}
+"#;
+    let result = SwiftExtractor.extract_artifact("Zsh.swift", source).result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    for name in ["zshEscapingSingleQuotes", "zshEscapingMetacharacters"] {
+        let calls = swift_call_refs(&result, name);
+        assert_eq!(calls.len(), 1, "{name}: {calls:?}");
+        assert_eq!(calls[0].line, 4, "{name}");
+        assert!(
+            swift_site(source, calls[0]).starts_with(name),
+            "{name} site: {}",
+            swift_site(source, calls[0])
+        );
+        assert_eq!(swift_owner(&result, calls[0]).name, "zshEscaped");
+    }
+}
+
+#[test]
+fn test_swift_multiline_chain_call_sites_use_their_own_line() {
+    let source = r#"struct S {
+    func first() -> S { self }
+    func second() -> S { self }
+    func run() {
+        first()
+            .second()
+    }
+}
+"#;
+    let result = SwiftExtractor
+        .extract_artifact("Chain.swift", source)
+        .result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let first = swift_call_refs(&result, "first");
+    let second = swift_call_refs(&result, "second");
+    assert_eq!((first.len(), second.len()), (1, 1));
+    assert_eq!(first[0].line, 4);
+    assert_eq!(second[0].line, 5);
+    assert!(swift_site(source, first[0]).starts_with("first"));
+    assert!(swift_site(source, second[0]).starts_with("second"));
+}
+
+#[test]
+fn test_swift_call_sites_ignore_strings_and_comments() {
+    // Calls spelled inside a string literal or a comment are text, not calls.
+    let source = r#"func outer() {
+    let note = "ghost()"
+    // phantom()
+    real()
+}
+func real() {}
+"#;
+    let result = SwiftExtractor.extract_artifact("lib.swift", source).result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let calls: Vec<_> = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_kind == EdgeKind::Calls)
+        .map(|r| r.reference_name.as_str())
+        .collect();
+    assert_eq!(calls, ["real"]);
+}

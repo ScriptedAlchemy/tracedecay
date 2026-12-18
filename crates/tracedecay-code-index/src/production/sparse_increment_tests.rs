@@ -498,6 +498,73 @@ const MAIN: &str = "pub fn run() -> u32 { crate::util::helper() + crate::util::o
 const LIB: &str = "pub mod main;\npub mod util;\n";
 const SIBLING: &str = "pub fn sibling() -> u32 { crate::util::helper() }\n";
 
+#[test]
+fn forked_retained_edits_extract_only_supplied_files_and_retire_parent_history() {
+    let original = MemorySealedPublicationStoreV1::default();
+    let (parent, _) = publish(&mut owner(&original), &rust_tree(UTIL, MAIN), 1_100_000);
+    let parent_id = &parent.manifest().generation_id;
+    let mut active = original.clone();
+    let edited = rust_tree(UTIL, "pub fn run() -> u32 { crate::util::other() }\n");
+    let mut expanded = edited.clone();
+    expanded.push(("src/added.rs", RUST, "pub fn added() {}\n"));
+    for (files, captured, sealed_at, expected_cold_reason) in [
+        (&edited, "src/main.rs", 1_200_000, None),
+        (
+            &expanded,
+            "src/added.rs",
+            1_300_000,
+            Some(CodeIndexColdBuildReasonV1::FilesAddedOrRemoved),
+        ),
+    ] {
+        let scope = scope();
+        let current = active
+            .load_active(&scope)
+            .unwrap()
+            .unwrap()
+            .metadata()
+            .unwrap();
+        let current_id = &current.manifest().generation_id;
+        let candidate = active.fork_active(&scope).unwrap();
+        assert!(Arc::ptr_eq(
+            &active.manifest_bytes(current_id).unwrap(),
+            &candidate.manifest_bytes(current_id).unwrap(),
+        ));
+        let mut builder = owner(&candidate);
+        let request = request_capturing(files, &[captured], sealed_at);
+        let operation = request.resident_memory.begin_operation();
+        let result = builder
+            .build_and_publish(request, &UninterruptibleCodeIndexControlV1)
+            .unwrap();
+        assert_eq!(result.cold_reason(), expected_cold_reason);
+        assert_eq!(builder.retained_parse_stats().initial_parses, 1);
+        assert_eq!(builder.retained_parse_stats().full_extractions, 1);
+
+        let cold = MemorySealedPublicationStoreV1::default();
+        let (_, cold_operation) = publish(&mut owner(&cold), files, sealed_at);
+        assert_eq!(
+            answers(&candidate, &operation),
+            answers(&cold, &cold_operation)
+        );
+        assert!(
+            active
+                .manifest_bytes(&result.manifest().generation_id)
+                .is_none()
+        );
+        assert!(active.manifest_bytes(current_id).is_some());
+        let successor = candidate.fork_active(&scope).unwrap();
+        assert!(successor.manifest_bytes(current_id).is_none());
+        drop(builder);
+        drop(candidate);
+        assert_eq!(
+            answers(&successor, &operation),
+            answers(&cold, &cold_operation)
+        );
+        active = successor;
+    }
+    assert!(original.manifest_bytes(parent_id).is_some());
+    assert!(active.manifest_bytes(parent_id).is_none());
+}
+
 fn rust_tree<'a>(util: &'a str, main: &'a str) -> Vec<(&'a str, &'a str, &'a str)> {
     vec![
         ("src/lib.rs", RUST, LIB),

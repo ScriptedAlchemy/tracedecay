@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::{GraphQueryError, GraphQueryResult as Result};
+use tracedecay_code_index::chunks::rust_qualified_name_is_ufcs_trait_impl;
 use tracedecay_code_index::graph_projection::{
     CodeGraphFileDependenciesV1, CodeGraphInteractiveReader, CodeGraphSemanticEdgeV1,
     CodeGraphSymbolPageV1, CodeGraphSymbolSummaryV1,
@@ -115,58 +116,22 @@ impl<'a> GraphQueryManager<'a> {
         limit: usize,
         max_symbols_examined: usize,
     ) -> Result<CodeGraphSymbolPageV1> {
-        if limit == 0 || max_symbols_examined == 0 {
-            return Err(invalid_request(
-                "verified graph file-symbol paging requires positive limits",
-            ));
-        }
-        let mut matched = Vec::new();
-        for path in logical_paths {
-            let budget = max_symbols_examined
-                .checked_sub(matched.len())
-                .filter(|remaining| *remaining > 0)
-                .ok_or_else(|| {
-                    budget_exhausted("verified graph file-symbol paging exceeded its scan budget")
-                })?;
-            let mut in_file = self
-                .reader
-                .symbols_in_logical_file(
-                    path,
-                    budget.saturating_add(1),
-                    Arc::clone(&self.cancellation),
-                )
-                .map_err(GraphQueryError::from)?;
-            if in_file.len() > budget {
-                return Err(budget_exhausted(
-                    "verified graph file-symbol paging exceeded its scan budget",
-                ));
-            }
-            matched.append(&mut in_file);
-        }
-        matched.sort_by(|left, right| left.occurrence.cmp(&right.occurrence));
-        let mut symbols = Vec::with_capacity(limit.min(matched.len()));
-        let mut has_more = false;
-        for symbol in matched {
-            if after.is_some_and(|after| symbol.occurrence <= *after) {
-                continue;
-            }
-            if symbols.len() == limit {
-                has_more = true;
-                break;
-            }
-            symbols.push(symbol);
-        }
-        Ok(CodeGraphSymbolPageV1 { symbols, has_more })
+        self.reader
+            .symbols_in_logical_files_page(
+                logical_paths,
+                after,
+                limit,
+                max_symbols_examined,
+                Arc::clone(&self.cancellation),
+            )
+            .map_err(GraphQueryError::from)
     }
 
     /// Symbols no indexed relation reaches, narrowed to `path_prefix` before
     /// `limit` truncates the page.
     ///
-    /// `path_prefix` scopes what is reported, never what counts as a reference:
-    /// liveness is decided over every indexed symbol, so a call from outside
-    /// the prefix still keeps a symbol inside it alive. Filtering the census
-    /// before the relation scan would drop those incoming edges and report
-    /// live symbols as dead.
+    /// The prefix scopes the candidates. Incoming references and unresolved
+    /// caller names are checked against the entire generation.
     ///
     /// Constants and statics are excluded because extraction omits value
     /// reads within the declaring file. Data keys and headings are excluded.
@@ -187,132 +152,59 @@ impl<'a> GraphQueryManager<'a> {
                 kind.as_str()
             )));
         }
-        // Value kinds are excluded separately. Only module queries and the
-        // all-kinds census can still include data tables or headings.
-        let data_files = if kinds.is_empty() || kinds.contains(&NodeKind::Module) {
-            let _span = tracing::trace_span!("usecases.graph.dead_code.files").entered();
-            self.reader
-                .files(MAX_ANALYTICAL_SYMBOLS, Arc::clone(&self.cancellation))
-                .map_err(GraphQueryError::from)?
-                .into_iter()
-                .filter(|file| {
-                    file.language
-                        .as_ref()
-                        .is_some_and(|language| is_data_language(language.as_str()))
-                })
-                .map(|file| file.file_occurrence_id)
-                .collect::<HashSet<_>>()
-        } else {
-            HashSet::new()
-        };
-        let symbols = {
-            let _span = tracing::trace_span!("usecases.graph.dead_code.symbols").entered();
-            {
-                self.page_all_symbols(
-                    MAX_ANALYTICAL_SYMBOLS,
-                    "verified dead-code census exceeded its analytical budget",
-                )
-            }
-        }?;
-        let occurrences = symbols
-            .iter()
-            .map(|symbol| symbol.occurrence.clone())
-            .collect::<Vec<_>>();
-        if symbols.iter().any(|symbol| {
-            symbol.metadata.is_none()
-                || symbol
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.logical_path.as_ref())
-                    .is_none()
-        }) {
+        // Data producers project only const and module symbols. Explicit
+        // function/method queries do not need file-language evidence.
+        let exclude_data = kinds.is_empty() || kinds.contains(&NodeKind::Module);
+        let (symbols, complete) = self.reader.symbol_summary_census(
+            exclude_data.then_some(MAX_ANALYTICAL_SYMBOLS),
+            Arc::clone(&self.cancellation),
+        )?;
+        if symbols > MAX_ANALYTICAL_SYMBOLS {
+            return Err(unavailable(
+                "verified dead-code census exceeded its analytical budget",
+            ));
+        }
+        if !complete {
             return Err(unavailable(
                 "verified dead-code evidence is incomplete for one or more symbols",
             ));
         }
-        let edges = {
-            let _span = tracing::trace_span!("usecases.graph.dead_code.edges").entered();
-            {
-                self.reader
-                    .edges_among(
-                        &occurrences,
-                        &HEALTH_EDGE_KINDS,
-                        MAX_ANALYTICAL_RELATIONS,
-                        Arc::clone(&self.cancellation),
-                    )
-                    .map_err(GraphQueryError::from)
-            }
-        }?;
-        let contained = self.edges_among(&occurrences, &[RelationEdgeKindV1::Contains])?;
-        let classification = TestClassification::new(
-            &symbols
-                .iter()
-                .filter_map(classified_symbol)
-                .collect::<Vec<_>>(),
-            edges.iter().chain(&contained),
-        );
-        let live_targets = edges
-            .iter()
-            .filter(|edge| edge.kind != RelationEdgeKindV1::Annotates)
-            .map(|edge| edge.to_occurrence.clone())
-            .collect::<HashSet<_>>();
         let kind_filter = kinds.iter().map(NodeKind::as_str).collect::<HashSet<_>>();
-        // A call the seal could not bind to a target (an untyped receiver, a
-        // call through an interface) may still reach a symbol it names. No
-        // incoming edge is proof of death only when no such call exists.
-        let unresolved_reached = {
-            let candidates = symbols
-                .iter()
-                .filter(|symbol| {
-                    !live_targets.contains(&symbol.occurrence)
-                        && symbol.metadata.as_ref().is_some_and(|metadata| {
-                            kind_filter.is_empty() || kind_filter.contains(metadata.kind.as_str())
-                        })
-                })
-                .map(|symbol| symbol.occurrence.clone())
-                .collect::<Vec<_>>();
-            self.reader
-                .targets_with_unresolved_callers(&candidates, Arc::clone(&self.cancellation))
-                .map_err(GraphQueryError::from)?
-        };
-        let mut dead = symbols
-            .into_iter()
-            .filter(|symbol| {
-                let Some((path, metadata)) = classified_symbol(symbol) else {
-                    return false;
-                };
-                tracedecay_domain::path_matches_scope(path, path_prefix)
-                    && (kind_filter.is_empty() || kind_filter.contains(metadata.kind.as_str()))
-                    && dead_code_supports_kind(&metadata.kind)
-                    && symbol
-                        .binding
-                        .as_ref()
-                        .is_some_and(|binding| !data_files.contains(&binding.file))
-                    && (include_public || metadata.visibility != "public")
-                    && metadata.simple_name != "main"
-                    && !classification.is_test_entrypoint(path, metadata)
-                    && !live_targets.contains(&symbol.occurrence)
-                    && !unresolved_reached.contains(&symbol.occurrence)
-            })
-            .collect::<Vec<_>>();
-        dead.sort_by(|left, right| {
-            let left_binding = left.binding.as_ref();
-            let right_binding = right.binding.as_ref();
-            left_binding
-                .and_then(|binding| binding.logical_path.as_deref())
-                .cmp(&right_binding.and_then(|binding| binding.logical_path.as_deref()))
-                .then_with(|| {
-                    left.metadata
-                        .as_ref()
-                        .map(|metadata| metadata.start_line)
-                        .cmp(&right.metadata.as_ref().map(|metadata| metadata.start_line))
-                })
-                .then(left.occurrence.cmp(&right.occurrence))
-        });
-        if let Some(limit) = limit {
-            dead.truncate(limit);
-        }
-        Ok(dead)
+        self.reader
+            .unreferenced_symbols(
+                path_prefix,
+                limit.unwrap_or(MAX_ANALYTICAL_SYMBOLS),
+                MAX_ANALYTICAL_RELATIONS,
+                &|metadata, language| {
+                    (kind_filter.is_empty() || kind_filter.contains(metadata.kind.as_str()))
+                        && dead_code_supports_kind(&metadata.kind)
+                        && (!exclude_data || !language.is_some_and(is_data_language))
+                        && (include_public || metadata.visibility != "public")
+                        && metadata.simple_name != "main"
+                        // A parser placeholder cannot be matched to a named use.
+                        && !(matches!(language, Some("c" | "cpp"))
+                            && metadata.simple_name == "<anonymous>")
+                        // Go calls each package initializer implicitly. Receiver methods
+                        // named init and functions in other languages need ordinary evidence.
+                        && !(language == Some("go")
+                            && metadata.kind == NodeKind::Function.as_str()
+                            && metadata.simple_name == "init")
+                        // Serialization invokes these hooks by convention. Native
+                        // methods have no Java implementation to remove. Overrides
+                        // may be dispatched through the base declaration.
+                        && !(language == Some("java")
+                            && metadata.kind == NodeKind::Method.as_str()
+                            && (matches!(metadata.simple_name.as_str(),
+                                "readObject" | "readObjectNoData" | "readResolve" | "writeObject" | "writeReplace")
+                                || metadata.signature.as_deref().is_some_and(java_implicit_method)))
+                        // Trait methods can be invoked through generic dispatch or by the language.
+                        && !(language == Some("rust")
+                            && metadata.kind == NodeKind::Method.as_str()
+                            && rust_qualified_name_is_ufcs_trait_impl(&metadata.qualified_name))
+                },
+                Arc::clone(&self.cancellation),
+            )
+            .map_err(GraphQueryError::from)
     }
 
     #[tracing::instrument(name = "usecases.graph.file_dependents", level = "trace", skip_all)]
@@ -724,6 +616,12 @@ fn fold_health_aggregates(
     aggregates
 }
 
+fn java_implicit_method(signature: &str) -> bool {
+    signature
+        .split_whitespace()
+        .any(|word| matches!(word, "native" | "@Override" | "@java.lang.Override"))
+}
+
 /// Whether dead code accepts the wire spelling of a known [`NodeKind`].
 pub fn dead_code_supports_kind(kind: &str) -> bool {
     !matches!(kind, "const" | "static")
@@ -743,13 +641,6 @@ fn unavailable(detail: &str) -> GraphQueryError {
 
 fn invalid_request(detail: &str) -> GraphQueryError {
     CodeGraphReadError::InvalidRequest {
-        detail: detail.to_owned(),
-    }
-    .into()
-}
-
-fn budget_exhausted(detail: &str) -> GraphQueryError {
-    CodeGraphReadError::BudgetExhausted {
         detail: detail.to_owned(),
     }
     .into()
@@ -816,6 +707,7 @@ mod path_scope_tests {
         CodeGraphSymbolSummaryV1 {
             occurrence: SymbolOccurrenceId::new(occurrence).expect("occurrence"),
             binding: Some(CodeGraphSymbolBindingV1 {
+                source_redacted: false,
                 file: FileOccurrenceId::new(format!("file.{occurrence}")).expect("file occurrence"),
                 logical_path: Some(file.to_owned()),
                 source_span: None,
@@ -962,11 +854,13 @@ mod path_scope_tests {
 
 #[cfg(test)]
 mod dead_code_scope_tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::fmt::Debug;
     use std::sync::Arc;
 
-    use tracedecay_code_index::graph_projection::HermeticCodeGraphProjectionStore;
+    use tracedecay_code_index::graph_projection::{
+        CodeGraphReadCostMeter, HermeticCodeGraphProjectionStore,
+    };
     use tracedecay_code_index::lineage::{GenerationSymbolIndexV1, LineageSymbolRecordV1};
     use tracedecay_contracts::CancellationSignal;
     use tracedecay_domain::{
@@ -1011,15 +905,19 @@ mod dead_code_scope_tests {
             Some("toml") => "toml",
             Some("yaml" | "yml") => "yaml",
             Some("md") => "markdown",
+            Some("py") => "python",
+            Some("go") => "go",
+            Some("java") => "java",
+            Some("cc" | "cpp" | "cxx") => "cpp",
+            Some("c" | "h") => "c",
             _ => "rust",
         }
     }
 
-    /// Publishes `symbols` into an in-memory generation, drawing a `Calls` edge
-    /// for every `(caller, callee)` index pair, and returns a reader over it.
+    /// Publishes the supplied symbols and relations into an in-memory generation.
     fn fixture_reader(
         symbols: &[FixtureSymbol],
-        calls: &[(usize, usize)],
+        relations: &[(usize, usize, RelationEdgeKindV1)],
     ) -> CodeGraphInteractiveReader {
         let generation: CodeGenerationId = fixture_id("generation.dead-code-scope.1");
         let mut files = Vec::new();
@@ -1098,12 +996,12 @@ mod dead_code_scope_tests {
             occurrences.push(occurrence);
         }
 
-        let edges = calls
+        let edges = relations
             .iter()
-            .map(|(caller, callee)| CanonicalRelationEdgeV1 {
-                from_occurrence: occurrences[*caller].clone(),
-                to_occurrence: occurrences[*callee].clone(),
-                kind: RelationEdgeKindV1::Calls,
+            .map(|(from, to, kind)| CanonicalRelationEdgeV1 {
+                from_occurrence: occurrences[*from].clone(),
+                to_occurrence: occurrences[*to].clone(),
+                kind: *kind,
                 authority: EdgeAuthorityV1::SyntaxExact,
                 evidence_span: SourceSpan {
                     start_byte: 0,
@@ -1219,7 +1117,7 @@ mod dead_code_scope_tests {
                     kind: NodeKind::Function,
                 },
             ],
-            &[(0, 1)],
+            &[(0, 1, RelationEdgeKindV1::Calls)],
         );
         let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
 
@@ -1233,6 +1131,236 @@ mod dead_code_scope_tests {
             vec!["crates/product/src/orphan.rs"],
             "a symbol called only from outside the prefix is still alive"
         );
+    }
+
+    #[tokio::test]
+    async fn dead_code_hydrates_one_result_without_scanning_unrelated_edges() {
+        let mut symbols = vec![FixtureSymbol {
+            path: "src/early.rs",
+            name: "orphan",
+            kind: NodeKind::Function,
+        }];
+        let mut edges = Vec::new();
+        for index in 1..160 {
+            symbols.push(FixtureSymbol {
+                path: "src/late.rs",
+                name: "live",
+                kind: NodeKind::Function,
+            });
+            edges.push((index, index, RelationEdgeKindV1::Calls));
+        }
+        let reader = fixture_reader(&symbols, &edges);
+        reader
+            .census(0, Arc::new(NeverCancelled))
+            .expect("warm catalog");
+        let meter = CodeGraphReadCostMeter::start();
+        let reader = reader.metered(&meter);
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+
+        let page = manager
+            .find_dead_code(&[NodeKind::Function], false, None, Some(1))
+            .await
+            .expect("first dead-code page");
+        assert_eq!(reported_paths(&page), ["src/early.rs"]);
+        let cost = meter.receipt();
+        assert_eq!(cost.catalog_symbols, 1);
+        assert_eq!(cost.total_point_reads(), 0);
+        assert_eq!((cost.adjacency_rows, cost.adjacency_queries), (0, 0));
+    }
+
+    #[test]
+    fn java_overrides_may_be_called_through_the_base_declaration() {
+        assert!(super::java_implicit_method(
+            "@Override\n    T createAccumulator()"
+        ));
+        assert!(super::java_implicit_method(
+            "@java.lang.Override void run()"
+        ));
+        assert!(super::java_implicit_method("private native int read()"));
+        assert!(!super::java_implicit_method("@OverrideHelper void run()"));
+        assert!(!super::java_implicit_method("void nativeHelper()"));
+    }
+
+    #[tokio::test]
+    async fn cpp_synthetic_names_cannot_be_reviewed_as_unused_functions() {
+        let symbols = [
+            ("src/source.cc", "<anonymous>"),
+            ("include/header.h", "<anonymous>"),
+            ("src/source.cc", "helper"),
+        ]
+        .map(|(path, name)| FixtureSymbol {
+            path,
+            name,
+            kind: NodeKind::Function,
+        });
+        let reader = fixture_reader(&symbols, &[]);
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+        let dead = manager
+            .find_dead_code(&[NodeKind::Function], true, None, None)
+            .await
+            .unwrap();
+        assert_eq!(dead.len(), 1);
+        assert_eq!(dead[0].metadata.as_ref().unwrap().simple_name, "helper");
+    }
+
+    #[tokio::test]
+    async fn java_hooks_are_not_ordinary_uncalled_methods() {
+        let symbols = [
+            ("src/A.java", "writeReplace", NodeKind::Method),
+            ("src/A.java", "readObject", NodeKind::Method),
+            ("src/A.java", "PostConstruct", NodeKind::AnnotationUsage),
+            ("src/A.java", "validate", NodeKind::Method),
+            ("src/A.java", "BeforeExperiment", NodeKind::AnnotationUsage),
+            ("src/A.java", "setUp", NodeKind::Method),
+            ("src/A.java", "helper", NodeKind::Method),
+            ("src/B.rs", "writeReplace", NodeKind::Method),
+        ]
+        .map(|(path, name, kind)| FixtureSymbol { path, name, kind });
+        let reader = fixture_reader(
+            &symbols,
+            &[
+                (2, 3, RelationEdgeKindV1::Annotates),
+                (4, 5, RelationEdgeKindV1::Annotates),
+            ],
+        );
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+        let dead = manager
+            .find_dead_code(&[NodeKind::Method], true, None, None)
+            .await
+            .unwrap();
+        let names: Vec<_> = dead
+            .iter()
+            .map(|row| row.metadata.as_ref().unwrap().simple_name.as_str())
+            .collect();
+        assert_eq!(names, ["helper", "writeReplace"]);
+    }
+
+    #[tokio::test]
+    async fn go_package_initializers_are_implicit_entrypoints() {
+        let symbols = [
+            ("pkg/a.go", "init", NodeKind::Function),
+            ("pkg/b.go", "init", NodeKind::Function),
+            ("pkg/c.go", "init", NodeKind::Method),
+            ("pkg/d.rs", "init", NodeKind::Function),
+            ("pkg/e.go", "initialize", NodeKind::Function),
+        ]
+        .map(|(path, name, kind)| FixtureSymbol { path, name, kind });
+        let reader = fixture_reader(&symbols, &[]);
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+        let dead = manager
+            .find_dead_code(&[NodeKind::Function, NodeKind::Method], true, None, None)
+            .await
+            .expect("query Go package initializer candidates");
+        let paths: Vec<_> = dead
+            .iter()
+            .map(|row| {
+                row.binding
+                    .as_ref()
+                    .unwrap()
+                    .logical_path
+                    .as_deref()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(paths, ["pkg/c.go", "pkg/d.rs", "pkg/e.go"]);
+    }
+
+    #[tokio::test]
+    async fn dead_code_distinguishes_value_uses_annotations_and_containment() {
+        let symbols = [
+            ("outside/source.rs", "caller", NodeKind::Function),
+            ("outside/test.rs", "test", NodeKind::AnnotationUsage),
+            ("outside/test.rs", "cfg", NodeKind::AnnotationUsage),
+            ("src/code.rs", "used_as_value", NodeKind::Function),
+            ("src/code.rs", "test_entrypoint", NodeKind::Function),
+            ("src/code.rs", "unreferenced_helper", NodeKind::Function),
+            ("src/test_fixture.py", "Ordinary", NodeKind::Class),
+            ("src/test_fixture.py", "test_helper", NodeKind::Method),
+            ("src/test_fixture.py", "RunnableTest", NodeKind::Class),
+            ("src/test_fixture.py", "test_entrypoint", NodeKind::Method),
+            ("src_other/code.rs", "outside_scope", NodeKind::Function),
+        ]
+        .map(|(path, name, kind)| FixtureSymbol { path, name, kind });
+        let reader = fixture_reader(
+            &symbols,
+            &[
+                (0, 3, RelationEdgeKindV1::ValueUse),
+                (1, 4, RelationEdgeKindV1::Annotates),
+                (2, 5, RelationEdgeKindV1::Annotates),
+                (6, 7, RelationEdgeKindV1::Contains),
+                (8, 9, RelationEdgeKindV1::Contains),
+            ],
+        );
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+        let kinds = [NodeKind::Function, NodeKind::Method];
+        let dead = manager
+            .find_dead_code(&kinds, false, Some("src/"), None)
+            .await
+            .expect("scoped dead-code census");
+        let names: Vec<_> = dead
+            .iter()
+            .map(|symbol| symbol.metadata.as_ref().unwrap().simple_name.as_str())
+            .collect();
+        assert_eq!(names, ["unreferenced_helper", "test_helper"]);
+        assert_eq!(
+            manager
+                .find_dead_code(&kinds, false, Some("src"), Some(1))
+                .await
+                .unwrap(),
+            dead[..1],
+        );
+    }
+
+    #[test]
+    fn file_symbol_page_hydrates_one_result_and_keeps_exact_scan_budget() {
+        let reader = fixture_reader(
+            &[
+                FixtureSymbol {
+                    path: "src/b.rs",
+                    name: "beta",
+                    kind: NodeKind::Function,
+                },
+                FixtureSymbol {
+                    path: "src/a.rs",
+                    name: "alpha",
+                    kind: NodeKind::Function,
+                },
+                FixtureSymbol {
+                    path: "src/b.rs",
+                    name: "gamma",
+                    kind: NodeKind::Function,
+                },
+            ],
+            &[],
+        );
+        reader
+            .census(0, Arc::new(NeverCancelled))
+            .expect("warm catalog");
+        let meter = CodeGraphReadCostMeter::start();
+        let reader = reader.metered(&meter);
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+        let paths = HashSet::from([
+            "src/a.rs".to_owned(),
+            "src/b.rs".to_owned(),
+            "missing.rs".to_owned(),
+        ]);
+        let first = manager
+            .symbols_in_logical_files_page(&paths, None, 1, 3)
+            .unwrap();
+        assert!(first.has_more);
+        assert_eq!(reported_paths(&first.symbols), ["src/b.rs"]);
+        assert_eq!(meter.receipt().catalog_symbols, 1);
+        let rest = manager
+            .symbols_in_logical_files_page(&paths, Some(&first.symbols[0].occurrence), 2, 3)
+            .unwrap();
+        assert!(!rest.has_more);
+        assert_eq!(reported_paths(&rest.symbols), ["src/a.rs", "src/b.rs"]);
+        assert!(matches!(
+            manager.symbols_in_logical_files_page(&paths, Some(&first.symbols[0].occurrence), 1, 2),
+            Err(GraphQueryError::Read(
+                CodeGraphReadError::BudgetExhausted { .. }
+            ))
+        ));
     }
 
     #[tokio::test]

@@ -108,7 +108,9 @@ fn retired_work_authority_reset_drops_tables_and_preserves_registry_and_gain() {
             .execute(
                 "INSERT INTO savings_ledger
                      (ts, project_path, tool_name, before_tokens, after_tokens)
-                 VALUES (?1, ?2, 'tracedecay_pr_context', 1000, 100)",
+                 VALUES (?1, ?2, 'tracedecay_pr_context', 1000, 100),
+                        (?1 + 86400, ?2, 'tracedecay_pr_context', 3000000, 4000),
+                        (?1 + 86400, ?2, 'tracedecay_hook_runtime', 0, 120)",
                 rusqlite::params![timestamp, project_path.to_string_lossy()],
             )
             .expect("seed savings history");
@@ -205,6 +207,27 @@ fn retired_work_authority_reset_drops_tables_and_preserves_registry_and_gain() {
         .expect("the seeded day survives the reset");
     assert_eq!(day["saved_tokens"], 900);
     assert_eq!(day["calls"], 1);
+    assert_eq!(day["hook_response_calls"], 0);
+    assert_eq!(
+        day.get("hook_response_estimated_tokens"),
+        Some(&Value::Null)
+    );
+    let next_day = gain_report
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["day"] == timestamp + 86_400)
+        .expect("the capped baseline and hook response survive the reset");
+    assert_eq!(next_day["project"], "ALL");
+    assert_eq!(next_day["range"], "all");
+    assert_eq!(next_day["saved_tokens"], 196_000);
+    assert_eq!(next_day["raw_saved_tokens"], 2_996_000);
+    assert_eq!(next_day["baseline_cap_tokens"], 200_000);
+    assert_eq!(next_day["calls"], 2);
+    assert_eq!(next_day["baseline_calls"], 1);
+    assert_eq!(next_day["capped_calls"], 1);
+    assert_eq!(next_day["hook_response_calls"], 1);
+    assert_eq!(next_day["hook_response_estimated_tokens"], 120);
     assert_eq!(
         registered_project_ids(&home_path, &project_path),
         [project_id]

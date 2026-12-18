@@ -1227,41 +1227,43 @@ fn capture_health_pi_distinguishes_an_enrolled_session_from_a_missing_scope() {
     let data_root = enroll_native_capture_project(&home_path, &project_path, "proj_pi_capture");
     let profile_root = home_path.join(".tracedecay");
     for (cwd, root) in [(&project_path, &data_root), (&outside_path, &profile_root)] {
-        let output = run_native_capture_hook(
-            &home_path,
-            cwd,
-            "hook-pi-event",
-            &json!({
-                "hook_event_name": "session_start",
-                "id": "pi-event",
-                "session_id": "pi-session",
-                "cwd": cwd,
-            }),
-        );
-        assert!(output.status.success(), "{output:?}");
-        let rows = hook_analytics_rows(&root.join("hook_analytics.jsonl"));
-        let completed = rows
-            .iter()
-            .find(|row| row["event"] == "hook_completed")
-            .unwrap();
-        assert_eq!(completed["agent"], "pi");
-        assert_eq!(completed["hook_name"], "session_start");
-        assert_eq!(completed["session_id"], "pi-session");
-        if cwd == &project_path {
-            assert!(
-                completed["daemon_call_count"].as_u64().unwrap() > 0,
-                "{completed}"
+        for (event, id, pending) in [("session_start", "pi-start", 1), ("agent_end", "pi-end", 2)] {
+            let output = run_native_capture_hook(
+                &home_path,
+                cwd,
+                "hook-pi-event",
+                &json!({
+                    "hook_event_name": event,
+                    "id": id,
+                    "session_id": "pi-session",
+                    "cwd": cwd,
+                }),
             );
-            assert_eq!(
-                native_capture_pending_records(&data_root, NativeHostIdentityV1::Pi),
-                1
-            );
-        } else {
-            assert_eq!(completed["daemon_call_count"], 0);
-            assert_eq!(
-                completed["disposition"]["reason_code"],
-                "native_capture_scope_unavailable"
-            );
+            assert!(output.status.success(), "{output:?}");
+            let rows = hook_analytics_rows(&root.join("hook_analytics.jsonl"));
+            let completed = rows
+                .iter()
+                .find(|row| row["event"] == "hook_completed" && row["hook_name"] == event)
+                .expect("each Pi boundary has its own completion");
+            assert_eq!(completed["agent"], "pi");
+            assert_eq!(completed["session_id"], "pi-session");
+            if cwd == &project_path {
+                assert!(
+                    completed["daemon_call_count"].as_u64().unwrap() > 0,
+                    "{completed}"
+                );
+                assert_eq!(completed["disposition"]["reason_code"], "hook_v2_spooled");
+                assert_eq!(
+                    native_capture_pending_records(&data_root, NativeHostIdentityV1::Pi),
+                    pending
+                );
+            } else {
+                assert_eq!(completed["daemon_call_count"], 0);
+                assert_eq!(
+                    completed["disposition"]["reason_code"],
+                    "native_capture_scope_unavailable"
+                );
+            }
         }
     }
 }

@@ -1204,9 +1204,9 @@ fn credential_assignment_ranges(
     }
     let ranges = prefixes.into_iter().filter_map(|matched| {
         let prefix_end = matched.end;
-        let limit = prefix_end
-            .saturating_add(MAX_ASSIGNMENT_SCAN_BYTES)
-            .min(text.len());
+        // The byte budget can land inside a code point. Include that whole
+        // character so both string slices and redaction ranges stay valid.
+        let limit = text.ceil_char_boundary(prefix_end.saturating_add(MAX_ASSIGNMENT_SCAN_BYTES));
         let bytes = text.as_bytes();
         let value_start = if allows_wrapped_source_value {
             match source_assignment_value_start(bytes, prefix_end, limit) {
@@ -1303,9 +1303,6 @@ fn credential_assignment_ranges(
             return Some(matched.start..line_end);
         }
 
-        while !text.is_char_boundary(cursor) {
-            cursor -= 1;
-        }
         if cursor.saturating_sub(content_start) < min_len {
             return None;
         }
@@ -2007,5 +2004,21 @@ mod tests {
         assert!(matches(assignment, "token: actual-secret"));
         assert!(matches(assignment, r#"token: Some("actual-secret")"#));
         assert!(matches(assignment, "token: ActualSecret,"));
+    }
+
+    #[test]
+    fn credential_assignment_scan_limit_keeps_crossing_utf8_character() {
+        let compiled = patterns(CredentialPatternProfile::Observation);
+        let assignment = rule(&compiled, "tracedecay-credential-assignment-observation");
+        let prefix = "token: ";
+        let filler = "a".repeat(MAX_ASSIGNMENT_SCAN_BYTES - 1);
+        let source = format!("{prefix}{filler}🚀suffix");
+
+        let limit = prefix.len() + MAX_ASSIGNMENT_SCAN_BYTES;
+        assert!(!source.is_char_boundary(limit));
+        let ranges = assignment.ranges(&source);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..limit + '🚀'.len_utf8() - 1);
+        assert!(source[ranges[0].clone()].ends_with('🚀'));
     }
 }

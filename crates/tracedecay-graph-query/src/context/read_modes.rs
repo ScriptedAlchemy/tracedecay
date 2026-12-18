@@ -324,6 +324,7 @@ mod tests {
         CodeGraphSymbolSummaryV1 {
             occurrence: id(occurrence),
             binding: Some(CodeGraphSymbolBindingV1 {
+                source_redacted: false,
                 file: id("file.main"),
                 logical_path: Some(FILE.to_owned()),
                 source_span: Some(SourceSpan {

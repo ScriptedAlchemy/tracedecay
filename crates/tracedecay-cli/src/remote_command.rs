@@ -113,6 +113,25 @@ pub fn run(profile: &ProfileRoot, action: RemoteAction) -> Result<()> {
                 args.json,
             )
         }
+        RemoteAction::Ledger {
+            project_id,
+            observation_id,
+            after_sequence,
+            limit,
+            json,
+        } => crate::remote_export::run_ledger(
+            profile,
+            &project_id,
+            observation_id,
+            after_sequence,
+            limit,
+            json,
+        ),
+        RemoteAction::Export {
+            output,
+            project_ids,
+            json,
+        } => crate::remote_export::run_export(profile, &output, &project_ids, json),
         RemoteAction::Revoke { node_id, json } => run_revoke(profile, &node_id, json),
     }
 }
@@ -500,7 +519,7 @@ fn map_remote_client_error(error: RemoteClientError) -> TraceDecayError {
     }
 }
 
-fn canonical_json_line<T: Serialize>(value: &T) -> serde_json::Result<String> {
+pub(crate) fn canonical_json_line<T: Serialize>(value: &T) -> serde_json::Result<String> {
     let mut rendered = serde_json::to_string(value)?;
     rendered.push('\n');
     Ok(rendered)

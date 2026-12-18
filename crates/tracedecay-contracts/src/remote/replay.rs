@@ -1020,6 +1020,8 @@ pub enum RemoteReplayTransactionOutcomeV1 {
     Duplicate(RemoteReplayCommitReceiptV1),
     /// The project store permanently refused the frame and committed nothing.
     Refused,
+    /// A frame conflicts with an immutable stored receipt and requires review.
+    Quarantined,
 }
 
 pub trait RemoteReplayTransactionPortV1: Send + Sync {
@@ -1315,6 +1317,21 @@ async fn replay_remote_capture_attempt(
             receipt,
             Some(RemoteReplayFindingV1::LostAcknowledgement),
         ),
+        RemoteReplayTransactionOutcomeV1::Quarantined => {
+            let terminal = transition(
+                spool,
+                frame,
+                RemoteReplayStateV1::Pending,
+                RemoteReplayStateV1::Quarantined,
+                replay_attempt,
+                clock.now()?,
+                Some(RemoteReplayFindingV1::StoreRefused),
+                None,
+            )?;
+            return Ok(RemoteReplayOutcomeV1::Quarantined {
+                operation_receipt: replay_operation_receipt(&terminal, &terminal, None)?,
+            });
+        }
         RemoteReplayTransactionOutcomeV1::Refused => {
             let terminal = transition(
                 spool,

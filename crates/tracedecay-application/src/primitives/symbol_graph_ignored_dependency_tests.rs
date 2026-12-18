@@ -783,6 +783,7 @@ fn symbol_entity(
     let record = code_graph_symbol_record_property(
         occurrence.clone(),
         Some(CodeGraphSymbolBindingV1 {
+            source_redacted: false,
             file: file.file_occurrence_id.clone(),
             logical_path: Some(file.logical_path.clone()),
             source_span: Some(SourceSpan {

@@ -91,7 +91,9 @@ const ADJACENCY_SEED_CHUNK: usize = 4_096;
 /// and stores every record as compact text (`schema::compact_record`). v11
 /// names a symbol record's occurrence once, through its metadata when present.
 /// v12 stores oversized records as bounded DEFLATE bytes, preserving every field.
-pub const CODE_GRAPH_PROJECTOR_REVISION: &str = "code-graph-projector.v12";
+/// v13 projects callable values separately from invocation edges.
+/// v14 records whether source redaction could have hidden uses.
+pub const CODE_GRAPH_PROJECTOR_REVISION: &str = "code-graph-projector.v14";
 
 /// Resident graph data a read actually needs before opening its reader.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,7 +105,7 @@ pub enum CodeGraphReadinessRequirement {
 }
 
 /// Every semantic edge kind, at its [`relation_edge_kind_index`].
-const RELATION_EDGE_KINDS: [RelationEdgeKindV1; 9] = [
+const RELATION_EDGE_KINDS: [RelationEdgeKindV1; 10] = [
     RelationEdgeKindV1::Calls,
     RelationEdgeKindV1::Uses,
     RelationEdgeKindV1::TypeOf,
@@ -113,6 +115,7 @@ const RELATION_EDGE_KINDS: [RelationEdgeKindV1; 9] = [
     RelationEdgeKindV1::Annotates,
     RelationEdgeKindV1::Returns,
     RelationEdgeKindV1::Receives,
+    RelationEdgeKindV1::ValueUse,
 ];
 
 /// Adding an edge kind fails this exhaustive match until the kind is listed
@@ -128,6 +131,7 @@ const fn relation_edge_kind_index(kind: RelationEdgeKindV1) -> usize {
         RelationEdgeKindV1::Annotates => 6,
         RelationEdgeKindV1::Returns => 7,
         RelationEdgeKindV1::Receives => 8,
+        RelationEdgeKindV1::ValueUse => 9,
     }
 }
 
@@ -152,6 +156,7 @@ fn code_edge_kind(kind: RelationEdgeKindV1) -> &'static str {
         RelationEdgeKindV1::Annotates => "CodeEdge.annotates",
         RelationEdgeKindV1::Returns => "CodeEdge.returns",
         RelationEdgeKindV1::Receives => "CodeEdge.receives",
+        RelationEdgeKindV1::ValueUse => "CodeEdge.value_use",
     }
 }
 
@@ -269,6 +274,10 @@ impl From<GraphDbError> for CodeGraphProjectionError {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CodeGraphSymbolBindingV1 {
+    /// Redaction may have removed references from this file. Positive
+    /// relationships remain usable, but absent uses are inconclusive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_redacted: bool,
     pub file: FileOccurrenceId,
     pub logical_path: Option<String>,
     pub source_span: Option<SourceSpan>,
@@ -727,6 +736,28 @@ impl CodeGraphProjectionStore {
         };
         self.await_rewarm_for(budget, requirement)?;
         Ok(retain)
+    }
+
+    /// Observe the first catalog warm without starting another build.
+    /// The background publisher owns the build and signals its settlement
+    /// through the same clock as graph reads.
+    pub fn await_initial_catalog_warm(
+        &self,
+        budget: Duration,
+    ) -> Result<CodeGraphServingWarmthV1, CodeGraphProjectionError> {
+        let started = Instant::now();
+        loop {
+            let epoch = self.warm_clock.epoch();
+            let warmth = self.interactive_catalog.warmth()?;
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero()
+                || !matches!(warmth, CodeGraphServingWarmthV1::Warming(_))
+                || self.interactive_catalog_has_completed_a_warm()
+            {
+                return Ok(warmth);
+            }
+            self.warm_clock.wait_past(epoch, remaining);
+        }
     }
 
     /// Waits only for the resident data required by this read.

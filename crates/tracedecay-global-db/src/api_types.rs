@@ -6,19 +6,39 @@ pub use tracedecay_sessions::runtime::{
     SessionActivityRow, SessionIngestHealth, SessionProviderCoverage, SessionProviderCoverageState,
 };
 
-/// Total savings + call count for a project (or all projects when `project` is None).
+/// Total savings for a project or all projects.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SavingsTotal {
+    /// Uncapped credit recorded by the original ledger formula.
     pub saved_tokens: u64,
     pub calls: u64,
+    /// Gain limits each raw-read estimate before subtracting the response.
+    pub capped_saved_tokens: u64,
+    pub baseline_calls: u64,
+    pub capped_calls: u64,
+    pub baseline_cap_tokens: u64,
+    /// Estimated text returned by settled hook runtime calls. This cannot
+    /// establish how much of the response the host included in model input.
+    pub hook_response_estimated_tokens: Option<u64>,
+    pub hook_response_calls: u64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SavingsDay {
     /// Start-of-day epoch seconds (UTC).
     pub day: i64,
+    /// Uncapped credit recorded by the original ledger formula.
     pub saved_tokens: u64,
     pub calls: u64,
+    /// Gain limits each raw-read estimate before subtracting the response.
+    pub capped_saved_tokens: u64,
+    pub baseline_calls: u64,
+    pub capped_calls: u64,
+    pub baseline_cap_tokens: u64,
+    /// Estimated text returned by settled hook runtime calls. This cannot
+    /// establish how much of the response the host included in model input.
+    pub hook_response_estimated_tokens: Option<u64>,
+    pub hook_response_calls: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

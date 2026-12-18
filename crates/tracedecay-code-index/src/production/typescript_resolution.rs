@@ -1390,7 +1390,9 @@ pub(super) fn unique_local_import<'a>(
             && match relation {
                 // A type-only import cannot be called; a value import may
                 // still be extended or used as a type.
-                RelationEdgeKindV1::Calls => binding.namespace == ImportNamespaceV1::Value,
+                RelationEdgeKindV1::Calls | RelationEdgeKindV1::ValueUse => {
+                    binding.namespace == ImportNamespaceV1::Value
+                }
                 _ => binding.namespace != ImportNamespaceV1::SideEffect,
             }
     });

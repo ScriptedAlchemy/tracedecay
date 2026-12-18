@@ -654,6 +654,11 @@ public:
         .collect();
     assert_eq!(templates.len(), 1, "templates: {:?}", templates);
     assert_eq!(templates[0].name, "Container");
+    let get = result.nodes.iter().find(|n| n.name == "get").unwrap();
+    assert_eq!(get.kind, NodeKind::Method);
+    assert_eq!(get.qualified_name, "container.hpp::Container::get");
+    assert_eq!(get.visibility, Visibility::Pub);
+    assert!(edge_pairs(&result, EdgeKind::Contains).contains(&("Container", "get")));
 }
 
 #[test]
@@ -796,4 +801,158 @@ fn test_cpp_docstring_needs_an_adjacent_own_line_comment() {
         .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
         .collect();
     assert_eq!(docs, [("documented", "Adjacent doc.")]);
+}
+
+#[test]
+fn cpp_conditional_namespace_preserves_method_range_and_constructor_call() {
+    let source = r#"BEGIN_NAMESPACE
+#ifdef PLATFORM
+namespace detail {
+class system_message {
+  static bool is_whitespace(wchar_t c) noexcept {
+    return c == L' ';
+  }
+ public:
+  explicit system_message(int count) : result_(count) {
+    while (result_ != 0 && is_whitespace(message_[result_ - 1])) {
+      --result_;
+    }
+  }
+};
+}
+#endif
+END_NAMESPACE
+"#;
+    let result = CppExtractor.extract_artifact("os.cc", source).result;
+    let method = result
+        .nodes
+        .iter()
+        .find(|n| n.name == "is_whitespace")
+        .unwrap();
+    assert_eq!(method.kind, NodeKind::Method);
+    assert_eq!(method.visibility, Visibility::Private);
+    assert_eq!(
+        method.qualified_name,
+        "os.cc::detail::system_message::is_whitespace"
+    );
+    assert_eq!(
+        (
+            method.start_line,
+            method.start_column,
+            method.end_line,
+            method.end_column
+        ),
+        (4, 2, 6, 3)
+    );
+    let constructor = result
+        .nodes
+        .iter()
+        .find(|n| n.kind == NodeKind::Constructor)
+        .unwrap();
+    assert_eq!(constructor.visibility, Visibility::Pub);
+    let uses = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_name == "is_whitespace")
+        .map(|r| (&r.from_node_id, &r.reference_kind, r.line, r.column))
+        .collect::<Vec<_>>();
+    assert_eq!(uses, [(&constructor.id, &EdgeKind::Calls, 9, 27)]);
+}
+
+#[test]
+fn cpp_conditional_alternatives_keep_class_access_and_scope_separate() {
+    let source = r#"namespace api {
+#if TEST(guard)
+class Guard {
+#if ENABLED
+ public:
+  void first() {}
+#elif OTHER
+  void second() {}
+#else
+  void third() {}
+#endif
+  void after() {}
+};
+#else
+void fallback() {}
+#endif
+}
+"#;
+    let result = CppExtractor.extract_artifact("guard.hpp", source).result;
+    let methods = result
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Method)
+        .map(|n| (n.name.as_str(), n.visibility.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        [
+            ("first", Visibility::Pub),
+            ("second", Visibility::Private),
+            ("third", Visibility::Private),
+            ("after", Visibility::Private),
+        ]
+    );
+    assert!(result.nodes.iter().any(|n| n.qualified_name == "guard.hpp::api::fallback" && n.kind == NodeKind::Function));
+    assert!(
+        result
+            .unresolved_refs
+            .iter()
+            .all(|r| r.reference_name != "TEST")
+    );
+}
+
+#[test]
+fn cpp_callback_arguments_respect_namespaces_overloads_and_shadowing() {
+    let source = r#"namespace suite {
+static bool passed(int n) { return n > 0; }
+static bool other(int n) { return n > 1; }
+static bool other(float n) { return n > 1; }
+}
+namespace suite {
+int Results::count() const {
+  return CountIf(items, passed);
+}
+void setup() { ForEach(items, &passed); }
+void shadow(bool (*passed)(int)) { CountIf(items, passed); }
+void local() { auto passed = get(); CountIf(items, passed); }
+void ignore() {
+  CountIf(items, obj.passed);
+  CountIf(items, other);
+  auto nested = [] { CountIf(items, passed); };
+}
+}
+namespace elsewhere { void start() { CountIf(items, passed); } }
+"#;
+    let result = CppExtractor.extract_artifact("suite.cc", source).result;
+    let uses = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_kind == EdgeKind::ValueUse)
+        .map(|r| (r.reference_name.as_str(), r.line, r.column))
+        .collect::<Vec<_>>();
+    assert_eq!(uses, [("passed", 7, 24), ("passed", 9, 31)]);
+    assert!(
+        !result
+            .unresolved_refs
+            .iter()
+            .any(|r| r.reference_name == "passed" && r.reference_kind == EdgeKind::Calls)
+    );
+}
+
+#[test]
+fn cpp_keyword_macro_owns_calls_after_grammar_repair() {
+    let source = "void helper() {}\nTEST(xchar_test, enum) {\n  helper();\n}\n";
+    let result = CppExtractor.extract_artifact("a.cc", source).result;
+    let owner = result.nodes.iter().find(|n| n.name == "TEST").unwrap();
+    let call = result
+        .unresolved_refs
+        .iter()
+        .find(|r| r.reference_name == "helper")
+        .unwrap();
+    assert_eq!(call.from_node_id, owner.id);
+    assert_eq!((call.line, call.column), (2, 2)); // zero-based source position
+    assert_eq!(call.reference_kind, EdgeKind::Calls);
 }

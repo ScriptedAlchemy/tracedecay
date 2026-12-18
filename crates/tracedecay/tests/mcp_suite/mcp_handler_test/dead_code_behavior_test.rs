@@ -573,3 +573,224 @@ async fn dead_code_skips_data_file_symbols() {
 
     fixture.harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn dead_code_distinguishes_unused_direct_calls_and_callback_values() {
+    let fixture = production_composition_fixture_with_sources(|project| {
+        let source = project.join("callback_probe");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("functions.ts"),
+            r#"function increment(x: number) { return x + 1; }
+function direct(x: number) { return x + 2; }
+function registered(x: number) { return x + 3; }
+function aliased(x: number) { return x + 4; }
+function shadowed(x: number) { return x + 5; }
+function unrelated(x: number) { return x * 9; }
+function _local(shadowed: (x: number) => number) { return [1].map(shadowed); }
+export function install() {
+    register({ run: registered });
+    register({ retry: registered });
+}
+it("component", () => {
+    function Greeting() { return "hello"; }
+    render(Greeting);
+});
+const preparations = [aliased];
+console.log(direct(1), [1].map(increment));
+// console.log(unrelated(1));
+"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("callback.py"),
+            r#"from helpers import _imported_only
+
+def _increment(x): return x + 1
+
+def _direct(x): return x + 2
+
+def _registered(x): return x + 3
+
+def _unrelated(x): return x * 9
+
+print(_direct(1), list(map(_increment, [1])))
+register(type=_registered)
+
+class Reader:
+    def start(self):
+        self._peek()
+        Thread(target=self._drain)
+        Thread(target=self.child._other)
+    def _peek(self): pass
+    def _drain(self): pass
+    def _other(self): pass
+    @model_validator(mode="after")
+    def _validate(self): pass
+
+class Other:
+    def start(self):
+        self = Reader()
+        self._rebound()
+        Thread(target=self._shadowed)
+    def _rebound(self): pass
+    def _shadowed(self): pass
+
+# print(_unrelated(1))
+"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("commands.cpp"),
+            r#"struct Command { const char *name; int (*run)(); };
+static int help();
+static int update() { return 0; }
+static int version() { return 1; }
+static int spare() { return 2; }
+static const Command commands[] = {
+    {"spare", help}, {"update", update}, {"version", &version}
+};
+static int help() { return 3; }
+"#,
+        )
+        .unwrap();
+        // The sanitizer can remove a whole expression after a sensitive
+        // assignment key. Absence of incoming calls is then inconclusive.
+        fs::write(
+            source.join("redacted.py"),
+            r#"class Stream:
+    def _peek_next(self): return 1
+    def consume(self):
+        token = self._peek_next()
+        return token
+"#,
+        )
+        .unwrap();
+        fs::write(source.join("helpers.py"), "def _imported_only(): pass\n").unwrap();
+        fs::write(
+            source.join("lib.rs"),
+            r#"fn increment(x: i32) -> i32 { x + 1 }
+fn direct(x: i32) -> i32 { x + 2 }
+fn unrelated(x: i32) -> i32 { x * 9 }
+fn main() { println!("{} {}", direct(1), [1].into_iter().map(increment).sum::<i32>()); }
+// fn call_unrelated() { unrelated(1); }
+struct Guard;
+impl Drop for Guard { fn drop(&mut self) {} }
+trait Run { fn dispatch(&self); }
+impl Run for Guard { fn dispatch(&self) {} }
+impl Guard { fn spare_method(&self) {} }
+fn registered_case() {}
+suite! { registered_case, }
+mod callback_tests {
+    fn seen_of(n: i32) -> i32 { n }
+    fn install() { let _ = Some(0).map(seen_of); }
+}
+mod other { fn seen_of(n: i32) -> i32 { n } }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("ui.tsx"),
+            r#"function RemoteButton() { return null; }
+function NotRendered() { return null; }
+export function App() { return <RemoteButton />; }
+// <NotRendered />
+"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("handlers.js"),
+            r#"function jsHandler(x) { return x + 1; }
+function jsOrphan(x) { return x * 9; }
+register({ onChange: jsHandler });
+// register({ onChange: jsOrphan });
+"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("menu.swift"),
+            r#"class Menu {
+    @objc private func openSettings() {}
+    @objc private func spareSelector() {}
+    private func configureMenu() {
+        register(#selector(Menu.openSettings))
+        // register(#selector(Menu.spareSelector))
+    }
+}
+"#,
+        )
+        .unwrap();
+    })
+    .await;
+    let server = fixture
+        .harness
+        .server(&fixture.project_root)
+        .expect("production dead-code server");
+    wait_for_current_graph(&server).await;
+    let report = call_dead_code(
+        &fixture,
+        json!({"path":"callback_probe", "format":"json", "limit":100}),
+    )
+    .await;
+    let reported = report["symbols"].as_array().expect("dead-code symbols");
+    let contains = |file: &str, name: &str| {
+        reported.iter().any(|symbol| {
+            symbol["file"] == format!("callback_probe/{file}") && symbol["name"] == name
+        })
+    };
+    for (file, live, dead) in [
+        (
+            "functions.ts",
+            &["increment", "direct", "registered", "aliased", "Greeting"][..],
+            &["unrelated", "shadowed"][..],
+        ),
+        (
+            "callback.py",
+            &[
+                "_increment",
+                "_direct",
+                "_registered",
+                "_peek",
+                // An unresolved receiver call vetoes a dead-code hint even
+                // though it cannot establish a caller edge to this method.
+                "_rebound",
+                "_drain",
+                "_validate",
+            ],
+            &["_unrelated", "_other", "_shadowed"],
+        ),
+        ("helpers.py", &[], &["_imported_only"]),
+        ("redacted.py", &["_peek_next"], &[]),
+        ("commands.cpp", &["help", "update", "version"], &["spare"]),
+        (
+            "lib.rs",
+            &["increment", "direct", "drop", "registered_case"],
+            &["unrelated", "spare_method"],
+        ),
+        ("ui.tsx", &["RemoteButton"], &["NotRendered"]),
+        ("handlers.js", &["jsHandler"], &["jsOrphan"]),
+        ("menu.swift", &["openSettings"], &["spareSelector"]),
+    ] {
+        for name in live {
+            assert!(!contains(file, name), "{file} {name}: {report}");
+        }
+        for name in dead {
+            assert!(contains(file, name), "{file} {name}: {report}");
+        }
+    }
+    let callbacks = reported
+        .iter()
+        .filter(|symbol| symbol["name"] == "seen_of")
+        .map(|symbol| symbol["line"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(callbacks, vec![17], "{report}");
+    // The trait declaration may still be a candidate. The implementation
+    // on line 9 is the implicit dispatch target.
+    assert!(
+        reported
+            .iter()
+            .all(|symbol| { symbol["name"] != "dispatch" || symbol["line"] != 9 }),
+        "{report}"
+    );
+    fixture.harness.shutdown().await;
+}

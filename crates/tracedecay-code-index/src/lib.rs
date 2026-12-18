@@ -125,6 +125,11 @@ fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
+/// Whether this symbol kind can own a runner-discovered test method.
+pub fn is_test_case_owner_kind(kind: &str) -> bool {
+    matches!(kind, "class" | "inner_class" | "impl" | "extension")
+}
+
 /// Whether `simple_name` is a test the runner discovers by name alone in
 /// `path`, given the name of the type that owns it when the parser attested
 /// one (`None` for top-level items and owners outside the census).

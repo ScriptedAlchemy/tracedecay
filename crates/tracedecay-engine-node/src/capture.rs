@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
@@ -7,14 +8,14 @@ use napi::{JsString, Result};
 use napi_derive::napi;
 use serde_json::Value;
 use tracedecay_code_index::chunks::content_digest;
-use tracedecay_code_index::extract::MAX_EXTRACTION_SOURCE_BYTES;
+use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::CodeIndexCapturedFileV1;
 use tracedecay_domain::{
     CommitId, ComponentVersion, ContentDigest, FileOccurrenceId, RepositoryId,
     SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerDispositionV1,
-    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, UtcMicros, WorktreeId,
-    canonical_sha256, validate_code_logical_path,
+    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, SourceSpan, UtcMicros,
+    WorktreeId, canonical_sha256, validate_code_logical_path,
 };
 use tracedecay_privacy::{
     CODE_SOURCE_SANITIZER_VERSION_V1, code_source_scan_batch, declared_code_source_shape,
@@ -47,6 +48,7 @@ pub(crate) struct PreparedFile {
     unchanged: bool,
     digest: ContentDigest,
     bytes: usize,
+    statements: Arc<[SourceSpan]>,
 }
 
 impl PreparedFile {
@@ -54,6 +56,16 @@ impl PreparedFile {
         self.captured
             .as_ref()
             .map_or(0, |file| file.sanitized_bytes.len() as u64)
+            + std::mem::size_of_val(self.statements.as_ref()) as u64
+    }
+
+    pub(crate) fn import_statement(&self, binding: SourceSpan) -> Option<SourceSpan> {
+        let index = self
+            .statements
+            .partition_point(|span| span.end_byte <= binding.start_byte);
+        self.statements.get(index).copied().filter(|span| {
+            span.start_byte <= binding.start_byte && binding.end_byte <= span.end_byte
+        })
     }
 }
 
@@ -106,6 +118,7 @@ fn source_window(
 pub(crate) struct Capture {
     pub snapshot: SanitizedCodeSnapshotV1,
     pub captured_files: Vec<CodeIndexCapturedFileV1>,
+    pub retained_files: BTreeSet<FileOccurrenceId>,
     pub source_windows: Vec<SourceWindow>,
     pub presentation: Vec<FilePresentation>,
     pub prepared: BTreeMap<String, PreparedFile>,
@@ -203,6 +216,7 @@ pub(crate) fn capture(
     let _scan = code_source_scan_batch();
     let mut roster = Vec::with_capacity(files.len());
     let mut captured = Vec::with_capacity(files.len());
+    let mut retained_files = BTreeSet::new();
     let mut source_windows = Vec::new();
     let mut presentation = Vec::with_capacity(files.len());
     let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
@@ -222,13 +236,18 @@ pub(crate) fn capture(
             SourceInput::Read(source) => {
                 prepare(&path, &source, &repository, &registry, &sanitizer_revision)?
             }
-            SourceInput::Retained(digest) => previous
-                .and_then(|files| files.get(&path))
-                .filter(|file| file.digest == digest)
-                .cloned()
-                .ok_or_else(|| {
-                    invalid_input("retained path and digest do not match the active generation")
-                })?,
+            SourceInput::Retained(digest) => {
+                let file = previous
+                    .and_then(|files| files.get(&path))
+                    .filter(|file| file.digest == digest)
+                    .ok_or_else(|| {
+                        invalid_input("retained path and digest do not match the active generation")
+                    })?;
+                if let Some(captured) = &file.captured {
+                    retained_files.insert(captured.file_occurrence_id.clone());
+                }
+                file.clone()
+            }
         };
         total += row.bytes;
         if total > MAX_SOURCE_BYTES {
@@ -265,6 +284,7 @@ pub(crate) fn capture(
             omitted_sources: Vec::new(),
         },
         captured_files: captured,
+        retained_files,
         source_windows,
         presentation,
         prepared,
@@ -279,10 +299,9 @@ fn prepare(
     sanitizer_revision: &ComponentVersion,
 ) -> Result<PreparedFile> {
     let checkout_digest = content_digest(source.as_bytes());
-    let descriptor = Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .and_then(|ext| registry.descriptor_for_extension(&ext.to_ascii_lowercase()));
+    let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
+    let descriptor =
+        extension.and_then(|ext| registry.descriptor_for_extension(&ext.to_ascii_lowercase()));
     let sanitized = match descriptor {
         Some(descriptor) => match sanitize_code_source_bytes(
             source.as_bytes(),
@@ -327,6 +346,21 @@ fn prepare(
             content_digest: digest,
             disposition: SnapshotFileDispositionV1::Present,
         };
+        // Parse only new, unredacted files. Digest reuse carries these offsets
+        // with the exact bytes, even when a different file changes resolution.
+        let statements = match extension {
+            Some(ext)
+                if unchanged
+                    && matches!(
+                        descriptor.language.as_str(),
+                        "typescript" | "tsx" | "javascript" | "python"
+                    )
+                    && text.contains("import") =>
+            {
+                import_statements(&text, ext).map_err(native_error)?.into()
+            }
+            _ => Arc::default(),
+        };
         let captured = CodeIndexCapturedFileV1 {
             file_occurrence_id,
             sanitized_bytes: text.into_bytes().into(),
@@ -334,6 +368,7 @@ fn prepare(
         };
         Ok(PreparedFile {
             file,
+            statements,
             captured: Some(captured),
             receipt: Some(receipt_id),
             window,
@@ -364,6 +399,7 @@ fn prepare(
         };
         Ok(PreparedFile {
             file,
+            statements: Arc::default(),
             captured: None,
             receipt: None,
             window: None,

@@ -4,6 +4,7 @@ use serde_json::Value;
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportNamespaceV1};
 use tracedecay_code_index::{
     chunks::{CodeIndexImportEvidenceV1, content_digest},
+    extract::ParseOutcomeV1,
     graph_projection::UnresolvedCallerGapsV1,
     production::{
         CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionErrorV1,
@@ -172,6 +173,129 @@ fn assert_resolved_edge(
                 && edge.authority == EdgeAuthorityV1::NameResolved
         }),
         "missing {kind:?} edge from {from} to {to}"
+    );
+}
+
+#[test]
+fn recovered_rust_call_publishes_valid_calls_with_partial_coverage() {
+    let source =
+        "pub fn broken(value: Value) { value.(known()); value.missing(); }\nfn known() {}\n";
+    let generation = published_rust_workspace(&[
+        ("file.recovered.rust", "src/broken.rs", source),
+        (
+            "file.recovered.control",
+            "src/control.rs",
+            "pub fn control() {}",
+        ),
+    ]);
+
+    assert_eq!(generation.coverage().files_eligible, 2);
+    assert_eq!(generation.coverage().files_partial, 1);
+    let caller = symbol_occurrence(&generation, "src/broken.rs::broken");
+    let known = symbol_occurrence(&generation, "src/broken.rs::known");
+    symbol_occurrence(&generation, "src/control.rs::control");
+    assert!(generation.edges().iter().any(|edge| {
+        edge.from_occurrence == caller
+            && edge.to_occurrence == known
+            && edge.kind == RelationEdgeKindV1::Calls
+            && edge.authority == EdgeAuthorityV1::SyntaxExact
+    }));
+    let call_gaps = generation
+        .unresolved_references()
+        .filter(|(_, reference)| reference.kind == RelationEdgeKindV1::Calls)
+        .map(|(path, reference)| {
+            let span = reference.evidence_span;
+            (
+                path,
+                reference.reference_name.as_str(),
+                &source[span.start_byte as usize..span.end_byte as usize],
+            )
+        })
+        .collect::<Vec<_>>();
+    // The typed receiver supplies a second spelling at the same valid span.
+    assert_eq!(
+        call_gaps,
+        [
+            ("src/broken.rs", "Value::missing", "missing"),
+            ("src/broken.rs", "value.missing", "missing"),
+        ]
+    );
+}
+
+#[test]
+fn rust_glob_without_module_publishes_other_imports_with_partial_coverage() {
+    let generation = published_rust_workspace(&[
+        (
+            "file.empty.glob",
+            "src/lib.rs",
+            "mod target;\nuse ::*;\nuse crate::target::item;\npub fn caller() { item(); }",
+        ),
+        (
+            "file.empty.glob.target",
+            "src/target.rs",
+            "pub fn item() {}",
+        ),
+    ]);
+
+    assert_eq!(generation.coverage().files_eligible, 2);
+    assert_eq!(generation.coverage().files_partial, 1);
+    let imports = generation.imports();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0].module_specifier, "crate::target");
+    assert_eq!(imports[0].imported_name.as_deref(), Some("item"));
+    assert_resolved_edge(
+        &generation,
+        &symbol_occurrence(&generation, "src/lib.rs::caller"),
+        &symbol_occurrence(&generation, "src/target.rs::item"),
+        RelationEdgeKindV1::Calls,
+    );
+}
+
+#[test]
+fn empty_typescript_module_specifiers_publish_other_imports_with_partial_coverage() {
+    let generation = published_workspace(
+        "typescript",
+        &[
+            (
+                "file.empty.import",
+                "src/main.ts",
+                concat!(
+                    "import '';\n",
+                    "import { missing } from '';\n",
+                    "import Empty = require('');\n",
+                    "export * from '';\n",
+                    "const blank = require('');\n",
+                    "import { target } from './target';\n",
+                    "export function caller() { target(); }\n",
+                ),
+            ),
+            (
+                "file.empty.import.target",
+                "src/target.ts",
+                "export function target() {}",
+            ),
+        ],
+    );
+
+    assert_eq!(generation.coverage().files_eligible, 2);
+    assert_eq!(generation.coverage().files_partial, 1);
+    let (_, damaged) = generation
+        .analysis_coverage()
+        .find(|(path, _)| *path == "src/main.ts")
+        .expect("empty imports retain file coverage");
+    assert!(matches!(
+        &damaged.parse_outcome,
+        ParseOutcomeV1::Partial { reason } if reason.contains("module specifier is empty")
+    ));
+    let imports = generation.imports();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0].module_specifier, "./target");
+    assert_eq!(imports[0].imported_name.as_deref(), Some("target"));
+    assert_resolved_edge(
+        &generation,
+        &symbol_occurrence(&generation, "src/main.ts::caller"),
+        &symbol_occurrence(&generation, "src/target.ts::target"),
+        RelationEdgeKindV1::Calls,
     );
 }
 

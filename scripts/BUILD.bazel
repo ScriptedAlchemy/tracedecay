@@ -14,6 +14,16 @@ py_binary(
 )
 
 py_test(
+    name = "remote_brain_retirement_check_test",
+    size = "small",
+    srcs = [
+        "remote-brain-retirement-check.py",
+        "test-remote-brain-retirement-check.py",
+    ],
+    main = "test-remote-brain-retirement-check.py",
+)
+
+py_test(
     name = "rusqlite_storage_boundary_test",
     size = "small",
     srcs = [

@@ -579,3 +579,142 @@ class Circle {\n\
         ]
     );
 }
+
+#[test]
+fn java_nested_callers_and_initializers_keep_the_method_token() {
+    let source = r#"
+class Example {
+    private static int check(int x) { return x; }
+    private final int field = check(1);
+    private final Object adapter = new Base(check(2)) {
+        void write() {
+            Example
+                .<Integer>check(3);
+        }
+    };
+    static { check(4); }
+    { check(5); }
+    Example() {
+        class Local {
+            int check(int x) { return x; }
+            int nested() { return check(6); }
+        }
+    }
+    Object factory() {
+        return new Base(check(7)) {
+            void write() { check(8); }
+        };
+    }
+}
+class Base {
+    Base(int value) {}
+}
+"#;
+    let result = JavaExtractor
+        .extract_artifact("Example.java", source)
+        .result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let checks = result
+        .unresolved_refs
+        .iter()
+        .filter(|row| {
+            row.reference_kind == EdgeKind::Calls && row.reference_name.ends_with("check")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 8);
+    let expected = [
+        "Example::field",
+        "Example::adapter",
+        "Example::adapter::<anonymous:0>::write",
+        "Example::<static_init>:10",
+        "Example::<instance_init>:11",
+        "Example::Example::Local::nested",
+        "Example::factory",
+        "Example::factory::<anonymous:0>::write",
+    ];
+    let lines = source.lines().collect::<Vec<_>>();
+    for (i, suffix) in expected.iter().enumerate() {
+        let call = checks
+            .iter()
+            .find(|call| lines[call.line as usize].contains(&format!("check({})", i + 1)))
+            .unwrap();
+        let caller = result
+            .nodes
+            .iter()
+            .find(|node| node.id == call.from_node_id)
+            .unwrap();
+        assert_eq!(caller.qualified_name, format!("Example.java::{suffix}"));
+        assert_eq!(call.argument_count, Some(1));
+        let line = lines[call.line as usize];
+        assert_eq!(&line[call.column as usize..][..5], "check");
+    }
+    let bases = result
+        .unresolved_refs
+        .iter()
+        .filter(|row| row.reference_kind == EdgeKind::Extends && row.reference_name == "Base");
+    assert_eq!(bases.count(), 2);
+    assert!(!result.edges.iter().any(|edge| edge.kind == EdgeKind::Calls));
+}
+
+#[test]
+fn java_visibility_uses_access_tokens_and_interface_defaults() {
+    let source = r#"
+@interface Marker { String value(); }
+class Example {
+    @Marker("public") private void privateHelper() {}
+    @Marker("private") /* protected */ void packageHelper() {}
+    protected void protectedHelper() {}
+    public void publicHelper() {}
+}
+interface Contract {
+    void implicitPublic();
+    private void interfacePrivate() {}
+}
+"#;
+    let result = JavaExtractor
+        .extract_artifact("Example.java", source)
+        .result;
+    for (name, visibility, kind) in [
+        ("privateHelper", Visibility::Private, NodeKind::Method),
+        ("packageHelper", Visibility::PubCrate, NodeKind::Method),
+        ("protectedHelper", Visibility::PubCrate, NodeKind::Method),
+        ("publicHelper", Visibility::Pub, NodeKind::Method),
+        ("implicitPublic", Visibility::Pub, NodeKind::AbstractMethod),
+        ("interfacePrivate", Visibility::Private, NodeKind::Method),
+    ] {
+        let row = result.nodes.iter().find(|row| row.name == name).unwrap();
+        assert_eq!(row.visibility, visibility, "{name}");
+        assert_eq!(row.kind, kind, "{name}");
+    }
+}
+
+#[test]
+fn java_overloaded_factories_have_distinct_anonymous_scopes() {
+    let source = r#"
+class Adapter {
+    Object make(int v) {
+        return new Base() { int run() { return v; } };
+    }
+    Object make(String v) {
+        return new Base() { int run() { return v.length(); } };
+    }
+}
+class Base {}
+"#;
+    let result = JavaExtractor
+        .extract_artifact("Adapter.java", source)
+        .result;
+    let scopes = result
+        .nodes
+        .iter()
+        .filter(|node| node.name == "run")
+        .map(|node| node.qualified_name.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        scopes,
+        std::collections::BTreeSet::from([
+            "Adapter.java::Adapter::make::<anonymous:0>::run",
+            "Adapter.java::Adapter::make::<anonymous:1>::run",
+        ]),
+    );
+}
