@@ -1,12 +1,18 @@
 # Standalone caller matrix
 
-This matrix is the local acceptance map for the standalone TraceDecay entry
-points. It does not replace the Rust MCP, CLI, LSP, or hook suites;
-it exercises the shipped process boundaries with one disposable Git fixture.
+This matrix lists the standalone TraceDecay entry points, what the local test
+checks for each one, and what happens to each one under the
+[workflow ownership](OWNERSHIP.md) direction. Only the portable Effect CLI is a
+target entry point. The Rust callers are legacy. The target deletes each one
+with its workflow, together with its test case. None has been deleted yet. A
+Rust caller's current behavior is not a contract that an Effect replacement
+must match.
 
-The cross-application test is
+The test is
 [`test/standaloneCallerMatrix.test.mjs`](test/standaloneCallerMatrix.test.mjs).
-Run it with the current product runner:
+It drives the shipped process boundaries against one disposable Git fixture.
+It does not replace the Rust MCP, CLI, LSP or hook suites. Run it with the
+current product runner:
 
 ```sh
 bash .github/tools/remote-canary/node-test.sh \
@@ -21,44 +27,53 @@ at a verified `engine.mjs` and `engine.node.gz` resource pair. When
 and host comparisons use the pair selected by the installed lock. Without
 either setting the portable CLI uses the source tree and its Bazel addon.
 
-## Callers and expected behavior
+## Callers
 
-| Caller | Entry point | Required evidence |
-| --- | --- | --- |
-| Portable standalone Effect CLI | `node plugin/t3/standalone.mjs <checkout> <file> <symbol>` | Returns native symbols, callers, and reaching tests without a TraceDecay daemon or T3 packages. |
-| Shell discovery | `tracedecay tool` | Lists useful first calls (`search`, `callers`, `impact`, `context`, `grep`, `test_map`, `find_exact_symbol`, `source_body`). Does not advertise internal administration/hook routes. |
-| Saved edits | `tracedecay tool status --args '{"wait_for":{"state":"fresh","timeout_ms":15000}}' --json` | With the same Git HEAD and no hook, wait for `structuredContent.wait.outcome` to equal `reached`. Exact symbol lookup must see the new declaration and lose the previous name. |
-| MCP stdio | `tracedecay serve --path <checkout>` | Completes initialize and `tools/list`; useful first calls are present; `admin_sync`, `admin_cli`, `admin_project`, and `hook_runtime` are absent from discovery but still dispatch by exact name. |
-| Compact discovery | `tracedecay serve --catalog-profile compact` | Keeps the catalog bounded. A known exact tool name is still callable and promotes the session tool after the call. |
-| Full schema discovery | `tracedecay serve --full-tool-list` | Retains the same route count while expanding schemas. |
-| Exact CLI administration | `tracedecay tool <internal-route> --args '<json>' --project <checkout> --json` | First-party CLI and hook implementations can call internal routes even though those routes are not in the public tool listing. |
-| Hooks | `tracedecay tool tracedecay_hook_runtime` with `reset_counter`, plus `hook-codex-session-start` | The internal route answers the exact `reset_counter` action; Codex receives bounded context. |
-| LSP bridge | `tracedecay lsp bridge --stdio --project <checkout>` | Performs strict Content-Length framing and negotiates UTF-16 position encoding. The repository checker drives the real bridge and daemon. |
+| Caller | Entry point | What the test checks today | Target |
+| --- | --- | --- | --- |
+| Portable standalone Effect CLI | `node plugin/t3/standalone.mjs <checkout> <file> <symbol>` | Returns native symbols, callers and reaching tests without a TraceDecay daemon or T3 packages. | Kept. This is the standalone entry point. |
+| Shell discovery | `tracedecay tool` | Lists useful first calls (`search`, `callers`, `impact`, `context`, `grep`, `test_map`, `find_exact_symbol`, `source_body`). Does not advertise internal administration or hook routes. | Deleted with the Rust CLI. |
+| Saved edits | `tracedecay tool status --args '{"wait_for":{"state":"fresh","timeout_ms":15000}}' --json` | With the same Git HEAD and no hook, `structuredContent.wait.outcome` reaches `reached`. Exact symbol lookup sees the new declaration and loses the previous name. | Deleted with the daemon. |
+| MCP stdio | `tracedecay serve --path <checkout>` | Completes initialize and `tools/list`. Useful first calls are present. `admin_sync`, `admin_cli`, `admin_project` and `hook_runtime` are absent from discovery but still dispatch by exact name. | Deleted with the Rust MCP server. |
+| Compact discovery | `tracedecay serve --catalog-profile compact` | Keeps the catalog bounded. A known exact tool name is still callable and promotes the session tool after the call. | Deleted with the Rust MCP server. |
+| Full schema discovery | `tracedecay serve --full-tool-list` | Retains the same route count while expanding schemas. | Deleted with the Rust MCP server. |
+| Exact CLI administration | `tracedecay tool <internal-route> --args '<json>' --project <checkout> --json` | First-party CLI and hook implementations call internal routes that are not in the public tool listing. | Deleted with the Rust CLI. |
+| Hooks | `tracedecay tool tracedecay_hook_runtime` with `reset_counter`, plus `hook-codex-session-start` | The internal route answers the exact `reset_counter` action. Codex receives bounded context. | Deleted with Rust hooks. |
+| LSP bridge | `tracedecay lsp bridge --stdio --project <checkout>` | Performs strict Content-Length framing and negotiates UTF-16 position encoding. The repository checker drives the real bridge and daemon. | Deleted with the Rust LSP bridge. |
 
-## Discovery boundary
+## Not implemented in the Effect application
 
-The default profile preserves the broad standalone graph, memory, session,
-and editing surface. `compact`, `administrative`, and `host-limited` are
-explicit lists for constrained hosts. Their withholding changes discovery,
-not authorization: a caller that already knows an exact route can invoke it,
-and the route enters that MCP session's list through the normal promotion path.
+The portable Effect CLI has no replacement for any Rust caller above. It has
+no MCP server, tool discovery, hook handler or LSP bridge. Each CLI invocation
+builds a fresh in-memory index, so it cannot wait for a saved edit across
+processes. To compare against a prior graph query, reuse one
+`openStandaloneQueries` reader in the same process. See [code queries](STANDALONE.md#code-queries-and-repository-maps).
 
-Internal operations are different from a compact-profile omission.
-`admin_sync`, `admin_cli`, `admin_project`, and `hook_runtime` are composition
-routes for first-party CLI commands and host hooks. They must remain bound for
-those callers, but they are not agent discovery tools and must not appear in
-`tools/list` or `tracedecay tool`.
+An Effect replacement for a deleted caller is new behavior. Test it on its own
+contract, including failure, denial, staleness and cancellation, and add it to
+this matrix when it ships.
 
-Their public `tool <route> --help` surface is intentionally not a discovery
-contract: the routes are omitted from the generated public catalog. First-party
-callers should use the dedicated CLI subcommands where one exists, or the exact
-`tracedecay tool <route> --args '<json>'` payload form. The matrix pins the
-latter invocation path and its daemon result.
+## Current Rust discovery behavior
+
+This section describes the Rust callers while they exist. An Effect
+replacement does not have to reproduce it.
+
+The default profile exposes the broad standalone graph, memory, session and
+editing tools. `compact`, `administrative` and `host-limited` are explicit
+lists for constrained hosts. Their withholding changes discovery, not
+authorization. A caller that already knows an exact route can invoke it, and
+the route enters that MCP session's list through the normal promotion path.
+
+`admin_sync`, `admin_cli`, `admin_project` and `hook_runtime` are internal
+routes for first-party CLI commands and host hooks. They are bound for those
+callers but do not appear in `tools/list` or `tracedecay tool`. They are
+omitted from the generated public catalog, so `tool <route> --help` is not a
+discovery contract. The matrix pins the exact
+`tracedecay tool <route> --args '<json>'` form and its daemon result.
 
 ## Scope limits
 
-This matrix is deterministic local evidence on macOS arm64. It does not claim
-editor LSP cursor preservation, live model first
-choice, billed-token comparison, packaged desktop behavior, or other OS/CPU
-targets. Those remain separate qualifications tracked by #5206, #5208, and
-#5168.
+The matrix is deterministic local evidence on macOS arm64. It does not cover
+editor LSP cursor preservation, an agent's first tool choice, billed tokens,
+packaged desktop behavior or other OS and CPU targets. Issues #5206, #5208 and
+#5168 track those qualifications for the current callers.
