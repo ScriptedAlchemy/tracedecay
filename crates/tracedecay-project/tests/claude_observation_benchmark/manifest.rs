@@ -61,9 +61,9 @@ fn expected() -> WorkloadManifest {
             "concurrency": CONCURRENCY
         }),
         input: json!({
-            "providers": ["claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo"],
+            "providers": ["claude", "codex", "cursor", "kiro", "cline", "roo-code", "kilo"],
             "scopes": ["profile", "project"],
-            "formats": ["jsonl", "json_snapshot", "sqlite"],
+            "formats": ["jsonl", "json_snapshot"],
             "unique_ids": true,
             "secret_shaped_field_per_record": true
         }),
@@ -102,7 +102,6 @@ fn expected() -> WorkloadManifest {
                 "tests/fixtures/host_events/claude/baseline.json",
                 "tests/fixtures/host_events/codex/baseline.json",
                 "tests/fixtures/host_events/cursor/baseline.json",
-                "tests/fixtures/host_events/hermes/baseline.json",
                 "tests/fixtures/host_events/kiro/baseline.json"
             ],
             "fixture_identity_method": "sha256_recorded_in_runtime_readiness_catalog",

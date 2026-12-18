@@ -15,7 +15,7 @@ pub struct PersistedSummaryInvocation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompressionSummarizerAdapter {
     Noop,
-    HermesAuxiliary,
+    Auxiliary,
     Persisted(PersistedSummaryInvocation),
 }
 
@@ -24,14 +24,14 @@ impl CompressionSummarizerAdapter {
         let has_nonempty_provided_summary = mode.has_nonempty_provided_summary();
         match mode {
             LcmSummarizerMode::Noop => Self::Noop,
-            LcmSummarizerMode::HermesAuxiliary => Self::HermesAuxiliary,
+            LcmSummarizerMode::Auxiliary => Self::Auxiliary,
             LcmSummarizerMode::Provided {
                 summary_text,
                 route,
                 extraction_result,
             } => {
                 if !has_nonempty_provided_summary {
-                    return Self::HermesAuxiliary;
+                    return Self::Auxiliary;
                 }
                 Self::Persisted(PersistedSummaryInvocation {
                     summary_text,
@@ -52,7 +52,7 @@ impl CompressionSummarizerAdapter {
     pub fn persisted_summary_invocation(&self) -> Option<&PersistedSummaryInvocation> {
         match self {
             Self::Persisted(invocation) => Some(invocation),
-            Self::Noop | Self::HermesAuxiliary => None,
+            Self::Noop | Self::Auxiliary => None,
         }
     }
 
@@ -64,7 +64,7 @@ impl CompressionSummarizerAdapter {
         backlog: &[LcmRawMessage],
     ) -> Option<LcmSummaryRequest> {
         match self {
-            Self::HermesAuxiliary => Some(summary_request_for_backlog(
+            Self::Auxiliary => Some(summary_request_for_backlog(
                 provider,
                 session_id,
                 focus_topic,
@@ -252,8 +252,8 @@ mod tests {
     }
 
     #[test]
-    fn hermes_auxiliary_mode_builds_summary_request_from_backlog_inputs() {
-        let adapter = CompressionSummarizerAdapter::from_mode(LcmSummarizerMode::HermesAuxiliary);
+    fn auxiliary_mode_builds_summary_request_from_backlog_inputs() {
+        let adapter = CompressionSummarizerAdapter::from_mode(LcmSummarizerMode::Auxiliary);
         let backlog = vec![
             raw_message(11, "assistant", "old-1"),
             raw_message(12, "assistant", "old-2"),

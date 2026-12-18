@@ -266,7 +266,7 @@ export function useExplorerController(): ExplorerController {
   );
   const lcmBrowse = useEnvelope(
     ['explorer', 'lcm-overview'],
-    '/api/plugins/hermes-lcm/overview',
+    '/api/lcm/overview',
     LcmOverviewPayloadV1Schema,
     { enabled: !searching },
   );

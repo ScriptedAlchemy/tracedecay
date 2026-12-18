@@ -208,9 +208,9 @@ const SEARCH_ROUTES = {
     status: 200,
     body: FIXTURES['/api/plugins/graph/overview'],
   },
-  '/api/plugins/hermes-lcm/overview': {
+  '/api/lcm/overview': {
     status: 200,
-    body: FIXTURES['/api/plugins/hermes-lcm/overview'],
+    body: FIXTURES['/api/lcm/overview'],
   },
   '/api/plugins/holographic': {
     status: 200,

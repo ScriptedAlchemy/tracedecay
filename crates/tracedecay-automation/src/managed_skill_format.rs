@@ -33,6 +33,5 @@ pub fn target_key(target: SkillInstallTarget) -> &'static str {
         SkillInstallTarget::OpenCode => "opencode",
         SkillInstallTarget::Kimi => "kimi",
         SkillInstallTarget::Kiro => "kiro",
-        SkillInstallTarget::Hermes => "hermes",
     }
 }

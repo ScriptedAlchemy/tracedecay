@@ -73,8 +73,7 @@ never a doubled `tracedecay`.
 - `pi/`: the Pi extension (`index.ts`, tested by `index.test.ts`) plus its
   `package.json` and the `tracedecay-cli` routing skill. The installer renders
   the resolved binary path into the extension source like the OpenCode plugin
-  renderer and writes `schemas.json` beside it from the MCP catalog, the same
-  generated tool definitions the Hermes bridge uses. The extension registers
+  renderer and writes `schemas.json` beside it from the MCP catalog. The extension registers
   one Pi tool per catalog entry; mutating tools need operator approval and
   refuse an explicit project selector. Pi's `session_start` and `agent_end`
   events reach `tracedecay hook-pi-event`. TraceDecay records analytics under

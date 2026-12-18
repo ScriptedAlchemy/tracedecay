@@ -651,7 +651,6 @@ mod tests {
             &default_components(HostKindV1::CursorDesktop),
             0,
             tracedecay_bin,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &crate::agents::serve_args::ServeArgs::default(),
         )
         .expect("the packaged Cursor Desktop component set must verify")
@@ -670,7 +669,6 @@ mod tests {
                     HostKindV1::CursorDesktop,
                 ),
                 explicit_confirmation,
-                hermes_profile_bindings: 0,
                 explicit_adoption: false,
             },
             operation_id,
@@ -814,7 +812,6 @@ mod tests {
                 catalog_profiles: Default::default(),
             },
             lifecycle.path(),
-            crate::agents::TEST_GENERATOR_COMMIT,
         )
         .expect("Doctor must inspect the transaction receipts through production registration");
         assert_eq!(
@@ -853,11 +850,7 @@ mod tests {
         assert_eq!(std::fs::read(&user_config).unwrap(), user_config_bytes);
 
         assert_eq!(
-            verified_embedded_default_host_component_set(
-                HostKindV1::CursorCloud,
-                0,
-                crate::agents::TEST_GENERATOR_COMMIT
-            ),
+            verified_embedded_default_host_component_set(HostKindV1::CursorCloud, 0),
             Err(HostBundleRegistryError::HostComponentSetUnavailable {
                 host: HostKindV1::CursorCloud,
                 reason: HostCapabilityUnavailableReasonV1::HostRegistrationUnsupported,

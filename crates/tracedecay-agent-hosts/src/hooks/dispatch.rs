@@ -80,7 +80,6 @@ pub const NATIVE_HOOK_HOSTS: &[NativeHostIdentityV1] = &[
     NativeHostIdentityV1::ClaudeCode,
     NativeHostIdentityV1::Codex,
     NativeHostIdentityV1::CursorDesktop,
-    NativeHostIdentityV1::Hermes,
     NativeHostIdentityV1::Kiro,
     NativeHostIdentityV1::KimiCode,
     NativeHostIdentityV1::OpenCode,
@@ -293,9 +292,6 @@ struct NativeIdentityFields {
     input: Option<NativeIdentityInput>,
     tool_input: Option<NativeIdentityToolInput>,
     output: Option<NativeIdentityOutput>,
-    extra: Option<NativeIdentityExtra>,
-    route: Option<NativeIdentityRoute>,
-    receipt: Option<NativeIdentityReceipt>,
 }
 
 /// OpenCode's V2 stream envelope keeps the session under `data`.
@@ -335,21 +331,6 @@ struct NativeIdentityOutputFile {
     file_path: Option<String>,
 }
 
-#[derive(Default, Deserialize)]
-struct NativeIdentityExtra {
-    tool_call_id: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct NativeIdentityRoute {
-    session_id: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct NativeIdentityReceipt {
-    tool_call_id: Option<String>,
-}
-
 impl NativeIdentityFields {
     fn session_id(&self) -> Option<&str> {
         self.session_id
@@ -360,11 +341,6 @@ impl NativeIdentityFields {
                     .as_ref()
                     .and_then(|data| data.session_id.as_deref())
             })
-            .or_else(|| {
-                self.route
-                    .as_ref()
-                    .and_then(|route| route.session_id.as_deref())
-            })
     }
 
     fn event_key(&self) -> Option<&str> {
@@ -372,16 +348,6 @@ impl NativeIdentityFields {
             .as_deref()
             .or(self.tool_call_id.as_deref())
             .or(self.call_id.as_deref())
-            .or_else(|| {
-                self.extra
-                    .as_ref()
-                    .and_then(|extra| extra.tool_call_id.as_deref())
-            })
-            .or_else(|| {
-                self.receipt
-                    .as_ref()
-                    .and_then(|receipt| receipt.tool_call_id.as_deref())
-            })
             .or(self.generation_id.as_deref())
             .or(self.prompt_id.as_deref())
             .or(self.turn_id.as_deref())
@@ -394,16 +360,6 @@ impl NativeIdentityFields {
             .or(self.tool_call_id.as_deref())
             .or(self.call_id.as_deref())
             .or_else(|| self.tool.as_ref().and(self.id.as_deref()))
-            .or_else(|| {
-                self.extra
-                    .as_ref()
-                    .and_then(|extra| extra.tool_call_id.as_deref())
-            })
-            .or_else(|| {
-                self.receipt
-                    .as_ref()
-                    .and_then(|receipt| receipt.tool_call_id.as_deref())
-            })
     }
 
     fn file_path(&self) -> Option<&str> {
@@ -689,7 +645,6 @@ async fn notify_unbound_worktree(
         NativeHostIdentityV1::CursorDesktop | NativeHostIdentityV1::CursorCloud => {
             HostIntegrationIdV1::Cursor
         }
-        NativeHostIdentityV1::Hermes => HostIntegrationIdV1::Hermes,
         NativeHostIdentityV1::Kiro => HostIntegrationIdV1::Kiro,
         NativeHostIdentityV1::Pi => HostIntegrationIdV1::Pi,
         // ponytail: the notification wire names only these integrations;

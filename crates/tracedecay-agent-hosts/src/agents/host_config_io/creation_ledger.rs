@@ -140,21 +140,6 @@ pub(crate) fn lifecycle_created_file(path: &Path) -> bool {
     with_facts(path, |_, facts| facts.file).unwrap_or(false)
 }
 
-/// Record that the running install added the container at `pointer`.
-pub(crate) fn note_created_container(path: &Path, pointer: &str) {
-    with_facts(path, |removing, facts| {
-        if !removing {
-            facts.containers.insert(pointer.to_string());
-        }
-    });
-}
-
-/// True when the running lifecycle, or the install its receipt records,
-/// added the container at `pointer` to `path`.
-pub(crate) fn lifecycle_created_container(path: &Path, pointer: &str) -> bool {
-    with_facts(path, |_, facts| facts.containers.contains(pointer)).unwrap_or(false)
-}
-
 /// Bring the recorded containers of one JSON config in line with the value
 /// about to be published. An install records every object member holding an
 /// object or array that `before` lacked, and forgets recorded ones that no

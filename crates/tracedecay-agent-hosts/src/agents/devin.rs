@@ -320,7 +320,6 @@ mod tests {
             home: home.path().to_path_buf(),
             tracedecay_bin: "/tmp/tracedecay".to_string(),
             project_root: None,
-            dashboard: false,
             serve_args: Default::default(),
         };
 
@@ -380,7 +379,6 @@ mod tests {
             home: home.path().to_path_buf(),
             tracedecay_bin: "/tmp/tracedecay".to_string(),
             project_root: Some(project.path().to_path_buf()),
-            dashboard: false,
             serve_args: Default::default(),
         };
 
@@ -418,7 +416,6 @@ mod tests {
             home: home.path().to_path_buf(),
             tracedecay_bin: "/tmp/tracedecay-a".to_string(),
             project_root: Some(project.path().to_path_buf()),
-            dashboard: false,
             serve_args: Default::default(),
         };
 

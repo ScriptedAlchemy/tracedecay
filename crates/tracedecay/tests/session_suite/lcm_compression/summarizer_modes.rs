@@ -3,7 +3,7 @@ use tracedecay_lcm::dag::sanitize_summary_draft;
 use super::*;
 
 #[tokio::test]
-async fn hermes_auxiliary_request_mode_returns_summary_contract() {
+async fn auxiliary_request_mode_returns_summary_contract() {
     // Claude has no on-demand summarizer, so the daemon returns the pending
     // contract. A provider that has one (Cursor, Codex) would launch that
     // host's CLI from the ambient PATH with the operator's credentials.
@@ -29,7 +29,7 @@ async fn hermes_auxiliary_request_mode_returns_summary_contract() {
             ignore_message_patterns: Vec::new(),
             expected_current_frontier_store_id: None,
             overrides: Default::default(),
-            summarizer: LcmSummarizerMode::HermesAuxiliary,
+            summarizer: LcmSummarizerMode::Auxiliary,
         })
         .await
         .unwrap();
@@ -39,7 +39,7 @@ async fn hermes_auxiliary_request_mode_returns_summary_contract() {
     let summary_request = response
         .summary_request
         .as_ref()
-        .expect("HermesAuxiliary should return source contract");
+        .expect("Auxiliary should return source contract");
     assert!(summary_request.prompt.contains("session-1"));
     assert!(summary_request.prompt.contains("billing"));
     assert_eq!(summary_request.source_range.from_store_id, store_ids[0]);

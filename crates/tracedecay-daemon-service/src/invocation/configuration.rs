@@ -825,8 +825,7 @@ pub(super) fn configuration_problem(error: ConfigurationError) -> ApplicationPro
     match error {
         ConfigurationError::TargetUnavailable
         | ConfigurationError::AuthorizedTargetAmbiguous
-        | ConfigurationError::MutationAuthorityRejected
-        | ConfigurationError::ProjectlessProfileRequired => {
+        | ConfigurationError::MutationAuthorityRejected => {
             ApplicationProblem::not_found_or_not_authorized(RetryDirective::Never)
         }
         ConfigurationError::RevisionConflict | ConfigurationError::IdempotencyConflict => {

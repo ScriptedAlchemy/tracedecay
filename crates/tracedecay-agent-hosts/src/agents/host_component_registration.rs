@@ -83,24 +83,22 @@ impl CatalogHostComponentRegistrationAuthority {
         operation: crate::agents::host_bundle::HostBundleLifecycleOpV1,
         tracedecay_bin: String,
     ) -> tracedecay_domain::errors::Result<Self> {
-        Self::new_with_tracedecay_bin_and_dashboard(
+        Self::new_with_tracedecay_bin_and_serve_args(
             profile,
             agent_id,
             home,
             operation,
             tracedecay_bin,
-            true,
             crate::agents::serve_args::ServeArgs::default(),
         )
     }
 
-    pub fn new_with_tracedecay_bin_and_dashboard(
+    pub fn new_with_tracedecay_bin_and_serve_args(
         profile: &ProfileRoot,
         agent_id: &str,
         home: &Path,
         operation: crate::agents::host_bundle::HostBundleLifecycleOpV1,
         tracedecay_bin: String,
-        dashboard: bool,
         serve_args: crate::agents::serve_args::ServeArgs,
     ) -> tracedecay_domain::errors::Result<Self> {
         let project_path = std::env::current_dir().map_err(|error| {
@@ -118,7 +116,6 @@ impl CatalogHostComponentRegistrationAuthority {
                 profile: profile.clone(),
                 tracedecay_bin,
                 project_root: None,
-                dashboard,
                 serve_args,
             },
             health_context: crate::agents::HealthcheckContext {
@@ -167,7 +164,6 @@ impl CatalogHostComponentRegistrationAuthority {
         || component_set.host == crate::agents::host_bundle::HostKindV1::Zed
         || component_set.host == crate::agents::host_bundle::HostKindV1::Antigravity
         || component_set.host == crate::agents::host_bundle::HostKindV1::Vibe
-            || component_set.host == crate::agents::host_bundle::HostKindV1::Hermes
             || component_set.host == crate::agents::host_bundle::HostKindV1::KimiCode
             || component_set.host == crate::agents::host_bundle::HostKindV1::Kiro
             // Gemini's deployed artifacts are the extension *source*; the host
@@ -608,15 +604,13 @@ impl crate::agents::host_bundle::HostComponentSetRegistrationV1
                 );
             }
         }
-        // Claude's global install, Hermes' named-profile projection, and Pi's
-        // relocated mirror all derive host-owned registration from deployed
-        // component bytes. An install may replace those bytes while the
-        // preflight registration still reads Current, so each must re-activate
-        // after every install.
+        // Claude's global install and Pi's relocated mirror both derive
+        // host-owned registration from deployed component bytes. An install may
+        // replace those bytes while the preflight registration still reads
+        // Current, so each must re-activate after every install.
         let always_refresh_registration_on_install = matches!(
             component_set.host,
             crate::agents::host_bundle::HostKindV1::ClaudeCode
-                | crate::agents::host_bundle::HostKindV1::Hermes
                 | crate::agents::host_bundle::HostKindV1::Pi
         ) && self.operation
             == crate::agents::host_bundle::HostBundleLifecycleOpV1::Install;
@@ -908,7 +902,6 @@ mod tests {
             HostKindV1::OpenCode,
             &[HostComponentV1::Core],
             0,
-            crate::agents::TEST_GENERATOR_COMMIT,
         )
         .unwrap();
         let mut writer = HostBundleWriterV1::open(home.path()).unwrap();
@@ -928,7 +921,6 @@ mod tests {
                     expected_host: HostKindV1::OpenCode,
                     expected_components: vec![HostComponentV1::Core],
                     explicit_confirmation: true,
-                    hermes_profile_bindings: 0,
                     explicit_adoption: false,
                 },
                 operation_id: [index as u8 + 1; 16],
@@ -1007,7 +999,6 @@ mod tests {
             crate::agents::host_bundle_registry::verified_embedded_default_host_component_set(
                 crate::agents::host_bundle::HostKindV1::Gemini,
                 0,
-                crate::agents::TEST_GENERATOR_COMMIT,
             )
             .expect("Gemini has a compiled default set");
 
@@ -1031,7 +1022,6 @@ mod tests {
             crate::agents::host_bundle_registry::verified_embedded_default_host_component_set(
                 crate::agents::host_bundle::HostKindV1::CursorDesktop,
                 0,
-                crate::agents::TEST_GENERATOR_COMMIT,
             )
             .expect("Cursor has a compiled default set");
         assert_eq!(
@@ -1070,7 +1060,6 @@ mod tests {
             crate::agents::host_bundle_registry::verified_embedded_default_host_component_set(
                 HostKindV1::Codex,
                 0,
-                crate::agents::TEST_GENERATOR_COMMIT,
             )
             .expect("Codex has a compiled default set");
         let mut authority = CatalogHostComponentRegistrationAuthority::new(
@@ -1091,7 +1080,6 @@ mod tests {
                     .map(|component| component.manifest.component)
                     .collect(),
                 explicit_confirmation: true,
-                hermes_profile_bindings: 0,
                 explicit_adoption: false,
             },
             operation_id: [7; 16],

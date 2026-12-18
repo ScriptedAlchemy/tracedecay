@@ -128,7 +128,7 @@ function loadToolSchemas(): CatalogToolSchema[] {
   return parseToolSchemas(readFileSync(path, "utf8"));
 }
 
-/** Mirrors the Hermes bridge: any explicit project selector targets a registered project. */
+/** Any explicit project selector targets a registered project. */
 export function hasExplicitProjectSelector(args: Record<string, unknown>): boolean {
   const selector = args.project_selector;
   const selectorFields =
@@ -173,7 +173,7 @@ type ApprovalContext = Pick<ExtensionContext, "hasUI" | "ui">;
 /**
  * Mutating tools run only with the operator's approval, and never against an
  * explicitly selected project: only catalog read-only tools may be routed at
- * another registered project, as in the Hermes bridge.
+ * another registered project.
  */
 export async function admitCatalogTool(
   schema: CatalogToolSchema,

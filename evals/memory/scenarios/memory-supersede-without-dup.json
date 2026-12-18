@@ -33,8 +33,7 @@
   "real_model": {
     "prompts": [
       "Use your memory tools to update existing project memory. The durable preference is now pnpm, superseding the earlier npm preference. Update or replace the existing entry instead of adding a duplicate. Reply done."
-    ],
-    "max_turns": 8
+    ]
   },
   "assertions": [
     {

@@ -50,8 +50,6 @@ mod quarantine_contract;
 #[cfg(test)]
 mod quarantine_cursor_tests;
 #[cfg(test)]
-mod quarantine_hermes_tests;
-#[cfg(test)]
 mod quarantine_jsonl_tests;
 #[cfg(test)]
 mod quarantine_opencode_tests;

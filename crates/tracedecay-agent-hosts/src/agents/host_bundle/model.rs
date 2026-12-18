@@ -45,7 +45,6 @@ pub struct HostComponentSetLifecycleRequestV1 {
     pub expected_host: HostKindV1,
     pub expected_components: Vec<HostComponentV1>,
     pub explicit_confirmation: bool,
-    pub hermes_profile_bindings: u8,
     /// Operator-confirmed authority (`--yes --adopt`) to take ownership of
     /// receiptless files at cataloged deploy paths even when the host adapter
     /// recognizes no legacy provenance in them. Distinct from

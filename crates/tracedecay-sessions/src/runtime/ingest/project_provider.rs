@@ -16,8 +16,8 @@ use crate::runtime::source::{
 };
 use crate::runtime::{
     SessionProvider, hosts::claude, hosts::claude_observation, hosts::cline_like, hosts::codex,
-    hosts::cursor, hosts::cursor_composer, hosts::hermes, hosts::kimi, hosts::kiro,
-    hosts::opencode, hosts::pi, hosts::vibe,
+    hosts::cursor, hosts::cursor_composer, hosts::kimi, hosts::kiro, hosts::opencode, hosts::pi,
+    hosts::vibe,
 };
 
 use super::failure::{
@@ -38,7 +38,6 @@ pub(super) const PROJECT_CATCH_UP_PROVIDERS: &[SessionProvider] = &[
     SessionProvider::Kilo,
     SessionProvider::Claude,
     SessionProvider::Cursor,
-    SessionProvider::Hermes,
     SessionProvider::Vibe,
 ];
 
@@ -172,9 +171,6 @@ impl<'a> ProjectProviderRun<'a> {
                 SessionProvider::Claude => self.run_claude().await,
                 SessionProvider::Cursor => {
                     ProjectProviderRunResult::provider(self.run_cursor().await)
-                }
-                SessionProvider::Hermes => {
-                    ProjectProviderRunResult::provider(self.run_hermes().await)
                 }
                 SessionProvider::Vibe => ProjectProviderRunResult::provider(self.run_vibe().await),
                 SessionProvider::Pi => ProjectProviderRunResult::provider(self.run_pi().await),
@@ -944,50 +940,6 @@ impl<'a> ProjectProviderRun<'a> {
         }
         outcome
     }
-
-    #[tracing::instrument(name = "sessions.ingest.project.hermes", level = "trace", skip_all)]
-    async fn run_hermes(self) -> ProviderRunOutcome {
-        let mut sweep = SourceSweep::new("hermes", self.codex_discovery);
-        let Some(outcome) = hermes::ingest_project_with_sweep(
-            self.project_root,
-            self.project_id.clone(),
-            self.facade,
-            &mut sweep,
-            Some(self.max_new_bytes),
-            self.cancellation,
-        )
-        .await
-        else {
-            return ProviderRunOutcome::skipped();
-        };
-        let byte_cap_exceeded = outcome.bytes_consumed > self.max_new_bytes;
-        let mut run = hermes_run_outcome(outcome, byte_cap_exceeded);
-        sweep.report_into(&mut run);
-        run
-    }
-}
-
-/// A failed Hermes `state.db` remains a retryable partial scan: destination
-/// admission and SQLite availability can recover without changing the source
-/// file. A session the store permanently refuses is not a failed `state.db`;
-/// the run's sweep reports it. An incomplete projection drain is a deferred
-/// unit.
-pub(super) fn hermes_run_outcome(
-    outcome: hermes::HermesSweepOutcome,
-    byte_cap_exceeded: bool,
-) -> ProviderRunOutcome {
-    let mut run = ProviderRunOutcome::bounded(
-        outcome.stats,
-        outcome.bytes_consumed,
-        outcome.deferred_by_byte_cap || byte_cap_exceeded,
-    );
-    if outcome.source_failures > 0 {
-        run.add_failure(TranscriptCatchUpFailure::source_scan_partial(
-            "hermes", true,
-        ));
-    }
-    run.add_deferred_units(u64::from(outcome.projection_drain_deferred));
-    run
 }
 
 async fn ingest_project_claude_observations(
@@ -1032,10 +984,9 @@ mod tests {
 
     use super::{
         MAX_CODEX_SOURCE_FAILURES_PER_PASS, ProviderRunOutcome, claude_provider_run_outcome,
-        codex_source_failure_saturates_pass, cursor_composer_run_outcome, hermes_run_outcome,
+        codex_source_failure_saturates_pass, cursor_composer_run_outcome,
         merge_cursor_sweep_outcome,
     };
-    use crate::runtime::hosts::hermes::HermesSweepOutcome;
 
     #[test]
     fn codex_source_failures_bound_each_provider_pass() {
@@ -1048,38 +999,6 @@ mod tests {
             false,
         ));
         assert!(codex_source_failure_saturates_pass(1, true));
-    }
-
-    #[test]
-    fn hermes_skipped_source_is_a_failed_pass_not_a_clean_one() {
-        let mut sweep = HermesSweepOutcome {
-            bytes_consumed: 12,
-            source_failures: 1,
-            ..HermesSweepOutcome::default()
-        };
-        sweep.stats.messages_upserted = 3;
-
-        let outcome = hermes_run_outcome(sweep, false);
-
-        assert_eq!(outcome.stats.messages_upserted, 3);
-        assert_eq!(outcome.bytes_consumed, 12);
-        assert_eq!(outcome.failures.len(), 1);
-        assert_eq!(outcome.failures[0].reason_code, "source_scan_partial");
-        assert!(outcome.failures[0].retryable);
-        assert!(!outcome.succeeded());
-    }
-
-    #[test]
-    fn hermes_deferred_projection_drain_is_a_deferred_unit() {
-        let sweep = HermesSweepOutcome {
-            projection_drain_deferred: true,
-            ..HermesSweepOutcome::default()
-        };
-
-        let outcome = hermes_run_outcome(sweep, false);
-
-        assert_eq!(outcome.deferred_units, 1);
-        assert!(outcome.failures.is_empty());
     }
 
     #[test]

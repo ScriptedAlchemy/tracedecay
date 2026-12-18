@@ -1,5 +1,4 @@
 use super::super::*;
-use super::kernels::TranscriptPayloadRouteV1::{InlineMessages, SourceScan};
 use super::kernels::{TranscriptCaptureContext, transcript_capture_kernel};
 use crate::structured_hook_error_data;
 use serde_json::json;
@@ -82,8 +81,8 @@ fn drain_residual_does_not_promote_an_exact_duplicate() {
     assert_eq!(status, HostAdmissionStatus::ExactDuplicate);
 }
 
-/// Hermes and the other routes that have no admission tally still commit
-/// from the messages they themselves upserted.
+/// Routes that have no admission tally still commit from the messages they
+/// themselves upserted.
 #[test]
 fn message_counted_route_still_commits_from_its_own_upserts() {
     let status = status_for(&IngestCommitAccount {
@@ -390,7 +389,6 @@ async fn capture_registry_owns_every_supported_transcript_route() {
     let context = TranscriptCaptureContext {
         cg: None,
         request: &request,
-        user_scope: false,
         profile_root: None,
         global_db: None,
         session_authorities: SessionAuthorities::default(),
@@ -401,24 +399,19 @@ async fn capture_registry_owns_every_supported_transcript_route() {
 
     let profile = "missing client profile";
     let project = "project transcript ingest requires a project";
-    let session = "missing required parameter `session_id`";
     let registered = [
-        ("claude", true, SourceScan, profile),
-        ("codex", true, SourceScan, profile),
-        ("cursor", true, SourceScan, profile),
-        ("hermes", true, SourceScan, profile),
-        ("kiro", true, SourceScan, profile),
-        ("codex", false, SourceScan, project),
-        ("cursor", false, SourceScan, project),
-        ("hermes", false, SourceScan, project),
-        ("kiro", false, SourceScan, project),
-        ("pi", false, SourceScan, project),
-        ("hermes", true, InlineMessages, session),
-        ("hermes", false, InlineMessages, session),
+        ("claude", true, profile),
+        ("codex", true, profile),
+        ("cursor", true, profile),
+        ("kiro", true, profile),
+        ("codex", false, project),
+        ("cursor", false, project),
+        ("kiro", false, project),
+        ("pi", false, project),
     ];
-    for (provider, user_scope, route, message) in registered {
-        let kernel = transcript_capture_kernel(provider, user_scope, route).unwrap_or_else(|| {
-            panic!("no capture kernel registered for ({provider}, {user_scope}, {route:?})")
+    for (provider, user_scope, message) in registered {
+        let kernel = transcript_capture_kernel(provider, user_scope).unwrap_or_else(|| {
+            panic!("no capture kernel registered for ({provider}, {user_scope})")
         });
         match kernel.capture(context.clone()).await {
             Err(TraceDecayError::Config { message: actual }) => assert_eq!(actual, message),
@@ -426,15 +419,10 @@ async fn capture_registry_owns_every_supported_transcript_route() {
             Ok(_) => panic!("capture must refuse an empty context for {provider}"),
         }
     }
-    for (provider, user_scope, route) in [
-        ("claude", false, SourceScan),
-        ("claude", true, InlineMessages),
-        ("codex", false, InlineMessages),
-        ("unknown-provider-v99", true, SourceScan),
-    ] {
+    for (provider, user_scope) in [("claude", false), ("unknown-provider-v99", true)] {
         assert!(
-            transcript_capture_kernel(provider, user_scope, route).is_none(),
-            "unexpected capture kernel registered for ({provider}, {user_scope}, {route:?})"
+            transcript_capture_kernel(provider, user_scope).is_none(),
+            "unexpected capture kernel registered for ({provider}, {user_scope})"
         );
     }
 }

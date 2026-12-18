@@ -874,8 +874,8 @@ async fn verify_owner_output_rows(
 /// Whether the storage columns of a message row that already matches this
 /// projection are not the ones a fresh projection write would store.
 ///
-/// A Hermes body belongs to the Hermes LCM turn authority, not the projector.
-/// A sanitizer quarantine is itself the
+/// A body stored by the retired Hermes provider is not rewritten by the
+/// projector. A sanitizer quarantine is itself the
 /// current rendering, so the caller records the projection for the same
 /// converge path a fresh capture uses. A sanitizer fault stays a typed refusal.
 fn owned_storage_columns_need_rewrite(

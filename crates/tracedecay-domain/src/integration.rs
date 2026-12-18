@@ -35,7 +35,6 @@ pub enum HostKindV1 {
     CursorCloud,
     Codex,
     Devin,
-    Hermes,
     Kiro,
     ClineFamily,
     Cline,
@@ -54,12 +53,11 @@ pub enum HostKindV1 {
 }
 
 impl HostKindV1 {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::ClaudeCode,
         Self::CursorDesktop,
         Self::CursorCloud,
         Self::Codex,
-        Self::Hermes,
         Self::Kiro,
         Self::ClineFamily,
         Self::Cline,
@@ -177,7 +175,7 @@ const fn canonical_stock_host_capabilities(host: HostKindV1) -> [HostCapabilityR
             Degraded(HostRegistrationUnsupported),
             Unavailable(HostRegistrationUnsupported),
         ),
-        HostKindV1::Codex | HostKindV1::Hermes => (
+        HostKindV1::Codex => (
             Unavailable(HostRegistrationUnsupported),
             Unavailable(HostApiAbsent),
             Supported,
@@ -363,17 +361,15 @@ pub enum HostIntegrationIdV1 {
     Claude,
     Codex,
     Cursor,
-    Hermes,
     Kiro,
     Pi,
 }
 
 impl HostIntegrationIdV1 {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
-        Self::Hermes,
         Self::Kiro,
         Self::Pi,
     ];
@@ -383,7 +379,6 @@ impl HostIntegrationIdV1 {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Cursor => "cursor",
-            Self::Hermes => "hermes",
             Self::Kiro => "kiro",
             Self::Pi => "pi",
         }
@@ -404,7 +399,6 @@ impl HostIntegrationIdV1 {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "cursor" => Some(Self::Cursor),
-            "hermes" => Some(Self::Hermes),
             "kiro" => Some(Self::Kiro),
             "pi" => Some(Self::Pi),
             _ => None,
@@ -417,15 +411,13 @@ impl HostIntegrationIdV1 {
             Self::Claude => ".claude_post_tool_sync_at",
             Self::Codex => ".codex_shell_sync_at",
             Self::Cursor => ".cursor_shell_sync_at",
-            Self::Hermes => ".hermes_terminal_receipt_at",
             Self::Kiro => ".kiro_post_tool_sync_at",
             Self::Pi => ".pi_session_sync_at",
         }
     }
 }
 
-/// Every host integration, including every Hermes profile, binds this one
-/// user-owned TraceDecay profile. Hosts never select storage or memory scope.
+/// Every host integration binds this one user-owned TraceDecay profile. Hosts never select storage or memory scope.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]

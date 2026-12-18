@@ -3,8 +3,8 @@
 //! These are conservative, rule-based checks, no model is ever invoked from
 //! Rust. Standalone tracedecay only *rejects* secret-like writes and *proposes*
 //! hygiene deletions in the curation dry-run plan; any LLM review of those
-//! proposals lives exclusively in the Hermes wrapper layer (capabilities keep
-//! reporting `llm_curation: false` here).
+//! proposals lives outside Rust (capabilities keep reporting
+//! `llm_curation: false` here).
 
 use std::sync::OnceLock;
 

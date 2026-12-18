@@ -5,7 +5,6 @@
     "codex",
     "cursor",
     "cursor_composer",
-    "hermes",
     "kiro",
     "vibe"
   ],
@@ -129,30 +128,6 @@
       "origin_evidence": "cursor_composer/README.md:6-9",
       "provider_version": "unversioned",
       "sha256": "297728ccbcfbbf1e51e79a5fd2330650f82f17cb4ec71f57e5231ba2220b63a1"
-    },
-    {
-      "provider": "hermes",
-      "path": "hermes/assistant_reasoning.input.json",
-      "origin": "redacted_native_capture",
-      "origin_evidence": "hermes/README.md:3-10",
-      "provider_version": "unversioned",
-      "sha256": "0e9e91b0eab871be2a22432d637a92306075dc0000a3314b61168d0be2a6c990"
-    },
-    {
-      "provider": "hermes",
-      "path": "hermes/assistant_tool_call.input.json",
-      "origin": "redacted_native_capture",
-      "origin_evidence": "hermes/README.md:3-10",
-      "provider_version": "unversioned",
-      "sha256": "059987758c040eb2bd9bd7942dd2c81eae598f3bec6a3a1c7b1ab890ed7af266"
-    },
-    {
-      "provider": "hermes",
-      "path": "hermes/workflow_lookalike.input.json",
-      "origin": "synthetic_value_contract",
-      "origin_evidence": "hermes/README.md:12-14",
-      "provider_version": "unversioned",
-      "sha256": "f3fa09c760bd67d340403e00c2ae9e0f516f94d16f9bf75506e2b9efee6af992"
     },
     {
       "provider": "kiro",

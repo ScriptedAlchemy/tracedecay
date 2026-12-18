@@ -42,49 +42,24 @@ def setUpModule():
     unittest.addModuleCleanup(patch.stop)
 
 
-class HermesHomeSelectionTest(unittest.TestCase):
-    def test_driver_defaults_resolve_before_launch_and_reporting(self):
-        self.assertEqual(run_real_model.parse_args([]).model, "gpt-5.4-mini")
+class ModelSelectionTest(unittest.TestCase):
+    def test_model_default_resolves_before_launch_and_reporting(self):
+        self.assertEqual(run_real_model.parse_args([]).model, "composer-2.5")
         self.assertEqual(
-            run_real_model.parse_args(["--driver", "cursor-agent"]).model,
-            "composer-2.5",
-        )
-        self.assertEqual(
-            run_real_model.parse_args(
-                ["--driver", "cursor-agent", "--model", "explicit-model"]
-            ).model,
+            run_real_model.parse_args(["--model", "explicit-model"]).model,
             "explicit-model",
         )
 
-    def test_removed_profile_flags_are_rejected(self):
-        for args in (["--profile", "custom-eval"], ["--hermes-home", "/tmp/hermes"]):
+    def test_removed_flags_are_rejected(self):
+        for args in (
+            ["--profile", "custom-eval"],
+            ["--driver", "cursor-agent"],
+            ["--provider", "zai"],
+            ["--max-turns", "4"],
+        ):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     run_real_model.parse_args(args)
-
-    def test_install_uses_the_isolated_user_hermes_home(self):
-        env = run_real_model.create_eval_environment("hermes-user-install")
-        self.addCleanup(env.cleanup)
-        fixture = env.root / "fixture"
-        fixture.mkdir()
-        completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-
-        with mock.patch.object(run_real_model, "run", return_value=completed) as run_mock:
-            hermes_home = run_real_model.ensure_hermes_install(
-                "model", "provider", "tracedecay", fixture, env.env
-            )
-
-        self.assertEqual(hermes_home, env.home / ".hermes")
-        self.assertTrue((hermes_home / "config.yaml").is_file())
-        cmd = run_mock.call_args.args[0]
-        self.assertEqual(
-            cmd,
-            ["tracedecay", "install", "--agent", "hermes", "--no-dashboard"],
-        )
-        self.assertNotIn("--profile", cmd)
-        self.assertNotIn("--project-root", cmd)
-        self.assertEqual(run_mock.call_args.kwargs["cwd"], fixture)
-        self.assertEqual(run_mock.call_args.kwargs["env"], env.env)
 
 
 class BinaryResolutionTest(unittest.TestCase):
@@ -269,31 +244,28 @@ elif args[:1] == ["tool"]:
 
 class IsolatedLifecycleTest(unittest.TestCase):
     def test_no_agent_turns_cannot_pass_even_when_store_assertions_pass(self):
-        for driver in ("hermes", "cursor-agent"):
-            with self.subTest(driver=driver):
-                eval_env = run_real_model.create_eval_environment("empty-agent-turns")
-                self.addCleanup(eval_env.cleanup)
-                report = {"scenarios": []}
-                args = argparse.Namespace(driver=driver, tracedecay_bin="tracedecay")
-                with (
-                    mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
-                    mock.patch.object(eval_env, "start_daemon"),
-                    mock.patch.object(run_real_model, "seed_fixture"),
-                    mock.patch.object(run_real_model, "drive_hermes", return_value=[]),
-                    mock.patch.object(run_real_model, "drive_cursor_agent", return_value=[]),
-                    mock.patch.object(run_real_model, "evaluate_assertions", return_value=[
-                        {"name": "no-pollution", "passed": True, "actual": 0, "expected": 0, "op": "eq"},
-                    ]),
-                    contextlib.redirect_stdout(io.StringIO()),
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    result = run_real_model.run_scenario(args, self.scenario(), Path("."), report)
-                self.assertEqual(result, (False, False))
-                entry = report["scenarios"][0]
-                self.assertEqual(entry["status"], "error (agent turn invalid, see transcript logs)")
-                self.assertEqual(entry["transcripts"], [])
-                self.assertTrue(entry["assertions"][0]["passed"])
-                self.assertFalse(eval_env.root.exists())
+        eval_env = run_real_model.create_eval_environment("empty-agent-turns")
+        self.addCleanup(eval_env.cleanup)
+        report = {"scenarios": []}
+        args = argparse.Namespace(tracedecay_bin="tracedecay")
+        with (
+            mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
+            mock.patch.object(eval_env, "start_daemon"),
+            mock.patch.object(run_real_model, "seed_fixture"),
+            mock.patch.object(run_real_model, "drive_cursor_agent", return_value=[]),
+            mock.patch.object(run_real_model, "evaluate_assertions", return_value=[
+                {"name": "no-pollution", "passed": True, "actual": 0, "expected": 0, "op": "eq"},
+            ]),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            result = run_real_model.run_scenario(args, self.scenario(), Path("."), report)
+        self.assertEqual(result, (False, False))
+        entry = report["scenarios"][0]
+        self.assertEqual(entry["status"], "error (agent turn invalid, see transcript logs)")
+        self.assertEqual(entry["transcripts"], [])
+        self.assertTrue(entry["assertions"][0]["passed"])
+        self.assertFalse(eval_env.root.exists())
 
     def make_bin(self):
         tmp = tempfile.TemporaryDirectory()
@@ -328,7 +300,6 @@ class IsolatedLifecycleTest(unittest.TestCase):
                     side_effect=OSError("No space left on device"),
                 ),
                 mock.patch.object(run_real_model.EvalEnvironment, "start_daemon") as daemon,
-                mock.patch.object(run_real_model, "drive_hermes") as hermes,
                 mock.patch.object(run_real_model, "drive_cursor_agent") as cursor,
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
@@ -337,7 +308,6 @@ class IsolatedLifecycleTest(unittest.TestCase):
                     run_real_model.main(["--agent-turn", "--i-understand-model-cost"]), 1
                 )
             daemon.assert_not_called()
-            hermes.assert_not_called()
             cursor.assert_not_called()
             reports = list(Path(tmp).glob("*/report.json"))
             self.assertEqual(len(reports), 1)
@@ -490,7 +460,7 @@ class IsolatedLifecycleTest(unittest.TestCase):
         eval_env = run_real_model.create_eval_environment("lifecycle")
         self.addCleanup(eval_env.cleanup)
         eval_env.env["FAKE_INIT_FAIL"] = "1"
-        args = argparse.Namespace(tracedecay_bin=binary, driver="hermes")
+        args = argparse.Namespace(tracedecay_bin=binary)
         report = {"scenarios": []}
         removed = []
         original_remove = run_real_model.shutil.rmtree
@@ -509,7 +479,7 @@ class IsolatedLifecycleTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as run_dir,
             mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
             mock.patch.object(run_real_model.shutil, "rmtree", side_effect=remove),
-            mock.patch.object(run_real_model, "drive_hermes") as driver,
+            mock.patch.object(run_real_model, "drive_cursor_agent") as driver,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
@@ -535,10 +505,10 @@ class IsolatedLifecycleTest(unittest.TestCase):
         self.assertFalse(eval_env.root.exists())
 
     def run_scenario_with(self, binary, driver):
-        args = argparse.Namespace(tracedecay_bin=binary, driver="hermes")
+        args = argparse.Namespace(tracedecay_bin=binary)
         report = {"scenarios": []}
         with tempfile.TemporaryDirectory() as run_dir, mock.patch.object(
-            run_real_model, "drive_hermes", side_effect=driver
+            run_real_model, "drive_cursor_agent", side_effect=driver
         ):
             result = run_real_model.run_scenario(
                 args, self.scenario(), Path(run_dir), report
@@ -585,7 +555,7 @@ class IsolatedLifecycleTest(unittest.TestCase):
     def test_cleanup_failure_retains_original_error_when_artifact_stat_is_denied(self):
         eval_env = run_real_model.create_eval_environment("cleanup-error")
         self.addCleanup(eval_env.cleanup)
-        args = argparse.Namespace(tracedecay_bin=self.make_bin(), driver="hermes")
+        args = argparse.Namespace(tracedecay_bin=self.make_bin())
         report = {"scenarios": []}
         # Start before injecting stop failure so setup still uses real commands.
         eval_env.start_daemon(args.tracedecay_bin, ready_timeout=15)
@@ -610,7 +580,7 @@ class IsolatedLifecycleTest(unittest.TestCase):
             mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
             mock.patch.object(eval_env, "start_daemon"),
             mock.patch.object(run_real_model, "seed_fixture"),
-            mock.patch.object(run_real_model, "drive_hermes", side_effect=RuntimeError("agent failed")),
+            mock.patch.object(run_real_model, "drive_cursor_agent", side_effect=RuntimeError("agent failed")),
             mock.patch.object(run_real_model, "stop_owned_process", side_effect=OSError("stop failed")),
             mock.patch.object(os, "stat", side_effect=stat),
         ):
@@ -665,7 +635,7 @@ class IsolatedLifecycleTest(unittest.TestCase):
                 mock.patch.object(run_real_model, "load_scenarios", return_value=[self.scenario()]),
                 mock.patch.object(run_real_model, "resolve_tracedecay_bin", return_value=binary),
                 mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
-                mock.patch.object(run_real_model, "drive_hermes", side_effect=drive),
+                mock.patch.object(run_real_model, "drive_cursor_agent", side_effect=drive),
                 mock.patch.object(run_real_model, "evaluate_assertions", return_value=[]),
                 mock.patch.object(run_real_model.shutil, "rmtree", side_effect=remove),
                 mock.patch.object(os, "unlink", side_effect=unlink),
@@ -696,7 +666,7 @@ class IsolatedLifecycleTest(unittest.TestCase):
         binary = self.make_bin()
         eval_env = run_real_model.create_eval_environment("seed-cleanup-error")
         self.addCleanup(eval_env.cleanup)
-        args = argparse.Namespace(tracedecay_bin=binary, driver="hermes")
+        args = argparse.Namespace(tracedecay_bin=binary)
         scenario = self.scenario()
         # Initialization and the fact write succeed before preload validation
         # fails, so the daemon has already used the fixture being retained.
@@ -721,7 +691,7 @@ class IsolatedLifecycleTest(unittest.TestCase):
             mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
             mock.patch.object(run_real_model, "seed_fixture", side_effect=seed),
             mock.patch.object(run_real_model, "stop_owned_process", side_effect=stop),
-            mock.patch.object(run_real_model, "drive_hermes") as driver,
+            mock.patch.object(run_real_model, "drive_cursor_agent") as driver,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
@@ -786,7 +756,7 @@ time.sleep(600)
                     mock.patch.object(run_real_model, "load_scenarios", return_value=[self.scenario()]),
                     mock.patch.object(run_real_model, "resolve_tracedecay_bin", return_value=self.make_bin()),
                     mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
-                    mock.patch.object(run_real_model, "drive_hermes", side_effect=drive),
+                    mock.patch.object(run_real_model, "drive_cursor_agent", side_effect=drive),
                     mock.patch.object(run_real_model, "PROCESS_STOP_GRACE_SECONDS", 0.2),
                     contextlib.redirect_stdout(io.StringIO()),
                     contextlib.redirect_stderr(io.StringIO()),
@@ -885,7 +855,7 @@ time.sleep(30)
                         ),
                         mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env) as create_env,
                         mock.patch.object(run_real_model, "seed_fixture", side_effect=seed),
-                        mock.patch.object(run_real_model, "drive_hermes", side_effect=lambda *_args: run_command()),
+                        mock.patch.object(run_real_model, "drive_cursor_agent", side_effect=lambda *_args: run_command()),
                         mock.patch.object(run_real_model, "stop_owned_process", side_effect=fail_command_stop),
                         mock.patch.object(run_real_model, "PROCESS_STOP_GRACE_SECONDS", 0.2),
                         contextlib.redirect_stdout(io.StringIO()),
@@ -973,7 +943,7 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]))
                     mock.patch.object(run_real_model, "load_scenarios", return_value=[self.scenario()]),
                     mock.patch.object(run_real_model, "resolve_tracedecay_bin", return_value=self.make_bin()),
                     mock.patch.object(run_real_model, "create_eval_environment", return_value=eval_env),
-                    mock.patch.object(run_real_model, "drive_hermes", side_effect=drive),
+                    mock.patch.object(run_real_model, "drive_cursor_agent", side_effect=drive),
                     mock.patch.object(portable_process, "_signal_group", side_effect=interrupt_stop),
                     mock.patch.object(run_real_model, "PROCESS_STOP_GRACE_SECONDS", 0.2),
                     contextlib.redirect_stdout(io.StringIO()),
@@ -1029,7 +999,7 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps([os.getpid(), child.pid]))
                         mock.patch.object(run_real_model, "load_scenarios", return_value=[self.scenario()]),
                         mock.patch.object(run_real_model, "resolve_tracedecay_bin", return_value=binary),
                         mock.patch.object(run_real_model, "create_eval_environment", return_value=environment),
-                        mock.patch.object(run_real_model, "drive_hermes", side_effect=agent_failure, return_value=transcripts),
+                        mock.patch.object(run_real_model, "drive_cursor_agent", side_effect=agent_failure, return_value=transcripts),
                         mock.patch.object(run_real_model, "evaluate_assertions", return_value=outcomes),
                         mock.patch.object(run_real_model.EvalEnvironment, "stop_daemon", autospec=True, side_effect=stop_then_fail),
                         contextlib.redirect_stdout(io.StringIO()),
@@ -1129,7 +1099,7 @@ with mock.patch.object(runner, 'load_scenarios', return_value=[scenario]):
         runner.resolve_tracedecay_bin = work
     else:
         runner.resolve_tracedecay_bin = lambda explicit: sys.argv[5]
-        runner.drive_hermes = work
+        runner.drive_cursor_agent = work
     sys.exit(runner.main(['--agent-turn', '--i-understand-model-cost']))
 """
         for phase in ("build", "turn"):

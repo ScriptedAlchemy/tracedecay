@@ -276,7 +276,7 @@ automation surfaces: the `skill_writer` scheduler creates drafts, the CLI
 expose inspection and lifecycle controls, and
 `tracedecay automation skills install --target <host> --output <path>` exports
 approved `SKILL.md` packages through the host overlay. Hosts load those
-materialized files; Hermes profile skills remain Hermes-owned. This is the
+materialized files. This is the
 current path for TraceDecay to materialize generated content into agent
 surfaces on a schedule.
 

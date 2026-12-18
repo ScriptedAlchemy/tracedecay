@@ -368,11 +368,6 @@ path = "tests/daemon_suite/main.rs"
 required-features = ["test-helpers"]
 
 [[test]]
-name = "hermes_suite"
-path = "tests/hermes_suite/main.rs"
-required-features = ["test-helpers"]
-
-[[test]]
 name = "hooks_lsp_suite"
 path = "tests/hooks_lsp_suite/main.rs"
 required-features = ["test-helpers"]

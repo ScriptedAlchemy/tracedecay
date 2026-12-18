@@ -163,7 +163,6 @@ pub fn inspect_installed_host_bundle_components_at(
     artifact_root: &Path,
     lifecycle_root: &Path,
     registrations: &impl HostBundleRegistrationInspectorV1,
-    generator_commit: &str,
 ) -> Result<HostBundleDoctorReportV1, HostBundleError> {
     match fs::symlink_metadata(lifecycle_root) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -218,6 +217,14 @@ pub fn inspect_installed_host_bundle_components_at(
                 continue;
             }
         };
+        if receipt_path
+            .file_name()
+            .is_some_and(|name| name == "receipt.hermes.core.v1.json")
+            && serde_json::from_slice::<serde_json::Value>(&bytes)
+                .is_ok_and(|row| row["host"] == "hermes" && row["component"] == "core")
+        {
+            continue;
+        }
         let receipt = match parse_receipt::<HostBundleInstallReceiptV1>(&bytes) {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -285,7 +292,6 @@ pub fn inspect_installed_host_bundle_components_at(
             receipt.host,
             receipt.component,
             0,
-            generator_commit,
             &registrations.serve_args(receipt.host),
         )
         .ok()

@@ -42,8 +42,6 @@ pub enum HookRuntimeSurfaceRequestV1 {
     },
     /// Cursor `preCompact` pressure evidence.
     CursorCompact { event_json: String },
-    /// Record a Hermes terminal receipt without a project route.
-    HermesReceipt { event: Value },
     /// Admit a native event without a project route into the profile's
     /// Hook V2 ledger.
     HookV2ProfileAdmit { admission: Value },
@@ -108,7 +106,6 @@ pub enum HookRuntimeResultV1 {
     CodexCompact(HookCompactionResultV1),
     ClaudeCompact(HookCompactionResultV1),
     CursorCompact(HookCompactionResultV1),
-    HermesReceipt { status: HermesReceiptStatusV1 },
     HookV2ProfileAdmit(HookV2ProfileAdmissionResultV1),
 }
 
@@ -264,17 +261,6 @@ pub enum HookCompactionResultV1 {
         reason: String,
         messages_upserted: u64,
     },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HermesReceiptStatusV1 {
-    /// A terminal receipt was recorded.
-    Recorded,
-    /// The turn was marked ingested and no receipt awaits review.
-    Ingested,
-    /// A receipt awaits a transcript that has not landed yet.
-    AwaitingTranscript,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]

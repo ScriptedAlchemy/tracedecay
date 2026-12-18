@@ -1,7 +1,7 @@
 //! Compression request ownership across the planning and commit phases.
 //!
 //! A daemon compression that needs an authoritative summary runs a planning
-//! pass (`HermesAuxiliary`) and, once a summary exists, a final commit pass
+//! pass (`Auxiliary`) and, once a summary exists, a final commit pass
 //! over the same message corpus. The corpus must be owned once by the request
 //! for the whole journey; a second copy per pass duplicates the
 //! transcript-sized JSON tree exactly where LCM is already ingesting,

@@ -8,7 +8,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["fixtures/analytics/cursor_skill_read_text.json", "fixtures/analytics/hermes_skill_view_metadata.json", "fixtures/analytics/hermes_skill_view_text.json"],
+exports_files(["fixtures/analytics/cursor_skill_read_text.json"],
     visibility = ["//visibility:public"],
 )
 
@@ -93,16 +93,6 @@ exports_files(["fixtures/host_events/cursor/baseline.json"],
 )
 
 filegroup(
-    name = "fixtures_host_events_hermes",
-    srcs = glob(["fixtures/host_events/hermes/**"]),
-    visibility = ["//visibility:public"],
-)
-
-exports_files(["fixtures/host_events/hermes/baseline.json"],
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
     name = "fixtures_host_events_kiro",
     srcs = glob(["fixtures/host_events/kiro/**"]),
     visibility = ["//visibility:public"],
@@ -128,7 +118,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["fixtures/packaged_host_events/claude.json", "fixtures/packaged_host_events/cline-family.json", "fixtures/packaged_host_events/codex.json", "fixtures/packaged_host_events/cursor.json", "fixtures/packaged_host_events/droid.json", "fixtures/packaged_host_events/hermes.json", "fixtures/packaged_host_events/kimi-code.json", "fixtures/packaged_host_events/kiro.json", "fixtures/packaged_host_events/pi.json"],
+exports_files(["fixtures/packaged_host_events/claude.json", "fixtures/packaged_host_events/cline-family.json", "fixtures/packaged_host_events/codex.json", "fixtures/packaged_host_events/cursor.json", "fixtures/packaged_host_events/droid.json", "fixtures/packaged_host_events/kimi-code.json", "fixtures/packaged_host_events/kiro.json", "fixtures/packaged_host_events/pi.json"],
     visibility = ["//visibility:public"],
 )
 
@@ -139,16 +129,6 @@ filegroup(
 )
 
 exports_files(["fixtures/packaged_host_events/claude/post_tool_use_write.json"],
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "fixtures_packaged_host_events_hermes",
-    srcs = glob(["fixtures/packaged_host_events/hermes/**"]),
-    visibility = ["//visibility:public"],
-)
-
-exports_files(["fixtures/packaged_host_events/hermes/saved-edit.json", "fixtures/packaged_host_events/hermes/terminal-receipt.json"],
     visibility = ["//visibility:public"],
 )
 
@@ -209,16 +189,6 @@ filegroup(
 )
 
 exports_files(["fixtures/provider_normalization/cursor_composer/assistant_bubble.expected_envelope.json", "fixtures/provider_normalization/cursor_composer/assistant_bubble.input.json", "fixtures/provider_normalization/cursor_composer/assistant_bubble_with_todos.expected_envelope.json", "fixtures/provider_normalization/cursor_composer/assistant_bubble_with_todos.input.json", "fixtures/provider_normalization/cursor_composer/envelope_todos.expected_envelope.json", "fixtures/provider_normalization/cursor_composer/envelope_todos.input.json"],
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "fixtures_provider_normalization_hermes",
-    srcs = glob(["fixtures/provider_normalization/hermes/**"]),
-    visibility = ["//visibility:public"],
-)
-
-exports_files(["fixtures/provider_normalization/hermes/assistant_reasoning.input.json", "fixtures/provider_normalization/hermes/assistant_tool_call.expected_envelope.json", "fixtures/provider_normalization/hermes/assistant_tool_call.input.json", "fixtures/provider_normalization/hermes/workflow_lookalike.input.json"],
     visibility = ["//visibility:public"],
 )
 

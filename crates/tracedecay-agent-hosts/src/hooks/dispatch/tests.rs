@@ -61,7 +61,6 @@ fn every_host_with_a_native_advisory_event_receives_a_daemon_binding() {
         NativeHostIdentityV1::Codex,
         NativeHostIdentityV1::CursorDesktop,
         NativeHostIdentityV1::CursorCloud,
-        NativeHostIdentityV1::Hermes,
         NativeHostIdentityV1::Kiro,
         NativeHostIdentityV1::KimiCode,
         NativeHostIdentityV1::OpenCode,
@@ -878,49 +877,6 @@ fn kimi_rendered_hook_fixture_queues_only_native_session_and_call_identity() {
     assert_eq!(lifecycle.session_id.as_str(), "session.kimi.native");
     assert_eq!(lifecycle.call_id.as_str(), "call.kimi.native");
     assert_eq!(material.file_id, Some(sha256_prefix16(b"<SAVED_PATH>")));
-}
-
-#[test]
-fn hermes_real_tool_fixture_uses_terminal_receipt_identity() {
-    let fixture =
-        include_str!("../../../../../tests/fixtures/packaged_host_events/hermes/saved-edit.json");
-    let material = native_material(
-        fixture,
-        tracedecay_hooks::HookEventFamily::ToolLifecycle,
-        UtcMicros(43),
-    )
-    .unwrap();
-
-    assert_ne!(material.event_id, sha256_prefix16(b"<TOOL_CALL_ID>"));
-    assert_eq!(material.protected_session_id, hash32(b"<SESSION_ID>"));
-    assert_eq!(material.tool_id, Some(material.event_id));
-    assert_eq!(
-        material.effect_receipt_id,
-        Some(sha256_prefix16(b"<TOOL_CALL_ID>"))
-    );
-    assert_eq!(material.file_id, None);
-}
-
-#[test]
-fn hermes_adapter_fixture_preserves_native_terminal_identity() {
-    let fixture = include_str!(
-        "../../../../../tests/fixtures/packaged_host_events/hermes/terminal-receipt.json"
-    );
-    let material = native_material(
-        fixture,
-        tracedecay_hooks::HookEventFamily::ToolLifecycle,
-        UtcMicros(47),
-    )
-    .unwrap();
-
-    assert_ne!(material.event_id, sha256_prefix16(b"<TOOL_CALL_ID>"));
-    assert_eq!(material.protected_session_id, hash32(b"<SESSION_ID>"));
-    assert_eq!(material.tool_id, Some(material.event_id));
-    assert_eq!(
-        material.effect_receipt_id,
-        Some(sha256_prefix16(b"<TOOL_CALL_ID>"))
-    );
-    assert_eq!(material.file_id, None);
 }
 
 #[test]

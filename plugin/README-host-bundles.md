@@ -44,7 +44,7 @@ uses its JSON or TOML library to preserve unrelated host configuration.
   exit 0). The README explains how to activate the plugin.
   `uninstall` removes the receipt-owned staged tree. The staged `mcp.json`
   declares only the `graph` stdio server.
-- **Cursor cloud, Codex, Hermes, and Kiro:** only their evidenced hook, MCP,
+- **Cursor cloud, Codex, and Kiro:** only their evidenced hook, MCP,
   and CLI routes are declared. Missing LSP/native-diagnostics APIs stay typed
   unavailable.
 - **Cline:** the lifecycle owns only `mcpServers.tracedecay` in the user MCP

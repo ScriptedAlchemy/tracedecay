@@ -38,7 +38,7 @@ const PAYLOAD_RECEIPT: &str = "{\"ingest_protection\":{\"sanitization_receipt\":
 
 #[tokio::test]
 async fn tracedecay_lcm_describe_reports_shape_without_bodies() {
-    let (cg, _env, dir) = setup_empty_project().await;
+    let (cg, dir) = setup_empty_project().await;
     let project = canonical_root_identity(dir.path());
     let external_body = format!("{SECRET} {}", "payload ".repeat(40_000));
     let content_hash = sha256_hex(external_body.as_bytes());
@@ -247,7 +247,7 @@ async fn tracedecay_lcm_describe_reports_shape_without_bodies() {
 
 #[tokio::test]
 async fn tracedecay_lcm_describe_counts_messages_beyond_the_published_generation() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let session = "orchard-describe-unpublished";
     let published = seed_temporal_lcm_session_message(
         &cg,
@@ -296,7 +296,7 @@ async fn tracedecay_lcm_describe_hydrates_summary_overviews_from_canonical_autho
     const DENIED_SUMMARY: &str = "denied summary private canary";
     const TAMPERED_SUMMARY: &str = "tampered summary private canary";
 
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let db = open_active_project_session_db(&cg).await;
     let mut projections = Vec::new();
     let mut stores = Vec::new();

@@ -1,5 +1,5 @@
 /**
- * TRANSCRIPT SEARCH, `GET /api/plugins/hermes-lcm/search?q=…`.
+ * TRANSCRIPT SEARCH, `GET /api/lcm/search?q=…`.
  *
  * Full-text over the persisted transcripts and retained summaries. It is a
  * separate authority from the session index: a hit names a provider-qualified
