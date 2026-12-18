@@ -99,7 +99,8 @@ test('the shipped worker answers a native query on this host and fails closed on
     assert.deepEqual([receipt.isolation.projects, receipt.isolation.sharedStage, receipt.isolation.peer.path],
       [2, true, 'src/refund.ts']);
     assert.notEqual(receipt.isolation.peer.sourceDigest, receipt.query.sourceDigest);
-    assert.equal(receipt.environment.path, '/usr/bin:/bin');
+    assert.ok(receipt.checks.includes('worker-search'));
+    if (process.platform !== 'win32') assert.equal(receipt.environment.path, '/usr/bin:/bin');
     const variants = await pinnedVariants({ directory: distribution, pin });
     const selected = variants.filter(item => targetKey(item) === targetKey(host));
     assert.deepEqual(requireQualified(selected, [receipt]), [{ target: targetKey(host), runtimes: ['node'] }]);
@@ -115,7 +116,8 @@ test('the shipped worker answers a native query on this host and fails closed on
     try {
       const wrongAbi = join(root, 'wrong-abi');
       await mkdir(wrongAbi);
-      await symlink(join(distribution, 'plugin-artifacts'), join(wrongAbi, 'plugin-artifacts'));
+      await symlink(join(distribution, 'plugin-artifacts'), join(wrongAbi, 'plugin-artifacts'),
+        process.platform === 'win32' ? 'junction' : 'dir');
       const wrongManifest = JSON.parse(await readFile(join(distribution, companionName)));
       wrongManifest.variants.find(item => targetKey(item) === receipt.target).minNapi = 1;
       const wrongBytes = canonicalArtifactJson(wrongManifest);

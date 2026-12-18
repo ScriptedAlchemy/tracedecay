@@ -106,9 +106,10 @@ The pin is the SHA-256 of its exact bytes. Each variant's release hashes to the
 `descriptorSha256` that T3's lock expects. Each inventory hashes to its directory
 name.
 
-The target identity comes from the addon bytes, not from the machine that packages
-them. `distribution.mjs` reads the Mach-O or ELF header for the platform and CPU. For
-Linux it reads the C library from the addon's `DT_NEEDED` and interpreter entries.
+The target identity comes from the addon bytes. `distribution.mjs` reads the
+Mach-O, ELF or PE header for the platform and CPU. For Linux it reads the C
+library from the addon's `DT_NEEDED` and interpreter entries. Windows x64
+requires a PE32+ DLL and omits libc.
 Packaging fails if the addon disagrees with its declared worker resources, or if the
 C library is missing or ambiguous. `minNapi` is the highest `napiN` feature of the
 `napi` crate in `crates/tracedecay-engine-node/Cargo.toml`. The current value is 8.
@@ -133,6 +134,10 @@ node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$TARGET" --dist "$TD_BUIL
 node plugin/t3/package.mjs "$T3_ROOT" "$OUT/release" --dist "$TD_BUILD_DIST" --target "$TARGET"
 node --test plugin/t3/test/distribution.test.mjs plugin/t3/test/package.test.mjs
 ```
+
+On a Windows x64 runner with MSVC, use `bazel build --config=ci-windows
+//crates/tracedecay-engine-node:addon` and set the target to `win32-x64`.
+Keep the directory containing Git for Windows on the execution host's PATH.
 
 The build loads the actual addon and checks the worker contract. For a trusted
 prebuilt addon from the same sources, replace the Bazel step by adding
@@ -198,11 +203,11 @@ verify an existing installation offline using the same output and trusted pin.
 ## Target selection and recovery
 
 - Use `darwin-arm64`, `darwin-x64`, `linux-x64-glibc`, `linux-arm64-glibc`,
-  `linux-x64-musl` or `linux-arm64-musl` only on a matching runner. These
+  `linux-x64-musl`, `linux-arm64-musl` or `win32-x64` only on a matching runner. These
   are recognized target names. Each needs a real successful native build,
   installation and runtime test before advertising it. The automated ELF and
   merge fixtures alone establish no runtime support. Ambiguous ELF libc,
-  universal Mach-O, Windows and 32-bit libraries are refused.
+  universal Mach-O and 32-bit libraries are refused.
   [Qualify every target](#qualify-every-target) before publishing a companion.
 - T3 allows 64 MiB per file and 512 MiB per inventory. A companion is limited
   to 8 MiB. The expanded addon is limited to 192 MiB.
@@ -233,12 +238,14 @@ level. Run it from the packaging source for that release so it can check the
 declared Node-API level against the addon build. It refuses an indeterminate libc.
 It checks the inventory digest, both worker files against their declarations
 and the addon header against the target. It then starts the shipped `engine.mjs`
-with `PATH=/usr/bin:/bin`, no global Git configuration and a temporary home, and
-queries two synthetic Git repositories concurrently over `query-v1`. The workers
+with a temporary home and no global Git configuration. POSIX runs use
+`PATH=/usr/bin:/bin`. Windows uses the Git executable's directory from the
+runner's PATH. The smoke submits symbol and search queries to two
+synthetic Git repositories concurrently over `query-v1`. The workers
 share a read-only stage and use separate homes. The receipt records the
 inventory, descriptor, companion pin, runtime versions and both verified source
 digests. Every target requires both queries and the project isolation check.
-Run the smoke again for any receipt that lacks evidence from the second project.
+Run the smoke again for receipts that lack search or isolation evidence.
 
 Before publishing, check each advertised runtime against the receipts from trusted runners.
 
