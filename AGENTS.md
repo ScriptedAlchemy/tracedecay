@@ -89,6 +89,16 @@ unauthorized external action after completing independent, authorized work.
   resolver 3, and the toolchain pinned in `rust-toolchain.toml` remain
   canonical inputs. Never invoke `cargo` directly; route every build, test,
   check, run, bench, and codegen through Bazel.
+- For the remote-brain retirement, SQLite plan stability, unused tool context
+  and rusqlite storage boundary checks, start with `bazel run //scripts:fabric_check`.
+  Keep Bazel and NativeLink for Rust builds and the existing CI and release gates.
+  The runner needs Docker, an enrolled Fabric CLI on PATH and one to four ready
+  Linux ARM64 native providers. Check `fabric status` first. Append
+  `-- --on NAME` to pin a worker, repeating `--on NAME` to split the suites.
+  Guests receive only the declared Python files over stdin and run offline.
+  Check the reported suite counts, input hashes and cache results. Inspect a
+  failed job with `fabric inspect JOB --json` before retrying. A missing receipt,
+  skipped suite or provider mismatch leaves the check incomplete.
 - pnpm (pinned by `packageManager`) manages JavaScript packages only. Run
   `pnpm install` after cloning and after `pnpm-lock.yaml` changes. Bazel
   resolves Rust dependencies from the workspace manifests and `Cargo.lock`.

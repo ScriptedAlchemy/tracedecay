@@ -2,6 +2,33 @@ load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//scripts:bazel/rust_test.bzl", "rust_test")
 
 py_binary(
+    name = "fabric_check",
+    srcs = ["fabric_check.py"],
+    data = [
+        "check-rusqlite-storage-boundary.py",
+        "check-sqlite-plan-stability.py",
+        "measure-unused-tool-context.py",
+        "remote-brain-retirement-check.py",
+        "test-check-rusqlite-storage-boundary.py",
+        "test-check-sqlite-plan-stability.py",
+        "test-measure-unused-tool-context.py",
+        "test-remote-brain-retirement-check.py",
+    ],
+)
+
+py_test(
+    name = "fabric_check_test",
+    srcs = [
+        "fabric_check.py",
+        "fabric_check_test.py",
+    ],
+    data = [
+        "remote-brain-retirement-check.py",
+        "test-remote-brain-retirement-check.py",
+    ],
+)
+
+py_binary(
     name = "measure_unused_tool_context",
     srcs = ["measure-unused-tool-context.py"],
     main = "measure-unused-tool-context.py",
