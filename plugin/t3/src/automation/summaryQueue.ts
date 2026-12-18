@@ -51,7 +51,7 @@ export interface SummaryQueueShape {
   /** `pending` and `retryable` entries after `afterQueueId`, in queue order, with their keyset cursor. */
   readonly listQueued: (afterQueueId: number, limit: number) => Effect.Effect<
     readonly { readonly queueId: number; readonly entry: SummaryEntry }[], AutomationError>;
-  /** Parks queued work as `unavailable` with `code` when its generation still matches. */
+  /** Parks queued or claimed but undispatched work as `unavailable` with `code` when its generation still matches. */
   readonly park: (key: SummaryKey, expectedGeneration: number, code: string) => Effect.Effect<SummaryEntry, AutomationError>;
 }
 
@@ -177,7 +177,7 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     })),
     dispatch: (claim, nowMs) => transaction(Effect.gen(function* () {
       const current = yield* claimed(claim);
-      if (current.dispatchedAtMs !== null) return yield* fail('stale');
+      if (current.dispatchedAtMs !== null || current.newestSourceId === 0) return yield* fail('stale');
       yield* sql(() => db.prepare('UPDATE summary_queue SET dispatchedAtMs=?, generation=generation+1 WHERE provider=? AND sessionId=?')
         .run(nowMs, claim.provider, claim.sessionId));
       return { ...claim, generation: claim.generation + 1 };
@@ -224,17 +224,21 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       if (!Number.isSafeInteger(newestSourceId) || newestSourceId < 0 ||
           !Number.isSafeInteger(erasedFromSourceId) || erasedFromSourceId < 1) return yield* fail('invalid-input');
       const current = yield* required(key);
-      const attempted = Math.min(current.attemptedSourceId, erasedFromSourceId - 1);
+      const attempted = Math.min(current.attemptedSourceId, newestSourceId, erasedFromSourceId - 1);
       const touched = erasedFromSourceId <= current.attemptedSourceId;
-      const reopen = (touched || newestSourceId > attempted) && reopensOnNewSource(current);
+      // Revoke an unsent claim in the same transaction as the source change.
+      // A dispatched claim retains its identity so recovery can account for the charge.
+      const revoke = current.state === 'claimed' && current.dispatchedAtMs === null;
+      const reopen = revoke || ((touched || newestSourceId !== current.newestSourceId) && reopensOnNewSource(current));
       yield* sql(() => db.prepare(`UPDATE summary_queue SET newestSourceId=?, attemptedSourceId=?,
-        invalidatedFromSourceId=CASE WHEN state='claimed' THEN MIN(COALESCE(invalidatedFromSourceId, ?), ?) ELSE NULL END,
+        claimId=CASE WHEN ? THEN NULL ELSE claimId END,
+        invalidatedFromSourceId=CASE WHEN dispatchedAtMs IS NOT NULL THEN MIN(COALESCE(invalidatedFromSourceId, ?), ?) ELSE NULL END,
         revision=revision+1, generation=generation+1,
         state=CASE WHEN ? THEN 'pending' ELSE state END,
         failureCode=CASE WHEN ? THEN NULL ELSE failureCode END,
         failureCount=CASE WHEN ? THEN 0 ELSE failureCount END,
         nextAttemptAtMs=CASE WHEN ? THEN 0 ELSE nextAttemptAtMs END
-        WHERE provider=? AND sessionId=?`).run(newestSourceId, attempted, erasedFromSourceId, erasedFromSourceId,
+        WHERE provider=? AND sessionId=?`).run(newestSourceId, attempted, +revoke, erasedFromSourceId, erasedFromSourceId,
         +reopen, +reopen, +reopen, +reopen, key.provider, key.sessionId));
       return yield* required(key);
     })),
@@ -261,9 +265,10 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         entry(row).pipe(Effect.map(value => ({ queueId: queueId as number, entry: value })))))),
     park: (key, expectedGeneration, code) => transaction(Effect.gen(function* () {
       const current = yield* required(key);
-      if (current.generation !== expectedGeneration || (current.state !== 'pending' && current.state !== 'retryable'))
+      const unsent = current.state === 'claimed' && current.dispatchedAtMs === null;
+      if (current.generation !== expectedGeneration || (!unsent && current.state !== 'pending' && current.state !== 'retryable'))
         return yield* fail('stale');
-      yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', failureCode=?, nextAttemptAtMs=0,
+      yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', claimId=NULL, failureCode=?, nextAttemptAtMs=0,
         generation=generation+1 WHERE provider=? AND sessionId=?`).run(code, key.provider, key.sessionId));
       return yield* required(key);
     })),

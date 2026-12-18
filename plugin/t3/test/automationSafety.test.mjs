@@ -158,3 +158,65 @@ test('the host adapter refuses invalid definitions at its boundary', async t => 
   h.state.settings = { enabled: 'yes', backend: 'codex', paidGeneration: 'allowed' };
   assert.equal((await h.run(Effect.flip(AutomationConfig.use(config => config.settings)))).reason, 'invalid-record');
 });
+
+test('erasing all source stops paid attempts and retries until new source arrives', async t => {
+  const h = host(t);
+  await h.run(observeSummarySource(key, 9));
+  await h.tick(100);
+  await h.run(invalidateSummarySource(key, { newestSourceId: 0, erasedFromSourceId: 1 }));
+  await h.tick(200);
+  const empty = await h.read();
+  assert.deepEqual(h.state.summaries, [['s1', 9]]);
+  assert.deepEqual([empty.state, empty.failureCode, empty.attemptedSourceId], ['unavailable', 'source-erased', 0]);
+  const retried = await h.leased(retrySummaryExplicitly({
+    key, expectedGeneration: empty.generation, acknowledgeUncertainBilling: false,
+  }));
+  assert.deepEqual(retried, { status: 'refused', reason: 'not-retryable' });
+  await h.run(observeSummarySource(key, 10));
+  await h.tick(300);
+  assert.deepEqual(h.state.summaries, [['s1', 9], ['s1', 10]]);
+});
+
+test('erasure and withdrawal revoke undispatched claims in the same batch', async t => {
+  const erased = { ...key, sessionId: 's2' };
+  const withdrawn = { ...key, sessionId: 's3' };
+  const h = host(t, {
+    summary: claim => Effect.gen(function* () {
+      if (claim.sessionId === key.sessionId) {
+        yield* Effect.promise(() => h.run(invalidateSummarySource(erased, { newestSourceId: 3, erasedFromSourceId: 4 })));
+        yield* Effect.promise(() => h.run(withdrawSummaryConsent(withdrawn)));
+      }
+      return { billing: 'charged' };
+    }),
+  });
+  for (const session of [key, erased, withdrawn]) await h.run(observeSummarySource(session, 6));
+  await h.tick(100);
+  assert.deepEqual(h.state.summaries, [['s1', 6]]);
+  const parked = await h.run(readSummaryState(withdrawn));
+  assert.deepEqual([parked.state, parked.failureCode, parked.claimId], ['unavailable', 'consent-withdrawn', null]);
+  assert.deepEqual(await h.leased(retrySummaryExplicitly({
+    key: withdrawn, expectedGeneration: parked.generation, acknowledgeUncertainBilling: false,
+  })), { status: 'refused', reason: 'consent-withdrawn' });
+  await h.tick(200);
+  assert.deepEqual(h.state.summaries, [['s1', 6], ['s2', 3]]);
+});
+
+test('erasure after dispatch preserves uncertain billing across restarts and new source', async t => {
+  const h = host(t, {
+    summary: () => Effect.gen(function* () {
+      yield* Effect.promise(() => h.run(invalidateSummarySource(key, { newestSourceId: 0, erasedFromSourceId: 1 })));
+      return yield* new GenerationFailure({ code: 'lost-reply', retryable: true });
+    }),
+  });
+  await h.run(observeSummarySource(key, 5));
+  await h.tick(100);
+  const entry = await h.read();
+  assert.deepEqual([entry.state, entry.billing, entry.attemptedSourceId], ['uncertain', 'uncertain', 0]);
+  await h.run(observeSummarySource(key, 6));
+  await h.tick(200);
+  const observed = await h.read();
+  assert.deepEqual(await h.leased(retrySummaryExplicitly({
+    key, expectedGeneration: observed.generation, acknowledgeUncertainBilling: false,
+  })), { status: 'refused', reason: 'uncertain-unacknowledged' });
+  assert.deepEqual(h.state.summaries, [['s1', 5]]);
+});

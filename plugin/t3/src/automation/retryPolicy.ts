@@ -23,9 +23,11 @@ export function authorizeRetry(request: RetryRequest): RetryDecision {
     // Summary generation is always a paid request.
     const fenced = fences(request.settings, true);
     if (fenced) return refuse(fenced);
-    if (!request.consent) return refuse('consent-withdrawn');
+    if (!request.consent || (entry.state === 'unavailable' && entry.failureCode === 'consent-withdrawn'))
+      return refuse('consent-withdrawn');
     if (entry.generation !== request.expectedGeneration) return refuse('stale');
     if (entry.state === 'claimed') return refuse('in-flight');
+    if (entry.newestSourceId === 0) return refuse('not-retryable');
     if (entry.state === 'uncertain')
       return request.acknowledgeUncertainBilling ? allow(true) : refuse('uncertain-unacknowledged');
     if (entry.state === 'current' && entry.attemptedSourceId >= entry.newestSourceId) return refuse('already-current');

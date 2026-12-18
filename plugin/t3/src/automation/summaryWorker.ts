@@ -43,10 +43,8 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       const entry = yield* restore(queue.read(claim));
       if (entry?.claimId !== claim.claimId) return 'stale' as const;
 
-      const key = { provider: claim.provider, sessionId: claim.sessionId };
-      const consent = yield* restore(Effect.suspend(() => config.summaryConsent(key)));
-      if (!consent) {
-        return yield* settle(claim, { state: 'unavailable', code: consentWithdrawn, billing: 'none' });
+      if (claim.newestSourceId === 0) {
+        return yield* settle(claim, { state: 'unavailable', code: 'source-erased', billing: 'none' });
       }
 
       // An opt-out or billing change during the pass applies to the next paid request, not the next pass.
@@ -55,6 +53,12 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       if (fenced) {
         yield* queue.releaseAbandoned(claim, claim.claimId);
         return 'released' as const;
+      }
+
+      const key = { provider: claim.provider, sessionId: claim.sessionId };
+      const consent = yield* restore(Effect.suspend(() => config.summaryConsent(key)));
+      if (!consent) {
+        return yield* settle(claim, { state: 'unavailable', code: consentWithdrawn, billing: 'none' });
       }
 
       // Check for cancellation before dispatch, then preserve its result through cleanup.

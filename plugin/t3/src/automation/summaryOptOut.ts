@@ -2,13 +2,14 @@ import * as Effect from 'effect/Effect';
 import { AutomationConfig, AutomationError, type SummaryEntry, type SummaryKey } from './contracts.ts';
 import { consentWithdrawn, SummaryQueue } from './summaryQueue.ts';
 
-const queued = (entry: SummaryEntry) => entry.state === 'pending' || entry.state === 'retryable';
+const queued = (entry: SummaryEntry) => entry.state === 'pending' || entry.state === 'retryable' ||
+  (entry.state === 'claimed' && entry.dispatchedAtMs === null);
 
 /**
  * Parks one session's queued summary work when its owner withdraws consent.
  * New source never reopens a parked session; only `restoreSummaryConsent` does.
- * A claimed attempt is left to the worker, which checks consent again
- * immediately before its paid dispatch. A concurrent change is `stale`.
+ * Undispatched claims are revoked. A dispatched attempt retains its billing
+ * record. A concurrent change is `stale`.
  */
 export const withdrawSummaryConsent = Effect.fn('TraceDecay.withdrawSummaryConsent')(function* (key: SummaryKey) {
   const queue = yield* SummaryQueue;
