@@ -31,6 +31,16 @@ export interface RunLedgerShape {
   readonly inFlight: () => Effect.Effect<readonly RunRecord[], AutomationError>;
   /** Records the operator's acceptance of one indeterminate outcome. */
   readonly acknowledge: (runId: string, nowMs: number) => Effect.Effect<RunRecord, AutomationError>;
+  /**
+   * Takes the automation lease. Only its holder may run effects or recover
+   * reservations, so a live run in another process is never declared lost.
+   * `busy` while another owner's lease is unexpired; `takeover` reports
+   * whether a previous owner's lease lapsed or was released.
+   */
+  readonly acquireLease: (owner: string, nowMs: number, ttlMs: number) => Effect.Effect<{ readonly takeover: boolean }, AutomationError>;
+  /** Extends the lease; `stale` once another owner holds it. */
+  readonly renewLease: (owner: string, nowMs: number, ttlMs: number) => Effect.Effect<void, AutomationError>;
+  readonly releaseLease: (owner: string) => Effect.Effect<void, AutomationError>;
 }
 
 export class RunLedger extends Context.Service<RunLedger, RunLedgerShape>()('tracedecay/automation/RunLedger') {}
@@ -52,7 +62,12 @@ const schema = `CREATE TABLE IF NOT EXISTS automation_runs (
   inFlight INTEGER NOT NULL CHECK(inFlight IN (0, 1))
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS automation_runs_one_in_flight ON automation_runs(taskKey) WHERE inFlight = 1;
-CREATE INDEX IF NOT EXISTS automation_runs_task ON automation_runs(taskKey, sequence)`;
+CREATE INDEX IF NOT EXISTS automation_runs_task ON automation_runs(taskKey, sequence);
+CREATE TABLE IF NOT EXISTS automation_lease (
+  name TEXT PRIMARY KEY CHECK(name = 'scheduler'),
+  owner TEXT NOT NULL,
+  expiresAtMs INTEGER NOT NULL
+) STRICT`;
 
 /** Opens the durable run ledger. The file is created on first use with owner-only access. */
 export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(function* (file: string) {
@@ -122,6 +137,22 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
       const record: RunRecord = { ...current, acknowledgedAtMs: nowMs };
       if ((yield* write(record, false, false)) !== 1) return yield* fail('stale');
       return record;
+    })),
+    acquireLease: (owner, nowMs, ttlMs) => transaction(Effect.gen(function* () {
+      const held = yield* sql(() => db.prepare("SELECT owner, expiresAtMs FROM automation_lease WHERE name='scheduler'").get());
+      if (held && held.owner !== owner && (held.expiresAtMs as number) > nowMs) return yield* fail('busy');
+      yield* sql(() => db.prepare(`INSERT INTO automation_lease(name, owner, expiresAtMs) VALUES ('scheduler', ?, ?)
+        ON CONFLICT(name) DO UPDATE SET owner=excluded.owner, expiresAtMs=excluded.expiresAtMs`).run(owner, nowMs + ttlMs));
+      return { takeover: held !== undefined && held.owner !== owner };
+    })),
+    renewLease: (owner, nowMs, ttlMs) => transaction(Effect.gen(function* () {
+      const changed = yield* sql(() => db.prepare("UPDATE automation_lease SET expiresAtMs=? WHERE name='scheduler' AND owner=?")
+        .run(nowMs + ttlMs, owner).changes);
+      if (changed !== 1) return yield* fail('stale');
+    })),
+    releaseLease: owner => transaction(sql(() => {
+      // Expire rather than delete so the next owner knows a previous owner existed.
+      db.prepare("UPDATE automation_lease SET expiresAtMs=0 WHERE name='scheduler' AND owner=?").run(owner);
     })),
   };
   return ledger;
