@@ -213,7 +213,12 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             }
           };
         });
-        window.renderedWalker = () => rendered && !disposed.has(rendered.scene) ? rendered : undefined;
+        window.renderedWalker = (atCurrentPose = false) => {
+          if (!rendered || disposed.has(rendered.scene)) return;
+          if (atCurrentPose && !frame.getObjectByName('actor')?.matrixWorld.elements.every(
+            (value, i) => Object.is(value, rendered.matrix[i]))) return;
+          return rendered;
+        };
         window.hasDoor = key => !!frame?.getObjectByName(key);
         window.renderedGate = key => {
           const building = frame?.getObjectByName(key);
@@ -520,13 +525,13 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await zone('Market square').waitFor();
       }
 
-      async function renderedGate(turnFrom) {
-        const handle = await page.waitForFunction(before => {
-          const pose = window.renderedWalker();
+      async function renderedGate({ turnFrom, atCurrentPose = false } = {}) {
+        const handle = await page.waitForFunction(({ before, atCurrentPose }) => {
+          const pose = window.renderedWalker(atCurrentPose);
           if (!pose || pose.matrix[13] <= 0) return;
           if (before && pose.matrix[8] * before[8] + pose.matrix[10] * before[10] > -0.99) return;
           return pose;
-        }, turnFrom);
+        }, { before: turnFrom, atCurrentPose });
         const pose = await handle.jsonValue();
         await handle.dispose();
         return pose;
@@ -604,7 +609,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           step('ArrowRight', 4);
           step('ArrowDown', 2);
         });
-        const pose = await renderedGate(straight.matrix);
+        const pose = await renderedGate({ turnFrom: straight.matrix });
         const [x, , z] = straight.matrix.slice(12);
         const lateral = (pose.matrix[12] - x) * straight.matrix[10] - (pose.matrix[14] - z) * straight.matrix[8];
         assert.ok(Math.abs(lateral) > 0.15);
@@ -703,7 +708,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           await page.keyboard.up('ArrowUp');
         }
         assert.equal(visits.length, opened, 'holding forward enters the street without switching workspaces');
-        const across = await renderedGate();
+        const across = await renderedGate({ atCurrentPose: true });
         assert.equal(across.scene, departure.scene);
         assert.equal(across.actor, departure.actor);
         assert.notDeepEqual(across.matrix, departure.matrix);
