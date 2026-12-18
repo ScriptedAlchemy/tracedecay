@@ -406,7 +406,7 @@ pub struct OverviewParams {
     limit: Option<i64>,
 }
 
-/// GET /api/plugins/hermes-lcm/overview
+/// GET /api/lcm/overview
 ///
 /// The daemon authority freezes and traverses the canonical temporal result
 /// manifest before this boundary reduces the hydrated records.
@@ -450,7 +450,7 @@ pub struct SearchParams {
     until: String,
 }
 
-/// GET /api/plugins/hermes-lcm/search
+/// GET /api/lcm/search
 pub async fn search(
     State(state): State<DashboardState>,
     RequestControl(control): RequestControl,
@@ -493,7 +493,7 @@ pub struct SessionParams {
     cursor: Option<String>,
 }
 
-/// GET /api/plugins/hermes-lcm/session/{session_id}
+/// GET /api/lcm/session/{session_id}
 pub async fn session(
     State(state): State<DashboardState>,
     RequestControl(control): RequestControl,
@@ -526,7 +526,7 @@ pub struct TimelineParams {
     limit: Option<i64>,
 }
 
-/// GET /api/plugins/hermes-lcm/timeline
+/// GET /api/lcm/timeline
 pub async fn timeline(
     State(state): State<DashboardState>,
     RequestControl(control): RequestControl,

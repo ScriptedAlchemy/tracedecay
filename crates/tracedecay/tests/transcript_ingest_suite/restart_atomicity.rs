@@ -185,30 +185,6 @@ pub(super) async fn open_project_session_db(project: &Path) -> Option<ProjectSes
     })
 }
 
-/// Mounts a second project through `primary`'s daemon registry, the way one
-/// production daemon serves many projects. Two independent runtimes on one
-/// profile cannot coexist: the profile session-relation graph is
-/// single-writer.
-pub(super) async fn open_sibling_project_session_db(
-    primary: &ProjectSessionTestRuntime,
-    project: &Path,
-) -> ProjectSessionTestRuntime {
-    let project_id = read_repository_identity_marker(project)
-        .ok()
-        .flatten()
-        .and_then(|marker| ProjectId::new(marker.project_id).ok())
-        .unwrap_or_else(|| mark_test_project(project));
-    let runtime = primary
-        .runtime
-        .sibling_project(project, project_id.clone())
-        .await
-        .expect("sibling project mount through the shared daemon registry");
-    ProjectSessionTestRuntime {
-        runtime,
-        project_id,
-    }
-}
-
 /// Runs the production user-scope pass for one provider against `runtime`'s
 /// profile store, with `home` as the transcript source profile's user home and
 /// `registered_roots` as the registered projects the user scope excludes.

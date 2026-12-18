@@ -14,7 +14,7 @@ The reviewed implementation reference is [final/README.md](final/README.md). His
 
 - [NAVIGATION.md](../NAVIGATION.md) owns shell, route, scope behavior, and persistent regions.
 - [DESIGN-SYSTEM.md](../DESIGN-SYSTEM.md) owns visual and evidence-grade language; [INTERACTION-STATES.md](../INTERACTION-STATES.md) owns required coverage.
-- `dashboard/src/workspaces/sessions/SessionsPage.tsx` reads typed Hermes LCM overview, timeline, and search routes; `SessionInspector.tsx` owns selected detail.
+- `dashboard/src/workspaces/sessions/SessionsPage.tsx` reads typed LCM overview, timeline, and search routes; `SessionInspector.tsx` owns selected detail.
 - Persisted transcript content, source availability, pagination, truncation, redaction, provider metadata, and Git/work correlations remain independently typed.
 
 ## Canonical semantic-state matrix

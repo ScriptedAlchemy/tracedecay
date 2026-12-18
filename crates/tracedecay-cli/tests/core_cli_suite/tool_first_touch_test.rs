@@ -1,9 +1,9 @@
 //! First-touch creation of the profile store via `tracedecay tool`.
 //!
-//! The generated Hermes plugin anchors fact/memory/transcript tools at the
-//! Hermes home with `--project <home>`. A fresh profile has no `.tracedecay`
-//! there yet, so those tools must create the store on first touch instead of
-//! failing with "run tracedecay init". Code-graph tools keep the strict
+//! A host integration may anchor fact/memory/transcript tools at its own home
+//! with `--project <home>`. A fresh profile has no `.tracedecay` there yet, so
+//! those tools must create the store on first touch instead of failing with
+//! "run tracedecay init". Code-graph tools keep the strict
 //! no-first-touch behaviour, as does any store tool invoked without an
 //! explicit `--project`.
 
@@ -29,7 +29,7 @@ fn fact_store_creates_profile_store_on_first_touch() {
     let cwd = TempDir::new().unwrap();
     let home_path = canonical_temp_path(home.path());
     let cwd_path = canonical_temp_path(cwd.path());
-    let profile = home_path.join(".hermes");
+    let profile = home_path.join(".agent-home");
     std::fs::create_dir_all(&profile).unwrap();
     let _daemon = common::spawn_tracedecay_daemon(&home_path);
 

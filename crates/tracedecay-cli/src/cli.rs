@@ -193,11 +193,6 @@ pub enum Commands {
         /// Write project-local configuration in the current directory
         #[arg(long)]
         local: bool,
-        /// Skip deploying the tracedecay dashboard plugin page into the
-        /// Hermes dashboard (and remove a previously deployed one; only
-        /// used with --agent hermes).
-        #[arg(long)]
-        no_dashboard: bool,
         /// Enable the TraceDecay daemon automation loop (memory curator,
         /// session reflector, skill writer) for the current project
         /// (only used with --agent codex).
@@ -516,9 +511,6 @@ pub(crate) enum HookResponseCommand {
     /// Codex PostCompact hook handler for typed native-payload availability
     #[command(name = "hook-codex-post-compact", hide = true)]
     CodexPostCompact,
-    /// Hermes terminal receipt handler (called by the TraceDecay plugin)
-    #[command(name = "hook-hermes-terminal-receipt", hide = true)]
-    HermesTerminalReceipt,
     /// Kimi Code native Hook V2 event handler.
     #[command(name = "hook-kimi-event", hide = true)]
     KimiEvent,

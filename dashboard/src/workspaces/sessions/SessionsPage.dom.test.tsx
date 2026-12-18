@@ -392,12 +392,12 @@ function stubRoutes() {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://daemon.test');
     const path = url.pathname;
-    if (path.endsWith('/hermes-lcm/timeline')) return jsonResponse(fixtureEnvelope(timelinePayload()));
-    if (path.endsWith('/hermes-lcm/overview')) return jsonResponse(fixtureEnvelope(overviewPayload()));
-    if (path.endsWith('/hermes-lcm/search')) {
+    if (path.endsWith('/lcm/timeline')) return jsonResponse(fixtureEnvelope(timelinePayload()));
+    if (path.endsWith('/lcm/overview')) return jsonResponse(fixtureEnvelope(overviewPayload()));
+    if (path.endsWith('/lcm/search')) {
       return jsonResponse(fixtureEnvelope(searchPayload(url.searchParams.get('q') ?? '')));
     }
-    if (path.includes('/hermes-lcm/session/')) {
+    if (path.includes('/lcm/session/')) {
       const id = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
       return jsonResponse(fixtureEnvelope(sessionPayload(id)));
     }

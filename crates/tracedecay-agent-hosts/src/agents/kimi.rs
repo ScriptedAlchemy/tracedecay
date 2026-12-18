@@ -711,7 +711,6 @@ mod tests {
             home: home.path().to_path_buf(),
             tracedecay_bin: "/new/tracedecay".to_string(),
             project_root: None,
-            dashboard: false,
             serve_args: Default::default(),
         };
 
@@ -861,7 +860,6 @@ mod tests {
             home: home.path().to_path_buf(),
             tracedecay_bin: tracedecay_bin.to_string(),
             project_root: None,
-            dashboard: false,
             serve_args: Default::default(),
         };
         assert_eq!(
@@ -877,7 +875,8 @@ mod tests {
                 &[HostComponentV1::Core],
                 0,
                 tracedecay_bin,
-                crate::agents::TEST_GENERATOR_COMMIT, &crate::agents::serve_args::ServeArgs::default(),)
+                &crate::agents::serve_args::ServeArgs::default(),
+            )
             .unwrap();
         let request = HostComponentSetExecutionRequestV1 {
             lifecycle: HostComponentSetLifecycleRequestV1 {
@@ -885,7 +884,6 @@ mod tests {
                 expected_host: HostKindV1::KimiCode,
                 expected_components: vec![HostComponentV1::Core],
                 explicit_confirmation: true,
-                hermes_profile_bindings: 0,
                 explicit_adoption: false,
             },
             operation_id: [41; 16],
@@ -928,7 +926,6 @@ mod tests {
                 expected_host: HostKindV1::KimiCode,
                 expected_components: vec![HostComponentV1::Core],
                 explicit_confirmation: true,
-                hermes_profile_bindings: 0,
                 explicit_adoption: false,
             },
             operation_id: [42; 16],

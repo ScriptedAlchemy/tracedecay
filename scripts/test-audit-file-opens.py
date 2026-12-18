@@ -232,7 +232,7 @@ class OpenAuditTests(unittest.TestCase):
 
     def test_hostile_provider_overrides_cannot_escape_the_private_home(self):
         keys = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME", "KIRO_HOME",
-                "PI_CODING_AGENT_DIR", "VIBE_HOME", "HERMES_HOME", "USERPROFILE",
+                "PI_CODING_AGENT_DIR", "VIBE_HOME", "USERPROFILE",
                 "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"]
         hostile = {key: "/operator/real-agent-data" for key in keys}
         hostile["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/operator/real-bus"

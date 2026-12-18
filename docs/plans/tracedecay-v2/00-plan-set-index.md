@@ -60,7 +60,7 @@ fallback writable database.
   receipts, and checkpoints with rollback on database or external-payload
   failure;
 - path-independent source identities and mandatory structured sanitization for
-  every supported Claude, Codex, Cursor, Hermes, Kiro, and Cline-family source;
+  every supported Claude, Codex, Cursor, Kiro, and Cline-family source;
 - bounded checksummed host admission, fair replayable-source scheduling, typed
   backpressure, provider-native identity/relations, and executable native host
   fixtures;
@@ -485,7 +485,7 @@ evidence, and one semantic result is projected through Claude Code LSP,
 Cursor desktop native diagnostics without duplicate analyzers, OpenCode's
 custom LSP configuration without starting a second analyzer for the same
 language, or the supported hook/MCP/CLI capability path for Cursor cloud,
-Codex, Hermes, Kiro, Kimi Code, OpenCode, Cline-family, and other admitted
+Codex, Kiro, Kimi Code, OpenCode, Cline-family, and other admitted
 hosts. Producers contribute to the canonical feedback readers without
 changing their transport.
 
@@ -517,8 +517,8 @@ the manual fallback, never Octocrab, `backon`, or `graphql-parser`. Context
 Scout reuses existing provider adapters before admitting `genai`; `genai` must
 delete multiple transports without AWS-LC/Reqwest duplication and pass
 cancellation, schema, and cost fixtures, otherwise the adapters and
-deterministic Scout remain. Hermes configuration uses `yaml-edit`, supported
-hosts use their official SDK/plugin APIs, and all hosts retain the existing
+deterministic Scout remain. Supported hosts use their official SDK/plugin
+APIs, and all hosts retain the existing
 atomic-write/lifecycle kernel; an unproven host API or lossless edit blocks
 mutation and reports typed unavailable instead of falling back to bespoke
 text rewriting.
@@ -750,7 +750,7 @@ retry, review, outcome, and calibration, and returns a non-auto-applied replan.
   integration strategy remain independent: no-Git tasks, unbranched,
   independent, or locally stacked worktrees without PRs, and PR stacks without
   managed worktrees all remain valid.
-- Claude-designated work uses native Claude Code CLI, never Hermes Anthropic.
+- Claude-designated work uses native Claude Code CLI; no other route substitutes.
   Codex app-server is preferred; an explicit policy/configuration-bounded Codex
   CLI fallback is reported rather than hidden.
 - Workflow steps may consume canonical advisory, remote, and Git operations, but do not

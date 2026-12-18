@@ -291,8 +291,8 @@ fn parse_object_invocation_with_stdin(
 ///
 /// - `response_handle_project_root`. LCM response-handle storage root when
 ///   the live project differs from the profile store.
-/// - `cwd`, read client-side by the generated Hermes plugin for project
-///   resolution and may be left in the payload it forwards.
+/// - `cwd`, read client-side by integration layers for project resolution
+///   and may be left in the payload they forward.
 ///
 /// The validation gate skips these so schema-exact integrations keep working;
 /// everything else unknown is a hard error.

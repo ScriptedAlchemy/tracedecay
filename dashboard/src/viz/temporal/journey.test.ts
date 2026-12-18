@@ -1130,7 +1130,7 @@ describe('the Loom fixture', () => {
       hierarchyState: 'loaded',
       selected: {
         laneId: laneIdOf(provider, sessionId),
-        messages: payload<{ messages: LcmMessageV1[] }>(`/api/plugins/hermes-lcm/session/${sessionId}`).messages,
+        messages: payload<{ messages: LcmMessageV1[] }>(`/api/lcm/session/${sessionId}`).messages,
       },
       encounters: [],
     }).relations.filter((relation) => relation.kind === 'spawn');

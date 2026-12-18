@@ -53,15 +53,7 @@ impl ActivityObservedV1 {
             // this session-ingest label dimension.
             "session_ingest" => matches!(
                 detail,
-                "claude"
-                    | "codex"
-                    | "cursor"
-                    | "hermes"
-                    | "kiro"
-                    | "cline"
-                    | "roo-code"
-                    | "kilo"
-                    | "vibe"
+                "claude" | "codex" | "cursor" | "kiro" | "cline" | "roo-code" | "kilo" | "vibe"
             ),
             "code_index" => matches!(detail, "hook_admitted" | "scheduler_reconciled"),
             "tool_call" => matches!(detail, "tracedecay"),

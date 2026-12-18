@@ -361,7 +361,6 @@ fn explicit_agent_config_commands_skip_startup_maintenance() {
     assert!(should_skip_startup_maintenance(&Commands::Install {
         agent: Some("kiro".to_string()),
         local: false,
-        no_dashboard: false,
         automation: false,
         git_hook: false,
         catalog_profile: None,
@@ -585,7 +584,6 @@ fn agent_install_health_check_is_selective() {
     assert!(should_skip_agent_install_check(&Commands::Install {
         agent: Some("cursor".to_string()),
         local: false,
-        no_dashboard: false,
         automation: false,
         git_hook: false,
         catalog_profile: None,
@@ -748,10 +746,6 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
         (
             "hook-codex-post-compact",
             HookResponseCommand::CodexPostCompact,
-        ),
-        (
-            "hook-hermes-terminal-receipt",
-            HookResponseCommand::HermesTerminalReceipt,
         ),
         ("hook-kimi-event", HookResponseCommand::KimiEvent),
         ("hook-opencode-event", HookResponseCommand::OpenCodeEvent),

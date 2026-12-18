@@ -56,7 +56,6 @@ fn every_emitted_result_shape_round_trips_exactly() {
             "hint_outcomes": {"status": "unavailable", "reason": "profile_root_unavailable"},
             "observations_committed": 2,
         }),
-        json!({"action": "hermes_receipt", "status": "awaiting_transcript"}),
         json!({"action": "hook_v2_profile_admit", "status": "exact_duplicate", "disposition": "accepted"}),
         json!({"action": "hook_v2_profile_admit", "status": "unavailable"}),
     ] {

@@ -903,7 +903,6 @@ fn parse_skill_install_target(value: &str) -> std::result::Result<SkillInstallTa
         "opencode" | "open_code" | "open-code" => Ok(SkillInstallTarget::OpenCode),
         "kimi" => Ok(SkillInstallTarget::Kimi),
         "kiro" => Ok(SkillInstallTarget::Kiro),
-        "hermes" => Ok(SkillInstallTarget::Hermes),
         other => Err(format!("unsupported managed skill target '{other}'")),
     }
 }

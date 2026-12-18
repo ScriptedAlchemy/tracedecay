@@ -97,7 +97,6 @@ BUILD_SCRIPT_DATA_EXTRA = {
 # Extra compile-time data (include_str!/include_bytes! outside src/).
 COMPILE_DATA_EXTRA = {
     "tracedecay-agent-hosts": [
-        "//dashboard:hermes_wrapper",
         "//plugin:sources",
         "//plugin/chatgpt-extension:sources",
         "//plugin/cursor-native-extension:sources",

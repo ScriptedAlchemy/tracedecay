@@ -15,8 +15,8 @@ use crate::runtime::source::{
 };
 use crate::runtime::store_port::TranscriptIngestStore;
 use crate::runtime::{
-    SessionProvider, hosts::claude_observation, hosts::cline_like, hosts::hermes, hosts::kimi,
-    hosts::kiro, hosts::opencode, hosts::pi, hosts::vibe,
+    SessionProvider, hosts::claude_observation, hosts::cline_like, hosts::kimi, hosts::kiro,
+    hosts::opencode, hosts::pi, hosts::vibe,
 };
 
 use super::failure::{
@@ -24,7 +24,6 @@ use super::failure::{
     cancelled_provider_outcome, classify_transcript_ingest_failure, claude_catch_up_failure,
     failed_observation_run, warn_transcript_catch_up_failure,
 };
-use super::project_provider::hermes_run_outcome;
 use super::quarantine::SourceSweep;
 use super::scheduler::{read_codex_discovery_frontier, write_codex_discovery_frontier};
 use super::user::{
@@ -146,10 +145,6 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
                 }
                 SessionProvider::Cursor => {
                     let ran = erase_send!(self.run_cursor(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
-                SessionProvider::Hermes => {
-                    let ran = erase_send!(self.run_hermes(), ProviderRunOutcome);
                     UserProviderRunResult::provider(ran.await)
                 }
                 SessionProvider::Claude => {
@@ -331,25 +326,6 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
             )
             .await,
         );
-        sweep.report_into(&mut run);
-        run
-    }
-
-    #[tracing::instrument(name = "sessions.ingest.user.hermes", level = "trace", skip_all)]
-    async fn run_hermes(self) -> ProviderRunOutcome {
-        let mut sweep = SourceSweep::new("hermes", self.codex_discovery);
-        let Some(outcome) = hermes::ingest_user_with_sweep(
-            self.facade,
-            &mut sweep,
-            self.roots,
-            Some(self.max_new_bytes),
-            self.cancellation,
-        )
-        .await
-        else {
-            return ProviderRunOutcome::skipped();
-        };
-        let mut run = hermes_run_outcome(outcome, false);
         sweep.report_into(&mut run);
         run
     }

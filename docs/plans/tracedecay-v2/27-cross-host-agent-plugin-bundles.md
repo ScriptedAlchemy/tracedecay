@@ -3,7 +3,7 @@
 ## Status and existing foundation
 
 The provider-capture delivery established one host-neutral integration manifest, native observation
-adapters for Claude Code, Codex, Cursor, Hermes, and Kiro, explicit
+adapters for Claude Code, Codex, Cursor, and Kiro, explicit
 Cline-family capability evidence, and daemon host admission. The advisory feedback delivery adds the
 verified Kimi Code and OpenCode capabilities and turns that foundation into
 installable, repairable host integrations that deliver the working feedback
@@ -87,7 +87,7 @@ interruption.
      `tool.execute.after`, `session.idle`/`session.status`, and LSP events),
      custom LSP configuration, MCP, custom agents/skills, commands (prompt
      templates), and instruction/rules content;
-   - Cursor cloud, Codex, Hermes, and Kiro use hooks, MCP, or CLI where native
+   - Cursor cloud, Codex, and Kiro use hooks, MCP, or CLI where native
      support exists and otherwise return a typed unavailable result; and
    - each admitted Cline-family host uses an explicitly packaged hook, MCP, or
      CLI route only when checked-in native/version evidence proves it;
@@ -165,15 +165,15 @@ write-capable or indeterminate credential scopes fail before network access.
 
 ### Ship lifecycle operations
 
-- Edit Hermes YAML with `yaml-edit`; use each supported host's official
-  SDK/plugin/registration API where it exists; and route every resulting
+- Use each supported host's official SDK/plugin/registration API where it
+  exists, and route every resulting
   change through existing atomic writes, expected-state checks, and
   lifecycle receipts. This replaces bespoke YAML/string
   patching and host-local write choreography while retaining ownership,
   unrelated configuration, dry run, confirmation,
   interrupted repair, and uninstall semantics.
-- If a host has no proven official mutation API, or `yaml-edit` cannot
-  round-trip the exact supported Hermes document without collateral change,
+- If a host has no proven official mutation API, or a lossless edit of its
+  exact supported document is unproven,
   keep the component unavailable/read-only and emit the typed remediation.
   Do not silently fall back to raw replacement or a second lifecycle engine.
 - Provide callable install, update, repair, and uninstall operations with
@@ -324,7 +324,6 @@ Inadequacy reason codes used below:
 | Antigravity | MANUAL-ONLY (c) | `agy` has `plugin list/install/disable` for the marketplace layer only; MCP servers are configured through the interactive `/mcp` overlay or by editing `mcp_config.json`. No `agy mcp add`/`remove` exists | <https://antigravity.google/docs/mcp>; <https://antigravity.google/docs/cli/plugins> |
 | Vibe | MANUAL-ONLY (c) | `vibe mcp add` is genuinely non-interactive but **remote-transport only** (`--url`, `--transport`, `--header`, `--api-key-*`); it has no `--command`/`--args`, and stdio servers are documented only as a manual `[[mcp_servers]]` entry in `config.toml`. `vibe mcp remove <name>` does exist, so a future stdio `add` flag would make this host adoptable outright | <https://github.com/mistralai/mistral-vibe/blob/main/README.md>; <https://docs.mistral.ai/vibe/code/cli/mcp-servers> |
 | Roo Code | MANUAL-ONLY (a), frozen | the product shut down and its repository was archived read-only on 2026-05-15; no CLI work is ongoing, so no adoption is possible or worth pursuing | <https://kilo.ai/compare/roo-code-shutdown-roomote> |
-| Hermes | N/A | first-party profile-plugin host; its lifecycle is already TraceDecay-native | `agents/hermes.rs` |
 
 Each MANUAL-ONLY verdict is recorded again as a module-level doc comment on the
 host it governs, so the reason travels with the code that would otherwise look
@@ -443,7 +442,7 @@ missing capability named in its reason code ships, for Kilo that means a
   discoverability, task guidance, workspace/artifact instructions, progress
   and cancellation presentation, requested-versus-actual backend/model/effort,
   and explicit unavailable reasons. Claude-designated work requires native
-  Claude Code; Hermes Anthropic cannot substitute. Codex app-server and CLI
+  Claude Code; no other route substitutes. Codex app-server and CLI
   remain distinct and CLI is used only under explicit pinned fallback policy.
 
 ## Safety constraints retained

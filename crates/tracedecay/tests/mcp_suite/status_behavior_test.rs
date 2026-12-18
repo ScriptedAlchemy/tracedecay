@@ -705,8 +705,8 @@ fn empty_host_session_history(passes: u64, codex_parked: u64) -> Value {
     // park behind the profile's discovery scan; its cumulative dispositions
     // must still account for every pass after that scan finishes.
     let provider_units = [
-        "claude", "cline", "codex", "cursor", "hermes", "kilo", "kimi", "kiro", "opencode", "pi",
-        "roo-code", "vibe",
+        "claude", "cline", "codex", "cursor", "kilo", "kimi", "kiro", "opencode", "pi", "roo-code",
+        "vibe",
     ]
     .map(|provider| {
         let parked = if provider == "codex" { codex_parked } else { 0 };

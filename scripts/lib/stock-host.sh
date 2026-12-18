@@ -1,5 +1,5 @@
 # Shared preamble for the stock-host integration scripts
-# (claude/opencode/hermes_stock_integration.sh). Source it, do not execute it:
+# (claude_stock_integration.sh, opencode_stock_integration.sh). Source it, do not execute it:
 #
 #     . "$(dirname "${BASH_SOURCE[0]}")/lib/stock-host.sh"
 #

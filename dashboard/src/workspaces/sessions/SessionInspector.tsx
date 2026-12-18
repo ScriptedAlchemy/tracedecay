@@ -10,7 +10,7 @@
  *                  count the store holds. Read with the index page, so a
  *                  session that is not on the loaded page has no row here and
  *                  says so.
- *   transcript     `GET /api/plugins/hermes-lcm/session/{id}`, the persisted
+ *   transcript     `GET /api/lcm/session/{id}`, the persisted
  *                  turns one server page at a time, the compactor's summary
  *                  nodes, the whole-session counts, and the opaque cursor that
  *                  bounds the page. A message whose body the store does not
@@ -358,7 +358,7 @@ function SessionTranscriptPage({ sessionId }: { sessionId: string }) {
   const [pageRequest, setPageRequest] = useState(0);
   const session = useEnvelope(
     ['lcm', 'session', sessionId, cursor],
-    `/api/plugins/hermes-lcm/session/${encodeURIComponent(sessionId)}?limit=${PAGE_SIZE}${
+    `/api/lcm/session/${encodeURIComponent(sessionId)}?limit=${PAGE_SIZE}${
       cursor == null ? '' : `&cursor=${encodeURIComponent(cursor)}`
     }`,
     LcmSessionPayloadV1Schema,

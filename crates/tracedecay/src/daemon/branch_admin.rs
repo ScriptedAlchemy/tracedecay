@@ -39,7 +39,6 @@ use tracedecay_daemon_service::{
     ProfileHostAdmissionBootstrapOperation, ProfileHostAdmissionBootstrapStatus,
     ProfileHostAdmissionReplayRegistry,
 };
-use tracedecay_mcp::handlers::hook_runtime::replay_projectless_hermes_host_admission;
 #[cfg(unix)]
 use tracedecay_runtime_core::logging::log_daemon_event;
 use tracedecay_session_runtime::StoreOwnerKey;
@@ -673,15 +672,7 @@ impl Default for StoreAdministration {
             retained_project_shutdown_owners: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             project_routes: crate::mcp::project_route::SharedHookProjectRouteCache::default(),
             host_admission_brokers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            profile_host_admission_replay: Arc::new(
-                ProfileHostAdmissionReplayRegistry::with_replay_pass(Arc::new(
-                    |broker, profile_root| {
-                        Box::pin(async move {
-                            replay_projectless_hermes_host_admission(&broker, &profile_root).await
-                        })
-                    },
-                )),
-            ),
+            profile_host_admission_replay: Arc::new(ProfileHostAdmissionReplayRegistry::default()),
             profile_session_refresh_services: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             session_sync_service: Arc::new(
                 tracedecay_session_runtime::session_sync::DaemonSessionSyncService::default(),
@@ -2625,48 +2616,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_replay_uses_installed_hermes_callback_to_commit_receipt() {
-        let temp = tempfile::tempdir().unwrap();
-        let profile_root = temp.path().join("profile");
-        let database_path = tracedecay_sessions::runtime::user_sessions_db_path(&profile_root);
-        let (runtime, _) =
-            tracedecay_host_admission::HostAdmissionRuntime::open_for_database(&database_path)
-                .unwrap();
-        let broker = Arc::new(tracedecay_host_admission::HostAdmissionBroker::new(runtime));
-        let event = serde_json::json!({
-            "agent": "hermes", "event": "turnCompleted",
-            "route": { "session_id": "installed-replay" },
-            "receipt": { "status": "success", "transcript_watermark": "replay-watermark" }
-        });
-        let event = tracedecay_mcp::hook_events::parse_hook_event(Some(&event)).unwrap();
-        let plan = tracedecay_mcp::hook_events::plan_hook_event(&event, &profile_root, None);
-        let payload = tracedecay_mcp::hook_events::encode_durable_hook_event_plan(&plan).unwrap();
-        broker
-            .admit(&event.admission_source(), &payload)
-            .await
-            .unwrap();
-        assert_eq!(broker.pending_count().await, 1);
-
-        let administration = StoreAdministration::default();
-        administration
-            .ensure_user_profile_host_admission_replay(&profile_root, &broker, &database_path)
-            .await;
-        assert!(
-            administration
-                .profile_host_admission_replay
-                .wait_idle(&database_path, Duration::from_secs(5))
-                .await
-        );
-        assert_eq!(broker.pending_count().await, 0);
-        let automation_root =
-            tracedecay_automation_runtime::automation::runner::user_automation_root(&profile_root);
-        let receipts = std::fs::read_to_string(automation_root.join("host_receipts.json")).unwrap();
-        assert!(receipts.contains("installed-replay"), "{receipts}");
-        assert!(receipts.contains("replay-watermark"), "{receipts}");
-        administration.shutdown_host_admission_replay().await;
-    }
-
-    #[tokio::test]
     async fn future_spool_version_reaches_branch_admin_as_typed_reset_without_mutation() {
         let temp = tempfile::tempdir().unwrap();
         let database_path = temp.path().join("future.db");
@@ -2689,6 +2638,39 @@ mod tests {
         );
         assert!(error.project_route_context().is_none());
         assert_eq!(std::fs::read(meta_path).unwrap(), bytes_before);
+    }
+
+    #[tokio::test]
+    async fn default_profile_replay_registry_leaves_pending_record_unprocessed() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile_root = temp.path().join("profile");
+        std::fs::create_dir_all(&profile_root).unwrap();
+        let database_path = tracedecay_sessions::runtime::user_sessions_db_path(&profile_root);
+        let (runtime, _) =
+            tracedecay_host_admission::HostAdmissionRuntime::open_for_database(&database_path)
+                .unwrap();
+        let broker = Arc::new(tracedecay_host_admission::HostAdmissionBroker::new(runtime));
+        let payload = b"historical-hermes-event";
+        broker.admit("hermes:historical", payload).await.unwrap();
+        assert_eq!(broker.pending_count().await, 1);
+
+        let administration = StoreAdministration::default();
+        administration
+            .ensure_user_profile_host_admission_replay(&profile_root, &broker, &database_path)
+            .await;
+
+        assert!(
+            administration
+                .wait_user_profile_host_admission_replay_idle(&database_path, Duration::ZERO)
+                .await
+        );
+        assert_eq!(broker.pending_count().await, 1);
+        assert!(
+            broker
+                .pending_replay_matches(|record| Ok(record == payload))
+                .unwrap()
+        );
+        administration.shutdown_host_admission_replay().await;
     }
 
     #[tokio::test]

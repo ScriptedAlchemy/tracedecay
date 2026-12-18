@@ -1,37 +1,18 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// A plain SQLite read or a verified foreign read. The verified case keeps
-/// the SQLite connection alive through the last cloned handle. Unix must not
-/// retain an additional raw inode pin: closing it releases unrelated locks.
-enum SqliteReadHandle {
-    Plain(rusqlite::Connection),
-    Verified(tracedecay_rusqlite_runtime::VerifiedReader),
-}
+use tracedecay_rusqlite_runtime::VerifiedReader;
 
-impl SqliteReadHandle {
-    fn connection(&self) -> &rusqlite::Connection {
-        match self {
-            Self::Plain(connection) => connection,
-            Self::Verified(reader) => reader.connection(),
-        }
-    }
-}
-
+/// Keep the verified connection alive until the last clone drops. Closing a
+/// separate raw inode pin on Unix would release unrelated SQLite locks.
 #[derive(Clone)]
 pub(crate) struct SqliteReadConn {
-    inner: Arc<Mutex<SqliteReadHandle>>,
+    inner: Arc<Mutex<VerifiedReader>>,
 }
 
 impl SqliteReadConn {
-    pub(crate) fn new(connection: rusqlite::Connection) -> Self {
+    pub(crate) fn new_verified(reader: VerifiedReader) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(SqliteReadHandle::Plain(connection))),
-        }
-    }
-
-    pub(crate) fn new_verified(reader: tracedecay_rusqlite_runtime::VerifiedReader) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(SqliteReadHandle::Verified(reader))),
+            inner: Arc::new(Mutex::new(reader)),
         }
     }
 

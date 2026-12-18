@@ -65,16 +65,16 @@ pub use kiro::hook_kiro_prompt_submit;
 pub use steering::HookWorkspaceStatus;
 pub(crate) use steering::SKILL_MANDATE;
 
-#[cfg(test)]
-use analytics::HOOK_ANALYTICS_FILENAME;
 use analytics::mint_hint_id;
+#[cfg(test)]
+use analytics::{HOOK_ANALYTICS_FILENAME, record_hook_invoked};
 pub use analytics::{
     HookCompletedReadinessDistributions, host_hook_telemetry_contract,
     install_hook_readiness_projection, measure_host_event_payload_bytes,
 };
 use analytics::{
-    HookStdinRefusal, record_hint_analytics, record_hint_emitted, record_hook_invoked,
-    record_hook_invoked_parsed, record_hook_stdin_refused, record_native_hook_invoked_parsed,
+    HookStdinRefusal, record_hint_analytics, record_hint_emitted, record_hook_invoked_parsed,
+    record_hook_stdin_refused, record_native_hook_invoked_parsed,
     record_workspace_status_analytics,
 };
 
@@ -90,8 +90,8 @@ pub fn aggregate_hook_completed_readiness(rows: &[Value]) -> HookCompletedReadin
 /// project's `hook_analytics.jsonl` gained no row, `tracedecay analytics`
 /// reported the host as never having invoked a hook, and that is exactly the
 /// signal a broken install gives. Attribution follows the host's own event name,
-/// read the way the Hermes terminal-receipt handler reads it, so a capture
-/// row is indistinguishable from the response row the same event produces.
+/// so a capture row is indistinguishable from the response row the same event
+/// produces.
 ///
 /// `hook_name` is the event the subcommand itself names. It wins over the
 /// payload's own event name, so an empty, malformed, or nameless payload still
@@ -802,107 +802,6 @@ pub(crate) async fn notify_hook_event_with_telemetry(
     let outcome = (runtime.event_notifier)(&runtime.profile, project_root, event).await;
     telemetry.note_completed_daemon_notification(payload_bytes);
     outcome
-}
-
-#[tracing::instrument(
-    name = "hosts.hooks.hermes_terminal_receipt",
-    level = "trace",
-    skip_all
-)]
-pub async fn hook_hermes_terminal_receipt(runtime: &HookRuntimeV1) -> i32 {
-    let started = Instant::now();
-    let event_json = read_hook_event!(
-        runtime,
-        NativeHostIdentityV1::Hermes,
-        NATIVE_CALLBACK_HOOK_NAME
-    );
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&event_json) else {
-        return 0;
-    };
-    let cwd = parsed
-        .get("cwd")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            parsed.get("route").and_then(|route| {
-                route
-                    .get("cwd")
-                    .or_else(|| route.get("worktree"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-        });
-    let project_root = match cwd {
-        Some(cwd) => {
-            (runtime.project_root_resolver)(&runtime.profile, std::path::Path::new(&cwd)).await
-        }
-        None => None,
-    };
-    let hook_name = parsed
-        .get("hook_event_name")
-        .or_else(|| parsed.get("event"))
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("nativeCallback");
-    let hook_telemetry = record_hook_invoked(
-        runtime,
-        project_root.as_deref(),
-        HostIntegrationIdV1::Hermes,
-        hook_name,
-        &event_json,
-    );
-    let guidance = dispatch::dispatch_for_scope(
-        runtime,
-        NativeHostIdentityV1::Hermes,
-        &event_json,
-        project_root.as_deref(),
-        Some(&hook_telemetry),
-        started,
-    )
-    .await
-    .into_recorded_guidance(&hook_telemetry)
-    .flatten();
-    if guidance.is_none()
-        && let Ok(event) = serde_json::from_value::<DaemonHookEvent>(parsed)
-        && event.agent == "hermes"
-        && matches!(
-            event.event.as_str(),
-            "terminalReceipt" | "turnCompleted" | "turnIngested"
-        )
-        && event.receipt.is_some()
-    {
-        if let Some(project_root) = project_root.as_ref() {
-            notify_hook_event_with_telemetry(runtime, project_root, event, &hook_telemetry).await;
-        } else if let Err(error) = match serde_json::to_value(&event) {
-            Ok(event) => {
-                daemon_hook_action(
-                    runtime,
-                    None,
-                    HookRuntimeSurfaceRequestV1::HermesReceipt { event },
-                    Some(&hook_telemetry),
-                )
-                .await
-            }
-            Err(error) => Err(error.into()),
-        } {
-            tracing::warn!(%error, "user Hermes receipt daemon call failed");
-        }
-    }
-    let output = guidance.map_or_else(
-        || serde_json::json!({}).to_string(),
-        |guidance| serde_json::json!({ "additional_context": guidance }).to_string(),
-    );
-    if !write_hook_output(
-        &runtime.profile,
-        project_root.as_deref(),
-        NativeHostIdentityV1::Hermes,
-        &event_json,
-        &output,
-    )
-    .await
-    {
-        return 1;
-    }
-    0
 }
 
 #[cfg(test)]

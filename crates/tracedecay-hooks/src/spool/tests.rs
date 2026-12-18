@@ -664,19 +664,19 @@ fn checkpoint_stores_a_fixed_width_index_without_envelopes() {
 
     let compact_root = TestDir::new("checkpoint-fixed-compact");
     let large_root = TestDir::new("checkpoint-fixed-large");
-    let compact_config = HookSpoolConfigV1::stock(NativeHostIdentityV1::Hermes);
-    let large_config = HookSpoolConfigV1::stock(NativeHostIdentityV1::Hermes);
+    let compact_config = HookSpoolConfigV1::stock(NativeHostIdentityV1::KimiCode);
+    let large_config = HookSpoolConfigV1::stock(NativeHostIdentityV1::KimiCode);
     let compact = (1..=RECORDS)
         .map(|event| {
             let mut envelope = numbered_envelope(event, 9);
-            envelope.producer = NativeHostIdentityV1::Hermes;
+            envelope.producer = NativeHostIdentityV1::KimiCode;
             envelope
         })
         .collect::<Vec<_>>();
     let large = (1..=RECORDS)
         .map(|event| {
             let mut envelope = lifecycle_envelope(event, 9);
-            envelope.producer = NativeHostIdentityV1::Hermes;
+            envelope.producer = NativeHostIdentityV1::KimiCode;
             envelope
         })
         .collect::<Vec<_>>();

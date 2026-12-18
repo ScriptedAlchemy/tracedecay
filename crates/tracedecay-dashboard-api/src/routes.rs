@@ -81,6 +81,7 @@ pub(super) fn router_with_active_application(
         .route("/api/settings/{*tail}", any(active_api_gateway))
         .route("/api/delivery/{*tail}", any(active_api_gateway))
         .route("/api/explorer/{*tail}", any(active_api_gateway))
+        .route("/api/lcm/{*tail}", any(active_api_gateway))
         .route("/api/loom/{*tail}", any(active_api_gateway))
         // V2 read-model surfaces bound through the active-project gateway,
         // mirroring the project-scoped `/api/projects/{id}/…` gateway path.
@@ -217,14 +218,11 @@ pub(super) fn project_api_router() -> Router<DashboardState> {
             get(automation_run_api::artifact_payload),
         )
         .route("/api/plugins/holographic/oplog", get(memory_api::oplog))
-        // LCM plugin API (mirrors hermes-lcm dashboard/plugin_api.py)
-        .route("/api/plugins/hermes-lcm/overview", get(lcm_api::overview))
-        .route("/api/plugins/hermes-lcm/search", get(lcm_api::search))
-        .route(
-            "/api/plugins/hermes-lcm/session/{session_id}",
-            get(lcm_api::session),
-        )
-        .route("/api/plugins/hermes-lcm/timeline", get(lcm_api::timeline))
+        // LCM session API
+        .route("/api/lcm/overview", get(lcm_api::overview))
+        .route("/api/lcm/search", get(lcm_api::search))
+        .route("/api/lcm/session/{session_id}", get(lcm_api::session))
+        .route("/api/lcm/timeline", get(lcm_api::timeline))
         // Code graph explorer API (project-local nodes / edges / files tables)
         .route("/api/plugins/graph/overview", get(graph_api::overview))
         .route("/api/plugins/graph/search", get(graph_api::search))

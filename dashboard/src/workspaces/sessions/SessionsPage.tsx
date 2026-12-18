@@ -3,15 +3,15 @@
  *
  * Four typed authorities compose the surface and stay separately qualified:
  *
- *   timeline   `GET /api/plugins/hermes-lcm/timeline?bucket=day|hour&limit=N`
+ *   timeline   `GET /api/lcm/timeline?bucket=day|hour&limit=N`
  *             the hero aperture: message volume per UTC bucket with token
  *              provenance, over the most-recent N dated buckets.
  *   index      `GET /api/loom/temporal?limit=rows&offset=…`, the retained
  *              session store's provider-qualified rows, one real page at a
  *              time, with the Git relations recorded against that page.
- *   overview   `GET /api/plugins/hermes-lcm/overview`, the LCM window's own
+ *   overview   `GET /api/lcm/overview`, the LCM window's own
  *              counts, providers, roles and compaction.
- *   search     `GET /api/plugins/hermes-lcm/search?q=…`, full text over the
+ *   search     `GET /api/lcm/search?q=…`, full text over the
  *              persisted transcripts; a hit selects a provider-qualified
  *              session like any index row.
  *
@@ -48,7 +48,7 @@ import {
   type SessionsViewState,
 } from './model.ts';
 
-const LCM = '/api/plugins/hermes-lcm';
+const LCM = '/api/lcm';
 const SEARCH_LIMIT = 50;
 
 export function SessionsPage() {
