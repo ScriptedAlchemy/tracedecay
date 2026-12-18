@@ -98,7 +98,7 @@ describe('SessionsPage index, selection and URL state', () => {
       act(() => { vi.advanceTimersByTime(5000); });
       expect(slider.getAttribute('aria-valuetext')).toContain('70 messages');
       expect(currentSearch()).not.toContain('sessionId');
-      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/hermes-lcm/session/'))).toBe(false);
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/lcm/session/'))).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -499,12 +499,12 @@ function stubRoutes(overrides: Partial<ReturnType<typeof indexPayload>> = {}) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://daemon.test');
     const path = url.pathname;
-    if (path.endsWith('/hermes-lcm/timeline')) return jsonResponse(fixtureEnvelope(timelinePayload()));
-    if (path.endsWith('/hermes-lcm/overview')) return jsonResponse(fixtureEnvelope(overviewPayload()));
-    if (path.endsWith('/hermes-lcm/search')) {
+    if (path.endsWith('/lcm/timeline')) return jsonResponse(fixtureEnvelope(timelinePayload()));
+    if (path.endsWith('/lcm/overview')) return jsonResponse(fixtureEnvelope(overviewPayload()));
+    if (path.endsWith('/lcm/search')) {
       return jsonResponse(fixtureEnvelope(searchPayload(url.searchParams.get('q') ?? '')));
     }
-    if (path.includes('/hermes-lcm/session/')) {
+    if (path.includes('/lcm/session/')) {
       const id = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
       return jsonResponse(fixtureEnvelope(sessionPayload(id)));
     }

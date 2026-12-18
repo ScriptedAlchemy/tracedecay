@@ -54,9 +54,6 @@ fn handle_hook_command_inner(
             HookResponseCommand::CodexPostCompact => {
                 tracedecay_agent_hosts::hooks::hook_codex_post_compact(&runtime).await
             }
-            HookResponseCommand::HermesTerminalReceipt => {
-                tracedecay_agent_hosts::hooks::hook_hermes_terminal_receipt(&runtime).await
-            }
             HookResponseCommand::KimiEvent => {
                 tracedecay_agent_hosts::hooks::hook_kimi_event(&runtime).await
             }

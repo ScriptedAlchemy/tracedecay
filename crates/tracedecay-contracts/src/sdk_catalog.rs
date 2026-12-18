@@ -162,7 +162,6 @@ pub fn application_http_route_path(operation: ApplicationSurfaceOperation) -> St
         | ApplicationSurfaceOperation::AutomationRunArtifactView
         | ApplicationSurfaceOperation::SkillList
         | ApplicationSurfaceOperation::SkillView
-        | ApplicationSurfaceOperation::HermesSkillBridge
         | ApplicationSurfaceOperation::Analytics
         | ApplicationSurfaceOperation::Search
         | ApplicationSurfaceOperation::RunAffectedTests

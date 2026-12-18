@@ -66,7 +66,6 @@ fn global_activate_does_not_create_missing_legacy_steering() {
                 home: home.path().to_path_buf(),
                 tracedecay_bin: "/bin/tracedecay".to_string(),
                 project_root: None,
-                dashboard: false,
                 serve_args: Default::default(),
             },
         )
@@ -256,7 +255,6 @@ fn install_context(home: &Path, tracedecay_bin: &str) -> InstallContext {
         home: home.to_path_buf(),
         tracedecay_bin: tracedecay_bin.to_string(),
         project_root: None,
-        dashboard: false,
         serve_args: Default::default(),
     }
 }
@@ -346,7 +344,6 @@ fn kiro_component_set() -> crate::agents::host_bundle_registry::VerifiedEmbedded
         &[crate::agents::host_bundle::HostComponentV1::ContextMcp],
         0,
         "/bin/tracedecay",
-        crate::agents::TEST_GENERATOR_COMMIT,
         &crate::agents::serve_args::ServeArgs::default(),
     )
     .expect("the embedded Kiro component set must verify")
@@ -362,7 +359,6 @@ fn kiro_component_request(
             expected_host: crate::agents::host_bundle::HostKindV1::Kiro,
             expected_components: vec![crate::agents::host_bundle::HostComponentV1::ContextMcp],
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id,

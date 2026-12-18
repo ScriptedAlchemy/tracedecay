@@ -608,7 +608,7 @@ fn pressure_conversion_keeps_every_override_and_drops_host_content() {
             ignore_message_patterns: Vec::new(),
             expected_current_frontier_store_id: None,
             overrides,
-            summarizer: LcmSummarizerMode::HermesAuxiliary,
+            summarizer: LcmSummarizerMode::Auxiliary,
         }
     );
 }

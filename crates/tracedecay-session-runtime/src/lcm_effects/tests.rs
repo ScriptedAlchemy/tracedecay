@@ -123,7 +123,7 @@ fn provided_summary(summary_text: impl Into<String>) -> LcmSummarizerMode {
 fn daemon_summary_request(provider: &str, session_id: &str) -> LcmCompressionRequest {
     let mut request = compression_request(session_id);
     request.provider = provider.to_string();
-    request.summarizer = LcmSummarizerMode::HermesAuxiliary;
+    request.summarizer = LcmSummarizerMode::Auxiliary;
     request
 }
 
@@ -265,7 +265,7 @@ async fn source_bound_overflow_publishes_only_planned_sources_and_retains_debt()
 
     // The retained lane consumes the deferred work one freshly summarized
     // chunk at a time and must not mark the remaining backlog as current.
-    request.summarizer = LcmSummarizerMode::HermesAuxiliary;
+    request.summarizer = LcmSummarizerMode::Auxiliary;
     let planned = service
         .commit_retained_compression(&request, None, None)
         .await
@@ -1309,9 +1309,7 @@ async fn providers_without_authoritative_summarizers_keep_frontiers_pending() {
     let harness = RegisteredGlobalDbHarness::open("lcm-summary-unavailable").await;
     let db = harness.registered.clone();
     let storage_root = db.db_path().parent().unwrap();
-    for provider in [
-        "claude", "hermes", "kiro", "kimi", "opencode", "cline", "roo", "kilo",
-    ] {
+    for provider in ["claude", "kiro", "kimi", "opencode", "cline", "roo", "kilo"] {
         let session_id = format!("{provider}-session");
         assert!(db.upsert_session(&session(provider, &session_id)).await);
         for ordinal in 1..=8 {

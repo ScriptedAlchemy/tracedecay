@@ -1,4 +1,3 @@
-use serde_json::{Value, json};
 use tracedecay_agent_hosts::agents::context_scout::ContextScoutEvidenceEnvelopeExt;
 use tracedecay_contracts::context_scout::{
     ContextScoutAddressV1, ContextScoutCandidateV1, ContextScoutCategoryV1,
@@ -233,36 +232,4 @@ pub(super) fn hook_v2_envelope_for_test() -> tracedecay_hooks::HookEventEnvelope
             boundary: tracedecay_hooks::HookBoundaryV1::Start,
         },
     }
-}
-
-pub(super) fn hermes_turn_completed_event(session_id: &str, watermark: &str) -> Value {
-    json!({
-        "agent": "hermes",
-        "event": "turnCompleted",
-        "route": { "session_id": session_id },
-        "receipt": {
-            "status": "success",
-            "transcript_watermark": watermark
-        }
-    })
-}
-
-pub(super) fn valid_hermes_terminal_receipt_payload(session_id: &str, watermark: &str) -> Vec<u8> {
-    let plan = crate::hook_events::HookEventPlan::RecordTerminalReceipt {
-        route: Some(tracedecay_hooks::core_events::HookRouteMetadata {
-            session_id: Some(session_id.to_string()),
-            thread_id: None,
-            cwd: None,
-            worktree: None,
-            branch: None,
-        }),
-        receipt: tracedecay_hooks::core_events::HookTerminalReceipt {
-            tool_call_id: None,
-            turn_id: None,
-            status: Some("success".to_string()),
-            duration_ms: Some(1),
-            transcript_watermark: Some(watermark.to_string()),
-        },
-    };
-    crate::hook_events::encode_durable_hook_event_plan(&plan).unwrap()
 }

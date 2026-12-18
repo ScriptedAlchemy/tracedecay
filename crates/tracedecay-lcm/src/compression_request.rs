@@ -1,4 +1,4 @@
-//! JSON bridge contracts used by the generated Hermes context engine.
+//! JSON contracts for LCM compression requests.
 
 use serde_json::Value;
 
@@ -34,7 +34,7 @@ pub enum LcmSummarizerMode {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extraction_result: Option<LcmExtractionResult>,
     },
-    HermesAuxiliary,
+    Auxiliary,
 }
 
 impl LcmSummarizerMode {

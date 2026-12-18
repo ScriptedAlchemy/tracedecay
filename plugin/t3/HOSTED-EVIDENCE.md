@@ -24,7 +24,7 @@ behavior and the data that still needs the standalone adapter.
 | `HookV2FeedbackNoticeDelivery` | The decision panel records an explicit verdict against a cited revision. | No T3 equivalent acknowledges a standalone feedback notification. A verdict is a separate action. |
 | `IngestTranscript` | T3 owns messages, runs and turn items. Summary tasks read ordered sources after completion. | External transcript ingestion and search stay in the session store. The hosted worker does not scan provider homes. |
 | `CodexCompact`, `ClaudeCompact`, `CursorCompact` | A recorded compaction item can supply status and time. Missing or ambiguous evidence leaves the indicator blank. [Provider coverage](#check-provider-compaction-coverage) lists the providers verified so far. | Native pressure signals, compacted text and token accounting cannot be recovered from this indicator. Codex and Cursor have no recorded compaction input yet, so keep their hooks. |
-| `HermesReceipt`, `HookV2ProfileAdmit` | No projectless admission path. Hosted reads require an authorized T3 scope. | Retain the profile's receipt ledger and user memory. |
+| `HookV2ProfileAdmit` | No projectless admission path. Hosted reads require an authorized T3 scope. | Retain the profile's Hook V2 ledger and user memory. |
 | `ResetCounter` | No hosted reset operation. | The standalone project owns the local counter. |
 
 ### Trace a delegated edit through the host

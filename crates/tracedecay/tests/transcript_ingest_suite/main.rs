@@ -1,8 +1,7 @@
 //! Consolidated transcript-ingest integration suite.
 //!
 //! One test binary for every per-agent transcript ingestion source (Claude,
-//! Codex, Cursor, Hermes, Kiro, Cline-like, Vibe) instead of seven separate
-//! binaries: each integration test binary links the full `tracedecay` crate
+//! Codex, Cursor, Kiro, Cline-like, Vibe) instead of separate binaries: each integration test binary links the full `tracedecay` crate
 //! separately, and link time dominates Windows CI.
 
 #![allow(clippy::too_many_lines)]
@@ -23,7 +22,6 @@ mod codex_usage;
 mod cursor;
 mod cursor_composer;
 mod git_correlation;
-mod hermes;
 mod kimi;
 mod kiro;
 mod linked_worktree_sessions;

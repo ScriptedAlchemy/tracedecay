@@ -604,7 +604,7 @@ fn lcm_endpoints_cover_seeded_fts_and_like_fallback() {
         let (status, overview) = get_json(
             &agent,
             &format!(
-                "{}/api/plugins/hermes-lcm/overview?q=vector&limit=20",
+                "{}/api/lcm/overview?q=vector&limit=20",
                 fixture.base_url
             ),
         );
@@ -640,7 +640,7 @@ fn lcm_endpoints_cover_seeded_fts_and_like_fallback() {
         let (status, search) = get_json(
             &agent,
             &format!(
-                "{}/api/plugins/hermes-lcm/search?q=vector&limit=20",
+                "{}/api/lcm/search?q=vector&limit=20",
                 fixture.base_url
             ),
         );
@@ -664,7 +664,7 @@ fn lcm_endpoints_cover_seeded_fts_and_like_fallback() {
         let (status, like_search) = get_json(
             &agent,
             &format!(
-                "{}/api/plugins/hermes-lcm/search?q=!!!&limit=20",
+                "{}/api/lcm/search?q=!!!&limit=20",
                 fixture.base_url
             ),
         );
@@ -686,10 +686,7 @@ fn lcm_endpoints_return_empty_state_when_no_rows_exist() {
 
         let (status, overview) = get_json(
             &agent,
-            &format!(
-                "{}/api/plugins/hermes-lcm/overview?limit=20",
-                fixture.base_url
-            ),
+            &format!("{}/api/lcm/overview?limit=20", fixture.base_url),
         );
         assert_eq!(status, 200);
         assert_eq!(overview["payload"]["exists"], true);
@@ -708,10 +705,7 @@ fn lcm_endpoints_return_empty_state_when_no_rows_exist() {
 
         let (status, search) = get_json(
             &agent,
-            &format!(
-                "{}/api/plugins/hermes-lcm/search?q=vector&limit=20",
-                fixture.base_url
-            ),
+            &format!("{}/api/lcm/search?q=vector&limit=20", fixture.base_url),
         );
         assert_eq!(status, 200);
         assert_eq!(search["payload"]["engine"], "canonical_temporal");
@@ -766,10 +760,7 @@ fn lcm_serves_project_session_store_without_global_override() {
                 .is_some_and(|path| !path.is_empty())
         );
 
-        let (status, overview) = get_json(
-            &agent,
-            &format!("{base_url}/api/plugins/hermes-lcm/overview?limit=20"),
-        );
+        let (status, overview) = get_json(&agent, &format!("{base_url}/api/lcm/overview?limit=20"));
         assert_eq!(status, 200);
         assert_eq!(
             overview["payload"]["storage_scope"], "profile_sharded",
@@ -787,7 +778,7 @@ fn lcm_serves_project_session_store_without_global_override() {
 
         let (status, search) = get_json(
             &agent,
-            &format!("{base_url}/api/plugins/hermes-lcm/search?q=vector&limit=20"),
+            &format!("{base_url}/api/lcm/search?q=vector&limit=20"),
         );
         assert_eq!(status, 200);
         assert_eq!(search["payload"]["storage_scope"], "profile_sharded");
@@ -835,10 +826,7 @@ fn lcm_project_store_wins_over_global_accounting_override() {
         assert_eq!(status, 200);
         assert_eq!(capabilities["lcm_scope"], "profile_sharded");
 
-        let (status, overview) = get_json(
-            &agent,
-            &format!("{base_url}/api/plugins/hermes-lcm/overview?limit=20"),
-        );
+        let (status, overview) = get_json(&agent, &format!("{base_url}/api/lcm/overview?limit=20"));
         assert_eq!(status, 200);
         assert_eq!(
             overview["payload"]["storage_scope"], "profile_sharded",
@@ -913,7 +901,7 @@ fn lcm_large_session_pages_preserve_continuation_and_timeline_counts() {
             .unwrap();
         let agent = http_agent();
         let base = format!(
-            "{}/api/plugins/hermes-lcm/session/{session_id}?limit=100",
+            "{}/api/lcm/session/{session_id}?limit=100",
             fixture.base_url
         );
         let (status, first) = get_json(&agent, &base);
@@ -954,10 +942,7 @@ fn lcm_large_session_pages_preserve_continuation_and_timeline_counts() {
         );
         let (status, timeline) = get_json(
             &agent,
-            &format!(
-                "{}/api/plugins/hermes-lcm/timeline?bucket=day&limit=400",
-                fixture.base_url,
-            ),
+            &format!("{}/api/lcm/timeline?bucket=day&limit=400", fixture.base_url,),
         );
         assert_eq!(status, 200);
         assert!(
@@ -1044,7 +1029,7 @@ fn lcm_session_page_reports_messages_the_temporal_projection_has_not_published()
         let (status, page) = get_json(
             &agent,
             &format!(
-                "{}/api/plugins/hermes-lcm/session/{session_id}?limit=100",
+                "{}/api/lcm/session/{session_id}?limit=100",
                 fixture.base_url
             ),
         );
@@ -1141,7 +1126,7 @@ fn lcm_session_page_reports_a_fully_unpublished_session_instead_of_absent() {
         let (status, page) = get_json(
             &agent,
             &format!(
-                "{}/api/plugins/hermes-lcm/session/{session_id}?limit=100",
+                "{}/api/lcm/session/{session_id}?limit=100",
                 fixture.base_url
             ),
         );

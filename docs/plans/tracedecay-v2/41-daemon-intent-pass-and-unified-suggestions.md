@@ -149,7 +149,6 @@ manufacture confidence values or timestamps.
 | Cursor | sessionStart, afterFileEdit, stop | `additional_context` on sessionStart / postToolUse | decode `postToolUse` -> ToolLifecycle; `beforeSubmitPrompt` cannot inject |
 | Kiro | `userPromptSubmit` | stdout | bounded lookup |
 | Kimi, OpenCode, Pi, Droid | tool / session boundaries | stdout, OpenCode `session.hook("context")` | next-boundary delivery only |
-| Hermes | tool and session boundaries | `additional_context` (plugin consumption unverified) | replace the in-process regex nudge with a daemon lookup |
 
 ## Phases
 
@@ -162,10 +161,10 @@ manufacture confidence values or timestamps.
   delivery-time analytics, journey tests.
 - **P2** Hosts and the prompt hot path: `HookV2GuidanceLookup`, decoder arms
   and `stock_event_support` flips, Claude `UserPromptSubmit` registration,
-  Codex and Cursor routed through dispatch, Hermes lookup.
+  Codex and Cursor routed through dispatch.
 - **P3** Delete the legacy path: `tool_hints.rs` and its evals,
   `hint_delivery.rs`, `deduped_project_hint_with_id`, hook-side hint
-  analytics emission, the Hermes regex nudge; update
+  analytics emission; update
   `.claude/skills/evaluating-hook-hints` and `evals/agent_adoption`.
 
 ## Decisions taken
@@ -180,10 +179,9 @@ manufacture confidence values or timestamps.
    predicates are removed with the legacy hint path rather than retained as
    another intent source.
 4. The escalation re-hint is dropped.
-5. Hermes's in-process nudge is replaced by a daemon lookup.
 
 ## Unverified at design time
 
-Historical-ingestor cadence per provider; Kimi, Droid and Hermes acceptance
+Historical-ingestor cadence per provider; Kimi and Droid acceptance
 of hook stdout / `additional_context`; the LCM provider label for Cursor
 versus `hook_key()`.

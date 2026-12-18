@@ -341,25 +341,13 @@ fn generate_plugin_bundle() {
     }
 }
 
-/// Compiled ChatGPT explorer + Cursor native-extension blobs. Gzip keeps the
-/// ~3.5 MiB of minified JS/HTML out of `.rodata`; installers decode once.
-const GZIP_PLUGIN_ASSETS: &[(&str, &str, &str)] = &[
-    (
-        "CHATGPT_SERVER_MJS",
-        "chatgpt-server.mjs.gz",
-        "chatgpt-extension/embedded/server.mjs",
-    ),
-    (
-        "CHATGPT_APP_HTML",
-        "chatgpt-app.html.gz",
-        "chatgpt-extension/embedded/app.html",
-    ),
-    (
-        "CURSOR_EXTENSION_JS",
-        "cursor-extension.js.gz",
-        "cursor-native-extension/embedded/extension.js",
-    ),
-];
+/// Compiled Cursor native-extension blob. Gzip keeps the minified JS out of
+/// `.rodata`; the installer decodes it once.
+const GZIP_PLUGIN_ASSETS: &[(&str, &str, &str)] = &[(
+    "CURSOR_EXTENSION_JS",
+    "cursor-extension.js.gz",
+    "cursor-native-extension/embedded/extension.js",
+)];
 
 fn append_gzip_plugin_assets(code: &mut String, plugin_root: &Path) {
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");

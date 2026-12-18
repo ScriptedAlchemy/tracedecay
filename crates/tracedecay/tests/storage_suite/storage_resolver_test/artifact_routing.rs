@@ -28,24 +28,19 @@ async fn resolved_project_store_helpers_route_profile_sharded_session_artifacts(
 }
 
 #[tokio::test]
-async fn hermes_profile_like_directory_uses_user_profile_shard() {
+async fn profile_like_directory_uses_user_profile_shard() {
     let dir = TempDir::new().unwrap();
-    let hermes_home = dir.path().join(".hermes");
+    let profile_like = dir.path().join(".profile-like");
     let home = test_home(&dir);
-    fs::create_dir_all(&hermes_home).unwrap();
-    fs::write(
-        hermes_home.join("config.yaml"),
-        "memory:\n  provider: tracedecay\n",
-    )
-    .unwrap();
+    fs::create_dir_all(&profile_like).unwrap();
     let profile = test_profile(&home);
-    let project_id = default_profile_project_id(&hermes_home);
+    let project_id = default_profile_project_id(&profile_like);
 
     let expected = home
         .join(".tracedecay")
         .join(format!("projects/{project_id}/sessions.db"));
     assert_path_eq(
-        resolve_layout(&hermes_home, profile.data_dir())
+        resolve_layout(&profile_like, profile.data_dir())
             .unwrap()
             .sessions_db_path,
         expected,

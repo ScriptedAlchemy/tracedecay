@@ -45,7 +45,6 @@ fn install_droid(home: &Path) -> Result<(), HostBundleError> {
         &[HostComponentV1::ContextMcp],
         0,
         TRACEDECAY_BIN,
-        "0123456789abcdef0123456789abcdef01234567",
         &tracedecay_agent_hosts::agents::serve_args::ServeArgs::default(),
     )
     .unwrap();
@@ -55,7 +54,6 @@ fn install_droid(home: &Path) -> Result<(), HostBundleError> {
             expected_host: HostKindV1::FactoryDroid,
             expected_components: vec![HostComponentV1::ContextMcp],
             explicit_confirmation: true,
-            hermes_profile_bindings: 0,
             explicit_adoption: false,
         },
         operation_id: [7; 16],

@@ -13,7 +13,6 @@ use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1
 use tracedecay_runtime_core::storage::{
     read_repository_identity_marker, write_repository_identity_marker,
 };
-use tracedecay_rusqlite_runtime::open_immutable_reader;
 use tracedecay_sessions::admission::HostAdmissionScope;
 use tracedecay_sessions::observation::ObservationCancellation;
 use tracedecay_sessions::runtime::hosts::claude::ClaudeSource;
@@ -23,7 +22,7 @@ use tracedecay_sessions::runtime::hosts::claude_observation::{
 use tracedecay_sessions::runtime::hosts::cline_like::{
     ClineLikeSource, capture_cline_like_snapshot_observations,
 };
-use tracedecay_sessions::runtime::{hosts::codex, hosts::cursor, hosts::hermes, hosts::kiro};
+use tracedecay_sessions::runtime::{hosts::codex, hosts::cursor, hosts::kiro};
 
 /// Installs the process-wide background CPU authority these benchmarks need.
 ///
@@ -342,7 +341,6 @@ enum ProviderKind {
     Claude,
     Codex,
     Cursor,
-    Hermes,
     Kiro,
     Cline,
     RooCode,
@@ -350,11 +348,10 @@ enum ProviderKind {
 }
 
 impl ProviderKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
-        Self::Hermes,
         Self::Kiro,
         Self::Cline,
         Self::RooCode,
@@ -366,7 +363,6 @@ impl ProviderKind {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Cursor => "cursor",
-            Self::Hermes => "hermes",
             Self::Kiro => "kiro",
             Self::Cline => "cline",
             Self::RooCode => "roo-code",
@@ -422,8 +418,7 @@ impl ProviderFixture {
         fs::create_dir_all(&profile).expect("create provider benchmark profile");
         fs::create_dir_all(&project).expect("create provider benchmark project");
         let project_id = enroll_provider_benchmark_project(&project);
-        let source_path =
-            write_provider_fixture(kind, temp.path(), &home, &project, repetition).await;
+        let source_path = write_provider_fixture(kind, temp.path(), &home, &project, repetition);
         ensure_background_cpu_authority();
         let runtime = if matches!(kind, ProviderKind::Claude) {
             HostAdmissionTestRuntimeV1::profile(&profile)
@@ -482,17 +477,6 @@ impl ProviderFixture {
                             .expect("decode provider JSONL record");
                         count + 1
                     })
-            }
-            ProviderKind::Hermes => {
-                let state_db = self.source_path.join("profiles/benchmark/state.db");
-                let connection = open_immutable_reader(&state_db)
-                    .expect("open immutable Hermes parse-phase fixture database");
-                let count = connection
-                    .query_row("SELECT COUNT(*) FROM messages", (), |row| {
-                        row.get::<_, i64>(0)
-                    })
-                    .expect("count Hermes parse-phase records");
-                usize::try_from(count).expect("Hermes parse-phase count fits usize")
             }
             ProviderKind::Kiro => serde_json::from_slice::<serde_json::Value>(
                 &fs::read(&self.source_path).expect("read Kiro provider fixture"),
@@ -567,21 +551,6 @@ impl ProviderFixture {
                 .await
                 .expect("run Cursor production provider path");
                 stats.messages_upserted
-            }
-            ProviderKind::Hermes => {
-                let stats = tracedecay_sessions::runtime::with_transcript_source_profile(
-                    tracedecay_runtime_core::config::ProfileRoot::under_home(&self.home),
-                    hermes::ingest_for_project_capped_with_admission_and_cancellation(
-                        &self.project,
-                        self.project_id(),
-                        &admission,
-                        None,
-                        &cancellation,
-                    ),
-                )
-                .await
-                .expect("run Hermes production provider path");
-                stats.stats.messages_upserted
             }
             ProviderKind::Kiro => {
                 let source = kiro::KiroSource::with_home(&self.home);
@@ -970,7 +939,7 @@ fn inject_canary(content: &mut serde_json::Value, canary: &str) {
     *text = json!(format!("{original} {canary}"));
 }
 
-async fn write_provider_fixture(
+fn write_provider_fixture(
     kind: ProviderKind,
     root: &Path,
     home: &Path,
@@ -981,7 +950,6 @@ async fn write_provider_fixture(
         ProviderKind::Claude => write_provider_claude(home, repetition),
         ProviderKind::Codex => write_provider_codex(home, project, repetition),
         ProviderKind::Cursor => write_provider_cursor(root, repetition),
-        ProviderKind::Hermes => write_provider_hermes(home, project, repetition).await,
         ProviderKind::Kiro => write_provider_kiro(home, project, repetition),
         ProviderKind::Cline | ProviderKind::RooCode | ProviderKind::Kilo => {
             write_provider_cline_like(kind, home, project, repetition)
@@ -1051,112 +1019,6 @@ fn write_provider_cursor(root: &Path, repetition: usize) -> PathBuf {
         record
     });
     path
-}
-
-async fn write_provider_hermes(home: &Path, project: &Path, repetition: usize) -> PathBuf {
-    let template = native_fixture(
-        "tests/fixtures/provider_normalization/hermes/assistant_tool_call.input.json",
-    );
-    let hermes_home = home.join(".hermes");
-    let profile = hermes_home.join("profiles/benchmark");
-    fs::create_dir_all(&profile).expect("create Hermes provider fixture");
-    let pin = serde_json::to_string(project.to_string_lossy().as_ref())
-        .expect("encode Hermes project pin");
-    fs::write(
-        profile.join("config.yaml"),
-        format!("plugins:\n  tracedecay:\n    project_root: {pin}\n"),
-    )
-    .expect("write Hermes provider config");
-    let state_db = profile.join("state.db");
-    let connection =
-        rusqlite::Connection::open(&state_db).expect("open Hermes provider fixture database");
-    connection
-        .execute(
-            "CREATE TABLE sessions (
-                id TEXT PRIMARY KEY, source TEXT NOT NULL, model TEXT,
-                parent_session_id TEXT, started_at REAL NOT NULL, ended_at REAL,
-                cwd TEXT, title TEXT, input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
-                cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0,
-                reasoning_tokens INTEGER DEFAULT 0, model_config TEXT
-            )",
-            (),
-        )
-        .expect("create Hermes sessions table");
-    connection
-        .execute(
-            "CREATE TABLE messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
-                role TEXT NOT NULL, content TEXT, tool_calls TEXT, tool_name TEXT,
-                timestamp REAL NOT NULL, reasoning TEXT,
-                active INTEGER NOT NULL DEFAULT 1
-            )",
-            (),
-        )
-        .expect("create Hermes messages table");
-    let session_id = format!("benchmark-hermes-session-{repetition}");
-    connection
-        .execute(
-            "INSERT INTO sessions
-             (id, source, model, started_at, cwd, model_config,
-              input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens)
-             VALUES (?1, 'benchmark', ?2, ?3, ?4, '{}', ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![
-                session_id.clone(),
-                template["session_model"]
-                    .as_str()
-                    .expect("Hermes fixture model"),
-                template["timestamp"]
-                    .as_f64()
-                    .expect("Hermes fixture timestamp"),
-                project.to_string_lossy().as_ref(),
-                template["session_input_tokens"]
-                    .as_i64()
-                    .expect("Hermes input tokens"),
-                template["session_output_tokens"]
-                    .as_i64()
-                    .expect("Hermes output tokens"),
-                template["session_cache_read_tokens"]
-                    .as_i64()
-                    .expect("Hermes cache read"),
-                template["session_cache_write_tokens"]
-                    .as_i64()
-                    .expect("Hermes cache write"),
-                template["session_reasoning_tokens"]
-                    .as_i64()
-                    .expect("Hermes reasoning tokens")
-            ],
-        )
-        .expect("insert Hermes session");
-    for index in 0..baseline::PROVIDER_RECORDS_PER_REPETITION {
-        let mut tool_calls = template["tool_calls"].clone();
-        let arguments = tool_calls[0]["function"]["arguments"]
-            .as_str()
-            .expect("Hermes fixture tool arguments");
-        tool_calls[0]["function"]["arguments"] = json!(format!(
-            "{arguments} {}",
-            benchmark_canary(repetition, index)
-        ));
-        connection
-            .execute(
-                "INSERT INTO messages (session_id, role, content, tool_calls, timestamp)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    session_id.clone(),
-                    template["role"].as_str().expect("Hermes fixture role"),
-                    template["content"]
-                        .as_str()
-                        .expect("Hermes fixture content"),
-                    tool_calls.to_string(),
-                    template["timestamp"]
-                        .as_f64()
-                        .expect("Hermes fixture timestamp")
-                        + index as f64
-                ],
-            )
-            .expect("insert Hermes message");
-    }
-    drop(connection);
-    hermes_home
 }
 
 fn write_provider_kiro(home: &Path, project: &Path, repetition: usize) -> PathBuf {

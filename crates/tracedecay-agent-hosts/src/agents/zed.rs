@@ -218,7 +218,7 @@ fn zed_mcp_registration_state(
 /// shared `doctor_check_mcp_registration` treats every other host: only a
 /// present-but-foreign or unparsable registration is an issue. Grading an
 /// absent Zed settings file as a failure made `tracedecay doctor` exit 1 on
-/// every machine without Zed (the stock Hermes integration job included).
+/// every machine without Zed.
 fn doctor_check_registration(
     dc: &mut DoctorCounters,
     config: &Path,
@@ -287,7 +287,6 @@ mod tests {
             home: home.to_path_buf(),
             tracedecay_bin: binary.to_string(),
             project_root: None,
-            dashboard: false,
             serve_args: Default::default(),
         }
     }

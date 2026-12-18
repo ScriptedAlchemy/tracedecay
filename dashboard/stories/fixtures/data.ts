@@ -191,7 +191,7 @@ const SYNTHETIC_REPOS: ReadonlyArray<{
   [
     'rslint', 'vite-rsbuild', 'mold', 'core', 'ai-train', 'browser-linux',
     'cargo-slot', 'ci-runner-orchestrator', 'claude-code', 'codex-cli',
-    'graphology-fork', 'hermes-lcm', 'lynx-stack', 'module-federation',
+    'graphology-fork', 'lcm-bench', 'lynx-stack', 'module-federation',
     'nextjs-app', 'rspack', 'sigma-fork', 'turbo-cache', 'wasm-host',
     'zed-extensions', 'polars-bench', 'sqlite-vfs', 'tokio-probe',
   ].map((name, index) => ({
@@ -282,12 +282,12 @@ const projectTree: ReadonlyArray<Record<string, unknown>> = [
       ],
     },
     {
-      label: 'hermes',
-      git_common_dir: '/fast/projects/hermes/.git',
+      label: 'vector-store',
+      git_common_dir: '/fast/projects/vector-store/.git',
       project_count: 1,
       branches: ['main', 'release/2.4'],
       projects: [
-        { ...projectEntry('hermes', 'hermes', '/fast/projects/hermes', 2 * DAY), kind: 'primary' },
+        { ...projectEntry('vector-store', 'vector-store', '/fast/projects/vector-store', 2 * DAY), kind: 'primary' },
       ],
     },
     ...SYNTHETIC_REPOS.map(syntheticGroup),
@@ -298,13 +298,13 @@ const projectTree: ReadonlyArray<Record<string, unknown>> = [
     // so the fixture has to contain some, or that band never renders under
     // audit and the distinction goes unverified.
     {
-      label: '.hermes',
+      label: '.dotfiles',
       git_common_dir: null,
       project_count: 1,
       branches: [],
       projects: [
         {
-          ...projectEntry('proj_hermes_home', '.hermes', '/home/zack/.hermes', 20 * DAY, {
+          ...projectEntry('proj_dotfiles', '.dotfiles', '/home/zack/.dotfiles', 20 * DAY, {
             stores: 1,
             artifacts: 3,
           }),
@@ -362,7 +362,7 @@ const projectsPayload: Record<string, unknown> = {
   active_project_id: 'tracedecay',
   active_project_root: '/fast/projects/tracedecay',
   summary: {
-    // tracedecay (2 checkouts) + lynx + hermes + the two non-git entries.
+    // tracedecay (2 checkouts) + lynx + vector-store + the two non-git entries.
     project_count: 6 + SYNTHETIC_REPOS.length,
     repo_count: 5 + SYNTHETIC_REPOS.length,
     truncated: false,
@@ -3497,7 +3497,7 @@ const capabilities: Record<string, unknown> = {
 };
 
 /* ==========================================================================
- * /api/plugins/hermes-lcm/session/{id} (lcm_api.rs::session).
+ * /api/lcm/session/{id} (lcm_api.rs::session).
  *
  * The Loom weave's session rows, mirrored from a real daemon response captured
  * on 2026-07-25 (`tracedecay dashboard --port 7341`, profile-sharded store,
@@ -3533,7 +3533,7 @@ const LOOM_TITLES = [
   'Verify QUERY scheduler',
   'Deliver Git primitive runtime',
   'Normalize daemon service logging',
-  'Bound and validate Hermes snapshots',
+  'Bound and validate daemon snapshots',
   'Preserve curated correction provenance',
   'Bind managed test runs to content',
 ] as const;
@@ -3589,7 +3589,7 @@ function loomSessionRows(count = 34): Record<string, unknown>[] {
 }
 
 /* ==========================================================================
- * /api/plugins/hermes-lcm/{overview,timeline} (lcm_api.rs overview / timeline).
+ * /api/lcm/{overview,timeline} (lcm_api.rs overview / timeline).
  *
  * The Sessions workspace's two standing reads, modeled as a MOUNTED temporal
  * retrieval store: wire-true to `LcmOverviewPayloadV1` / `LcmTimelinePayloadV1`
@@ -4615,9 +4615,9 @@ export const FIXTURES: Readonly<Record<string, unknown>> = {
   // LCM standing reads model a MOUNTED temporal-retrieval store, so the
   // Sessions ledger renders populated; search stays explicitly unavailable so
   // the refusal state remains a modeled, reachable surface.
-  '/api/plugins/hermes-lcm/overview': envelope(lcmOverviewPayload()),
-  '/api/plugins/hermes-lcm/timeline': envelope(lcmTimelinePayload()),
-  '/api/plugins/hermes-lcm/search': unavailableEnvelope(
+  '/api/lcm/overview': envelope(lcmOverviewPayload()),
+  '/api/lcm/timeline': envelope(lcmTimelinePayload()),
+  '/api/lcm/search': unavailableEnvelope(
     'lcm_temporal_retrieval_not_mounted',
   ),
   // Graph.
@@ -5435,7 +5435,7 @@ export function lookupFixture(pathname: string, search = ''): unknown {
 
   // `/session/{session_id}`, the Loom thread chain: one transcript answers
   // for every id, which is what a fixture can honestly be.
-  const lcmSession = /^\/api\/plugins\/hermes-lcm\/session\/([^/]+)$/.exec(pathname);
+  const lcmSession = /^\/api\/lcm\/session\/([^/]+)$/.exec(pathname);
   if (lcmSession) return envelope(loomChainPayload(decodeURIComponent(lcmSession[1]!)));
   if (pathname === '/api/plugins/graph/subgraph') {
     const params = new URLSearchParams(search);

@@ -190,7 +190,7 @@ async fn threshold_pressure_summarizes_short_huge_active_context() {
                 fresh_tail_count: Some(64),
                 ..Default::default()
             },
-            summarizer: LcmSummarizerMode::HermesAuxiliary,
+            summarizer: LcmSummarizerMode::Auxiliary,
         })
         .await
         .unwrap();

@@ -18,7 +18,6 @@ pub mod devin;
 pub mod droid;
 pub mod gemini;
 mod git_post_commit_hook;
-pub mod hermes;
 pub mod host_bundle;
 pub mod host_bundle_registry;
 pub(crate) mod host_cli;
@@ -68,7 +67,6 @@ pub use cursor::CursorIntegration;
 pub use devin::DevinIntegration;
 pub use droid::DroidIntegration;
 pub use gemini::GeminiIntegration;
-pub use hermes::HermesIntegration;
 pub use kilo::KiloIntegration;
 pub use kimi::KimiIntegration;
 pub use kiro::KiroIntegration;
@@ -90,9 +88,9 @@ pub use host_config_io::{
 pub(crate) use host_config_io::{
     JsonConfigMutation, collect_regular_files, emptied_text_mutation,
     ensure_project_local_safe_path, ensure_project_local_safe_paths, hook_command,
-    host_home_override, lifecycle_created_container, lifecycle_created_file,
-    note_created_container, root_relative_path, update_json_config_transactionally,
-    update_toml_config_transactionally, with_host_config_creations,
+    host_home_override, lifecycle_created_file, root_relative_path,
+    update_json_config_transactionally, update_toml_config_transactionally,
+    with_host_config_creations,
 };
 #[cfg(test)]
 use host_config_io::{
@@ -407,9 +405,9 @@ pub trait AgentIntegration {
         host_bundle::HostBundleRegistrationStateV1::Missing
     }
 
-    /// Registration state for a concrete lifecycle policy. Most hosts ignore
-    /// install policy; Hermes uses it to distinguish dashboard-enabled and
-    /// dashboard-disabled registrations without weakening doctor readback.
+    /// Registration state for a concrete lifecycle policy: hosts compare the
+    /// installed registration against the requested binary and serve args so
+    /// a relocated binary reads back as repairable rather than current.
     fn host_component_registration_for_lifecycle(
         &self,
         component: host_bundle::HostComponentV1,
@@ -615,11 +613,6 @@ pub struct InstallContext {
     /// Codex update/uninstall can use this as an explicit repo-local plugin
     /// target. Other integrations ignore it.
     pub project_root: Option<PathBuf>,
-    /// Hermes only: deploy the dashboard wrapper plugin page alongside the
-    /// agent plugin (default; `tracedecay install --agent hermes
-    /// --no-dashboard` opts out and removes a previous deploy). Other agents
-    /// ignore this field.
-    pub dashboard: bool,
     /// This agent's resolved MCP launch args; every registration writer
     /// renders `serve` from it.
     pub serve_args: serve_args::ServeArgs,
@@ -661,7 +654,6 @@ pub fn get_integration(id: &str) -> Result<Box<dyn AgentIntegration>> {
         "copilot" => Ok(Box::new(CopilotIntegration)),
         "cursor" => Ok(Box::new(CursorIntegration)),
         "devin" => Ok(Box::new(DevinIntegration)),
-        "hermes" => Ok(Box::new(HermesIntegration)),
         "zed" => Ok(Box::new(ZedIntegration)),
         "cline" => Ok(Box::new(ClineIntegration)),
         "roo-code" => Ok(Box::new(RooCodeIntegration)),
@@ -692,7 +684,6 @@ pub fn all_integrations() -> Vec<Box<dyn AgentIntegration>> {
         Box::new(CopilotIntegration),
         Box::new(CursorIntegration),
         Box::new(DevinIntegration),
-        Box::new(HermesIntegration),
         Box::new(ZedIntegration),
         Box::new(ClineIntegration),
         Box::new(RooCodeIntegration),
@@ -717,7 +708,6 @@ pub fn available_integrations() -> Vec<&'static str> {
         "copilot",
         "cursor",
         "devin",
-        "hermes",
         "zed",
         "cline",
         "roo-code",
@@ -741,7 +731,6 @@ pub fn integration_id_for_host(host: host_bundle::HostKindV1) -> &'static str {
         host_bundle::HostKindV1::Zed => "zed",
         host_bundle::HostKindV1::Antigravity => "antigravity",
         host_bundle::HostKindV1::Vibe => "vibe",
-        host_bundle::HostKindV1::Hermes => "hermes",
         host_bundle::HostKindV1::Kiro => "kiro",
         host_bundle::HostKindV1::ClineFamily => "cline",
         host_bundle::HostKindV1::Cline => "cline",
@@ -756,11 +745,6 @@ pub fn integration_id_for_host(host: host_bundle::HostKindV1) -> &'static str {
         host_bundle::HostKindV1::FactoryDroid => "droid",
     }
 }
-
-/// 40-hex generator-commit fixture for this crate's unit tests. Production
-/// callers pass the registered product runtime's commit SHA instead.
-#[cfg(test)]
-pub(crate) const TEST_GENERATOR_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 struct AgentRegistrationInspector<'a> {
     context: &'a HealthcheckContext,
@@ -799,13 +783,11 @@ impl host_bundle::HostBundleRegistrationInspectorV1 for AgentRegistrationInspect
 pub fn inspect_receipt_backed_host_components(
     context: &HealthcheckContext,
     lifecycle_root: &Path,
-    generator_commit: &str,
 ) -> std::result::Result<host_bundle::HostBundleDoctorReportV1, host_bundle::HostBundleError> {
     host_bundle::inspect_installed_host_bundle_components_at(
         &context.home,
         lifecycle_root,
         &AgentRegistrationInspector { context },
-        generator_commit,
     )
 }
 
@@ -1038,7 +1020,7 @@ mod select_detected_integrations_tests {
                  Install one of them, then run `tracedecay install` again.",
                 home.path().display(),
                 "Antigravity, ChatGPT, Claude Code, Cline, Codex CLI, Cursor, Devin, \
-                 Factory Droid, Gemini CLI, GitHub Copilot, Hermes, Kilo CLI, Kimi CLI, \
+                 Factory Droid, Gemini CLI, GitHub Copilot, Kilo CLI, Kimi CLI, \
                  Kiro, Mistral Vibe, OpenCode, Pi, Roo Code, Zed"
             )
         );

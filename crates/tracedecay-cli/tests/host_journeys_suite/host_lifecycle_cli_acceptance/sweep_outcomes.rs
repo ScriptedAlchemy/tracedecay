@@ -63,6 +63,18 @@ fn tracked_agents(cli: &IsolatedCli) -> String {
     fs::read_to_string(cli.profile.join("config.toml")).unwrap()
 }
 
+#[test]
+fn maintenance_preview_preserves_tracking_for_retired_hosts() {
+    let cli = IsolatedCli::new();
+    fs::create_dir_all(&cli.profile).unwrap();
+    let saved = "installed_agents = [\"hermes\"]\n";
+    fs::write(cli.profile.join("config.toml"), saved).unwrap();
+
+    let output = cli.run(&["update-plugin", "--dry-run"]);
+    assert!(stderr(&output).contains("nothing to update"), "{output:?}");
+    assert_eq!(tracked_agents(&cli), saved);
+}
+
 #[cfg(unix)]
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
@@ -803,19 +815,16 @@ fn chatgpt_stages_an_unverifiable_registration_and_uninstalls_its_bundle() {
         "{install_stderr}"
     );
     // The receipt-owned staged bundle is the operator's install payload.
-    for relative in [
-        "plugin.json",
-        "mcp.json",
-        "README.md",
-        "chatgpt-extension/embedded/server.mjs",
-        "chatgpt-extension/embedded/app.html",
-        "chatgpt-extension/assets/icon.svg",
-    ] {
+    for relative in ["plugin.json", "mcp.json", "README.md", "assets/chatgpt.svg"] {
         assert!(
             staged.join(relative).is_file(),
             "staged bundle missing {relative}"
         );
     }
+    assert!(
+        !staged.join("chatgpt-extension").exists(),
+        "staged bundle carries the removed ChatGPT app"
+    );
     let install_receipt = latest_receipt(&cli, case.host);
     assert_receipt_digests(&cli, &install_receipt);
     assert_seeded_bytes(&cli, &originals);
@@ -828,6 +837,10 @@ fn chatgpt_stages_an_unverifiable_registration_and_uninstalls_its_bundle() {
         serde_json::json!(cli.installed_bin()),
         "{mcp}"
     );
+    // The portable bundle is the ordinary graph-only MCP configuration.
+    let servers = mcp["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["graph"], "{mcp}");
+    assert_eq!(mcp["mcpServers"]["graph"]["args"][0], "serve", "{mcp}");
 
     let update = cli.run(&["update-plugin"]);
     let update_stderr = stderr(&update);

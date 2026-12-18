@@ -3,6 +3,5 @@
 mod errors;
 
 pub use errors::{
-    hook_admission_error, map_claude_observation_ingest_error, map_host_admission_outcome,
-    map_transcript_ingest_error,
+    hook_admission_error, map_claude_observation_ingest_error, map_transcript_ingest_error,
 };

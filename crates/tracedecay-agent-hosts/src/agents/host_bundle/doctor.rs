@@ -163,7 +163,6 @@ pub fn inspect_installed_host_bundle_components_at(
     artifact_root: &Path,
     lifecycle_root: &Path,
     registrations: &impl HostBundleRegistrationInspectorV1,
-    generator_commit: &str,
 ) -> Result<HostBundleDoctorReportV1, HostBundleError> {
     match fs::symlink_metadata(lifecycle_root) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -218,6 +217,14 @@ pub fn inspect_installed_host_bundle_components_at(
                 continue;
             }
         };
+        if receipt_path
+            .file_name()
+            .is_some_and(|name| name == "receipt.hermes.core.v1.json")
+            && serde_json::from_slice::<serde_json::Value>(&bytes)
+                .is_ok_and(|row| row["host"] == "hermes" && row["component"] == "core")
+        {
+            continue;
+        }
         let receipt = match parse_receipt::<HostBundleInstallReceiptV1>(&bytes) {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -285,7 +292,6 @@ pub fn inspect_installed_host_bundle_components_at(
             receipt.host,
             receipt.component,
             0,
-            generator_commit,
             &registrations.serve_args(receipt.host),
         )
         .ok()
@@ -539,7 +545,10 @@ pub(super) fn repair_action(
         return "run `tracedecay install --agent kimi` to refresh the staged bundle, then open Kimi Code and run `/plugins install ~/.tracedecay/host-bundle-stage/kimi/tracedecay`; rerun Doctor to verify registration".to_string();
     }
     if host == HostKindV1::ChatGpt && state != HostBundleComponentDoctorStateV1::Current {
-        return "run `tracedecay install --agent chatgpt` to refresh the staged bundle, then register it inside ChatGPT through its interactive plugin or connector surfaces; ChatGPT keeps no local registry Doctor can verify".to_string();
+        // `reinstall` plans a repair, which also removes receipt-owned files a
+        // newer bundle no longer ships (the retired explorer artifacts); a
+        // plain `install` over an existing receipt would orphan them.
+        return "run `tracedecay reinstall --agent chatgpt` to refresh the staged bundle, then register it inside ChatGPT through its interactive plugin or connector surfaces; ChatGPT keeps no local registry Doctor can verify".to_string();
     }
     let component = component_slug(component);
     let host_descriptor = host.descriptor();

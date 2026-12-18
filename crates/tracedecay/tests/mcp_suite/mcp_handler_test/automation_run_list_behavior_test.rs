@@ -20,7 +20,7 @@ use tracedecay_automation_runtime::automation::run_ledger::{
 use crate::mcp_server_test::support::run_client_connection_with_messages;
 use crate::mcp_server_test::support::{jsonrpc_request, response_with_id};
 use crate::support::{
-    TestEnv, TestTraceDecay, close_test_graph, init_test_project, real_mcp_server, refusal_problem,
+    TestTraceDecay, close_test_graph, init_test_project, real_mcp_server, refusal_problem,
 };
 
 const STARTED_AT: &str = "1782283199";
@@ -28,20 +28,15 @@ const STARTED_AT: &str = "1782283199";
 struct ServedProject {
     run_store: RegisteredAutomationRunStore,
     server: Arc<McpServer>,
-    _env: TestEnv,
 }
 
 async fn serve_project(root: &Path) -> ServedProject {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
-    let (graph, env) = init_test_project(root).await;
+    let graph = init_test_project(root).await;
     let run_store = graph.automation_run_store().unwrap();
     let server = real_mcp_server(graph).await;
-    ServedProject {
-        run_store,
-        server,
-        _env: env,
-    }
+    ServedProject { run_store, server }
 }
 
 async fn list_call(server: &Arc<McpServer>, arguments: Value) -> Value {

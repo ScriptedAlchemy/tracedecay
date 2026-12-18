@@ -752,7 +752,6 @@ fn activation_adds_wildcard_permission_without_replacing_user_settings() {
         home: home.path().to_path_buf(),
         tracedecay_bin: tracedecay_bin.to_string(),
         project_root: None,
-        dashboard: true,
         serve_args: Default::default(),
     };
 
@@ -820,7 +819,6 @@ fn deactivation_removes_the_wildcard_permission_activation_added() {
         home: home.path().to_path_buf(),
         tracedecay_bin: "/bin/tracedecay".to_string(),
         project_root: None,
-        dashboard: true,
         serve_args: Default::default(),
     };
     for original in [

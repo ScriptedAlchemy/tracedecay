@@ -1,17 +1,14 @@
-//! The automation-run, managed-skill, Hermes-inventory and analytics reads
-//! decode their arguments against a typed request over the production MCP
-//! `tools/call` path: an argument outside the request contract is refused
-//! instead of being silently defaulted or ignored, and a valid call still
-//! answers from the real ledger, profile skill store and Hermes install.
+//! The automation-run, managed-skill and analytics reads decode their
+//! arguments against a typed request over the production MCP `tools/call`
+//! path: an argument outside the request contract is refused instead of being
+//! silently defaulted or ignored, and a valid call still answers from the real
+//! ledger and profile skill store.
 
 #![cfg(feature = "test-transport")]
 
-use std::fs;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tracedecay::daemon::ProductionProjectCompositionHarnessV1;
 use tracedecay_automation_runtime::automation::managed_skills::{
     ManagedSkillDraft, ManagedSkillProvenance, ManagedSkillSource, SkillInstallTarget,
     create_managed_skill,
@@ -372,46 +369,6 @@ async fn skill_view_refuses_an_unknown_field() {
         )
         .await,
         "invalid arguments for tracedecay_skill_view: unknown field `include_support`, expected `id` or `include_support_files`",
-    );
-
-    fixture.shutdown().await;
-}
-
-#[tokio::test]
-async fn hermes_skill_bridge_refuses_an_unknown_field() {
-    let fixture = production_composition_fixture().await;
-    let home: PathBuf = ProductionProjectCompositionHarnessV1::transcript_source_home(
-        fixture.harness.isolation_root(),
-    )
-    .expect("composition home");
-    let skill_dir = home.join(".hermes/skills/keeper");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: keeper\ndescription: Keeps the ledger\n---\n\nKeep it.\n",
-    )
-    .unwrap();
-
-    let bridge = call_json(
-        &fixture,
-        "tracedecay_hermes_skill_bridge",
-        json!({"format": "json"}),
-    )
-    .await;
-    assert_eq!(bridge["bridge"]["skill_count"], 1);
-    assert_eq!(bridge["bridge"]["skills"][0]["name"], "keeper");
-    assert_eq!(
-        bridge["bridge"]["skills"][0]["description"],
-        "Keeps the ledger"
-    );
-    assert_invalid_request(
-        &refusal(
-            &fixture,
-            "tracedecay_hermes_skill_bridge",
-            json!({"include_skill_body": true}),
-        )
-        .await,
-        "invalid arguments for tracedecay_hermes_skill_bridge: unknown field `include_skill_body`, expected `include_skill_bodies` or `include_pending_payloads`",
     );
 
     fixture.shutdown().await;
