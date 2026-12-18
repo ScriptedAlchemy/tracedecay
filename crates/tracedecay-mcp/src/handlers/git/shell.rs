@@ -31,15 +31,24 @@ fn resolve_pr_comparison_commit(
     repo: &gix::Repository,
     requested: &str,
 ) -> std::result::Result<gix::ObjectId, String> {
-    if requested == "HEAD" {
-        return repo
-            .rev_parse_single(requested)
-            .map_err(|error| format!("cannot resolve '{requested}': {error}"))?
+    let parse_revision = || {
+        repo.rev_parse_single(requested)
+            .map_err(|error| {
+                let root = repo.workdir().unwrap_or_else(|| repo.git_dir());
+                format!(
+                    "cannot resolve '{requested}' in active repository '{}': {error}. \
+                     Check the ref locally or open a session in the intended checkout and retry.",
+                    root.display()
+                )
+            })?
             .object()
             .map_err(|error| format!("cannot read object for '{requested}': {error}"))?
             .peel_to_commit()
             .map(|commit| commit.id)
-            .map_err(|error| format!("cannot peel '{requested}' to commit: {error}"));
+            .map_err(|error| format!("cannot peel '{requested}' to commit: {error}"))
+    };
+    if requested == "HEAD" {
+        return parse_revision();
     }
     let local = exact_reference_commit(repo, &format!("refs/heads/{requested}"), requested)?;
     let remote =
@@ -68,14 +77,7 @@ fn resolve_pr_comparison_commit(
         }
         (Some(local), _) => Ok(local),
         (_, Some(remote)) => Ok(remote),
-        (None, None) => repo
-            .rev_parse_single(requested)
-            .map_err(|error| format!("cannot resolve '{requested}': {error}"))?
-            .object()
-            .map_err(|error| format!("cannot read object for '{requested}': {error}"))?
-            .peel_to_commit()
-            .map(|commit| commit.id)
-            .map_err(|error| format!("cannot peel '{requested}' to commit: {error}")),
+        (None, None) => parse_revision(),
     }
 }
 

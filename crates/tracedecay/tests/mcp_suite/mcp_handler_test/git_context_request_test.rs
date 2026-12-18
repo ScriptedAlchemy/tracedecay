@@ -12,9 +12,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tracedecay_code_index::graph_projection::CodeGraphReadinessRequirement;
 
+use crate::common::fixture::GitFixture;
 use crate::support::{
-    ProductionCompositionFixture, extract_text, handle_real_server_tool_call,
-    production_composition_fixture_with_sources, refusal_problem, wait_for_current_graph,
+    ProductionCompositionFixture, extract_json, extract_text, handle_real_server_tool_call,
+    production_composition_fixture_with_sources, refusal_problem, seeded_composition,
+    test_temp_dir, wait_for_current_graph,
 };
 
 fn write_probe_sources(project: &Path) {
@@ -164,6 +166,68 @@ async fn git_context_tools_refuse_arguments_outside_their_typed_request() {
     );
 
     fixture.harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn pr_context_resolves_revisions_only_in_the_active_checkout() {
+    let isolation = test_temp_dir();
+    let active = GitFixture::primary(isolation.path().join("active"));
+    write_probe_sources(active.root());
+    active.commit_all("active project");
+    let target = GitFixture::primary(isolation.path().join("target"));
+    fs::write(target.root().join("lib.rs"), "pub fn before() {}\n").unwrap();
+    target.commit_all("target base");
+    let base = target.head_sha();
+    fs::write(target.root().join("lib.rs"), "pub fn after() {}\n").unwrap();
+    target.commit_all("target head");
+    let head = target.head_sha();
+
+    // Both repositories are registered and open, but only the session's checkout may answer.
+    let harness = Box::pin(seeded_composition::open(
+        isolation.path(),
+        [active.root().to_owned(), target.root().to_owned()],
+    ))
+    .await
+    .unwrap();
+    let active_server = harness.server(active.root()).unwrap();
+    let comparison = json!({"base_ref": base, "head_ref": head});
+    for (arguments, missing) in [
+        (comparison.clone(), &head),
+        (
+            json!({"base_ref": base, "head_ref": "HEAD", "view": "symbols"}),
+            &base,
+        ),
+    ] {
+        let result =
+            handle_real_server_tool_call(&active_server, "tracedecay_pr_context", arguments).await;
+        assert_eq!(result["isError"], true, "{result}");
+        let error = &extract_json(&result)["error"];
+        assert_eq!(error["kind"], "git", "{error}");
+        assert_eq!(error["operation"], "diff", "{error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(missing), "{message}");
+        assert!(
+            message.contains(active.root().to_str().unwrap()),
+            "{message}"
+        );
+        assert!(
+            !message.contains(target.root().to_str().unwrap()),
+            "{message}"
+        );
+        assert!(message.contains("open a session"), "{message}");
+    }
+    drop(active_server);
+
+    let target_server = harness.server(target.root()).unwrap();
+    let result =
+        handle_real_server_tool_call(&target_server, "tracedecay_pr_context", comparison).await;
+    let brief = extract_json(&result);
+    assert_eq!(brief["base_oid"], base, "{brief}");
+    assert_eq!(brief["head_oid"], head, "{brief}");
+    assert_eq!(brief["files_changed"], 1, "{brief}");
+    assert_eq!(brief["changes"][0]["file"], "lib.rs", "{brief}");
+    drop(target_server);
+    harness.shutdown().await;
 }
 
 #[tokio::test]
