@@ -15,10 +15,10 @@ import { traceDecayRelease } from './src/release.ts';
 // Server-only companion for an execution host. It sits beside public/ and
 // plugin-artifacts/, never inside public/, and its pin covers these exact bytes.
 export const companionName = 'federation-artifacts.json';
-const maxFileBytes = 64 * 1024 * 1024;
-const maxMetadataBytes = 8 * 1024 * 1024;
+export const maxFileBytes = 64 * 1024 * 1024;
+export const maxMetadataBytes = 8 * 1024 * 1024;
 const maxAddonBytes = 192 * 1024 * 1024;
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const canRefuseLinksAtOpen = constants.O_NOFOLLOW !== undefined;
 
@@ -192,19 +192,21 @@ export function workerResources(release) {
   return [engine, addon];
 }
 
+export async function readWorkerResource(file, resource) {
+  const bytes = await boundedFile(file, maxFileBytes);
+  if (bytes.length !== resource.size || sha256(bytes) !== resource.sha256)
+    throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
+  return bytes;
+}
+
 async function verifyResources(directory, release) {
   const [engine, addon] = workerResources(release);
   const entries = await readdir(directory);
   if (entries.length !== 2 || !entries.includes(engine.path) || !entries.includes(addon.path))
     throw new Error('Unexpected native resource files. Rebuild before packaging.');
-  const read = async resource => {
-    const bytes = await boundedFile(join(directory, resource.path), maxFileBytes);
-    if (bytes.length !== resource.size || sha256(bytes) !== resource.sha256)
-      throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
-    return bytes;
-  };
-  await read(engine);
-  const target = nativeTarget(unpackAddon(await read(addon), addon));
+  await readWorkerResource(join(directory, engine.path), engine);
+  const bytes = await readWorkerResource(join(directory, addon.path), addon);
+  const target = nativeTarget(unpackAddon(bytes, addon));
   for (const resource of [engine, addon]) {
     if (resource.platforms.join() !== target.platform || resource.architectures.join() !== target.architecture)
       throw new Error(`The addon targets ${targetKey(target)}, not its declared resources.`);
@@ -320,12 +322,21 @@ export async function publish(output, produce) {
   }
 }
 
+const selectionFor = release => ({ format: 1, plugins: [{ enabled: true, release }] });
+
+export function decodeRelease(release, mismatch) {
+  const selection = decodeFeaturePluginSelection(selectionFor(release));
+  const decoded = selection.plugins[0].release;
+  if (canonicalArtifactJson(decoded) !== canonicalArtifactJson(release)) throw new Error(mismatch);
+  return decoded;
+}
+
 export async function stageSelection(stage, directory, store, variant) {
   const { release, platform, architecture, inventorySha256 } = variant;
   const environment = {
     T3CODE_PLUGIN_ARTIFACT_STORE: store,
     T3CODE_PLUGIN_ARTIFACT_LOCK: canonicalArtifactJson(stage.pluginArtifactLock(release, inventorySha256)),
-    T3CODE_FEATURE_PLUGINS: canonicalArtifactJson({ format: 1, plugins: [{ enabled: true, release }] }),
+    T3CODE_FEATURE_PLUGINS: canonicalArtifactJson(selectionFor(release)),
   };
   await stage.stageInstalledPluginWebArtifacts(join(directory, 'public'), environment, platform, architecture);
   await stage.stageInstalledPluginStore(join(directory, 'plugin-artifacts'), environment, platform, architecture);
@@ -341,9 +352,7 @@ export async function pinnedVariants({ directory, pin }) {
   if (!bytes.equals(Buffer.from(canonicalArtifactJson(canonical))))
     throw new Error('Companion is not canonical or mixes release identities.');
   for (const { release } of canonical.variants) {
-    const selection = decodeFeaturePluginSelection({ format: 1, plugins: [{ enabled: true, release }] });
-    if (canonicalArtifactJson(selection.plugins[0].release) !== canonicalArtifactJson(release))
-      throw new Error('Unexpected release fields.');
+    decodeRelease(release, 'Unexpected release fields.');
     validateFeatureReleaseCompatibility(release, featureHostCompatibility);
   }
   return canonical.variants.map(variant => ({ ...variant, directory }));

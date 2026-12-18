@@ -3,7 +3,6 @@ import { bundleWorker } from "./bundleWorker.mjs";
 import { featureSdk } from "./sdk.mjs";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -93,7 +92,7 @@ async function stageEngine() {
     await rm(directory, { recursive: true, force: true });
     return { resources: [] };
   }
-  const { addonNapiLevel, hostTarget, nativeTarget, targetKey, readAddon } = await import("./distribution.mjs");
+  const { addonNapiLevel, hostTarget, maxFileBytes, nativeTarget, targetKey, readAddon, sha256 } = await import("./distribution.mjs");
   const host = hostTarget();
   if (values.target !== undefined && values.target !== targetKey(host))
     throw new Error(`Requested ${values.target}, but the build process runs on ${targetKey(host)}.`);
@@ -101,7 +100,7 @@ async function stageEngine() {
     ? path.resolve(packageRoot, "../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node")
     : path.resolve(values.addon);
   const binary = await readAddon(addon);
-  const binarySha256 = createHash("sha256").update(binary).digest("hex");
+  const binarySha256 = sha256(binary);
   if (values.addon !== undefined && binarySha256 !== values["addon-sha256"])
     throw new Error("The prebuilt addon differs from the trusted SHA-256 pin.");
   const target = { ...nativeTarget(binary), minNapi: await addonNapiLevel() };
@@ -127,10 +126,10 @@ verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
     ["engine", "node-worker", "engine.mjs", await bundleWorker()],
     ["addon", "data", "engine.node.gz", gzipSync(binary, { level: 4 })],
   ]) {
-    if (bytes.length > 64 * 1024 * 1024) throw new Error("The addon exceeds the host resource limit.");
+    if (bytes.length > maxFileBytes) throw new Error("The addon exceeds the host resource limit.");
     await writeFile(path.join(directory, name), bytes, { mode: 0o400 });
     resources.push({
-      localId, kind, path: name, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+      localId, kind, path: name, size: bytes.length, sha256: sha256(bytes),
       platforms: [target.platform], architectures: [target.architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
       ...(kind === "node-worker" && { protocol: "query-v1" }),
       ...(kind === "data" && { gzip: { size: binary.length, sha256: binarySha256 } }),

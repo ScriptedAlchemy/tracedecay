@@ -1,13 +1,12 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { access, chmod, constants, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { windowsGit } from './engine.mjs';
-import { addonNapiLevel, boundedFile, nativeTarget, pinnedVariants, readAddon, selectVariant, targetKey, unpackAddon,
-  workerResources }
+import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
+  readWorkerResource, selectVariant, sha256, targetKey, unpackAddon, workerResources }
   from './distribution.mjs';
 
 // A target may be advertised only after its exact inventory ran on a matching
@@ -16,9 +15,6 @@ import { addonNapiLevel, boundedFile, nativeTarget, pinnedVariants, readAddon, s
 export const receiptKind = 'tracedecay-target-qualification';
 export const isolationCheck = 'project-isolation';
 export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query', 'worker-search', isolationCheck]);
-const maxMetadataBytes = 8 * 1024 * 1024;
-const maxFileBytes = 64 * 1024 * 1024;
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const run = promisify(execFile);
 
 // Same rules as hostTarget(), evaluated inside the runtime that will host the worker.
@@ -101,11 +97,11 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const staged = join(work, 'resources');
     await mkdir(staged);
     const declared = {};
-    for (const resource of workerResources(release)) {
+    const resources = workerResources(release);
+    for (const resource of resources) {
       const path = `${inventory.targets.resources}/${resource.path}`;
-      const bytes = await boundedFile(join(installed, 'files', path), maxFileBytes);
-      if (bytes.length !== resource.size || sha256(bytes) !== resource.sha256
-        || inventory.files.find(file => file.path === path)?.sha256 !== resource.sha256)
+      const bytes = await readWorkerResource(join(installed, 'files', path), resource);
+      if (inventory.files.find(file => file.path === path)?.sha256 !== resource.sha256)
         throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
       const addon = resource.localId === 'addon' ? unpackAddon(bytes, resource) : undefined;
       if (addon && targetKey(nativeTarget(addon)) !== targetKey(variant))
@@ -116,7 +112,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     }
     // Both workers share the staged files read-only, as two projects share a host
     // stage. Each has its own repository and home for worker state.
-    const stagedFiles = { 'engine.mjs': declared.engine, 'engine.node': workerResources(release)[1].gzip.sha256 };
+    const stagedFiles = { 'engine.mjs': declared.engine, 'engine.node': resources[1].gzip.sha256 };
     if (!windows) await chmod(staged, 0o500);
     const settlements = await Promise.allSettled(projects.map(async (project, index) => {
       const root = join(work, `project-${index}`);
@@ -145,9 +141,11 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const names = (await readdir(staged)).sort();
     if (names.join() !== Object.keys(stagedFiles).sort().join())
       throw new Error(`A worker changed the shared stage: ${names.join(', ')}`);
-    for (const [name, digest] of Object.entries(stagedFiles))
-      if (sha256(await (name === 'engine.node' ? readAddon : file => boundedFile(file, maxFileBytes))(join(staged, name))) !== digest)
-        throw new Error(`A worker changed the shared ${name}.`);
+    for (const [name, digest] of Object.entries(stagedFiles)) {
+      const path = join(staged, name);
+      const bytes = name === 'engine.node' ? await readAddon(path) : await boundedFile(path, maxFileBytes);
+      if (sha256(bytes) !== digest) throw new Error(`A worker changed the shared ${name}.`);
+    }
     const [first, peer] = results;
     return {
       format: 1, kind: receiptKind, result: 'pass', pluginId: release.pluginId, releaseId: release.releaseId,
