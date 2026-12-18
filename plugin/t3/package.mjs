@@ -3,11 +3,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { featureSdk } from './sdk.mjs';
-import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { decodeFeaturePluginSelection } from '@t3tools/plugin-api/feature-release';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { identity } from './src/schema.ts';
-import { distributionTarget, publish, stageSelection, targetKey, writeCompanion } from './distribution.mjs';
+import { decodeRelease, distributionTarget, publish, stageSelection, targetKey, writeCompanion } from './distribution.mjs';
 
 // Produce a separate distribution. Never replace the operator's installed selection.
 export async function packageRelease(t3, output, { dist = join(import.meta.dirname, 'dist'), expectedTarget } = {}) {
@@ -31,14 +29,13 @@ export async function packageRelease(t3, output, { dist = join(import.meta.dirna
     if (expectedTarget !== undefined && targetKey(target) !== expectedTarget)
       throw new Error(`Expected ${expectedTarget}, but the build targets ${targetKey(target)}.`);
     const { platform, architecture } = target;
-    const { plugins } = decodeFeaturePluginSelection({ format: 1, plugins: [{ enabled: true, release }] });
-    if (canonicalArtifactJson(plugins[0].release) !== canonicalArtifactJson(release))
-      throw new Error('The T3 packaging API does not preserve the release descriptor. Use a compatible T3 checkout.');
+    const decoded = decodeRelease(release,
+      'The T3 packaging API does not preserve the release descriptor. Use a compatible T3 checkout.');
     for (const name of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0']) {
       const root = name === 'LICENSE-APACHE-2.0' ? import.meta.dirname : resolve(import.meta.dirname, '../..');
       await cp(join(root, name), join(files, 'web', name));
     }
-    const prepared = await stage.preparePluginArtifacts({ release: plugins[0].release,
+    const prepared = await stage.preparePluginArtifacts({ release: decoded,
       files, store, targets, platforms: [platform], architectures: [architecture] });
     const variant = { ...target, release: prepared.release, inventorySha256: prepared.lock.plugins[0].inventorySha256 };
     const companion = await publish(output, async directory => {

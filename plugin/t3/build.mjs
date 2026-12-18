@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 import { bundleWorker } from "./bundleWorker.mjs";
 import { featureSdk } from "./sdk.mjs";
-import { createRequire } from "node:module";
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
+
+const execute = promisify(execFile);
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const { values, positionals } = parseArgs({
@@ -51,12 +52,15 @@ async function link(specifier, target) {
     if (error.code !== "ENOENT") throw error;
   }
   if (current?.isSymbolicLink()) {
-    if (path.resolve(path.dirname(link), await readlink(link)) === target) return;
+    const existing = await realpath(link).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (existing === target) return;
     await rm(link);
   } else if (current !== undefined) {
     throw new Error(`Refusing to replace ${link}: not a symlink this script created.`);
   }
-  await symlink(target, link, "dir");
+  await symlink(target, link, process.platform === "win32" ? "junction" : "dir");
 }
 
 async function prepare() {
@@ -88,7 +92,7 @@ async function stageEngine() {
     await rm(directory, { recursive: true, force: true });
     return { resources: [] };
   }
-  const { addonNapiLevel, hostTarget, nativeTarget, targetKey, readAddon } = await import("./distribution.mjs");
+  const { addonNapiLevel, hostTarget, maxFileBytes, nativeTarget, targetKey, readAddon, sha256 } = await import("./distribution.mjs");
   const host = hostTarget();
   if (values.target !== undefined && values.target !== targetKey(host))
     throw new Error(`Requested ${values.target}, but the build process runs on ${targetKey(host)}.`);
@@ -96,19 +100,22 @@ async function stageEngine() {
     ? path.resolve(packageRoot, "../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node")
     : path.resolve(values.addon);
   const binary = await readAddon(addon);
-  const binarySha256 = createHash("sha256").update(binary).digest("hex");
+  const binarySha256 = sha256(binary);
   if (values.addon !== undefined && binarySha256 !== values["addon-sha256"])
     throw new Error("The prebuilt addon differs from the trusted SHA-256 pin.");
   const target = { ...nativeTarget(binary), minNapi: await addonNapiLevel() };
   if (targetKey(target) !== targetKey(host) || !(target.minNapi <= host.napi))
     throw new Error(`Cannot load ${targetKey(target)} Node-API ${target.minNapi} on ${targetKey(host)} Node-API ${host.napi}.`);
-  const { verifyEngineAddon } = await import("./engine.mjs");
-  // Check exactly the bytes we compress even if Bazel replaces its output concurrently.
   const temporary = await mkdtemp(path.join(tmpdir(), "tracedecay-addon-"));
   try {
     const staged = path.join(temporary, "engine.node");
     await writeFile(staged, binary, { flag: "wx", mode: 0o400 });
-    verifyEngineAddon(createRequire(import.meta.url)(staged));
+    // The child releases the DLL before Windows removes the staged copy.
+    await execute(process.execPath, ["--input-type=module", "-e", `
+import { createRequire } from "node:module";
+import { verifyEngineAddon } from ${JSON.stringify(new URL("./engine.mjs", import.meta.url).href)};
+verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
+`, staged], { timeout: 30_000 });
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
@@ -119,10 +126,10 @@ async function stageEngine() {
     ["engine", "node-worker", "engine.mjs", await bundleWorker()],
     ["addon", "data", "engine.node.gz", gzipSync(binary, { level: 4 })],
   ]) {
-    if (bytes.length > 64 * 1024 * 1024) throw new Error("The addon exceeds the host resource limit.");
+    if (bytes.length > maxFileBytes) throw new Error("The addon exceeds the host resource limit.");
     await writeFile(path.join(directory, name), bytes, { mode: 0o400 });
     resources.push({
-      localId, kind, path: name, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+      localId, kind, path: name, size: bytes.length, sha256: sha256(bytes),
       platforms: [target.platform], architectures: [target.architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
       ...(kind === "node-worker" && { protocol: "query-v1" }),
       ...(kind === "data" && { gzip: { size: binary.length, sha256: binarySha256 } }),

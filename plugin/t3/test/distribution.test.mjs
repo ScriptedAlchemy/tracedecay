@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
-import { buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, publish, releaseSnapshot, selectVariant, stagingPrefix, targetKey } from '../distribution.mjs';
+import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
+  nativeTarget, publish, releaseSnapshot, selectVariant, stagingPrefix, supportedTarget, targetKey } from '../distribution.mjs';
 import { packageRelease } from '../package.mjs';
 import { identity } from '../src/schema.ts';
 import { traceDecayRelease } from '../src/release.ts';
@@ -33,6 +33,28 @@ test('a local install promptly refuses a companion that is a named pipe', async 
     return true;
   });
   assert.deepEqual(await readdir(root), [companionName]);
+});
+
+test('bounded reads and build snapshots accept only regular files, keyed by POSIX paths', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tracedecay-bounded-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'file'), 'abc');
+  await symlink('file', join(root, 'link'));
+  await mkdir(join(root, 'directory'));
+  assert.deepEqual(await boundedFile(join(root, 'file'), 3), Buffer.from('abc'));
+  await assert.rejects(boundedFile(join(root, 'file'), 2), /Invalid or oversized/);
+  await assert.rejects(boundedFile(join(root, 'directory'), 3), /Invalid or oversized/);
+  await assert.rejects(boundedFile(join(root, 'link'), 3));
+  await assert.rejects(boundedFile(join(root, 'missing'), 3), { code: 'ENOENT' });
+  const dist = join(root, 'dist');
+  await mkdir(join(dist, 'node/nested'), { recursive: true });
+  await mkdir(join(dist, 'web'));
+  await writeFile(join(dist, 'node/nested/entry.js'), 'abc');
+  await writeFile(join(dist, 'web/mf-stats.json'), '{}');
+  const snapshot = JSON.parse(await buildSnapshot(dist, '{}', { platform: 'win32', architecture: 'x64' }));
+  assert.deepEqual(Object.keys(snapshot.files), ['node/nested/entry.js']);
+  await symlink('nested/entry.js', join(dist, 'node/alias.js'));
+  await assert.rejects(buildSnapshot(dist, '{}', {}));
 });
 
 // A minimal 64-bit little-endian shared object: one load segment, an optional
@@ -80,6 +102,70 @@ function machO(cpu) {
   bytes.writeUInt32LE(6, 12);
   return bytes;
 }
+
+function pe({ machine = 0x8664, characteristics = 0x2022, magic = 0x20b, offset = 0x80, sections = 1, optional = 240 } = {}) {
+  const bytes = Buffer.alloc(offset + 24 + optional + 40);
+  bytes.writeUInt16LE(0x5a4d, 0);
+  bytes.writeUInt32LE(offset, 0x3c);
+  bytes.writeUInt32LE(0x00004550, offset);
+  bytes.writeUInt16LE(machine, offset + 4);
+  bytes.writeUInt16LE(sections, offset + 6);
+  bytes.writeUInt16LE(optional, offset + 20);
+  bytes.writeUInt16LE(characteristics, offset + 22);
+  bytes.writeUInt16LE(magic, offset + 24);
+  return bytes;
+}
+
+test('a Windows x64 DLL is recognised from its PE header and nothing weaker', () => {
+  assert.deepEqual(nativeTarget(pe()), { platform: 'win32', architecture: 'x64' });
+  assert.equal(targetKey(nativeTarget(pe())), 'win32-x64');
+  assert.throws(() => nativeTarget(pe({ machine: 0xaa64 })), /not a supported Windows x64/);
+  assert.throws(() => nativeTarget(pe({ machine: 0x014c })), /not a supported Windows x64/);
+  assert.throws(() => nativeTarget(pe({ characteristics: 0x0022 })), /PE32\+ x64 DLL/);
+  assert.throws(() => nativeTarget(pe({ characteristics: 0x2020 })), /PE32\+ x64 DLL/);
+  assert.throws(() => nativeTarget(pe({ magic: 0x10b })), /PE32\+ x64 DLL/);
+  assert.throws(() => nativeTarget(pe({ sections: 0 })), /PE32\+ x64 DLL/);
+  assert.throws(() => nativeTarget(pe({ optional: 64 })), /PE32\+ x64 DLL/);
+  const outside = pe();
+  outside.writeUInt32LE(outside.length, 0x3c);
+  assert.throws(() => nativeTarget(outside), /Invalid PE header/);
+  assert.throws(() => nativeTarget(pe({ offset: 0x20 })), /Invalid PE header/);
+  const wrongSignature = pe();
+  wrongSignature.writeUInt32LE(0, 0x80);
+  assert.throws(() => nativeTarget(wrongSignature), /Invalid PE header/);
+  assert.throws(() => nativeTarget(pe().subarray(0, 0x80 + 24 + 100)), /Invalid PE header/);
+  assert.throws(() => nativeTarget(pe().subarray(0, 0x80 + 24 + 240)), /Invalid PE header/);
+  assert.throws(() => nativeTarget(pe().subarray(0, 0x80 + 10)), /Invalid PE header/);
+  assert.throws(() => nativeTarget(pe().subarray(0, 0x30)), /not a supported/);
+  assert.throws(() => nativeTarget(Buffer.concat([Buffer.from('MZ'), Buffer.alloc(0x100)])), /Invalid PE header/);
+});
+
+test('one predicate defines the supported targets for host, binary and companion', () => {
+  const ok = [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'arm64', 'glibc'], ['linux', 'x64', 'musl'], ['win32', 'x64']];
+  for (const [platform, architecture, libc] of ok) assert.ok(supportedTarget({ platform, architecture, libc }), targetKey({ platform, architecture, libc }));
+  const bad = [['win32', 'arm64'], ['win32', 'ia32'], ['win32', 'x64', 'glibc'], ['win32', 'x64', 'msvc'], ['darwin', 'x64', 'glibc'],
+    ['linux', 'x64'], ['linux', 'x64', 'other'], ['linux', 'ia32', 'glibc'], ['freebsd', 'x64'], ['constructor', 'x64']];
+  for (const [platform, architecture, libc] of bad) assert.ok(!supportedTarget({ platform, architecture, libc }), targetKey({ platform, architecture, libc }));
+  const original = { platform: Object.getOwnPropertyDescriptor(process, 'platform'), arch: Object.getOwnPropertyDescriptor(process, 'arch') };
+  const pretend = (platform, arch) => {
+    Object.defineProperty(process, 'platform', { ...original.platform, value: platform });
+    Object.defineProperty(process, 'arch', { ...original.arch, value: arch });
+  };
+  try {
+    pretend('win32', 'x64');
+    const host = hostTarget();
+    assert.deepEqual({ ...host, napi: undefined }, { platform: 'win32', architecture: 'x64', napi: undefined });
+    assert.equal(targetKey(host), 'win32-x64');
+    assert.ok('libc' in host === false && host.napi >= 8);
+    pretend('win32', 'arm64');
+    assert.throws(hostTarget, /Unsupported execution host: win32-arm64/);
+    pretend('freebsd', 'x64');
+    assert.throws(hostTarget, /Unsupported execution host: freebsd-x64/);
+  } finally {
+    Object.defineProperty(process, 'platform', original.platform);
+    Object.defineProperty(process, 'arch', original.arch);
+  }
+});
 
 test('native target identity comes from the addon bytes', async () => {
   assert.deepEqual(nativeTarget(machO(0x0100000c)), { platform: 'darwin', architecture: 'arm64' });
@@ -132,6 +218,14 @@ test('a companion holds one release with distinct, explicit targets', () => {
   delete missingExpandedPin[1].gzip;
   assert.throws(() => companionManifest([variant('linux', 'x64', 'glibc', traceDecayRelease('n', 'w', missingExpandedPin))]),
     /expanded addon/);
+  const windows = variant('win32', 'x64');
+  assert.deepEqual(companionManifest([windows, glibc]).variants.map(targetKey), ['linux-x64-glibc', 'win32-x64']);
+  assert.equal(selectVariant([glibc, windows], { platform: 'win32', architecture: 'x64', napi: 8 }), windows);
+  assert.throws(() => companionManifest([variant('win32', 'x64', 'msvc')]), /require libc/);
+  assert.throws(() => companionManifest([variant('win32', 'arm64')]), /Unsupported/);
+  assert.throws(() => companionManifest([windows, variant('win32', 'x64')]), /Duplicate target/);
+  assert.throws(() => companionManifest([variant('win32', 'x64', undefined, traceDecayRelease('n', 'w', resource('linux', 'x64')))]),
+    /resources differ/);
   assert.throws(() => companionManifest([variant('linux', 'x64')]), /require libc/);
   assert.throws(() => companionManifest([variant('darwin', 'arm64', 'glibc')]), /require libc/);
   assert.throws(() => companionManifest([variant('darwin', 'arm64'), variant('darwin', 'arm64')]), /Duplicate target/);
