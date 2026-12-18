@@ -231,8 +231,12 @@ TRACEDECAY_TEST_WEBGL=nvidia T3_ROOT="$T3_ROOT" node --test --test-concurrency=1
 ```
 
 This mode requests ANGLE Vulkan, reports the WebGL renderer and fails if
-Chromium falls back to software. It requires no CUDA toolkit. For the
-installed web build, set `TRACEDECAY_WEB_DIST` and
+Chromium falls back to software. It requires no CUDA toolkit. On macOS,
+set `TRACEDECAY_TEST_WEBGL=metal` to check that Chromium selected Metal
+without forcing the backend. Both checks probe WebGL 2 in the test browser
+before mounting the panel.
+
+For the installed web build, set `TRACEDECAY_WEB_DIST` and
 `TRACEDECAY_INSTALLED_SELECTION` as in the remote canary. Browser results
 do not qualify the native worker.
 

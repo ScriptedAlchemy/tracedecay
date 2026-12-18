@@ -89,21 +89,22 @@ export async function openPanel(t, {
     },
   });
   await builder.build();
-  const nvidia = process.env.TRACEDECAY_TEST_WEBGL === 'nvidia';
-  const args = nvidia
+  const expected = process.env.TRACEDECAY_TEST_WEBGL;
+  if (expected) assert.ok(['nvidia', 'metal'].includes(expected), 'expected nvidia or metal');
+  const args = expected === 'nvidia'
     ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface']
     : ['--enable-gpu', '--enable-unsafe-swiftshader'];
   const browser = await chromium.launch({ headless: true, args });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 460, height: 840 }, ...pageOptions });
-  if (nvidia) {
+  if (expected) {
     const renderer = await page.evaluate(() => {
       const gl = document.createElement('canvas').getContext('webgl2');
       const info = gl?.getExtension('WEBGL_debug_renderer_info');
       return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'WebGL 2 renderer unavailable';
     });
     t.diagnostic(renderer);
-    assert.match(renderer, /NVIDIA/i, 'expected hardware WebGL on NVIDIA');
+    assert.match(renderer, expected === 'nvidia' ? /NVIDIA/i : /Metal/i);
   }
   page.setDefaultTimeout(8000);
   const origin = 'http://127.0.0.1:41273';
