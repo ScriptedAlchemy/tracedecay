@@ -78,13 +78,11 @@ mod tests {
     }
 
     #[test]
-    fn cursor_and_hermes_keep_the_session_as_the_single_source() {
-        for provider in ["cursor", "hermes"] {
-            let source = native_ingest_source_identity(provider, "session-1", None).unwrap();
-            assert_eq!(source.provider().as_str(), provider);
-            assert_eq!(source.session_id().as_str(), "session-1");
-            assert!(source.explicit_source_key().is_none());
-        }
+    fn cursor_keeps_the_session_as_the_single_source() {
+        let source = native_ingest_source_identity("cursor", "session-1", None).unwrap();
+        assert_eq!(source.provider().as_str(), "cursor");
+        assert_eq!(source.session_id().as_str(), "session-1");
+        assert!(source.explicit_source_key().is_none());
     }
 
     #[test]

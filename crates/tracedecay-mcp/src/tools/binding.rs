@@ -170,7 +170,6 @@ fn application_surface_branch_sensitivity(
         | ApplicationSurfaceOperation::AutomationRunArtifactView
         | ApplicationSurfaceOperation::SkillList
         | ApplicationSurfaceOperation::SkillView
-        | ApplicationSurfaceOperation::HermesSkillBridge
         | ApplicationSurfaceOperation::Analytics => BranchSensitivity::Independent,
         // Mixed ApplicationSurface group: git walks, worktree inventory, stack
         // snapshots, code-graph reads, source-file bodies, health, diagnostics,
@@ -1074,7 +1073,6 @@ mod tests {
         ("tracedecay_analytics", BranchSensitivity::Independent),
         ("tracedecay_skill_list", BranchSensitivity::Independent),
         ("tracedecay_skill_view", BranchSensitivity::Independent),
-        ("tracedecay_hermes_skill_bridge", BranchSensitivity::Independent),
         // Retained surface: fact-store, LCM, and session memory. Dispatch
         // renders with `cg.project_root()` only.
         ("tracedecay_fact_store_curate", BranchSensitivity::Independent),

@@ -164,7 +164,7 @@ Journey branches cover:
   lossless TaskId drilldown; and no credentials, prompts, or private source in
   logs and fixtures.
 
-Claude-designated execution uses native Claude Code, not Hermes Anthropic.
+Claude-designated execution uses native Claude Code.
 Codex app-server and policy-eligible CLI fallback remain distinct. Provider
 terminal text, dashboard state, or a successful check cannot synthesize graph
 acceptance, effect success, or an independent outcome.

@@ -64,7 +64,7 @@ const SESSION_JSON_FIELDS: &[&str] = &[
 
 /// Staged message fields stored as same-named `lcm_raw_messages` columns. The
 /// staged `text` and `metadata_json` are the row's body and protected
-/// metadata, which a Hermes row keeps from the Hermes LCM turn authority.
+/// metadata, which a retained row of the retired Hermes provider keeps.
 const MESSAGE_SESSION_JSON_FIELDS: &[&str] = &[
     "session_id",
     "role",
@@ -2516,8 +2516,8 @@ async fn activate_rebuild_messages(
     let text = json_extract_expr(MESSAGE_JSON_COLUMN, "text");
     let metadata = json_extract_expr(MESSAGE_JSON_COLUMN, "metadata_json");
     let location = json_extract_expr(MESSAGE_JSON_COLUMN, "location_path");
-    // A Hermes body belongs to the Hermes LCM turn authority, so an existing
-    // Hermes row takes only the rebuilt session columns.
+    // A retained row of the retired Hermes provider keeps its body and takes
+    // only the rebuilt session columns.
     conn.execute(
         &format!(
             "INSERT INTO lcm_raw_messages (

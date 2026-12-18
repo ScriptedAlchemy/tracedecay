@@ -41,7 +41,7 @@ fn assert_problem(payload: &Value, kind: &str, code: &str, message: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_returns_the_seeded_message_and_refuses_the_wrong_target() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let projection = seed_temporal_lcm_session_message(&cg, SESSION, MESSAGE, BODY, 1).await;
     let store_id = lcm_raw_store_id(&cg, MESSAGE).await;
     let db = open_active_project_session_db(&cg).await;
@@ -281,7 +281,7 @@ async fn lcm_expand_returns_the_seeded_message_and_refuses_the_wrong_target() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_returns_summary_text_and_the_source_body() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let projection = seed_temporal_lcm_session_message(&cg, SESSION, MESSAGE, BODY, 1).await;
     let store_id = lcm_raw_store_id(&cg, MESSAGE).await;
     let db = open_active_project_session_db(&cg).await;

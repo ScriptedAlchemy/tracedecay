@@ -12,7 +12,7 @@ Full documentation: [`docs/memory-evals.md`](../../docs/memory-evals.md).
 | Layer | Driver | Cost | Where it runs |
 | --- | --- | --- | --- |
 | Deterministic | scripted tool-call sequences (no LLM) | free | `bazel test //crates/tracedecay:memory_suite --test_output=errors` |
-| Real-model | Hermes or Cursor Composer (`cursor-agent`) driving the generated tracedecay plugin | model credits | `evals/memory/run_real_model.py`, cost-gated, never in CI |
+| Real-model | Cursor Composer (`cursor-agent`) driving the generated tracedecay plugin | model credits | `evals/memory/run_real_model.py`, cost-gated, never in CI |
 
 The real-model runner requires `--agent-turn` and `--i-understand-model-cost`,
 following mnemon's cost check. If either flag is missing, the runner records a
@@ -28,8 +28,7 @@ python3 evals/memory/run_real_model.py --scenario memory-no-pollution \
 ```
 
 The real-model runner creates a unique temporary user home for each run and
-installs the normal user-level Hermes integration there. It never selects a
-named Hermes profile or uses `HERMES_HOME` as TraceDecay storage.
+installs the normal user-level Cursor integration there.
 Each scenario starts an isolated `tracedecay daemon run` with a private socket
 and waits for it before `init`. The runner reports setup, daemon, agent, and
 cancellation failures as errors. It attempts cleanup on every exit path and

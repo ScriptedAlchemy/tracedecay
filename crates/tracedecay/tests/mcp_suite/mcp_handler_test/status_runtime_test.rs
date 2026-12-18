@@ -31,7 +31,7 @@ fn assert_sealed_graph_statistics_are_unavailable(text: &str) {
 
 #[tokio::test]
 async fn test_status() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let result = handle_tool_call(&cg, "tracedecay_status", json!({}), None)
         .await
         .unwrap();
@@ -57,7 +57,7 @@ async fn test_status() {
 
 #[tokio::test]
 async fn status_includes_verbose_sections_only_when_requested() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let result = handle_tool_call(
         &cg,
         "tracedecay_status",
@@ -82,7 +82,7 @@ async fn status_includes_verbose_sections_only_when_requested() {
 
 #[tokio::test]
 async fn status_can_omit_verbose_branch_diagnostics() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let result = handle_tool_call(
         &cg,
         "tracedecay_status",
@@ -103,7 +103,7 @@ async fn status_can_omit_verbose_branch_diagnostics() {
 #[cfg(feature = "test-transport")]
 #[tokio::test]
 async fn status_reports_daemon_owned_partial_history_catch_up() {
-    let (cg, _env, dir) = setup_empty_project().await;
+    let (cg, dir) = setup_empty_project().await;
     let runtime = open_active_project_session_db(&cg).await;
     let transcript = dir.path().join("claude-backlog.jsonl");
     let file = fs::File::create(&transcript).unwrap();
@@ -150,7 +150,7 @@ async fn status_reports_daemon_owned_partial_history_catch_up() {
 #[cfg(feature = "test-transport")]
 #[tokio::test]
 async fn runtime_exposes_cursor_ingest_health_for_daemon_owned_doctor_checks() {
-    let (cg, _env, dir) = setup_empty_project().await;
+    let (cg, dir) = setup_empty_project().await;
     let runtime = open_active_project_session_db(&cg).await;
     let transcript = dir.path().join("cursor-backlog.jsonl");
     fs::write(&transcript, b"pending cursor transcript").unwrap();
@@ -206,7 +206,7 @@ async fn runtime_exposes_cursor_ingest_health_for_daemon_owned_doctor_checks() {
 
 #[tokio::test]
 async fn test_status_reports_scope_prefix() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let result = handle_tool_call(&cg, "tracedecay_status", json!({}), Some("src/mcp"))
         .await
         .unwrap();
@@ -230,7 +230,7 @@ async fn test_status_reports_scope_prefix() {
 /// never be serialized as a current `sampled` value.
 #[tokio::test]
 async fn test_runtime_snapshot_exposes_process_and_db_signals() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let result = handle_tool_call(&cg, "tracedecay_runtime", json!({}), None)
         .await
         .unwrap();

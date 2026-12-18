@@ -914,7 +914,6 @@ pub fn parse_application_surface_request(
         | ApplicationSurfaceOperation::AutomationRunArtifactView
         | ApplicationSurfaceOperation::SkillList
         | ApplicationSurfaceOperation::SkillView
-        | ApplicationSurfaceOperation::HermesSkillBridge
         | ApplicationSurfaceOperation::Analytics
         | ApplicationSurfaceOperation::Search
         | ApplicationSurfaceOperation::RunAffectedTests

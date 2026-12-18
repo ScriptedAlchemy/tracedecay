@@ -946,7 +946,6 @@ pub(crate) mod test_support {
         projection_failure: Arc<Mutex<Option<(HostAdmissionOutcome, ObservationCancellation)>>>,
         cancel_on_discovery_queue_read: Arc<Mutex<Option<ObservationCancellation>>>,
         session_backfill_page_pause: Arc<Mutex<Option<SessionBackfillPagePause>>>,
-        deterministic_capture_refusal: Arc<Mutex<Option<&'static str>>>,
         session_capture_failure: Arc<Mutex<Option<SessionCaptureFailure>>>,
     }
 
@@ -969,16 +968,6 @@ pub(crate) mod test_support {
 
         pub(crate) fn fail_next_capture(&self) {
             self.store.state().capture_failures_remaining = 1;
-        }
-
-        /// Refuse every capture the way a deterministic content refusal does:
-        /// the same record fails identically on every retry, so callers must
-        /// converge past it rather than re-attempt the source forever.
-        pub(crate) fn refuse_captures_deterministically(&self, reason: &'static str) {
-            *self
-                .deterministic_capture_refusal
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(reason);
         }
 
         /// Fail every capture for `session_id` with `outcome`, the way a store
@@ -1140,13 +1129,6 @@ pub(crate) mod test_support {
             request: CaptureObservationRequest,
         ) -> AdmissionFuture<'a, CaptureObservationOutcome> {
             Box::pin(async move {
-                if let Some(reason) = *self
-                    .deterministic_capture_refusal
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                {
-                    return Err(HostAdmissionOutcome::deterministic_content_refusal(reason));
-                }
                 if let Some(outcome) = self.session_capture_failure(std::iter::once(&request)) {
                     return Err(outcome);
                 }

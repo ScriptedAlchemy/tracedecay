@@ -216,7 +216,7 @@ fn claude_source_identity_names_its_provider() {
 
 #[test]
 fn native_record_identity_is_independent_of_generation_and_ordering_position() {
-    let source = provider_source("hermes", "session.fixture");
+    let source = provider_source("opencode", "session.fixture");
     let native_record_id = ObservationId::new("message.fixture").unwrap();
     let identity = |generation, start, end| {
         ObservationIdentityMaterialV1::for_native_record(
@@ -362,7 +362,7 @@ fn claude_native_identity_binds_source_and_ignores_byte_position() {
 fn canonical_envelope_preserves_typed_facts_without_inventing_relations() {
     let range = ObservationSourceRangeV1::new(4, 5).unwrap();
     let envelope = CanonicalObservationEnvelopeV1::new(
-        ProviderId::new("hermes").unwrap(),
+        ProviderId::new("opencode").unwrap(),
         "message",
         ObservationId::new("message.fixture").unwrap(),
         CanonicalObservationRelationsV1::new(SessionId::new("session.fixture").unwrap())
@@ -385,7 +385,7 @@ fn canonical_envelope_preserves_typed_facts_without_inventing_relations() {
     .unwrap();
 
     envelope.validate().unwrap();
-    assert_eq!(envelope.provider().as_str(), "hermes");
+    assert_eq!(envelope.provider().as_str(), "opencode");
     assert_eq!(envelope.evidence().range(), range);
     assert_eq!(
         envelope.relations().session_id().as_str(),
@@ -402,7 +402,7 @@ fn canonical_envelope_preserves_typed_facts_without_inventing_relations() {
 #[test]
 fn canonical_session_fact_keeps_project_identity_separate_from_native_location() {
     let envelope = CanonicalObservationEnvelopeV1::new(
-        ProviderId::new("hermes").unwrap(),
+        ProviderId::new("opencode").unwrap(),
         "message",
         ObservationId::new("message.session-location").unwrap(),
         CanonicalObservationRelationsV1::new(SessionId::new("session.location").unwrap())

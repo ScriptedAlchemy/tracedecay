@@ -71,11 +71,11 @@ describe('session reads shared across workspaces', () => {
       </>,
     );
     await waitFor(() => {
-      expect(reads('/plugins/hermes-lcm/overview').length).toBeGreaterThan(0);
+      expect(reads('/lcm/overview').length).toBeGreaterThan(0);
       expect(reads('/loom/temporal').length).toBeGreaterThan(1);
-      expect(reads('/hermes-lcm/timeline').length).toBeGreaterThan(0);
+      expect(reads('/lcm/timeline').length).toBeGreaterThan(0);
     });
-    const timeline = reads('/hermes-lcm/timeline');
+    const timeline = reads('/lcm/timeline');
     expect(timeline).toHaveLength(1);
     expect(timeline[0]!.searchParams.get('bucket')).toBe('day');
     expect(timeline[0]!.searchParams.get('limit')).toBe('400');
@@ -94,7 +94,7 @@ describe('session reads shared across workspaces', () => {
     );
     await screen.findByText('read 400');
     await screen.findByText('read 90');
-    expect(reads('/hermes-lcm/timeline').map((url) => url.searchParams.get('limit')).sort()).toEqual([
+    expect(reads('/lcm/timeline').map((url) => url.searchParams.get('limit')).sort()).toEqual([
       '400',
       '90',
     ]);

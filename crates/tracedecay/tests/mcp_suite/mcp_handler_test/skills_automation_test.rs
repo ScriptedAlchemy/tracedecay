@@ -28,7 +28,7 @@ async fn automation_run_artifact_mcp_tool_reads_verified_payload() {
     let project = dir.path().join("repo");
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
-    let (cg, _env) = init_test_project(&project).await;
+    let cg = init_test_project(&project).await;
     let dashboard_root = cg.store_layout().dashboard_root.clone();
     let run_id = "run-mcp-artifact";
     let artifact = write_run_artifact(

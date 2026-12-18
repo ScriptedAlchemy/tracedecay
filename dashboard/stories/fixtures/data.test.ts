@@ -93,8 +93,8 @@ const CONTRACTS: Readonly<Record<string, ZodType<unknown>>> = {
   '/api/settings': DashboardEnvelopeV1Schema(SettingsPayloadV1Schema),
   '/api/plugins/holographic': DashboardEnvelopeV1Schema(MemoryOverviewPayloadV1Schema),
   '/api/plugins/holographic/status': DashboardEnvelopeV1Schema(MemoryStatusPayloadV1Schema),
-  '/api/plugins/hermes-lcm/overview': DashboardEnvelopeV1Schema(LcmOverviewPayloadV1Schema),
-  '/api/plugins/hermes-lcm/timeline': DashboardEnvelopeV1Schema(LcmTimelinePayloadV1Schema),
+  '/api/lcm/overview': DashboardEnvelopeV1Schema(LcmOverviewPayloadV1Schema),
+  '/api/lcm/timeline': DashboardEnvelopeV1Schema(LcmTimelinePayloadV1Schema),
   '/api/plugins/graph/overview': DashboardEnvelopeV1Schema(GraphOverviewPayloadV1Schema),
   '/api/plugins/graph/search': DashboardEnvelopeV1Schema(GraphSearchPayloadV1Schema),
   '/api/plugins/graph/subgraph': DashboardEnvelopeV1Schema(GraphSubgraphPayloadV1Schema),
@@ -161,7 +161,7 @@ const DYNAMIC: ReadonlyArray<{
   },
   {
     label: 'lcm_api::session',
-    pathname: '/api/plugins/hermes-lcm/session/035c8f3c-d4e6-4176-afea-6f52e770501e',
+    pathname: '/api/lcm/session/035c8f3c-d4e6-4176-afea-6f52e770501e',
     schema: DashboardEnvelopeV1Schema(LcmSessionPayloadV1Schema),
   },
   {

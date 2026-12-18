@@ -353,7 +353,7 @@ fn skill_targets_schema(nullable: bool) -> Value {
         "type": if nullable { serde_json::json!(["array", "null"]) } else { serde_json::json!("array") },
         "items": {
             "type": "string",
-            "enum": ["cursor", "codex", "claude", "agents", "opencode", "kimi", "kiro", "hermes"]
+            "enum": ["cursor", "codex", "claude", "agents", "opencode", "kimi", "kiro"]
         }
     })
 }

@@ -625,7 +625,7 @@ where
     }
 
     /// Boxes the whole admission future at this shared chokepoint so every
-    /// caller (the cursor JSONL per-frame loop, composer, Claude, Hermes,
+    /// caller (the cursor JSONL per-frame loop, composer, Claude,
     /// snapshot) inherits a bounded debug poll frame without pinning at the
     /// call site. Keeping this the boxing boundary is what lets the busy
     /// ingest loops drop their per-frame `Box::pin`.

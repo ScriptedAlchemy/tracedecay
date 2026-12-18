@@ -8,7 +8,7 @@ use tracedecay_domain::configuration::{
     ConfigurationMutationSinkV1, ConfigurationRevisionId, ConfigurationSnapshotV1,
     ConfigurationValueV1, ProtectedChange, RuleEffect, SOURCE_BINDINGS_SETTING_KEY,
     ScopeAccessRule, ScopeAccessSubjectV1, ScopeSourceBinding, SettingKey, SourceBindingId,
-    SourceKindV1, UserProfileId, resolve_restrictive_capabilities,
+    SourceKindV1, resolve_restrictive_capabilities,
 };
 use tracedecay_domain::{
     AccessPolicyDigest, ActorId, CapabilityId, LocatorDigest, ProjectId, UtcMicros,
@@ -21,30 +21,6 @@ use tracedecay_domain::test_fixtures::digest;
 fn locator_digest(byte: char) -> LocatorDigest {
     LocatorDigest::new(format!("sha256:{}", byte.to_string().repeat(64)))
         .expect("fixture digest is canonical")
-}
-
-#[test]
-fn projectless_hermes_binding_cannot_be_reused_for_other_source_kinds() {
-    let binding = ScopeSourceBinding::new(
-        id::<SourceBindingId>("binding.hermes"),
-        SourceKindV1::Hermes,
-        locator_digest('a'),
-        AuthorityRef::ProjectlessHermes(id::<UserProfileId>("profile.hermes")),
-    )
-    .expect("Hermes may bind to a user profile");
-    binding.validate().unwrap();
-
-    let invalid = ScopeSourceBinding::new(
-        id::<SourceBindingId>("binding.cursor"),
-        SourceKindV1::Cursor,
-        locator_digest('b'),
-        AuthorityRef::ProjectlessHermes(id::<UserProfileId>("profile.hermes")),
-    );
-    assert_eq!(
-        invalid.unwrap_err().to_string(),
-        "projectless source binding is not canonical",
-        "only projectless Hermes is representable"
-    );
 }
 
 /// A bound source whose id sorts before an existing binding lands in
@@ -105,7 +81,7 @@ fn deny_rules_union_before_allow_rules_intersect() {
     let subject = ScopeAccessSubjectV1 {
         actor: Some(id::<ActorId>("actor.fixture")),
         operation: None,
-        source_kind: Some(SourceKindV1::Hermes),
+        source_kind: Some(SourceKindV1::Codex),
     };
     let allow = ScopeAccessRule::new(
         id::<AccessRuleId>("rule.allow"),
@@ -132,7 +108,7 @@ fn deny_rules_union_before_allow_rules_intersect() {
         &CapabilityResolutionContextV1 {
             actor: id::<ActorId>("actor.fixture"),
             operation: None,
-            source_kind: SourceKindV1::Hermes,
+            source_kind: SourceKindV1::Codex,
             authority,
             evaluated_at: UtcMicros(1),
         },

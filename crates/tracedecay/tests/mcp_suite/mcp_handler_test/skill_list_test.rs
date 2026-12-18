@@ -289,7 +289,7 @@ fn archived_listing() -> Value {
         "summary": "Archived skill summary.",
         "routing_description": "Archived skill summary.",
         "category": "history",
-        "targets": ["hermes"],
+        "targets": ["kimi"],
         "state": "archived",
         "pinned": false,
         "source": "automation_run",
@@ -351,7 +351,7 @@ fn archived_draft() -> ManagedSkillDraft {
         "Archived skill",
         "history",
         "Archived skill body.",
-        vec![SkillInstallTarget::Hermes],
+        vec![SkillInstallTarget::Kimi],
         "run-archived",
         Vec::new(),
     )

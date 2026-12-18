@@ -173,8 +173,7 @@ duplicating business logic.
   adapter capabilities backed by Plan 32. Descriptors name executable and
   protocol version constraints, supported models/reasoning/capabilities,
   structured stream and lifecycle behavior, sandbox/approval/environment
-  requirements, and supported terminal outcomes. Hermes Anthropic is not a
-  Claude Code execution capability. An app-server descriptor never aliases the
+  requirements, and supported terminal outcomes. An app-server descriptor never aliases the
   CLI descriptor, and fallback eligibility never means automatic fallback.
   Catalog IDs are internal work-capability identity and do not freeze
   public SDK operation names.

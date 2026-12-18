@@ -430,7 +430,6 @@ mod tests {
             "hook-codex-user-prompt-submit",
             "hook-codex-post-tool-use",
             "hook-codex-post-compact",
-            "hook-hermes-terminal-receipt",
             "hook-kimi-event",
             "hook-opencode-event",
             "hook-opencode-tool-after",

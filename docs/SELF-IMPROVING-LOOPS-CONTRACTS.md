@@ -12,7 +12,6 @@ contracts support other delegated or CLI hosts.
 | --- | --- | --- | --- |
 | Cursor | Config, ledgers, curation validation, managed skill storage, telemetry sidecars, native overlay export | Native host loading and any host-local transcript signals | Policy-valid managed `SKILL.md` packages under the generated plugin overlay |
 | Codex | Config, ledgers, curation validation, managed skill storage, telemetry sidecars, native overlay export, shareable plugin artifact generation | Native plugin discovery, app-server execution when selected as backend | Policy-valid managed `SKILL.md` packages under the Codex plugin overlay or plugin artifact |
-| Hermes | Config, ledgers, curation validation, managed-skill storage, scheduler/export, telemetry | Hermes profile skills and host execution | Policy-valid skills exported through the CLI/dashboard lifecycle; Hermes-owned profile skills remain host-owned |
 | Claude Code | Config, ledgers, curation validation, managed-skill storage, scheduler/export, telemetry | Prompt-file loading and host-local execution | Policy-valid `SKILL.md` files and prompt index exported by the CLI/dashboard lifecycle |
 | OpenCode | Config, ledgers, curation validation, managed-skill storage, scheduler/export, telemetry | Prompt-file loading and host-local execution | Policy-valid `SKILL.md` files and prompt index exported by the CLI/dashboard lifecycle |
 | Kimi | Config, ledgers, curation validation, managed-skill storage, scheduler/export, telemetry | Prompt-file loading and host-local execution | Policy-valid `SKILL.md` files and prompt index exported by the CLI/dashboard lifecycle |
@@ -31,8 +30,6 @@ active `SKILL.md` and prompt index. Hosts load those exported files; no
 read-through compatibility route remains.
 
 ## Cadence and automation defaults
-
-Hermes is the reference behavior for self-improvement cadence, but TraceDecay owns its own scheduler in standalone mode. Hermes memory review and skill review are turn/iteration nudges: memory defaults to every 10 user turns when memory is enabled, skill review defaults to every 10 tool-calling iterations, and both run as a whitelisted background review fork after the foreground response. Hermes skill-library curator is separate: it runs after `curator.interval_hours` elapses, defaults to 168 hours, requires the idle gate (`curator.min_idle_hours`, default 2 hours), seeds the first run instead of mutating immediately, snapshots before real runs, and archives rather than deletes.
 
 TraceDecay standalone automation is time-scheduled by the daemon, not by Codex native automations or host cron. The default scheduler tick is 60 seconds. `tracedecay install --agent codex --automation` enables the Codex app-server backend. The curator/orchestrator policy-validates every result and automatically applies memory operations or activates/materializes managed skills, recording durable receipts. CLI and dashboard review observes those outcomes and may issue explicit pause, disable, quarantine, or rollback overrides; review is never an approval gate. The task cadences are:
 
@@ -60,7 +57,7 @@ The daemon loop is the host for these jobs. It should not create Codex top-level
 
 Curation proposals are advisory until TraceDecay validation accepts them. Every proposal must identify the reviewed evidence item it targets, include a supported operation kind, provide a confidence/reason, and pass the existing evidence guard before any apply policy is considered.
 
-Timestamp semantics follow the Hermes memory-curator rule:
+Timestamp semantics for memory curation:
 
 1. Prove same subject first.
 2. Prove same atomic claim second.
@@ -76,8 +73,8 @@ Agent-authored or backend-authored candidates are policy-validated, then
 policy-valid changes automatically activate and materialize. CLI and dashboard
 surfaces expose receipts and explicit disable, quarantine, and rollback
 overrides; they do not gate activation. Pinned and user-authored skills are
-excluded from automatic archive or patch recommendations; shipped and
-Hermes-owned skills remain outside TraceDecay-owned mutation surfaces.
+excluded from automatic archive or patch recommendations; shipped skills
+remain outside TraceDecay-owned mutation surfaces.
 
 ## Telemetry and recommendations
 

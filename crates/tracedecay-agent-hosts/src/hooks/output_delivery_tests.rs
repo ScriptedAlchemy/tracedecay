@@ -25,7 +25,7 @@ async fn hook_output_does_not_recreate_a_store_removed_by_maintenance() {
     .unwrap();
     std::fs::create_dir_all(&layout.data_root).unwrap();
     assert!(store_layout::enrolled_layout(profile.data_dir(), &project_root).is_some());
-    let host = NativeHostIdentityV1::Hermes;
+    let host = NativeHostIdentityV1::Kiro;
     let event = r#"{"session_id":"maintenance","hook":"stop"}"#;
     let spool = tracedecay_hooks::hook_delivery_receipt_spool_root(&layout.data_root, host);
     let maintenance = tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile(
@@ -75,7 +75,7 @@ async fn concurrent_hooks_on_a_slow_disk_all_succeed_with_one_receipt_each() {
     )
     .unwrap();
     assert!(store_layout::enrolled_layout(profile.data_dir(), &project_root).is_some());
-    let host = NativeHostIdentityV1::Hermes;
+    let host = NativeHostIdentityV1::Kiro;
     let spool = tracedecay_hooks::hook_delivery_receipt_spool_root(&layout.data_root, host);
     drop(tracedecay_hooks::HookDeliveryReceiptSpoolV1::open(&spool, Duration::ZERO).unwrap());
     // Every receipt-spool durability barrier waits like a loaded disk (#2659).

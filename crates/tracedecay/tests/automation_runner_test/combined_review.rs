@@ -1,7 +1,7 @@
-//! Scheduler-only combined reflector+skill pass (Hermes combined-review
-//! parity): one backend call serves both tasks when both are due in the same
-//! tick, recording one ledger entry per task so per-task bookkeeping and the
-//! dashboard scheduler status stay coherent.
+//! Scheduler-only combined reflector+skill pass: one backend call serves both
+//! tasks when both are due in the same tick, recording one ledger entry per
+//! task so per-task bookkeeping and the dashboard scheduler status stay
+//! coherent.
 
 use crate::support::*;
 use std::sync::atomic::{AtomicUsize, Ordering};

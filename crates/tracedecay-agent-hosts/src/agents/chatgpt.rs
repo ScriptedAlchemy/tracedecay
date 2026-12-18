@@ -20,8 +20,7 @@ use super::{
 const CHATGPT_PLUGIN_MANIFEST_RELATIVE: &str = "plugin.json";
 
 /// The MCP config inside the staged bundle. It launches `graph`
-/// (`tracedecay serve`) and `tracedecay-explorer` (`node
-/// ${PLUGIN_ROOT}/chatgpt-extension/embedded/server.mjs`).
+/// (`tracedecay serve`).
 const CHATGPT_MCP_RELATIVE: &str = "mcp.json";
 
 /// Profile-relative source directory the receipt-backed lifecycle owns.
@@ -63,7 +62,7 @@ impl AgentIntegration for ChatGptIntegration {
     }
 
     fn interactive_activation_guidance(&self) -> Option<String> {
-        Some("ChatGPT registration is unverifiable locally; install the staged bundle inside ChatGPT or follow its README to connect an MCP endpoint".to_string())
+        Some("ChatGPT registration is unverifiable locally; install the staged bundle inside ChatGPT".to_string())
     }
 
     fn interactive_removal_guidance(&self) -> Option<String> {
@@ -127,23 +126,22 @@ pub(crate) fn chatgpt_staged_plugin_dir(home: &Path) -> PathBuf {
 /// transaction deploys are byte-identical to the ones doctor verifies.
 ///
 /// The `graph` server entry in `mcp.json` is pointed at the resolved
-/// tracedecay binary; `tracedecay-explorer` keeps its `node` launch, the
-/// extension requires a Node runtime the host supplies.
+/// tracedecay binary.
 pub(crate) fn rendered_plugin_files(
     tracedecay_bin: &str,
     serve_args: &super::serve_args::ServeArgs,
 ) -> Result<Vec<(&'static str, String)>> {
-    super::plugin_bundle::chatgpt_files()?
+    super::plugin_bundle::chatgpt_files()
         .into_iter()
         .map(|(relative, contents)| {
             let rendered = match relative {
                 CHATGPT_PLUGIN_MANIFEST_RELATIVE => {
-                    super::plugin_bundle::stamp_manifest_version(&contents)?
+                    super::plugin_bundle::stamp_manifest_version(contents)?
                 }
                 CHATGPT_MCP_RELATIVE => {
-                    super::plugin_bundle::set_mcp_command(&contents, tracedecay_bin, serve_args)?
+                    super::plugin_bundle::set_mcp_command(contents, tracedecay_bin, serve_args)?
                 }
-                _ => contents,
+                _ => contents.to_string(),
             };
             super::plugin_bundle::reject_unresolved_placeholders(&rendered, relative)?;
             Ok((relative, rendered))
@@ -217,19 +215,11 @@ fn doctor_check_plugin(dc: &mut DoctorCounters, home: &Path) {
         }
     }
 
-    let missing: Vec<&'static str> = match super::plugin_bundle::chatgpt_files() {
-        Ok(files) => files
-            .into_iter()
-            .map(|(relative, _)| relative)
-            .filter(|relative| !staged_dir.join(relative).is_file())
-            .collect(),
-        Err(error) => {
-            dc.fail(&format!(
-                "ChatGPT staged bundle inventory could not be decoded ({error})"
-            ));
-            return;
-        }
-    };
+    let missing: Vec<&'static str> = super::plugin_bundle::chatgpt_files()
+        .into_iter()
+        .map(|(relative, _)| relative)
+        .filter(|relative| !staged_dir.join(relative).is_file())
+        .collect();
     if missing.is_empty() {
         dc.pass("ChatGPT staged bundle contains every rendered file");
     } else {
@@ -241,5 +231,7 @@ fn doctor_check_plugin(dc: &mut DoctorCounters, home: &Path) {
         ));
     }
 
-    dc.info("ChatGPT registration is unverifiable locally; install the staged bundle inside ChatGPT or follow its README to connect an MCP endpoint");
+    dc.info(
+        "ChatGPT registration is unverifiable locally; install the staged bundle inside ChatGPT",
+    );
 }

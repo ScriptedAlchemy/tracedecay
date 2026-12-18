@@ -3,7 +3,7 @@
 ## Status and existing foundation
 
 The initial capture delivery covered the supported Claude Code, Codex, Cursor,
-Hermes, and Kiro event
+and Kiro event
 semantics. The advisory feedback delivery adds the verified Kimi Code and OpenCode event capabilities
 and replaces the remaining compatibility planners with thin, bounded adapters
 that signal one daemon-owned feedback path. Hooks are transport adapters; they
@@ -108,8 +108,6 @@ Host capability remains versioned and evidence-backed:
 - Cursor supplies session/workspace and after-file-edit boundaries, native
   saved edits, and receipt-derived tests. Native editor diagnostics remain a
   Plan 35 surface rather than hook events.
-- Hermes supplies terminal receipts, turn completion/ingestion, and terminal
-  tool state; edit/test events require typed receipt identity.
 - Kiro supplies its proved session/workspace/prompt boundaries. Tool, edit, or
   test events remain unavailable until a checked-in native event proves their
   exact ordering and response contract.

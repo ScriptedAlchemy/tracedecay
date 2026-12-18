@@ -1058,8 +1058,8 @@ impl SessionTemporalRefreshWake {
     /// Wake the refresh worker and wait until the resulting projection drains.
     ///
     /// Live LCM transcript projection writes must become temporally searchable
-    /// before the mutating tool returns so Hermes `sync_turn` → `lcm_grep`
-    /// stays available on the same route without inventing stores or weakening
+    /// before the mutating tool returns so a host turn sync followed by
+    /// `lcm_grep` stays available on the same route without inventing stores or weakening
     /// empty/unavailable semantics. Historical discovery and derived summaries
     /// may continue after that publication; their idle/admission state is not
     /// evidence that a temporal generation has committed.

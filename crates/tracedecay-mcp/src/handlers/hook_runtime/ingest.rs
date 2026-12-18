@@ -31,10 +31,7 @@ use crate::{
 
 mod kernels;
 
-use kernels::{
-    TranscriptCaptureContext, TranscriptCaptureOutcome, TranscriptPayloadRouteV1,
-    transcript_capture_kernel,
-};
+use kernels::{TranscriptCaptureContext, TranscriptCaptureOutcome, transcript_capture_kernel};
 
 /// Rejects an admission outcome that never reached a capture route.
 ///
@@ -592,7 +589,6 @@ pub(super) async fn ingest_transcript(
     let cancellation = &cancellation;
     let provider = required_field(Some(&request.provider), "provider")?;
     let user_scope = request.user_scope;
-    let payload_route = TranscriptPayloadRouteV1::from_request(request);
     let max_new_bytes = request.max_new_bytes;
     let admission_scope = if user_scope {
         HostAdmissionScope::Profile
@@ -610,20 +606,18 @@ pub(super) async fn ingest_transcript(
     }
     // Unregistered routes are reported with the same typed `unknown_provider`
     // admission status the probe uses, not a generic configuration error.
-    let kernel =
-        transcript_capture_kernel(provider, user_scope, payload_route).ok_or_else(|| {
-            hook_admission_error(
-                HostAdmissionStatus::Unknown,
-                "unknown_provider",
-                false,
-                "transcript provider is unsupported",
-            )
-        })?;
+    let kernel = transcript_capture_kernel(provider, user_scope).ok_or_else(|| {
+        hook_admission_error(
+            HostAdmissionStatus::Unknown,
+            "unknown_provider",
+            false,
+            "transcript provider is unsupported",
+        )
+    })?;
     let capture = tracing::Instrument::instrument(
         kernel.capture(TranscriptCaptureContext {
             cg,
             request,
-            user_scope,
             profile_root,
             global_db,
             session_authorities: session_authorities.clone(),

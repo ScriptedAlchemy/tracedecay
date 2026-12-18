@@ -1460,12 +1460,9 @@ async fn lcm_search_and_session_use_canonical_daemon_authority_and_opaque_cursor
     let app = router_with_active_application(fixture.state, None, Router::new());
 
     for (uri, cursor) in [
+        ("/api/lcm/search?q=needle", "opaque-search-cursor"),
         (
-            "/api/plugins/hermes-lcm/search?q=needle",
-            "opaque-search-cursor",
-        ),
-        (
-            "/api/plugins/hermes-lcm/session/session.dashboard",
+            "/api/lcm/session/session.dashboard",
             "opaque-session-cursor",
         ),
     ] {
@@ -1509,10 +1506,7 @@ async fn lcm_aggregate_reads_use_the_mounted_daemon_authority() {
     fixture.state.lcm_read_authority = Some(Arc::new(FakeDashboardLcmRead));
     let app = router_with_active_application(fixture.state, None, Router::new());
 
-    for uri in [
-        "/api/plugins/hermes-lcm/overview",
-        "/api/plugins/hermes-lcm/timeline",
-    ] {
+    for uri in ["/api/lcm/overview", "/api/lcm/timeline"] {
         let response = app
             .clone()
             .oneshot(

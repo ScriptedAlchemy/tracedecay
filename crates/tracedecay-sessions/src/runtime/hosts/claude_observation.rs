@@ -423,7 +423,7 @@ async fn capture_frame<A: HostAdmission + ?Sized>(
     let captured = match admission.capture_observation(request).await {
         Ok(captured) => captured,
         Err(error) => {
-            // Same convergence rule as JSONL and Hermes: a refusal that
+            // Same convergence rule as JSONL: a refusal that
             // re-fails identically must cover past the frame. Failing the
             // source leaves history blocked on a record that cannot commit.
             if is_deterministic_content_refusal(&error) && !context.cancellation.is_cancelled() {

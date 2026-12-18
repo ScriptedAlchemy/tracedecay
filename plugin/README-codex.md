@@ -8,12 +8,8 @@ Codex.
 
 - **MCP server** (`.mcp.json`): the `tracedecay` stdio server exposing the code
   graph, search, call-graph, impact, memory, and session-recall tools.
-- **Code explorer** (`tracedecay-explorer`): a local MCP App for project
-  selection, code search, symbol inspection, and bounded graphs. It requires
-  Node.js 20 or later on PATH; invoke `tracedecay_workspace` to open it.
-  Both MCP servers use the resolved TraceDecay binary from installation.
-  The graph server runs `tracedecay serve --full-tool-list`; see
-  [Code mode](#code-mode).
+  The server uses the resolved TraceDecay binary from installation and runs
+  `tracedecay serve --full-tool-list`; see [Code mode](#code-mode).
 - **Skills** (`skills/`): one skill per common workflow, searching for code,
   reading code cheaply, mapping architecture, impact analysis, reviewing diffs,
   recalling project memory and session context, and more. Codex auto-discovers

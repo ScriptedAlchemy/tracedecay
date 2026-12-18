@@ -49,7 +49,7 @@ fn classifies_data_uri_and_long_base64_for_externalization() {
 // base64/base64url alphabet externalizes at 4096 chars when its length mod 4
 // is not 1 and it has at least 8 distinct non-padding characters.
 #[test]
-fn long_base64_runs_externalize_at_hermes_4096_threshold() {
+fn long_base64_runs_externalize_at_4096_threshold() {
     let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let run_4096 = alphabet.repeat(64);
     assert_eq!(run_4096.len(), 4096);
@@ -124,7 +124,7 @@ fn classifies_repetitive_assistant_output_for_quarantine() {
     );
 }
 #[test]
-fn ignore_and_stateless_patterns_use_hermes_style_globs() {
+fn ignore_and_stateless_patterns_use_globs() {
     assert!(pattern_matches("cron-*", "cron-20260414"));
     assert!(pattern_matches("tmp-session-*", "tmp-session-a"));
     assert!(!pattern_matches("cron-*", "interactive-20260414"));
