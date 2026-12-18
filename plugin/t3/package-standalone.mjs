@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs, promisify } from 'node:util';
+import { bundleWorker } from './bundleWorker.mjs';
+
+const plugin = import.meta.dirname;
+const checkout = resolve(plugin, '../..');
+const bin = 'plugin/t3/standalone.mjs';
+const worker = 'plugin/t3/engine.mjs';
+const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
+const run = promisify(execFile);
+
+async function buildEntry(directory) {
+  const { rspack } = createRequire(join(checkout, 'dashboard/package.json'))('@rsbuild/core');
+  await new Promise((done, fail) => {
+    rspack.rspack({
+      context: plugin,
+      entry: './standalone.mjs',
+      mode: 'none',
+      target: 'node',
+      devtool: false,
+      experiments: { outputModule: true },
+      resolve: { modules: [] },
+      externalsType: 'module',
+      externals: ['effect', /^effect\//, { './engine.mjs': './engine.mjs' }],
+      module: {
+        parser: { javascript: { importMeta: false, url: false } },
+        rules: [{
+          test: /\.ts$/,
+          loader: 'builtin:swc-loader',
+          options: { jsc: { parser: { syntax: 'typescript' }, target: 'es2024' } },
+        }],
+      },
+      plugins: [new rspack.BannerPlugin({ banner: '#!/usr/bin/env node', raw: true, entryOnly: true })],
+      output: { path: directory, filename: 'standalone.mjs', module: true, library: { type: 'module' } },
+    }, (error, stats) => {
+      if (error) fail(error);
+      else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
+      else done();
+    });
+  });
+}
+
+const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+  addon: { type: 'string' }, 'addon-sha256': { type: 'string' },
+} });
+const pin = values['addon-sha256'];
+if (positionals.length !== 1 || (values.addon === undefined) !== (pin === undefined) ||
+    (pin !== undefined && !/^[a-f0-9]{64}$/.test(pin))) {
+  throw new Error('Usage: node plugin/t3/package-standalone.mjs <new-directory> [--addon <file> --addon-sha256 <pin>]');
+}
+
+const output = resolve(positionals[0]);
+const binary = await readFile(values.addon ?? join(checkout, addonPath));
+if (pin !== undefined && createHash('sha256').update(binary).digest('hex') !== pin)
+  throw new Error('The prebuilt addon differs from the trusted SHA-256 pin.');
+const version = JSON.parse(await readFile(join(checkout, '.release-please-manifest.json'), 'utf8'))['.'];
+await mkdir(output);
+try {
+  const addon = join(output, addonPath);
+  const workerFile = join(output, worker);
+  await mkdir(dirname(addon), { recursive: true });
+  await writeFile(addon, binary, { mode: 0o644 });
+  await mkdir(dirname(workerFile), { recursive: true });
+  await writeFile(workerFile, await bundleWorker());
+  const verify = [
+    "import { createRequire } from 'node:module';",
+    'import { verifyEngineAddon } from ' + JSON.stringify(pathToFileURL(workerFile).href) + ';',
+    'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
+  ].join('\n');
+  await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });
+  await buildEntry(dirname(join(output, bin)));
+  await chmod(join(output, bin), 0o755);
+  await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
+  await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
+  await writeFile(join(output, 'package.json'), JSON.stringify({
+    name: '@tracedecay/standalone',
+    version,
+    description: 'Local TraceDecay code analysis and history',
+    license: 'MIT',
+    bin: { tracedecay: bin },
+    engines: { node: '>=26' },
+    os: [process.platform],
+    cpu: [process.arch],
+    dependencies: { effect: '4.2.1' },
+    files: [bin, worker, addonPath, 'NOTICE'],
+  }, null, 2) + '\n');
+} catch (error) {
+  await rm(output, { recursive: true, force: true });
+  throw error;
+}
+console.log(output);
