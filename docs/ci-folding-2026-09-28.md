@@ -91,12 +91,14 @@ order. The Actions page shows the waiting and running jobs; no GitHub App or
 additional service needs installing.
 
 Manual dispatch retains the optional OS, host, profiling and full-workspace
-inputs. The trusted close workflow has a separate ordered hygiene group. It
+inputs. The close workflow runs only for same-repository PRs in a separate
+ordered hygiene group. It uses inline API calls without a checkout. It
 checks the event's exact closure, cancels matching pre-closure CI first attempts
 (including ones still queued) and pre-closure reruns, waits for them to finish,
 then rechecks the closure before deleting merge-ref caches. A late close event
-therefore does not enter the reopened PR's CI concurrency group. Existing runs
-without the stable `CI for PR #N` title are outside this selector. GitHub
+therefore does not enter the reopened PR's CI concurrency group. Cleanup matches
+`CI for PR #N` alone or followed by the bracketed native and target settings.
+The delimiter keeps PR #53 separate from PR #534. GitHub
 offers no atomic check-and-cancel operation for a run attempt; cleanup
 remains guarded best effort, and its five-minute job bound can leave caches
 for later expiry.
