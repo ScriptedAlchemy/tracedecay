@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { directoryFor, programSchema } from '../../src/workspaces/agents/squad/village/program.ts';
 import { parseRecording } from '../../src/workspaces/agents/squad/village/recording.ts';
 import { createRecorder } from '../bramblewick-record/recorder.ts';
-import { analyze } from './index.mjs';
+import { analyze } from './analyze.mjs';
 
 const cli = fileURLToPath(new URL('./index.mjs', import.meta.url));
 const fixture = `import { normalize as keyOf } from './key.js';
