@@ -1,0 +1,132 @@
+import * as Data from 'effect/Data';
+import * as Schema from 'effect/Schema';
+
+/**
+ * Shared vocabulary for standalone automation: scheduled file-delivery jobs and
+ * summary convergence. Both the standalone CLI and the T3 host compose these
+ * contracts; durable state lives in `runLedger.ts` and `summaryQueue.ts`.
+ */
+
+export class AutomationError extends Data.TaggedError('AutomationError')<{
+  readonly reason: 'busy' | 'stale' | 'unavailable' | 'invalid-input' | 'invalid-record' | 'denied';
+}> {}
+
+/** Billing evidence for one attempt. `uncertain` means a paid request may have been accepted. */
+export const Billing = Schema.Literals(['none', 'charged', 'uncertain']);
+export type Billing = typeof Billing.Type;
+
+export const AutomationSettings = Schema.Struct({
+  /** Operator opt-in for any scheduled automation. */
+  enabled: Schema.Boolean,
+  /** Identity of the configured generation backend; `null` means unconfigured. */
+  backend: Schema.NullOr(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256))),
+  /** Billing fence: paid generation runs only when the operator allowed it. */
+  paidGeneration: Schema.Literals(['refused', 'allowed']),
+});
+export type AutomationSettings = typeof AutomationSettings.Type;
+
+export const JobId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,63}$/));
+
+export const JobSchedule = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('manual') }),
+  /** Opted-in cadence. One minute is the shortest interval the scheduler admits. */
+  Schema.Struct({ kind: Schema.Literal('interval'), everyMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(60_000)) }),
+]);
+
+export const FileJob = Schema.Struct({
+  id: JobId,
+  enabled: Schema.Boolean,
+  schedule: JobSchedule,
+  /** Delay after a retryable failure before the scheduler tries again. */
+  cooldownMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Output path relative to the automation output directory. */
+  output: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
+  /** Whether producing the content calls a paid provider. */
+  paid: Schema.Boolean,
+});
+export type FileJob = typeof FileJob.Type;
+
+export const defaultJobCooldownMs = 300_000;
+export const jobTaskKey = (id: string) => 'user_job:' + id;
+
+export const RunTrigger = Schema.Literals(['scheduler', 'explicit']);
+export type RunTrigger = typeof RunTrigger.Type;
+
+export const RunStatus = Schema.Literals(['reserved', 'succeeded', 'failed', 'indeterminate']);
+export type RunStatus = typeof RunStatus.Type;
+
+export const DeliveryReceipt = Schema.Struct({
+  disposition: Schema.Literals(['file-delivered', 'delivery-indeterminate']),
+  targetDigest: Schema.String,
+  contentDigest: Schema.String,
+  manifestDigest: Schema.String,
+});
+export type DeliveryReceipt = typeof DeliveryReceipt.Type;
+
+export const RunFailure = Schema.Struct({
+  code: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(128)),
+  retryable: Schema.Boolean,
+});
+
+export const RunRecord = Schema.Struct({
+  runId: Schema.String,
+  taskKey: Schema.String,
+  trigger: RunTrigger,
+  status: RunStatus,
+  backend: Schema.NullOr(Schema.String),
+  startedAtMs: Schema.Int,
+  completedAtMs: Schema.NullOr(Schema.Int),
+  billing: Billing,
+  failure: Schema.NullOr(RunFailure),
+  receipt: Schema.NullOr(DeliveryReceipt),
+  /** Set when an operator explicitly accepted an indeterminate outcome. */
+  acknowledgedAtMs: Schema.NullOr(Schema.Int),
+});
+export type RunRecord = typeof RunRecord.Type;
+
+/** Terminal outcome written once over a reservation. */
+export type RunOutcome =
+  | { readonly status: 'succeeded'; readonly billing: Billing; readonly receipt: DeliveryReceipt }
+  | { readonly status: 'failed'; readonly billing: Billing; readonly failure: typeof RunFailure.Type }
+  | { readonly status: 'indeterminate'; readonly billing: Billing; readonly failure: typeof RunFailure.Type; readonly receipt: DeliveryReceipt | null };
+
+export const SummaryState = Schema.Literals(['pending', 'claimed', 'retryable', 'current', 'unavailable', 'permanent', 'uncertain']);
+export type SummaryState = typeof SummaryState.Type;
+
+export const SummaryKey = Schema.Struct({
+  provider: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(64)),
+  sessionId: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
+});
+export type SummaryKey = typeof SummaryKey.Type;
+
+export const SummaryEntry = Schema.Struct({
+  ...SummaryKey.fields,
+  state: SummaryState,
+  /** Newest observed source; the coverage a current summary must reach. */
+  newestSourceId: Schema.Int,
+  /** Coverage the last settled attempt actually read. */
+  attemptedSourceId: Schema.Int,
+  /** Bumped whenever new source arrives. */
+  revision: Schema.Int,
+  /** Compare-and-swap token bumped on every transition. */
+  generation: Schema.Int,
+  claimId: Schema.NullOr(Schema.String),
+  /** Set once the claimed attempt may have reached a paid provider. */
+  dispatchedAtMs: Schema.NullOr(Schema.Int),
+  failureCode: Schema.NullOr(Schema.String),
+  failureCount: Schema.Int,
+  nextAttemptAtMs: Schema.Int,
+  billing: Billing,
+});
+export type SummaryEntry = typeof SummaryEntry.Type;
+
+/** A claimed attempt. Every settlement compares against this exact claim id and the coverage it read. */
+export type SummaryClaim = Pick<SummaryEntry, 'provider' | 'sessionId' | 'revision' | 'newestSourceId' | 'generation'> & {
+  readonly claimId: string;
+};
+
+export type SummaryOutcome =
+  | { readonly state: 'current'; readonly billing: Billing }
+  | { readonly state: 'retryable'; readonly billing: Billing; readonly code: string; readonly nextAttemptAtMs: number }
+  | { readonly state: 'unavailable' | 'permanent'; readonly billing: Billing; readonly code: string }
+  | { readonly state: 'uncertain'; readonly code: string };

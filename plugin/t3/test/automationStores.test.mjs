@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import { deliveryReceipt } from '../src/automation/receipt.ts';
+import { makeRunLedger } from '../src/automation/runLedger.ts';
+import { makeSummaryQueue } from '../src/automation/summaryQueue.ts';
+
+const scratch = t => {
+  const dir = mkdtempSync(join(tmpdir(), 'td-automation-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, 'automation.sqlite');
+};
+const run = effect => Effect.runPromise(Effect.scoped(effect));
+const reason = async promise => (await promise.then(() => assert.fail('expected failure'), error => error)).reason;
+
+test('delivery receipts use the native framing for run, task and disposition identity', () => {
+  const base = { runId: 'run-7', taskKey: 'user_job:nightly', targetDigest: 'a'.repeat(64), contentDigest: 'b'.repeat(64) };
+  const delivered = deliveryReceipt({ ...base, disposition: 'file-delivered' });
+  const indeterminate = deliveryReceipt({ ...base, disposition: 'delivery-indeterminate' });
+  assert.match(delivered.manifestDigest, /^sha256:[0-9a-f]{64}$/);
+  assert.notEqual(delivered.manifestDigest, indeterminate.manifestDigest);
+  assert.notEqual(delivered.manifestDigest, deliveryReceipt({ ...base, runId: 'run-8', disposition: 'file-delivered' }).manifestDigest);
+  assert.deepEqual(deliveryReceipt({ ...base, disposition: 'file-delivered' }), delivered);
+});
+
+test('the run ledger admits one in-flight run per task across connections and settles once', async t => {
+  const file = scratch(t);
+  await run(Effect.gen(function* () {
+    const first = yield* makeRunLedger(file);
+    const second = yield* makeRunLedger(file);
+    const input = { taskKey: 'user_job:nightly', trigger: 'scheduler', backend: 'codex', nowMs: 1_000 };
+    const reserved = yield* first.reserve({ ...input, runId: 'run-1' });
+    assert.equal(reserved.kind, 'reserved');
+    // Same occurrence from another process is recognized, not re-run.
+    assert.equal((yield* second.reserve({ ...input, runId: 'run-1' })).kind, 'existing');
+    assert.equal((yield* Effect.flip(second.reserve({ ...input, runId: 'run-2' }))).reason, 'busy');
+    assert.deepEqual((yield* second.inFlight()).map(record => record.runId), ['run-1']);
+    const receipt = deliveryReceipt({ runId: 'run-1', taskKey: input.taskKey, disposition: 'file-delivered', targetDigest: 't', contentDigest: 'c' });
+    const settled = yield* second.settle('run-1', { status: 'succeeded', billing: 'charged', receipt }, 2_000);
+    assert.equal(settled.status, 'succeeded');
+    assert.equal((yield* Effect.flip(first.settle('run-1', { status: 'succeeded', billing: 'charged', receipt }, 3_000))).reason, 'stale');
+    assert.equal((yield* first.reserve({ ...input, runId: 'run-2' })).kind, 'reserved');
+    assert.equal((yield* Effect.flip(first.reserve({ ...input, taskKey: 'user_job:other', runId: 'run-2' }))).reason, 'denied');
+    const indeterminate = yield* first.settle('run-2', {
+      status: 'indeterminate', billing: 'uncertain', failure: { code: 'interrupted', retryable: false }, receipt: null,
+    }, 4_000);
+    assert.equal(indeterminate.acknowledgedAtMs, null);
+    assert.equal((yield* first.acknowledge('run-2', 5_000)).acknowledgedAtMs, 5_000);
+    assert.equal((yield* Effect.flip(first.acknowledge('run-2', 6_000))).reason, 'stale');
+    assert.deepEqual((yield* second.records(input.taskKey)).map(record => record.runId), ['run-2', 'run-1']);
+  }));
+});
+
+test('the summary queue claims due work, honors coverage and never reclaims uncertain attempts', async t => {
+  const file = scratch(t);
+  await run(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(file);
+    const key = { provider: 'codex', sessionId: 's1' };
+    yield* queue.observe(key, 10);
+    const [claim] = yield* queue.claimDue(0, 8);
+    assert.equal(claim.newestSourceId, 10);
+    assert.deepEqual(yield* queue.claimDue(0, 8), []);
+    // Coverage advances during the attempt: the result cannot make the session current.
+    yield* queue.observe(key, 12);
+    const reopened = yield* queue.settle(claim, { state: 'current', billing: 'charged' });
+    assert.equal(reopened.state, 'pending');
+    assert.equal(reopened.attemptedSourceId, 10);
+
+    const [second] = yield* queue.claimDue(0, 8);
+    assert.equal((yield* Effect.flip(queue.settle(second, { state: 'uncertain', code: 'timeout' }))).reason, 'invalid-input');
+    const dispatched = yield* queue.dispatch(second, 1);
+    const uncertain = yield* queue.settle(dispatched, { state: 'uncertain', code: 'timeout' });
+    assert.equal(uncertain.state, 'uncertain');
+    assert.equal(uncertain.billing, 'uncertain');
+    yield* queue.observe(key, 20);
+    assert.equal((yield* queue.read(key)).state, 'uncertain');
+    assert.deepEqual(yield* queue.claimDue(Number.MAX_SAFE_INTEGER, 8), []);
+    assert.equal((yield* Effect.flip(queue.settle(second, { state: 'current', billing: 'none' }))).reason, 'stale');
+
+    const latest = yield* queue.read(key);
+    assert.equal((yield* Effect.flip(queue.reopen(key, latest.generation - 1))).reason, 'stale');
+    assert.equal((yield* queue.reopen(key, latest.generation)).state, 'pending');
+  }));
+});
+
+test('abandoned claims return to pending unless they were dispatched', async t => {
+  const file = scratch(t);
+  await run(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(file);
+    yield* queue.observe({ provider: 'codex', sessionId: 'quiet' }, 1);
+    yield* queue.observe({ provider: 'codex', sessionId: 'paid' }, 1);
+    const claims = yield* queue.claimDue(0, 8);
+    const paid = claims.find(claim => claim.sessionId === 'paid');
+    yield* queue.dispatch(paid, 5);
+    const abandoned = yield* queue.abandonedClaims();
+    assert.equal(abandoned.length, 2);
+    const released = yield* Effect.forEach(abandoned, entry => queue.releaseAbandoned(entry, entry.claimId));
+    assert.deepEqual(Object.fromEntries(released.map(entry => [entry.sessionId, entry.state])), { quiet: 'pending', paid: 'uncertain' });
+    assert.equal(released.find(entry => entry.sessionId === 'paid').billing, 'uncertain');
+    yield* queue.settle({ ...paid }, { state: 'current', billing: 'none' }).pipe(Effect.flip);
+  }));
+  assert.equal(await reason(run(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(file);
+    return yield* queue.observe({ provider: 'codex', sessionId: 'x' }, 0);
+  }))), 'invalid-input');
+});
