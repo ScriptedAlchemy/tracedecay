@@ -1,20 +1,29 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { runCli } from './standaloneFixture.mjs';
 
 const packer = resolve(import.meta.dirname, '../package-standalone.mjs');
-const effect = process.env.TD_STANDALONE_EFFECT_TARBALL;
-const addon = process.env.TRACEDECAY_ENGINE_ADDON;
-const pin = process.env.TD_STANDALONE_ADDON_SHA256;
+const tarball = process.env.TD_STANDALONE_TARBALL;
+const checksums = process.env.TD_STANDALONE_CHECKSUMS;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 const run = promisify(execFile);
+
+test('the standalone candidate checksum inventory identifies the exact archive', {
+  skip: !(tarball && checksums) && 'Supply TD_STANDALONE_TARBALL and TD_STANDALONE_CHECKSUMS.',
+}, async () => {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(tarball)) hash.update(chunk);
+  assert.equal(await readFile(checksums, 'utf8'), `${hash.digest('hex')}  ${basename(tarball)}\n`);
+});
 
 test('standalone packer rejects an addon that differs from its pin', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'td-standalone-bad-addon-'));
@@ -28,12 +37,11 @@ test('standalone packer rejects an addon that differs from its pin', async t => 
 });
 
 test('the packed standalone CLI queries real code and reopens history in a clean npm install', {
-  skip: !(effect && addon && pin) && 'Supply TD_STANDALONE_EFFECT_TARBALL, TRACEDECAY_ENGINE_ADDON and TD_STANDALONE_ADDON_SHA256.',
+  skip: !tarball && 'Supply TD_STANDALONE_TARBALL with the exact archive to test.',
   timeout: 120_000,
 }, async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-standalone-package-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
-  const stage = join(scratch, 'package');
   const consumer = join(scratch, 'consumer');
   const home = join(scratch, 'home');
   const repository = join(scratch, 'repository');
@@ -50,20 +58,39 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const workspace = { cwd: scratch, env, timeout: 60_000 };
   const npm = (...args) => run(process.execPath, [npmCli, ...args, '--offline', '--ignore-scripts'], workspace);
 
-  await run(process.execPath, [packer, stage, '--addon', resolve(addon), '--addon-sha256', pin], workspace);
-  const { stdout } = await npm('pack', '--json', stage);
-  const [{ filename }] = JSON.parse(stdout);
-  await rm(stage, { recursive: true });
-  await npm('install', '--prefix', consumer, '--no-audit', '--no-fund', join(scratch, filename), resolve(effect));
+  await npm('install', '--prefix', consumer, '--engine-strict', '--no-audit', '--no-fund', resolve(tarball));
 
   const modules = join(consumer, 'node_modules');
   const installed = join(modules, '@tracedecay/standalone');
-  const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
-  const effectManifest = JSON.parse(await readFile(join(modules, 'effect/package.json'), 'utf8'));
-  assert.deepEqual(manifest.dependencies, { effect: effectManifest.version });
+  const manifestPath = join(installed, 'package.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const release = JSON.parse(await readFile(new URL('../../../.release-please-manifest.json', import.meta.url), 'utf8'));
+  const workspaceManifest = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
+  const effectManifest = createRequire(manifestPath)('effect/package.json');
+  assert.equal(manifest.version, release['.']);
+  assert.equal(effectManifest.version, workspaceManifest.devDependencies.effect);
+  assert.deepEqual(manifest.dependencies, { effect: workspaceManifest.devDependencies.effect });
+  assert.deepEqual(manifest.bundleDependencies, ['effect']);
+  assert.deepEqual(manifest.os, [process.platform]);
+  assert.deepEqual(manifest.cpu, [process.arch]);
+  const platform = process.env.TD_STANDALONE_PLATFORM;
+  if (platform) {
+    const releaseArch = { arm64: 'aarch64', x64: 'x86_64' }[process.arch];
+    const releaseOs = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
+    assert.equal(`${releaseArch}-${releaseOs}`, platform);
+  }
+  if (process.platform === 'linux') {
+    const glibc = process.report.getReport().header.glibcVersionRuntime;
+    assert.equal(manifest.libc, glibc ? 'glibc' : 'musl');
+    if (platform) assert.equal(manifest.libc, 'glibc');
+  }
   const cli = join(installed, manifest.bin.tracedecay);
-  if (process.platform !== 'win32')
-    assert.equal(await realpath(join(modules, '.bin/tracedecay')), cli);
+  const npmBin = join(modules, '.bin/tracedecay');
+  if (process.platform === 'win32') {
+    assert.ok((await readFile(npmBin + '.cmd', 'utf8')).includes(manifest.bin.tracedecay.replaceAll('/', '\\')));
+  } else {
+    assert.equal(await realpath(npmBin), cli);
+  }
 
   const source = 'pub fn target() {}\npub fn caller() { target(); }\n';
   await writeFile(join(repository, 'lib.rs'), source);
