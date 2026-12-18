@@ -25,22 +25,6 @@ rust_library(
 )
 
 rust_library(
-    name = "tracedecay-capture__d84922c7be3__dev",
-    srcs = glob(["src/**/*.rs"]),
-    crate_root = "src/lib.rs",
-    crate_name = "tracedecay_capture",
-    edition = crate_edition(),
-    compile_data = glob(["src/**/*"], exclude=["src/**/*.rs"], allow_empty = True)
-        + glob(["assets/**","fixtures/**","data/**","resources/**","vendor/**"], allow_empty = True),
-    version = "0.1.0",
-    deps = all_crate_deps(normal = True) + ["//crates/tracedecay-domain:tracedecay-domain__dev", "//crates/tracedecay-store:tracedecay-store__d7547c5d340__dev", "//crates/tracedecay-tokenizer:tracedecay-tokenizer__dev"],
-    proc_macro_deps = all_crate_deps(proc_macro = True),
-    aliases = aliases(normal = True),
-    rustc_flags = perf_rustc_flags(1),
-    crate_features = [],
-)
-
-rust_library(
     name = "tracedecay-capture__dev",
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
@@ -54,21 +38,6 @@ rust_library(
     aliases = aliases(normal = True),
     rustc_flags = perf_rustc_flags(1),
     crate_features = [],
-)
-
-rust_test(
-    name = "canonical_envelope_allocations",
-    srcs = glob(["tests/**/*.rs"], exclude = ["tests/fixtures/**"]),
-    crate_root = "tests/canonical_envelope_allocations.rs",
-    edition = crate_edition(),
-    version = "0.1.0",
-    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/tracedecay-capture:tracedecay-capture__dev", "//crates/tracedecay-domain:tracedecay-domain__dev", "//crates/tracedecay-store:tracedecay-store__dev", "//crates/tracedecay-tokenizer:tracedecay-tokenizer__dev"],
-    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    aliases = aliases(normal = True, normal_dev = True),
-    rustc_flags = perf_rustc_flags(1),
-    crate_features = [],
-    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
-    data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True) + ["//tests:fixtures"],
 )
 
 rust_test(
@@ -102,7 +71,7 @@ rust_test(
 
 filegroup(
     name = "rustfmt_sources_2024",
-    srcs = depset(glob(["src/**/*.rs"]) + glob(["tests/**/*.rs"], exclude = ["tests/fixtures/**"]) + glob(["tests/capture_suite/**/*.rs"])).to_list(),
+    srcs = depset(glob(["src/**/*.rs"]) + glob(["tests/capture_suite/**/*.rs"])).to_list(),
     tags = ["manual"],
 )
 

@@ -18,12 +18,12 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use super::ParseLimits;
 use jsonc_parser::ast::{ObjectPropName, Value as Json};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
-use tracedecay_capture::ParseLimits;
 use tracedecay_domain::canonical_text::canonical_framed_sha256;
 use tracedecay_domain::{
     ComponentVersion, LanguageId, PayloadReferenceV1, SanitizationReceiptId,
