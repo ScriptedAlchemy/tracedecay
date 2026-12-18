@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { addAbortSignal } from 'node:stream';
 import { parseArgs, promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
@@ -13,11 +12,12 @@ import * as Semaphore from 'effect/Semaphore';
 import { createReader, repositoryIdentity } from './engine.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
-import { conversationHistory, historyBusy } from './src/standaloneHistory.ts';
+import { historySql, openHistoryFile, readDecisionHistoryFile } from './src/historyFile.ts';
+import { conversationHistory, conversationFrameBytes } from './src/standaloneHistory.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
 
 class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
-  reason: Schema.Literals(['unavailable', 'invalid-input', 'invalid-record', 'incompatible', 'conflict']),
+  reason: Schema.Literals(['unavailable', 'invalid-input', 'invalid-record', 'incompatible', 'conflict', 'denied', 'stale']),
 }) {}
 
 const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
@@ -33,14 +33,12 @@ const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const strict = { onExcessProperty: 'error' };
 
-const openHistory = file => Effect.acquireRelease(
-  Effect.try({ try: () => new DatabaseSync(file), catch: unavailable }),
-  db => Effect.sync(() => db.close()),
-);
-
-const historyOperation = work => Effect.try({
-  try: work, catch: error => historyBusy(error) ? conflict() : error,
-});
+const decisionHistoryError = error => new StandaloneError({ reason: error.reason });
+const historyOperation = work => historySql(work, error => error instanceof StandaloneError || error?.name === 'AbortError')
+  .pipe(Effect.mapError(error => error instanceof StandaloneError || error?.name === 'AbortError'
+    ? error : decisionHistoryError(error)));
+const decisionFile = (file, options) => (options
+  ? openHistoryFile(file, options) : readDecisionHistoryFile(file)).pipe(Effect.mapError(decisionHistoryError));
 
 const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
 const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, strict);
@@ -116,42 +114,46 @@ export async function adoptHistory({ root, history, signal }) {
   const project = await Effect.runPromise(historyProject(workspaceRoot, signal), { signal });
   const checkout = identity(workspaceRoot);
   const shared = primary === workspaceRoot;
-  const file = await Effect.runPromise(Effect.tryPromise({ try: () => realpath(history), catch: unavailable }));
-  signal?.throwIfAborted();
-  const program = Effect.flatMap(openHistory(file), db => historyOperation(() => {
-    db.exec('BEGIN IMMEDIATE');
-    const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
-      FROM tracedecay_decisions WHERE project=?`).get(project);
-    if (!shared && db.prepare('SELECT 1 FROM tracedecay_decisions WHERE project=? LIMIT 1').get(identity(primary)))
-      throw new StandaloneError({ reason: 'incompatible' });
-    const old = db.prepare(`SELECT revision, path, record FROM tracedecay_decisions
-      WHERE project=? ORDER BY revision`);
-    let count = 0;
-    for (const row of old.iterate(checkout)) {
-      signal?.throwIfAborted();
-      let decision;
-      try {
-        decision = parseDecision(JSON.parse(row.record), strict);
-      } catch {
-        throw invalidRecord();
-      }
-      count++;
-      if (decision.threadId !== null || decision.path !== row.path || decision.revision !== row.revision ||
-          (!shared && (decision.worktree !== checkout || decision.checkoutRevision !== undefined)) ||
-          row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalidRecord();
-    }
+  const program = Effect.gen(function* () {
+    const { db, verifyIdentity } = yield* decisionFile(history, { create: false, write: true });
+    yield* historyOperation(() => db.exec('BEGIN IMMEDIATE'));
     signal?.throwIfAborted();
-    if (shared && count && latest) throw conflict();
-    // The main sequence may already include linked decisions and adoption revisions.
-    const moved = shared ? db.prepare('UPDATE tracedecay_decisions SET project=? WHERE project=?')
-      .run(project, checkout) : db.prepare(`UPDATE tracedecay_decisions
-      SET project=?, revision=revision+?,
-          record=json_set(record, '$.checkoutRevision', revision, '$.revision', revision+?)
-      WHERE project=?`).run(project, latest, latest, checkout);
-    if (moved.changes !== count) throw invalidRecord();
-    db.exec('COMMIT');
-    return { moved: count, projectRevision: latest + count };
-  }));
+    const result = yield* historyOperation(() => {
+      const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
+        FROM tracedecay_decisions WHERE project=?`).get(project);
+      if (!shared && db.prepare('SELECT 1 FROM tracedecay_decisions WHERE project=? LIMIT 1').get(identity(primary)))
+        throw new StandaloneError({ reason: 'incompatible' });
+      const old = db.prepare(`SELECT revision, path, record FROM tracedecay_decisions
+        WHERE project=? ORDER BY revision`);
+      let count = 0;
+      for (const row of old.iterate(checkout)) {
+        signal?.throwIfAborted();
+        let decision;
+        try {
+          decision = parseDecision(JSON.parse(row.record), strict);
+        } catch {
+          throw invalidRecord();
+        }
+        count++;
+        if (decision.threadId !== null || decision.path !== row.path || decision.revision !== row.revision ||
+            (!shared && (decision.worktree !== checkout || decision.checkoutRevision !== undefined)) ||
+            row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalidRecord();
+      }
+      signal?.throwIfAborted();
+      if (shared && count && latest) throw conflict();
+      // The main sequence may already include linked decisions and adoption revisions.
+      const moved = shared ? db.prepare('UPDATE tracedecay_decisions SET project=? WHERE project=?')
+        .run(project, checkout) : db.prepare(`UPDATE tracedecay_decisions
+        SET project=?, revision=revision+?,
+            record=json_set(record, '$.checkoutRevision', revision, '$.revision', revision+?)
+        WHERE project=?`).run(project, latest, latest, checkout);
+      if (moved.changes !== count) throw invalidRecord();
+      return { moved: count, projectRevision: latest + count };
+    });
+    yield* verifyIdentity.pipe(Effect.mapError(decisionHistoryError));
+    yield* historyOperation(() => db.exec('COMMIT'));
+    return result;
+  });
   return Effect.runPromise(Effect.scoped(program), { signal });
 }
 
@@ -165,12 +167,16 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
     : identity(primary);
   signal?.throwIfAborted();
   const program = Effect.gen(function* () {
-    const db = yield* openHistory(history ?? ':memory:');
+    const write = history !== undefined && note !== undefined;
+    const opened = history === undefined ? null : yield* decisionFile(history, write ? { create: true, write: true } : undefined);
+    const db = opened?.db;
     const list = yield* historyOperation(() => {
-      db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
+      if (!db) return null;
+      if (write) db.exec(`BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS tracedecay_decisions (
         project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
         PRIMARY KEY (project, revision)
       ) STRICT`);
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_decisions' AND type='table'").get()) return null;
       if (history && db.prepare(
         'SELECT 1 FROM tracedecay_decisions WHERE project IN (?, ?) LIMIT 1',
       ).get(identity(primary), identity(workspaceRoot))) {
@@ -186,6 +192,7 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
     });
     const decisions = {
       read: path => Effect.gen(function* () {
+        if (!list) return { revision: 0, more: false, items: [] };
         const rows = yield* historyOperation(() => list.all(projectId, projectId, path));
         const items = [];
         for (const row of rows.slice(0, 4)) {
@@ -214,11 +221,12 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       const result = yield* read;
       if (history && (yield* historyProject(workspaceRoot, signal)) !== projectId)
         return yield* unavailable();
+      if (opened) yield* opened.verifyIdentity.pipe(Effect.mapError(decisionHistoryError));
       return result;
     });
     const result = yield* checkedRead;
     if (note === undefined) return result;
-    if (!history || result.analysis.state !== 'ready')
+    if (!db || result.analysis.state !== 'ready')
       return yield* Effect.fail(new Error('Saving a decision requires --history and an indexed source.'));
     const { digest, worktree } = result.analysis;
     const input = Schema.decodeUnknownSync(RememberInput)({
@@ -231,7 +239,9 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
       .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
     if (!saved.changes) return yield* conflict();
-    return yield* checkedRead;
+    const recorded = yield* checkedRead;
+    yield* historyOperation(() => db.exec('COMMIT'));
+    return recorded;
   });
   return Effect.runPromise(Effect.scoped(program), { signal });
 }
@@ -256,7 +266,7 @@ async function conversationInput(signal) {
   let bytes = 0;
   for await (const chunk of addAbortSignal(signal, process.stdin)) {
     bytes += chunk.length;
-    if (bytes > queryFrameBytes) throw invalidInput();
+    if (bytes > conversationFrameBytes) throw invalidInput();
     chunks.push(chunk);
   }
   try {

@@ -1,4 +1,5 @@
 import { closeSync, constants, lstatSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import * as Effect from 'effect/Effect';
@@ -18,15 +19,21 @@ export function isHistoryBusy(error: unknown) {
   return primary === 5 || primary === 6; // SQLITE_BUSY or SQLITE_LOCKED
 }
 
-const failure = (error: unknown) =>
+const failure = (error: unknown) => error instanceof ConversationError ? error :
   new ConversationError({ reason: isHistoryBusy(error) ? 'conflict' : 'unavailable' });
+
+export const historySql = <A, E = never>(work: () => A, preserve?: (error: unknown) => error is E) =>
+  Effect.try({ try: work, catch: error => preserve?.(error) ? error : failure(error) });
 
 // The identity of a regular leaf, `null` when it is missing, or `false` for a
 // symlink or another file type. Nothing is opened, so no lock is disturbed.
 const leaf = (file: string) => Effect.try({
   try: () => {
     const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-    return stat === undefined ? null : stat.isFile() && `${stat.dev}:${stat.ino}`;
+    if (stat === undefined) return null;
+    if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n))
+      return false;
+    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
   },
   catch: failure,
 });
@@ -45,11 +52,15 @@ const createPrivate = (file: string) => Effect.try({
   catch: failure,
 });
 
+const historyPath = (file: unknown): file is string =>
+  typeof file === 'string' && file.length > 0 && file !== ':memory:' && !file.includes('\0');
+
 export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function* (
   file: string, options: { readonly create: boolean; readonly write: boolean },
 ) {
   const { create, write } = options;
-  if (create && !write) return yield* new ConversationError({ reason: 'invalid-input' });
+  if (!historyPath(file) || (create && !write))
+    return yield* new ConversationError({ reason: 'invalid-input' });
   let identity = yield* leaf(file);
   if (identity === null && create) {
     yield* createPrivate(file);
@@ -74,5 +85,16 @@ export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function*
   // SQLite follows symlinks. Opening runs no statement, so a swapped leaf is
   // refused here before anything reads or writes through the connection.
   yield* verifyIdentity;
+  if (write) yield* historySql(() => db.exec('PRAGMA secure_delete = ON'));
   return { db, identity: opened, verifyIdentity } satisfies HistoryFile;
+});
+
+export const readDecisionHistoryFile = Effect.fn('TraceDecay.readDecisionHistoryFile')(function* (file: string) {
+  if (!historyPath(file)) return yield* new ConversationError({ reason: 'invalid-input' });
+  if ((yield* leaf(file)) === null) {
+    const parent = yield* historySql(() => lstatSync(dirname(file), { throwIfNoEntry: false }));
+    if (!parent?.isDirectory()) return yield* new ConversationError({ reason: 'unavailable' });
+    return null;
+  }
+  return yield* openHistoryFile(file, { create: false, write: false });
 });

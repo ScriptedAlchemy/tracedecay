@@ -25,12 +25,13 @@ const reason = effect => run(Effect.flip(effect)).then(error => {
 });
 const identity = file => {
   const stat = lstatSync(file, { bigint: true });
-  return `${stat.dev}:${stat.ino}`;
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 };
 const seed = file => {
   const db = new DatabaseSync(file);
   db.exec('CREATE TABLE t(x); INSERT INTO t VALUES (1)');
   db.close();
+  chmodSync(file, 0o600);
 };
 
 test('explicit creation adds a private file and returns a writable connection', async t => {
@@ -48,16 +49,17 @@ test('explicit creation adds a private file and returns a writable connection', 
   db.close();
 });
 
-test('creation keeps an existing shared file and its permissions', async t => {
+test('insecure history is refused without modifying the file', { skip: process.platform === 'win32' }, async t => {
   const file = join(scratch(t), 'history.sqlite');
   seed(file);
   chmodSync(file, 0o644);
   const before = identity(file);
-  const rows = await run(openHistoryFile(file, { create: true, write: true }).pipe(
-    Effect.map(({ db }) => db.prepare('SELECT count(*) AS n FROM t').get().n)));
-  assert.equal(rows, 1);
+  assert.equal(await reason(openHistoryFile(file, { create: true, write: true })), 'denied');
   assert.equal(statSync(file).mode & 0o777, 0o644);
   assert.equal(identity(file), before);
+  const db = new DatabaseSync(file, { readOnly: true });
+  assert.equal(db.prepare('SELECT x FROM t').get().x, 1);
+  db.close();
 });
 
 test('a missing file stays unavailable and is never created without explicit creation', async t => {
@@ -115,7 +117,7 @@ test('a read opens read-only and leaves no side files', async t => {
   const dir = scratch(t);
   const file = join(dir, 'history.sqlite');
   seed(file);
-  chmodSync(file, 0o644);
+  chmodSync(file, 0o600);
   const before = statSync(file, { bigint: true });
   const error = await run(openHistoryFile(file, { create: false, write: false }).pipe(
     Effect.map(({ db }) => {
@@ -129,7 +131,7 @@ test('a read opens read-only and leaves no side files', async t => {
   assert.match(String(error?.message), /readonly/u);
   const after = statSync(file, { bigint: true });
   assert.equal(after.mtimeNs, before.mtimeNs);
-  assert.equal(after.mode & 0o777n, 0o644n);
+  assert.equal(after.mode & 0o777n, 0o600n);
   assert.deepEqual(readdirSync(dir), ['history.sqlite']);
 });
 

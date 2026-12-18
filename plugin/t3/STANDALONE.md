@@ -14,8 +14,10 @@ See the [caller matrix](CALLER-MATRIX.md) for the CLI, MCP, hooks and LSP checks
 ## Dependencies
 
 Use Node with TypeScript type stripping, `node:sqlite`, and `import.meta.main`
-enabled. This checkout uses Effect 4.2.0 and Git on `PATH`. For code analysis,
-build the native addon at `bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node`.
+enabled, and Git on `PATH`. The standalone npm package uses stock Effect 4.2.1.
+Plugin development uses T3's Effect 4.2.0 pin with the upstream T3 MCP Events
+patch. For code analysis, build the native addon at
+`bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node`.
 
 The standalone runtime needs Effect and Git. Code operations load the addon in
 process. Conversation operations require no addon, daemon or provider.
@@ -106,17 +108,19 @@ save. Cancellation during the subsequent read leaves the committed decision inta
 ## Local conversations and cited summaries
 
 Use `--conversation` with a private `--history` file outside the checkout. Send one
-UTF-8 JSON request on standard input, up to 65,536 bytes. The process prints one
+UTF-8 JSON request on standard input, up to 262,144 bytes. The process prints one
 JSON result. The JS API is `standaloneConversation({ root, history, request, signal })`.
 
-This is a local record of public exchanges you explicitly submit. The caller
-chooses the provider and session, supplies already sanitized user and assistant
-messages in order, and submits any later edits or redactions. Use a separate
-history per trust boundary. Anyone with access to the file can read its contents.
-The command does not inspect provider homes, infer consent, track external edits
-or consult historical Rust profile records. A publication is a caller-supplied
-summary of the whole exchange. It makes no model call and establishes no
-provider compaction status.
+This is a local record of public exchanges you explicitly submit. Use a separate
+history per trust boundary and grant capture only for the selected provider and
+session. The grant returns a consent revision and cursor. Recording requires both
+values and advances the cursor in the same transaction as the exchange. Use
+`capture-status` to recover the current cursor after an interrupted request.
+`capture-revoke` stops further recording under that grant. Granting again issues a
+new consent revision and preserves the cursor. The caller supplies already
+sanitized user and assistant messages and submits any later edits or redactions.
+Anyone with access to the file can read its contents. A publication is a
+caller-supplied summary of the whole exchange.
 
 The following example records an exchange, publishes a summary and reopens the
 citation in separate processes. It uses `jq` to carry revisions between requests.
@@ -125,12 +129,11 @@ citation in separate processes. It uses `jq` to carry revisions between requests
 conversation() {
   node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --conversation
 }
-saved=$(conversation <<'JSON'
-{"operation":"record","provider":"local","sessionId":"design","runId":"first","revision":null,
- "messages":[{"id":"q","role":"user","text":"What must stay stable?"},
-             {"id":"a","role":"assistant","text":"Keep the export name stable."}]}
-JSON
-)
+consent=$(printf '%s\n' '{"operation":"capture-grant","provider":"local","sessionId":"design"}' | conversation)
+saved=$(printf '%s\n' "$consent" | jq '{operation:"record",provider:"local",sessionId:"design",
+  runId:"first",revision:null,consentRevision,cursor,
+  messages:[{id:"q",role:"user",text:"What must stay stable?"},
+            {id:"a",role:"assistant",text:"Keep the export name stable."}]}' | conversation)
 printf '%s\n' "$saved" | jq '{operation:"publish",provider:"local",sessionId:"design",
   runId,revision,summary:"Keep the export name stable."}' | conversation
 printf '%s\n' '{"operation":"recall","provider":"local","sessionId":"design","query":"stable export"}' |
@@ -143,7 +146,8 @@ worktree are also part of the scope. Linked worktrees share file decisions but
 have separate conversations. The following operations take a `runId`.
 
 - `record` creates a run with `revision: null`. To replace the messages, pass
-  the current revision. This drops the prior summary. Supply 1–24 unique message
+  the current revision. This drops the prior summary. Each request also carries
+  `consentRevision` and `cursor`. Supply 1–24 unique message
   IDs with role `user` or `assistant`. Each text can have up to 24,000 UTF-16 units
   and must fit one 32,000-byte leaf including 128 bytes of framing.
 - `plan` returns the current revision, ordered citations, publication status and
@@ -155,8 +159,19 @@ have separate conversations. The following operations take a `runId`.
   on the same revision until both are null. The page also includes the summary
   when published. The budget applies to message excerpts.
 - `redact` requires a current revision. It replaces the exchange and its summary
-  with a tombstone that rejects replay. This is logical removal from this history.
-  It does not guarantee erasure of SQLite pages or other copies.
+  with a tombstone that rejects replay. Write connections enable SQLite
+  `secure_delete`. Copies, previously exported archives, and WAL files can retain
+  earlier bytes.
+
+`export` returns an `archive` and `nextAfter`, both scoped to the selected provider
+and session. Pass `nextAfter` as `after` until it is null. Each page reflects the
+database at the time of that request. `import` accepts the page's `archive` in the
+same scope. It rejects conflicting live revisions atomically and preserves
+tombstones. Importing an archive leaves capture grants and cursors unchanged.
+`erase` revokes capture and tombstones all exchanges in the selected scope.
+
+On POSIX systems, a newly created history has owner-only permissions. An
+existing file with group or other permission bits is refused.
 
 For session reads omit `runId`. Both operations consider the latest 24
 non-redacted runs in recording order. `coverage.more` signals an older tail.

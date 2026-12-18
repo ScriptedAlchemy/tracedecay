@@ -1,49 +1,30 @@
 import { randomBytes } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
-import { toUSVString } from 'node:util';
+import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { ConversationError } from './lcm/standaloneConversation.ts';
+import { captureCursor, ConversationError, conversationDigest, conversationSession } from './lcm/standaloneConversation.ts';
 
 // Capture consent is a per-scope ledger row. A grant is a fresh random
 // revision; recording must present it together with the scope's cursor. The
 // cursor belongs to the scope, not to a grant, so it stays monotone through
 // revocation and regrant and a replayed record can never be accepted twice.
 const ledger = 'tracedecay_capture';
-const ledgerDefinition = `CREATE TABLE IF NOT EXISTS ${ledger} (
+const ledgerDefinition = `CREATE TABLE ${ledger} (
   scope TEXT PRIMARY KEY NOT NULL,
   revision TEXT CHECK (revision IS NULL OR (length(revision) = 64 AND revision NOT GLOB '*[^0-9a-f]*')),
   cursor INTEGER NOT NULL CHECK (cursor BETWEEN 0 AND 9007199254740991)
 ) STRICT, WITHOUT ROWID`;
 
-// SQLite stores its own normalization of the definition. Derive it from SQLite
-// rather than restating it, so any other table under this name is refused.
-const canonicalDefinition = (() => {
-  const db = new DatabaseSync(':memory:');
-  try {
-    db.exec(ledgerDefinition);
-    return db.prepare('SELECT sql FROM sqlite_schema WHERE type=? AND name=?').get('table', ledger)!.sql;
-  } finally {
-    db.close();
-  }
-})();
-
-const id = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(256),
-  Schema.isPattern(/^[^\x00-\x1f]+$/u), Schema.makeFilter(value => toUSVString(value) === value));
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
-const cursor = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
-const session = { provider: id, sessionId: id };
-
 export const captureRequest = Schema.Union([
-  Schema.Struct({ ...session, operation: Schema.Literal('capture-status') }),
-  Schema.Struct({ ...session, operation: Schema.Literal('capture-grant') }),
-  Schema.Struct({ ...session, operation: Schema.Literal('capture-revoke') }),
+  Schema.Struct({ ...conversationSession, operation: Schema.Literal('capture-status') }),
+  Schema.Struct({ ...conversationSession, operation: Schema.Literal('capture-grant') }),
+  Schema.Struct({ ...conversationSession, operation: Schema.Literal('capture-revoke') }),
 ]);
 export type CaptureRequest = typeof captureRequest.Type;
 
-const row = Schema.Struct({ revision: Schema.NullOr(digest), cursor });
+const row = Schema.Struct({ revision: Schema.NullOr(conversationDigest), cursor: captureCursor });
 const decodeRow = Schema.decodeUnknownEffect(row, { onExcessProperty: 'error' });
-const validArguments = Schema.is(Schema.Struct({ revision: digest, cursor }));
+const validArguments = Schema.is(Schema.Struct({ revision: conversationDigest, cursor: captureCursor }));
 
 export type CaptureState =
   | { readonly state: 'disabled'; readonly cursor: number }
@@ -62,8 +43,12 @@ const ledgerPresent = Effect.fn('TraceDecay.captureLedgerPresent')(function* (db
   const found = yield* database(() =>
     db.prepare('SELECT sql FROM sqlite_schema WHERE name=?').all(ledger));
   if (!found.length) return false;
-  if (found.length !== 1 || found[0]!.sql !== canonicalDefinition) return yield* fail('invalid-record');
+  if (found.length !== 1 || found[0]?.sql !== ledgerDefinition) return yield* fail('invalid-record');
   return true;
+});
+
+export const requireCaptureLedger = Effect.fn('TraceDecay.requireCaptureLedger')(function* (db: DatabaseSync) {
+  if (!(yield* ledgerPresent(db))) return yield* fail('unavailable');
 });
 
 const readState = Effect.fn('TraceDecay.readCaptureState')(function* (db: DatabaseSync, scope: string) {
@@ -116,6 +101,7 @@ export const advanceCapture = Effect.fn('TraceDecay.advanceCapture')(function* (
   db: DatabaseSync, scope: string, consentRevision: string, cursor: number,
 ) {
   yield* requireTransaction(db);
+  if (cursor === Number.MAX_SAFE_INTEGER) return yield* fail('unavailable');
   yield* checkCapture(db, scope, consentRevision, cursor);
   const result = yield* database(() => db.prepare(`UPDATE ${ledger} SET cursor=cursor+1
     WHERE scope=? AND revision=? AND cursor=?`).run(scope, consentRevision, cursor));

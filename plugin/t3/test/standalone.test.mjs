@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -23,7 +23,10 @@ async function repository(t) {
 test('standalone reads and saves cited evidence across an edit and deletion', options, async t => {
   const root = await repository(t);
   const query = { root, path: 'lib.rs', symbol: 'target', history: join(root, 'decisions.sqlite') };
+  assert.deepEqual((await standalone(query)).decisions, []);
+  assert.equal(existsSync(query.history), false);
   const saved = await standalone({ ...query, note: 'Keep the public function' });
+  if (process.platform !== 'win32') assert.equal((await stat(query.history)).mode & 0o777, 0o600);
   assert.equal(saved.analysis.state, 'ready');
   assert.deepEqual(saved.analysis.callers.map(item => item.name), ['caller']);
   assert.deepEqual(saved.analysis.tests.map(item => item.name), ['reaching']);
@@ -174,12 +177,16 @@ test('interrupting an inspection closes its open history before retry', async t 
 test('cancelling adoption closes its transaction before retry', async t => {
   const root = await repository(t);
   const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
-  await standalone(query);
+  await writeFile(query.history, '', { mode: 0o600 });
+  const fixture = new DatabaseSync(query.history);
+  fixture.exec('CREATE TABLE tracedecay_decisions (project TEXT, revision INTEGER, path TEXT, record TEXT)');
+  fixture.close();
   const controller = new AbortController();
   const exec = DatabaseSync.prototype.exec;
   let connection;
   const begin = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
     exec.call(this, sql);
+    if (sql !== 'BEGIN IMMEDIATE') return;
     assert.equal(this.isTransaction, true);
     connection = this;
     controller.abort();
@@ -208,6 +215,24 @@ test('standalone impact reports unavailable when it cannot open history', async 
   await assert.rejects(standalone({ root, path: 'lib.rs', history }),
     { _tag: 'FeatureProjectStorageError', reason: 'unavailable' });
   assert.equal(existsSync(history), false);
+});
+
+test('decisions and adoption refuse corrupt or insecure storage without changing it', async t => {
+  const root = await repository(t);
+  const history = join(root, 'decisions.sqlite');
+  const query = { root, path: 'lib.rs', history };
+  const content = Buffer.from('not a SQLite database');
+  await writeFile(history, content, { mode: 0o600 });
+  await assert.rejects(standalone(query), { reason: 'unavailable' });
+  await assert.rejects(adoptHistory(query), { reason: 'unavailable' });
+  if (process.platform !== 'win32') {
+    await chmod(history, 0o644);
+    await assert.rejects(standalone(query), { reason: 'denied' });
+    await assert.rejects(standalone({ ...query, note: 'Refused' }), { reason: 'denied' });
+    await assert.rejects(adoptHistory(query), { reason: 'denied' });
+    assert.equal((await stat(history)).mode & 0o777, 0o644);
+  }
+  assert.deepEqual(await readFile(history), content);
 });
 
 test('the native reader switches only between worktrees of the same repository', options, async t => {
@@ -289,7 +314,7 @@ test('linked worktrees share decisions without claiming each other’s files, ev
     const valid = existing.all();
     db.exec(`CREATE TRIGGER interrupt_move BEFORE UPDATE ON tracedecay_decisions WHEN old.revision=2
       BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
-    await assert.rejects(adopt(), /interrupted/);
+    await assert.rejects(adopt(), { reason: 'unavailable' });
     db.exec('DROP TRIGGER interrupt_move');
     assert.deepEqual(existing.all(), valid);
     assert.deepEqual(await adopt(), { moved: 2, projectRevision: 4 });
