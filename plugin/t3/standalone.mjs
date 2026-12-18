@@ -13,11 +13,16 @@ import * as Semaphore from 'effect/Semaphore';
 import { createReader, repositoryIdentity } from './engine.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
+import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
+import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { conversationHistory, historyBusy } from './src/standaloneHistory.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
 
 class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
   reason: Schema.Literals(['unavailable', 'invalid-input', 'invalid-record', 'incompatible', 'conflict']),
+  diagnostic: Schema.optionalKey(Schema.Struct({
+    checkoutPath: Schema.String, query: Schema.Unknown, recovery: Schema.String,
+  })),
 }) {}
 
 const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
@@ -56,11 +61,17 @@ const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (r
   return workspaceRoot;
 });
 
+// A code query binds the exact Git root it names. A refused checkout carries
+// the searched path, the problem and a rerun command. An answer whose cited
+// files changed after indexing is withheld as `stale`.
 export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options) {
-  const workspaceRoot = yield* checkoutDirectory(options?.root);
+  // The native scope is the physical checkout, so a repository recreated at
+  // this path or reached through an alias never shares a prior scope.
+  const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
+  const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: options?.readSource ?? readFileBytes });
   const closeReader = reader => Effect.sync(() => reader.close());
   const reader = yield* Effect.acquireRelease(
-    Effect.try({ try: () => createReader({ workspaceRoot, projectId: identity(workspaceRoot) }, addon), catch: unavailable }),
+    Effect.try({ try: () => createReader({ workspaceRoot, projectId: checkoutId }, addon), catch: unavailable }),
     closeReader,
   );
   yield* Effect.promise(() => reader.ready);
@@ -69,17 +80,30 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     try: () => reader.query(null, input),
     catch: unavailable,
   }).pipe(Effect.onInterrupt(() => closeReader(reader))));
+  // The reader searches only this checkout. Name it and the failed request so
+  // the caller can rerun in the checkout that holds the path or symbol.
+  const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
+    checkoutPath: workspaceRoot, query: request,
+    recovery: `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
+      'or run standalone.mjs with the checkout that contains it.',
+  } });
   return {
     projectCode: input => Effect.gen(function* () {
       const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
-      const result = yield* decodeCodeResult(yield* query({ projectCode })).pipe(Effect.mapError(unavailable));
-      if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot) return yield* unavailable();
-      return result;
+      const result = yield* decodeCodeResult(yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode))))
+        .pipe(Effect.mapError(() => unanswered(projectCode)));
+      if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
+        return yield* unanswered(projectCode);
+      const checked = yield* evidence(result);
+      if (checked.state === 'current') return result;
+      const { operation, changed, unverified } = checked;
+      return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
     }),
     survey: input => Effect.gen(function* () {
       const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
-      const value = yield* query({ survey: { ...survey, environmentId: 'standalone' } });
-      return yield* decodeSurvey(value).pipe(Effect.mapError(unavailable));
+      const value = yield* query({ survey: { ...survey, environmentId: 'standalone' } })
+        .pipe(Effect.mapError(() => unanswered(survey)));
+      return yield* decodeSurvey(value).pipe(Effect.mapError(() => unanswered(survey)));
     }),
   };
 });
@@ -272,7 +296,8 @@ async function historyResult(signal, run) {
   } catch (error) {
     if (!signal.aborted && !error.reason) throw error;
     process.exitCode = 1;
-    return { state: signal.aborted ? 'cancelled' : error.reason };
+    if (signal.aborted) return { state: 'cancelled' };
+    return { state: error.reason, ...(error.diagnostic && { diagnostic: error.diagnostic }) };
   }
 }
 
@@ -304,12 +329,13 @@ if (import.meta.main) {
         values.history !== undefined || values.remember !== undefined)
       throw new Error('Usage: standalone.mjs <checkout> (--project-code JSON | --survey JSON)');
     const method = values.survey ? 'survey' : 'projectCode';
-    result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    result = await historyResult(controller.signal, () => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       if (Buffer.byteLength(inputs[0]) > queryFrameBytes) return yield* invalidInput();
       const input = yield* Effect.try({ try: () => JSON.parse(inputs[0]), catch: invalidInput });
       const reader = yield* openStandaloneQueries({ root });
       return yield* reader[method](input);
-    })), { signal: controller.signal });
+    })), { signal: controller.signal }));
+    if (result.state === 'stale') process.exitCode = 1;
   } else {
     if (adopt && (positionals.length !== 1 || !values.history || values.remember !== undefined))
       throw new Error('Usage: standalone.mjs <checkout> --history file --adopt-history');
