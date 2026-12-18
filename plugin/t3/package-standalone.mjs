@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { bundleWorker } from './bundleWorker.mjs';
 
@@ -67,10 +66,10 @@ try {
   await mkdir(dirname(addon), { recursive: true });
   await writeFile(addon, binary, { mode: 0o644 });
   await mkdir(dirname(workerFile), { recursive: true });
-  await writeFile(workerFile, await bundleWorker());
+  await writeFile(workerFile, await bundleWorker({ externalEffect: true }));
   const verify = [
     "import { createRequire } from 'node:module';",
-    'import { verifyEngineAddon } from ' + JSON.stringify(pathToFileURL(workerFile).href) + ';',
+    'import { verifyEngineAddon } from ' + JSON.stringify(new URL('./src/core/verifyEngineAddon.mjs', import.meta.url).href) + ';',
     'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
   ].join('\n');
   await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });

@@ -10,6 +10,7 @@ import * as Effect from 'effect/Effect';
 import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { ownCodeEngines, retainedCheckouts } from './src/core/codeEngines.mjs';
 import { runGit } from './src/core/git.mjs';
+import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const unavailable = Object.freeze({ state: 'unavailable' });
@@ -685,13 +686,6 @@ async function survey(
     while (changes.at(-1)?.from === from) changes.pop();
   }
   return Buffer.byteLength(JSON.stringify(result)) <= resultBytes ? result : unavailable;
-}
-
-export function verifyEngineAddon({ CodeEngine }) {
-  if (typeof CodeEngine?.prototype.selectProjectCodeV1 !== 'function' ||
-      typeof CodeEngine.prototype.indexRetained !== 'function') {
-    throw new Error('The code engine addon does not implement the worker indexing and selector contract');
-  }
 }
 
 const lineageSymbolLimit = 64;

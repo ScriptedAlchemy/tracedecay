@@ -20,16 +20,32 @@ build the native addon at `bazel-bin/crates/tracedecay-engine-node/tracedecay_en
 The standalone runtime needs Effect and Git. Code operations load the addon in
 process. Conversation operations require no addon, daemon or provider.
 
-For an independent directory, copy the shared street planner at
-`dashboard/scripts/bramblewick-index/districts.mjs`, `plugin/t3/standalone.mjs`,
-`plugin/t3/engine.mjs`, `plugin/t3/src/core`, `plugin/t3/src/standaloneHistory.ts`,
-and the four files `plan.ts`, `read.ts`, `standalone.ts` and
-`standaloneConversation.ts` from `plugin/t3/src/lcm`. Include the native addon
-for code analysis. Keep all paths relative to the repository root. Put Effect 4.2.0 under
-`plugin/t3/node_modules/effect` in that directory. Use a package directory
-instead of a symlink if you want to move the installation. Run the commands
-below from the independent directory. The development checkout may supply Effect
-through a symlink into a paired T3 checkout.
+## Build and install the standalone CLI
+
+Use Node 26 or newer. Install the dashboard build dependencies and build
+the native addon for the machine that will run the CLI. From the checkout,
+pack the CLI into a fresh directory outside the repository.
+
+```sh
+out=$(mktemp -d)
+node plugin/t3/package-standalone.mjs "$out/package"
+npm pack "$out/package" --pack-destination "$out" --ignore-scripts
+```
+
+To use a prebuilt addon, pass `--addon <path> --addon-sha256 <trusted-digest>`
+to the packer. The packer verifies the digest before loading the addon.
+On a matching machine with Node and Git, install the tarball into an empty
+directory and run the local executable.
+
+```sh
+npm install --prefix "$out/consumer" "$out"/tracedecay-standalone-*.tgz
+"$out/consumer/node_modules/.bin/tracedecay" "$CHECKOUT" src/lib.rs
+```
+
+The package includes the CLI, worker and platform-specific addon. Both
+JavaScript entry points share the package's Effect dependency. The installed
+CLI runs without a T3 checkout or daemon. In the examples below, replace
+`node plugin/t3/standalone.mjs` with the installed executable.
 
 ## Impact and decisions
 
