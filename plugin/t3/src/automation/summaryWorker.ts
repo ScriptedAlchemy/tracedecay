@@ -48,6 +48,14 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
         return yield* settle(claim, { state: 'unavailable', code: 'consent-withdrawn', billing: 'none' });
       }
 
+      // An opt-out or billing change during the pass applies to the next paid request, not the next pass.
+      const fenced = yield* restore(Effect.suspend(() => config.settings).pipe(Effect.map(current =>
+        !current.enabled || current.backend === null || current.paidGeneration !== 'allowed')));
+      if (fenced) {
+        yield* queue.releaseAbandoned(claim, claim.claimId);
+        return 'released' as const;
+      }
+
       // Check for cancellation before dispatch, then preserve its result through cleanup.
       const active = yield* restore(Effect.uninterruptible(Effect.gen(function* () {
         const dispatchedClaim = yield* queue.dispatch(claim, input.nowMs);
