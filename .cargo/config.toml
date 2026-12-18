@@ -52,6 +52,9 @@ TRACEDECAY_DISABLE_GLOBAL_DB = { value = "1", force = false }
 # Enforced by crates/tracedecay-cli/tests/core_cli_suite/test_profile_isolation_test.rs.
 TRACEDECAY_DATA_DIR = { value = "target/test-profile/.tracedecay", force = true, relative = true }
 
+[target.'cfg(any(unix, windows))']
+rustflags = ["--cfg=tokio_unstable"]
+
 # Cheaper Linux debuginfo handling, scoped to the gnu triples so Windows
 # (MSVC supports only packed split-debuginfo) and macOS (already defaults to
 # unpacked) keep their platform defaults. `split-debuginfo=unpacked` leaves
