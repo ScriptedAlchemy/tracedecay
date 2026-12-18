@@ -37,6 +37,14 @@ pub enum JsonRpcDecodeError {
 }
 
 impl JsonRpcDecodeError {
+    /// The correlation id encoded in this decode rejection.
+    pub fn request_id(&self) -> Value {
+        match self {
+            Self::Parse(_) => Value::Null,
+            Self::InvalidRequest { id, .. } => id.clone(),
+        }
+    }
+
     fn invalid_request(id: Value, reason: impl std::fmt::Display) -> Self {
         Self::InvalidRequest {
             id,
