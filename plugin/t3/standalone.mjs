@@ -14,6 +14,7 @@ import { createReader, repositoryIdentity } from './engine.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
+import { deadlineMs, deadlineState, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { conversationHistory, historyBusy } from './src/standaloneHistory.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
@@ -294,9 +295,11 @@ async function historyResult(signal, run) {
   try {
     return await run();
   } catch (error) {
-    if (!signal.aborted && !error.reason) throw error;
+    if (!signal.aborted && !error.reason && !deadlineState(error)) throw error;
     process.exitCode = 1;
     if (signal.aborted) return { state: 'cancelled' };
+    const deadline = deadlineState(error);
+    if (deadline) return deadline;
     return { state: error.reason, ...(error.diagnostic && { diagnostic: error.diagnostic }) };
   }
 }
@@ -307,6 +310,7 @@ if (import.meta.main) {
       history: { type: 'string' }, remember: { type: 'string' }, 'adopt-history': { type: 'boolean' },
       conversation: { type: 'boolean' },
       'project-code': { type: 'string', multiple: true }, survey: { type: 'string', multiple: true },
+      'deadline-ms': { type: 'string' },
     },
   });
   const adopt = values['adopt-history'];
@@ -315,6 +319,8 @@ if (import.meta.main) {
   process.once('SIGINT', () => controller.abort());
   const options = { root, history: values.history, signal: controller.signal };
   let result;
+  if (values['deadline-ms'] !== undefined && !values['project-code'] && !values.survey)
+    throw new Error('Usage: --deadline-ms applies to --project-code and --survey');
   if (values.conversation) {
     if (positionals.length !== 1 || !values.history || adopt || values.remember !== undefined ||
         values['project-code'] || values.survey)
@@ -329,12 +335,22 @@ if (import.meta.main) {
         values.history !== undefined || values.remember !== undefined)
       throw new Error('Usage: standalone.mjs <checkout> (--project-code JSON | --survey JSON)');
     const method = values.survey ? 'survey' : 'projectCode';
-    result = await historyResult(controller.signal, () => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
+    if (!/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget))
+      throw new Error('Usage: --deadline-ms takes an integer from 1 to 600000');
+    // One budget covers opening, indexing and answering. On expiry the reader
+    // is cancelled and closed before the typed result is printed.
+    const read = Effect.gen(function* () {
       if (Buffer.byteLength(inputs[0]) > queryFrameBytes) return yield* invalidInput();
       const input = yield* Effect.try({ try: () => JSON.parse(inputs[0]), catch: invalidInput });
       const reader = yield* openStandaloneQueries({ root });
       return yield* reader[method](input);
-    })), { signal: controller.signal }));
+    });
+    const program = Effect.gen(function* () {
+      const deadline = yield* InvocationDeadline;
+      return yield* deadline.within(values.survey ? 'survey' : 'project-code', Effect.scoped(read));
+    }).pipe(Effect.provide(layerInvocationDeadline(budget)));
+    result = await historyResult(controller.signal, () => Effect.runPromise(program, { signal: controller.signal }));
     if (result.state === 'stale') process.exitCode = 1;
   } else {
     if (adopt && (positionals.length !== 1 || !values.history || values.remember !== undefined))
