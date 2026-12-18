@@ -1689,13 +1689,13 @@ impl RustExtractor {
             .collect::<Vec<_>>();
         tokens
             .windows(4)
-            .filter_map(|window| {
-                (window[0].kind() == "self"
+            .filter(|window| {
+                window[0].kind() == "self"
                     && window[1].kind() == "."
                     && window[2].kind() == "metavariable"
-                    && is_group(window[3], "("))
-                .then(|| state.node_text(window[2]))
+                    && is_group(window[3], "(")
             })
+            .map(|window| state.node_text(window[2]))
             .collect()
     }
 
