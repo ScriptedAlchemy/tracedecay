@@ -664,24 +664,24 @@ fn checkpoint_stores_a_fixed_width_index_without_envelopes() {
 
     let compact_root = TestDir::new("checkpoint-fixed-compact");
     let large_root = TestDir::new("checkpoint-fixed-large");
-    let compact_config = HookSpoolConfigV1::stock(NativeHostIdentityV1::KimiCode);
-    let large_config = HookSpoolConfigV1::stock(NativeHostIdentityV1::KimiCode);
+    let host = NativeHostIdentityV1::Codex;
+    let config = HookSpoolConfigV1::stock(host);
     let compact = (1..=RECORDS)
         .map(|event| {
             let mut envelope = numbered_envelope(event, 9);
-            envelope.producer = NativeHostIdentityV1::KimiCode;
+            envelope.producer = host;
             envelope
         })
         .collect::<Vec<_>>();
     let large = (1..=RECORDS)
         .map(|event| {
             let mut envelope = lifecycle_envelope(event, 9);
-            envelope.producer = NativeHostIdentityV1::KimiCode;
+            envelope.producer = host;
             envelope
         })
         .collect::<Vec<_>>();
-    publish_checkpoint(&compact_root.0, compact_config, &compact);
-    publish_checkpoint(&large_root.0, large_config, &large);
+    publish_checkpoint(&compact_root.0, config, &compact);
+    publish_checkpoint(&large_root.0, config, &large);
 
     let compact_bytes = fs::read(checkpoint_path(&compact_root.0)).unwrap();
     let large_bytes = fs::read(checkpoint_path(&large_root.0)).unwrap();
@@ -712,13 +712,13 @@ fn checkpoint_stores_a_fixed_width_index_without_envelopes() {
     );
 
     let (compact_spool, compact_report) =
-        HookSpoolV1::open(&compact_root.0, compact_config, UtcMicros(12)).unwrap();
+        HookSpoolV1::open(&compact_root.0, config, UtcMicros(12)).unwrap();
     assert_eq!(compact_report.checkpoint_records, RECORDS);
     assert_eq!(compact_report.checkpoint_bytes, compact_bytes.len() as u64);
     assert_eq!(compact_report.scanned_records, 0);
     drop(compact_spool);
     let (large_spool, large_report) =
-        HookSpoolV1::open(&large_root.0, large_config, UtcMicros(12)).unwrap();
+        HookSpoolV1::open(&large_root.0, config, UtcMicros(12)).unwrap();
     assert_eq!(large_report.checkpoint_records, RECORDS);
     assert_eq!(large_report.checkpoint_bytes, large_bytes.len() as u64);
     assert_eq!(large_report.scanned_records, 0);

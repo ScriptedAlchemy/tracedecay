@@ -41,7 +41,7 @@ async fn lcm_tools_reject_invalid_storage_routing_arguments() {
         (
             "profile_home",
             json!("/tmp/profile"),
-            "unknown parameter `profile_home`",
+            "unknown field `profile_home`",
         ),
     ] {
         let mut args = json!({"provider": "cursor"});
@@ -2907,9 +2907,10 @@ async fn lcm_status_over_mcp_counts_the_requested_session() {
     .await;
     assert_eq!(
         route_refusal(&rejected),
-        application_invalid_request_error(
-            "unknown parameter `profile_home` for `tracedecay_lcm_status`"
-        )
+        application_invalid_request_error(concat!(
+            "profile_home: unknown field `profile_home`, ",
+            "expected one of `provider`, `session_id`, `deep`",
+        ))
     );
     server.shutdown().await;
 }
