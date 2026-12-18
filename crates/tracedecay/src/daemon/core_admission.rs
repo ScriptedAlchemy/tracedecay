@@ -19,7 +19,7 @@ use tracedecay_daemon_protocol::DAEMON_SHUTDOWN_METHOD;
 use tracedecay_domain::errors::Result;
 use tracedecay_mcp::ErrorCode;
 use tracedecay_mcp::server::{McpMethod, classify_mcp_method};
-use tracedecay_mcp::{BrokerStreamTransport, JsonRpcResponse};
+use tracedecay_mcp::{BrokerStreamTransport, JsonRpcRequest, JsonRpcResponse};
 use tracedecay_runtime_core::logging::log_daemon_event;
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_runtime_core::weak_registry::WeakRegistry;
@@ -652,18 +652,13 @@ pub(crate) async fn reject_saturated_daemon_client(
         if let Some(invocation) = invocation_saturation_response(&request_line, &response) {
             write_invocation_response(&mut transport, &invocation).await
         } else {
-            let parsed_request = serde_json::from_str::<serde_json::Value>(&request_line).ok();
-            let is_notification = parsed_request
-                .as_ref()
-                .is_some_and(|request| request.is_object() && request.get("id").is_none());
-            if is_notification {
-                return Ok(());
-            }
-            let request_id = parsed_request
-                .as_ref()
-                .and_then(|request| request.get("id"))
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
+            let request_id = match JsonRpcRequest::decode(&request_line) {
+                Ok(request) => match request.id {
+                    Some(id) => id,
+                    None => return Ok(()),
+                },
+                Err(error) => error.request_id().clone(),
+            };
             write_daemon_response(&mut transport, &response.into_json_rpc_with_id(request_id)).await
         }
     };
