@@ -1597,7 +1597,6 @@ fn update_retires_receipt_owned_skills_and_still_refuses_foreign_entrypoints() {
             &[HostComponentV1::Core],
             0,
             TEST_BIN,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &crate::agents::serve_args::ServeArgs::default(),
         )
         .unwrap();
@@ -1704,7 +1703,6 @@ fn doctor_separates_receipt_owned_retired_skills_from_foreign_entrypoints() {
             &[HostComponentV1::Core],
             0,
             TEST_BIN,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &crate::agents::serve_args::ServeArgs::default(),
         )
         .unwrap();
