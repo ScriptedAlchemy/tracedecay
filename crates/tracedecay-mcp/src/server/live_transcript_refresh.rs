@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use tracedecay_domain::SessionId;
 use tracedecay_domain::errors::{Result, TraceDecayError};
@@ -87,30 +87,6 @@ pub async fn join_hook_ingest_refresh(
     })
     .await
     .map(|_| ())
-}
-
-/// Hermes inline capture preserves this exact public session identity. Source
-/// sweeps may write several sessions, and other providers can normalize their
-/// native IDs, so those calls keep the aggregate publication contract.
-/// Capture still owns request validation and admission before the join runs.
-pub fn hook_ingest_refresh_session(arguments: &Map<String, Value>) -> Result<Option<SessionId>> {
-    if arguments.get("action").and_then(Value::as_str) != Some("ingest_transcript")
-        || arguments.get("provider").and_then(Value::as_str) != Some("hermes")
-        || !arguments.get("messages").is_some_and(Value::is_array)
-    {
-        return Ok(None);
-    }
-    let session_id = arguments
-        .get("session_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| TraceDecayError::Config {
-            message: "Hermes turn callback requires a session_id".to_owned(),
-        })?;
-    SessionId::new(session_id)
-        .map(Some)
-        .map_err(|error| TraceDecayError::Config {
-            message: format!("invalid Hermes turn session: {error}"),
-        })
 }
 
 async fn join_scope(
@@ -299,31 +275,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hermes_inline_join_names_its_session_but_source_scans_remain_aggregate() {
-        for (arguments, expected) in [
-            (
-                json!({"action": "ingest_transcript", "provider": "hermes", "session_id": "hermes-live", "messages": [{"role": "user", "content": "live turn"}]}),
-                Some(SessionId::new("hermes-live").expect("session id")),
-            ),
-            (
-                json!({"action": "ingest_transcript", "provider": "hermes", "messages": null}),
-                None,
-            ),
-            (
-                json!({"action": "ingest_transcript", "provider": "hermes"}),
-                None,
-            ),
-            (
-                json!({"action": "ingest_transcript", "provider": "codex", "session_id": "native-provider-id", "messages": []}),
-                None,
-            ),
-        ] {
-            let target = super::hook_ingest_refresh_session(arguments.as_object().unwrap())
-                .expect("derive the canonical target without changing source-scan validation");
-            assert_eq!(target, expected);
+    async fn session_targeted_join_names_its_session_and_aggregate_join_does_not() {
+        let session = SessionId::new("live-session").expect("session id");
+        for expected in [Some(session), None] {
             let project = PublishingRefresh::idle();
             let user = PublishingRefresh::idle();
-            super::join_hook_ingest_refresh(true, target.as_ref(), Some(&project), Some(&user))
+            super::join_hook_ingest_refresh(true, expected.as_ref(), Some(&project), Some(&user))
                 .await
                 .expect("join the owning user store");
             assert!(user.published());

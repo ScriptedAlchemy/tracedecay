@@ -347,9 +347,6 @@ Build and packaging:
   Cargo.toml include whitelist keeps `cargo package` shipping the UI. The
   embedded-asset list moves from per-plugin files to the single app's
   hashed-chunk manifest.
-- The Hermes deployment remains a thin wrapper around the same bundles and
-  the same Rust server (proxy shim only); it adapts to the single-app
-  composition without forking the frontend.
 
 Language, data, and state:
 

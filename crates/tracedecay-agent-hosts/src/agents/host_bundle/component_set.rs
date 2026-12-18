@@ -374,7 +374,6 @@ impl HostBundleWriterV1 {
                 expected_host: request.lifecycle.expected_host,
                 expected_component: component.manifest.component,
                 explicit_confirmation: request.lifecycle.explicit_confirmation,
-                hermes_profile_bindings: request.lifecycle.hermes_profile_bindings,
                 adopt_receiptless: request.lifecycle.explicit_adoption,
             };
             let plan = plan_verified_complete_lifecycle_mutation(

@@ -18,10 +18,6 @@ evals/agent_adoption/fixture/** text eol=lf
 # canonical source files are LF-only, and Windows checkout otherwise rewrites
 # them before the lint runs.
 plugin/** text eol=lf
-# Force LF for embedded Hermes plugin template assets. They are pulled into
-# the binary via include_str! and the generated-plugin snapshot test asserts
-# their exact bytes.
-crates/tracedecay-agent-hosts/src/agents/hermes/templates/** text eol=lf
 # Claude-observation benchmark evidence attests the embedded harness and manifest byte-for-byte.
 # Keep those bytes identical when Git checks the repository out on Windows.
 crates/tracedecay/src/sessions/claude_observation_benchmark.rs text eol=lf

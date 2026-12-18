@@ -27,7 +27,6 @@
       "claude",
       "codex",
       "cursor",
-      "hermes",
       "kiro",
       "cline",
       "roo-code",
@@ -39,8 +38,7 @@
     ],
     "formats": [
       "jsonl",
-      "json_snapshot",
-      "sqlite"
+      "json_snapshot"
     ],
     "unique_ids": true,
     "secret_shaped_field_per_record": true
@@ -73,7 +71,7 @@
         "records_per_repetition": 8,
         "replay_limit": 9,
         "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
+        "fair_rotation_providers": 7,
         "peak_resource_fields": [
           "cpu_ticks",
           "process_write_bytes",
@@ -129,7 +127,7 @@
         "records_per_repetition": 8,
         "replay_limit": 9,
         "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
+        "fair_rotation_providers": 7,
         "peak_resource_fields": [
           "cpu_ticks",
           "process_write_bytes",
@@ -184,7 +182,7 @@
         "records_per_repetition": 8,
         "replay_limit": 9,
         "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
+        "fair_rotation_providers": 7,
         "peak_resource_fields": [
           "cpu_ticks",
           "process_write_bytes",
@@ -194,61 +192,6 @@
       },
       "measurement": {
         "harness_path": "cursor_production_observation_pipeline_v1",
-        "harness_measures_performance": true,
-        "result_schema": "provider-observation-performance-result-v1",
-        "required_metrics": [
-          "parse_latency_p50_p95_p99",
-          "commit_latency_p50_p95_p99",
-          "replay_latency_p50_p95_p99",
-          "pipeline_latency_p50_p95_p99",
-          "pipeline_records_per_second",
-          "pipeline_cpu",
-          "pipeline_process_write_bytes",
-          "database_storage_growth_bytes",
-          "peak_rss_kib",
-          "no_op_replay_latency_p50_p95_p99",
-          "no_op_observation_count_delta",
-          "bounded_replay_backlog_records"
-        ]
-      }
-    },
-    {
-      "provider": "hermes",
-      "fixture": {
-        "format": "checked_in_native_bounded_copy_v1",
-        "source_paths": [
-          "tests/fixtures/provider_normalization/hermes/assistant_tool_call.input.json"
-        ],
-        "session_id": "benchmark-hermes-session",
-        "message_id": "benchmark-hermes-message-0",
-        "redacted_secret": "[TraceDecay redacted: fixture]"
-      },
-      "checks": [
-        "parse",
-        "normalize",
-        "sanitize",
-        "commit",
-        "replay",
-        "duplicate_noop",
-        "projection",
-        "backlog",
-        "fairness",
-        "peak_resource"
-      ],
-      "bounds": {
-        "records_per_repetition": 8,
-        "replay_limit": 9,
-        "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
-        "peak_resource_fields": [
-          "cpu_ticks",
-          "process_write_bytes",
-          "database_storage_growth_bytes",
-          "peak_rss_kib"
-        ]
-      },
-      "measurement": {
-        "harness_path": "hermes_production_observation_pipeline_v1",
         "harness_measures_performance": true,
         "result_schema": "provider-observation-performance-result-v1",
         "required_metrics": [
@@ -294,7 +237,7 @@
         "records_per_repetition": 8,
         "replay_limit": 9,
         "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
+        "fair_rotation_providers": 7,
         "peak_resource_fields": [
           "cpu_ticks",
           "process_write_bytes",
@@ -350,7 +293,7 @@
         "records_per_repetition": 8,
         "replay_limit": 9,
         "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
+        "fair_rotation_providers": 7,
         "peak_resource_fields": [
           "cpu_ticks",
           "process_write_bytes",
@@ -406,7 +349,7 @@
         "records_per_repetition": 8,
         "replay_limit": 9,
         "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
+        "fair_rotation_providers": 7,
         "peak_resource_fields": [
           "cpu_ticks",
           "process_write_bytes",
@@ -462,7 +405,7 @@
         "records_per_repetition": 8,
         "replay_limit": 9,
         "max_backlog_records": 8,
-        "fair_rotation_providers": 8,
+        "fair_rotation_providers": 7,
         "peak_resource_fields": [
           "cpu_ticks",
           "process_write_bytes",
@@ -495,7 +438,7 @@
     "schema_version": 1,
     "artifact_id": "provider-observation-performance-result-v1",
     "result_field": "provider_observation_performance",
-    "required_provider_count": 8,
+    "required_provider_count": 7,
     "records_per_repetition": 8,
     "pipeline_scope": "production_parse_normalize_sanitize_commit_project_and_replay",
     "required_phase_scopes": {
@@ -537,7 +480,6 @@
       "tests/fixtures/host_events/claude/baseline.json",
       "tests/fixtures/host_events/codex/baseline.json",
       "tests/fixtures/host_events/cursor/baseline.json",
-      "tests/fixtures/host_events/hermes/baseline.json",
       "tests/fixtures/host_events/kiro/baseline.json"
     ],
     "fixture_identity_method": "sha256_recorded_in_runtime_readiness_catalog",

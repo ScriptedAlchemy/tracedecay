@@ -4,7 +4,7 @@
 
 Sanitized Claude capture and the subsequent expansion through the shared
 session-observation admission/sanitizer/store path are complete for Claude,
-Codex, Cursor, Hermes, Kiro, Cline, Roo Code, and Kilo. External-source
+Codex, Cursor, Kiro, Cline, Roo Code, and Kilo. External-source
 convergence is split (status corrected again 2026-07-26): the host-observation
 specialization is live. The MCP Hook V2 entry reaches host admission, which
 passes every persisted observation receipt through

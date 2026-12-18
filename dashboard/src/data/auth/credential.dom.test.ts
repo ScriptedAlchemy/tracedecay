@@ -89,7 +89,7 @@ describe('dashboard credential', () => {
     expect(fetchMock).toHaveBeenLastCalledWith('/api/capabilities', undefined);
   });
 
-  it('sends nothing when the page holds no credential (Hermes embed proxy supplies it)', async () => {
+  it('sends nothing when the page holds no credential', async () => {
     const { dashboardFetch } = await freshCredential();
 
     await dashboardFetch('/api/capabilities', { method: 'POST' });

@@ -392,11 +392,7 @@ pub fn host_hook_telemetry_contract() -> Value {
     let provider_coverage = tracedecay_domain::HostIntegrationIdV1::ALL.map(|host| {
         serde_json::json!({
             "host": host.as_str(),
-            "status": if host == tracedecay_domain::HostIntegrationIdV1::Hermes {
-                "partial"
-            } else {
-                "instrumented"
-            },
+            "status": "instrumented",
         })
     });
     serde_json::json!({
@@ -565,16 +561,12 @@ fn record_hook_invoked_named(
 
 /// The session a hook payload names: a top-level session or conversation key
 /// (Claude, Codex, Cursor, Kimi, Pi, OpenCode's tool hook), else the nested
-/// session OpenCode's event stream (`data`) and Hermes (`route`) carry.
+/// session OpenCode's event stream (`data`) carries.
 fn payload_session_id(parsed: &Value) -> Option<String> {
     const NESTED_SESSION_KEYS: &[&str] = &["sessionID", "session_id", "sessionId"];
     super::event_session_id(parsed)
         .or_else(|| super::text_field(parsed, &["sessionID"]))
-        .or_else(|| {
-            ["data", "route"].into_iter().find_map(|container| {
-                super::text_field(parsed.get(container)?, NESTED_SESSION_KEYS)
-            })
-        })
+        .or_else(|| super::text_field(parsed.get("data")?, NESTED_SESSION_KEYS))
 }
 
 fn record_invocation(
@@ -653,6 +645,7 @@ pub(crate) fn record_hook_stdin_refused(
 }
 
 /// Records `hook_invoked` for a handler that has not parsed the event itself.
+#[cfg(test)]
 pub(crate) fn record_hook_invoked(
     runtime: &HookRuntimeV1,
     root: Option<&Path>,
@@ -671,7 +664,7 @@ pub(crate) fn record_hook_invoked(
     )
 }
 
-/// [`record_hook_invoked`] for handlers that already hold the parsed event.
+/// Records `hook_invoked` for handlers that already hold the parsed event.
 /// Hooks run on every agent event, so a handler that has parsed the payload
 /// once must not pay for a second parse just to classify the prompt.
 pub(crate) fn record_hook_invoked_parsed(

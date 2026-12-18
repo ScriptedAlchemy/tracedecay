@@ -572,7 +572,7 @@ fn loom_forks_bind_to_the_spawning_call_recorded_by_the_parent_transcript() {
         let (status, page) = get_json(
             &agent,
             &format!(
-                "{}/api/plugins/hermes-lcm/session/{parent}?limit=50",
+                "{}/api/lcm/session/{parent}?limit=50",
                 fixture.base_url
             ),
         );
@@ -660,10 +660,7 @@ fn default_message_timeline_reports_bounded_counts_for_large_history() {
             .unwrap();
         let (status, timeline) = get_json(
             &http_agent(),
-            &format!(
-                "{}/api/plugins/hermes-lcm/timeline?bucket=day&limit=400",
-                fixture.base_url
-            ),
+            &format!("{}/api/lcm/timeline?bucket=day&limit=400", fixture.base_url),
         );
         assert_eq!(status, 200, "{timeline}");
         let buckets = timeline["payload"]["buckets"]

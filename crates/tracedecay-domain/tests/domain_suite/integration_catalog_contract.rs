@@ -9,7 +9,7 @@ use tracedecay_domain::{
 };
 
 const GOLDEN_CATALOG: &[u8] = include_bytes!("../fixtures/integration_catalog_v1.json");
-const HOST_EVENT_FIXTURES: [(&str, &str); 6] = [
+const HOST_EVENT_FIXTURES: [(&str, &str); 5] = [
     (
         "claude",
         include_str!("../../../../tests/fixtures/host_events/claude/baseline.json"),
@@ -21,10 +21,6 @@ const HOST_EVENT_FIXTURES: [(&str, &str); 6] = [
     (
         "cursor",
         include_str!("../../../../tests/fixtures/host_events/cursor/baseline.json"),
-    ),
-    (
-        "hermes",
-        include_str!("../../../../tests/fixtures/host_events/hermes/baseline.json"),
     ),
     (
         "kiro",
@@ -198,7 +194,7 @@ fn stable_direct_host_integration_ids_match_provider_ids() {
         .collect();
     assert_eq!(
         encoded,
-        ["claude", "codex", "cursor", "hermes", "kiro", "pi"].map(Value::from)
+        ["claude", "codex", "cursor", "kiro", "pi"].map(Value::from)
     );
     for host in HostIntegrationIdV1::ALL {
         assert_eq!(HostIntegrationIdV1::from_wire(host.as_wire()), Some(host));

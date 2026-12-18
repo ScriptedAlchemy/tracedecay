@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Cost-gated real-model layer of the tracedecay memory-hygiene eval suite.
 
-Seeds a throwaway fixture project, points a REAL agent (Hermes by default,
-optionally `cursor-agent`) at it through the generated tracedecay plugin /
-MCP server, sends the scenario prompts, then reads end-state through exact
-FactId/FactV1 fact-store operations.
+Seeds a throwaway fixture project, points a REAL agent (`cursor-agent`) at it
+through the generated tracedecay plugin / MCP server, sends the scenario
+prompts, then reads end-state through exact FactId/FactV1 fact-store
+operations.
 
 Real model turns consume credits/quota, so the run is gated behind BOTH
 `--agent-turn` and `--i-understand-model-cost` (pattern adopted from the
@@ -26,7 +26,6 @@ import os
 import re
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -45,19 +44,8 @@ PROCESS_HELPER = REPO_ROOT / "scripts/lib/portable_process.py"
 DAEMON_READY_TIMEOUT_SECONDS = 60
 PROCESS_STOP_GRACE_SECONDS = 5
 
-DEFAULT_HERMES_DIR = Path.home() / "hermes-agent"
-DEFAULT_MODEL = "gpt-5.4-mini"
-DEFAULT_CURSOR_MODEL = "composer-2.5"
-
-# Provider API keys forwarded from the real user's ~/.hermes/.env into the
-# isolated eval HOME. Keys only, never logged.
-PROVIDER_ENV_KEYS = (
-    "GLM_API_KEY",
-    "ZAI_API_KEY",
-    "Z_AI_API_KEY",
-    "FIREPASS_API_KEY",
-    "OPENROUTER_API_KEY",
-)
+DRIVER = "cursor-agent"
+DEFAULT_MODEL = "composer-2.5"
 
 # Output lines that mean the agent never ran a real turn; a scenario whose
 # transcript matches one of these is an error, not a pass, otherwise a
@@ -85,29 +73,16 @@ def parse_args(argv):
         action="append",
         help="Scenario id (repeatable). Default: every scenario with a real_model block.",
     )
-    parser.add_argument(
-        "--driver",
-        choices=("hermes", "cursor-agent"),
-        default="hermes",
-        help="Agent driver. Cursor Composer uses its cursor-agent CLI.",
-    )
     parser.add_argument("--agent-turn", action="store_true", help="Actually run real agent turns.")
     parser.add_argument(
         "--i-understand-model-cost",
         action="store_true",
         help="Acknowledge that real turns consume model credits/quota.",
     )
-    parser.add_argument("--model", help="Model override for the agent.")
     parser.add_argument(
-        "--provider",
-        help="Hermes inference provider (e.g. openai-codex, zai). Default: profile config.",
-    )
-    parser.add_argument("--max-turns", type=int, help="Override scenario max_turns.")
-    parser.add_argument(
-        "--hermes-dir",
-        type=Path,
-        default=DEFAULT_HERMES_DIR,
-        help="Hermes checkout to `uv run` from.",
+        "--model",
+        default=DEFAULT_MODEL,
+        help="Model for the cursor-agent CLI.",
     )
     parser.add_argument(
         "--tracedecay-bin",
@@ -117,10 +92,7 @@ def parse_args(argv):
             "//crates/tracedecay-cli:tracedecay)."
         ),
     )
-    args = parser.parse_args(argv)
-    if args.model is None:
-        args.model = DEFAULT_CURSOR_MODEL if args.driver == "cursor-agent" else DEFAULT_MODEL
-    return args
+    return parser.parse_args(argv)
 
 
 @dataclass
@@ -267,8 +239,6 @@ def create_eval_environment(scenario_id):
         env["XDG_CONFIG_HOME"] = str(home / ".config")
         env["TRACEDECAY_DATA_DIR"] = str(data_dir)
         env["TRACEDECAY_GLOBAL_DB"] = str(global_db)
-        env.pop("HERMES_HOME", None)
-        env.pop("HERMES_PROFILE", None)
         return EvalEnvironment(
             root=root,
             home=home,
@@ -488,117 +458,6 @@ def seed_fixture(scenario, tracedecay_bin, env, fixture):
                     f"fixture preload search `{preload_query}` did not return "
                     f"FactId {seeded_fact['fact_id']}"
                 )
-
-
-def provider_env_passthrough(env):
-    """Forwards allowlisted provider API keys from the root ~/.hermes/.env."""
-    root_env = Path.home() / ".hermes/.env"
-    if not root_env.exists():
-        return
-    for line in root_env.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        if key in PROVIDER_ENV_KEYS and key not in env and value.strip():
-            env[key] = value.strip().strip('"').strip("'")
-
-
-def ensure_hermes_install(model, provider, tracedecay_bin, fixture, eval_env):
-    hermes_home = Path(eval_env["HOME"]) / ".hermes"
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    config_path = hermes_home / "config.yaml"
-    config_path.write_text(
-        "model:\n"
-        f"  default: {model}\n"
-        f"  provider: {provider or 'openai-codex'}\n"
-        "agent:\n"
-        "  max_turns: 16\n"
-    )
-    run(
-        [tracedecay_bin, "install", "--agent", "hermes", "--no-dashboard"],
-        cwd=fixture,
-        env=eval_env,
-        timeout=120,
-    )
-    return hermes_home
-
-
-def drive_hermes(args, scenario, fixture, log_dir, eval_env):
-    hermes_home = ensure_hermes_install(
-        args.model, args.provider, args.tracedecay_bin, fixture, eval_env
-    )
-    max_turns = args.max_turns or scenario["real_model"].get("max_turns", 8)
-    env = dict(eval_env)
-    provider_env_passthrough(env)
-    transcripts = []
-    for index, prompt in enumerate(scenario["real_model"]["prompts"], start=1):
-        cmd = [
-            "uv",
-            "run",
-            "--project",
-            str(args.hermes_dir),
-            "python",
-            str(args.hermes_dir / "cli.py"),
-            "-q",
-            prompt,
-            "--model",
-            args.model,
-            "--max-turns",
-            str(max_turns),
-        ]
-        if args.provider:
-            cmd += ["--provider", args.provider]
-        started = datetime.datetime.now(datetime.timezone.utc)
-        result = run(cmd, cwd=fixture, env=env, timeout=900, check=False)
-        elapsed = (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds()
-        log_path = log_dir / f"{scenario['id']}-prompt{index}.log"
-        log_path.write_text(result.stdout)
-        transcripts.append(
-            {
-                "prompt": prompt,
-                "exit_code": result.returncode,
-                "seconds": round(elapsed, 1),
-                "log": str(log_path.relative_to(RUNS_DIR.parent)),
-                "turn_valid": turn_is_valid(result),
-                "usage": read_hermes_usage(hermes_home, started.timestamp()),
-                "token_hints": extract_token_hints(result.stdout),
-            }
-        )
-    return transcripts
-
-
-def read_hermes_usage(profile_dir, started_after):
-    """Reads exact token usage for the just-finished turn from the profile's
-    hermes state.db (sessions table). Best-effort: returns None when the
-    session row cannot be found."""
-    state_db = profile_dir / "state.db"
-    if not state_db.exists():
-        return None
-    try:
-        db = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
-        row = db.execute(
-            "SELECT id, model, billing_provider, tool_call_count, input_tokens, "
-            "output_tokens, cache_read_tokens, reasoning_tokens "
-            "FROM sessions WHERE started_at >= ? ORDER BY started_at DESC LIMIT 1",
-            (started_after - 5,),
-        ).fetchone()
-        db.close()
-    except sqlite3.Error:
-        return None
-    if row is None:
-        return None
-    return {
-        "session_id": row[0],
-        "model": row[1],
-        "billing_provider": row[2],
-        "tool_calls": row[3],
-        "input_tokens": row[4],
-        "output_tokens": row[5],
-        "cache_read_tokens": row[6],
-        "reasoning_tokens": row[7],
-    }
 
 
 def drive_cursor_agent(args, scenario, fixture, log_dir, eval_env):
@@ -931,10 +790,7 @@ def run_scenario(args, scenario, run_dir, report):
         )
         eval_env.start_daemon(args.tracedecay_bin)
         seed_fixture(scenario, args.tracedecay_bin, eval_env.env, fixture)
-        if args.driver == "hermes":
-            transcripts = drive_hermes(args, scenario, fixture, run_dir, eval_env.env)
-        else:
-            transcripts = drive_cursor_agent(args, scenario, fixture, run_dir, eval_env.env)
+        transcripts = drive_cursor_agent(args, scenario, fixture, run_dir, eval_env.env)
         outcomes = evaluate_assertions(scenario, args.tracedecay_bin, fixture, eval_env.env)
         failed = [o for o in outcomes if not o["passed"]]
         status = "pass" if not failed else "fail"
@@ -1044,7 +900,7 @@ def main(argv):
     report = {
         "schema_version": 1,
         "timestamp": timestamp,
-        "driver": args.driver,
+        "driver": DRIVER,
         "model": args.model,
         "tracedecay_bin": None,
         "scenarios": [],

@@ -16,7 +16,7 @@ use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1
 use tracedecay_runtime_core::path_safety::canonical_root_identity;
 
 use crate::support::{
-    TestEnv, TestTempDir, TestTraceDecay, extract_real_server_text, handle_real_server_tool_call,
+    TestTempDir, TestTraceDecay, extract_real_server_text, handle_real_server_tool_call,
     handle_real_server_tool_call_raw, setup_empty_project, test_temp_dir,
 };
 
@@ -40,7 +40,6 @@ struct RegisteredProject {
 
 struct SearchFixture {
     _cg: TestTraceDecay,
-    _env: TestEnv,
     _project_dir: TestTempDir,
     _registry_dir: TestTempDir,
     _roots: TestTempDir,
@@ -52,7 +51,7 @@ struct SearchFixture {
 }
 
 async fn open_search_fixture() -> SearchFixture {
-    let (cg, env, project_dir) = setup_empty_project().await;
+    let (cg, project_dir) = setup_empty_project().await;
     let registry_dir = test_temp_dir();
     let roots = test_temp_dir();
     let alpha_root = roots.path().join("search-alpha-root");
@@ -135,7 +134,6 @@ async fn open_search_fixture() -> SearchFixture {
 
     SearchFixture {
         _cg: cg,
-        _env: env,
         _project_dir: project_dir,
         _registry_dir: registry_dir,
         _roots: roots,

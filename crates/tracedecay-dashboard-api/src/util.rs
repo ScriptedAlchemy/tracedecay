@@ -1,9 +1,7 @@
 //! Small SQL→JSON and HTTP helpers shared by the dashboard API handlers.
 //!
-//! The original Hermes plugin APIs are thin Python layers that run SQL and
-//! return row dicts; these helpers reproduce that style (`rows_to_json` is
-//! the moral equivalent of `_rowdict`) so the endpoint ports stay close to
-//! their reference implementations.
+//! The endpoints are thin layers that run SQL and return row objects;
+//! these helpers shape those rows.
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Path, Query};

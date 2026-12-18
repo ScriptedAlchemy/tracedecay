@@ -138,8 +138,7 @@ pub use automation_surface::{
     AutomationRunArtifactViewResultV1, AutomationRunArtifactViewSurfaceRequestV1,
     AutomationRunListEntryV1, AutomationRunListResultV1, AutomationRunListSurfaceRequestV1,
     AutomationRunPageCompletenessV1, AutomationRunScopeV1, AutomationRunViewResultV1,
-    AutomationRunViewSurfaceRequestV1, HermesSkillBridgeResultV1,
-    HermesSkillBridgeSurfaceRequestV1, SkillListEntryV1, SkillListResultV1,
+    AutomationRunViewSurfaceRequestV1, SkillListEntryV1, SkillListResultV1,
     SkillListSurfaceRequestV1, SkillSupportFileSummaryV1, SkillViewResultV1,
     SkillViewSurfaceRequestV1,
 };
@@ -216,11 +215,11 @@ pub use graph_report_surface::{
 };
 pub use grep_analysis::{DependencyDepthChainV1, DependencyDepthResultV1};
 pub use hook_runtime_surface::{
-    ContextScoutStoreStatusV1, HermesReceiptStatusV1, HookCompactionResultV1,
-    HookIngestAdmissionV1, HookIngestTranscriptRequestV1, HookIngestTranscriptResultV1,
-    HookRuntimeDispositionV1, HookRuntimeResultV1, HookRuntimeSurfaceRequestV1,
-    HookV2AdmissionResultV1, HookV2AdmitRequestV1, HookV2NoticeDeliveryResultV1,
-    HookV2ProfileAdmissionResultV1, HookV2RejectionReasonV1,
+    ContextScoutStoreStatusV1, HookCompactionResultV1, HookIngestAdmissionV1,
+    HookIngestTranscriptRequestV1, HookIngestTranscriptResultV1, HookRuntimeDispositionV1,
+    HookRuntimeResultV1, HookRuntimeSurfaceRequestV1, HookV2AdmissionResultV1,
+    HookV2AdmitRequestV1, HookV2NoticeDeliveryResultV1, HookV2ProfileAdmissionResultV1,
+    HookV2RejectionReasonV1,
 };
 pub use owner_effect_surface::{
     AdminSyncAdmissionV1, AdminSyncReconcileScopeV1, AdminSyncResultV1, AdminSyncSurfaceRequestV1,

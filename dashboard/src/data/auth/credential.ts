@@ -76,8 +76,8 @@ function isSameOrigin(url: string): boolean {
 }
 
 /** `fetch` that authenticates same-origin requests with the dashboard
- * credential. Cross-origin requests and pages without a credential (the
- * Hermes embed, whose proxy supplies it) go out untouched. */
+ * credential. Cross-origin requests and pages without a credential go out
+ * untouched. */
 export function dashboardFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const token = currentToken();
   const url = input instanceof Request ? input.url : String(input);

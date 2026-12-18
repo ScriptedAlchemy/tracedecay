@@ -34,10 +34,7 @@ pub fn require_component_capabilities(
     let required: &[HostCapabilityV1] = match (host, component) {
         (HostKindV1::ClaudeCode, Core) => &[Lsp, Hooks],
         (HostKindV1::CursorDesktop | HostKindV1::Codex, Core) => &[Hooks],
-        (
-            HostKindV1::Hermes | HostKindV1::Kiro | HostKindV1::KimiCode | HostKindV1::OpenCode,
-            Core,
-        ) => &[Hooks, Mcp],
+        (HostKindV1::Kiro | HostKindV1::KimiCode | HostKindV1::OpenCode, Core) => &[Hooks, Mcp],
         (HostKindV1::CursorCloud | HostKindV1::ClineFamily, Core) => &[Mcp],
         (HostKindV1::Cline | HostKindV1::RooCode | HostKindV1::Kilo, Core) => &[Hooks, Mcp],
         // Gemini's extension is its MCP registration and nothing else. A Core

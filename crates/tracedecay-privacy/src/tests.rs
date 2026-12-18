@@ -462,7 +462,7 @@ fn provider_sanitizer_uses_provider_neutral_policy_and_receipt_domain() {
         ObservationOrderingDomainV1::SqliteRowId,
         |native| {
             CanonicalObservationEnvelopeV1::new(
-                ProviderId::new("hermes").unwrap(),
+                ProviderId::new("provider-neutral-fixture").unwrap(),
                 "message",
                 ObservationId::new("message.provider-fixture").unwrap(),
                 CanonicalObservationRelationsV1::new(
@@ -485,7 +485,7 @@ fn provider_sanitizer_uses_provider_neutral_policy_and_receipt_domain() {
     )
     .expect("parse provider fixture");
     let source = ObservationSourceIdentityV1::for_provider(
-        ProviderId::new("hermes").unwrap(),
+        ProviderId::new("provider-neutral-fixture").unwrap(),
         SessionId::new("session.provider-fixture").unwrap(),
     )
     .unwrap();
@@ -746,7 +746,7 @@ fn provider_sanitizer_rejects_raw_provider_json_without_normalization() {
             .unwrap();
     let identity = ObservationIdentityMaterialV1::for_native_record(
         ObservationSourceIdentityV1::for_provider(
-            ProviderId::new("hermes").unwrap(),
+            ProviderId::new("provider-neutral-fixture").unwrap(),
             SessionId::new("session.raw-provider").unwrap(),
         )
         .unwrap(),

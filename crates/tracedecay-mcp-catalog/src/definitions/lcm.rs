@@ -96,7 +96,7 @@ pub(super) fn lcm_load_session_schema() -> Value {
             },
             "role": {
                 "type": "string",
-                "description": "Optional single role filter. Prefer roles for native Hermes parity."
+                "description": "Optional single role filter."
             },
             "roles": {
                 "type": "array",

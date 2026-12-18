@@ -89,12 +89,11 @@ async fn cancelled_codex_provider_stops_before_opening_the_next_jsonl_source() {
 #[test]
 fn provider_scoped_user_catch_up_excludes_unrelated_providers() {
     assert!(provider_selected(
-        Some(SessionProvider::Hermes),
-        SessionProvider::Hermes
+        Some(SessionProvider::Cursor),
+        SessionProvider::Cursor
     ));
     for unrelated in [
         SessionProvider::Codex,
-        SessionProvider::Cursor,
         SessionProvider::Claude,
         SessionProvider::Vibe,
         SessionProvider::Cline,
@@ -102,10 +101,10 @@ fn provider_scoped_user_catch_up_excludes_unrelated_providers() {
         SessionProvider::Kilo,
         SessionProvider::Kiro,
     ] {
-        assert!(!provider_selected(Some(SessionProvider::Hermes), unrelated));
+        assert!(!provider_selected(Some(SessionProvider::Cursor), unrelated));
     }
     assert!(provider_selected(None, SessionProvider::Codex));
-    assert!(provider_selected(None, SessionProvider::Hermes));
+    assert!(provider_selected(None, SessionProvider::Cursor));
 }
 
 #[test]

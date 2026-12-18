@@ -1,10 +1,10 @@
 name: Pull request run hygiene
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
-# This workflow runs trusted inline API calls only. It never checks out PR code.
+# The write-scoped job is limited to same-repository PRs and never checks out code.
 permissions: {}
 
 # A late close event must not cancel a reopened PR before its state is checked.
@@ -16,6 +16,7 @@ concurrency:
 jobs:
   cache-cleanup:
     name: Cancel closed PR runs and delete their caches
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -41,11 +42,17 @@ jobs:
           }
           require_same_closure
           failed=0
+          # ci.yml appends a native/targets suffix. Keep the number boundary
+          # so closing PR #53 cannot cancel PR #534.
           runs=$(
             for state in queued in_progress waiting pending requested; do
               gh api --paginate -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
-                -f event=pull_request -f per_page=100 -f status="$state" \
-                --jq ".workflow_runs[] | select(.display_title == \"CI for PR #$PR_NUMBER\" and .created_at < \"$CLOSED_AT\") | .id" || exit 1
+                -f event=pull_request -f per_page=100 -f status="$state" |
+                jq -r --arg title "CI for PR #$PR_NUMBER" --arg closed "$CLOSED_AT" '
+                  .workflow_runs[]
+                  | select(.created_at and .created_at < $closed)
+                  | select(.display_title == $title or (.display_title // "" | startswith($title + " [")))
+                  | .id' || exit 1
             done
           )
           runs=$(sort -u <<<"$runs")

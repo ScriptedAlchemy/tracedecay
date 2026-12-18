@@ -355,14 +355,5 @@ pub(super) fn expanded_transcript_host_evals() -> Vec<HintEval> {
             None,
             &[],
         ),
-        input_eval(
-            "hermes-session-meta-row-stays-silent",
-            ToolHintInput {
-                prompt: Some("session_meta".to_string()),
-                ..ToolHintInput::default()
-            },
-            None,
-            &[],
-        ),
     ]
 }

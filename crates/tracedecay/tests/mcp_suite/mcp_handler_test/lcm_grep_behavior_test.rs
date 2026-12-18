@@ -235,7 +235,7 @@ async fn call(server: &McpServer, args: Value) -> Value {
 
 #[tokio::test]
 async fn lcm_grep_returns_the_matching_snippet_and_refuses_a_bad_query() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let db = open_active_project_session_db(&cg).await;
     // Activate each session before later observations advance the global
     // observation sequence past that session's frozen source frontier.
@@ -422,7 +422,7 @@ fn matched_ids(observed: &Value) -> Value {
 /// a page only when the caller asks for them.
 #[tokio::test]
 async fn lcm_grep_matches_literal_query_text_and_gates_summaries() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let messages = [
         (
             "msg-path",

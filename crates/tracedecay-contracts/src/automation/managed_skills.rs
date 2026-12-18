@@ -20,12 +20,11 @@ pub enum SkillInstallTarget {
     OpenCode,
     Kimi,
     Kiro,
-    Hermes,
 }
 
 impl SkillInstallTarget {
     pub fn is_native_overlay(self) -> bool {
-        matches!(self, Self::Cursor | Self::Codex | Self::Hermes)
+        matches!(self, Self::Cursor | Self::Codex)
     }
 
     pub fn prompt_label(self) -> &'static str {
@@ -37,7 +36,6 @@ impl SkillInstallTarget {
             Self::OpenCode => "OpenCode",
             Self::Kimi => "Kimi",
             Self::Kiro => "Kiro",
-            Self::Hermes => "Hermes",
         }
     }
 }
@@ -51,7 +49,6 @@ pub fn default_managed_skill_targets() -> Vec<SkillInstallTarget> {
         SkillInstallTarget::OpenCode,
         SkillInstallTarget::Kimi,
         SkillInstallTarget::Kiro,
-        SkillInstallTarget::Hermes,
     ]
 }
 

@@ -154,7 +154,6 @@ pub const fn http_application_owner_kind(
         | ApplicationSurfaceOperation::AutomationRunArtifactView
         | ApplicationSurfaceOperation::SkillList
         | ApplicationSurfaceOperation::SkillView
-        | ApplicationSurfaceOperation::HermesSkillBridge
         | ApplicationSurfaceOperation::Analytics
         | ApplicationSurfaceOperation::Search
         | ApplicationSurfaceOperation::RunAffectedTests

@@ -122,8 +122,6 @@ pub enum HostBundleError {
     UnsafeClaudeHomeSymlink,
     #[error("observed installation state is incomplete or duplicated")]
     InvalidObservedState,
-    #[error("Hermes must bind exactly one user TraceDecay profile")]
-    InvalidHermesProfileBinding,
     #[error("bundle artifact content is missing, duplicated, or digest-mismatched")]
     ArtifactContentMismatch,
     #[error("host bundle receipt is invalid")]

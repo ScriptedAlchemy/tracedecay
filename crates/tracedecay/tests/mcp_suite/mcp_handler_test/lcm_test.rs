@@ -31,17 +31,17 @@ use tracedecay_sessions::runtime::{SessionMessageRecord, SessionRecord};
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_tools_reject_invalid_storage_routing_arguments() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     for (removed, value, expected) in [
         (
             "storage_scope",
-            json!("hermes_profile"),
+            json!("profile"),
             "storage_scope must be one of",
         ),
         (
-            "hermes_home",
-            json!("/tmp/hermes"),
-            "unknown parameter `hermes_home`",
+            "profile_home",
+            json!("/tmp/profile"),
+            "unknown field `profile_home`",
         ),
     ] {
         let mut args = json!({"provider": "cursor"});
@@ -61,7 +61,7 @@ async fn lcm_tools_reject_invalid_storage_routing_arguments() {
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_session_handlers_expose_bounded_read_apis_and_placeholders() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     let full_text = format!("orchard dispatch {}", "external-payload-body ".repeat(220));
     let projection =
         seed_temporal_lcm_session_message(&cg, "lcm-session", "lcm-message", full_text.clone(), 1)
@@ -389,7 +389,7 @@ async fn lcm_load_session_cursor_walk_reads_every_message_exactly_once() {
     // Small enough that a page plus its request-bound cursor fits one MCP
     // response frame.
     const LIMIT: usize = 4;
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let mut projections = Vec::with_capacity(RECORDS);
     for index in 0..RECORDS {
         projections.push(
@@ -470,7 +470,7 @@ async fn lcm_load_session_cursor_walk_reads_every_message_exactly_once() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_status_response_is_valid_json_and_omits_payload_secrets() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let db = open_active_project_session_db(&cg).await;
     assert!(
         db.upsert_session_for_test(
@@ -544,7 +544,7 @@ async fn lcm_status_response_is_valid_json_and_omits_payload_secrets() {
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_status_reports_lifecycle_fields_from_active_project() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     seed_lcm_session_message(
         &cg,
         "lcm-status-frontier",
@@ -626,7 +626,7 @@ async fn lcm_status_reports_lifecycle_fields_from_active_project() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_describe_supports_summary_node_and_external_payload_targets() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let source_projection = seed_temporal_lcm_session_message(
         &cg,
         "lcm-describe-targets",
@@ -774,7 +774,7 @@ async fn lcm_describe_supports_summary_node_and_external_payload_targets() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_grep_raw_hit_store_id_expands_byte_exactly() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let content = "grep-to-expand byte identity: café\nsecond line";
     let projection = seed_temporal_lcm_session_message_for_provider(
         &cg,
@@ -826,7 +826,7 @@ async fn lcm_grep_raw_hit_store_id_expands_byte_exactly() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_grep_and_load_session_honor_native_filters_and_content_clamp() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let old = seed_temporal_lcm_session_message_at_micros(
         &cg,
         "lcm-native-filters",
@@ -934,7 +934,7 @@ async fn lcm_grep_and_load_session_honor_native_filters_and_content_clamp() {
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_grep_accepts_string_timestamp_filters() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     let old = seed_temporal_lcm_session_message_at(
         &cg,
         "lcm-string-timestamps",
@@ -998,7 +998,7 @@ async fn lcm_grep_accepts_string_timestamp_filters() {
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_grep_accepts_relative_time_filters() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     let now = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1054,7 +1054,7 @@ async fn lcm_grep_accepts_relative_time_filters() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_load_session_rejects_fractional_negative_and_wrong_type_numeric_args() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     seed_lcm_session_message(
         &cg,
         "lcm-numeric",
@@ -1091,7 +1091,7 @@ async fn lcm_load_session_rejects_fractional_negative_and_wrong_type_numeric_arg
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_large_json_response_stays_parseable_after_truncation() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let mut projections = Vec::new();
     for index in 0..4 {
         projections.push(
@@ -1137,7 +1137,7 @@ async fn lcm_large_json_response_stays_parseable_after_truncation() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_query_large_response_preserves_synthesis_contract() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let projection = seed_temporal_lcm_session_message(
         &cg,
         "lcm-large-expand-query",
@@ -1204,7 +1204,7 @@ async fn lcm_expand_query_large_response_preserves_synthesis_contract() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_query_oversized_prompt_preserves_synthesis_contract() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let projection = seed_temporal_lcm_session_message(
         &cg,
         "lcm-huge-prompt-expand-query",
@@ -1296,7 +1296,7 @@ async fn lcm_expand_query_oversized_prompt_preserves_synthesis_contract() {
 async fn lcm_status_cli_bridge_accepts_json_args() {
     use std::time::Duration;
 
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let home = _dir.path().join("home");
     let outside_cwd = test_temp_dir();
     let project_arg = cg.project_root().display().to_string();
@@ -1390,7 +1390,7 @@ fn cursor_parameter_changed(parameter: &str) -> String {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_session_cursor_pages_only_the_operation_and_request_that_minted_it() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let mut projections = Vec::new();
     for index in 0_i64..4 {
         projections.push(
@@ -1533,7 +1533,7 @@ async fn lcm_session_cursor_pages_only_the_operation_and_request_that_minted_it(
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_paginates_summary_sources_over_mcp() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let mut store_ids = Vec::new();
     let mut projections = Vec::new();
     for index in 1..=4 {
@@ -1848,7 +1848,7 @@ async fn lcm_expand_paginates_summary_sources_over_mcp() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_resolves_cross_session_store_ids_over_mcp() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let origin_projection = seed_temporal_lcm_session_message(
         &cg,
         "lcm-origin-session",
@@ -1920,7 +1920,7 @@ async fn lcm_expand_resolves_cross_session_store_ids_over_mcp() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_real_service_rechecks_terminal_anchor_states() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let available_projection = seed_temporal_lcm_session_message(
         &cg,
         "lcm-state-session",
@@ -2041,7 +2041,7 @@ async fn lcm_expand_real_service_rechecks_terminal_anchor_states() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_expand_cross_session_external_payload_supports_two_step_hydration() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let body = format!("data:image/png;base64,{}", "A".repeat(220_000));
     let origin_projection = seed_temporal_lcm_tool_result_message(
         &cg,
@@ -2462,7 +2462,7 @@ async fn lcm_expand_cross_session_external_payload_supports_two_step_hydration()
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_status_reports_dag_store_and_config_diagnostics_over_mcp() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     seed_lcm_session_message(
         &cg,
         "lcm-diag-session",
@@ -2529,7 +2529,7 @@ async fn lcm_status_reports_dag_store_and_config_diagnostics_over_mcp() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_status_all_provider_aggregates_provider_counts() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     seed_lcm_session_message_for_provider(
         &cg,
         "cursor",
@@ -2570,7 +2570,7 @@ async fn lcm_status_all_provider_aggregates_provider_counts() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_status_all_provider_counts_payload_health_once() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     seed_lcm_tool_result_message_for_provider(
         &cg,
         "cursor",
@@ -2612,7 +2612,7 @@ async fn lcm_status_all_provider_counts_payload_health_once() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_status_over_mcp_counts_the_requested_session() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     seed_lcm_session_message(
         &cg,
         "status-alpha",
@@ -2902,14 +2902,15 @@ async fn lcm_status_over_mcp_counts_the_requested_session() {
     let rejected = handle_real_server_tool_call_raw(
         &server,
         "tracedecay_lcm_status",
-        json!({"hermes_home": "/tmp/not-a-profile"}),
+        json!({"profile_home": "/tmp/not-a-profile"}),
     )
     .await;
     assert_eq!(
         route_refusal(&rejected),
-        application_invalid_request_error(
-            "unknown parameter `hermes_home` for `tracedecay_lcm_status`"
-        )
+        application_invalid_request_error(concat!(
+            "profile_home: unknown field `profile_home`, ",
+            "expected one of `provider`, `session_id`, `deep`",
+        ))
     );
     server.shutdown().await;
 }
@@ -2980,7 +2981,7 @@ fn lcm_status_scope(payload: &Value) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_lcm_calls_skip_schema_reensure_per_process() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
 
     // Seed data to ensure the sessions.db exists (lcm_status is read-only and
     // will not create the DB), then retain one real server/runtime across both
@@ -3035,7 +3036,7 @@ async fn repeated_lcm_calls_skip_schema_reensure_per_process() {
 #[tokio::test(flavor = "multi_thread")]
 async fn lcm_grep_rejects_invalid_scope() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     let err = expect_tool_error(
         handle_tool_call(
             &cg,
@@ -3074,7 +3075,7 @@ async fn lcm_read_only_tools_return_not_ingested_without_creating_sessions_db() 
     let dir = test_temp_dir();
     let project = dir.path();
     std::fs::write(project.join("lib.rs"), "fn f() {}").unwrap();
-    let (cg, _env) = init_test_project(project).await;
+    let cg = init_test_project(project).await;
 
     let db_path = cg.store_layout().sessions_db_path.clone();
     assert!(
@@ -3157,7 +3158,7 @@ async fn lcm_load_session_missing_store_uses_typed_empty_messages_without_creati
     let dir = test_temp_dir();
     let project = dir.path();
     std::fs::write(project.join("lib.rs"), "fn f() {}").unwrap();
-    let (cg, _env) = init_test_project(project).await;
+    let cg = init_test_project(project).await;
 
     let db_path = cg.store_layout().sessions_db_path.clone();
     assert!(

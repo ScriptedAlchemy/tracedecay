@@ -30,7 +30,7 @@ Find a recorded session, understand when and where it ran, judge transcript cove
 
 ## Production authorities
 
-- `dashboard/src/workspaces/sessions/SessionsPage.tsx` owns the session list and reads the typed Hermes LCM overview, timeline, and search routes.
+- `dashboard/src/workspaces/sessions/SessionsPage.tsx` owns the session list and reads the typed LCM overview, timeline, and search routes.
 - `SessionInspector.tsx` owns selected-session detail. The owning session store and canonical redaction/content authority own persisted message bodies and availability.
 - Git, Work, Agents, Code, and Delivery links require stable joined identities. A time or path coincidence alone is an inferred correlation, not exact attribution.
 - Provider source availability, pagination, truncation, redaction, and transport status remain independent from whether a session identity exists.

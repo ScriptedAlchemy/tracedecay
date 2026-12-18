@@ -172,7 +172,6 @@ async fn missing_project_identity_fails_before_ingest_writes() {
         temp.path(),
         None,
         None,
-        true,
     )
     .await;
 
@@ -199,7 +198,6 @@ async fn mismatched_project_id_fails_before_provider_catch_up() {
         &project,
         Some(requested_project_id),
         None,
-        true,
     )
     .await;
 
@@ -365,7 +363,7 @@ async fn cancelled_user_pass_reports_partial_coverage() {
     assert_eq!(outcome.units_admitted, 0);
     assert_eq!(
         outcome.coverage,
-        IngestPassCoverage::Partial { deferred_units: 12 }
+        IngestPassCoverage::Partial { deferred_units: 11 }
     );
     assert!(
         outcome
@@ -660,7 +658,6 @@ async fn run_bounded_project_pass(
         project,
         Some(project_id.clone()),
         provider,
-        true,
         bounds,
         &cancellation,
     );
