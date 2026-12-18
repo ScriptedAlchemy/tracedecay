@@ -48,18 +48,22 @@ function harness(t, { jobs, onContent = () => Effect.succeed({ text: 'report', b
 test('the scheduler honors the opted-in interval on the Effect clock and releases its lease when stopped', async t => {
   const h = harness(t, { jobs: [job('nightly', { paid: false })] });
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  // Real I/O completes outside the test clock; wait for its observable result, bounded.
-  const until = check => Effect.promise(async () => {
-    for (let i = 0; i < 200 && !check(); i++) await sleep(10);
-    assert.ok(check(), 'condition not reached');
-  });
   const io = Effect.promise(() => sleep(25));
-  const written = () => existsSync(join(h.dir, 'out/nightly.md'));
+  // Advancing the clock before a run settles would count simulated time as attempt duration.
+  const settledRuns = count => Effect.gen(function* () {
+    const ledger = yield* RunLedger;
+    for (let i = 0; i < 200; i++) {
+      const records = yield* ledger.records('user_job:nightly');
+      if (records.length === count && records.every(record => record.completedAtMs !== null)) return records;
+      yield* Effect.promise(() => sleep(10));
+    }
+    return assert.fail('runs did not settle');
+  });
   await h.run(Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(runAutomation({
       owner: 'daemon', leaseTtlMs: 180_000, tickEveryMs: 60_000, summaryLimit: 8, jobs: Effect.sync(() => h.state.jobs),
     }));
-    yield* until(written);
+    yield* settledRuns(1);
     assert.deepEqual(h.state.content, ['nightly']);
     assert.equal(readFileSync(join(h.dir, 'out/nightly.md'), 'utf8'), 'report');
     // Another process cannot take authority while the scheduler is alive.
@@ -73,7 +77,7 @@ test('the scheduler honors the opted-in interval on the Effect clock and release
     assert.deepEqual(h.state.content, ['nightly']);
     assert.deepEqual(h.state.summaries, ['s1']);
     yield* TestClock.adjust(60_000);
-    yield* until(() => h.state.content.length === 2);
+    yield* settledRuns(2);
     assert.deepEqual(h.state.content, ['nightly', 'nightly']);
     yield* Fiber.interrupt(fiber);
     assert.deepEqual(yield* ledger.acquireLease('other', 3_600_001, 1_000), { takeover: true });
