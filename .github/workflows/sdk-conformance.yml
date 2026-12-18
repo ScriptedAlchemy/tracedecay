@@ -34,7 +34,6 @@ on:
     paths:
       - ".github/workflows/sdk-conformance.yml"
       - ".github/tools/remote-canary/package*.json"
-      - ".github/actions/build-sdk-addon/**"
       - ".github/actions/setup-bazel/**"
       - ".github/actions/setup-pnpm/**"
       - ".github/release-targets.json"
@@ -187,17 +186,10 @@ jobs:
       - run: >-
           bazel test --config=ci //crates/tracedecay-sdk:sdk_suite
           --test_arg=--include-ignored
-      - name: Build the installed SDK addon
-        id: addon
-        uses: ./.github/actions/build-sdk-addon
-        with:
-          config: ci
-          dest: target/debug
       - run: pnpm run test:installed
         working-directory: sdks/typescript
         env:
           TRACEDECAY_TEST_BIN: ${{ steps.daemon.outputs.path }}
-          TRACEDECAY_SDK_ADDON: ${{ steps.addon.outputs.path }}
 
       - name: Report final build disk usage
         if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
@@ -206,94 +198,47 @@ jobs:
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
 
-  native-installation:
-    name: Native SDK installation (${{ matrix.target }})
+  package-installation:
+    name: Packed SDK installation (${{ fromJSON(matrix.runner) }})
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
-    permissions:
-      contents: read
-      id-token: write
     runs-on: ${{ fromJSON(matrix.runner) }}
-    timeout-minutes: 90
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: '"macos-26"'
-            target: aarch64-apple-darwin
           - runner: '"ubuntu-22.04"'
-            target: x86_64-unknown-linux-gnu
           - runner: '"ubuntu-22.04-arm"'
-            target: aarch64-unknown-linux-gnu
+          - runner: '"macos-26"'
           - runner: '"windows-latest"'
-            target: x86_64-pc-windows-msvc
-    env:
-      BAZEL_LINKOPTS: ${{ matrix.target == 'aarch64-unknown-linux-gnu' && '-fuse-ld=bfd' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
       - uses: ./.github/actions/setup-pnpm
-      - uses: ./.github/actions/setup-bazel
-        id: bazel
-        with:
-          release-download-token: ${{ github.token }}
-          remote-download-outputs: toplevel
-          cache-key: sdk-native-${{ matrix.target }}
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
-      - name: Build the shipping native addon
-        id: addon
-        uses: ./.github/actions/build-sdk-addon
-        with:
-          config: dist
-          dest: native-artifact
-      - name: Build and link the release facade
-        shell: bash
-        run: |
-          pnpm --dir sdks/typescript run build
-          node sdks/typescript/scripts/native-packages.mjs link
-      - name: Verify offline package and companion installation
-        shell: bash
+      - run: pnpm --dir sdks/typescript run build
+      - name: Verify the offline package against HTTP
         working-directory: sdks/typescript
-        env:
-          TRACEDECAY_SDK_ADDON: ${{ steps.addon.outputs.path }}
-          SDK_TARGET: ${{ matrix.target }}
-          TD_SDK_PREVIEW_DIR: sdk-preview
-        run: npm run test:native-package -- --target "$SDK_TARGET"
-      - name: Retain tested SDK inputs for the PR preview
+        run: npm run test:package
+      - name: Retain the tested SDK for the PR preview
         if: >-
-          vars.TD_PKG_PR_NEW == 'true' &&
+          fromJSON(matrix.runner) == 'ubuntu-22.04' && vars.TD_PKG_PR_NEW == 'true' &&
           github.event_name == 'pull_request' &&
           !github.event.pull_request.draft &&
           github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sdk-preview-${{ matrix.target }}
-          path: sdks/typescript/sdk-preview/
+          name: sdk-preview
+          path: sdks/typescript/sdk-preview.tgz
           if-no-files-found: error
           retention-days: 1
-      - name: Publish native artifact measurements
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sdk-native-installation-${{ matrix.target }}
-          path: sdks/typescript/native-installation.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
 
   sdk-preview:
     name: Publish SDK preview on pkg.pr.new
-    needs: [publish-workflow-policy, native-installation]
+    needs: [publish-workflow-policy, package-installation]
     if: >-
       vars.TD_PKG_PR_NEW == 'true' &&
       github.event_name == 'pull_request' &&
@@ -313,16 +258,19 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: sdk-preview-*
+          name: sdk-preview
           path: ${{ runner.temp }}/inputs
-      - name: Assemble the tested facade and every native package
-        run: node sdks/typescript/scripts/preview.mjs stage "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/packages"
-      - name: Publish the linked packages and record install URLs
+      - name: Unpack the tested SDK
+        run: |
+          mkdir "$RUNNER_TEMP/sdk"
+          tar -xzf "$RUNNER_TEMP/inputs/sdk-preview.tgz" -C "$RUNNER_TEMP/sdk" --strip-components=1
+          npm pkg delete scripts --prefix "$RUNNER_TEMP/sdk"
+      - name: Publish the tested SDK and record its install URL
         env:
           npm_config_ignore_scripts: "true"
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           npm ci --prefix .github/tools/remote-canary --ignore-scripts --no-audit --no-fund
           .github/tools/remote-canary/node_modules/.bin/pkg-pr-new publish \
-            --no-compact --comment=off --previewVersion --json "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP"/packages/*
-          node sdks/typescript/scripts/preview.mjs report "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP/packages" >> "$GITHUB_STEP_SUMMARY"
+            --no-compact --comment=off --previewVersion --json "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP/sdk"
+          node sdks/typescript/scripts/preview.mjs "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"

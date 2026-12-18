@@ -6,14 +6,13 @@ import {
   type TraceDecayClient,
 } from "../src/client";
 
-const withoutAddon = {
+const connection = {
   baseUrl: "http://127.0.0.1:1",
   projectId: "project.sdk",
   token: "isolated-test-token",
-  addon: "/nonexistent/tracedecay_sdk_node.node",
 };
 
-const nativeRequests: ReadonlyArray<readonly [
+const httpRequests: ReadonlyArray<readonly [
   string,
   (client: TraceDecayClient, signal: AbortSignal) => Promise<unknown>,
 ]> = [
@@ -23,12 +22,12 @@ const nativeRequests: ReadonlyArray<readonly [
 ];
 
 describe("caller cancellation before admission", () => {
-  it.each(nativeRequests)("refuses an aborted %s before loading the addon", async (_name, request) => {
+  it.each(httpRequests)("refuses an aborted %s before sending the request", async (_name, request) => {
     const reason = "caller stopped before admission";
     const controller = new AbortController();
     controller.abort(reason);
 
-    const failure = await request(createClient(withoutAddon), controller.signal)
+    const failure = await request(createClient(connection), controller.signal)
       .catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(TraceDecayAbortError);
@@ -41,7 +40,7 @@ describe("caller cancellation before admission", () => {
     controller.abort(reason);
     let calls = 0;
     const client = createClient({
-      ...withoutAddon,
+      ...connection,
       mcp: {
         async callTool() {
           calls += 1;

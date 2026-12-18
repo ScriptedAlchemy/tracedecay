@@ -8,16 +8,14 @@ SDK offers. The client also supports cancellation and resuming streams.
 
 ## Requirements
 
-- Node.js 20 or newer on a supported platform: macOS arm64, Linux x64 or
-  arm64 (glibc), or Windows x64
+- Node.js 22 or newer
 - A reachable TraceDecay daemon application endpoint
 - An application token issued for that daemon
 
 ## Try a pull request
 
 Open the **SDK conformance** run for the PR and copy the `npm install` command
-from its summary. The URL pins the SDK to a commit. Keep optional dependencies
-enabled so npm can install the matching native binding from the same preview.
+from its summary. The URL pins the SDK to a commit.
 
 Maintainers can enable previews by installing the
 [pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) for this repository
@@ -28,11 +26,10 @@ check and the publication policy checks. It leaves npm versions and tags alone.
 
 ## Architecture
 
-The generated TypeScript client uses a Node-API binding to the TraceDecay Rust
-SDK for HTTP. The Node and Rust clients use the same rules for envelopes,
-problems, stream framing, terminal states, and reconnection. The binding waits
-for network responses on its own threads, so it never blocks the Node event
-loop. The daemon handles storage, scheduling, and admission.
+The SDK uses Effect v4 HTTP transport and the generated TraceDecay contracts.
+Standalone callers connect to a running TraceDecay daemon, which owns storage,
+scheduling, and admission. Operations declared as MCP tools use the supplied
+MCP adapter.
 
 HTTP redirects are refused as `TraceDecayMalformedResponseError` with the
 original status, before reading the response body. Configure the daemon's
@@ -40,14 +37,7 @@ mounted endpoint directly in `baseUrl`; operation requests, cancellation, and
 event streams never follow a redirect to another route or origin. A redirect
 is a protocol refusal and does not spend a stream reconnect attempt.
 
-The binding ships as an optional platform package
-(`@tracedecay/sdk-darwin-arm64`, `-linux-x64-gnu`, `-linux-arm64-gnu`,
-`-win32-x64-msvc`) that npm installs for the host automatically. Hosts that
-deliver it some other way, such as an offline plugin install that places
-`tracedecay_sdk_node.node` beside the daemon binary, pass its absolute path as
-`addon`. MCP-backed operations never load the binding.
-
-### Migrating from 0.15 to 0.16
+## Migrating from 0.15 to 0.16
 
 - `ClientOptions.fetch` is removed. Requests no longer pass through a
   replaceable `fetch`; test against a real loopback server instead of a fetch
@@ -142,8 +132,7 @@ or generation again if another writer can edit the checkout concurrently.
 Pass an `AbortSignal` in the operation options or in
 `cancelOperation(operationId, { signal })`. Caller cancellation raises
 `TraceDecayAbortError` with the original signal reason as its `cause`, including
-when headers have arrived and the SDK is still reading the body. Aborting
-drops the in-flight native request, which closes its connection.
+when headers have arrived and the SDK is still reading the body. Aborting closes the in-flight request or response body.
 
 Body I/O failures raise `TraceDecayDisconnectedError`. Completely received but
 invalid JSON or application envelopes raise `TraceDecayMalformedResponseError`.
@@ -172,58 +161,28 @@ Automatic reconnect remains opt-in through `maxReconnects`.
 
 ## Publishing
 
-`pnpm test` runs the fast, mock-server unit suite only; it does not by itself
-demonstrate that the built package works against a real daemon. `npm publish`
-runs `prepublishOnly`, which first verifies that the facade declares every
-release platform package in `optionalDependencies` at the exact SDK version.
-The development manifest is unlinked and fails this check; publish the
-conformance-tested tarball staged by the release workflow. The hook also
-requires `pnpm run test:installed`,
-a check that requires a prebuilt production `tracedecay` executable at
-`target/debug/tracedecay`, or at the absolute path supplied through
-`TRACEDECAY_TEST_BIN`; the check does not build the daemon. It starts that
-binary with an isolated profile, packs the SDK, installs it into an isolated
-consumer project, and exercises it as an installed dependency. Do not treat
-the fast unit suite alone as publish-ready conformance. `prepublishOnly` is a
-local safety net for anyone running `npm publish` by hand from this
-directory; `npm publish <tarball>.tgz` (what the CI publish job does) skips
-package lifecycle scripts entirely, so CI's own build/conformance job is the
-authoritative gate, not this hook.
+Run `pnpm test` for the loopback suite and `pnpm run build` followed by
+`npm run test:package` to exercise the packed SDK from a clean offline install.
+Set `TRACEDECAY_TEST_BIN` to the absolute path of a prebuilt production
+`tracedecay` executable and run `pnpm run test:installed` to exercise the
+packed SDK against a daemon in an isolated profile. `TRACEDECAY_SDK_TARBALL`
+selects an existing tarball for that check.
 
-Build the binding through `bazel build //crates/tracedecay-sdk-node:addon`
-and set `TRACEDECAY_SDK_ADDON` to the resulting
-`bazel-bin/crates/tracedecay-sdk-node/tracedecay_sdk_node.node` for local tests.
-
-Actual releases run through `.github/workflows/release.yml` on the same
-GitHub Release trigger that ships the binaries. The native build matrix uses
-the same release targets as the daemon, loads each addon on its target runner,
-and packs one platform package per target. An unprivileged
-`build-typescript` job verifies the complete platform set, links those exact
-versions as optional dependencies, packs the facade exactly once, and runs
-typecheck/unit/conformance against that same tarball, and stages both the
-artifact and digest-pinned npm tooling. A separate protected
-`publish-typescript` job, gated on the release verification job, re-verifies
-those exact bytes and publishes the platform packages before the facade through
-tokenless npm trusted publishing
-(OIDC; provenance attached automatically; no `NPM_TOKEN` exists), without
-installing code. Prerelease package versions publish under the `beta`
-dist-tag; stable versions take `latest`. Setting `TRACEDECAY_SDK_TARBALL` to
-a prebuilt tarball path makes `test:installed` exercise that tarball instead
-of packing its own.
-`TRACEDECAY_SDK_NATIVE_TARBALL` selects the exact platform tarball for that
-installed-consumer test. Native archives also carry the same addon beside the
-daemon for offline plugin installations.
+The release build verifies generated contracts, runs the unit suite, and tests
+the exact tarball against the production daemon. The protected publish job
+verifies the artifact digest before publishing through npm trusted publishing.
+Prereleases use the `beta` dist-tag and stable releases use `latest`.
 
 ## Event-stream framing limits
 
-Node and Rust share one framing implementation with a 64 KiB allowance for
+The SDK enforces a 64 KiB allowance for
 each raw SSE line, including its line ending, and for the UTF-8 event, ID and
 data bytes retained for a frame. Data-line separators count toward the frame
 allowance. A frame ID carried across an empty frame stays charged to the next
 frame. Canonical accepted-operation metadata, test-result names (at most
 1 KiB), progress, frontiers, gaps and terminal receipts fit within this policy.
 
-The binding reads the next body chunk only when the iterator asks for the next
+The client reads the next body chunk only when the iterator asks for the next
 event, so a slow consumer applies TCP backpressure to the daemon instead of
 growing a buffer. Overflow throws `TraceDecayMalformedResponseError`, closes
 the connection, and never reconnects or delivers the oversized frame. Leaving

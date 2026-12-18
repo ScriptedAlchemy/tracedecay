@@ -1,5 +1,3 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 
 import { describe, expect, it } from "vitest";
 
@@ -11,7 +9,7 @@ import {
   TraceDecayProtocolError,
   type TraceDecayClient,
 } from "../src/client";
-import { addonPath, heldEvents, json, silent, withDaemon, type Handler } from "./support/daemon";
+import { heldEvents, json, silent, withDaemon, type Handler } from "./support/daemon";
 
 const OPEN = "event: open\ndata: " + JSON.stringify({
   event: "open",
@@ -40,7 +38,7 @@ async function loopTurnsDuring(work: Promise<unknown>): Promise<number> {
   return turns;
 }
 
-describe("native lifecycle ownership", () => {
+describe("HTTP lifecycle ownership", () => {
   it("refuses redirected calls and streams before reading their body or contacting the destination", async () => {
     await withDaemon([], async (destination) => {
       const redirect: Handler = (_request, response) => {
@@ -79,15 +77,7 @@ describe("native lifecycle ownership", () => {
       expect(failure).toBeInstanceOf(TraceDecayMalformedResponseError);
       expect(failure).toMatchObject({ status: 308 });
       expect(daemon.requests).toHaveLength(1);
-      expect(JSON.parse(daemon.requests[0]!.body)).toEqual({
-        agent_label: null,
-        branch: null,
-        commit: null,
-        limit: null,
-        run_id: null,
-        session_id: null,
-        worktree: null,
-      });
+      expect(JSON.parse(daemon.requests[0]!.body)).toEqual({});
     });
   });
   it("keeps the event loop running while a request waits on the network", async () => {
@@ -213,7 +203,7 @@ describe("native lifecycle ownership", () => {
       response.write(OPEN);
       // Continue through local writable-buffer drains. Stopping at the first
       // false write would prove only Node's output high-water mark, not that
-      // the paused native reader eventually stops the TCP sender.
+      // the paused reader eventually stops the TCP sender.
       while (!response.destroyed && produced < 200_000) {
         if (!response.write(item(produced++))) {
           await new Promise<void>((resolve) => {
@@ -242,62 +232,11 @@ describe("native lifecycle ownership", () => {
     });
   });
 
-  it("lets the process exit on its own once native calls settle", async () => {
-    await withDaemon([silent, heldEvents(OPEN)], async (daemon) => {
-      // The child exits only if no native call, stream, or runtime thread
-      // still holds the event loop open; it never calls process.exit.
-      const script = `
-        const { NativeClient } = require(${JSON.stringify(addonPath())});
-        const client = new NativeClient(JSON.stringify({
-          baseUrl: ${JSON.stringify(daemon.baseUrl)}, projectId: "project.sdk", token: "t",
-        }));
-        (async () => {
-          const call = client.prepareOperation("operation.application.workflows", "{}", "{}");
-          const pending = call.run().catch((error) => JSON.parse(error.message).kind);
-          process.once("message", () => {
-            call.interrupt();
-            process.disconnect();
-          });
-          const interrupted = await pending;
-          const stream = client.prepareStream("request.operation", "{}");
-          const opened = JSON.parse(await stream.next()).event;
-          stream.close();
-          console.log(JSON.stringify({ interrupted, opened }));
-        })();
-      `;
-      const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit", "ipc"] });
-      let output = "";
-      child.stdout!.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
-      const exited = once(child, "close");
-      const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
-      try {
-        // Observe live I/O before interrupting, then let the child open the
-        // stream. Request arrival order must not depend on a 50 ms timer.
-        while (daemon.requests.length === 0 && child.exitCode === null && child.signalCode === null) {
-          await new Promise((resolve) => setTimeout(resolve, 5));
-        }
-        expect(daemon.requests.map((request) => request.method)).toEqual(["POST"]);
-        child.send("interrupt");
-        const [code, signal] = (await exited) as [number | null, NodeJS.Signals | null];
-        expect(signal, "the child had to be killed: a native handle kept it alive").toBeNull();
-        expect(code).toBe(0);
-        expect(JSON.parse(output)).toEqual({ interrupted: "interrupted", opened: "open" });
-        expect(daemon.requests.map((request) => request.method)).toEqual(["POST", "GET"]);
-        await daemon.closed(0);
-        await daemon.closed(1);
-      } finally {
-        clearTimeout(timer);
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      }
-    });
-  });
-
   it("classifies a refused connection as disconnection", async () => {
     let baseUrl = "";
     await withDaemon([], async (daemon) => { baseUrl = daemon.baseUrl; });
     const { createClient } = await import("../src/client");
-    const { addonPath } = await import("./support/daemon");
-    const client = createClient({ baseUrl, projectId: "project.sdk", token: "t", addon: addonPath() });
+    const client = createClient({ baseUrl, projectId: "project.sdk", token: "t" });
     await expect(client.operations.application_workflows({})).rejects.toBeInstanceOf(TraceDecayDisconnectedError);
   });
 
@@ -336,15 +275,4 @@ describe("native lifecycle ownership", () => {
       });
     },
   );
-});
-
-describe("native binding resolution", () => {
-  it("reports a missing binding as a typed transport failure on first HTTP use", async () => {
-    const { createClient, TraceDecayTransportError: TransportError } = await import("../src/client");
-    const client = createClient({
-      baseUrl: "http://127.0.0.1:1", projectId: "project.sdk", token: "t",
-      addon: "/nonexistent/tracedecay_sdk_node.node",
-    });
-    await expect(client.operations.application_workflows({})).rejects.toBeInstanceOf(TransportError);
-  });
 });

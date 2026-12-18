@@ -168,18 +168,6 @@ jobs:
         with:
           dest: native-artifact
 
-      - name: Stage and pack the platform package
-        if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        shell: bash
-        env:
-          RUST_TARGET: ${{ matrix.target }}
-          SDK_ADDON: ${{ steps.addon.outputs.path }}
-        run: |
-          set -euo pipefail
-          node sdks/typescript/scripts/native-packages.mjs stage \
-            --target "$RUST_TARGET" --addon "$SDK_ADDON" --out native-package
-          (cd native-package && npm pack --ignore-scripts --pack-destination ../native-artifact)
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
         with:
@@ -809,27 +797,6 @@ jobs:
 
       - uses: ./.github/actions/setup-pnpm
 
-      - name: Download the exact platform packages
-        if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: sdk-native-*
-          path: native-artifacts
-          digest-mismatch: error
-
-      - name: Verify platform coverage and select the conformance addon
-        if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test sdks/typescript/scripts/native-packages.test.mjs
-          node sdks/typescript/scripts/native-packages.mjs verify --packages native-artifacts
-          cp native-artifacts/*/*.tgz sdks/typescript/
-          echo "TRACEDECAY_SDK_ADDON=$GITHUB_WORKSPACE/native-artifacts/sdk-native-x86_64-linux/tracedecay_sdk_node.node" >> "$GITHUB_ENV"
-          platform_tarball=(native-artifacts/sdk-native-x86_64-linux/*.tgz)
-          test "${#platform_tarball[@]}" = 1
-          echo "TRACEDECAY_SDK_NATIVE_TARBALL=$GITHUB_WORKSPACE/${platform_tarball[0]}" >> "$GITHUB_ENV"
-
       - name: Verify generated contracts and SDK sources
         working-directory: dashboard
         run: pnpm run contracts:check
@@ -849,10 +816,6 @@ jobs:
       - name: Verify package dry run
         working-directory: sdks/typescript
         run: npm pack --dry-run --json --ignore-scripts
-
-      - name: Link the platform packages at the SDK version
-        if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        run: node sdks/typescript/scripts/native-packages.mjs link
 
       - name: Pack the exact publish artifact once
         id: pack
@@ -951,13 +914,10 @@ jobs:
           sha256sum -c -- *.sha256
           shopt -s nullglob
           main=(tracedecay-sdk-[0-9]*.tgz)
-          native=(tracedecay-sdk-darwin-*.tgz tracedecay-sdk-linux-*.tgz tracedecay-sdk-win32-*.tgz)
           test "${#main[@]}" = 1
           mkdir npm-cli
           tar -xzf npm-12.2.0.tgz -C npm-cli
-          # Publish every platform first so installing the facade can resolve
-          # its optional dependency as soon as the facade becomes visible.
-          for tarball in "${native[@]}" "${main[@]}"; do
+          for tarball in "${main[@]}"; do
             metadata="$(tar -xOf "$tarball" package/package.json)"
             name="$(printf '%s' "$metadata" | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.parse(s).name))')"
             version="$(printf '%s' "$metadata" | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.parse(s).version))')"

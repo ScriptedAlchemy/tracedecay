@@ -35,17 +35,9 @@ import {
   TraceDecayStaleError,
   TraceDecayUnavailableError,
   TraceDecayUnsupportedError,
-  createClient as createSdkClient,
-  type ClientOptions,
+  createClient,
   type OperationRequestOptions,
 } from "../src/client";
-import { addonPath } from "./support/daemon";
-
-/** Every client in this suite drives the built native binding. */
-function createClient(options: ClientOptions) {
-  return createSdkClient({ addon: addonPath(), ...options });
-}
-
 /**
  * Canonical problems derived from typed details. The Rust SDK suite proves
  * each entry is `ApplicationProblem::from_detail` of its detail.
@@ -1314,7 +1306,7 @@ describe("TraceDecayClient generated operation bindings", () => {
 
 });
 
-describe("native numeric representation", () => {
+describe("HTTP numeric representation", () => {
   function grepEnvelope(storeId: number | null, score: number) {
     const response = successEnvelope({ status: "ok", hits: [{
       kind: "message", provider: "test", session_id: "session.sdk", message_id: null,
@@ -1367,7 +1359,7 @@ describe("native numeric representation", () => {
     });
   });
 
-  it("refuses unsafe response integers in results, receipts, extensions and problems", async () => {
+  it("refuses unrepresentable response integers in results, receipts, extensions and problems", async () => {
     const unsafe = Number.MAX_SAFE_INTEGER + 1;
     const result = grepEnvelope(unsafe, 1.5);
     const receipt = successEnvelope({ status: "ok" });
