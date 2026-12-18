@@ -143,16 +143,51 @@ test('retained reads reject other repositories, traversal and symlinks, and rele
   await assert.rejects(reader.query(null, input), { name: 'AbortError' });
 });
 
-test('standalone cancellation leaves no decision or open history handle', options, async t => {
+test('standalone cancellation before inspection leaves no history file', async t => {
   const root = await repository(t);
   const history = join(root, 'decisions.sqlite');
   const query = { root, path: 'lib.rs', history };
   await assert.rejects(standalone({ ...query, note: 'Cancelled', signal: AbortSignal.abort() }),
     { name: 'AbortError' });
   assert.equal(existsSync(history), false);
+});
+
+test('interrupting an inspection closes its open history before retry', async t => {
+  const root = await repository(t);
+  const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
+  const controller = new AbortController();
+  const exec = DatabaseSync.prototype.exec;
+  let connection;
+  const initialize = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    exec.call(this, sql);
+    connection = this;
+    queueMicrotask(() => controller.abort());
+  });
+  await assert.rejects(standalone({ ...query, note: 'Cancelled', signal: controller.signal }), /interrupt/i);
+  assert.equal(connection.isOpen, false);
+  initialize.mock.restore();
   const report = await standalone(query);
   assert.deepEqual(report.decisions, []);
   assert.equal(report.projectRevision, 0);
+});
+
+test('cancelling adoption closes its transaction before retry', async t => {
+  const root = await repository(t);
+  const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
+  await standalone(query);
+  const controller = new AbortController();
+  const exec = DatabaseSync.prototype.exec;
+  let connection;
+  const begin = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    exec.call(this, sql);
+    assert.equal(this.isTransaction, true);
+    connection = this;
+    controller.abort();
+  });
+  await assert.rejects(adoptHistory({ ...query, signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(connection.isOpen, false);
+  begin.mock.restore();
+  assert.deepEqual(await adoptHistory(query), { moved: 0, projectRevision: 0 });
 });
 
 test('standalone impact and history adoption refuse an unavailable checkout before opening history', async t => {

@@ -23,6 +23,7 @@ class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError',
 const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
 const invalidRecord = () => new StandaloneError({ reason: 'invalid-record' });
 const unavailable = () => new StandaloneError({ reason: 'unavailable' });
+const conflict = () => new StandaloneError({ reason: 'conflict' });
 const { CodeAnalysis, DecisionHistory, inspect } = makeImpact('standalone', invalidRecord);
 const parseDecision = Schema.decodeUnknownSync(Decision);
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision));
@@ -32,18 +33,14 @@ const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const strict = { onExcessProperty: 'error' };
 
-async function withHistory(file, work) {
-  const db = await Effect.runPromise(Effect.try({ try: () => new DatabaseSync(file), catch: unavailable }));
-  try {
-    return await work(db);
-  } catch (error) {
-    if (!historyBusy(error)) throw error;
-    throw new StandaloneError({ reason: 'conflict' });
-  } finally {
-    // Closing also rolls back an interrupted adoption.
-    db.close();
-  }
-}
+const openHistory = file => Effect.acquireRelease(
+  Effect.try({ try: () => new DatabaseSync(file), catch: unavailable }),
+  db => Effect.sync(() => db.close()),
+);
+
+const historyOperation = work => Effect.try({
+  try: work, catch: error => historyBusy(error) ? conflict() : error,
+});
 
 const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
 const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, strict);
@@ -120,7 +117,8 @@ export async function adoptHistory({ root, history, signal }) {
   const checkout = identity(workspaceRoot);
   const shared = primary === workspaceRoot;
   const file = await Effect.runPromise(Effect.tryPromise({ try: () => realpath(history), catch: unavailable }));
-  return withHistory(file, db => {
+  signal?.throwIfAborted();
+  const program = Effect.flatMap(openHistory(file), db => historyOperation(() => {
     db.exec('BEGIN IMMEDIATE');
     const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
       FROM tracedecay_decisions WHERE project=?`).get(project);
@@ -143,7 +141,7 @@ export async function adoptHistory({ root, history, signal }) {
           row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalidRecord();
     }
     signal?.throwIfAborted();
-    if (shared && count && latest) throw new StandaloneError({ reason: 'conflict' });
+    if (shared && count && latest) throw conflict();
     // The main sequence may already include linked decisions and adoption revisions.
     const moved = shared ? db.prepare('UPDATE tracedecay_decisions SET project=? WHERE project=?')
       .run(project, checkout) : db.prepare(`UPDATE tracedecay_decisions
@@ -153,7 +151,8 @@ export async function adoptHistory({ root, history, signal }) {
     if (moved.changes !== count) throw invalidRecord();
     db.exec('COMMIT');
     return { moved: count, projectRevision: latest + count };
-  });
+  }));
+  return Effect.runPromise(Effect.scoped(program), { signal });
 }
 
 export async function standalone({ root, history, path, symbol, note, signal }) {
@@ -165,26 +164,29 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
     ? await Effect.runPromise(historyProject(workspaceRoot, signal), { signal })
     : identity(primary);
   signal?.throwIfAborted();
-  return withHistory(history ?? ':memory:', db => {
-    db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
-      project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
-      PRIMARY KEY (project, revision)
-    ) STRICT`);
-    if (history && db.prepare(
-      'SELECT 1 FROM tracedecay_decisions WHERE project IN (?, ?) LIMIT 1',
-    ).get(identity(primary), identity(workspaceRoot))) {
-      // Path-only rows cannot prove which repository created them. Require explicit adoption.
-      throw new StandaloneError({ reason: 'incompatible' });
-    }
-    // The collection revision and the path's records must come from the same SQLite snapshot.
-    const list = db.prepare(`SELECT latest.revision AS projectRevision, recent.revision, recent.record
-      FROM (SELECT coalesce(max(revision), 0) AS revision FROM tracedecay_decisions WHERE project=?) latest
-      LEFT JOIN (SELECT revision, record FROM tracedecay_decisions WHERE project=? AND path=?
-        ORDER BY revision DESC LIMIT 5) recent ON true
-      ORDER BY recent.revision DESC`);
+  const program = Effect.gen(function* () {
+    const db = yield* openHistory(history ?? ':memory:');
+    const list = yield* historyOperation(() => {
+      db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
+        project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
+        PRIMARY KEY (project, revision)
+      ) STRICT`);
+      if (history && db.prepare(
+        'SELECT 1 FROM tracedecay_decisions WHERE project IN (?, ?) LIMIT 1',
+      ).get(identity(primary), identity(workspaceRoot))) {
+        // Path-only rows cannot prove which repository created them. Require explicit adoption.
+        throw new StandaloneError({ reason: 'incompatible' });
+      }
+      // The collection revision and the path's records must come from the same SQLite snapshot.
+      return db.prepare(`SELECT latest.revision AS projectRevision, recent.revision, recent.record
+        FROM (SELECT coalesce(max(revision), 0) AS revision FROM tracedecay_decisions WHERE project=?) latest
+        LEFT JOIN (SELECT revision, record FROM tracedecay_decisions WHERE project=? AND path=?
+          ORDER BY revision DESC LIMIT 5) recent ON true
+        ORDER BY recent.revision DESC`);
+    });
     const decisions = {
       read: path => Effect.gen(function* () {
-        const rows = list.all(projectId, projectId, path);
+        const rows = yield* historyOperation(() => list.all(projectId, projectId, path));
         const items = [];
         for (const row of rows.slice(0, 4)) {
           if (row.record === null) break;
@@ -195,45 +197,43 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
         return { revision: rows[0].projectRevision, more: rows.length > 4, items };
       }),
     };
-    const program = Effect.gen(function* () {
-      const reader = yield* Effect.acquireRelease(
-        Effect.try(() => createReader({ workspaceRoot, projectId }, addon)).pipe(Effect.orElseSucceed(() => null)),
-        reader => Effect.sync(() => reader?.close()),
-      );
-      const read = inspect(request).pipe(
-        Effect.provideService(DecisionHistory, decisions),
-        Effect.provideService(CodeAnalysis, {
-          read: input => reader ? Effect.tryPromise(() => reader.query(null, input)).pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(Analysis)),
-            Effect.orElseSucceed(() => ({ state: 'unavailable' })),
-          ) : Effect.succeed({ state: 'unavailable' }),
-        }),
-      );
-      const checkedRead = Effect.gen(function* () {
-        const result = yield* read;
-        if (history && (yield* historyProject(workspaceRoot, signal)) !== projectId)
-          return yield* unavailable();
-        return result;
-      });
-      const result = yield* checkedRead;
-      if (note === undefined) return result;
-      if (!history || result.analysis.state !== 'ready')
-        return yield* Effect.fail(new Error('Saving a decision requires --history and an indexed source.'));
-      const { digest, worktree } = result.analysis;
-      const input = Schema.decodeUnknownSync(RememberInput)({
-        path, digest, worktree, note, projectRevision: result.projectRevision,
-      });
-      const record = parseDecision({ ...input, revision: result.projectRevision + 1,
-        threadId: null, authoredAt: new Date().toISOString() });
-      signal?.throwIfAborted();
-      const saved = db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
-        SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
-        .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision);
-      if (!saved.changes) return yield* new StandaloneError({ reason: 'conflict' });
-      return yield* checkedRead;
+    const reader = yield* Effect.acquireRelease(
+      Effect.try(() => createReader({ workspaceRoot, projectId }, addon)).pipe(Effect.orElseSucceed(() => null)),
+      reader => Effect.sync(() => reader?.close()),
+    );
+    const read = inspect(request).pipe(
+      Effect.provideService(DecisionHistory, decisions),
+      Effect.provideService(CodeAnalysis, {
+        read: input => reader ? Effect.tryPromise(() => reader.query(null, input)).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Analysis)),
+          Effect.orElseSucceed(() => ({ state: 'unavailable' })),
+        ) : Effect.succeed({ state: 'unavailable' }),
+      }),
+    );
+    const checkedRead = Effect.gen(function* () {
+      const result = yield* read;
+      if (history && (yield* historyProject(workspaceRoot, signal)) !== projectId)
+        return yield* unavailable();
+      return result;
     });
-    return Effect.runPromise(Effect.scoped(program), { signal });
+    const result = yield* checkedRead;
+    if (note === undefined) return result;
+    if (!history || result.analysis.state !== 'ready')
+      return yield* Effect.fail(new Error('Saving a decision requires --history and an indexed source.'));
+    const { digest, worktree } = result.analysis;
+    const input = Schema.decodeUnknownSync(RememberInput)({
+      path, digest, worktree, note, projectRevision: result.projectRevision,
+    });
+    const record = parseDecision({ ...input, revision: result.projectRevision + 1,
+      threadId: null, authoredAt: new Date().toISOString() });
+    signal?.throwIfAborted();
+    const saved = yield* historyOperation(() => db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
+      SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
+      .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
+    if (!saved.changes) return yield* conflict();
+    return yield* checkedRead;
   });
+  return Effect.runPromise(Effect.scoped(program), { signal });
 }
 
 // A conversation belongs to this physical checkout, including when a linked
