@@ -44,7 +44,7 @@ function recordingPolicy(decide) {
   return { requests, authorize };
 }
 
-/** Recording rerun. `inspect` runs inside the rerun effect, before it returns. */
+/** Records callback invocations before the returned effect starts. */
 function recordingRun(inspect = () => Effect.void) {
   const calls = [];
   const run = (job, runId) => {
@@ -134,6 +134,13 @@ test('an uncertain summary reopens only once authorized and the input billing fl
     assert.deepEqual(yield* retry(false), { status: 'refused', reason: 'uncertain-unacknowledged' });
     assert.deepEqual(readFileSync(queueFile), before);
     assert.equal((yield* queue.read(key)).state, 'uncertain');
+
+    const premature = yield* retrySummary({
+      key, expectedGeneration: uncertain.generation, acknowledgeUncertainBilling: false,
+      authorize: () => ({ action: 'allow', acknowledge: true }),
+    }).pipe(withSummary(queue, config));
+    assert.deepEqual(premature, { status: 'refused', reason: 'uncertain-unacknowledged' });
+    assert.deepEqual(readFileSync(queueFile), before);
 
     const queued = yield* retry(true);
     assert.deepEqual(policy.requests.map(request => request.acknowledgeUncertainBilling), [false, true]);
@@ -232,7 +239,10 @@ test('an authorized job acknowledgement is durable before the rerun starts with 
     const policy = recordingPolicy(request => request.acknowledgeUncertainBilling
       ? { action: 'allow', acknowledge: true } : { action: 'refuse', reason: 'uncertain-unacknowledged' });
     const seen = [];
-    const rerun = recordingRun(() => observer.read('run-1').pipe(Effect.map(record => { seen.push(record); })));
+    const rerun = recordingRun(() => {
+      seen.push(Effect.runSync(observer.read('run-1')));
+      return Effect.void;
+    });
     const retry = acknowledgeUncertainBilling => retryFileJob({
       jobId: 'nightly', expectedRunId: 'run-1', acknowledgeUncertainBilling, runId: 'run-2', nowMs: 7_000,
       authorize: policy.authorize, run: rerun.run,
