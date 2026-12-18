@@ -26,7 +26,7 @@ mod truthful_tests;
 
 #[derive(Debug)]
 pub(crate) struct DoctorRuntimeRequest {
-    id: serde_json::Value,
+    id: Option<serde_json::Value>,
     startup_health_only: bool,
     doctor_report_requested: bool,
 }
@@ -82,7 +82,7 @@ pub(crate) fn doctor_runtime_request(
         return None;
     }
     Some(DoctorRuntimeRequest {
-        id: request.id.clone().unwrap_or(serde_json::Value::Null),
+        id: request.id.clone(),
         startup_health_only,
         doctor_report_requested,
     })
@@ -104,7 +104,8 @@ fn core_status_request_id(request: Option<&JsonRpcRequest>) -> Option<serde_json
         && arguments
             .get("wait_for")
             .is_none_or(serde_json::Value::is_null))
-    .then(|| request.id.clone().unwrap_or(serde_json::Value::Null))
+    .then(|| request.id.clone())
+    .flatten()
 }
 
 fn project_open_status_value(
@@ -556,6 +557,9 @@ pub(in crate::daemon) async fn write_doctor_runtime_response(
     request: DoctorRuntimeRequest,
     git_watcher_health: Option<serde_json::Value>,
 ) -> Result<()> {
+    let Some(id) = request.id.clone() else {
+        return Ok(());
+    };
     let build_version = tracedecay_project::version::build_version()?;
     let mut value = Box::pin(doctor_runtime_value(
         handshake,
@@ -576,7 +580,7 @@ pub(in crate::daemon) async fn write_doctor_runtime_response(
     let result = doctor_runtime_tool_result(value);
     Box::pin(write_daemon_response(
         transport,
-        &JsonRpcResponse::success(request.id, result),
+        &JsonRpcResponse::success(id, result),
     ))
     .await
 }
@@ -665,6 +669,9 @@ where
     let Some(request) = doctor_runtime_request(first_request.parsed()) else {
         return Ok(Some(setup_activity));
     };
+    let Some(request_id) = request.id.clone() else {
+        return Ok(None);
+    };
     if request.doctor_report_requested()
         && let Some(project_open) = status.project_open.as_ref()
         && project_open.state == ProjectOpenStatusStateV1::Stalled
@@ -676,7 +683,7 @@ where
         );
         Box::pin(write_daemon_response(
             transport,
-            &super::project_open_handshake::project_open_error_response(request.id.clone(), &error),
+            &super::project_open_handshake::project_open_error_response(request_id.clone(), &error),
         ))
         .await?;
         return Ok(None);
@@ -698,10 +705,7 @@ where
                 drop(setup_activity);
                 Box::pin(write_daemon_response(
                     transport,
-                    &super::project_open_handshake::project_open_error_response(
-                        request.id.clone(),
-                        &error,
-                    ),
+                    &super::project_open_handshake::project_open_error_response(request_id, &error),
                 ))
                 .await?;
                 return Ok(None);
@@ -990,7 +994,7 @@ mod doctor_runtime_route_tests {
         })
         .to_string();
         let parsed = parse_doctor_runtime_request(&request).expect("doctor runtime request");
-        assert_eq!(parsed.id, serde_json::json!(7));
+        assert_eq!(parsed.id, Some(serde_json::json!(7)));
         assert!(!parsed.startup_health_only);
         assert!(!parsed.doctor_report_requested());
         assert!(parsed.should_serve_from_core(true));
@@ -1013,7 +1017,7 @@ mod doctor_runtime_route_tests {
         .to_string();
         let parsed =
             parse_doctor_runtime_request(&startup).expect("startup health runtime request");
-        assert_eq!(parsed.id, serde_json::json!(8));
+        assert_eq!(parsed.id, Some(serde_json::json!(8)));
         assert!(parsed.startup_health_only);
         assert!(!parsed.doctor_report_requested());
     }
