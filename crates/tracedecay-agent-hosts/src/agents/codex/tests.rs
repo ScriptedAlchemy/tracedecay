@@ -56,7 +56,7 @@ fn codex_plugin_hooks_fills_empty_seed_and_preserves_strict_schema() {
 
     // The seed template is genuinely empty (it is not dead weight: it is the
     // base the renderer mutates in place).
-    let seed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let seed: serde_json::Value = serde_json::from_str(raw).unwrap();
     assert_eq!(seed["hooks"], json!({}));
     assert_eq!(
         seed.as_object().unwrap().keys().collect::<Vec<_>>(),
