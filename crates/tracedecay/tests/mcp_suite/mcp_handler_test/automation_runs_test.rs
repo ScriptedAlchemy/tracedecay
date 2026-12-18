@@ -72,7 +72,7 @@ async fn automation_run_list_and_view_use_the_active_project_ledger() {
     let project = dir.path().join("repo");
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(project.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
-    let (cg, _env) = init_test_project(&project).await;
+    let cg = init_test_project(&project).await;
     let run_store = cg.automation_run_store().unwrap();
     run_store
         .append_run_record(&run_record("run-older", "1782283200"))

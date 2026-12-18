@@ -237,7 +237,7 @@ pub(super) async fn call_production_tool(
 #[tokio::test(flavor = "multi_thread")]
 async fn message_search_rejects_invalid_scope() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     for invalid in ["everything", "", "parents"] {
         let err = expect_tool_error(
             handle_tool_call(
@@ -292,7 +292,7 @@ async fn message_search_rejects_invalid_scope() {
 #[tokio::test(flavor = "multi_thread")]
 async fn message_search_rejects_removed_request_spellings() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     for (field, value) in [
         ("project_scope", json!("project")),
         ("time_from", json!(0)),
@@ -332,7 +332,7 @@ async fn message_search_rejects_removed_request_spellings() {
 #[tokio::test(flavor = "multi_thread")]
 async fn message_search_rejects_foreign_project_selectors() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     for (alias, value) in [
         ("project_id", "proj_0123456789abcdef"),
         ("project_path", "/some/foreign/path"),
@@ -392,7 +392,7 @@ async fn message_search_limit_one_hydrates_a_bounded_multi_session_corpus() {
     const MESSAGES_PER_SESSION: usize = 4;
 
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     let runtime = open_active_project_session_db(&cg).await;
     for session_index in 0..SESSION_COUNT {
         let session_id = format!("bounded-search-session-{session_index}");
@@ -1103,7 +1103,7 @@ async fn cursor_record_with_a_dispatch_is_one_searchable_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn message_search_bounds_session_edit_history_in_both_formats() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
     let session_id = "spindle-edit-history-session";
     let message_id = "spindle-edit-history-message";
     let text = "spindle torque reading 17";
@@ -1183,7 +1183,7 @@ async fn message_search_bounds_session_edit_history_in_both_formats() {
 #[tokio::test(flavor = "multi_thread")]
 async fn message_search_returns_literal_seeded_messages() {
     let dir = test_temp_dir();
-    let (cg, _env) = init_test_project(dir.path()).await;
+    let cg = init_test_project(dir.path()).await;
 
     seed_temporal_lcm_session_message(
         &cg,
