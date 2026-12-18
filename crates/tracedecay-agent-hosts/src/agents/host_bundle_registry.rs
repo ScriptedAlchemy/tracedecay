@@ -23,7 +23,7 @@ const FIRST_PARTY_COMPONENT_SCHEMA_VERSION: u16 = 1;
 /// Canonical hosts whose first-party component lifecycle can publish durable
 /// ownership receipts. Discovery-only and evidence-unadmitted hosts stay in
 /// `HostKindV1::ALL`, but never enter install/update/uninstall sweeps.
-pub const RECEIPT_BACKED_HOST_KINDS: [HostKindV1; 19] = [
+pub const RECEIPT_BACKED_HOST_KINDS: [HostKindV1; 18] = [
     HostKindV1::ClaudeCode,
     HostKindV1::CursorDesktop,
     HostKindV1::Codex,
@@ -31,7 +31,6 @@ pub const RECEIPT_BACKED_HOST_KINDS: [HostKindV1; 19] = [
     HostKindV1::Zed,
     HostKindV1::Antigravity,
     HostKindV1::Vibe,
-    HostKindV1::Hermes,
     HostKindV1::Kiro,
     HostKindV1::KimiCode,
     HostKindV1::OpenCode,
@@ -122,7 +121,6 @@ pub fn unsupported_host_component_set_reason(
         | HostKindV1::Antigravity
         | HostKindV1::Vibe
         | HostKindV1::CursorDesktop
-        | HostKindV1::Hermes
         | HostKindV1::Kiro
         | HostKindV1::KimiCode
         | HostKindV1::OpenCode
@@ -179,9 +177,7 @@ pub fn default_components(host: HostKindV1) -> Vec<HostComponentV1> {
         // ChatGPT's staged bundle is one component: the portable manifest
         // pair already carries the MCP servers the host launches, so a
         // separable MCP component would double-claim the same registration.
-        HostKindV1::Hermes | HostKindV1::KimiCode | HostKindV1::ChatGpt => {
-            vec![HostComponentV1::Core]
-        }
+        HostKindV1::KimiCode | HostKindV1::ChatGpt => vec![HostComponentV1::Core],
         // Kiro's production integration owns a supported MCP registration.
         // Its hook route stays degraded and therefore is not part of Core.
         //
@@ -221,17 +217,11 @@ pub fn supported_components(host: HostKindV1) -> Vec<HostComponentV1> {
 pub fn verified_embedded_default_host_component_set(
     host: HostKindV1,
     now_unix: u64,
-    generator_commit: &str,
 ) -> Result<VerifiedEmbeddedHostComponentSetV1, HostBundleRegistryError> {
     if let Some(reason) = unsupported_host_component_set_reason(host) {
         return Err(HostBundleRegistryError::HostComponentSetUnavailable { host, reason });
     }
-    verified_embedded_host_component_set(
-        host,
-        &default_components(host),
-        now_unix,
-        generator_commit,
-    )
+    verified_embedded_host_component_set(host, &default_components(host), now_unix)
 }
 
 /// Build a canonical one-or-more component set. A caller selecting
@@ -241,7 +231,6 @@ pub fn verified_embedded_host_component_set(
     host: HostKindV1,
     requested_components: &[HostComponentV1],
     now_unix: u64,
-    generator_commit: &str,
 ) -> Result<VerifiedEmbeddedHostComponentSetV1, HostBundleRegistryError> {
     let tracedecay_bin = super::which_tracedecay().unwrap_or_else(|| "tracedecay".to_string());
     verified_embedded_host_component_set_with_tracedecay_bin(
@@ -249,7 +238,6 @@ pub fn verified_embedded_host_component_set(
         requested_components,
         now_unix,
         &tracedecay_bin,
-        generator_commit,
         &ServeArgs::default(),
     )
 }
@@ -260,7 +248,6 @@ pub fn verified_embedded_host_component_set_with_tracedecay_bin(
     requested_components: &[HostComponentV1],
     now_unix: u64,
     tracedecay_bin: &str,
-    generator_commit: &str,
     serve_args: &ServeArgs,
 ) -> Result<VerifiedEmbeddedHostComponentSetV1, HostBundleRegistryError> {
     if let Some(reason) = unsupported_host_component_set_reason(host) {
@@ -287,7 +274,6 @@ pub fn verified_embedded_host_component_set_with_tracedecay_bin(
             component,
             now_unix,
             tracedecay_bin,
-            generator_commit,
             serve_args,
         )?;
         if !bundle
@@ -319,7 +305,6 @@ pub fn verified_embedded_host_bundle(
     host: HostKindV1,
     component: HostComponentV1,
     now_unix: u64,
-    generator_commit: &str,
     serve_args: &ServeArgs,
 ) -> Result<VerifiedEmbeddedHostBundleV1, HostBundleRegistryError> {
     let tracedecay_bin = super::which_tracedecay().unwrap_or_else(|| "tracedecay".to_string());
@@ -328,7 +313,6 @@ pub fn verified_embedded_host_bundle(
         component,
         now_unix,
         &tracedecay_bin,
-        generator_commit,
         serve_args,
     )
 }
@@ -339,7 +323,6 @@ fn verified_embedded_host_bundle_with_tracedecay_bin(
     component: HostComponentV1,
     _now_unix: u64,
     tracedecay_bin: &str,
-    generator_commit: &str,
     serve_args: &ServeArgs,
 ) -> Result<VerifiedEmbeddedHostBundleV1, HostBundleRegistryError> {
     require_component_capabilities(host, component)
@@ -347,13 +330,7 @@ fn verified_embedded_host_bundle_with_tracedecay_bin(
     let host_descriptor = host.descriptor();
     let host_name = host_descriptor.slug();
     let component_name = component_name(component);
-    let assets = component_assets(
-        host,
-        component,
-        tracedecay_bin,
-        generator_commit,
-        serve_args,
-    )?;
+    let assets = component_assets(host, component, tracedecay_bin, serve_args)?;
     let artifacts = assets
         .iter()
         .map(|(path, bytes)| HostBundleArtifactV1 {
@@ -441,30 +418,8 @@ fn component_assets(
     host: HostKindV1,
     component: HostComponentV1,
     tracedecay_bin: &str,
-    generator_commit: &str,
     serve_args: &ServeArgs,
 ) -> Result<Vec<(String, Vec<u8>)>, HostBundleRegistryError> {
-    // Use Hermes' canonical rendered inventory with the installed binary path.
-    // Rendering the inventory with the `"__TRACEDECAY_BIN__"` sentinel
-    // and then substituting it through `render_compiled_asset` resolved the
-    // binary from `std::env::current_exe()` instead, which disagrees with
-    // `which_tracedecay()` whenever the running binary lives outside the
-    // installed path (for example `./target/release/tracedecay reinstall`) and
-    // corrupted every Hermes transaction.
-    if (host, component) == (HostKindV1::Hermes, HostComponentV1::Core) {
-        let files = super::hermes::rendered_plugin_files(tracedecay_bin, generator_commit)
-            .map_err(|_| HostBundleRegistryError::Incompatible)?;
-        return Ok(files
-            .into_iter()
-            .map(|(relative, body)| {
-                (
-                    format!(".hermes/plugins/tracedecay/{relative}"),
-                    body.into_bytes(),
-                )
-            })
-            .collect());
-    }
-
     // Use Cursor's canonical rendered inventory so explicit artifact refresh
     // and the component transaction cannot drift. The native-extension Agent
     // component keeps the compiled-asset path below.
@@ -854,7 +809,6 @@ mod tests {
             HostKindV1::CursorDesktop,
             HostComponentV1::Agent,
             installed,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &ServeArgs::default(),
         )
         .unwrap();
@@ -887,7 +841,6 @@ mod tests {
             HostComponentV1::Core,
             0,
             &bin,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &ServeArgs::default(),
         )
         .unwrap();
@@ -923,14 +876,9 @@ mod tests {
             std::collections::BTreeMap::new();
         for host in HostKindV1::ALL {
             for component in default_components(host) {
-                let bundle = verified_embedded_host_bundle(
-                    host,
-                    component,
-                    0,
-                    crate::agents::TEST_GENERATOR_COMMIT,
-                    &ServeArgs::default(),
-                )
-                .unwrap();
+                let bundle =
+                    verified_embedded_host_bundle(host, component, 0, &ServeArgs::default())
+                        .unwrap();
                 for artifact in &bundle.manifest.artifacts {
                     if let Some(other) = owner_by_path.insert(artifact.relative_path.clone(), host)
                         && other != host
@@ -956,7 +904,6 @@ mod tests {
             HostComponentV1::Core,
             0,
             &bin,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &ServeArgs::default(),
         )
         .unwrap();
@@ -991,7 +938,6 @@ mod tests {
             HostKindV1::OpenCode,
             HostComponentV1::Core,
             &installed,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &ServeArgs::default(),
         )
         .unwrap();
@@ -1010,91 +956,15 @@ mod tests {
     }
 
     #[test]
-    fn hermes_catalog_assets_match_canonical_renderer() {
-        let bin = super::super::which_tracedecay().unwrap_or_else(|| "tracedecay".to_string());
-        let rendered =
-            super::super::hermes::rendered_plugin_files(&bin, crate::agents::TEST_GENERATOR_COMMIT)
-                .unwrap();
-        let bundle = verified_embedded_host_bundle_with_tracedecay_bin(
-            HostKindV1::Hermes,
-            HostComponentV1::Core,
-            0,
-            &bin,
-            crate::agents::TEST_GENERATOR_COMMIT,
-            &ServeArgs::default(),
-        )
-        .unwrap();
-
-        assert_eq!(bundle.contents.len(), rendered.len());
-        for (relative, body) in rendered {
-            let path = format!(".hermes/plugins/tracedecay/{relative}");
-            let content = bundle
-                .contents
-                .iter()
-                .find(|content| content.relative_path == path)
-                .unwrap_or_else(|| panic!("catalog is missing the deployed path {path}"));
-            assert_eq!(
-                content.bytes,
-                body.into_bytes(),
-                "{path} must match the canonical renderer"
-            );
-        }
-    }
-
-    /// Both writers must agree even when the running binary is not the
-    /// installed one. `./target/release/tracedecay reinstall` is exactly the
-    /// case that corrupted the Hermes transaction and left a pending
-    /// `component-set-journal.hermes.v1.json` behind.
-    #[test]
-    fn hermes_core_assets_do_not_depend_on_the_running_executable_path() {
-        let running =
-            std::env::current_exe().map_or_default(|path| path.to_string_lossy().into_owned());
-        let installed =
-            super::super::which_tracedecay().unwrap_or_else(|| "tracedecay".to_string());
-        let assets = component_assets(
-            HostKindV1::Hermes,
-            HostComponentV1::Core,
-            &installed,
-            crate::agents::TEST_GENERATOR_COMMIT,
-            &ServeArgs::default(),
-        )
-        .unwrap();
-        let tools = assets
-            .iter()
-            .find(|(path, _)| path == ".hermes/plugins/tracedecay/tools.py")
-            .expect("the Hermes core component deploys tools.py");
-        let body = String::from_utf8(tools.1.clone()).unwrap();
-        assert!(
-            body.contains(&serde_json::to_string(&installed).unwrap()),
-            "the catalog must render the installer's resolved binary"
-        );
-        assert!(
-            !body.contains("__TRACEDECAY_BIN__"),
-            "the catalog must not leave the bin sentinel unrendered"
-        );
-        if running != installed && !running.is_empty() {
-            assert!(
-                !body.contains(&running),
-                "the catalog must not render the running executable path"
-            );
-        }
-    }
-
-    #[test]
     fn embedded_manifests_pin_catalog_capabilities_and_real_artifact_content() {
         let catalog = host_integration_catalog_v1();
         let marker: [u8; 32] = Sha256::digest(b"tracedecay.first-party-host-components.v1").into();
         let expected_catalog_digest = catalog.canonical_authority_digest().unwrap();
         for host in HostKindV1::ALL {
             for component in default_components(host) {
-                let bundle = verified_embedded_host_bundle(
-                    host,
-                    component,
-                    0,
-                    crate::agents::TEST_GENERATOR_COMMIT,
-                    &ServeArgs::default(),
-                )
-                .unwrap();
+                let bundle =
+                    verified_embedded_host_bundle(host, component, 0, &ServeArgs::default())
+                        .unwrap();
                 assert_eq!(bundle.manifest.catalog_digest, expected_catalog_digest);
                 assert_eq!(
                     bundle.manifest.integration_manifest_digest,
@@ -1133,14 +1003,8 @@ mod tests {
             let bundles = default_components(host)
                 .into_iter()
                 .map(|component| {
-                    verified_embedded_host_bundle(
-                        host,
-                        component,
-                        0,
-                        crate::agents::TEST_GENERATOR_COMMIT,
-                        &ServeArgs::default(),
-                    )
-                    .unwrap()
+                    verified_embedded_host_bundle(host, component, 0, &ServeArgs::default())
+                        .unwrap()
                 })
                 .collect::<Vec<_>>();
             let mut paths = std::collections::BTreeSet::new();
@@ -1166,24 +1030,14 @@ mod tests {
 
     #[test]
     fn shared_mcp_manifests_have_one_canonical_component_owner() {
-        for (host, unsupported) in [
-            (HostKindV1::Hermes, HostComponentV1::ContextMcp),
-            (HostKindV1::KimiCode, HostComponentV1::ContextMcp),
-        ] {
-            assert_eq!(
-                verified_embedded_host_bundle(
-                    host,
-                    unsupported,
-                    0,
-                    crate::agents::TEST_GENERATOR_COMMIT,
-                    &ServeArgs::default()
-                ),
-                Err(HostBundleRegistryError::Incompatible)
-            );
-        }
         assert_eq!(
-            HostKindV1::Hermes.descriptor().components(),
-            &[tracedecay_domain::integration::HostComponentV1::Core]
+            verified_embedded_host_bundle(
+                HostKindV1::KimiCode,
+                HostComponentV1::ContextMcp,
+                0,
+                &ServeArgs::default()
+            ),
+            Err(HostBundleRegistryError::Incompatible)
         );
         assert_eq!(
             HostKindV1::KimiCode.descriptor().components(),
@@ -1204,21 +1058,9 @@ mod tests {
         for host in [HostKindV1::Cline, HostKindV1::RooCode, HostKindV1::Kilo] {
             assert_eq!(default_components(host), vec![HostComponentV1::ContextMcp]);
             assert_eq!(unsupported_host_component_set_reason(host), None);
-            assert!(
-                verified_embedded_default_host_component_set(
-                    host,
-                    0,
-                    crate::agents::TEST_GENERATOR_COMMIT
-                )
-                .is_ok()
-            );
+            assert!(verified_embedded_default_host_component_set(host, 0).is_ok());
             assert_eq!(
-                verified_embedded_host_component_set(
-                    host,
-                    &[HostComponentV1::Core],
-                    0,
-                    crate::agents::TEST_GENERATOR_COMMIT
-                ),
+                verified_embedded_host_component_set(host, &[HostComponentV1::Core], 0),
                 Err(HostBundleRegistryError::Incompatible)
             );
         }
@@ -1243,7 +1085,6 @@ mod tests {
             HostComponentV1::ContextMcp,
             0,
             "/opt/tracedecay-distinct/bin/tracedecay",
-            crate::agents::TEST_GENERATOR_COMMIT,
             &ServeArgs::default(),
         )
         .unwrap();
@@ -1264,12 +1105,7 @@ mod tests {
             "/opt/tracedecay-distinct/bin/tracedecay"
         );
         assert_eq!(
-            verified_embedded_host_component_set(
-                HostKindV1::Kiro,
-                &[HostComponentV1::Core],
-                0,
-                crate::agents::TEST_GENERATOR_COMMIT
-            ),
+            verified_embedded_host_component_set(HostKindV1::Kiro, &[HostComponentV1::Core], 0),
             Err(HostBundleRegistryError::Incompatible)
         );
     }
@@ -1302,7 +1138,6 @@ mod tests {
             HostComponentV1::ContextMcp,
             0,
             installed,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &ServeArgs::default(),
         )
         .unwrap();
@@ -1328,12 +1163,7 @@ mod tests {
                 .all(|content| !content.relative_path.ends_with("mcp-config.json"))
         );
         assert_eq!(
-            verified_embedded_host_component_set(
-                HostKindV1::Copilot,
-                &[HostComponentV1::Core],
-                0,
-                crate::agents::TEST_GENERATOR_COMMIT
-            ),
+            verified_embedded_host_component_set(HostKindV1::Copilot, &[HostComponentV1::Core], 0),
             Err(HostBundleRegistryError::Incompatible)
         );
     }
@@ -1365,7 +1195,6 @@ mod tests {
             HostComponentV1::ContextMcp,
             0,
             installed,
-            crate::agents::TEST_GENERATOR_COMMIT,
             &ServeArgs::default(),
         )
         .unwrap();
@@ -1412,12 +1241,7 @@ mod tests {
                 .all(|content| !content.relative_path.starts_with(".gemini/extensions/"))
         );
         assert_eq!(
-            verified_embedded_host_component_set(
-                HostKindV1::Gemini,
-                &[HostComponentV1::Core],
-                0,
-                crate::agents::TEST_GENERATOR_COMMIT
-            ),
+            verified_embedded_host_component_set(HostKindV1::Gemini, &[HostComponentV1::Core], 0),
             Err(HostBundleRegistryError::Incompatible)
         );
     }
@@ -1429,16 +1253,11 @@ mod tests {
             Some(HostCapabilityUnavailableReasonV1::HostRegistrationUnsupported)
         );
         for outcome in [
-            verified_embedded_default_host_component_set(
-                HostKindV1::CursorCloud,
-                0,
-                crate::agents::TEST_GENERATOR_COMMIT,
-            ),
+            verified_embedded_default_host_component_set(HostKindV1::CursorCloud, 0),
             verified_embedded_host_component_set(
                 HostKindV1::CursorCloud,
                 &[HostComponentV1::Core],
                 0,
-                crate::agents::TEST_GENERATOR_COMMIT,
             ),
         ] {
             assert_eq!(
@@ -1470,12 +1289,8 @@ mod tests {
 
     #[test]
     fn opencode_component_set_carries_native_mcp_and_plugin_assets_without_lsp() {
-        let component_set = verified_embedded_default_host_component_set(
-            HostKindV1::OpenCode,
-            0,
-            crate::agents::TEST_GENERATOR_COMMIT,
-        )
-        .unwrap();
+        let component_set =
+            verified_embedded_default_host_component_set(HostKindV1::OpenCode, 0).unwrap();
         let registration = component_set
             .component_set
             .components
@@ -1511,12 +1326,7 @@ mod tests {
 
     #[test]
     fn kimi_rendered_bundle_registers_native_scout_lifecycle_events() {
-        let kimi = verified_embedded_default_host_component_set(
-            HostKindV1::KimiCode,
-            0,
-            crate::agents::TEST_GENERATOR_COMMIT,
-        )
-        .unwrap();
+        let kimi = verified_embedded_default_host_component_set(HostKindV1::KimiCode, 0).unwrap();
         let manifest = kimi
             .component_set
             .components

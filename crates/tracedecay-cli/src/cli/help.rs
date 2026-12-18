@@ -185,7 +185,7 @@ Related: tracedecay doctor (LanguageServer finding), tracedecay dashboard
 
 pub(crate) const INSTALL_LONG_ABOUT: &str = "\
 Installs an agent host's canonical first-party component set (MCP registration, \
-permissions, hooks, prompt rules) for Cursor, Codex, Claude Code, Hermes, Kiro, and \
+permissions, hooks, prompt rules) for Cursor, Codex, Claude Code, Kiro, and \
 others through one receipt-backed host lifecycle. --component narrows that same \
 lifecycle to one named component; --dry-run prints the signed plan without mutating. \
 Configures every newly detected agent when --agent is omitted, without prompting. \
@@ -227,7 +227,6 @@ Examples:
   tracedecay install --agent codex --automation  Also enable the automation loop
   tracedecay install --agent cursor --catalog-profile compact
                                                  Serve Cursor the compact tool list
-  tracedecay install --agent hermes              Configure every existing Hermes profile
   tracedecay install --local                     Project-local config in cwd
 
 Related: tracedecay uninstall, tracedecay reinstall (repair installed agents),

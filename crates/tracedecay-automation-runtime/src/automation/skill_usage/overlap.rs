@@ -1,6 +1,6 @@
-//! Pairwise overlap detection between managed skills (Hermes curator
-//! parity). Detection is purely lexical (token Jaccard on normalized titles
-//! and bodies) and deterministic; it never mutates skills.
+//! Pairwise overlap detection between managed skills. Detection is purely
+//! lexical (token Jaccard on normalized titles and bodies) and deterministic;
+//! it never mutates skills.
 //!
 //! This module is the single skill-overlap authority. Validation at proposal
 //! parse time and again at lifecycle apply time goes through
@@ -111,7 +111,7 @@ pub fn skill_overlap_candidates(
 }
 
 /// Consolidation eligibility: archived and disabled skills are out of scope
-/// and pinned skills are exempt, matching the Hermes curator.
+/// and pinned skills are exempt.
 fn overlap_eligible(skill: &ManagedSkill) -> bool {
     matches!(skill.metadata.state, ManagedSkillState::Active) && !skill.metadata.pinned
 }

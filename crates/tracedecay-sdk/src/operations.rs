@@ -967,14 +967,6 @@ typed_operation!(
     ApplicationHealthRead, application_health_read, "operation.application.health_read", OperationTransport::Http { route: "/application/primitives/health_read" }, "binding.http.health_read.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 10000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.health-read.result", 1
 );
 
-pub mod hermes_skill_bridge {
-    pub type Request = tracedecay_contracts::retrieval::HermesSkillBridgeSurfaceRequestV1;
-    pub type Result = tracedecay_contracts::retrieval::HermesSkillBridgeResultV1;
-}
-typed_operation!(
-    HermesSkillBridge, hermes_skill_bridge, "operation.application.hermes_skill_bridge", OperationTransport::McpTool { tool_name: "tracedecay_hermes_skill_bridge" }, "binding.mcp.hermes_skill_bridge.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 120000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.hermes-skill-bridge.result", 1
-);
-
 pub mod hook_runtime {
     pub type Request = tracedecay_contracts::retrieval::HookRuntimeSurfaceRequestV1;
     pub type Result = tracedecay_contracts::retrieval::HookRuntimeResultV1;
@@ -1674,7 +1666,6 @@ pub const OPERATION_CONTRACTS: &[crate::protocol::OperationContract] = &[
     crate::protocol::OperationContract::of::<Health>(),
     crate::protocol::OperationContract::of::<ApplicationHealthDelta>(),
     crate::protocol::OperationContract::of::<ApplicationHealthRead>(),
-    crate::protocol::OperationContract::of::<HermesSkillBridge>(),
     crate::protocol::OperationContract::of::<HookRuntime>(),
     crate::protocol::OperationContract::of::<Hotspots>(),
     crate::protocol::OperationContract::of::<Impact>(),

@@ -82,10 +82,6 @@ fn lcm_tool_schemas_are_read_only_and_closed() {
             json!(["project", "user"]),
             "{scoped} must expose only the project and user session stores"
         );
-        assert!(
-            tool.input_schema["properties"].get("hermes_home").is_none(),
-            "{scoped} must not expose a Hermes-owned storage path"
-        );
     }
 
     let load = tools
@@ -396,20 +392,6 @@ fn managed_skill_tool_definitions_are_read_only() {
         json!(["active", "disabled", "archived"])
     );
     assert_eq!(view.input_schema["required"], json!(["id"]));
-    let hermes_skills = tools
-        .iter()
-        .find(|tool| tool.name == "tracedecay_hermes_skill_bridge")
-        .expect("standard Hermes skill inventory definition");
-    assert!(
-        hermes_skills.input_schema["properties"]
-            .get("hermes_home")
-            .is_none()
-    );
-    assert!(
-        hermes_skills.input_schema["properties"]
-            .get("storage_scope")
-            .is_none()
-    );
 }
 
 #[test]

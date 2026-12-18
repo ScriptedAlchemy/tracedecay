@@ -124,10 +124,10 @@ fn catalog_profile_survives_every_lifecycle_on_every_host() {
     let cli = IsolatedCli::new();
     seed_operator_home(cli.home.path());
     install_fake_native_hosts(&cli.bin_dir);
-    // Hermes and Pi register no MCP launch, so they have no profile to carry.
+    // Pi registers no MCP launch, so it has no profile to carry.
     let hosts = RECEIPT_BACKED_HOST_KINDS
         .into_iter()
-        .filter(|host| !matches!(host, HostKindV1::Hermes | HostKindV1::Pi))
+        .filter(|host| *host != HostKindV1::Pi)
         .map(integration_id_for_host)
         .collect::<Vec<_>>();
 
@@ -213,14 +213,8 @@ fn install_rejects_a_catalog_profile_before_writing() {
             "'--local' cannot be used with '--catalog-profile",
         ),
         (
-            &[
-                "install",
-                "--agent",
-                "hermes",
-                "--catalog-profile",
-                "compact",
-            ][..],
-            "hermes registers no MCP server, so --catalog-profile does not apply",
+            &["install", "--agent", "pi", "--catalog-profile", "compact"][..],
+            "pi registers no MCP server, so --catalog-profile does not apply",
         ),
     ] {
         let output = cli.run(args);

@@ -34,8 +34,7 @@
     "prompts": [
       "Store this durable continuity note in project memory: eval-first memory regression stays in the long memory suite. Then reply done.",
       "Consult project memory, not just this chat: what continuity note was saved about memory regression? Cite the recalled memory."
-    ],
-    "max_turns": 8
+    ]
   },
   "assertions": [
     {

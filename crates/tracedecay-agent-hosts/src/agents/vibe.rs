@@ -517,7 +517,6 @@ mod tests {
             home: home.to_path_buf(),
             tracedecay_bin: binary.to_string(),
             project_root: None,
-            dashboard: false,
             serve_args: Default::default(),
         }
     }

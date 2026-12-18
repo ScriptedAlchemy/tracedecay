@@ -29,13 +29,11 @@ use tracedecay_runtime_core::native_runtime::{self, timeout};
 
 mod combined_effect;
 pub(crate) mod effect_admission;
-mod host_receipt_review;
 pub(super) use effect_admission::run_automation_scheduler_tick;
 use effect_admission::{
     log_scheduler_admission_conflict, log_scheduler_pre_admission_problem,
     scheduler_automation_effect, synchronize_scheduler_effect_control,
 };
-use host_receipt_review::run_host_receipt_review;
 
 fn scheduler_project_task_fields(
     project_path: &Path,
@@ -1235,23 +1233,6 @@ fn boxed_automation_scheduler_tick<'a>(
     ))
 }
 
-/// See [`boxed_automation_scheduler_tick`].
-fn boxed_host_receipt_review<'a>(
-    project_path: &'a Path,
-    cg: &'a TraceDecay,
-    handshake: &'a DaemonHandshake,
-    engine: &'a DaemonEngine,
-    run_control: &'a AutomationRunControl,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
-    Box::pin(run_host_receipt_review(
-        project_path,
-        cg,
-        handshake,
-        engine,
-        run_control,
-    ))
-}
-
 #[allow(
     clippy::too_many_arguments,
     reason = "The task owns its wake, generation and completion tokens until scheduler exit is committed."
@@ -1411,18 +1392,6 @@ async fn run_automation_scheduler_loop(
             }
             continue;
         }
-        if let Err(error) =
-            boxed_host_receipt_review(&project_path, &cg, &handshake, &engine, &run_control).await
-        {
-            log_daemon_event(
-                "host_receipt_review",
-                &[
-                    ("project", project_path.display().to_string()),
-                    ("outcome", "error".to_string()),
-                    ("error", error.to_string()),
-                ],
-            );
-        }
         let tick_secs = Box::pin(automation_scheduler_tick_secs_for_project(&cg)).await;
         log_daemon_event(
             "scheduler_sleep",
@@ -1441,28 +1410,8 @@ async fn run_automation_scheduler_loop(
                 if run_control.read_control().interrupted() {
                     break 'scheduler;
                 }
-                // Receipts arrive at tool cadence: one review for the burst
-                // rather than one review per command.
                 if !scheduler_wake_quiet_period(&project_path, &wake, &run_control).await {
                     break 'scheduler;
-                }
-                if let Err(error) = boxed_host_receipt_review(
-                    &project_path,
-                    &cg,
-                    &handshake,
-                    &engine,
-                    &run_control,
-                )
-                .await
-                {
-                    log_daemon_event(
-                        "host_receipt_review",
-                        &[
-                            ("project", project_path.display().to_string()),
-                            ("outcome", "error".to_string()),
-                            ("error", error.to_string()),
-                        ],
-                    );
                 }
             }
         }

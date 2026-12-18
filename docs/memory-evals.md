@@ -58,12 +58,6 @@ Each scenario runs up to two phases:
 
 `evals/memory/run_real_model.py` drives a real agent through the same scenarios:
 
-- **Hermes** (default): the runner creates an isolated temporary user home,
-  runs `tracedecay install --agent hermes` there, and sends each scenario
-  prompt through Hermes with the fixture as the working directory. The plugin
-  and TraceDecay store use that isolated user profile. Hermes host files may
-  live under its own home, but no Hermes profile or `HERMES_HOME` value routes
-  TraceDecay storage or project identity.
 - **cursor-agent** (experimental): `tracedecay install --agent cursor --local`
   inside the fixture, then `cursor-agent -p` with the fixture as cwd.
 

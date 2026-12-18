@@ -3658,7 +3658,7 @@ fn tool_returns_a_completed_authority_result_without_resending() {
     );
 }
 
-/// Hermes sends a user-scope transcript with cwd=/ so its home is never
+/// A host sends a user-scope transcript with cwd=/ so its home is never
 /// mistaken for a project: the CLI handshakes projectless and asks the
 /// daemon's profile owner, not a project, for the ingest.
 #[test]
@@ -3673,13 +3673,9 @@ fn user_scoped_transcript_ingest_handshakes_projectless_from_filesystem_root_cwd
     );
     let args = json!({
         "action": "ingest_transcript",
-        "provider": "hermes",
+        "provider": "claude",
         "session_id": "stock-check-session",
         "user_scope": true,
-        "messages": [
-            {"role": "user", "content": "hello", "id": "m1"},
-            {"role": "assistant", "content": "hi there", "id": "m2"}
-        ],
     });
 
     let output = run_command_with_timeout(
@@ -3710,7 +3706,7 @@ fn user_scoped_transcript_ingest_handshakes_projectless_from_filesystem_root_cwd
     assert_eq!(
         handshake.get("project_path").unwrap_or(&Value::Null),
         &Value::Null,
-        "Hermes user scope must not invent project=/; handshake was {handshake}"
+        "user scope must not invent project=/; handshake was {handshake}"
     );
     let DaemonInvocationPayload::ProfileGraphTool {
         surface_operation,
@@ -3727,20 +3723,47 @@ fn user_scoped_transcript_ingest_handshakes_projectless_from_filesystem_root_cwd
     assert_eq!(Value::Object(arguments), args);
 }
 
+/// Writes one Codex rollout for `project` under the isolated home, so a hook
+/// ingest has a real host transcript source to admit.
+fn write_codex_rollout(home: &Path, project: &Path, session: &str, messages: &[&str]) {
+    let dir = home.join(".codex/sessions/2026/01/01");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut lines = vec![
+        json!({
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "type": "session_meta",
+            "payload": {"id": session, "cwd": project, "model": "gpt-5.5"},
+        })
+        .to_string(),
+    ];
+    for (index, message) in messages.iter().enumerate() {
+        lines.push(
+            json!({
+                "timestamp": format!("2026-01-01T00:00:{:02}.000Z", index + 1),
+                "type": "event_msg",
+                "payload": {"type": "agent_message", "message": message},
+            })
+            .to_string(),
+        );
+    }
+    std::fs::write(
+        dir.join(format!("rollout-2026-01-01T00-00-00-{session}.jsonl")),
+        format!("{}\n", lines.join("\n")),
+    )
+    .unwrap();
+}
+
 fn ingest_sqlite_reader_fixture(home: &Path, project: &Path, ordinal: u32) {
-    let message = json!({
-        "role": if ordinal % 2 == 1 { "user" } else { "assistant" },
-        "content": format!("WAL reader fixture message {ordinal}"),
-        "id": format!("wal-reader-message-{ordinal}"),
-        "timestamp": ordinal,
-        "associated_project_roots": [project],
-    });
+    write_codex_rollout(
+        home,
+        project,
+        &format!("wal-reader-session-{ordinal}"),
+        &[&format!("WAL reader fixture message {ordinal}")],
+    );
     let args = json!({
         "action": "ingest_transcript",
-        "provider": "hermes",
-        "session_id": "wal-reader-session",
+        "provider": "codex",
         "user_scope": false,
-        "messages": [message],
     })
     .to_string();
     let output = ingest_transcript_until_published(
@@ -3775,9 +3798,9 @@ fn sqlite_read_only(home: &Path, database: &Path) -> Command {
     command
 }
 
-const WAL_READER_ROWS: &str = "SELECT message_id, content FROM lcm_raw_messages
-    WHERE provider = 'hermes' AND message_id GLOB 'wal-reader-message-*'
-    ORDER BY message_id;";
+const WAL_READER_ROWS: &str = "SELECT content FROM lcm_raw_messages
+    WHERE provider = 'codex' AND content GLOB 'WAL reader fixture message *'
+    ORDER BY content;";
 
 #[test]
 fn external_sqlite_read_only_snapshot_survives_live_sessions_writes_and_daemon_restart() {
@@ -3803,8 +3826,8 @@ fn external_sqlite_read_only_snapshot_survives_live_sessions_writes_and_daemon_r
             .spawn()
             .expect("the external sqlite3 CLI must be installed for the storage journey"),
     );
-    let first_row = "wal-reader-message-1|WAL reader fixture message 1\n";
-    let second_row = "wal-reader-message-2|WAL reader fixture message 2\n";
+    let first_row = "WAL reader fixture message 1\n";
+    let second_row = "WAL reader fixture message 2\n";
     writeln!(
         reader.stdin_mut().unwrap(),
         "PRAGMA journal_mode;\nBEGIN;\n{WAL_READER_ROWS}"
@@ -3856,15 +3879,15 @@ fn external_sqlite_read_only_snapshot_survives_live_sessions_writes_and_daemon_r
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("{first_row}{second_row}wal-reader-message-3|WAL reader fixture message 3\nok\n"),
+        format!("{first_row}{second_row}WAL reader fixture message 3\nok\n"),
         "the restarted writer must preserve both earlier commits and admit a new one"
     );
 }
 
 #[test]
-fn hermes_read_only_preflight_keeps_project_lcm_grep_available() {
-    // A user-scoped read-only preflight from cwd=/ must not detach the
-    // independently mounted project-scoped LCM read authority.
+fn user_scoped_ingest_keeps_project_lcm_grep_available() {
+    // A user-scoped ingest from cwd=/ must not detach the independently
+    // mounted project-scoped LCM read authority.
     let home = TempDir::new().unwrap();
     let project = TempDir::new().unwrap();
     let home_path = canonical_existing_path(home.path());
@@ -3872,33 +3895,23 @@ fn hermes_read_only_preflight_keeps_project_lcm_grep_available() {
     // The project-scoped LCM read authority this test must keep attached only
     // mounts for a committed repository; without one it is never mounted and
     // `lcm_grep` answers `application.retained.authority-unavailable` whether
-    // or not the user-scoped preflight detached anything.
+    // or not the user-scoped ingest detached anything.
     init_committed_git_project_with_cli(&home_path, &project_path);
     let _daemon = spawn_tracedecay_daemon(&home_path);
     let project_arg = project_path.to_string_lossy().to_string();
     let socket = common::daemon_socket_path(&home_path);
+    write_codex_rollout(
+        &home_path,
+        &project_path,
+        "stock-check-session",
+        &["hello there"],
+    );
 
     let user_args = json!({
         "action": "ingest_transcript",
-        "provider": "hermes",
+        "provider": "codex",
         "session_id": "stock-check-session",
         "user_scope": true,
-        "messages": [
-            {
-                "role": "user",
-                "content": "hello",
-                "id": "tracedecay_sync_1_user",
-                "timestamp": 1.0,
-                "associated_project_roots": [project_arg],
-            },
-            {
-                "role": "assistant",
-                "content": "hi there",
-                "id": "tracedecay_sync_1_assistant",
-                "timestamp": 1.0,
-                "associated_project_roots": [project_arg],
-            }
-        ],
     })
     .to_string();
     let user_output = ingest_transcript_until_published(
@@ -3915,32 +3928,16 @@ fn hermes_read_only_preflight_keeps_project_lcm_grep_available() {
     );
     assert!(
         user_output.status.success(),
-        "user-scoped Hermes transcript ingest must succeed projectless\nstdout:\n{}\nstderr:\n{}",
+        "user-scoped transcript ingest must succeed projectless\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&user_output.stdout),
         String::from_utf8_lossy(&user_output.stderr)
     );
 
     let project_args = json!({
         "action": "ingest_transcript",
-        "provider": "hermes",
+        "provider": "codex",
         "session_id": "stock-check-session",
         "user_scope": false,
-        "messages": [
-            {
-                "role": "user",
-                "content": "hello",
-                "id": "tracedecay_sync_1_user",
-                "timestamp": 1.0,
-                "associated_project_roots": [project_arg],
-            },
-            {
-                "role": "assistant",
-                "content": "hi there",
-                "id": "tracedecay_sync_1_assistant",
-                "timestamp": 1.0,
-                "associated_project_roots": [project_arg],
-            }
-        ],
     })
     .to_string();
     let project_output = ingest_transcript_until_published(
@@ -3959,13 +3956,13 @@ fn hermes_read_only_preflight_keeps_project_lcm_grep_available() {
     );
     assert!(
         project_output.status.success(),
-        "project-scoped Hermes transcript ingest must succeed\nstdout:\n{}\nstderr:\n{}",
+        "project-scoped transcript ingest must succeed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&project_output.stdout),
         String::from_utf8_lossy(&project_output.stderr)
     );
 
     let grep_args = json!({
-        "provider": "hermes",
+        "provider": "codex",
         "session_id": "stock-check-session",
         "query": "hello",
         "scope": "all",
@@ -3987,7 +3984,7 @@ fn hermes_read_only_preflight_keeps_project_lcm_grep_available() {
         .expect("project-scoped lcm_grep should run");
     assert!(
         grep_output.status.success(),
-        "lcm_grep after sync_turn must succeed\nstdout:\n{}\nstderr:\n{}",
+        "lcm_grep after ingest must succeed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&grep_output.stdout),
         String::from_utf8_lossy(&grep_output.stderr)
     );
@@ -4004,12 +4001,12 @@ fn hermes_read_only_preflight_keeps_project_lcm_grep_available() {
         .unwrap_or(grep);
     assert!(
         payload.get("error").is_none(),
-        "Hermes regression: grep must remain available after preflight, got {payload}"
+        "grep must remain available after a user-scoped ingest, got {payload}"
     );
     assert_ne!(
         payload.get("status").and_then(Value::as_str),
         Some("unavailable"),
-        "stock Hermes regression: temporal store must stay attached, got {payload}"
+        "temporal store must stay attached after a user-scoped ingest, got {payload}"
     );
 }
 

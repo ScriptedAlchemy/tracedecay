@@ -18,7 +18,7 @@ async fn every_provider_executes_a_production_path_and_exact_no_op() {
     assert_eq!(
         exercise_provider_paths_once().await,
         [
-            "claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo",
+            "claude", "codex", "cursor", "kiro", "cline", "roo-code", "kilo",
         ]
     );
 }

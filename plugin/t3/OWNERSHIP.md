@@ -16,7 +16,7 @@ listener for durable capture, replay and exact queries.
 The [hosted client](src/client.tsx) imports the shared Squad view from the
 TraceDecay workspace. T3 supplies the plugin API and the scoped Effect services.
 The [standalone dashboard](../../docs/dashboard.md) uses the daemon's HTTP
-listener. Only standalone CLI, MCP and Hermes dashboard users install
+listener. Only standalone CLI and MCP users install
 `@tracedecay/dashboard` in the serving profile.
 
 ## Shared behavior and remaining Rust callers

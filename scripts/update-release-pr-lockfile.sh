@@ -21,16 +21,12 @@ RELEASE_PR_BRANCH=$(
 pnpm install --frozen-lockfile
 CARGO_BAZEL_REPIN=workspace bazel fetch --repo=@c
 bazel run //scripts:gen_builds
-pnpm --dir sdks/typescript run build
-pnpm --dir plugin/chatgpt-extension run build
 
 generated_paths=(
   Cargo.lock
   crates/tracedecay/BUILD.bazel
   crates/tracedecay-cli/BUILD.bazel
   crates/tracedecay-project/BUILD.bazel
-  plugin/chatgpt-extension/embedded/app.html
-  plugin/chatgpt-extension/embedded/server.mjs
 )
 unexpected_paths=$(git diff --name-only -- . "${generated_paths[@]/#/:(exclude)}")
 if [[ -n "$unexpected_paths" ]]; then

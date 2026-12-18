@@ -43,7 +43,6 @@ use tracedecay_project::project::{TraceDecay, TraceDecayOpenOptions};
 use tracedecay_project::test_support::host_admission::{
     HostAdmissionTestRuntimeV1, ProjectScopedTestRuntimeV1,
 };
-use tracedecay_runtime_core::config::ProfileRoot;
 #[cfg(feature = "test-transport")]
 use tracedecay_sessions::admission::HostAdmissionScope;
 #[cfg(feature = "test-transport")]
@@ -1082,8 +1081,6 @@ async fn call_project_open_source_edit_server(
     server.call_tool_for_test(tool_name, arguments).await
 }
 
-pub(crate) use crate::common::canonicalize_test_dir;
-
 pub(crate) struct TestTempDir {
     dir: TempDir,
 }
@@ -1092,7 +1089,7 @@ impl TestTempDir {
     pub(crate) fn new() -> Self {
         // Keep fixture paths aligned with macOS's canonical /private/var project roots.
         #[cfg(target_os = "macos")]
-        let dir = TempDir::new_in(canonicalize_test_dir(&std::env::temp_dir())).unwrap();
+        let dir = TempDir::new_in(common::canonicalize_test_dir(&std::env::temp_dir())).unwrap();
         #[cfg(not(target_os = "macos"))]
         let dir = TempDir::new().unwrap();
         Self { dir }
@@ -1109,12 +1106,6 @@ impl std::ops::Deref for TestTempDir {
 
 pub(crate) fn test_temp_dir() -> TestTempDir {
     TestTempDir::new()
-}
-
-/// The isolated profile a test graph was initialized in, under
-/// `<project>/home`.
-pub(crate) struct TestEnv {
-    pub(crate) profile: ProfileRoot,
 }
 
 pub(crate) struct TestTraceDecay {
@@ -1203,7 +1194,7 @@ pub(crate) async fn close_test_graph(cg: TestTraceDecay) {
     cg.close().await;
 }
 
-pub(crate) async fn init_test_project(project: &Path) -> (TestTraceDecay, TestEnv) {
+pub(crate) async fn init_test_project(project: &Path) -> TestTraceDecay {
     let profile = common::isolated_profile_under_home(&project.join("home"));
     let cg = fixture::init_project_from_template_with_options(
         project,
@@ -1211,7 +1202,7 @@ pub(crate) async fn init_test_project(project: &Path) -> (TestTraceDecay, TestEn
     )
     .await
     .unwrap();
-    (TestTraceDecay::new(cg), TestEnv { profile })
+    TestTraceDecay::new(cg)
 }
 
 /// Open options that reopen `cg`'s store in the profile it was created in.
@@ -1222,10 +1213,10 @@ pub(crate) fn graph_open_options(cg: &TraceDecay) -> TraceDecayOpenOptions {
     }
 }
 
-pub(crate) async fn setup_empty_project() -> (TestTraceDecay, TestEnv, TestTempDir) {
+pub(crate) async fn setup_empty_project() -> (TestTraceDecay, TestTempDir) {
     let dir = test_temp_dir();
-    let (cg, env) = init_test_project(dir.path()).await;
-    (cg, env, dir)
+    let cg = init_test_project(dir.path()).await;
+    (cg, dir)
 }
 
 #[cfg(feature = "test-transport")]

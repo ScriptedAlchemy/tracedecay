@@ -755,7 +755,6 @@ pub async fn project_history_pass(
             &fixture.project,
             Some(fixture.project_id.clone()),
             None,
-            true,
         ),
     )
     .await

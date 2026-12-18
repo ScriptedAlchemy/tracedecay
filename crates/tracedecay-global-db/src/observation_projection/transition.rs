@@ -214,9 +214,9 @@ pub(super) async fn message_transition(
     state: Option<MessageTransitionState>,
 ) -> ProjectionStoreResult<MessageTransition> {
     let message = projection.message();
-    // A Hermes body is written by the Hermes LCM turn authority. A row it
-    // wrote before any projector claimed the output takes the projection's
-    // session columns without the projector claiming its body.
+    // A row the retired Hermes provider stored before any projector claimed
+    // the output takes the projection's session columns without the projector
+    // claiming its body.
     if message.provider == "hermes" && existing.is_some() && state.is_none() {
         return Ok(MessageTransition::Supersede);
     }

@@ -1061,9 +1061,8 @@ impl DaemonToolDispatch {
         tool_name: &str,
         tool_args: &mut Value,
     ) -> Self {
-        // Profile-targeted calls (Hermes user LCM/memory) must never invent a
-        // project from cwd. Hermes intentionally runs those calls with cwd=/ so
-        // Hermes home is never mistaken for a TraceDecay project.
+        // Profile-targeted calls (user-scope LCM/memory) must never invent a
+        // project from cwd.
         if targets_profile(tool_name, tool_args) {
             return Self {
                 project_path: None,

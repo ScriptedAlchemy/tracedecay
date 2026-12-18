@@ -13,8 +13,8 @@ acceptance authority.
 
 The versioned [workload](workload-v1.json) runs production scan/parse,
 normalization, sanitizer, authoritative commit, projection/V1 fold, bounded
-replay, and exact repeat-ingest no-op paths for claude, codex, cursor, hermes,
-kiro, cline, roo-code, and kilo. Each provider baseline machine-asserts parse,
+replay, and exact repeat-ingest no-op paths for claude, codex, cursor, kiro,
+cline, roo-code, and kilo. Each provider baseline machine-asserts parse,
 normalize, sanitize, commit, replay, duplicate-noop, projection, backlog,
 fairness, and peak-resource checks. The measured loop executes one provider
 turn per round in catalog order, records every turn, and validates an
@@ -52,7 +52,7 @@ samples. It consumes `crate::hooks::host_hook_telemetry_contract` and
 `crate::hooks::measure_host_event_payload_bytes`; it defines no second runtime
 telemetry schema. Current production telemetry exposes hook wall time, daemon
 RTT, host-event/IPC byte counts, timeout state, and disposition per invocation
-on instrumented hosts; Hermes coverage remains partial. Checked-in distributions
+on instrumented hosts. Checked-in distributions
 and aggregate timeout/disposition counts remain explicitly unavailable rather
 than being represented as zero.
 

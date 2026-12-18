@@ -190,7 +190,6 @@ impl SessionHistoricalIngestor for ProjectSessionHistoricalIngestor {
                     &self.project_root,
                     Some(self.project_id.clone()),
                     None,
-                    true,
                     &self.cancellation,
                     self.codex_discovery.as_ref(),
                     &self.codex_consumer,

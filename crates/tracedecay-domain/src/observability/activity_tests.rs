@@ -52,7 +52,7 @@ fn activity_detail_is_a_finite_safe_vocabulary() {
 #[test]
 fn session_ingest_producer_keeps_only_canonical_provider_ids() {
     for provider in [
-        "claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo", "vibe",
+        "claude", "codex", "cursor", "kiro", "cline", "roo-code", "kilo", "vibe",
     ] {
         assert_eq!(
             ActivityObservedV1::bounded_detail("session_ingest", Some(provider)),
@@ -63,6 +63,7 @@ fn session_ingest_producer_keeps_only_canonical_provider_ids() {
 
     for untrusted_detail in [
         "all",
+        "hermes",
         "kimi",
         "kimi_code",
         "opencode",

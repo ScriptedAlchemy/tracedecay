@@ -1125,7 +1125,7 @@ fn readiness_aggregation_is_bounded_and_privacy_safe() {
             0 => "claude".to_string(),
             1 => "codex".to_string(),
             2 => "cursor".to_string(),
-            3 => "hermes".to_string(),
+            3 => "pi".to_string(),
             4 => "kiro".to_string(),
             _ => format!("untrusted_host_{index}"),
         };

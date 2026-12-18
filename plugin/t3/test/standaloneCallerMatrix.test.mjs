@@ -12,7 +12,6 @@ const repoRoot = resolve(import.meta.dirname, '../../..');
 const defaultBinary = join(repoRoot, 'bazel-bin/crates/tracedecay-cli/tracedecay');
 const binary = process.env.TRACEDECAY_BIN || (existsSync(defaultBinary) ? defaultBinary : null);
 const lspChecker = join(repoRoot, 'scripts/check-packaged-lsp-bridge.py');
-const hermesChecker = join(repoRoot, 'scripts/hermes_plugin_unit_check.py');
 
 const source = `pub fn target() -> i32 { 42 }
 pub fn caller() -> i32 { target() }
@@ -258,30 +257,9 @@ test('MCP default discovery exposes first calls and binds every internal route',
     assert.notEqual(adminProject.isError, true, JSON.stringify(adminProject));
     assert.match(adminProject.content.map(block => block.text).join('\n'), /counter/);
 
-    const receipt = await client.call('tracedecay_hook_runtime', {
-      action: 'hermes_receipt',
-      event: {
-        agent: 'hermes',
-        event: 'turnCompleted',
-        route: { session_id: 'caller-matrix-hermes' },
-        receipt: { status: 'success', transcript_watermark: 'caller-matrix-watermark' },
-      },
-    });
-    assert.notEqual(receipt.isError, true, JSON.stringify(receipt));
-    assert.match(receipt.content.map(block => block.text).join('\n'), /recorded/);
-
-    const ingest = await client.call('tracedecay_hook_runtime', {
-      action: 'ingest_transcript',
-      provider: 'hermes',
-      session_id: 'caller-matrix-ingest',
-      user_scope: false,
-      messages: [{ id: 'caller-matrix-message', role: 'user', content: 'Caller matrix ingestion note' }],
-    });
-    assert.notEqual(ingest.isError, true, JSON.stringify(ingest));
-    assert.match(
-      ingest.content.map(block => block.text).join('\n'),
-      /accepted|committed|ingest|recorded/i,
-    );
+    const hook = await client.call('tracedecay_hook_runtime', { action: 'reset_counter' });
+    assert.notEqual(hook.isError, true, JSON.stringify(hook));
+    assert.match(hook.content.map(block => block.text).join('\n'), /reset_counter/);
   } finally {
     await client.close();
   }
@@ -332,11 +310,7 @@ test('hidden internal routes remain callable through the exact CLI tool payload 
     ['admin_sync', '{}', /queued|status/],
     ['admin_cli', JSON.stringify({ action: 'registry_list', limit: 10 }), /matrix-project/],
     ['admin_project', JSON.stringify({ action: 'counter_get' }), /counter/],
-    ['hook_runtime', JSON.stringify({
-      action: 'hermes_receipt',
-      event: { agent: 'hermes', event: 'turnCompleted', route: { session_id: 'cli-matrix' },
-        receipt: { status: 'success', transcript_watermark: 'cli-watermark' } },
-    }), /recorded/],
+    ['hook_runtime', JSON.stringify({ action: 'reset_counter' }), /reset_counter/],
   ];
   for (const [name, args, expected] of cases) {
     const result = runSync(binary, ['tool', name, '--args', args, '--project', project, '--json'], { env: daemonEnv });
@@ -345,7 +319,7 @@ test('hidden internal routes remain callable through the exact CLI tool payload 
   }
 });
 
-test('external hook binaries accept Codex context and Hermes receipts with fail-open malformed input', {
+test('external hook binary accepts Codex context', {
   skip: !binary,
 }, () => {
   const codex = runSync(binary, ['hook-codex-session-start'], {
@@ -357,24 +331,6 @@ test('external hook binaries accept Codex context and Hermes receipts with fail-
   const codexOutput = JSON.parse(codex.stdout);
   assert.equal(codexOutput.hookSpecificOutput.hookEventName, 'SessionStart');
   assert.match(codexOutput.hookSpecificOutput.additionalContext, /TraceDecay/);
-
-  const hermes = runSync(binary, ['hook-hermes-terminal-receipt'], {
-    cwd: project,
-    env: daemonEnv,
-    input: JSON.stringify({
-      agent: 'hermes', event: 'turnCompleted', cwd: project,
-      route: { session_id: 'matrix-hermes-hook' },
-      receipt: { status: 'success', duration_ms: 7, transcript_watermark: 'hook-watermark' },
-    }),
-  });
-  assert.equal(hermes.status, 0, hermes.stderr);
-  assert.doesNotThrow(() => JSON.parse(hermes.stdout || '{}'));
-
-  const malformed = runSync(binary, ['hook-hermes-terminal-receipt'], {
-    cwd: project, env: daemonEnv, input: '{not json',
-  });
-  assert.equal(malformed.status, 0);
-  assert.equal(malformed.stdout, '');
 });
 
 test('packaged LSP bridge completes the framed initialize handshake', {
@@ -389,19 +345,6 @@ test('packaged LSP bridge completes the framed initialize handshake', {
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /completed initialize handshake/);
-});
-
-test('generated Hermes plugin retains exact actions, validation and registration modes', {
-  skip: !binary,
-  timeout: 180_000,
-}, () => {
-  const python = process.env.TD_HERMES_PYTHON || process.env.TD_PYTHON || 'python3';
-  const result = runSync(python, [hermesChecker], {
-    cwd: repoRoot,
-    env: { ...gitEnv, TRACEDECAY_BIN: binary },
-  });
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /hermes plugin unit checks: all \d+ passed/);
 });
 
 test('a fresh wait observes an unannounced save before the next exact symbol read', {

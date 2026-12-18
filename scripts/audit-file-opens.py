@@ -477,7 +477,6 @@ class AuditRun(BENCH.Run):
             KIRO_HOME=str(home / ".kiro"),
             PI_CODING_AGENT_DIR=str(home / ".pi" / "agent"),
             VIBE_HOME=str(home / ".vibe"),
-            HERMES_HOME=str(home / ".hermes"),
             USERPROFILE=str(home),
             XDG_STATE_HOME=str(home / ".local" / "state"),
             XDG_CACHE_HOME=str(home / ".cache"),

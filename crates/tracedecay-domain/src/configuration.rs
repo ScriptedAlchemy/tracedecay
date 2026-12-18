@@ -1313,14 +1313,12 @@ impl SettingDefinitionV1 {
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum AuthorityRef {
     Project(ProjectId),
-    ProjectlessHermes(UserProfileId),
 }
 
 impl AuthorityRef {
     pub fn validate(&self) -> Result<(), DomainError> {
         match self {
             Self::Project(project_id) => project_id.validate(),
-            Self::ProjectlessHermes(profile_id) => profile_id.validate(),
         }
     }
 }
@@ -1334,7 +1332,6 @@ pub enum SourceKindV1 {
     Codex,
     Cursor,
     GitHub,
-    Hermes,
     Kiro,
 }
 
@@ -1369,15 +1366,7 @@ impl ScopeSourceBinding {
     pub fn validate(&self) -> Result<(), DomainError> {
         self.binding_id.validate()?;
         self.source_locator_digest.validate()?;
-        self.authority.validate()?;
-        if matches!(self.authority, AuthorityRef::ProjectlessHermes(_))
-            && self.source_kind != SourceKindV1::Hermes
-        {
-            return Err(DomainError::NonCanonical {
-                field: "projectless source binding",
-            });
-        }
-        Ok(())
+        self.authority.validate()
     }
 }
 

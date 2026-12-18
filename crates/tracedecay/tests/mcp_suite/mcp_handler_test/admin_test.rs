@@ -13,7 +13,7 @@ use tracedecay_runtime_core::path_safety::canonical_root_identity;
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn project_registry_tools_are_bounded_read_only_and_contextual() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let registry_dir = test_temp_dir();
     let registry_path = registry_dir.path().join("global.db");
     let seeded_project_root = registry_dir.path().join("registered-alpha-project");
@@ -221,7 +221,7 @@ async fn project_registry_tools_are_bounded_read_only_and_contextual() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn project_context_surfaces_registry_read_failure_as_tool_error() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let registry_dir = test_temp_dir();
     let registry_path = registry_dir.path().join("global.db");
     let runtime =
@@ -279,7 +279,7 @@ async fn project_context_surfaces_registry_read_failure_as_tool_error() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn project_search_surfaces_registry_read_failure_as_tool_error() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let registry_dir = test_temp_dir();
     let registry_path = registry_dir.path().join("global.db");
     let runtime =
@@ -341,7 +341,7 @@ async fn project_search_surfaces_registry_read_failure_as_tool_error() {
 #[cfg(feature = "test-transport")]
 #[tokio::test(flavor = "multi_thread")]
 async fn project_registry_tools_prefer_injected_registry_over_process_default() {
-    let (cg, _env, _dir) = setup_empty_project().await;
+    let (cg, _dir) = setup_empty_project().await;
     let process_registry_dir = test_temp_dir();
     let client_registry_dir = test_temp_dir();
     let client_registry_path = client_registry_dir.path().join("global.db");

@@ -63,8 +63,7 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 /// Project-store half of catch-up. Cross-project search runs user ingestion
-/// once, then calls this per destination; `include_hermes = false` leaves the
-/// Hermes provider out of the pass.
+/// once, then calls this per destination.
 ///
 /// `project_id` must already be the typed registry or repository-marker identity.
 pub async fn ingest_project_sources_for_provider<A: SessionIngestAuthority>(
@@ -74,14 +73,12 @@ pub async fn ingest_project_sources_for_provider<A: SessionIngestAuthority>(
     project_root: &Path,
     project_id: Option<ProjectId>,
     provider: Option<SessionProvider>,
-    include_hermes: bool,
 ) -> TranscriptIngestOutcome {
     ingest_project_sources_for_provider_inner(
         (brain_id, profile_id, registered),
         project_root,
         project_id,
         provider,
-        include_hermes,
         &ObservationCancellation::default(),
         None,
     )
@@ -98,7 +95,6 @@ pub async fn ingest_project_sources_for_provider_with_cancellation_and_codex_sta
     project_root: &Path,
     project_id: Option<ProjectId>,
     provider: Option<SessionProvider>,
-    include_hermes: bool,
     cancellation: &ObservationCancellation,
     codex_discovery: &crate::runtime::hosts::codex::CodexDiscoveryHub,
     codex_consumer: &str,
@@ -108,7 +104,6 @@ pub async fn ingest_project_sources_for_provider_with_cancellation_and_codex_sta
         project_root,
         project_id,
         provider,
-        include_hermes,
         cancellation,
         Some((codex_discovery, codex_consumer)),
     )
@@ -124,7 +119,6 @@ pub async fn ingest_project_sources_for_provider_bounded<A: SessionIngestAuthori
     project_root: &Path,
     project_id: Option<ProjectId>,
     provider: Option<SessionProvider>,
-    include_hermes: bool,
     bounds: IngestPassBounds,
     cancellation: &ObservationCancellation,
 ) -> TranscriptIngestOutcome {
@@ -133,7 +127,6 @@ pub async fn ingest_project_sources_for_provider_bounded<A: SessionIngestAuthori
         project_root,
         project_id,
         provider,
-        include_hermes,
         bounds,
         cancellation,
         None,
@@ -146,7 +139,6 @@ async fn ingest_project_sources_for_provider_inner<A: SessionIngestAuthority>(
     project_root: &Path,
     project_id: Option<ProjectId>,
     provider: Option<SessionProvider>,
-    include_hermes: bool,
     cancellation: &ObservationCancellation,
     codex_discovery: Option<(&crate::runtime::hosts::codex::CodexDiscoveryHub, &str)>,
 ) -> TranscriptIngestOutcome {
@@ -155,7 +147,6 @@ async fn ingest_project_sources_for_provider_inner<A: SessionIngestAuthority>(
         project_root,
         project_id,
         provider,
-        include_hermes,
         default_ingest_pass_bounds(),
         cancellation,
         codex_discovery,
@@ -197,13 +188,11 @@ async fn plan_project_provider_rotation<S: crate::runtime::store_port::Transcrip
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn ingest_project_sources_for_provider_bounded_inner<A: SessionIngestAuthority>(
     registered: (&BrainId, &UserProfileId, &A),
     project_root: &Path,
     project_id: Option<ProjectId>,
     provider: Option<SessionProvider>,
-    include_hermes: bool,
     bounds: IngestPassBounds,
     cancellation: &ObservationCancellation,
     codex_discovery: Option<(&crate::runtime::hosts::codex::CodexDiscoveryHub, &str)>,
@@ -264,10 +253,7 @@ async fn ingest_project_sources_for_provider_bounded_inner<A: SessionIngestAutho
     let selected: Vec<SessionProvider> = PROJECT_CATCH_UP_PROVIDERS
         .iter()
         .copied()
-        .filter(|candidate| {
-            provider_selected(provider, *candidate)
-                && (!candidate.scans_all_destinations() || include_hermes)
-        })
+        .filter(|candidate| provider_selected(provider, *candidate))
         .collect();
     let transcript_store = registered.transcript_store();
     let planned = erase_send!(

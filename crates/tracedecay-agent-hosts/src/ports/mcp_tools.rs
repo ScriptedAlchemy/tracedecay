@@ -74,8 +74,8 @@ pub fn advertised_tools() -> Result<Vec<AdvertisedToolV1>> {
         .collect())
 }
 
-/// The generated `schemas.json` that CLI-bridge hosts (Hermes, Pi) register
-/// their tools from: exact name, description, argument schema, and the
+/// The generated `schemas.json` that the CLI-bridge host (Pi) registers
+/// its tools from: exact name, description, argument schema, and the
 /// `readOnlyHint` the bridge uses to gate mutating and cross-project calls.
 pub fn advertised_tool_schemas_json(advertised_tools: &[AdvertisedToolV1]) -> Result<String> {
     let defs = advertised_tools

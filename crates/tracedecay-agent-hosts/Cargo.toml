@@ -44,7 +44,6 @@ toml.workspace = true
 toml_edit = "0.25"
 tracing.workspace = true
 ureq = { workspace = true, features = ["json"] }
-yaml-edit = { version = "0.3.2", default-features = false }
 
 tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-automation = { path = "../tracedecay-automation" }

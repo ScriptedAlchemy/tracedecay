@@ -14,7 +14,7 @@ serde = { workspace = true, features = ["derive"] }
 # `float_roundtrip`: observation identities and payload digests are derived
 # from values before they cross a JSON boundary and re-derived after. Without
 # it serde_json's default float parser does not reproduce every f64 (about
-# one in eight Hermes SQLite REAL timestamps), so the two derivations disagree
+# one in eight SQLite REAL timestamps), so the two derivations disagree
 # and the record is refused as an identity mismatch. Every binary that links
 # this crate inherits the feature through unification.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
