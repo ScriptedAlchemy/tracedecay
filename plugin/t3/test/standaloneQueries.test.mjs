@@ -195,7 +195,7 @@ test('standalone queries refuse malformed input, path escape, and options that w
   ]) {
     const result = run(root, ...args);
     assert.ifError(result.error);
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 2);
     assert.equal(result.stdout, '');
     assert.match(result.stderr, reason);
   }

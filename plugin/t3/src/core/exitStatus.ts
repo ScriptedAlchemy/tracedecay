@@ -33,7 +33,12 @@ function failure(error: unknown, cause: Cause.Cause<unknown>): Outcome {
     const { stage, budgetMs, elapsedMs } = fields;
     return { code: 1, stdout: { state: 'deadline-exceeded', stage, budgetMs, elapsedMs } };
   }
-  if (typeof fields?.reason === 'string') return { code: 1, stdout: { state: fields.reason } };
+  // A typed failure keeps its evidence fields (for example a checkout
+  // diagnostic or the changed citations of a stale answer) beside its state.
+  if (typeof fields?.reason === 'string') {
+    const { _tag, reason, ...evidence } = fields;
+    return { code: 1, stdout: { state: reason, ...evidence } };
+  }
   return defect(cause);
 }
 

@@ -15,6 +15,7 @@ import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './sr
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
 import { deadlineMs, deadlineState, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
+import { runCli, UsageError } from './src/core/exitStatus.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { conversationHistory, historyBusy } from './src/standaloneHistory.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
@@ -316,11 +317,42 @@ if (import.meta.main) {
   const adopt = values['adopt-history'];
   const [root, path, symbol] = positionals;
   const controller = new AbortController();
-  process.once('SIGINT', () => controller.abort());
   const options = { root, history: values.history, signal: controller.signal };
   let result;
   if (values['deadline-ms'] !== undefined && !values['project-code'] && !values.survey)
     throw new Error('Usage: --deadline-ms applies to --project-code and --survey');
+  if (!values['project-code'] && !values.survey) process.once('SIGINT', () => controller.abort());
+  if (values['project-code'] || values.survey) {
+    // Code queries run under runCli: one JSON line, exit 0 or 1, 2 for usage,
+    // 130/143 after a signal once the reader is closed.
+    const inputs = [...(values['project-code'] ?? []), ...(values.survey ?? [])];
+    const method = values.survey ? 'survey' : 'projectCode';
+    const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
+    const usage = positionals.length !== 1 || inputs.length !== 1 || adopt || values.conversation ||
+        values.history !== undefined || values.remember !== undefined
+      ? 'Usage: standalone.mjs <checkout> (--project-code JSON | --survey JSON) [--deadline-ms n]'
+      : !/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget)
+        ? 'Usage: --deadline-ms takes an integer from 1 to 600000' : undefined;
+    // One budget covers opening, indexing and answering. On expiry the reader
+    // is cancelled and closed before the typed result is printed.
+    const read = Effect.gen(function* () {
+      if (Buffer.byteLength(inputs[0]) > queryFrameBytes) return yield* invalidInput();
+      const input = yield* Effect.try({ try: () => JSON.parse(inputs[0]), catch: invalidInput });
+      const reader = yield* openStandaloneQueries({ root });
+      const answer = yield* reader[method](input);
+      // A stale answer is a typed failure on the CLI, carrying its citations.
+      if (answer.state === 'stale') {
+        const { state, ...citations } = answer;
+        return yield* Effect.fail({ reason: state, ...citations });
+      }
+      return answer;
+    });
+    const program = usage ? Effect.fail(new UsageError({ message: usage })) : Effect.gen(function* () {
+      const deadline = yield* InvocationDeadline;
+      return yield* deadline.within(values.survey ? 'survey' : 'project-code', Effect.scoped(read));
+    }).pipe(Effect.provide(layerInvocationDeadline(budget)));
+    process.exit(await runCli(program, { stdout: process.stdout, stderr: process.stderr }));
+  }
   if (values.conversation) {
     if (positionals.length !== 1 || !values.history || adopt || values.remember !== undefined ||
         values['project-code'] || values.survey)
@@ -329,29 +361,6 @@ if (import.meta.main) {
       const request = await conversationInput(options.signal);
       return standaloneConversation({ ...options, request });
     });
-  } else if (values['project-code'] || values.survey) {
-    const inputs = [...(values['project-code'] ?? []), ...(values.survey ?? [])];
-    if (positionals.length !== 1 || inputs.length !== 1 || adopt ||
-        values.history !== undefined || values.remember !== undefined)
-      throw new Error('Usage: standalone.mjs <checkout> (--project-code JSON | --survey JSON)');
-    const method = values.survey ? 'survey' : 'projectCode';
-    const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
-    if (!/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget))
-      throw new Error('Usage: --deadline-ms takes an integer from 1 to 600000');
-    // One budget covers opening, indexing and answering. On expiry the reader
-    // is cancelled and closed before the typed result is printed.
-    const read = Effect.gen(function* () {
-      if (Buffer.byteLength(inputs[0]) > queryFrameBytes) return yield* invalidInput();
-      const input = yield* Effect.try({ try: () => JSON.parse(inputs[0]), catch: invalidInput });
-      const reader = yield* openStandaloneQueries({ root });
-      return yield* reader[method](input);
-    });
-    const program = Effect.gen(function* () {
-      const deadline = yield* InvocationDeadline;
-      return yield* deadline.within(values.survey ? 'survey' : 'project-code', Effect.scoped(read));
-    }).pipe(Effect.provide(layerInvocationDeadline(budget)));
-    result = await historyResult(controller.signal, () => Effect.runPromise(program, { signal: controller.signal }));
-    if (result.state === 'stale') process.exitCode = 1;
   } else {
     if (adopt && (positionals.length !== 1 || !values.history || values.remember !== undefined))
       throw new Error('Usage: standalone.mjs <checkout> --history file --adopt-history');
