@@ -13,7 +13,7 @@ import * as Semaphore from 'effect/Semaphore';
 import { createReader, repositoryIdentity } from './engine.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
-import { resolveCheckout } from './src/core/checkoutRoot.ts';
+import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { conversationHistory, historyBusy } from './src/standaloneHistory.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
@@ -65,11 +65,13 @@ const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (r
 // the searched path, the problem and a rerun command. An answer whose cited
 // files changed after indexing is withheld as `stale`.
 export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options) {
-  const { root: workspaceRoot } = yield* resolveCheckout(options?.root);
+  // The native scope is the physical checkout, so a repository recreated at
+  // this path or reached through an alias never shares a prior scope.
+  const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: options?.readSource ?? readFileBytes });
   const closeReader = reader => Effect.sync(() => reader.close());
   const reader = yield* Effect.acquireRelease(
-    Effect.try({ try: () => createReader({ workspaceRoot, projectId: identity(workspaceRoot) }, addon), catch: unavailable }),
+    Effect.try({ try: () => createReader({ workspaceRoot, projectId: checkoutId }, addon), catch: unavailable }),
     closeReader,
   );
   yield* Effect.promise(() => reader.ready);

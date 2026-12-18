@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +8,7 @@ import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { Survey } from '../src/core/survey.ts';
+import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { openStandaloneQueries } from '../standalone.mjs';
 import { checkoutAddon } from './engineResources.mjs';
 
@@ -66,7 +66,9 @@ const names = result => result.nodes.map(node => node.name);
 
 test('standalone CLI and scoped service return native symbol, caller, and repository map evidence', async t => {
   const { root, linked, home, caller, read } = await fixture(t);
-  const native = createReader({ workspaceRoot: root, projectId: createHash('sha256').update(root).digest('hex') }, checkoutAddon());
+  // The standalone reader scopes native symbols by the physical checkout identity.
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const native = createReader({ workspaceRoot: root, projectId: checkoutId }, checkoutAddon());
   t.after(() => native.close());
   const code = request => native.query(null, { projectCode: decodeQuery(request) }).then(decodeCode);
   const survey = () => native.query(null, { survey: { ...street, environmentId: 'standalone' } }).then(decodeSurvey);
