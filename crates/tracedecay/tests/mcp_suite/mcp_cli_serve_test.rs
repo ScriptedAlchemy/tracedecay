@@ -940,6 +940,40 @@ async fn unenrolled_cwd_completes_initialize_and_types_the_tool_call_refusal() {
     assert_unenrolled_cwd_serve_session(&output, cwd.path());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unenrolled_cwd_notifications_do_not_receive_responses() {
+    let home = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+    let _daemon = common::spawn_tracedecay_daemon(home.path());
+    let [initialize, list_tools, call_tool] = unenrolled_cwd_serve_requests();
+
+    let output = run_serve_requests(
+        home.path(),
+        cwd.path(),
+        None,
+        &[
+            initialize,
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/test_extension" }),
+            list_tools,
+            call_tool,
+        ],
+    );
+
+    assert_unenrolled_cwd_serve_session(&output, cwd.path());
+    let responses: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|frame: &Value| frame.get("id").is_some())
+        .collect();
+    let mut ids: Vec<_> = responses.iter().map(|response| &response["id"]).collect();
+    ids.sort_by_key(|id| id.as_i64());
+    assert_eq!(ids, [&json!(1), &json!(2), &json!(3)], "{responses:?}");
+}
+
 /// An explicit `--path` naming an unenrolled directory is the same client
 /// state as a failed discovery: the route is authoritative, so the refusal
 /// names that path and the handshake still completes.

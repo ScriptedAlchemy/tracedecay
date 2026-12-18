@@ -187,6 +187,9 @@ pub(super) async fn write_project_open_error(
     error: &TraceDecayError,
 ) -> Result<()> {
     let request = first_request.parsed();
+    if request.is_some_and(|request| request.id.is_none()) {
+        return Ok(());
+    }
     let response = request
         .and_then(|request| tool_call_open_refusal_response(request, connection_scope, error))
         .unwrap_or_else(|| {
