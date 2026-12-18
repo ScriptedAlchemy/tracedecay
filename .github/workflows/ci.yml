@@ -1069,10 +1069,6 @@ jobs:
           //dashboard:typecheck //dashboard:unit_test
           //dashboard:bundle_sha256 //dashboard:bundle_determinism_test
           //sdks/typescript:typecheck
-          //plugin/chatgpt-extension:typecheck
-          //plugin/chatgpt-extension:adapter_test
-          //plugin/chatgpt-extension:serve_client_test
-          //plugin/chatgpt-extension:bridge_lifecycle_test
 
       # The native SDK socket suite builds Rust. It runs as part of `//...`
       # in the workspace-c or fleet shard, separate from the frontend job.
@@ -1085,14 +1081,6 @@ jobs:
       # Keep this comparison in that same layout; Bazel's package paths change
       # bundler module IDs even when the source and dependency versions match.
       - uses: ./.github/actions/setup-pnpm
-
-      - name: Build TypeScript SDK for the embedded artifact check
-        working-directory: sdks/typescript
-        run: pnpm run build
-
-      - name: Verify ChatGPT extension embedded artifacts
-        working-directory: plugin/chatgpt-extension
-        run: pnpm run check:embedded
 
       - name: Check Cursor extension types, diagnostics, and embedded artifact
         run: |
@@ -1108,7 +1096,6 @@ jobs:
           path: |
             bazel-testlogs/dashboard/**/test.log
             bazel-testlogs/sdks/typescript/**/test.log
-            bazel-testlogs/plugin/chatgpt-extension/**/test.log
 
       # This job has no fleet identity, so it is the one Bazel job whose
       # disk cache hosted runs can actually use. No Linux disk cache existed

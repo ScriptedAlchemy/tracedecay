@@ -464,7 +464,7 @@ impl AgentIntegration for CodexIntegration {
 /// `(deploy_relative_path, file_contents)`; the manifest, `.mcp.json`, and
 /// `hooks/hooks.json` entries are rendered at install time to inject the
 /// package version and the absolute tracedecay binary path.
-fn codex_embedded_plugin_files() -> Result<Vec<(&'static str, String)>> {
+fn codex_embedded_plugin_files() -> Vec<(&'static str, &'static str)> {
     crate::agents::plugin_bundle::codex_files()
 }
 
@@ -590,7 +590,7 @@ fn codex_project_registration_paths(
     let install_dir = codex_repo_plugin_install_dir(project_path);
     super::ensure_project_local_safe_path(project_path, &install_dir)?;
 
-    let mut paths = codex_embedded_plugin_files()?
+    let mut paths = codex_embedded_plugin_files()
         .into_iter()
         .filter(|(relative, _)| *relative != "hooks/hooks.json")
         .map(|(relative, _)| install_dir.join(relative))
@@ -792,15 +792,15 @@ fn rendered_plugin_files(
     serve_args: &ServeArgs,
     policy: CodexBundlePolicy,
 ) -> Result<Vec<(&'static str, String)>> {
-    codex_embedded_plugin_files()?
+    codex_embedded_plugin_files()
         .into_iter()
         .filter_map(|(relative, contents)| {
             let rendered = match relative {
-                ".codex-plugin/plugin.json" => codex_plugin_manifest(&contents, policy),
-                ".mcp.json" => codex_plugin_mcp(&contents, tracedecay_bin, serve_args, policy),
+                ".codex-plugin/plugin.json" => codex_plugin_manifest(contents, policy),
+                ".mcp.json" => codex_plugin_mcp(contents, tracedecay_bin, serve_args, policy),
                 "hooks/hooks.json" if !policy.include_hooks() => return None,
-                "hooks/hooks.json" => codex_plugin_hooks(&contents, tracedecay_bin),
-                _ => Ok(contents),
+                "hooks/hooks.json" => codex_plugin_hooks(contents, tracedecay_bin),
+                _ => Ok(contents.to_string()),
             };
             Some(rendered.map(|rendered| (relative, rendered)))
         })
@@ -827,19 +827,6 @@ fn codex_plugin_mcp(
     // of the result.
     let stamped = super::plugin_bundle::set_mcp_command(raw, tracedecay_bin, serve_args)?;
     let mut mcp: serde_json::Value = serde_json::from_str(&stamped)?;
-    // Codex's legacy MCP loader resolves cwd relative to the plugin but does
-    // not expand the portable PLUGIN_ROOT token in args. Keep the adapter path
-    // relative to that plugin cwd.
-    if let Some(args) = mcp["mcpServers"]["tracedecay-explorer"]["args"].as_array_mut() {
-        for arg in args {
-            if let Some(relative) = arg
-                .as_str()
-                .and_then(|value| value.strip_prefix("${PLUGIN_ROOT}/"))
-            {
-                *arg = serde_json::json!(relative);
-            }
-        }
-    }
     let server = &mut mcp["mcpServers"]["graph"];
     server["args"] = policy.mcp_args(serve_args);
     server["startup_timeout_sec"] = CODEX_MCP_STARTUP_TIMEOUT_SECS.into();
@@ -1093,13 +1080,13 @@ fn codex_hook_trust_entries_for_marketplace(
 /// Runtime trust is derived from the installed cache/source file instead.
 #[cfg(test)]
 fn codex_managed_hook_trust_entries(tracedecay_bin: &str) -> Result<Vec<CodexHookTrustEntry>> {
-    let seed = codex_embedded_plugin_files()?
+    let seed = codex_embedded_plugin_files()
         .into_iter()
         .find_map(|(relative, contents)| (relative == "hooks/hooks.json").then_some(contents))
         .ok_or_else(|| TraceDecayError::Config {
             message: "Codex plugin bundle is missing hooks/hooks.json".to_string(),
         })?;
-    let rendered = codex_plugin_hooks(&seed, tracedecay_bin)?;
+    let rendered = codex_plugin_hooks(seed, tracedecay_bin)?;
     let value: serde_json::Value = serde_json::from_str(&rendered)?;
     codex_hook_trust_entries(&value)
 }
@@ -1455,7 +1442,6 @@ fn codex_loaded_cache_matches_rendered_bundle(
         }
         None => {
             let relatives = codex_embedded_plugin_files()
-                .map_err(|_| ())?
                 .into_iter()
                 .map(|(relative, _)| relative.to_string())
                 .collect();
@@ -1514,7 +1500,7 @@ fn codex_expected_discovery_relatives(
 /// could never match the rendered bundle.
 fn codex_foreign_bundle_entrypoints(profile_root: &Path, home: &Path) -> Result<Vec<PathBuf>> {
     let source_root = codex_plugin_install_dir(home);
-    let relatives = codex_embedded_plugin_files()?
+    let relatives = codex_embedded_plugin_files()
         .into_iter()
         .map(|(relative, _)| relative.to_string())
         .collect();
@@ -1848,7 +1834,7 @@ fn remove_codex_plugin_install(install_dir: &Path) -> Result<()> {
             message: format!("failed to remove {}: {e}", install_dir.display()),
         })?;
     } else {
-        for path in codex_plugin_managed_paths(install_dir) {
+        for path in codex_plugin_removable_paths(install_dir) {
             super::safe_remove_host_file(&path).ok();
         }
     }
@@ -1867,8 +1853,29 @@ fn codex_plugin_dir_has_only_managed_files(install_dir: &Path) -> bool {
     let Ok(entries) = super::collect_regular_files(install_dir) else {
         return false;
     };
-    let managed = codex_plugin_managed_paths(install_dir);
-    entries.iter().all(|entry| managed.contains(entry))
+    let removable = codex_plugin_removable_paths(install_dir);
+    entries.iter().all(|entry| removable.contains(entry))
+}
+
+/// Files earlier bundles deployed for the retired ChatGPT explorer. The bundle
+/// no longer ships them, but replacing or removing an existing install must
+/// still treat them as TraceDecay's, or they would linger beside the new files
+/// and block whole-directory removal.
+const CODEX_RETIRED_BUNDLE_RELATIVES: &[&str] = &[
+    "chatgpt-extension/assets/icon.svg",
+    "chatgpt-extension/embedded/app.html",
+    "chatgpt-extension/embedded/server.mjs",
+];
+
+/// Managed paths plus the retired explorer files an older install may hold.
+fn codex_plugin_removable_paths(install_dir: &Path) -> Vec<PathBuf> {
+    let mut paths = codex_plugin_managed_paths(install_dir);
+    paths.extend(
+        CODEX_RETIRED_BUNDLE_RELATIVES
+            .iter()
+            .map(|relative| install_dir.join(relative)),
+    );
+    paths
 }
 
 fn codex_plugin_managed_paths(install_dir: &Path) -> Vec<PathBuf> {

@@ -211,18 +211,11 @@ async fn codex_plugin_artifact_exports_shareable_bundle_with_managed_skills() {
             "mcpServers": {
                 "graph": {"type": "stdio", "command": "tracedecay-bin",
                     "args": ["serve", "--full-tool-list"],
-                    "startup_timeout_sec": 120, "tool_timeout_sec": 900},
-                "tracedecay-explorer": {"type": "stdio", "command": "node",
-                    "args": ["chatgpt-extension/embedded/server.mjs", "--binary", "tracedecay-bin"],
-                    "cwd": "./"}
+                    "startup_timeout_sec": 120, "tool_timeout_sec": 900}
             }
         })
     );
-    assert!(
-        plugin_root
-            .join("chatgpt-extension/embedded/server.mjs")
-            .is_file()
-    );
+    assert!(!plugin_root.join("chatgpt-extension").exists());
 }
 
 #[tokio::test]
