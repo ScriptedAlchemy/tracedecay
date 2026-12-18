@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+from pathlib import Path
+import runpy
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -9,6 +11,36 @@ from scripts import fabric_check as check
 
 
 class FabricCheckTest(unittest.TestCase):
+    def launch(self, *args):
+        script = Path(__file__).with_name("dev")
+        with patch("sys.argv", [str(script), "--root", str(script), *args]), \
+                patch("os.execvp") as execute, \
+                patch("subprocess.check_output", side_effect=["a" * 40, " M file"]):
+            runpy.run_path(str(script), run_name="__main__")
+            execute.assert_called_once()
+            return execute.call_args.args[1]
+
+    def test_fleet_arguments(self):
+        argv = self.launch("python3", "-c", "print('$HOME')", "--on", "guest argument")
+        split = argv.index("--")
+        self.assertEqual(argv[:2], ["fabric", "run"])
+        self.assertIn("fleet", argv[:split])
+        self.assertIn("isolated", argv[:split])
+        self.assertEqual(argv[split + 1:], ["python3", "-c", "print('$HOME')", "--on", "guest argument"])
+
+    def test_bazel_in_guest(self):
+        argv = self.launch("--on", "worker", "bazel", "test", "//scripts:fabric_check_test")
+        self.assertNotIn("--preset", argv)
+        self.assertEqual(argv[argv.index("--on") + 1], "worker")
+        self.assertIn("TRACEDECAY_FABRIC_REVISION=" + "a" * 40 + ".dirty", argv)
+        self.assertIn("--bazelrc=scripts/bazel/fabric.bazelrc", argv)
+        self.assertEqual(argv[-2:], ["test", "//scripts:fabric_check_test"])
+
+    def test_span_is_explicit(self):
+        argv = self.launch("--distributed", "make", "-j4")
+        self.assertIn("--distributed", argv)
+        self.assertNotIn("--preset", argv)
+
     def test_duplicate_provider(self):
         host = dict(state="ready", backends=["native-vm"], platform="linux",
                     architecture="arm64", freeSlots=1, freeCores=1, freeMemoryMiB=512,

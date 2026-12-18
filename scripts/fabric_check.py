@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -60,7 +61,7 @@ def providers(names):
     return [(name, ready[name]) for name in selected]
 
 
-def run(provider, suites):
+def run(provider, suites, root=None):
     name, identity = provider
     files = {}
     for suite in suites:
@@ -70,7 +71,8 @@ def run(provider, suites):
     start = time.monotonic()
     command = [
         "fabric", "run", "--no-project", "--stdin", "--on", name,
-        "--image", IMAGE, "--platform", "linux/arm64", "--network", "isolated",
+        *(["--root", root] if root else ["--image", IMAGE]),
+        "--platform", "linux/arm64", "--network", "isolated",
         "--cpus", "1", "--memory-mib", "512", "--timeout", "3m",
         "--", "python3", "-I", "-c", GUEST,
     ]
@@ -104,10 +106,12 @@ def run(provider, suites):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--on", action="append", help="pin one provider, repeat to split suites")
+    parser.add_argument("--root", default=os.environ.get("TRACEDECAY_FABRIC_ROOT"),
+                        help="prepared Linux ARM64 root with Python 3 instead of Docker")
     args = parser.parse_args()
     workers = providers(args.on)
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(workers)) as pool:
-        jobs = [pool.submit(run, host, SUITES[i::len(workers)]) for i, host in enumerate(workers)]
+        jobs = [pool.submit(run, host, SUITES[i::len(workers)], args.root) for i, host in enumerate(workers)]
         results = [job.result() for job in jobs]
     print(json.dumps({"members": results, "passed": sum(sum(r["tests"].values()) for r in results)}))
 
