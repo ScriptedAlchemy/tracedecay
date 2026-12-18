@@ -145,6 +145,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
     });
     const button = name => page.getByRole('button', { name, exact: true });
     await button('Requests').waitFor();
+    // The controls mount before the first WebGL frame is submitted.
+    await page.locator('.td-town canvas[data-scene]').waitFor();
     const tools = page.locator('details.td-world-tools');
     await tools.waitFor({ state: 'visible' });
     assert.equal(await tools.evaluate(element => element.open), false, 'the game opens with Tools collapsed');

@@ -154,7 +154,6 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   else await walk.press('Enter');
   const room = walk.getByRole('region', { name: 'Symbol directory' });
   const ready = kind => room.and(page.locator(`[data-interior="${kind}"][data-model="ready"]`)).waitFor();
-  await ready('file');
   async function checkAddress() {
     for (const text of [target.path, target.revision.slice(0, 12)]) {
       const label = room.locator('header').getByText(text, { exact: true });
@@ -165,7 +164,10 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
       }), text + ' is visible in the room heading');
     }
   }
+  // Opening the directory, reading the index and drawing the interior complete independently.
+  await room.waitFor();
   await room.getByRole('region', { name: 'Indexed symbols' }).waitFor();
+  await ready('file');
   await checkAddress();
   await frame('02-file', 'file');
   await choose(room.getByRole('button', { name: /^Reader[.]run / }));
