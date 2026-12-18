@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import { readFileBytes } from '../src/core/evidenceFreshness.ts';
+import { openStandaloneQueries } from '../standalone.mjs';
+
+// Caller-level checks for the standalone code reader: the CLI and the scoped
+// API bind one named Git root and withhold answers whose cited files changed.
+const cli = resolve(import.meta.dirname, '../standalone.mjs');
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const definition = 'export function greet() { return 1; }\n';
+const caller = 'import { greet } from "./defs";\nexport function start() { return greet(); }\n';
+const greet = { name: 'greet', filePath: 'defs.ts' };
+const callers = { operation: 'callers', symbol: greet };
+const impact = { operation: 'impact', symbol: greet, depth: 3 };
+
+async function scratch(t) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'td-standalone-evidence-')));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const home = join(directory, 'home');
+  await mkdir(home);
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home,
+    XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const repository = async (name, files) => {
+    const root = join(directory, name);
+    execFileSync('git', ['init', '-q', root], { env });
+    for (const [path, text] of Object.entries(files)) {
+      await mkdir(join(root, path, '..'), { recursive: true });
+      await writeFile(join(root, path), text);
+    }
+    return root;
+  };
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: directory, env, encoding: 'utf8', timeout: 30_000 });
+    assert.ifError(result.error);
+    return { status: result.status, stderr: result.stderr, value: result.stdout ? JSON.parse(result.stdout) : undefined };
+  };
+  return { directory, repository, run };
+}
+
+// Simulates a save that lands after the native read but before the answer
+// reaches the caller: the first read of `path` applies `change` first.
+function saveDuringAnswer(root, path, change) {
+  let applied = false;
+  return absolutePath => Effect.gen(function* () {
+    if (!applied && absolutePath === join(root, path)) {
+      applied = true;
+      yield* Effect.promise(() => change(join(root, path)));
+    }
+    return yield* readFileBytes(absolutePath);
+  });
+}
+
+const query = (root, input, readSource) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+  const reader = yield* openStandaloneQueries({ root, ...(readSource && { readSource }) });
+  return yield* reader.projectCode(input);
+})));
+
+test('the CLI returns a current caller answer unchanged and exits zero', async t => {
+  const { repository, run } = await scratch(t);
+  const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
+  const { status, stderr, value } = run(root, '--project-code', JSON.stringify(callers));
+  assert.equal(status, 0, stderr);
+  assert.equal(value.state, undefined);
+  assert.equal(value.checkoutPath, root);
+  assert.deepEqual(value.nodes.map(node => node.name).sort(), ['greet', 'start']);
+  assert.deepEqual(value.sourceDigests.find(row => row.path === 'caller.ts'),
+    { path: 'caller.ts', digest: sha256(caller), verified: true });
+});
+
+test('a caller answer whose cited file is saved before delivery is withheld as stale', async t => {
+  const { repository } = await scratch(t);
+  const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
+  const edited = caller.replace('greet();', 'greet() + 1;');
+  const answer = await query(root, callers,
+    saveDuringAnswer(root, 'caller.ts', file => writeFile(file, edited)));
+  assert.deepEqual(answer, {
+    state: 'stale', checkoutPath: root, operation: 'callers', unverified: [],
+    changed: [{ path: 'caller.ts', indexedDigest: sha256(caller), currentDigest: sha256(edited) }],
+  });
+});
+
+test('a node-depth impact answer whose cited file is deleted before delivery is withheld', async t => {
+  const { repository } = await scratch(t);
+  const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
+  const answer = await query(root, impact, saveDuringAnswer(root, 'caller.ts', unlink));
+  assert.equal(answer.state, 'stale');
+  assert.equal(answer.operation, 'impact');
+  assert.deepEqual(answer.changed, [{ path: 'caller.ts', indexedDigest: sha256(caller), currentDigest: null }]);
+  assert.ok(!('nodes' in answer) && !('edges' in answer));
+
+  // The next read indexes the deleted file away and is current again.
+  const next = await query(root, impact);
+  assert.equal(next.state, undefined);
+  assert.deepEqual(next.sourceDigests.map(row => row.path), ['defs.ts']);
+});
+
+test('the CLI binds one repository: another repository\'s file is not found and its subdirectory is refused', async t => {
+  const { directory, repository, run } = await scratch(t);
+  const a = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
+  const b = await repository('b', { 'lib/only-b.ts': 'export function onlyB() { return 2; }\n' });
+
+  // Bound to A, B's path is unavailable and the diagnostic names A, the
+  // request and a rerun step; B is never searched.
+  const request = { operation: 'callers', symbol: { name: 'onlyB', filePath: 'lib/only-b.ts' } };
+  const missing = run(a, '--project-code', JSON.stringify(request));
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.deepEqual(missing.value, { state: 'unavailable', diagnostic: {
+    checkoutPath: a, query: request,
+    recovery: `Check that the requested path or symbol exists in "${a}", or run standalone.mjs with the checkout that contains it.`,
+  } });
+  // Without a path, B's symbol is simply not found in A.
+  const unnamed = run(a, '--project-code', JSON.stringify({ operation: 'callers', symbol: { name: 'onlyB' } }));
+  assert.equal(unnamed.status, 0, unnamed.stderr);
+  assert.equal(unnamed.value.checkoutPath, a);
+  assert.equal(unnamed.value.selection.state, 'not-found');
+  assert.equal(JSON.stringify(unnamed.value).includes(b), false);
+
+  // A path inside B names B's root and a rerun command instead of widening.
+  const inside = join(b, 'lib');
+  const refused = run(inside, '--project-code', JSON.stringify({ operation: 'status' }));
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.deepEqual(refused.value, { state: 'invalid-input', diagnostic: {
+    searched: inside, problem: 'inside-checkout', root: b,
+    recovery: `Run standalone.mjs "${b}" with the same arguments; "${inside}" is inside that checkout.`,
+  } });
+
+  // A plain directory is not a checkout.
+  const plain = join(directory, 'plain');
+  await mkdir(plain);
+  const notGit = run(plain, '--survey', JSON.stringify({ directory: '', offset: 0, branches: false }));
+  assert.equal(notGit.status, 1, notGit.stderr);
+  assert.equal(notGit.value.state, 'invalid-input');
+  assert.equal(notGit.value.diagnostic.problem, 'not-git');
+  assert.equal(notGit.value.diagnostic.searched, plain);
+
+  // The same query bound to B succeeds there.
+  const found = run(b, '--project-code', JSON.stringify({ operation: 'symbols', filePath: 'lib/only-b.ts' }));
+  assert.equal(found.status, 0, found.stderr);
+  assert.deepEqual(found.value.nodes.map(node => node.name), ['onlyB']);
+  assert.equal(await readFile(join(a, 'caller.ts'), 'utf8'), caller);
+});

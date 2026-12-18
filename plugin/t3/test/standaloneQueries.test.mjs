@@ -163,16 +163,30 @@ test('standalone queries refuse malformed input, path escape, and options that w
       yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.survey(input)), invalid));
     }
     assert.deepEqual((yield* service.survey({ ...street, directory: directoryAlias })).entries, []);
-    const internal = yield* openStandaloneQueries({ root: join(root, 'src') });
-    yield* Effect.promise(() => assert.rejects(Effect.runPromise(internal.survey(street)), unavailable));
+    // A directory inside the checkout is refused when the reader opens, naming the Git root.
+    const inside = join(root, 'src');
+    yield* Effect.promise(() => assert.rejects(Effect.runPromise(Effect.scoped(openStandaloneQueries({ root: inside }))), {
+      ...invalid, diagnostic: { searched: inside, problem: 'inside-checkout', root,
+        recovery: `Run standalone.mjs "${root}" with the same arguments; "${inside}" is inside that checkout.` },
+    }));
   })));
 
   const streetJson = JSON.stringify(street);
+  for (const [args, state] of [
+    [['--project-code', '{'], 'invalid-input'],
+    [['--survey', JSON.stringify({ ...street, search: 'x'.repeat(361) })], 'invalid-input'],
+    [['--project-code', ' '.repeat(65536) + '{"operation":"status"}'], 'invalid-input'],
+    [['--project-code', JSON.stringify({ ...symbols, filePath: alias })], 'unavailable'],
+  ]) {
+    const result = run(root, ...args);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    const { diagnostic, ...rest } = JSON.parse(result.stdout);
+    assert.deepEqual(rest, { state });
+    if (state === 'unavailable') assert.equal(diagnostic.checkoutPath, root);
+    else assert.equal(diagnostic, undefined);
+  }
   for (const [args, reason] of [
-    [['--project-code', '{'], /invalid-input/],
-    [['--survey', JSON.stringify({ ...street, search: 'x'.repeat(361) })], /invalid-input/],
-    [['--project-code', ' '.repeat(65536) + '{"operation":"status"}'], /invalid-input/],
-    [['--project-code', JSON.stringify({ ...symbols, filePath: alias })], /unavailable/],
     [['--survey', streetJson, '--history', join(scratch, 'decisions.sqlite')], /Usage:/],
     [['--survey', streetJson, '--project-code', JSON.stringify(callers)], /Usage:/],
     [['--survey', streetJson, '--survey', streetJson], /Usage:/],
