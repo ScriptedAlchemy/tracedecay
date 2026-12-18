@@ -106,7 +106,6 @@ pub fn hook_runtime_with(
         scope_resolver: resolve_hook_scope,
         event_notifier: daemon_client.event_notifier,
         timing_gate: hook_timings_enabled,
-        project_initialization_gate: crate::project::TraceDecay::is_initialized_in_profile,
     }
 }
 
@@ -298,7 +297,6 @@ mod tests {
         let unregistered = tempfile::tempdir().expect("tempdir");
         let checkout = unregistered.path();
 
-        assert!(!(runtime.project_initialization_gate)(&profile, checkout));
         assert!(
             (runtime.project_root_resolver)(&profile, checkout)
                 .await
