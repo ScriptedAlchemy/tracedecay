@@ -4,7 +4,7 @@ import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { windowsGit } from './engine.mjs';
+import { windowsGit } from './src/core/git.mjs';
 import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
   readWorkerResource, selectVariant, sha256, targetKey, unpackAddon, workerResources }
   from './distribution.mjs';

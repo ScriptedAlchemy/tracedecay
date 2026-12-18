@@ -1,18 +1,16 @@
 import { isUtf8 } from 'node:buffer';
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { delimiter, dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
+import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
 import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { ownCodeEngines, retainedCheckouts } from './src/core/codeEngines.mjs';
+import { runGit } from './src/core/git.mjs';
 
-const execute = promisify(execFile);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const unavailable = Object.freeze({ state: 'unavailable' });
 const frameBytes = 65_536;
@@ -38,31 +36,6 @@ function logicalPath(path) {
     && path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 }
 
-export function windowsGit() {
-  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
-    const directory = entry.replace(/^"(.*)"$/, '$1');
-    if (!isAbsolute(directory)) continue;
-    const executable = join(directory, 'git.exe');
-    if (lstatSync(executable, { throwIfNoEntry: false })?.isFile()) return executable;
-  }
-  throw new Error('Git for Windows must be on the execution host PATH.');
-}
-
-let gitExecutable;
-async function git(cwd, args, signal, patterns, timeout = 5000) {
-  gitExecutable ??= process.platform === 'win32' ? windowsGit() : 'git';
-  const result = execute(gitExecutable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-    cwd, signal, timeout, maxBuffer: 8 * maxFile,
-    env: { ...(process.platform === 'win32' && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
-      GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
-  });
-  if (patterns) {
-    result.child.stdin.on('error', () => {}); // A failed or interrupted Git may close stdin early.
-    result.child.stdin.end(patterns.join('\n') + '\n');
-  }
-  return (await result).stdout;
-}
-
 function directoryIdentity(path) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isDirectory()) throw new Error('Expected a directory');
@@ -74,7 +47,7 @@ async function repository(path, signal) {
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
   const root = realpathSync.native(path);
   const rootIdentity = directoryIdentity(root);
-  const [top, common] = (await git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], signal)).split(/\r?\n/);
+  const [top, common] = (await runGit(root, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { signal })).split(/\r?\n/);
   if (!top || !common || realpathSync.native(top) !== root) return null;
   const commonDirectory = realpathSync.native(common);
   const commonIdentity = directoryIdentity(commonDirectory);
@@ -156,9 +129,9 @@ async function matchingPaths(root, signal, prefix, terms, { identifiers, ignoreC
       : ['-f', '-'];
     // Name searches span the whole working tree. Leave room in the 20 s
     // invocation for checkout verification and indexing after discovery.
-    const names = await git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
+    const names = await runGit(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
       '--threads=4', '-I', '-F', ...(ignoreCase ? ['-i'] : []), '-l', '-z', ...patterns, '--', ...sourcePatterns(prefix, suffixes)],
-      signal, terms, suffixes ? 10000 : 5000);
+      { signal, patterns: terms, timeoutMs: suffixes ? 10000 : 5000 });
     return new Set(names.split('\0').filter(Boolean));
   } catch (error) {
     signal.throwIfAborted();
@@ -179,7 +152,7 @@ async function captureHints(root, signal, prefix, terms) {
 
 async function headOf(root, signal) {
   try {
-    return (await git(root, ['rev-parse', '--quiet', '--verify', 'HEAD'], signal)).trim();
+    return (await runGit(root, ['rev-parse', '--quiet', '--verify', 'HEAD'], { signal })).trim();
   } catch (error) {
     if (error.code !== 1) throw error; // An unborn checkout has no HEAD.
   }
@@ -199,8 +172,8 @@ async function stillSample(root, head, files, signal) {
 // discovered on the next query. No second repository-wide grep is necessary.
 async function verified(root, snapshot, signal, confirmSample) {
   const paths = snapshot.files.map(file => file.path);
-  const names = await git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-    '--exclude-standard', '-z', '--', ...paths], signal);
+  const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+    '--exclude-standard', '-z', '--', ...paths], { signal });
   const listed = new Set(names.split('\0'));
   if (paths.some(path => !listed.has(path))) return null;
   const files = [];
@@ -219,7 +192,7 @@ async function verified(root, snapshot, signal, confirmSample) {
 
 async function capture(root, path, signal, { other, compare = false, terms, retained, visiblePaths, placeExtensions }) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
-  const names = await git(root, ['ls-files', '--cached', '-z', ...(path ? [] : ['--others', '--exclude-standard'])], signal);
+  const names = await runGit(root, ['ls-files', '--cached', '-z', ...(path ? [] : ['--others', '--exclude-standard'])], { signal });
   const listed = new Set(names.split('\0').filter(Boolean));
   let prefix = '';
   if (path) {
@@ -233,8 +206,8 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     }
     const additional = prefix ? [prefix] : [];
     if (other && !other.startsWith(prefix)) additional.push(other);
-    const untracked = await git(root, ['--literal-pathspecs', 'ls-files', '--others',
-      '--exclude-standard', '-z', '--', ...additional], signal);
+    const untracked = await runGit(root, ['--literal-pathspecs', 'ls-files', '--others',
+      '--exclude-standard', '-z', '--', ...additional], { signal });
     for (const name of untracked.split('\0')) if (name) listed.add(name);
   }
   const paths = new Set([...listed].filter(name => logicalPath(name) && include(name)));
@@ -501,7 +474,7 @@ async function survey(
   )
     return unavailable;
   search = search.trim().toLowerCase();
-  const run = (...args) => git(root, args, signal);
+  const run = (...args) => runGit(root, args, { signal });
   const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
   const checkoutId = id(checkoutPath);
   const branchOf = () =>
@@ -799,8 +772,8 @@ async function proveLineage(root, checkoutPath, request, engine, signal, confirm
   const { filePath, symbol, postimages } = request;
   const empty = { checkoutPath, filePath, state: 'unavailable', digest: null,
     symbolsComplete: false, symbols: [], postimages: [] };
-  const names = await git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-    '--exclude-standard', '-z', '--', filePath], signal).catch(() => null);
+  const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+    '--exclude-standard', '-z', '--', filePath], { signal }).catch(() => null);
   signal.throwIfAborted();
   if (names === null) return empty;
   if (!names.split('\0').includes(filePath)) {
@@ -1393,7 +1366,7 @@ function validWorldPlaces(query) {
 // tree could execute a checkout's configured clean filters.
 async function placeDirty(root, head, files, signal) {
   if (!head) return null;
-  const tree = await git(root, ['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...files.map(file => file.path)], signal);
+  const tree = await runGit(root, ['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...files.map(file => file.path)], { signal });
   const blobs = new Map();
   for (const row of tree.split('\0')) {
     const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/.exec(row);
@@ -2098,8 +2071,8 @@ async function unusedFunctions(root, paths, facts, { coverage, sourceWindows, pa
   const batch = candidates.slice(0, 200);
   const counts = new Map(batch.map(row => [row.name, 0]));
   if (counts.size) {
-    const output = await git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
-      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--'], signal, [...counts.keys()]);
+    const output = await runGit(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
+      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--'], { signal, patterns: [...counts.keys()] });
     for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name) + 1);
   }
   return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
