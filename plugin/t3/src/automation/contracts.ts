@@ -52,7 +52,8 @@ export const jobTaskKey = (id: string) => 'user_job:' + id;
 export const RunTrigger = Schema.Literals(['scheduler', 'explicit']);
 export type RunTrigger = typeof RunTrigger.Type;
 
-export const RunStatus = Schema.Literals(['reserved', 'succeeded', 'failed', 'indeterminate']);
+/** `skipped` closes a reservation whose effect never started, e.g. after an opt-out while queued. */
+export const RunStatus = Schema.Literals(['reserved', 'succeeded', 'failed', 'indeterminate', 'skipped']);
 export type RunStatus = typeof RunStatus.Type;
 
 export const DeliveryReceipt = Schema.Struct({
@@ -88,7 +89,8 @@ export type RunRecord = typeof RunRecord.Type;
 export type RunOutcome =
   | { readonly status: 'succeeded'; readonly billing: Billing; readonly receipt: DeliveryReceipt }
   | { readonly status: 'failed'; readonly billing: Billing; readonly failure: typeof RunFailure.Type }
-  | { readonly status: 'indeterminate'; readonly billing: Billing; readonly failure: typeof RunFailure.Type; readonly receipt: DeliveryReceipt | null };
+  | { readonly status: 'indeterminate'; readonly billing: Billing; readonly failure: typeof RunFailure.Type; readonly receipt: DeliveryReceipt | null }
+  | { readonly status: 'skipped'; readonly billing: 'none'; readonly failure: typeof RunFailure.Type };
 
 export const SummaryState = Schema.Literals(['pending', 'claimed', 'retryable', 'current', 'unavailable', 'permanent', 'uncertain']);
 export type SummaryState = typeof SummaryState.Type;

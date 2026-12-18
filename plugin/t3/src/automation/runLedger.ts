@@ -104,7 +104,7 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
       const record: RunRecord = {
         ...current, status: outcome.status, billing: outcome.billing, completedAtMs: nowMs,
         failure: outcome.status === 'succeeded' ? null : outcome.failure,
-        receipt: outcome.status === 'failed' ? null : outcome.receipt,
+        receipt: outcome.status === 'succeeded' || outcome.status === 'indeterminate' ? outcome.receipt : null,
       };
       if ((yield* write(record, false, true)) !== 1) return yield* fail('stale');
       return record;
