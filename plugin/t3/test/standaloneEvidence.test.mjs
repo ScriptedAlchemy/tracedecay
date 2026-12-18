@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -144,4 +145,27 @@ test('the CLI binds one repository: another repository\'s file is not found and 
   assert.equal(found.status, 0, found.stderr);
   assert.deepEqual(found.value.nodes.map(node => node.name), ['onlyB']);
   assert.equal(await readFile(join(a, 'caller.ts'), 'utf8'), caller);
+});
+
+test('SIGINT during a code query closes the reader and exits 130 with a cancelled state', async t => {
+  const { repository } = await scratch(t);
+  const root = await repository('a', Object.fromEntries(Array.from({ length: 1500 }, (_, index) =>
+    [`src/file${index}.ts`, `export function f${index}() { return f${(index + 1) % 1500}(); }\n`])));
+  const child = spawn(process.execPath, [cli, root, '--project-code', JSON.stringify({ operation: 'status' })],
+    { stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = once(child, 'exit');
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  // Signals sent while Node is still loading modules use the default action, so
+  // wait until the CLI is well into opening and indexing the checkout.
+  await new Promise(resolve => setTimeout(resolve, 900));
+  child.kill('SIGINT');
+  const [code, signal] = await exited;
+  assert.equal(signal, null, 'the CLI handles SIGINT instead of dying from it');
+  // A run that finished before the signal is a valid success; otherwise it is cancelled.
+  if (code === 0) assert.equal(JSON.parse(stdout).operation, 'status');
+  else {
+    assert.equal(code, 130);
+    assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });
+  }
 });

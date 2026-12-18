@@ -56,7 +56,7 @@ test('a malformed budget or a budget on another command is a usage error', async
     for (const flag of ['--project-code', '--survey']) {
       const input = flag === '--survey' ? JSON.stringify({ directory: '', offset: 0, branches: false }) : query;
       const result = run(flag, input, `--deadline-ms=${value}`);
-      assert.notEqual(result.status, 0);
+      assert.equal(result.status, 2);
       assert.equal(result.stdout, '');
       assert.match(result.stderr, /Usage: --deadline-ms takes an integer from 1 to 600000/);
     }
