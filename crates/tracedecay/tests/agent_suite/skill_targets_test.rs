@@ -9,7 +9,7 @@ use tracedecay_automation_runtime::automation::managed_skills::{
 };
 use tracedecay_automation_runtime::automation::skill_targets::{
     SkillInstallTarget, export_native_skill_overlay, export_prompt_skill_index,
-    install_managed_skills, remove_prompt_skill_index_for_target, stale_prompt_index_ids,
+    remove_prompt_skill_index_for_target, stale_prompt_index_ids,
 };
 use tracedecay_automation_runtime::automation::skill_writer::deploy_managed_skills_at;
 

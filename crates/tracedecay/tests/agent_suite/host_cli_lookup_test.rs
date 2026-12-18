@@ -45,7 +45,6 @@ fn install_droid(home: &Path) -> Result<(), HostBundleError> {
         &[HostComponentV1::ContextMcp],
         0,
         TRACEDECAY_BIN,
-        "0123456789abcdef0123456789abcdef01234567",
         &tracedecay_agent_hosts::agents::serve_args::ServeArgs::default(),
     )
     .unwrap();
