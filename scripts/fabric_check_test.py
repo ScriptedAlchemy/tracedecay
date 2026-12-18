@@ -24,7 +24,7 @@ class FabricCheckTest(unittest.TestCase):
 
         def invoke(command, input, pass_fds, **kwargs):
             line = "fabric: receipt " + json.dumps(receipt) + "\n"
-            os.write(pass_fds[0], line.encode() * copies)
+            os.write(pass_fds[0], b"fabric: job local-id\n" + line.encode() * copies)
             output = json.dumps([hashlib.sha256(input).hexdigest(), counts])
             return subprocess.CompletedProcess(command, code, output.encode(), line.encode())
 
@@ -37,7 +37,10 @@ class FabricCheckTest(unittest.TestCase):
             copies, code, counts = 1, 0, {"test-" + suite + ".py": 1}
             with self.assertRaises(ValueError):
                 check.run(("worker", "other"), [suite])
-            self.assertEqual(check.run(("worker", "worker"), [suite])["tests"], counts)
+            result = check.run(("worker", "worker"), [suite])
+            self.assertEqual(result["tests"], counts)
+            self.assertEqual(result["job"], "local-id")
+            self.assertEqual(result["provider_job"], "job")
 
 
 if __name__ == "__main__":
