@@ -136,6 +136,21 @@ pub(crate) fn file_node_with_id_and_end_line(
 /// The file frame gives top-level items a parent for qualified names and
 /// containment. [`crate::parsed_extraction`] selects the children to visit
 /// and orders the result for both full and changed-region reads.
+#[cfg(any(
+    feature = "lang-clojure",
+    feature = "lang-cobol",
+    feature = "lang-elixir",
+    feature = "lang-fortran",
+    feature = "lang-fsharp",
+    feature = "lang-glsl",
+    feature = "lang-julia",
+    feature = "lang-lua",
+    feature = "lang-nix",
+    feature = "lang-ocaml",
+    feature = "lang-powershell",
+    feature = "lang-r",
+    test
+))]
 pub(crate) fn extract_root_children(
     file_path: &str,
     source: &str,
