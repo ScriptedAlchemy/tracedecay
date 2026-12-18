@@ -1,5 +1,4 @@
-//! Host-loadable materialization of managed skills (Hermes skill-directory
-//! analogue).
+//! Host-loadable materialization of managed skills.
 //!
 //! Managed skills live in the `TraceDecay` profile store. Prompt-index hosts
 //! resolve their complete body through the `tracedecay automation skills view`
@@ -7,7 +6,7 @@
 //! discoverable but never *natively loaded*: the host does not treat a managed
 //! skill as one of its own skills.
 //!
-//! This module closes that gap the way Hermes does, by writing each active
+//! This module closes that gap by writing each active
 //! managed skill as a real, host-loadable `SKILL.md` into the host's own skills
 //! directory (`<base>/.claude/skills/<slug>/SKILL.md` for Claude Code, the
 //! `.codex` twin for Codex), so the agent loads it like any other skill.

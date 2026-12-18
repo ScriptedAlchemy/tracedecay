@@ -19,7 +19,7 @@ noticing that.
 | Body plate cap hue | This symbol's own kind, same arc. |
 | Session tick x-position | When that session last touched this symbol, linear over 63 real days. |
 | Session tick height | Messages in that session, 0 → 214. |
-| Session tick hue | Host (claude-code / codex / cursor / hermes). |
+| Session tick hue | Host (claude-code / codex / cursor). |
 | Fact rail length | Trust, 0 → 1, anchored at zero. |
 | Test dot | Run state, filled green/amber for green/stale, dashed outline for uncovered. |
 | Pulsing dot | The only animated mark on the surface: an open session has this symbol in its working set. |

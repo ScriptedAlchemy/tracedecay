@@ -151,7 +151,6 @@ pub fn intent_session_provider(host: NativeHostIdentityV1) -> Option<SessionProv
             Some(SessionProvider::Cursor)
         }
         NativeHostIdentityV1::Codex => Some(SessionProvider::Codex),
-        NativeHostIdentityV1::Hermes => Some(SessionProvider::Hermes),
         NativeHostIdentityV1::Kiro => Some(SessionProvider::Kiro),
         NativeHostIdentityV1::Cline => Some(SessionProvider::Cline),
         NativeHostIdentityV1::RooCode => Some(SessionProvider::RooCode),

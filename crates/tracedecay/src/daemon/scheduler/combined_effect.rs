@@ -144,10 +144,6 @@ impl CombinedEffectOutcome {
     pub(super) fn handled(self) -> bool {
         self != Self::Deferred
     }
-
-    pub(super) fn completed(self) -> bool {
-        self == Self::Completed
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

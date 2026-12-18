@@ -837,7 +837,7 @@ fn tool_json_reports_argument_refusals_as_typed_problems() {
         ),
         (
             "lcm_doctor",
-            r#"{"storage_scope":"hermes_profile"}"#,
+            r#"{"storage_scope":"other_profile"}"#,
             "application surface request does not match its reviewed schema: storage_scope must be one of project, user",
         ),
     ] {

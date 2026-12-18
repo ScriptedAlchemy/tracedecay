@@ -329,7 +329,6 @@ tracedecay install --agent claude      # Claude Code (default)
 tracedecay install --agent opencode    # OpenCode
 tracedecay install --agent codex       # OpenAI Codex CLI
 tracedecay install --agent gemini      # Gemini CLI
-tracedecay install --agent hermes      # Hermes Agent
 tracedecay install --agent copilot     # GitHub Copilot CLI
 tracedecay install --agent cursor      # Cursor
 tracedecay install --agent devin       # Devin
@@ -344,74 +343,13 @@ installer until they have a canonical first-party component route.
 Each installed agent gets the profile-wide configuration its host supports:
 MCP registration or native plugin tools, with permissions where available.
 
-- Hermes installs one native user plugin through Hermes' plugin API.
 - Cursor installs a local plugin in `~/.cursor/plugins/local/tracedecay` that bundles MCP, hooks, and the tracedecay rule.
 - Devin registers the `tracedecay serve` stdio MCP server in
   `~/.config/devin/mcp_config.json`, preserving other Devin MCP entries and
   leaving Devin's permission policy unchanged.
 - Codex loads MCP, hooks, and skills from its installed plugin cache. TraceDecay records command hashes for its managed hooks in `[hooks.state]` in `~/.codex/config.toml`. Codex checks plugin content separately. [Review the hooks after an update](#checking-codex-hooks-after-an-update).
 - Kimi Code CLI stages its plugin source at `~/.tracedecay/host-bundle-stage/kimi/tracedecay`; for the first install, run the printed `/plugins install <staged-path>` command in Kimi Code (it asks you to trust the plugin), then rerun TraceDecay so it can record the staged source. Later installs and updates refresh that plugin without a Kimi step: TraceDecay briefly starts `kimi web` on a loopback port and asks Kimi's own installer to reinstall it. Kimi owns `~/.kimi-code/plugins/installed.json` and its managed/cache paths.
-- ChatGPT stages its portable plugin bundle at `~/.tracedecay/host-bundle-stage/chatgpt/tracedecay`. Successful staging exits 0; registration inside ChatGPT is reported as unverifiable with installation guidance. `uninstall --agent chatgpt` removes the receipt-owned staged bytes. The same explorer is also included in the local Codex plugin, which launches it over stdio.
-
-Hermes setup writes the single user integration to
-`~/.hermes/plugins/tracedecay/` and enables it in `~/.hermes/config.yaml` under
-`plugins.enabled`. `install`, `update-plugin`, `reinstall`, `doctor`, and
-`uninstall` all target that same integration. Hermes may use its own home for
-host-owned config, plugins, and transcripts, but named Hermes profiles,
-project-local `.hermes` directories, and `HERMES_HOME` never select a
-TraceDecay installation, store, or project identity.
-
-The plugin registers one Hermes-native wrapper per tracedecay tool, adds a
-lightweight `pre_llm_call` steering hook, registers a `/tracedecay_status` slash
-command when the installed Hermes version supports plugin commands, and bundles
-a `tracedecay:tracedecay` plugin skill. It also registers a `tracedecay` memory
-provider (holographic facts via exact fact tools / `fact_feedback` /
-`memory_status`) and a `tracedecay` context engine that compresses long
-conversations through the daemon's session authority. Project-attached sessions
-and lossless LCM are project-wide; untethered user sessions remain
-profile-wide. The context engine exposes native
-`lcm_grep`, `lcm_load_session`, `lcm_describe`, `lcm_expand`,
-`lcm_expand_query`, `lcm_status`, and `lcm_doctor` tools (backed by the
-`tracedecay_lcm_*` MCP tools) and uses the same daemon-routed session authority
-as every other host. The wrappers call
-`tracedecay tool <name> --json --args <json>` with a real project root from the
-host context or working directory when available, with a 600-second timeout
-and truncated stdout/stderr in error JSON. Hermes configuration paths remain
-host-owned inputs for plugin behavior; they never become TraceDecay storage
-identities. Removed Hermes install flags (`--profile`, `--all-profiles`, and
-`--project-root`) and removed MCP routing fields (`storage_scope` and
-`hermes_home`) are errors, not compatibility aliases.
-
-#### Verifying Hermes plugin and context-engine changes
-
-When changing generated Hermes plugin or context-engine behavior, start with
-TraceDecay's read-only analysis tools before rebuilding or reinstalling
-anything: use `tracedecay_diff_context` to inspect indexed symbols,
-possible dependents, and test candidates for the files you specify; read the
-actual patch to determine which declarations changed. Use `tracedecay_complexity`,
-`tracedecay_dead_code`, and `tracedecay_coupling` for
-focused quality checks; `tracedecay_test_risk` for
-untested hot spots; `tracedecay_diagnostics` for structured compiler/type
-feedback; and `tracedecay_run_affected_tests` for the focused test set when test
-execution is appropriate. Each managed run is recorded in the project session
-store against the session its request names (`session_id`), with its start and
-finish times, exit status, and passed/failed/ignored counts; `tracedecay_test_results`
-reads that record back, and the dashboard's Loom view draws it on the session's
-lane. A run whose request names no session is recorded unattributed.
-
-For LCM/session issues, pair `tracedecay_lcm_status` with the read-only LCM
-diagnostics (`tracedecay_lcm_doctor`, or the native Hermes `lcm_doctor` wrapper).
-Inspect reported retention, payload, provenance, and coverage states.
-Authorized retention and maintenance effects are separate daemon operations
-with their own previews, confirmations, and receipts; the diagnostic path never
-applies them.
-
-Known Hermes API caveats: native `lcm_*` tool dispatch receives
-`messages=messages`, but direct registered live-ingest tools should remain
-gated unless the host explicitly forwards messages. The
-`context_engine_tool_handlers_receive_messages` flag is a TraceDecay convention,
-not stock Hermes API. Treat `compression.*` as built-in compressor config; only
-`compression.enabled` gates auto-compaction globally.
+- ChatGPT stages its portable plugin bundle at `~/.tracedecay/host-bundle-stage/chatgpt/tracedecay`. Successful staging exits 0; registration inside ChatGPT is reported as unverifiable with installation guidance. `uninstall --agent chatgpt` removes the receipt-owned staged bytes. The bundle declares only the `graph` MCP server.
 
 Kiro setup registers the profile-wide `tracedecay` MCP server by editing
 Kiro's documented `~/.kiro/settings/mcp.json`; it never runs `kiro-cli`, so
@@ -503,8 +441,7 @@ stages the portable bundle and reports the host registration as
 action. Successful `install`, `update-plugin`, and `update` exit 0; `doctor`
 checks the staged bytes and fails incomplete or damaged staging.
 `uninstall --agent chatgpt` removes the receipt-owned staged tree; host-side
-removal is performed inside ChatGPT. The local Codex plugin includes the
-same code explorer and launches it over stdio.
+removal is performed inside ChatGPT.
 
 The generated MCP entries use the resolved absolute path to the current `tracedecay` executable.
 
@@ -540,7 +477,6 @@ findings and never rewrites hooks.
 ```bash
 tracedecay uninstall                   # remove Claude Code integration
 tracedecay uninstall --agent codex     # remove Codex integration
-tracedecay uninstall --agent hermes
 ```
 
 ---
@@ -1044,10 +980,6 @@ report does not prove that every possible runtime call was resolved. The read
 examines at most 16 retained evidence records, including non-call limitations,
 and discloses truncation when records remain. If the interactive catalog is
 unavailable, ordinary node metadata still returns with an unavailable report.
-
-The ChatGPT extension's symbol detail view displays the same recorded sites and
-coverage state. Sending symbol evidence to chat preserves the report and its
-graph generation alongside the separately fetched relationships.
 
 This report does not infer target edges, search the reachable frontier, read
 source bodies, or classify unmodeled dispatch from name similarity. Use its
@@ -1616,8 +1548,8 @@ The profile-owned user-memory store stores durable user preferences and memory
 from chat sessions that are not attached to an initialized TraceDecay project. Use
 `memory_scope=user` with exact `tracedecay_fact_store_*` tools,
 `tracedecay_fact_feedback`, or `tracedecay_memory_status`. The CLI can access
-this scope outside any project. Hermes routes untethered chat and explicit
-user-preference writes here; projectless Codex and Cursor hooks recall from it.
+this scope outside any project. Explicit user-preference writes go here;
+projectless Codex and Cursor hooks recall from it.
 
 ### Active project store
 

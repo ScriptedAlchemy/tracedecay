@@ -33,11 +33,6 @@ pub struct UserConfig {
     #[serde(default)]
     pub installed_agents: Vec<String>,
 
-    /// Per-agent dashboard integration policy. Missing entries retain the
-    /// historical default of installing the dashboard integration.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub agent_dashboard_enabled: BTreeMap<String, bool>,
-
     /// Per-agent catalog profile for the installed MCP registration, by short
     /// name. A missing entry is the default profile; `default` is never stored.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -61,7 +56,6 @@ impl Default for UserConfig {
             last_version_check_at: 0,
             last_version_warning_at: 0,
             installed_agents: Vec::new(),
-            agent_dashboard_enabled: BTreeMap::new(),
             agent_catalog_profile: BTreeMap::new(),
             memory_injection_enabled: true,
             extra: BTreeMap::new(),
@@ -210,20 +204,10 @@ where
 }
 
 impl UserConfig {
-    /// Returns the persisted dashboard policy for an agent.
-    ///
-    /// Existing configs predate this field, so absence means enabled.
-    pub fn dashboard_enabled_for_agent(&self, agent_id: &str) -> bool {
-        self.agent_dashboard_enabled
-            .get(agent_id)
-            .copied()
-            .unwrap_or(true)
-    }
-
     /// Loads the user-level config file; a missing file means defaults.
     ///
     /// An unreadable or malformed file is an error, not defaults: those would
-    /// silently turn a stored opt-out (dashboard, memory injection) back on
+    /// silently turn a stored memory-injection opt-out back on
     /// and drop the tracked hosts.
     pub fn load(profile_root: &Path) -> std::result::Result<Self, ConfigSaveError> {
         read_profile_config::<Self>(profile_root)
@@ -593,14 +577,14 @@ mod tests {
     }
 
     #[test]
-    fn load_rejects_corrupt_dashboard_policy_instead_of_enabling_it() {
+    fn load_rejects_a_malformed_agent_catalog_profile() {
         let temp = TempDir::new().unwrap();
         let profile = temp.path();
         let path = config_path(profile);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "installed_agents = [\"hermes\"]\nagent_dashboard_enabled = { hermes = false\n",
+            "installed_agents = [\"claude\"]\nagent_catalog_profile = { claude = \"administrative\"\n",
         )
         .unwrap();
 

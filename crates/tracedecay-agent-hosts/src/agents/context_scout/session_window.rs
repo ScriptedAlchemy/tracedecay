@@ -932,42 +932,37 @@ mod tests {
         );
     }
 
-    /// Hermes and Codex project a tool-only turn as a `tool_invocation` row
-    /// whose text is the argument payload and whose `tool_names` holds the
-    /// tool (`terminal` / `exec_command`), as asserted by the ingest suites
-    /// `transcript_ingest_suite/hermes.rs` and `codex_response_items.rs`.
+    /// Codex projects a tool-only turn as a `tool_invocation` row whose text is
+    /// the argument payload and whose `tool_names` holds the tool
+    /// (`exec_command`), as asserted by the ingest suite
+    /// `codex_response_items.rs`.
     #[tokio::test]
-    async fn hermes_and_codex_tool_invocation_rows_become_tool_calls() {
-        for (provider, tool, payload) in [
-            ("hermes", "terminal", "cargo test billing"),
-            ("codex", "exec_command", "gh pr merge 366 --squash"),
-        ] {
-            let seed = Seed::open(&format!("window-{provider}-tools")).await;
-            seed.session(provider, SESSION).await;
-            seed.message(record(provider, SESSION, 0, "user", "run the tests"))
-                .await;
-            let mut invocation = record(provider, SESSION, 1, "assistant", payload);
-            invocation.kind = Some("tool_invocation".to_owned());
-            invocation.tool_names = Some(tool.to_owned());
-            seed.message(invocation).await;
-            seed.message(record(provider, SESSION, 2, "assistant", "Done."))
-                .await;
+    async fn codex_tool_invocation_rows_become_tool_calls() {
+        let (provider, tool, payload) = ("codex", "exec_command", "gh pr merge 366 --squash");
+        let seed = Seed::open(&format!("window-{provider}-tools")).await;
+        seed.session(provider, SESSION).await;
+        seed.message(record(provider, SESSION, 0, "user", "run the tests"))
+            .await;
+        let mut invocation = record(provider, SESSION, 1, "assistant", payload);
+        invocation.kind = Some("tool_invocation".to_owned());
+        invocation.tool_names = Some(tool.to_owned());
+        seed.message(invocation).await;
+        seed.message(record(provider, SESSION, 2, "assistant", "Done."))
+            .await;
 
-            let mut host = request(limits());
-            host.provider = provider;
-            let window = ready(read_session_window(seed.db(), &host).await);
-            assert_eq!(window.messages.len(), 3, "{provider}");
-            assert_eq!(window.messages[1].text, "", "{provider}");
-            assert_eq!(
-                window.messages[1].tool_calls,
-                vec![SessionWindowToolCallV1 {
-                    name: tool.to_owned(),
-                    argument_excerpt: Some(payload.to_owned()),
-                }],
-                "{provider}"
-            );
-            assert!(window.messages[2].tool_calls.is_empty(), "{provider}");
-        }
+        let mut host = request(limits());
+        host.provider = provider;
+        let window = ready(read_session_window(seed.db(), &host).await);
+        assert_eq!(window.messages.len(), 3);
+        assert_eq!(window.messages[1].text, "");
+        assert_eq!(
+            window.messages[1].tool_calls,
+            vec![SessionWindowToolCallV1 {
+                name: tool.to_owned(),
+                argument_excerpt: Some(payload.to_owned()),
+            }]
+        );
+        assert!(window.messages[2].tool_calls.is_empty());
     }
 
     #[tokio::test]

@@ -232,13 +232,6 @@ fn rejects_frontmatter_breaking_metadata_and_oversized_body() {
     let mut duplicate_targets = draft();
     duplicate_targets.targets = vec![SkillInstallTarget::Codex, SkillInstallTarget::Codex];
     assert!(duplicate_targets.materialize().is_err());
-
-    let mut hermes_target = draft();
-    hermes_target.targets = vec![SkillInstallTarget::Hermes];
-    assert_eq!(
-        hermes_target.materialize().unwrap().metadata.targets,
-        vec![SkillInstallTarget::Hermes]
-    );
 }
 
 #[test]

@@ -215,18 +215,6 @@ pub(super) fn validate_receipt(
     Ok(())
 }
 
-/// Hermes carries exactly one user-profile binding; every other host must
-/// carry none. Admission fails closed on any other count.
-pub(super) fn validate_hermes_profile_bindings(
-    host: HostKindV1,
-    bindings: u8,
-) -> Result<(), HostBundleError> {
-    if bindings != u8::from(host == HostKindV1::Hermes) {
-        return Err(HostBundleError::InvalidHermesProfileBinding);
-    }
-    Ok(())
-}
-
 pub(super) fn validate_component_set_request(
     component_set: &HostComponentSetV1,
     request: &HostComponentSetExecutionRequestV1,
@@ -241,10 +229,6 @@ pub(super) fn validate_component_set_request(
     if !request.lifecycle.explicit_confirmation {
         return Err(HostBundleError::ConfirmationRequired);
     }
-    validate_hermes_profile_bindings(
-        component_set.host,
-        request.lifecycle.hermes_profile_bindings,
-    )?;
 
     let mut expected = request.lifecycle.expected_components.clone();
     let mut actual = Vec::with_capacity(component_set.components.len());
@@ -375,7 +359,7 @@ pub(super) fn receipt_file(host: HostKindV1, component: HostComponentV1) -> Stri
 ///
 /// Every host deploys its artifacts under its own disjoint subtree of the
 /// artifact root (`.claude/…`, `.codex/…`, `.cursor/…`, `.config/opencode/…`,
-/// `.kimi-code/…`, `.hermes/…`, `.kiro/…`, `.cline/…`, `.roo/…`,
+/// `.kimi-code/…`, `.kiro/…`, `.cline/…`, `.roo/…`,
 /// `.config/kilo/…`), so one host's in-flight mutation shares no mutable path
 /// with another's. `first_party_host_artifact_prefixes_are_disjoint` pins that
 /// premise as a test.

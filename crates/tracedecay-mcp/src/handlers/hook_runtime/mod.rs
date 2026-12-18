@@ -4,16 +4,13 @@ use tracedecay_automation_runtime::automation::config_error;
 use tracedecay_contracts::retrieval::{HookRuntimeResultV1, HookRuntimeSurfaceRequestV1};
 use tracedecay_domain::errors::Result;
 use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
-use tracedecay_host_admission::SharedHostAdmissionBroker;
 use tracedecay_project::project::TraceDecay;
-use tracedecay_sessions::admission::HostAdmissionOutcome;
 
 use crate::handlers::SessionAuthorities;
 
 mod admission;
 mod context_scout;
 mod envelope;
-mod hermes;
 mod hint_settlement;
 mod ingest;
 
@@ -30,12 +27,9 @@ pub use admission::{
 #[cfg(feature = "test-helpers")]
 pub use envelope::daemon_mint_hook_v2_envelope;
 pub use envelope::daemon_mint_hook_v2_file_id;
-pub use hermes::replay_projectless_hermes_host_admission;
 
-use crate::map_host_admission_outcome;
 use admission::{hook_v2_admit, hook_v2_profile_admit};
 use context_scout::{hook_v2_delivery_receipt, hook_v2_feedback_notice_delivery};
-use hermes::hermes_receipt;
 use ingest::{claude_compact, codex_compact, cursor_compact, ingest_transcript};
 
 const TOOL_NAME: &str = "tracedecay_hook_runtime";
@@ -153,9 +147,6 @@ pub async fn compute_hook_runtime(
         Request::CursorCompact { event_json } => HookRuntimeResultV1::CursorCompact(
             cursor_compact(&event_json, session_authorities).await?,
         ),
-        Request::HermesReceipt { .. } => {
-            return Err(requires_projectless_routing("hermes_receipt"));
-        }
         Request::HookV2ProfileAdmit { .. } => {
             return Err(requires_projectless_routing("hook_v2_profile_admit"));
         }
@@ -170,7 +161,6 @@ pub async fn compute_projectless_hook_runtime(
     profile_root: &Path,
     global_db: &RegisteredGlobalDb,
     session_authorities: SessionAuthorities<'_>,
-    host_admission_broker: std::result::Result<&SharedHostAdmissionBroker, HostAdmissionOutcome>,
 ) -> Result<HookRuntimeResultV1> {
     use HookRuntimeSurfaceRequestV1 as Request;
     Ok(match request {
@@ -188,19 +178,6 @@ pub async fn compute_projectless_hook_runtime(
                 )
                 .await?,
             ))
-        }
-        Request::HermesReceipt { event } => {
-            let host_admission_broker =
-                host_admission_broker.map_err(|outcome| map_host_admission_outcome(&outcome))?;
-            HookRuntimeResultV1::HermesReceipt {
-                status: hermes_receipt(
-                    event,
-                    profile_root,
-                    required_user_db(&session_authorities)?,
-                    host_admission_broker,
-                )
-                .await?,
-            }
         }
         Request::HookV2ProfileAdmit { admission } => {
             HookRuntimeResultV1::HookV2ProfileAdmit(hook_v2_profile_admit(

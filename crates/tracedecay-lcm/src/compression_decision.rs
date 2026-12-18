@@ -304,7 +304,7 @@ mod tests {
             CondensationDecision::Skip(CondensationSkipReason::BacklogPresent)
         );
 
-        let auxiliary = CompressionSummarizerAdapter::from_mode(LcmSummarizerMode::HermesAuxiliary);
+        let auxiliary = CompressionSummarizerAdapter::from_mode(LcmSummarizerMode::Auxiliary);
         assert_eq!(
             condensation_policy_decision(CondensationDecisionInput {
                 has_backlog: false,

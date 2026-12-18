@@ -543,11 +543,6 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
         "Skill View",
         "Read one agent-managed skill package from the active TraceDecay profile. Returns metadata, body text, usage summary, and support-file path summaries. Support-file bytes are omitted unless include_support_files is true.",
     ),
-    read(
-        "tracedecay_hermes_skill_bridge",
-        "Hermes Skill Inventory",
-        "Read skills, pending approvals, usage telemetry, and archive counts owned by the standard ~/.hermes user install. Read-only; alternate Hermes roots and TraceDecay storage selectors are not supported.",
-    ),
     write(
         "tracedecay_dashboard",
         "Dashboard",

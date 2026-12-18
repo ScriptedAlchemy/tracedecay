@@ -48,15 +48,15 @@ async fn code_index_activity(server: &McpServer) -> Vec<event_lane::ActivityReco
     .collect()
 }
 
-/// Builds the terminal-receipt wire event the Hermes plugin sends. Production
-/// only deserializes these, so the tests own the sender-side construction.
-fn hermes_terminal_receipt_event(
+/// Builds the terminal-receipt wire event a host sends. Production only
+/// deserializes these, so the tests own the sender-side construction.
+fn terminal_receipt_event(
     cwd: PathBuf,
     route: HookRouteMetadata,
     receipt: HookTerminalReceipt,
 ) -> DaemonHookEvent {
     DaemonHookEvent {
-        agent: HostIntegrationIdV1::Hermes.as_wire().to_string(),
+        agent: HostIntegrationIdV1::Codex.as_wire().to_string(),
         event: "terminalReceipt".to_string(),
         rel_paths: Vec::new(),
         command: None,
@@ -67,7 +67,7 @@ fn hermes_terminal_receipt_event(
 }
 
 fn terminal_receipt(root: PathBuf) -> Value {
-    serde_json::to_value(hermes_terminal_receipt_event(
+    serde_json::to_value(terminal_receipt_event(
         root.clone(),
         HookRouteMetadata {
             session_id: Some("session-admission-test".to_string()),
@@ -1637,7 +1637,7 @@ async fn credential_canary_receipt_analytics_and_git_span_survive_database_reope
     let raw = ["AKIA", "SYNTHETIC", "CANARY", "4"].concat();
     let protected = tracedecay_privacy::protect_sensitive_structural_id(&raw).unwrap();
     let session = SessionRecord {
-        provider: "hermes".to_string(),
+        provider: "codex".to_string(),
         session_id: protected.clone(),
         project_key: registered.canonical_root.clone(),
         project_path: registered.canonical_root.clone(),
@@ -1665,7 +1665,7 @@ async fn credential_canary_receipt_analytics_and_git_span_survive_database_reope
             HostAdmissionScope::Project,
             &session,
             std::slice::from_ref(&SessionMessageRecord {
-                provider: "hermes".to_string(),
+                provider: "codex".to_string(),
                 message_id: protected.clone(),
                 session_id: protected.clone(),
                 role: "assistant".to_string(),
@@ -1696,14 +1696,13 @@ async fn credential_canary_receipt_analytics_and_git_span_survive_database_reope
         duration_ms: Some(1),
         transcript_watermark: Some(raw.clone()),
     };
-    let terminal = serde_json::to_value(hermes_terminal_receipt_event(
+    let terminal = serde_json::to_value(terminal_receipt_event(
         project.path().to_path_buf(),
         route.clone(),
         receipt.clone(),
     ))
     .unwrap();
-    let mut turn_ingested =
-        hermes_terminal_receipt_event(project.path().to_path_buf(), route, receipt);
+    let mut turn_ingested = terminal_receipt_event(project.path().to_path_buf(), route, receipt);
     turn_ingested.event = "turnIngested".to_string();
     let turn_ingested = serde_json::to_value(turn_ingested).unwrap();
     let mut routes = HookProjectRouteCache::default();
@@ -1726,7 +1725,7 @@ async fn credential_canary_receipt_analytics_and_git_span_survive_database_reope
     assert_eq!(ready.transcript_watermark, protected);
     assert!(
         test_runtime
-            .project_lcm_raw_message_exists_for_test("hermes", &ready.transcript_watermark)
+            .project_lcm_raw_message_exists_for_test("codex", &ready.transcript_watermark)
             .await
             .expect("query protected LCM message"),
         "receipt watermark must join the protected LCM message"
@@ -1766,7 +1765,7 @@ async fn credential_canary_receipt_analytics_and_git_span_survive_database_reope
     }));
     assert!(
         reopened
-            .project_lcm_raw_message_exists_for_test("hermes", &protected)
+            .project_lcm_raw_message_exists_for_test("codex", &protected)
             .await
             .expect("query reopened protected LCM message"),
         "protected LCM join must survive database reopen"

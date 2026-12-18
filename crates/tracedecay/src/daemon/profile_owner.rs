@@ -40,7 +40,7 @@ use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_mcp::handlers::{
     SessionAuthorities, decode_primitive_request, hook_runtime, unknown_tool_error,
 };
-use tracedecay_mcp::server::{hook_ingest_refresh_session, join_hook_ingest_refresh};
+use tracedecay_mcp::server::join_hook_ingest_refresh;
 use tracedecay_mcp::tools::dispatch_ceiling::{tool_dispatch_budget, tool_dispatch_deadline_error};
 use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_runtime_core::native_runtime::{self, TimeoutError};
@@ -185,13 +185,10 @@ async fn profile_hook_runtime(
     profile_identity: &LocalProfileIdentityAuthorityV1,
     arguments: Map<String, Value>,
 ) -> Result<HookRuntimeResultV1> {
-    let publication_session = hook_ingest_refresh_session(&arguments)?;
     let request = hook_runtime::decode_hook_runtime_request(&Value::Object(arguments))?;
     let global_db = Box::pin(store_administration.registered_profile_database()).await?;
     let user_session_db =
         Box::pin(store_administration.registered_profile_session_database()).await?;
-    let host_admission_broker =
-        Box::pin(store_administration.host_admission_broker(&user_session_db)).await?;
     let schedulers = store_administration.session_temporal_refresh_schedulers();
     let refresh_wake = Box::pin(schedulers.ensure_profile(
         user_session_db.db_path().to_path_buf(),
@@ -205,17 +202,10 @@ async fn profile_hook_runtime(
         SessionAuthorities::new(None, Some(&user_session_db))
             .with_profile_identity(Some(Arc::new(profile_identity.clone())))
             .with_background_cpu(schedulers.background_cpu()),
-        Ok(&host_admission_broker),
     ))
     .await?;
     if let HookRuntimeResultV1::IngestTranscript(ingest) = &result {
-        join_hook_ingest_refresh(
-            ingest.user_scope,
-            publication_session.as_ref(),
-            None,
-            Some(&refresh_wake),
-        )
-        .await?;
+        join_hook_ingest_refresh(ingest.user_scope, None, None, Some(&refresh_wake)).await?;
     } else {
         refresh_wake.wake();
     }

@@ -405,7 +405,7 @@ async fn native_ordering_domain_survives_authoritative_capture() {
         RecordSanitizerV1::observation_v1().unwrap(),
     );
     let source = ObservationSourceIdentityV1::for_provider(
-        ProviderId::new("hermes").unwrap(),
+        ProviderId::new("opencode").unwrap(),
         SessionId::new("session.native-ordering").unwrap(),
     )
     .unwrap();
@@ -415,13 +415,13 @@ async fn native_ordering_domain_survives_authoritative_capture() {
     let parsed =
         parse_normalized_observation_record_v1(&record, range, ordering_domain, |native| {
             CanonicalObservationEnvelopeV1::new(
-                ProviderId::new("hermes").unwrap(),
+                ProviderId::new("opencode").unwrap(),
                 "message",
-                ObservationId::new("hermes.message.native-ordering").unwrap(),
+                ObservationId::new("opencode.message.native-ordering").unwrap(),
                 CanonicalObservationRelationsV1::new(
                     SessionId::new("session.native-ordering").unwrap(),
                 )
-                .with_message_id(ObservationId::new("hermes.message.native-ordering").unwrap()),
+                .with_message_id(ObservationId::new("opencode.message.native-ordering").unwrap()),
                 vec![CanonicalObservationFactV1::Message {
                     role: CanonicalMessageRoleV1::Assistant,
                     content: native,
@@ -441,7 +441,7 @@ async fn native_ordering_domain_survives_authoritative_capture() {
             ObservationSourceGenerationV1::new(GENERATION).unwrap(),
             range,
             ordering_domain,
-            ObservationId::new("hermes.message.native-ordering").unwrap(),
+            ObservationId::new("opencode.message.native-ordering").unwrap(),
         )
         .unwrap(),
         None,
@@ -476,7 +476,7 @@ async fn native_ordering_domain_survives_authoritative_capture() {
 }
 
 const CROSS_PROVIDERS: &[&str] = &[
-    "claude", "codex", "cursor", "hermes", "kiro", "cline", "roo-code", "kilo",
+    "claude", "codex", "cursor", "opencode", "kiro", "cline", "roo-code", "kilo",
 ];
 
 fn provider_source(provider: &str) -> ObservationSourceIdentityV1 {

@@ -76,7 +76,7 @@ pub type ProfileHostAdmissionBootstrapOperation = Arc<
         + Sync,
 >;
 
-/// Owner-installed replay pass. Hermes/MCP replay stays in the composition root.
+/// Owner-installed replay pass. MCP replay stays in the composition root.
 pub type ProfileHostAdmissionReplayPass = Arc<
     dyn Fn(
             SharedHostAdmissionBroker,
@@ -278,6 +278,9 @@ impl ProfileHostAdmissionReplayRegistry {
         profile_root: &Path,
         broker: &SharedHostAdmissionBroker,
     ) {
+        if self.replay_pass.is_none() {
+            return;
+        }
         let worker = Arc::new(ProfileHostAdmissionReplayWorker::new(
             broker,
             profile_root,
@@ -1342,6 +1345,29 @@ mod tests {
         registry.ensure(&db_path, &profile_root, &broker).await;
         settled(&registry, &db_path).await;
         assert_eq!(passes.load(Ordering::Acquire), 1);
+        registry.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unconfigured_registry_does_not_start_retry_worker_for_pending_record() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let profile_root = temp.path().join("profile");
+        std::fs::create_dir_all(&profile_root).unwrap();
+        let (db_path, broker) = open_test_broker(&profile_root);
+        let payload = b"historical-hermes-event";
+        broker.admit("hermes:historical", payload).await.unwrap();
+
+        let registry = ProfileHostAdmissionReplayRegistry::default();
+        registry.ensure(&db_path, &profile_root, &broker).await;
+
+        assert_eq!(registry.worker_count().await, 0);
+        assert_eq!(registry.pass_count(&db_path).await, 0);
+        assert_eq!(broker.pending_count().await, 1);
+        assert!(
+            broker
+                .pending_replay_matches(|record| Ok(record == payload))
+                .unwrap()
+        );
         registry.shutdown().await;
     }
 

@@ -207,7 +207,6 @@ application_surface_operations! {
     AutomationRunArtifactView => "automation_run_artifact_view";
     SkillList => "skill_list";
     SkillView => "skill_view";
-    HermesSkillBridge => "hermes_skill_bridge";
     Analytics => "analytics";
     Search => "search";
     RunAffectedTests => "run_affected_tests";
@@ -346,7 +345,6 @@ impl ApplicationSurfaceOperation {
         Self::AutomationRunArtifactView,
         Self::SkillList,
         Self::SkillView,
-        Self::HermesSkillBridge,
         Self::Analytics,
         Self::Search,
         Self::RunAffectedTests,
@@ -420,7 +418,7 @@ impl ApplicationSurfaceOperation {
             },
             // A hook with no project route lands in the profile's stores.
             Self::HookRuntime => match argument("action") {
-                Some("hermes_receipt" | "hook_v2_profile_admit") => true,
+                Some("hook_v2_profile_admit") => true,
                 Some("ingest_transcript" | "claude_compact") => {
                     arguments.get("user_scope").and_then(Value::as_bool) == Some(true)
                 }
@@ -500,10 +498,6 @@ mod tests {
             serde_json::json!({"action": "sessions_import"})
         ));
         for (arguments, profile) in [
-            (
-                serde_json::json!({"action": "hermes_receipt", "event": {}}),
-                true,
-            ),
             (serde_json::json!({"action": "hook_v2_profile_admit"}), true),
             (
                 serde_json::json!({"action": "ingest_transcript", "user_scope": true}),

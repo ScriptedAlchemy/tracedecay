@@ -210,7 +210,7 @@ fn antigravity_registration_state(
 /// other host in `doctor_check_mcp_registration`; only a present-but-foreign
 /// or unparsable registration is an issue. Grading the absent files as
 /// failures made `tracedecay doctor` exit 1 on every machine without
-/// Antigravity (the stock Hermes integration job included).
+/// Antigravity.
 fn doctor_check_registration(
     dc: &mut DoctorCounters,
     config: &Path,
@@ -313,7 +313,6 @@ mod tests {
             home: home.to_path_buf(),
             tracedecay_bin: binary.to_string(),
             project_root: None,
-            dashboard: false,
             serve_args: Default::default(),
         }
     }

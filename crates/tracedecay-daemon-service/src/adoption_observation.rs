@@ -412,10 +412,6 @@ mod tests {
                 ("capability.application.primitive.health", "available"),
                 ("capability.application.primitive.health-delta", "available"),
                 ("capability.application.primitive.health-read", "available"),
-                (
-                    "capability.application.primitive.hermes-skill-bridge",
-                    "available",
-                ),
                 ("capability.application.primitive.hook-runtime", "available"),
                 ("capability.application.primitive.hotspots", "available"),
                 ("capability.application.primitive.impact", "available"),

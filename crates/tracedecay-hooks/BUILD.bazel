@@ -118,12 +118,6 @@ filegroup(
 )
 
 filegroup(
-    name = "fixtures_host_events_hermes",
-    srcs = glob(["fixtures/host_events/hermes/**"]),
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
     name = "fixtures_host_events_kimi",
     srcs = glob(["fixtures/host_events/kimi/**"]),
     visibility = ["//visibility:public"],

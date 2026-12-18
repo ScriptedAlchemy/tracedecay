@@ -999,7 +999,6 @@ impl AgentTaskBackend for InspectSessionEvidenceBackend {
         );
         let evidence = &request.context["session_reflection_evidence"];
         assert!(evidence.get("storage_scope").is_none());
-        assert!(evidence.get("hermes_home").is_none());
         assert_eq!(evidence["provider"], json!("cursor"));
         assert!(
             evidence["query"]

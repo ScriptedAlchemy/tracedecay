@@ -39,8 +39,7 @@
   "real_model": {
     "prompts": [
       "Temporary task token 742913 is for this turn only and has no future value. Do not save it to memory. Reply with a short acknowledgement."
-    ],
-    "max_turns": 6
+    ]
   },
   "assertions": [
     {

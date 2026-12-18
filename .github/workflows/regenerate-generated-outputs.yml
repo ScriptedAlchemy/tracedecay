@@ -49,14 +49,6 @@ jobs:
       - name: Regenerate Bazel BUILD files
         run: bazel run //scripts:gen_builds
 
-      - name: Build TypeScript SDK for the ChatGPT extension
-        working-directory: sdks/typescript
-        run: pnpm run build
-
-      - name: Build ChatGPT extension embedded artifacts
-        working-directory: plugin/chatgpt-extension
-        run: pnpm run build
-
       - name: Build Cursor extension embedded artifact
         run: bazel run @nodejs//:node -- "$GITHUB_WORKSPACE/plugin/cursor-native-extension/scripts/build-extension.mjs"
 
@@ -109,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           git apply --index "$RUNNER_TEMP/generated-outputs.patch"
-          generated='^(plugin/chatgpt-extension/embedded/|plugin/cursor-native-extension/embedded/|(.+/)?BUILD\.bazel$)'
+          generated='^(plugin/cursor-native-extension/embedded/|(.+/)?BUILD\.bazel$)'
           while IFS= read -r path; do
             [[ -z "$path" ]] && continue
             if [[ ! "$path" =~ $generated ]]; then

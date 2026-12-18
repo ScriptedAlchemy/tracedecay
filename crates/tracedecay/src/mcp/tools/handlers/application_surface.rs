@@ -819,7 +819,7 @@ mod tests {
             ),
             (
                 Op::LcmDoctor,
-                json!({"storage_scope": "hermes_profile"}),
+                json!({"storage_scope": "unknown_profile"}),
                 "application surface request does not match its reviewed schema: \
                  storage_scope must be one of project, user",
             ),

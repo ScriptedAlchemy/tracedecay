@@ -57,7 +57,7 @@ fn pressure_compression_request(preflight: LcmPreflightRequest) -> LcmCompressio
         ignore_message_patterns: Vec::new(),
         expected_current_frontier_store_id: None,
         overrides: preflight.overrides,
-        summarizer: LcmSummarizerMode::HermesAuxiliary,
+        summarizer: LcmSummarizerMode::Auxiliary,
     }
 }
 
