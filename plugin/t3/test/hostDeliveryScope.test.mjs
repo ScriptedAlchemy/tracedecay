@@ -24,6 +24,10 @@ test('the host removes off-page senders after an offline project move and restar
     const sender = host.threadCreated({ projectId, threadId: 'z-sender' });
     const recipient = host.threadCreated({ projectId, threadId: 'a-recipient' });
     const second = host.threadCreated({ projectId, threadId: 'b-recipient' });
+    // Four groups of 17 distinct senders exceed the 64 membership reads allowed per page.
+    const recipients = [recipient, second, ...['c-recipient', 'd-recipient'].map(threadId =>
+      host.threadCreated({ projectId, threadId }))];
+    const recipientIds = recipients.map(row => row.threadId);
     const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
     const message = (id, fields, threadId = recipient.threadId) => ({
       id: 'event-' + id, threadId, type: 'message.updated', occurredAt: now,
@@ -34,8 +38,8 @@ test('the host removes off-page senders after an offline project move and restar
     await host.run(Effect.gen(function* () {
       yield* host.createProject;
       yield* (yield* host.Sink.EventSinkV2).write({ events: [
-        recipient, second, sender,
-        ...[recipient, second].flatMap(({ threadId }) => Array.from({ length: 17 }, (_, i) =>
+        ...recipients, sender,
+        ...recipients.flatMap(({ threadId }) => Array.from({ length: 17 }, (_, i) =>
           message(threadId + i, { senderThreadId: 'private-' + threadId + i }, threadId))),
         message('local', { senderThreadId: sender.threadId }),
         message('unscoped', { senderThreadId: 'private-unknown' }),
@@ -68,8 +72,8 @@ test('the host removes off-page senders after an offline project move and restar
     const before = await restart();
     assert.equal(before.outcome.status, 'complete');
     assert.equal(before.outcome.pages, 2);
-    assert.deepEqual(before.outcome.threads.map(row => row.threadId), [recipient.threadId, second.threadId, sender.threadId]);
-    assert.equal(before.first.value.next.afterKey, 'thread/' + recipient.threadId);
+    assert.deepEqual(before.outcome.threads.map(row => row.threadId), [...recipientIds, sender.threadId]);
+    assert.equal(before.first.value.next.afterKey, 'thread/' + recipientIds[2]);
     assert.equal(before.first.value.threads.some(row => row.threadId === sender.threadId), false);
     const expected = [{ messageId: 'local', senderThreadId: sender.threadId,
       recipientThreadId: recipient.threadId, at: DateTime.formatIso(now) }];
@@ -87,7 +91,7 @@ test('the host removes off-page senders after an offline project move and restar
     const { outcome } = await restart(before.first);
     assert.equal(outcome.status, 'complete');
     assert.equal(outcome.attempts, 2);
-    assert.deepEqual(outcome.threads.map(row => row.threadId), [recipient.threadId, second.threadId]);
+    assert.deepEqual(outcome.threads.map(row => row.threadId), recipientIds);
     assert.ok(outcome.revision > before.outcome.revision);
     assert.doesNotMatch(JSON.stringify(outcome.threads), /z-sender|private/);
   });

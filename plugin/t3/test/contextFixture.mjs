@@ -8,7 +8,7 @@ import * as Layer from 'effect/Layer';
 import { remember } from '../src/impact.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
-import { fixtureHost } from './fixtureHost.mjs';
+import { currentFixtureHost, fixtureHost } from './fixtureHost.mjs';
 
 export const path = 'src/lib.rs';
 export const prompt = 'tracedecay recall ' + path;
@@ -17,7 +17,7 @@ export const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 export async function setupContext(t, at, { source, aliased = false } = {}) {
   const projectId = 'decisions';
-  const host = await fixtureHost(t, projectId);
+  const host = source ? await fixtureHost(t, projectId) : await currentFixtureHost(t, projectId);
   const { run, threadCreated, infrastructure, Sink, Runtime, Domain, principal, environmentId } = host;
   const scope = { environmentId, projectId, threadId: 'reader' };
   const author = { ...scope, threadId: 'author' };

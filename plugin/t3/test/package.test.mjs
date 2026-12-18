@@ -5,8 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { installDistribution } from '../distribution.mjs';
+import { pinnedUpgrade } from './pinnedInstall.mjs';
 import { packageRelease } from '../package.mjs';
 
+const dist = process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../dist');
 const previous = process.env.TD_PREVIOUS_DISTRIBUTION;
 
 async function checkInstalled(home, store, state, options = {}) {
@@ -15,8 +18,15 @@ async function checkInstalled(home, store, state, options = {}) {
   const output = await promisify(execFile)(process.execPath, ['--test', join(import.meta.dirname, 'installedHost.mjs')],
     { env, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
   assert.match(output.stdout, /T3 selects and activates/);
+  const timings = output.stdout.match(/installed-host (\{[^\n]+\})/);
+  if (timings) console.log(timings[1]);
   assert.doesNotMatch(output.stdout + output.stderr, /unexpected execution/);
 }
+
+test('pinned acquisition survives interruption, retries offline and rolls back',
+  { skip: !process.env.TD_CANDIDATE_DISTRIBUTION, timeout: 120000 }, async t => {
+    await pinnedUpgrade(t, checkInstalled);
+  });
 
 test('a decision and its original receipt survive a packaged upgrade and rollback',
   { skip: !previous, timeout: 240000 }, async t => {
@@ -26,7 +36,7 @@ test('a decision and its original receipt survive a packaged upgrade and rollbac
     const state = join(root, 'state');
     const old = JSON.parse(await readFile(resolve(previous, 'federation-artifacts.json'), 'utf8'));
     const destination = join(root, 'candidate');
-    const { release } = await packageRelease(process.env.T3_ROOT, destination);
+    const { release } = await packageRelease(process.env.T3_ROOT, destination, { dist });
     assert.equal(old.pluginId, release.pluginId);
     assert.ok(old.releaseId);
     assert.notEqual(old.releaseId, release.releaseId, 'The candidate must have its own immutable release ID.');
@@ -41,12 +51,15 @@ test('a decision and its original receipt survive a packaged upgrade and rollbac
 
 test('locked artifacts run offline, restart and reject an altered helper',
   { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
-    const resources = JSON.parse(await readFile(new URL('../dist/resources.json', import.meta.url), 'utf8'));
+    const resources = JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
     if (!resources.length) return t.skip('Requires the native worker.');
     const root = await mkdtemp(join(tmpdir(), 'tracedecay-distribution-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     const destination = join(root, 'release');
-    const { lock } = await packageRelease(process.env.T3_ROOT, destination);
+    const directory = join(root, 'source');
+    const { lock, companion } = await packageRelease(process.env.T3_ROOT, directory, { dist });
+    await installDistribution(process.env.T3_ROOT, destination, { directory, pin: companion.sha256 });
+    await rm(directory, { recursive: true });
     const store = join(destination, 'plugin-artifacts');
     const state = join(root, 'state');
     await checkInstalled(root, store, state);

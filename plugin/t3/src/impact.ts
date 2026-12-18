@@ -55,7 +55,10 @@ const checks = Schema.Union([
     observedAt: Schema.NullOr(Schema.Finite), detailObservedAt: Schema.NullOr(Schema.Finite),
     parts: Schema.Array(partCoverage),
     comparedToLocalCommit: Schema.Literals(['same', 'different', 'unknown']),
-    checksTargetCommit: Schema.Literal('unknown'),
+    // Only the checks reply's own commits; a detail head never stands in for them.
+    checksCommit: Schema.NullOr(Schema.String), checksBase: Schema.NullOr(Schema.String),
+    checksTargetCommit: Schema.Literals(['same', 'different', 'unknown']),
+    checksMatchHead: Schema.Literals(['same', 'different', 'unknown']),
     counts: Schema.Array(Schema.Struct({ status: PullRequestCheckStatus, count: Schema.Int })),
     attention: Schema.Array(Schema.Struct({ name: Schema.String, status: PullRequestCheckStatus })),
     approvals: Schema.NullOr(Schema.Int), activity: Schema.NullOr(activitySummary),

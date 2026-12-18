@@ -117,7 +117,9 @@ test('converts source and target, facts, forgotten proofs and the ordered summar
     sourceSha256: sha256(JSON.stringify(fixture())),
     priorRows: { facts: 2, history: 2, commands: 2, deliveries: 1, views: 1, summaries: 2 },
     omittedRows: { mutationAndOtherCommands: 1, searchReceipts: 1, deliveries: 1, views: 1 },
+    scrubbedContentDigests: 0,
     factMetadataRows: 2, historyActorDetails: 2, summaryMetadataRows: 2,
+    summaryIdentities: { current: 0, legacy: 0, opaque: 2 }, summaryAliases: [], divergentReferences: [],
   });
 });
 
@@ -206,7 +208,7 @@ test('bounds both the UTF-8 historical input and the serialized clean result', a
   const sample = JSON.stringify(raw);
   assert.equal((await convert(raw, {}, sample.padEnd(maxForkExportBytes))).review.counts.facts, 2);
   await assert.rejects(convert(raw, {}, sample.padEnd(maxForkExportBytes + 1)), { reason: 'oversized' });
-  raw.facts[1].content = 'keep'.repeat(17_000);
+  raw.facts[1].content = raw.history[0].content = 'keep'.repeat(17_000);
   await assert.rejects(convert(raw), { reason: 'oversized' });
 });
 
@@ -241,4 +243,35 @@ test('prepares a separate reviewed metadata-only retraction and rejects non-incr
   await assert.rejects(retract({ revision }), { reason: 'stale' });
   await assert.rejects(retract({ target: { ...target, projectId: 'foreign' } }), { reason: 'scope-mismatch' });
   await assert.rejects(retract({ json: 'prior content' }), { reason: 'invalid-binding' });
+});
+
+test('conversion and clean review both require a history start and the forgotten revision', async () => {
+  const raw = fixture();
+  const [baseline, forgotten] = raw.history;
+  const { json } = await convert(raw);
+  baseline.event = 'edited';
+  await assert.rejects(convert(raw), { reason: 'incomplete' });
+  baseline.event = 'baseline';
+  raw.history.splice(1, 0, { ...forgotten, sequence: 2, revision: 1, event: 'created' },
+    { ...forgotten, sequence: 3, revision: 2, event: 'feedback' });
+  await convert(raw);
+  forgotten.event = 'feedback';
+  await assert.rejects(convert(raw), { reason: 'incomplete' });
+  for (const [index, event] of [[0, 'edited'], [1, 'feedback']]) {
+    const clean = JSON.parse(json);
+    clean.payload.fork.history[index].event = event;
+    await assert.rejects(review(JSON.stringify(clean)), { reason: 'invalid-export' });
+  }
+  const migrated = fixture();
+  migrated.history[1].event = 'baseline';
+  await convert(migrated);
+});
+
+test('a new approval cannot certify changed historical text under an existing digest', async () => {
+  const raw = fixture();
+  raw.history[0].content_digest = sha256(raw.history[0].content);
+  const { json } = await convert(raw);
+  const clean = JSON.parse(json);
+  clean.payload.fork.history[0].content = 'Unverified change.';
+  await assert.rejects(review(JSON.stringify(clean)), { reason: 'invalid-export' });
 });

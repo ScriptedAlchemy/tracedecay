@@ -89,18 +89,24 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
     setBusy(true);
     setReview(undefined);
     setNotice(saved + 'Loading decision review…');
-    const unavailable = saved + 'Decision review is unavailable. Try refreshing.';
+    const unavailable = saved + 'Decision review is unavailable. Inspect the file again.';
     try {
       const result = await client.invoke(identity, readDecisionCuration, binding, { scope, signal });
       if (signal.aborted || !container.current?.open) return;
       if (result.ok && result.value.state === 'ready') {
+        const verified = new Set(result.value.feedback.map(item => item.decisionRevision));
+        if (!report.decisions.some(item => matches(item) && verified.has(item.revision)) ||
+            review?.feedback.some(item => !verified.has(item.decisionRevision))) {
+          invalidateInspection(saved + 'The review is out of date. Inspect the file again to review its decisions.');
+          return;
+        }
         setReview(result.value);
         setNotice(saved.trim());
       } else if (result.ok && result.value.state === 'stale') {
         invalidateInspection(saved + 'The review is out of date. Inspect the file again to review its decisions.');
-      } else setNotice(unavailable);
+      } else invalidateInspection(unavailable);
     } catch {
-      if (!signal.aborted && container.current?.open) setNotice(unavailable);
+      if (!signal.aborted && container.current?.open) invalidateInspection(unavailable);
     } finally {
       reading.current = null;
       setBusy(false);
@@ -164,7 +170,7 @@ export function Review({ report, scope, container, disabled, openFile, lockInspe
       {verified && current && canAssist && selected === 'unhelpful' && binding &&
         <ModelReview key={`${item.revision}:${current.feedbackRevision}`} scope={scope} note={item.note}
           target={{ ...binding, decisionRevision: item.revision, feedbackRevision: current.feedbackRevision }}
-          disabled={busy || disabled || !!pending} onLock={assist} />}
+          disabled={busy || disabled || !!pending} onLock={assist} invalidateInspection={invalidateInspection} />}
       {verified && <>
         {selected && <p>Current feedback · {verdicts.find(([value]) => value === selected)?.[1]}</p>}
         {canWrite && <div className="td-decision-feedback" role="group" aria-label={`Feedback for decision ${item.revision}`}>

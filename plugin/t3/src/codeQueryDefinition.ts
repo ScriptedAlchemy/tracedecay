@@ -2,17 +2,29 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
-import { ProjectCodeQuery, ProjectCodeQueryResult } from './core/projectCode.ts';
+import { projectCodeQuerySchema, ProjectCodeQueryResult } from './core/projectCode.ts';
 
-const strict = { onExcessProperty: 'error' } as const;
-const decodeQuery = Schema.decodeUnknownResult(ProjectCodeQuery, strict);
-type Query = typeof ProjectCodeQuery.Type;
+const repository = Schema.String.check(Schema.isBetweenLength(1, 512));
+const hosted = projectCodeQuerySchema({ repository: Schema.optionalKey(repository) });
+const decodeQuery = Schema.decodeUnknownResult(hosted, { onExcessProperty: 'error' });
+type Query = typeof hosted.Type;
 
 export const readCode = defineFeatureOperation({
   localId: 'code-query', version: '1', scope: 'thread', access: 'read',
-  // The host decoder normally drops excess keys. Refuse caller-supplied scope overrides.
+  // Validate the original selector checks as well as the host-only repository ID.
   input: Schema.declare((value): value is Query => Result.isSuccess(decodeQuery(value)), {
-    toCodecJson: () => Schema.link<Query>()(ProjectCodeQuery, SchemaTransformation.passthrough()),
+    toCodecJson: () => Schema.link<Query>()(hosted, SchemaTransformation.passthrough()),
   }),
   output: ProjectCodeQueryResult, error: Schema.Never,
+});
+
+export const readRepositories = defineFeatureOperation({
+  localId: 'code-repositories', version: '1', scope: 'thread', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Schema.Struct({
+    repositories: Schema.Array(Schema.Struct({ id: repository, name: Schema.String.check(Schema.isMaxLength(256)) }))
+      .check(Schema.isMaxLength(64)),
+    partial: Schema.Boolean,
+  }),
+  error: Schema.Never,
 });

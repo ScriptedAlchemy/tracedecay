@@ -1,7 +1,9 @@
 import { PLUGIN_OPERATION_MAX_BYTES, PluginOperationScope, ThreadId } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
-import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import {
+  FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage,
+} from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Clock from 'effect/Clock';
@@ -11,13 +13,17 @@ import { Decision, decisions } from './impact.ts';
 import { decisionKey, prefix } from './impactHost.ts';
 import { decisionCandidates, queryTokens } from './recall/rank.ts';
 
-const maxScan = 64;
+const pageSize = 64;
+const maxPages = 16;
+const maxScan = pageSize * maxPages;
+const maxRanked = 128;
 const maxResults = 16;
 const maxBatch = 32;
 const encoder = new TextEncoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const request = Schema.Struct({
   path: Schema.optionalKey(Decision.fields.path),
+  revision: Schema.optionalKey(Decision.fields.revision.check(Schema.isGreaterThan(0))),
   query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096), Schema.makeFilter(value => {
     const count = queryTokens(value).length;
     return count > 0 && count <= 64 && encoder.encode(value).length <= 4096;
@@ -67,8 +73,12 @@ const rank = Effect.fn('TraceDecay.rankDecisions')(function* (
   const { queryProjectWorker } = yield* FeatureInvocation;
   if (!queryProjectWorker) return;
   const tokens = queryTokens(query);
-  const matches = decisionCandidates(tokens, items);
-  if (!matches) return;
+  const found = decisionCandidates(tokens, items);
+  if (!found) return;
+  // Bound native work: rank the strongest lexical matches and report the rest as uncovered.
+  const matches = found.length <= maxRanked ? found : [...found]
+    .sort((a, b) => b.candidate.fts - a.candidate.fts || b.decision.revision - a.decision.revision)
+    .slice(0, maxRanked);
   const now = yield* Clock.currentTimeMillis;
   const fixed = bytes({
     id: Number.MAX_SAFE_INTEGER, worktreePath, input: { memoryRank: { query, tokens, now, candidates: [] } },
@@ -94,7 +104,7 @@ const rank = Effect.fn('TraceDecay.rankDecisions')(function* (
     start = end;
   }
   results.sort((a, b) => b.scoreMillionths - a.scoreMillionths || b.revision - a.revision);
-  return { mode: 'ranked', decisions: results } as const;
+  return { mode: 'ranked', decisions: results, complete: matches.length === found.length } as const;
 }, Effect.catch(() => Effect.succeed(undefined)));
 
 const sameScope = Schema.toEquivalence(PluginOperationScope);
@@ -106,9 +116,43 @@ function active(workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const decodeDecision = Schema.decodeUnknownEffect(saved, { onExcessProperty: 'error' });
 const validRevision = Schema.is(Decision.fields.revision);
+const conflict = () => new FeatureProjectStorageError({ reason: 'conflict' });
+
+// Every page belongs to the first page's collection revision; the host refuses a cursor from an older one.
+const scan = Effect.fn('TraceDecay.scanDecisions')(function* (path: string | undefined, revision: number | undefined) {
+  const storage = yield* FeatureProjectStorage;
+  const items: (typeof saved.Type)[] = [];
+  const revisions = new Set<number>();
+  let cursor: FeatureProjectStoragePage['nextCursor'];
+  let scanned = 0;
+  for (let pages = 0; pages < maxPages; pages++) {
+    const page: FeatureProjectStoragePage = yield* storage.list(decisions.localId, {
+      limit: pageSize, ...(path && { prefix: prefix(path) }), ...(cursor && { cursor }),
+    });
+    if (!validRevision(page.revision) || page.records.length > pageSize) return yield* invalid();
+    if (cursor && page.revision !== cursor.revision) return yield* conflict();
+    for (const record of page.records) {
+      const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
+      if (record.schemaVersion !== decisions.schemaVersion || (path !== undefined && path !== item.path) ||
+        item.revision < 1 || item.revision > page.revision || revisions.has(item.revision) ||
+        record.key !== decisionKey(item.path, item.revision))
+        return yield* invalid();
+      revisions.add(item.revision);
+      if (revision === undefined || item.revision === revision) items.push(item);
+    }
+    scanned += page.records.length;
+    // Revisions are unique, so a reopened revision needs no further pages.
+    if (page.complete || (revision !== undefined && items.length))
+      return { revision: page.revision, items, scanned, complete: true };
+    if (!page.nextCursor || !page.records.length || page.nextCursor.revision !== page.revision ||
+      page.nextCursor.afterKey === cursor?.afterKey) return yield* invalid();
+    cursor = page.nextCursor;
+  }
+  return { revision: cursor!.revision, items, scanned, complete: false };
+});
 
 export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn('TraceDecay.decisionSearch')(
-  function* ({ path, query, limit = 8 }) {
+  function* ({ path, query, revision, limit = 8 }) {
     const { scope } = yield* FeatureInvocation;
     const service = yield* FeatureServiceInvocation;
     const evidence = yield* FeatureEvidence;
@@ -117,31 +161,24 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
     const storage = yield* FeatureProjectStorage;
-    const page = yield* storage.list(decisions.localId, { limit: maxScan, ...(path && { prefix: prefix(path) }) });
-    if (!validRevision(page.revision) || page.records.length > maxScan) return yield* invalid();
-    const items: (typeof saved.Type)[] = [];
-    const revisions = new Set<number>();
-    for (const record of page.records) {
-      const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
-      if (record.schemaVersion !== decisions.schemaVersion || (path !== undefined && path !== item.path) ||
-        item.revision < 1 || item.revision > page.revision || revisions.has(item.revision) ||
-        record.key !== decisionKey(item.path, item.revision))
-        return yield* invalid();
-      revisions.add(item.revision);
-      items.push(item);
-    }
+    const page = yield* scan(path, revision);
+    const items = page.items;
     const results = query === undefined ? {
-      mode: 'list' as const,
+      mode: 'list' as const, complete: true,
       decisions: items.sort((a, b) => b.revision - a.revision).map(item => ({ ...item, source: 'unavailable' as const })),
     } : yield* rank(query, items, before.worktreePath);
+    // Ranking yields to the native worker; a retraction meanwhile must not reach the caller.
+    const current = yield* storage.list(decisions.localId, { limit: 1, ...(path && { prefix: prefix(path) }) });
+    if (current.revision !== page.revision) return yield* conflict();
     const after = yield* evidence.readWorkspace;
     if (!active(after, scope) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
       before.revision !== after.revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
 
     if (!results) return { state: 'unavailable', mode: 'ranked' } as const;
+    const { complete, ...found } = results;
     const response = {
-      state: 'ready', projectRevision: page.revision, scanned: items.length,
-      coverage: 'complete', more: false, ...results,
+      state: 'ready', projectRevision: page.revision, scanned: page.scanned,
+      coverage: 'complete', more: false, ...found,
     } as const;
     const count = response.decisions.length;
     if (count > limit) response.decisions.length = limit;
@@ -149,7 +186,7 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
       if (response.decisions.length <= 1) return yield* invalid();
       response.decisions.pop();
     }
-    return page.complete && response.decisions.length === count ? response :
+    return page.complete && complete && response.decisions.length === count ? response :
       { ...response, coverage: 'partial', more: true } as const;
   },
 ));

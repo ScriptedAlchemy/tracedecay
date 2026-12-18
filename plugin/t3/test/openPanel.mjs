@@ -5,7 +5,7 @@ import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
 
-export async function openPanel(t) {
+export async function openPanel(t, remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'), options = {}) {
   const web = resolve(process.env.T3_ROOT, 'apps/web');
   const require = createRequire(join(web, 'package.json'));
   const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
@@ -13,6 +13,37 @@ export async function openPanel(t) {
   const root = await mkdtemp(join(tmpdir(), 'td-curation-web-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
+  const presence = options.presence === true;
+  const presenceImports = presence ? `
+    import * as presenceHooks from ${JSON.stringify(join(web, 'src/components/plugins/useOperatorPresence.ts'))};
+    import { HiddenThreadContext } from ${JSON.stringify(join(web, 'src/components/chat/backgroundThread.ts'))};
+    import { scopedThreadKey, scopeThreadRef } from '@t3tools/client-runtime/environment';
+  ` : '';
+  const presenceMounts = presence ? `
+    window.addPresenceColumn = (scope) => {
+      const column = document.createElement('section');
+      column.dataset.chatThreadKey = scopedThreadKey(scopeThreadRef(scope.environmentId, scope.threadId));
+      column.dataset.chatProjectId = scope.projectId;
+      column.innerHTML = '<form data-chat-composer-form><input data-testid="composer-editor" aria-label="' + scope.projectId + '"></form>';
+      document.body.prepend(column);
+    };
+    // The pinned host returns signals directly. Newer hosts expose a snapshot.
+    const usePresence = Reflect.get(presenceHooks, 'useOperatorPresenceSnapshot')
+      ?? Reflect.get(presenceHooks, 'useOperatorPresence');
+    function InstrumentedPanel({ Panel, props, generation, hidden }) {
+      const { environmentId, threadId, projectId } = props.scope;
+      const signals = usePresence(window, scopeThreadRef(environmentId, threadId), projectId, generation);
+      const state = 'value' in signals ? signals.value : signals.operatorPresence;
+      return createElement(Panel, { ...props, ...(state ? { operatorPresence: state } : {}) });
+    }
+    window.mountPresence = async (client, props, kind = 'workspace.panel', generation = 'first', hidden = false) => {
+      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
+      const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
+      root.render(createElement(FeatureClientProvider, { client },
+        createElement(HiddenThreadContext.Provider, { value: hidden },
+          createElement(InstrumentedPanel, { Panel: Component, props, generation, hidden }))));
+    };
+  ` : '';
   const entry = join(root, 'host.mjs');
   await writeFile(entry, `
     import { createInstance } from '@module-federation/runtime';
@@ -21,10 +52,12 @@ export async function openPanel(t) {
     import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
     import { createElement } from 'react';
     import { createRoot } from 'react-dom/client';
+    ${presenceImports}
     ${featureClientShareKeys.map((key, i) => `import * as m${i} from "${key}";`).join('\n')}
     createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
       shared: makeFeatureHostShares({${featureClientShareKeys.map((key, i) => `"${key}":m${i}`).join(',')}}) });
     const root = createRoot(document.getElementById('root'));
+    ${presenceMounts}
     window.mount = async (client, props, kind = 'workspace.panel') => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
@@ -37,6 +70,7 @@ export async function openPanel(t) {
     cwd: root,
     rsbuildConfig: {
       source: { entry: { host: entry } },
+      ...(presence ? { resolve: { alias: { '~': join(web, 'src') } } } : {}),
       output: { assetPrefix: '/', distPath: { root: host } },
     },
   });
@@ -49,7 +83,6 @@ export async function openPanel(t) {
   const page = await browser.newPage({ viewport: { width: 460, height: 840 } });
   page.setDefaultTimeout(8000);
   const origin = 'http://127.0.0.1:41273';
-  const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web');
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();

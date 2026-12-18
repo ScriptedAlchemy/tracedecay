@@ -2,6 +2,7 @@ import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { navigationResult, type SourceActions } from './sourceNavigation.ts';
 import { Review } from './curation/Review.tsx';
 import { Retraction } from './Retraction.tsx';
 import { decisionDomain, readImpact, remember } from './impact.ts';
@@ -19,7 +20,7 @@ const status = {
   missing: 'The source is missing, excluded or outside the supported file limits.',
   unindexed: 'This file could not be indexed.',
 };
-type OpenFile = (path: string, line?: number) => void;
+type OpenFile = (path: string, line?: number, sha256?: string) => void;
 
 function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
   const { coverage } = analysis;
@@ -39,7 +40,7 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
           ? <p>Test attribution exceeded its work budget.</p>
           : entries.length === 0 ? <p>No candidates in this snapshot.</p>
           : <ul>{entries.map(row => <li key={JSON.stringify(row)}>
-            <button type="button" className="td-impact-entry" onClick={() => open(row.path, row.line)}>
+            <button type="button" className="td-impact-entry" onClick={() => open(row.path, row.line, row.sha256)}>
               {row.name} <code>{row.path}:{row.line}</code>
             </button>
           </li>)}</ul>}
@@ -78,12 +79,42 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const analysis = report?.analysis;
   const canSave = client.commandAvailability(identity, decisionDomain.localId, remember, scope).available;
 
-  function open(path: string, line?: number) {
-    const result = actions.openResource({
-      kind: 'file', environmentId: scope.environmentId, threadId: scope.threadId,
-      path, ...(line !== undefined && { line }),
-    });
-    if (result.status !== 'completed') setMessage('This file is unavailable in the current conversation.');
+  const [changed, setChanged] = useState<{ analysis: Ready; path: string }>();
+  const stale = changed?.analysis === analysis ? changed : undefined;
+  const latestJump = useRef(0);
+  async function open(path: string, line?: number, sha256?: string, current = false) {
+    if (analysis?.state !== 'ready') return;
+    const jump = ++latestJump.current;
+    const { openSource } = actions as SourceActions;
+    const digest = sha256 ?? (path === analysis.path ? analysis.digest : undefined);
+    try {
+      if (openSource) {
+        const result = await openSource({
+          kind: 'workspace', ...scope, checkoutDigest: analysis.worktree, path,
+          ...(!current && digest && { sha256: digest, ...(line !== undefined && { line }) }),
+        });
+        if (jump !== latestJump.current) return;
+        if (result.status === 'completed') return;
+        if (result.status === 'failed') {
+          setMessage('T3 could not open this file.');
+          return;
+        }
+        if (result.reason === 'source-changed') {
+          setChanged({ analysis, path });
+          return;
+        }
+        setMessage(`T3 could not open this file (${result.reason}).`);
+        return;
+      }
+      // A legacy viewer cannot attest to the line in the inspected snapshot.
+      const result = await navigationResult(actions.openResource({
+        kind: 'file', environmentId: scope.environmentId, threadId: scope.threadId, path,
+      }));
+      if (result.status === 'completed') return;
+    } catch {
+      // Leave the report visible so the operator can retry.
+    }
+    if (jump === latestJump.current) setMessage('This file is unavailable in the current conversation.');
   }
 
   useImperativeHandle(inspectFile, () => (file) => {
@@ -111,6 +142,8 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     if (!container.current?.open || active.current || pending || feedbackLocked) return;
     const controller = new AbortController();
     active.current = controller;
+    latestJump.current++;
+    setChanged(undefined);
     setBusy('read');
     setReport(undefined);
     setMessage('Inspecting the current worktree…');
@@ -203,13 +236,24 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
       {busy === 'read' && <button type="button" onClick={() => { active.current?.abort(); setMessage('Cancelled.'); }}>Cancel</button>}
     </form>
     {message && <p role="status">{message}</p>}
-    {analysis && (analysis.state === 'ready' ? <Candidates analysis={analysis} open={open} /> : <p>{status[analysis.state]}</p>)}
+    {stale && <p role="status">
+      The source changed since inspection. Inspect again for current results.{' '}
+      <button type="button" onClick={() => void open(stale.path, undefined, undefined, true)}>
+        Open current file without a line
+      </button>
+    </p>}
+    {analysis && (analysis.state === 'ready'
+      ? !stale && <Candidates analysis={analysis} open={open} />
+      : <p>{status[analysis.state]}</p>)}
     {checks && <section>
       <strong>Linked pull request checks</strong>
       {checks.state === 'observed' ? <>
         <p>{checks.linkKey.repository} #{checks.linkKey.number} · {checks.pullRequestState} · {checks.parts.find(part => part.part === 'checks')?.state === 'observed' ? checks.counts.map(c => c.count + ' ' + c.status).join(' · ') || 'No checks reported' : 'Checks unavailable'}</p>
         <p>Pull request head <code>{checks.headSha ?? 'Unknown'}</code>{checks.headRef && <> on <code>{checks.headRef}</code></>}{checks.baseRef && <> · base <code>{checks.baseRef}</code></>} · Compared with the local commit {checks.comparedToLocalCommit}</p>
-        <p>Checks observed {checks.observedAt !== null ? new Date(checks.observedAt).toLocaleString() : 'time unavailable'} · Detail observed {checks.detailObservedAt !== null ? new Date(checks.detailObservedAt).toLocaleString() : 'time unavailable'} · The host does not say which commit the checks ran on.</p>
+        <p>Checks observed {checks.observedAt !== null ? new Date(checks.observedAt).toLocaleString() : 'time unavailable'} · Detail observed {checks.detailObservedAt !== null ? new Date(checks.detailObservedAt).toLocaleString() : 'time unavailable'}</p>
+        {checks.checksCommit === null
+          ? <p>The host does not say which commit the checks ran on.</p>
+          : <p>Checks ran on <code>{checks.checksCommit}</code>{checks.checksBase === null ? ' · base commit not reported' : <> · base <code>{checks.checksBase}</code> when observed</>}{checks.checksMatchHead === 'different' ? ' · not the current pull request head' : checks.checksMatchHead === 'unknown' ? ' · pull request head unknown' : ''} · Compared with the local commit {checks.checksTargetCommit}</p>}
         {checks.activity && <p>Activity · {checks.activity.commentsShown} of {checks.activity.commentCount} comments shown{checks.activity.commentsTruncated && ' · comments truncated'}{checks.activity.reviewThreadsTruncated === null ? ' · review thread coverage not reported' : checks.activity.reviewThreadsTruncated && ' · review threads truncated'} · {checks.activity.commitCount} commits listed</p>}
         <small>{checks.parts.map(part => part.part + ' ' + part.state + (part.part === 'activity' && part.observedAt !== null ? ' ' + new Date(part.observedAt).toLocaleString() : '')).join(' · ')} · {checks.incomplete ? 'Incomplete results' : 'Partial coverage'}. Uncommitted edits are outside this comparison.</small>
       </> : <p>Checks {checks.state}</p>}

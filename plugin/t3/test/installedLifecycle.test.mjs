@@ -40,7 +40,9 @@ function observeNative(file, leases) {
   const { appendFileSync, readdirSync } = require('node:fs');
   const Module = require('node:module');
   const original = Module._extensions['.node'];
-  const log = (kind, fields) => appendFileSync(file, JSON.stringify({ kind, pid: process.pid, ...fields }) + '\n');
+  const log = (kind, fields) => appendFileSync(file, JSON.stringify({
+    kind, pid: process.pid, elapsedMs: performance.now(), ...fields,
+  }) + '\n');
   Module._extensions['.node'] = function (module, filename) {
     original(module, filename);
     const methods = module.exports.CodeEngine?.prototype;
@@ -127,7 +129,7 @@ test('disable and reload during installed native indexing preserves durable know
   const large = edited + 'export function nativeLifecycleProbe() {}\n' +
     Array.from({ length: 5800 }, (_, i) => 'export function fn' + i + '(value: number) { return value + ' + i + '; }\n').join('');
 
-  const { pending, previous, generation, started, before } = await host.run(Effect.gen(function* () {
+  const { pending, previous, generation, started, before, finalizingAt } = await host.run(Effect.gen(function* () {
     const previous = yield* host.Runtime.FeatureRuntime;
     const workers = yield* host.Workers.FeatureProjectWorkers;
     assert.equal(previous.catalog[0].available, true);
@@ -152,8 +154,9 @@ test('disable and reload during installed native indexing preserves durable know
       Fiber.join(pending).pipe(Effect.flatMap(exit => Effect.die(new Error('Native index did not start', { cause: exit })))),
     );
     assert.equal(pending.pollUnsafe(), undefined);
-    return { pending, previous, generation: entry.generation, started, before };
+    return { pending, previous, generation: entry.generation, started, before, finalizingAt: performance.now() };
   }));
+  const hostFinalizationMs = performance.now() - finalizingAt;
 
   assert.equal(started.overlapRejected, true);
   assert.deepEqual(await readdir(leases), []);
@@ -167,6 +170,13 @@ test('disable and reload during installed native indexing preserves durable know
   assert.equal(result._tag, 'Failure');
   assert.ok(result.cause.reasons.some(reason => reason.error?.code === 'unavailable'), String(result.cause));
   console.log('native cancel', JSON.stringify(original));
+  if (process.env.TD_PARITY_BENCH === '1') {
+    const [start, cancel, close, end] = original;
+    t.diagnostic('lifecycle timings ' + JSON.stringify({ hostFinalizationMs,
+      startToCancelMs: cancel.elapsedMs - start.elapsedMs,
+      cancelToCloseMs: close.elapsedMs - cancel.elapsedMs,
+      cancelToNativeRejectionMs: end.elapsedMs - cancel.elapsedMs }));
+  }
 
   await host.run(Effect.gen(function* () {
     const disabled = yield* host.Runtime.FeatureRuntime;

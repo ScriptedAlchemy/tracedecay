@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Run at the TraceDecay root with a built native remote and a fresh output path.
+set -euo pipefail
+: "${T3_ROOT:?Set T3_ROOT to the pinned host checkout}"
+: "${GITHUB_SHA:?Set GITHUB_SHA to the TraceDecay build revision}"
+: "${T3_PIN_SHA:?Set T3_PIN_SHA to the T3 build revision}"
+[[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $T3_PIN_SHA =~ ^[0-9a-f]{40}$ ]]
+mkdir "$1"
+out=$(cd "$1" && pwd)
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir "$stage/package"
+seed="$stage/seed"
+node plugin/t3/package.mjs "$T3_ROOT" "$seed" --target darwin-arm64
+pin=$(shasum -a 256 "$seed/federation-artifacts.json" | cut -d' ' -f1)
+node plugin/t3/qualification.mjs smoke "$seed" "$pin" > "$out/node-receipt.json"
+node plugin/t3/qualification.mjs check "$seed" "$pin" --require node "$out/node-receipt.json"
+cat > "$stage/package/package.json" <<JSON
+{
+  "name": "@tracedecay/t3-darwin-arm64",
+  "version": "0.0.0-pr.$GITHUB_SHA",
+  "os": ["darwin"],
+  "cpu": ["arm64"],
+  "license": "MIT",
+  "repository": "https://github.com/ScriptedAlchemy/tracedecay",
+  "gitHead": "$GITHUB_SHA",
+  "t3Host": "$T3_PIN_SHA"
+}
+JSON
+# The installer recreates the selected web tree and lock from the verified inventory.
+mkdir "$stage/package/store"
+mv "$seed/federation-artifacts.json" "$seed/plugin-artifacts" "$stage/package/store/"
+name="tracedecay-t3-darwin-arm64-$GITHUB_SHA.tgz"
+COPYFILE_DISABLE=1 tar -czf "$out/$name" -C "$stage" package
+npm install --prefix "$stage/consumer" --offline --ignore-scripts --no-audit --no-fund "$out/$name"
+TD_CANARY_ARCHIVE="$out/$name" TD_CANDIDATE_SHA256="$pin" T3_ROOT="$T3_ROOT" \
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/canary.test.mjs
+installed="$stage/consumer/node_modules/@tracedecay/t3-darwin-arm64/store"
+node plugin/t3/distribution.mjs install "$T3_ROOT" "$stage/verified" "$pin" "$installed"
+cmp "$stage/verified/plugin-artifacts/lock.json" "$installed/plugin-artifacts/lock.json"
+store="$stage/verified/plugin-artifacts"
+TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedHost.mjs \
+    plugin/t3/test/installedCheckouts.test.mjs plugin/t3/test/installedLifecycle.test.mjs \
+    plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/portableParity.test.mjs \
+    plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/finalization.test.mjs
+# Mount the installed web tree, not dist/web, so a missing manifest or chunk fails here.
+web=$(node -e 'const s = require(process.argv[1]); const [{ release }] = JSON.parse(s.environment.T3CODE_FEATURE_PLUGINS).plugins
+  console.log(require("node:path").dirname(release.artifacts.web.entry))' "$stage/verified/plugin-artifacts/selection.json")
+test -s "$stage/verified/public$web/mf-manifest.json"
+T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$store/selection.json" \
+  TRACEDECAY_WEB_DIST="$stage/verified/public$web" bash .github/tools/remote-canary/node-test.sh \
+  plugin/t3/test/panel.test.mjs plugin/t3/test/panelOperatorPresence.test.mjs plugin/t3/test/panelSelection.test.mjs plugin/t3/test/panelDecisionResult.test.mjs \
+  plugin/t3/test/installedJourney.test.mjs plugin/t3/test/installedWorld.test.mjs
+(cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
+printf '%s\n' "$pin" > "$out/manifest.sha256"
+printf 'TraceDecay %s\nT3 %s\nManifest SHA-256 %s\n' "$GITHUB_SHA" "$T3_PIN_SHA" "$pin"

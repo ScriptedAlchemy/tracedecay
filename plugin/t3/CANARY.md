@@ -1,0 +1,56 @@
+# Try a TraceDecay remote without a beta release
+
+The **TraceDecay T3 remotes** workflow builds a macOS arm64 companion for the exact revision named in the run summary. On a pull request this is GitHub’s test merge. The archive contains the web and Node remotes and the native worker inventory. It has no installation scripts. It does not replace the TraceDecay CLI.
+
+Download the artifact named `tracedecay-t3-darwin-arm64-<revision>` from the run. Unzip it into a new directory and compare the archive and manifest hashes with the workflow summary. Use the T3 checkout and TraceDecay revision from that same run. Prepare the dependencies in [the build guide](README.md#build-and-check-a-development-release) first.
+
+Run from the TraceDecay root with `DOWNLOAD` set to the unzipped directory, `T3_ROOT` pointing to the pinned host and `PIN` set to the manifest SHA-256 from the run summary.
+
+```sh
+(cd "$DOWNLOAD" && shasum -a 256 -c SHA256SUMS)
+trial=$(mktemp -d)
+npm install --prefix "$trial" --offline --ignore-scripts --no-audit --no-fund "$DOWNLOAD"/*.tgz
+node plugin/t3/build.mjs "$T3_ROOT" --prepare
+node plugin/t3/distribution.mjs install "$T3_ROOT" "$trial/verified" "$PIN" \
+  "$trial/node_modules/@tracedecay/t3-darwin-arm64/store"
+T3_ROOT="$T3_ROOT" TD_INSTALLED_TEST_STATE="$trial/state" \
+  T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \
+  node --test plugin/t3/test/installedHost.mjs
+```
+
+The test creates a disposable project, activates the installed plugin and requests symbols and impact. Keep the trial directory separate from existing profiles. A successful run qualifies this archive for that test only.
+
+## Building with a separate feature SDK
+
+If the host maintainer supplies a [portable SDK archive](DISTRIBUTION.md#portable-feature-sdk),
+verify its digest and extract it with tar. Use the extracted `package` directory
+for the build and package commands. The installed host tests still need
+`T3_ROOT`. The SDK and the native companion have separate digests.
+
+## Rehearse the canary locally
+
+`plugin/t3/test/canary.test.mjs` repeats the archive's offline npm and pinned install with no Node, npm or inherited configuration on `PATH`. It then checks what the workflow does not: two concurrent projects sharing one read-only stage and verified install, refusal of the package on another OS, a loopback web-only client that receives the inventoried web files and none of the server files, refused truncated, damaged, re-pinned, mixed and interrupted installs that leave the previous release working, reclaimed staging, and an upgrade and rollback. Set `TD_CANARY_ARCHIVE` to the downloaded `.tgz`, or set `TD_CANDIDATE_DISTRIBUTION` to pack a local single-target distribution the same way. The previous release is optional. A different OS is simulated on one machine, so this does not qualify another target.
+
+```sh
+T3_ROOT="$T3_ROOT" TD_CANARY_ARCHIVE="$(ls "$DOWNLOAD"/*.tgz)" TD_CANDIDATE_SHA256="$PIN" \
+  TD_PREVIOUS_DISTRIBUTION="$PREVIOUS" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/canary.test.mjs
+```
+
+## Optional preview URL
+
+With the pkg.pr.new GitHub App installed for this repository and the repository variable `TD_PKG_PR_NEW=true`, non-draft same-repository pull requests also upload the tested tarball and include the URL in the run summary. The package publisher is locked under `.github/tools/remote-canary`. The default artifact path works independently of that service. No beta tag, npm publication or PR comment is required.
+
+To use the URL instead of downloading the workflow artifact, download the tarball into an empty directory. Compare its SHA-256 with the run summary before installing. Use the manifest pin from that same run. A moving PR URL may already refer to a newer archive.
+
+## Check summary rollback
+
+Use a separate, verified installation that still reads version 1 of the summaries collection. Set `TRACEDECAY_TEST_PRIOR_SUMMARY_STORE` to its `plugin-artifacts` directory. Use the current installation from the trial above for the new reader. With `T3_ROOT` set, run the following from the TraceDecay root.
+
+```sh
+T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \
+  TRACEDECAY_TEST_PRIOR_SUMMARY_STORE="${TRACEDECAY_TEST_PRIOR_SUMMARY_STORE:?Set the prior reader store}" \
+  node --test --test-name-pattern='installed reader downgrade' plugin/t3/test/finalization.test.mjs
+```
+
+The test writes synthetic summaries, opens the same temporary database with the older reader in a separate process, then checks that the current reader retains citations, usage and uncertain delivery. The candidate and prior reader use separate artifact selections.

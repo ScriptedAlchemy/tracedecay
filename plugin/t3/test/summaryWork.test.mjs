@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as Schema from 'effect/Schema';
+import { SummaryWork } from '../src/lcm/hostedDefinition.ts';
+import { citationKey, digest } from '../src/lcm/hostedEvidence.ts';
+import { revalidateSummarySources, selectSummarySources } from '../src/lcm/hostedSelection.ts';
+import { workLedger } from '../src/lcm/hostedWork.ts';
+
+const run = { id: 'run', threadId: 'thread' };
+const header = (type, change = {}) => ({
+  id: 'item', threadId: run.threadId, runId: run.id, parentItemId: null, status: 'completed', type, ...change,
+});
+
+test('the ledger counts settled work by kind and outcome and leaves the host checkpoint out', () => {
+  const ledger = workLedger(run);
+  assert.deepEqual(ledger.result(), {});
+  for (const [type, status] of [
+    ['command_execution', 'completed'], ['command_execution', 'failed'], ['file_change', 'completed'],
+    ['file_search', 'completed'], ['web_search', 'failed'], ['dynamic_tool', 'completed'],
+    ['reasoning', 'completed'], ['todo_list', 'completed'],
+  ]) assert.equal(ledger.item(header(type, { status }), 'item'), true, type);
+  // The checkpoint is the host's record of the run, so the caller does not count it as an item.
+  assert.equal(ledger.item(header('checkpoint'), 'item'), false);
+  ledger.progress();
+  const work = ledger.result();
+  assert.deepEqual(work, {
+    commands: { completed: 1, failed: 1 }, edits: { completed: 1 }, fileSearches: { completed: 1 },
+    webSearches: { failed: 1 }, otherTools: { completed: 1 },
+    withheld: { reasoning: 1, taskLists: 1, progressMessages: 1 },
+  });
+  assert.equal(Schema.is(SummaryWork)(work), true);
+});
+
+test('the ledger takes no field from an item beyond its kind and outcome', () => {
+  const ledger = workLedger(run);
+  ledger.item(header('command_execution', {
+    title: 'PRIVATE title', input: 'PRIVATE input', output: 'PRIVATE output', toolName: 'PRIVATE tool', fileName: 'private.ts',
+  }), 'item');
+  assert.equal(JSON.stringify(ledger.result()), '{"commands":{"completed":1}}');
+});
+
+test('one item outside the supported boundary withholds the whole ledger', async t => {
+  const cases = {
+    'not an object': 'command_execution',
+    'no header fields': { type: 'command_execution' },
+    'row and record disagree on the id': header('command_execution', { id: 'other' }),
+    'another run': header('command_execution', { runId: 'other' }),
+    'no run': header('command_execution', { runId: null }),
+    'another thread': header('command_execution', { threadId: 'other' }),
+    'nested under another item': header('command_execution', { parentItemId: 'parent' }),
+    'nesting unknown': (({ parentItemId: _unknown, ...rest }) => rest)(header('command_execution')),
+    'collapsed range': header('command_execution', { deferredWork: { cursor: 'c', itemCount: 2, lastOrdinal: 3 } }),
+    'declined tool': header('command_execution', { toolNonExecutionKind: 'declined' }),
+    'failed reasoning': header('reasoning', { status: 'failed' }),
+    'failed task list': header('todo_list', { status: 'failed' }),
+    'failed checkpoint': header('checkpoint', { status: 'failed' }),
+    'subagent': header('subagent'),
+    'approval request': header('approval_request'),
+    'compaction': header('compaction'),
+    'unknown kind': header('future_kind'),
+    ...Object.fromEntries(['idle', 'pending', 'running', 'waiting', 'cancelled', 'interrupted'].map(status =>
+      [status + ' tool', header('dynamic_tool', { status })])),
+  };
+  for (const [name, value] of Object.entries(cases)) {
+    await t.test(name, () => {
+      const ledger = workLedger(run);
+      ledger.item(header('command_execution'), 'item');
+      // An item the ledger cannot place still counts toward the summary's coverage.
+      assert.equal(ledger.item(value, 'item'), true);
+      ledger.item(header('file_change'), 'item');
+      assert.equal(ledger.result(), null);
+    });
+  }
+  const refused = workLedger(run);
+  refused.refuse();
+  assert.equal(refused.result(), null);
+});
+
+function source(ordinal, role, text) {
+  const fields = {
+    messageId: 'message-' + ordinal, itemId: 'item-' + ordinal, runId: run.id, nodeId: null, ordinal, role,
+    provenance: role === 'assistant' ? 'provider' : role === 'agent' ? 'delegated-mcp' : 'web',
+    ...(role === 'agent' && { senderThreadId: 'parent' }), digest: digest(text), start: 0, end: text.length,
+  };
+  return { citation: { key: citationKey(fields), ...fields }, text };
+}
+const work = { commands: { completed: 2 }, withheld: { reasoning: 1 } };
+const evidence = (change = {}) => ({
+  sources: [source(1, 'user', 'Question'), source(2, 'assistant', 'Answer')],
+  excludedMessages: 0, otherItems: 3, work, ...change,
+});
+function verify(current, budget = 65_536, legacy = false) {
+  const selected = selectSummarySources(current, budget);
+  assert.ok(selected);
+  return revalidateSummarySources(current, selected.sources.map(({ citation }) => citation), legacy ? undefined : selected.coverage);
+}
+
+test('a verified publication offers the ledger only when every message is whole and the user is direct', () => {
+  assert.deepEqual(verify(evidence()).handoff, work);
+  assert.deepEqual(verify(evidence({ otherItems: 0, work: {} })).handoff, {});
+  assert.equal(verify(evidence({ work: null })).handoff, null);
+  // Commentary is counted with the work that is withheld. It does not make the messages partial.
+  assert.deepEqual(verify(evidence({ excludedMessages: 2 })).handoff, work);
+
+  const long = evidence({ sources: [source(1, 'user', 'Question'),
+    ...Array.from({ length: 13 }, (_, index) => source(index + 2, 'assistant', 'Answer ' + index))] });
+  const omitted = verify(long);
+  assert.ok(omitted.sources.length < long.sources.length);
+  assert.equal(omitted.handoff, null);
+
+  const clipped = verify(evidence({ sources: [source(1, 'user', 'Question '.repeat(400)), source(2, 'assistant', 'Answer')] }), 600);
+  assert.ok(clipped.sources[0].text.length < 3_600);
+  assert.equal(clipped.handoff, null);
+
+  const delegated = verify(evidence({ sources: [source(1, 'agent', 'Investigate'), source(2, 'assistant', 'Answer')] }));
+  assert.equal(delegated.handoff, null);
+});
+
+test('a publication from before coverage was recorded keeps its rule of no other item', () => {
+  assert.equal(verify(evidence(), 65_536, true).handoff, null);
+  assert.deepEqual(verify(evidence({ otherItems: 0, work: {} }), 65_536, true).handoff, {});
+  // Such a publication could not be read at all once a message was excluded.
+  assert.equal(verify(evidence({ otherItems: 0, excludedMessages: 1, work: { withheld: { progressMessages: 1 } } }), 65_536, true), null);
+});
+
+test('a changed count of excluded messages or other items retires the publication', () => {
+  const current = evidence();
+  const { sources, coverage } = selectSummarySources(current, 65_536);
+  const citations = sources.map(({ citation }) => citation);
+  assert.ok(revalidateSummarySources(current, citations, coverage));
+  assert.equal(revalidateSummarySources(evidence({ otherItems: 4 }), citations, coverage), null);
+  assert.equal(revalidateSummarySources(evidence({ excludedMessages: 1 }), citations, coverage), null);
+});

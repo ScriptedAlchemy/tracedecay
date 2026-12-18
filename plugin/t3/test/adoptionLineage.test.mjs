@@ -18,7 +18,9 @@ import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as SqlClient from 'effect/sql/SqlClient';
 import { convertForkAdoption } from '../src/adoption/fromFork.ts';
 import { verifyAdoptionLineage } from '../src/adoption/lineage.ts';
-import { adoptionCollection, applyAdoption, reviewAdoption } from '../src/adoption/store.ts';
+import { adoptedDecisions } from '../src/adoption/read.ts';
+import { preservedHandoff } from '../src/adoption/schema.ts';
+import { adoptionCollection, applyAdoption, applyAdoptionHandoff, reviewAdoption, reviewAdoptionHandoff } from '../src/adoption/store.ts';
 
 const target = { projectId: 'lineage-project', environmentId: 'clean-host' };
 const source = { ...target, environmentId: 'fork-host' };
@@ -303,4 +305,35 @@ test('rejects partial, scrubbed, unsupported and retracted lineage', hostOptions
     ),
   }) }), { reason: 'retracted' });
   await assert.rejects(db.invoke(verify()), { reason: 'retracted' });
+});
+
+test('adopted recall drops in-flight results when evidence changes or the snapshot is retracted', hostOptions, async t => {
+  const db = await host(t);
+  const envelope = { format: 'tracedecay-project-adoption-v1', source, target, revision: 8 };
+  const value = { ...envelope, payload: { type: 'snapshot', counts: { facts: 1, summaries: 0 }, summaries: [], facts: [{
+    status: 'saved', id: 'fact', revision: 1, content: 'Private decision.', sources: [{
+      projectId: source.projectId, threadId: scope.threadId, messageId: linked.id, digest: linkedDigest,
+    }],
+  }] } };
+  const json = JSON.stringify(value);
+  const review = await Effect.runPromise(reviewAdoption(json));
+  await db.put({ json, review });
+  const handoff = JSON.stringify(preservedHandoff({ digest: review.digest, export: value }));
+  const approval = await Effect.runPromise(reviewAdoptionHandoff(handoff));
+  await db.invoke(applyAdoptionHandoff(handoff, approval.digest));
+  const principal = { sessionId: 'reader' };
+  const search = { query: 'decision', limit: 1 };
+  const selected = { digest: review.digest, index: 0 };
+  const read = (recall, intervene) => db.invoke(adoptedDecisions.handle({ recall }), { principal, wrap: evidence => ({
+    ...evidence, readRecord: query => evidence.readRecord(query).pipe(
+      Effect.tap(() => intervene ? Effect.promise(intervene) : Effect.void)),
+  }) });
+  assert.equal((await read(search)).matches.length, 1);
+  assert.equal((await read(selected)).content, 'Private decision.');
+  assert.deepEqual(await read(search, () => db.update({ ...linked, text: 'Changed mid-read.' })), { state: 'unavailable' });
+  await db.update(linked);
+  const remove = JSON.stringify({ ...envelope, revision: 9, payload: { type: 'retraction' } });
+  const retraction = await Effect.runPromise(reviewAdoption(remove));
+  assert.deepEqual(await read(selected, () => db.put({ json: remove, review: retraction })),
+    { state: 'retracted', revision: 9, digest: retraction.digest, collectionRevision: 3 });
 });

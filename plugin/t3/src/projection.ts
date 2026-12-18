@@ -2,6 +2,18 @@ import type { Actor, AttentionRequest, DeliveryReceipt, FileObservation, Operati
 import type { ThreadSummary } from './schema.ts';
 
 export const threadKey = (id: string) => JSON.stringify(['thread', id]);
+export function sourceOwner(actor: Actor) {
+  const checkoutDigest = actor.checkout?.digest;
+  if (!checkoutDigest) return undefined;
+  try {
+    const key: unknown = JSON.parse(actor.id);
+    if (Array.isArray(key) && key.length === 2 && key[0] === 'thread' && typeof key[1] === 'string' && key[1])
+      return { threadId: key[1], checkoutDigest };
+  } catch {
+    // Non-thread residents have no host source destination.
+  }
+  return undefined;
+}
 export const toolOrder = (a: Pick<ToolObservation, 'at' | 'id'>, b: Pick<ToolObservation, 'at' | 'id'>) =>
   a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 export const fileOrder = (a: FileObservation, b: FileObservation) => toolOrder(a, b) || a.path.localeCompare(b.path);
@@ -80,12 +92,16 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
     const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
     const outcomes = toolsByActor.get(id);
     const tools = outcomes && Array.from(outcomes.values(), ({ tool }) => tool).sort(toolOrder);
-    const missing = actor.parentId !== null && !profiles.has(actor.parentId);
+    // A task can outlive its execution node. Preserve the canonical thread
+    // relationship when the task's display ancestry is no longer available.
+    const owner = threadOwners.get(id)?.actor;
+    const lineage = actor.link === 'missing_parent' && owner?.link === 'linked' ? owner : actor;
+    const missing = lineage.parentId !== null && !profiles.has(lineage.parentId);
     if (missing) reasons.add('A parent is outside the loaded project.');
     actors.push({
       ...profile, ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       ...(tools && { tools }),
-      link: missing ? 'missing_parent' : actor.link,
+      parentId: lineage.parentId, link: missing ? 'missing_parent' : lineage.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
     });
   }

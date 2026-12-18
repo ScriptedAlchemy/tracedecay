@@ -1,4 +1,4 @@
-# Standalone impact, decisions, code queries and repository maps
+# Standalone impact, decisions, conversations and code queries
 
 `standalone.mjs` runs TraceDecay's impact read without T3. It composes the
 shared core in `src/core/impact.ts` with a local SQLite decision history and the
@@ -9,18 +9,22 @@ Run these commands from the TraceDecay checkout. Set `CHECKOUT` to the Git
 worktree root you want to inspect. For saved decisions, set `HISTORY` to a
 SQLite file outside that worktree.
 
+See the [caller matrix](CALLER-MATRIX.md) for the CLI, MCP, hooks, LSP and Hermes checks.
+
 ## Dependencies
 
 Use Node with TypeScript type stripping, `node:sqlite`, and `import.meta.main`
 enabled. This checkout uses Effect 4.2.0 and Git on `PATH`. For code analysis,
 build the native addon at `bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node`.
 
-All commands use local schemas in `src/core`. Node loads the addon in process,
-and Git runs as a subprocess. The standalone runtime needs Effect and Git.
+The standalone runtime needs Effect and Git. Code operations load the addon in
+process. Conversation operations require no addon, daemon or provider.
 
 For an independent directory, copy `plugin/t3/standalone.mjs`,
-`plugin/t3/engine.mjs`, `plugin/t3/src/core`, and the native addon, preserving
-their paths relative to the repository root. Put Effect 4.2.0 under
+`plugin/t3/engine.mjs`, `plugin/t3/src/core`, `plugin/t3/src/standaloneHistory.ts`,
+and the four files `plan.ts`, `read.ts`, `standalone.ts` and
+`standaloneConversation.ts` from `plugin/t3/src/lcm`. Include the native addon
+for code analysis. Keep all paths relative to the repository root. Put Effect 4.2.0 under
 `plugin/t3/node_modules/effect` in that directory. Use a package directory
 instead of a symlink if you want to move the installation. Run the commands
 below from the independent directory. The development checkout may supply Effect
@@ -35,28 +39,33 @@ node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs --history "$HISTORY"
 ```
 
 The first command reads the file's symbols, callers and reaching tests with an
-in-memory history. `--history` names a SQLite file that stores only decisions you
-save with `--remember`. A decision is saved only when the source is indexed, and
+in-memory history. `--history` names the SQLite file where `--remember`
+saves decisions. A decision is saved only when the source is indexed, and
 the result is read again after the write. Every worktree of one repository shares
-the main checkout's decision sequence. Each decision reports `matching`,
+one decision sequence. The history key includes the canonical shared Git directory
+and its filesystem identity. Commits and branch changes preserve that key. A new
+repository at the same path starts a separate sequence. Moving the Git directory
+or restoring it onto another filesystem can also change the key. Each decision reports `matching`,
 `changed`, `other-worktree` or `unavailable` against the current source.
 Impact returns the four newest decisions for the selected path and sets `more`
 when older decisions exist. Standalone decisions have a null `threadId`. The
 host records the authoring thread and can include linked pull request checks.
 
-A linked worktree with decisions from an older, checkout-local history fails
-with reason `incompatible`. Set `LINKED_CHECKOUT` to its root and adopt that
-history explicitly.
+Older histories identify a checkout only by path. A read that finds these records
+returns `incompatible`. Verify the records belong to this repository before
+adopting them. Set `CHECKOUT` to the main checkout for the shared sequence, then
+repeat for any linked checkout with an older independent sequence.
 
 ```sh
-node plugin/t3/standalone.mjs "$LINKED_CHECKOUT" --history "$HISTORY" --adopt-history
+node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --adopt-history
 ```
 
 Adoption validates every record and then moves the records into the main sequence
-in one SQLite transaction. Each record keeps its original revision as
-`checkoutRevision`. The command prints `{"moved":n,"projectRevision":r}`. Running
-it again moves zero records. Adopting from the main checkout fails with reason
-`invalid-input`.
+in one SQLite transaction. The main sequence keeps its revisions, including
+previously adopted entries. If both main sequences already contain decisions,
+adoption refuses the merge with `conflict`. Each independently adopted linked
+record keeps its original revision as `checkoutRevision`. The command prints
+`{"moved":n,"projectRevision":r}`. Running it again moves zero records.
 
 ### API
 
@@ -72,6 +81,81 @@ const adopted = await adoptHistory({ root: linkedRoot, history });
 Each `standalone` call closes the native reader and SQLite connection on exit.
 Adoption opens only the history. Cancellation before the insert prevents a
 save. Cancellation during the subsequent read leaves the committed decision intact.
+
+## Local conversations and cited summaries
+
+Use `--conversation` with a private `--history` file outside the checkout. Send one
+UTF-8 JSON request on standard input, up to 65,536 bytes. The process prints one
+JSON result. The JS API is `standaloneConversation({ root, history, request, signal })`.
+
+This is a local record of public exchanges you explicitly submit. The caller
+chooses the provider and session, supplies already sanitized user and assistant
+messages in order, and submits any later edits or redactions. Use a separate
+history per trust boundary. Anyone with access to the file can read its contents.
+The command does not inspect provider homes, infer consent, track external edits
+or consult historical Rust profile records. A publication is a caller-supplied
+summary of the whole exchange. It makes no model call and establishes no
+provider compaction status.
+
+The following example records an exchange, publishes a summary and reopens the
+citation in separate processes. It uses `jq` to carry revisions between requests.
+
+```sh
+conversation() {
+  node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --conversation
+}
+saved=$(conversation <<'JSON'
+{"operation":"record","provider":"local","sessionId":"design","runId":"first","revision":null,
+ "messages":[{"id":"q","role":"user","text":"What must stay stable?"},
+             {"id":"a","role":"assistant","text":"Keep the export name stable."}]}
+JSON
+)
+printf '%s\n' "$saved" | jq '{operation:"publish",provider:"local",sessionId:"design",
+  runId,revision,summary:"Keep the export name stable."}' | conversation
+printf '%s\n' '{"operation":"recall","provider":"local","sessionId":"design","query":"stable export"}' |
+  conversation | jq '.hits[0] | {operation:"expand",provider:"local",sessionId:"design",
+                                 runId:.id,revision,budget:1000}' | conversation
+```
+
+Each request needs a `provider` and `sessionId`. The physical repository and
+worktree are also part of the scope. Linked worktrees share file decisions but
+have separate conversations. The following operations take a `runId`.
+
+- `record` creates a run with `revision: null`. To replace the messages, pass
+  the current revision. This drops the prior summary. Supply 1–24 unique message
+  IDs with role `user` or `assistant`. Each text can have up to 24,000 UTF-16 units
+  and must fit one 32,000-byte leaf including 128 bytes of framing.
+- `plan` returns the current revision, ordered citations, publication status and
+  half-open leaf ranges for the completed exchange. Use it to recover a revision.
+- `publish` requires a current revision and a `summary` of up to 4,800 UTF-16 units.
+  Use the new revision it returns for every subsequent read or write.
+- `expand` takes a revision and a source text `budget` of 2–8,000 UTF-16 units.
+  Continue with `nextOffset` and `nextTextOffset` as `offset` and `textOffset`
+  on the same revision until both are null. The page also includes the summary
+  when published. The budget applies to message excerpts.
+- `redact` requires a current revision. It replaces the exchange and its summary
+  with a tombstone that rejects replay. This is logical removal from this history.
+  It does not guarantee erasure of SQLite pages or other copies.
+
+For session reads omit `runId`. Both operations consider the latest 24
+non-redacted runs in recording order. `coverage.more` signals an older tail.
+The optional `limit` is 1–5 and defaults to 5.
+
+- `recall` ranks summaries matching every whitespace-separated term in `query`,
+  ignoring case. Set `target` to `"messages"` to search the recorded exchange
+  instead. Message hits carry citations only. Use `expand` to retrieve text.
+  `moreMatches` reports further matches in the window.
+- `handoff` offers whole published summaries with their citations newest first.
+  `moreOffers` indicates additional publications in the window. The caller
+  decides whether to pass the offers on.
+
+Conversation failures print a JSON `state` and exit nonzero. An unknown run in
+the selected scope returns `denied`. Missing storage or no visible runs returns
+`unavailable`. Replaced or redacted evidence returns `stale`. A busy writer
+returns `conflict`. Invalid input, damaged evidence and invalid paging return
+`invalid-input`, `invalid-record` and `invalid-cursor` respectively. Interrupting
+a pending write rolls it back. After `cancelled`, check the current revision
+before retrying because the commit may already have completed.
 
 ## Code queries and repository maps
 

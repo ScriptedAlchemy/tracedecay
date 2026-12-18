@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
@@ -121,4 +121,199 @@ test('a thread must still own the same live checkout when the worker returns', a
   }
   await assert.rejects(invoke(query, () => assert.fail('archived project reached the worker'),
     Effect.succeed({ ...workspace, projectArchived: true })), { _tag: 'FeatureEvidenceError', reason: 'invalid-scope' });
+});
+
+test('only an advertised repository ID reaches the host envelope and it must remain bound', async t => {
+  const { workspace, invoke, read } = await fixture(t);
+  const projectCode = { operation: 'symbols', filePath: symbol.filePath };
+  const good = await read(projectCode);
+  const repository = { id: 'folder-1', name: 'Secondary', root: '/secondary' };
+  const input = { ...projectCode, repository: repository.id };
+  let current = { ...workspace, repositories: [repository] };
+  const binding = Effect.sync(() => current);
+  let calls = 0;
+  const query = (worker, resource, payload, id) => Effect.sync(() => {
+    assert.deepEqual([worker, resource, payload, id], ['project', 'engine', { projectCode }, repository.id]);
+    if (++calls === 2) current = workspace;
+    return { ...good, checkoutPath: repository.root };
+  });
+  await assert.rejects(invoke({ ...input, repository: '/secondary' }, query, binding),
+    { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
+  assert.equal((await invoke(input, query, binding)).checkoutPath, repository.root);
+  await assert.rejects(invoke(input, query, binding), { _tag: 'FeatureEvidenceError', reason: 'stale' });
+  assert.equal(calls, 2);
+});
+
+test('dead-code checks mentions outside the graph sample and drops hints after a saved edit', async t => {
+  const { read, workspace } = await fixture(t);
+  const put = (path, text) => writeFile(join(workspace.cwd, path), text);
+  const filePath = 'file.ts';
+  await put(filePath, [
+    'function unused() {}', 'function external() {}', 'function callback() {}',
+    '[1].map(callback);', 'function main() {}', 'export function api() {}',
+  ].join('\n'));
+  for (let i = 0; i < 70; i++) await put('pad' + i + '.ts', 'export function f' + i + '() {}');
+  await put('z.txt', 'external');
+  const query = { operation: 'dead-code', filePath };
+  const hints = await read(query);
+  assert.deepEqual(hints.nodes.map(row => row.name), ['unused']);
+  assert.deepEqual(hints.sourceDigests.map(row => [row.path, row.verified]), [[filePath, true]]);
+  assert.equal(hints.coverage.state, 'partial');
+  assert.match(hints.coverage.limitations.join(' '), /Dynamic entrypoints/);
+  await put('z.txt', 'external unused');
+  assert.deepEqual((await read(query)).nodes, []);
+  assert.throws(() => decode({ operation: 'dead-code' }), Schema.isSchemaError);
+});
+
+test('framework pages stay discoverable while unused helpers in the same module are flagged', async t => {
+  const { read, workspace } = await fixture(t);
+  for (const [dir, page, component, hook, helper] of [
+    ['vite/app', 'routes/home.tsx', 'Home', 'loader', 'unusedHome'],
+    ['rsbuild/src', 'routes/item.tsx', 'Item', 'clientLoader', 'unusedItem'],
+    ['next/app/product', '[handle]/page.tsx', 'Product', 'generateMetadata', 'unusedProduct'],
+  ]) {
+    const filePath = dir + '/' + page;
+    await mkdir(dirname(join(workspace.cwd, filePath)), { recursive: true });
+    if (page.startsWith('routes/')) {
+      await writeFile(join(workspace.cwd, dir, 'routes.ts'),
+        `import { index } from '@react-router/dev/routes'; export default [index('${page}')];`);
+    }
+    await writeFile(join(workspace.cwd, filePath), [
+      `export default function ${component}() { return <main />; }`,
+      `export async function ${hook}() { return {}; }`,
+      `function ${helper}() {}`,
+    ].join('\n'));
+    const symbols = await read({ operation: 'symbols', filePath });
+    assert.deepEqual(symbols.nodes.map(row => row.name), [component, hook, helper]);
+    const hints = await read({ operation: 'dead-code', filePath });
+    assert.deepEqual(hints.nodes.map(row => row.name), [helper]);
+  }
+});
+
+test('dead-code limits suggestions to verified spans on either side of a redaction', async t => {
+  const { read, workspace } = await fixture(t);
+  const filePath = 'file.ts';
+  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
+  await writeFile(join(workspace.cwd, filePath), [
+    'function beforeRedaction() {}',
+    'function hidden() { return "' + marker + '"; }',
+    'function afterRedaction() {}',
+  ].join('\n'));
+  const hints = await read({ operation: 'dead-code', filePath });
+  assert.equal(hints.coverage.state, 'partial');
+  assert.match(hints.coverage.limitations.join(' '), /redacted region/);
+  assert.deepEqual(hints.nodes.map(row => [row.name, row.startLine]), [['beforeRedaction', 1], ['afterRedaction', 3]]);
+  assert.equal(JSON.stringify(hints).includes(marker), false);
+});
+
+test('a damaged neighbor cannot suppress a healthy file or supply its own dead-code hints', async t => {
+  const { read, workspace } = await fixture(t);
+  const broken = 'broken.rs';
+  const filePath = 'file.ts';
+  await writeFile(join(workspace.cwd, broken), 'fn broken(value: Value) { value.(known()); }\nfn known() {}');
+  await writeFile(join(workspace.cwd, filePath), 'function orphan() {}');
+  const withheld = await read({ operation: 'dead-code', filePath: broken });
+  assert.deepEqual(withheld.nodes, []);
+  assert.match(withheld.coverage.limitations.join(' '), /No hints were evaluated/);
+  const working = await read({ operation: 'dead-code', filePath });
+  assert.deepEqual(working.nodes.map(row => row.name), ['orphan']);
+  assert.match(working.coverage.limitations.join(' '), /partial extraction/);
+  await writeFile(join(workspace.cwd, broken), 'fn repaired() {}');
+  const repaired = await read({ operation: 'dead-code', filePath: broken });
+  assert.deepEqual(repaired.nodes.map(row => row.name), ['repaired']);
+  assert.doesNotMatch(repaired.coverage.limitations.join(' '), /No hints were evaluated/);
+});
+
+test('dead-code can exclude test roots without computing transitive test reachability', async t => {
+  const { read, workspace } = await fixture(t);
+  const dense = 'dense.test.ts';
+  await writeFile(join(workspace.cwd, dense), Array.from({ length: 520 }, (_, i) =>
+    'function testRoot' + i + '() {}').join('\n'));
+  const filePath = 'lib.rs';
+  await writeFile(join(workspace.cwd, filePath), [
+    '#[test]', 'fn registered() {}', 'fn orphan() {}', 'fn live() {}', 'pub fn run() { live(); }',
+  ].join('\n'));
+  const hints = await read({ operation: 'dead-code', filePath });
+  assert.match(hints.coverage.limitations.join(' '), /test attribution exceeded/);
+  assert.deepEqual(hints.nodes.map(row => row.name), ['orphan']);
+  assert.deepEqual((await read({ operation: 'dead-code', filePath: dense })).nodes, []);
+});
+
+test('the hosted reader admits native C++ extension variants', async t => {
+  const { read, workspace } = await fixture(t);
+  for (const extension of ['cc', 'cxx', 'hh', 'hxx']) {
+    const filePath = 'source.' + extension;
+    await writeFile(join(workspace.cwd, filePath), 'static void local_helper() {}\n');
+    const result = await read({ operation: 'symbols', filePath, name: 'local_helper' });
+    assert.deepEqual(result.nodes.map(row => row.language), ['cpp']);
+  }
+});
+
+test('Java hints require explicit private access and exclude implicit hooks', async t => {
+  const { read, workspace } = await fixture(t);
+  const filePath = 'Helpers.java';
+  await writeFile(join(workspace.cwd, filePath), [
+    'class Helpers {',
+    '  private static void orphan() {}',
+    '  private static void live() {}',
+    '  void packageVisible() { live(); }',
+    '  protected void inherited() {}',
+    '  public void api() {}',
+    '  @PostConstruct private void configure() {}',
+    '  private Object writeReplace() { return this; }',
+    '  private void readObject(java.io.ObjectInputStream stream) {}',
+    '  private native void platform();',
+    '}',
+    'interface Listener { default void onEvent() {} }',
+  ].join('\n'));
+  const hints = await read({ operation: 'dead-code', filePath });
+  assert.deepEqual(hints.nodes.map(row => [row.name, row.kind]), [['orphan', 'method']]);
+});
+
+test('Rust references recheck the manifest selecting a nonstandard binary root', async t => {
+  const { read, workspace } = await fixture(t);
+  await mkdir(join(workspace.cwd, 'tools/app/flags'), { recursive: true });
+  const put = (path, text) => writeFile(join(workspace.cwd, path), text);
+  const manifest = '[package]\nname = "app"\n[[bin]]\nname = "app"\npath = "tools/app/main.rs"\n';
+  await put('Cargo.toml', manifest);
+  await put('tools/app/main.rs', 'mod flags;\nfn run() { flags::long_help(); }');
+  await put('tools/app/flags/mod.rs', 'mod help;\npub(crate) use crate::flags::help::generate as long_help;');
+  const filePath = 'tools/app/flags/help.rs';
+  await put(filePath, 'pub(crate) fn generate() {}');
+  const calls = async () => (await read({ operation: 'references', symbol: { filePath, name: 'generate' } }))
+    .edges.filter(edge => edge.kind === 'calls').map(edge => edge.line);
+  assert.deepEqual(await calls(), [2]);
+  await put('Cargo.toml', manifest.replace('app/main.rs', 'alt/main.rs'));
+  assert.deepEqual(await calls(), []);
+});
+
+test('Go package calls follow the nearest module and expire on an equal-length manifest edit', async t => {
+  const { read, workspace } = await fixture(t);
+  const put = (path, text) => writeFile(join(workspace.cwd, path), text);
+  const filePath = 'nested/pkg/defs.go';
+  const symbol = { name: 'Greet', filePath };
+  const line = 'func Invoke() { _ = "😀"; pkg.Greet() }';
+  await mkdir(join(workspace.cwd, 'nested/pkg'), { recursive: true });
+  await put('go.mod', 'module example.com/other\n');
+  await put('nested/go.mod', 'module example.com/m\n');
+  await put(filePath, 'package pkg\nfunc Greet() {}\n');
+  await put('nested/use.go', 'package app\nimport "example.com/m/pkg"\n' + line + '\n');
+  for (const selector of [symbol, { name: symbol.name }]) {
+    const calls = await read({ operation: 'callers', symbol: selector });
+    assert.deepEqual(calls.nodes.map(row => row.name), ['Greet', 'Invoke']);
+    assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column, edge.evidenceGrade]),
+      [[3, line.indexOf('pkg.Greet'), 'static-candidate']]);
+  }
+  const before = await read({ operation: 'references', symbol });
+  assert.ok(before.edges.some(edge => edge.kind === 'calls'));
+  await put('nested/go.mod', 'module example.com/n\n');
+  const stale = await read({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.deepEqual(stale.index.changedPaths, ['nested/go.mod']);
+  const refreshed = await read({ operation: 'callers', symbol });
+  assert.ok(refreshed.index.generation > before.index.generation);
+  assert.deepEqual(refreshed.edges, []);
+  const callee = await read({ operation: 'callees', symbol: { name: 'Invoke', filePath: 'nested/use.go' } });
+  assert.deepEqual(callee.unresolvedReferences.map(row => [row.name, row.line, row.column]),
+    [['pkg.Greet', 3, line.indexOf('pkg.Greet')]]);
 });

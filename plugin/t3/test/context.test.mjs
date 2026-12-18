@@ -188,9 +188,12 @@ test('a changed selection is withdrawn before send and erased sources stay revok
     const history = yield* store.query(scope, identity.pluginId, { source: { sourceId: 'decisions/1' } });
     assert.equal(history.items[0].contentErased, true);
     const revoked = yield* request('revoked');
-    const error = yield* coordinator.deliver(revoked, () => assert.fail('revoked source sent'), () => 'uncertain')
-      .pipe(Effect.flip);
-    assert.equal(error.reason, 'stale');
+    const sent = [];
+    yield* coordinator.deliver(revoked, body => Effect.sync(() => sent.push(body)), () => 'uncertain');
+    assert.deepEqual(sent, ['']);
+    const after = yield* store.query(scope, identity.pluginId, { source: { sourceId: 'decisions/1' } });
+    assert.equal(after.items.length, history.items.length);
+    assert.ok(after.items.every(item => item.contentErased));
   }));
 });
 

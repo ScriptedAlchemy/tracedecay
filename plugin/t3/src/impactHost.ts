@@ -3,13 +3,14 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import {
   implementValidatedFeatureDomainCommand, type FeatureDomainImplementation, type FeatureDomainValidationInput,
 } from '@t3tools/plugin-api/feature-domain';
-import { FeatureEvidence, FeatureEvidenceError, type FeatureLinkedPullRequest } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace, type FeatureLinkedPullRequest } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from './citation.ts';
+import { decisionReviewDomain } from './curation/assistDefinition.ts';
 import {
   boatChecks, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember, retract,
 } from './impact.ts';
@@ -49,6 +50,8 @@ export const knowledge: FeatureDomainImplementation = {
     intents: [
       { type: 'receipt.erase', collectionId: decisions.localId, revision: command.revision,
         retainResultFor: replayableAcknowledgements },
+      { type: 'derived-state.erase', domainId: decisionReviewDomain.localId,
+        collectionId: decisions.localId, revision: command.revision },
       { type: 'context-source.erase', sourceId: 'decisions/' + command.revision },
     ],
     projectWrites: [{
@@ -114,17 +117,22 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
       : part === 'checks' ? checksValue?.observedAt ?? null : activityValue?.activityObservedAt ?? null,
   } as const));
   const headSha = detail?.headSha ?? null;
+  const checksCommit = checksValue?.revisions?.targetSha ?? null;
+  const compare = (left: string | null, right: string | null) =>
+    !left || !right ? 'unknown' as const : left === right ? 'same' as const : 'different' as const;
+  const checksMatchHead = compare(checksCommit, headSha);
   return {
     state: 'observed', linkKey: first.linkKey, revision: first.revision,
     pullRequestState, headSha, headRef: detail?.headBranch ?? null, baseRef: detail?.baseBranch ?? null,
     observedAt: checksValue?.observedAt ?? null, detailObservedAt: detail?.observedAt ?? null, parts,
     comparedToLocalCommit: !localCommit || !headSha ? 'unknown' : localCommit === headSha ? 'same' : 'different',
-    checksTargetCommit: 'unknown',
+    checksCommit, checksBase: checksValue?.revisions?.baseSha ?? null,
+    checksTargetCommit: compare(localCommit, checksCommit), checksMatchHead,
     counts: [...counts].map(([status, count]) => ({ status, count })),
     attention: attention.slice(0, 8),
     approvals: checksValue?.workflowApprovalsRequired ?? detail?.workflowApprovalsRequired ?? null,
     activity,
-    incomplete: attention.length > 8 ||
+    incomplete: attention.length > 8 || checksMatchHead === 'different' ||
       (checksValue?.checks.some(check => check.placeholder) ?? false) ||
       parts.some(part => part.state === 'unavailable') ||
       activity?.commentsTruncated === true || activity?.reviewThreadsTruncated === true ||
@@ -133,6 +141,15 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   } as const;
 });
 
+// Older hosts expose only the broader workspace revision.
+function currentChecks(before: FeatureEvidenceWorkspace, after: FeatureEvidenceWorkspace,
+  checks: { state: string; revision?: string } | undefined) {
+  if (checks?.state !== 'observed') return true;
+  return after.linkedPullRequestRevision === undefined
+    ? before.revision === after.revision
+    : checks.revision === after.linkedPullRequestRevision;
+}
+
 export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('TraceDecay.boat')(function* (key) {
   const evidence = yield* FeatureEvidence;
   const before = yield* evidence.readWorkspace;
@@ -140,7 +157,7 @@ export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('Trac
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const result = yield* readChecks(evidence, key, null);
   const after = yield* evidence.readWorkspace;
-  if (after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
+  if (!currentChecks(before, after, result) || after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
     before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return result;
@@ -194,7 +211,7 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
   const linkedChecks = linkedPullRequest && (yield* readChecks(evidence, linkedPullRequest,
     result.analysis.state === 'ready' ? result.analysis.head : null));
   const after = yield* evidence.readWorkspace;
-  if (before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
+  if (!currentChecks(before, after, linkedChecks) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
     after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return linkedChecks ? { ...result, linkedChecks } : result;

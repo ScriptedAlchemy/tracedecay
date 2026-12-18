@@ -69,14 +69,23 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   assert.equal(callers.selection.state, 'matched');
   assert.deepEqual(names(callers), ['greet', 'caller']);
   assert.equal(callers.edges[0].kind, 'calls');
+  assert.equal(callers.edges[0].referenceName, 'greet');
   assert.equal(callers.edges[0].evidenceGrade, 'static-candidate');
   assert.deepEqual([callers.edges[0].line, callers.edges[0].column], [2, caller.indexOf('greet()')]);
   const references = await run({ operation: 'references', symbol });
-  assert.deepEqual(names(references), ['greet', 'caller', 'use.ts']);
-  assert.deepEqual(references.edges.map(({ kind }) => kind), ['calls', 'imports']);
+  assert.deepEqual(names(references), ['greet', 'caller', 'use.ts', 'defs.ts']);
+  assert.deepEqual(references.edges.map(({ kind }) => kind), ['calls', 'imports', 'contains']);
+  const container = references.nodes[3];
+  assert.equal(container.kind, 'file');
+  assert.deepEqual([container.startLine, container.startColumn, container.endLine, container.endColumn], [1, 0, 5, 0]);
+  const membership = references.edges[2];
+  assert.deepEqual([membership.source, membership.target, membership.line, membership.column, membership.evidenceGrade],
+    [container.id, greet.id, null, null, 'static-candidate']);
   assert.deepEqual([references.edges[1].line, references.edges[1].column], [1, 9]);
   assert.deepEqual(names(await run({ operation: 'callees', symbol: { name: 'caller' } })), ['caller', 'greet']);
-  assert.deepEqual(names(await run({ operation: 'impact', symbol })), ['greet', 'caller', 'reaches']);
+  const impact = await run({ operation: 'impact', symbol });
+  assert.deepEqual(names(impact), ['greet', 'caller', 'use.ts', 'reaches', 'reach.test.ts']);
+  assert.deepEqual(impact.edges.map(edge => edge.kind), ['calls', 'imports', 'calls', 'imports', 'imports']);
   const route = { operation: 'path', from: { name: 'reaches' }, to: symbol };
   assert.equal((await run({ ...route, depth: 1 })).pathSearch.found, false);
   const found = await run(route);
@@ -95,7 +104,7 @@ test('a TypeScript import by emitted .js name is evidence without a reaching cal
   await writeFile(join(root, 'src/use.ts'), source);
   const refs = await run({ operation: 'references', symbol });
   assert.deepEqual(refs.edges.map(({ kind, referenceName, line, column }) => [kind, referenceName, line, column]),
-    [['imports', 'greet', 1, 9]]);
+    [['imports', 'greet', 1, 9], ['contains', null, null, null]]);
   const dependency = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
   const importer = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
   for (const answer of [dependency, importer]) {
@@ -105,6 +114,79 @@ test('a TypeScript import by emitted .js name is evidence without a reaching cal
   assert.deepEqual(groupNames(await run({ operation: 'tests', symbol }), 'tests'), []);
 });
 
+test('multiline module statements and binding sites have separate verified UTF-16 spans', async t => {
+  const { root, run } = await fixture(t);
+  const prefix = '/* 😀 */ ';
+  const source = prefix + 'import {\n  greet as alias, separate\n} from "./defs.js"; // trailing\n' +
+    'import "./defs";\nexport function caller() { alias(); }\n';
+  await writeFile(join(root, 'src/use.ts'), source);
+  const inbound = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  const imports = inbound.nodes.filter(node => node.kind === 'import');
+  assert.deepEqual(imports.map(n => [n.name, n.startLine, n.startColumn, n.endLine, n.endColumn]), [
+    ['./defs.js', 1, prefix.length, 3, '} from "./defs.js";'.length],
+    ['./defs', 4, 0, 4, 'import "./defs";'.length],
+  ]);
+  assert.equal(new Set(imports.map(node => node.id)).size, 2);
+  assert.deepEqual(inbound.sourceDigests.find(row => row.path === 'src/use.ts'),
+    { path: 'src/use.ts', digest: createHash('sha256').update(source).digest('hex'), verified: true });
+  const refs = await run({ operation: 'references', symbol });
+  const binding = refs.edges.find(row => row.kind === 'imports');
+  assert.deepEqual([binding.line, binding.column, binding.referenceName], [2, 2, 'greet']);
+  const noDeclaration = await run({ operation: 'affected', filePath: 'src/use.ts', lineRanges: [{ start: 1, end: 4 }] });
+  assert.deepEqual(noDeclaration.nodes, []);
+  const outbound = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
+  assert.deepEqual(names(outbound), ['greet', 'separate', 'defs.ts']);
+});
+
+test('removing only the call preserves dependency evidence without claiming callers or test reachability', async t => {
+  const { root, run } = await fixture(t);
+  const use = 'src/use.ts', test = 'src/reach.test.ts';
+  const line = 'export function caller() { const label = "😀"; greet(); unknown(); }';
+  const source = 'import { greet } from "./defs";\n' + line + '\n';
+  const edit = source.replace('greet();', '    42 ;');
+  assert.equal(Buffer.byteLength(source), Buffer.byteLength(edit));
+  await writeFile(join(root, use), source);
+  const affected = { operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] };
+  const before = await run(affected);
+  assert.deepEqual(groupNames(before, 'callers'), ['caller']);
+  assert.deepEqual(groupNames(before, 'tests'), ['reaches']);
+  assert.deepEqual(before.edges.map(edge => edge.kind), ['calls', 'calls', 'imports']);
+  for (const operation of ['references', 'callers', 'impact', 'tests']) {
+    const answer = await run({ operation, symbol });
+    const from = answer.nodes.find(node => node.name === 'caller');
+    assert.deepEqual(answer.unresolvedReferences, [{ from: from.id, name: 'unknown', kind: 'calls',
+      filePath: use, language: 'typescript', line: 2, column: line.indexOf('unknown()'), candidates: [] }]);
+    assert.equal(answer.sourceDigests.find(row => row.path === use).digest, createHash('sha256').update(source).digest('hex'));
+  }
+  await writeFile(join(root, use), edit);
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [use]);
+  const after = await run(affected);
+  assert.equal(after.index.generation, before.index.generation + 1);
+  assert.deepEqual(groupNames(after, 'callers'), []);
+  assert.deepEqual(groupNames(after, 'tests'), []);
+  assert.deepEqual(after.edges.map(row => row.kind), ['imports']);
+  assert.deepEqual(after.sourceDigests.find(row => row.path === use),
+    { path: use, verified: true, digest: createHash('sha256').update(edit).digest('hex') });
+  assert.deepEqual((await run({ operation: 'callers', symbol })).edges, []);
+  const tests = await run({ operation: 'tests', symbol });
+  assert.deepEqual(groupNames(tests, 'tests'), []);
+  assert.deepEqual(tests.edges, []);
+  const impact = await run({ operation: 'impact', symbol });
+  assert.deepEqual(names(impact), ['greet', 'use.ts', 'reach.test.ts']);
+  assert.deepEqual(impact.edges.map(edge => [edge.kind, edge.line, edge.column]), [['imports', 1, 9], ['imports', 1, 0]]);
+  assert.deepEqual(names(await run({ operation: 'impact', symbol, depth: 1 })), ['greet', 'use.ts']);
+  assert.deepEqual(impact.unresolvedReferences, []);
+  const route = await run({ operation: 'path', from: { name: 'reaches', filePath: test }, to: symbol });
+  assert.equal(route.pathSearch.found, false);
+  assert.deepEqual([route.nodes, route.edges], [[], []]);
+  assert.deepEqual(route.selection.candidates.map(node => node.path), [test, symbol.filePath]);
+  assert.deepEqual(route.sourceDigests, [
+    { path: test, verified: true, digest: createHash('sha256').update(
+      'import { caller } from "./use";\nexport function reaches() { caller(); }\n').digest('hex') },
+    { path: symbol.filePath, verified: true, digest: createHash('sha256').update(definition).digest('hex') },
+  ]);
+});
+
 test('affected ranges, reaching tests and file dependencies stay tied to extracted occurrences', async t => {
   const { run } = await fixture(t);
   const result = await run({ operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] });
@@ -112,6 +194,11 @@ test('affected ranges, reaching tests and file dependencies stay tied to extract
   assert.equal(result.symbolGroups[0].symbol, result.nodes.find(node => node.name === 'greet').id);
   assert.deepEqual(groupNames(result, 'callers'), ['caller']);
   assert.deepEqual(groupNames(result, 'tests'), ['reaches']);
+  const crowded = await run({ operation: 'affected', filePath: symbol.filePath,
+    lineRanges: [{ start: 3, end: 4 }, { start: 2, end: 3 }], limit: 2 });
+  assert.deepEqual(names(crowded), ['greet', 'separate']);
+  assert.deepEqual(crowded.symbolGroups.map(group => group.symbol), crowded.nodes.map(node => node.id));
+  assert.equal(crowded.coverage.resultLimitReached, true);
   assert.deepEqual(groupNames(await run({ operation: 'tests', symbol, depth: 1 }), 'tests'), []);
   const rust = await run({ operation: 'tests', symbol: { name: 'target' } });
   assert.deepEqual(groupNames(rust, 'tests'), ['checks']);
@@ -199,7 +286,7 @@ test('a linked checkout never borrows the main generation or its source evidence
   assert.equal(result.unresolvedReferences[0].name, 'missing');
   assert.equal(result.unresolvedReferences[0].column, 'pub fn linked() { '.length);
   assert.equal(result.coverage.pendingReferences, 1);
-  assert.equal((await run({ operation: 'freshness' })).index.state, 'unindexed');
+  assert.deepEqual((await run({ operation: 'freshness' })).index, main.index);
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'linked' })), []);
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' }, linked)), ['linked']);
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' })), names(main));
@@ -536,6 +623,10 @@ test('redacted lines cannot supply declarations or shift verified call sites on 
     digest: createHash('sha256').update(source).digest('hex') }]);
   const calls = await run({ operation: 'callers', symbol: { name: 'lookup', filePath } });
   assert.deepEqual(names(calls), ['lookup', 'invoke']);
-  assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column]), [[3, call.indexOf('lookup()')]]);
-  assert.ok(!JSON.stringify([outline, calls]).includes(credential));
+  assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column, edge.referenceName]),
+    [[3, call.indexOf('lookup()'), 'lookup']]);
+  const refs = await run({ operation: 'references', symbol: { name: 'lookup', filePath } });
+  assert.deepEqual(refs.edges.map(edge => edge.kind), ['calls']);
+  assert.deepEqual(names(refs), ['lookup', 'invoke']);
+  assert.ok(!JSON.stringify([outline, calls, refs]).includes(credential));
 });

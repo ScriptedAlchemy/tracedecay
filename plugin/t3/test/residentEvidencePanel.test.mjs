@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import { scope, resident, file, lineage, history } from './residentEvidenceFixture.mjs';
+import { readFileSync } from 'node:fs';
+import { createRequire, registerHooks } from 'node:module';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// Renders the real component in jsdom with the T3 web app's React. TSX is transpiled in memory.
+const root = process.env.T3_ROOT;
+const skip = !root && 'T3_ROOT is not set';
+
+async function load() {
+  const web = createRequire(join(root, 'apps/web/package.json'));
+  const ts = createRequire(join(root, 'package.json'))(join(root, 'node_modules/.pnpm/node_modules/typescript'));
+  const { JSDOM } = createRequire(resolve(import.meta.dirname, '../../../dashboard/package.json'))('jsdom');
+  const react = new Map(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-dom', 'react-dom/client']
+    .map(specifier => [specifier, pathToFileURL(web.resolve(specifier)).href]));
+  registerHooks({
+    resolve(specifier, context, next) {
+      const url = react.get(specifier);
+      if (url) return { url, shortCircuit: true, format: 'commonjs' };
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url.endsWith('.css')) return { format: 'module', source: '', shortCircuit: true };
+      if (!url.endsWith('.tsx')) return next(url, context);
+      const { outputText } = ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), {
+        fileName: fileURLToPath(url),
+        compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023,
+          verbatimModuleSyntax: true, allowImportingTsExtensions: true, rewriteRelativeImportExtensions: false },
+      });
+      return { format: 'module', source: outputText, shortCircuit: true };
+    },
+  });
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://127.0.0.1/' });
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
+    Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { ResidentEvidence }] = await Promise.all([
+    import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'),
+    import('../src/ResidentEvidence.tsx'),
+  ]);
+  return { act, createElement, createRoot, FeatureClientProvider, ResidentEvidence, dom };
+}
+
+test('resident evidence reads nothing until asked, credits exact items, and hides on stale or reselection',
+  { skip, timeout: 30000 }, async () => {
+    const { act, createElement, createRoot, FeatureClientProvider, ResidentEvidence, dom } = await load();
+    const calls = [];
+    const replies = [];
+    const client = {
+      availability: (_identity, operation, readScope) => ({
+        available: readScope.threadId === 'parent' &&
+          ['code-lineage', 'thread-summary-history', 'expand-delegation'].includes(operation.localId),
+      }),
+      commandAvailability: () => ({ available: false }),
+      async command() { throw new Error('resident evidence must never issue a command'); },
+      async invoke(_identity, operation, input, options) {
+        calls.push({ op: operation.localId, access: operation.access, input, scope: options.scope, deadlineMs: options.deadlineMs });
+        const reply = replies.shift();
+        if (!reply) throw new Error(`unscripted ${operation.localId}`);
+        return reply;
+      },
+    };
+    const container = document.getElementById('root');
+    const view = createRoot(container);
+    const render = props => act(() => view.render(createElement(FeatureClientProvider, { client },
+      createElement(ResidentEvidence, props))));
+    // Web Crypto can finish on a later turn, especially alongside the browser suites.
+    const settle = async () => {
+      const deadline = Date.now() + 5000;
+      do {
+        await act(() => new Promise(done => setTimeout(done, 5)));
+        if (!container.querySelector('[aria-busy="true"]')) return;
+      } while (Date.now() < deadline);
+      assert.fail('A resident evidence read did not settle');
+    };
+    const text = () => container.textContent;
+    const button = name => [...container.querySelectorAll('button')].find(item => item.textContent === name);
+    const click = async name => { await act(() => button(name).click()); await settle(); };
+    const open = async () => {
+      const details = container.querySelector('details');
+      await act(async () => { details.open = true; details.dispatchEvent(new dom.window.Event('toggle')); });
+      await settle();
+    };
+
+    const root = resident(JSON.stringify(['thread', 'parent']), [
+      file('parent', 'mine', 'src/lib.rs'), file('parent', 'cp', 'src/lib.rs', 'checkpoint'), file('parent', 'other', 'src/main.rs'),
+    ]);
+    await render({ scope, actor: root, stale: false });
+    assert.equal(text(), 'Edit evidence');
+    await open();
+    assert.match(text(), /does not establish authorship/);
+    assert.match(text(), /src\/lib\.rs · 1 observed edit/);
+    assert.match(text(), /src\/main\.rs · 1 observed edit/);
+    assert.match(text(), /1 checkpoint entry is not counted as edits/);
+    assert.equal(calls.length, 0, 'opening lists observed files without any read');
+
+    replies.push({ ok: true, value: lineage('parent', [['mine', ['sym-load']], ['someone-else', ['sym-run']]]) });
+    await act(() => [...container.querySelectorAll('li')].find(li => li.getAttribute('aria-label') === 'Edited file src/lib.rs')
+      .querySelector('button').click());
+    await settle();
+    assert.deepEqual(calls, [{ op: 'code-lineage', access: 'read', input: { filePath: 'src/lib.rs' }, scope, deadlineMs: 20000 }]);
+    assert.match(text(), /lib::load · line 1/);
+    assert.doesNotMatch(text(), /lib::run/, 'another item’s symbols earn no credit');
+    assert.match(text(), /1 other recorded edit belongs to other work/);
+    assert.match(text(), /Run run-1 · completed/);
+    const expand = button('Expand run summary');
+    assert.equal(expand.getAttribute('aria-expanded'), 'false');
+
+    replies.push({ ok: true, value: history('parent') });
+    await click('Expand run summary');
+    assert.deepEqual(calls.at(-1), { op: 'thread-summary-history', access: 'read', input: { runId: 'run-1', maxChars: 2000 },
+      scope, deadlineMs: 20000 });
+    assert.match(text(), /The user asked to keep load pure\./);
+    assert.match(text(), /Please keep load pure\./);
+    assert.match(text(), /shortened or omitted/);
+    assert.match(text(), /describes the whole run, not this edit alone/);
+    assert.equal(button('Hide run summary').getAttribute('aria-expanded'), 'true');
+
+    // Stale squad evidence hides earlier results and blocks new reads.
+    const before = calls.length;
+    await render({ scope, actor: root, stale: true });
+    await settle();
+    assert.match(text(), /Squad evidence is stale/);
+    assert.doesNotMatch(text(), /lib::load|keep load pure/);
+    assert.ok([...container.querySelectorAll('button')].every(item => item.disabled));
+    assert.equal(calls.length, before);
+
+    // A different resident starts closed with nothing shown from the previous selection.
+    const child = resident(JSON.stringify(['thread', 'child']), [file('child', 'child-edit', 'src/lib.rs')],
+      JSON.stringify(['thread', 'parent']));
+    await render({ scope, actor: child, stale: false });
+    assert.equal(text(), 'Edit evidence');
+    await open();
+    replies.push(
+      { ok: true, value: lineage('parent', [['mine', ['sym-load']]]) },
+      { ok: true, value: lineage('child', [['child-edit', ['sym-run']]]) },
+    );
+    await click('Trace symbols');
+    assert.deepEqual(calls.slice(before).map(({ op, input, scope }) => [op, input, scope]), [
+      ['code-lineage', { filePath: 'src/lib.rs' }, scope],
+      ['expand-delegation', { threadId: 'child', read: 'lineage', input: { filePath: 'src/lib.rs' } }, scope],
+    ]);
+    assert.match(text(), /lib::run · line 5/);
+    assert.doesNotMatch(text(), /lib::load/);
+    assert.match(text(), /delegated thread/);
+
+    // A reply for another thread is rejected whole and named, never credited.
+    replies.push(
+      { ok: true, value: lineage('parent', []) },
+      { ok: true, value: lineage('intruder', [['child-edit', ['sym-load']]]) },
+    );
+    await click('Trace again');
+    assert.match(text(), /did not match the requested file or thread/);
+    assert.doesNotMatch(text(), /lib::load|lib::run/);
+    assert.match(text(), /1 observed edit was not returned/);
+
+    await act(() => view.unmount());
+  });

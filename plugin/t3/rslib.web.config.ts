@@ -2,7 +2,7 @@ import { pluginModuleFederation } from "@module-federation/rsbuild-plugin";
 import { defineConfig } from "@rslib/core";
 import { featureClientShareKeys } from "@t3tools/plugin-api/feature-sharing";
 
-import { producerShares } from "./federation.shared.config.ts";
+import { producerShares, remoteOptimization } from "./federation.shared.config.ts";
 
 export default defineConfig({
   source: { entry: {} },
@@ -11,11 +11,13 @@ export default defineConfig({
     {
       format: "mf",
       dts: false,
+      tools: { rspack: { optimization: remoteOptimization } },
       output: {
         target: "web",
         assetPrefix: "auto",
         distPath: { root: "./dist/web" },
         autoExternal: false,
+        minify: true,
       },
     },
   ],

@@ -15,15 +15,16 @@ type Write =
 const valid = Schema.is(requestReview.input);
 const advice = { keep: 'Keep', revise: 'Revise', retire: 'Retire' } as const;
 const lost = 'Status unknown. Retry the same action to recover its receipt.';
-const unavailable = 'Assisted review is unavailable. Try refreshing.';
+const unavailable = 'Assisted review is unavailable. Refresh or reopen this store with a compatible plugin version.';
 
 /** Optional one-shot model review of one current, verified decision marked Unhelpful. */
-export function ModelReview({ scope, target, note, disabled, onLock }: {
+export function ModelReview({ scope, target, note, disabled, onLock, invalidateInspection }: {
   scope: WorkspacePanelProps['scope'];
   target: Target;
   note: string;
   disabled: boolean;
   onLock: (locked: boolean) => void;
+  invalidateInspection: (notice: string) => void;
 }) {
   const client = useFeatureClient();
   const [open, setOpen] = useState(false);
@@ -63,13 +64,13 @@ export function ModelReview({ scope, target, note, disabled, onLock }: {
       const response = await client.invoke(identity, readModelReview, target, { scope, signal });
       if (signal.aborted) return;
       if (response.ok && response.value.state === 'stale') {
-        setNotice('The decision or its feedback changed. Refresh the decision review.');
-      } else if (response.ok && response.value.state !== 'unavailable') {
+        invalidateInspection('The decision or its feedback changed. Inspect the file again.');
+      } else if (response.ok) {
         setResult(response.value);
-        setNotice(saved.trim());
-      } else setNotice(saved + unavailable);
+        setNotice(response.value.state === 'unavailable' ? saved + unavailable : saved.trim());
+      } else invalidateInspection(saved + unavailable);
     } catch {
-      if (!signal.aborted) setNotice(saved + unavailable);
+      if (!signal.aborted) invalidateInspection(saved + unavailable);
     } finally {
       if (active.current === controller) active.current = null;
       if (!signal.aborted) setBusy(false);
@@ -162,7 +163,9 @@ export function ModelReview({ scope, target, note, disabled, onLock }: {
             <button type="submit">{uncertain ? 'Request another review' : 'Request review'}</button>
           </fieldset>
         </form>}
-      {result?.state === 'pending' && canCancel && !pending && <button type="button" disabled={idle}
+      {result?.state === 'unavailable' && canCancel && !pending &&
+        <p>If an earlier request expired or was interrupted, stop any pending review before requesting another.</p>}
+      {(result?.state === 'pending' || result?.state === 'unavailable') && canCancel && !pending && <button type="button" disabled={idle}
         onClick={() => void write({ id: crypto.randomUUID(), kind: 'cancel', input: target })}>Stop review</button>}
       {pending && <button type="button" disabled={busy || disabled || !(pending.kind === 'request' ? canRequest : canCancel)}
         onClick={() => void write(pending)}>Retry the same {pending.kind === 'request' ? 'request' : 'stop'}</button>}

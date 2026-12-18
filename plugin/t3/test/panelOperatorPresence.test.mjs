@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+
+import { openPanel } from './openPanel.mjs';
+import {
+  harborScope, hasCompatiblePresenceHost, installPresencePage, presenceRemote, presenceScope,
+} from './operatorPresenceFixture.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const dashboardRequire = createRequire(resolve(here, '../../../dashboard/package.json'));
+const { PNG } = dashboardRequire('pngjs');
+
+async function changedPixels(before, after) {
+  const left = PNG.sync.read(before);
+  const right = PNG.sync.read(after);
+  assert.deepEqual([left.width, left.height], [right.width, right.height]);
+  let changed = 0;
+  for (let i = 0; i < left.data.length; i += 4) {
+    if (Math.abs(left.data[i] - right.data[i]) +
+        Math.abs(left.data[i + 1] - right.data[i + 1]) +
+        Math.abs(left.data[i + 2] - right.data[i + 2]) > 40) changed += 1;
+  }
+  return changed;
+}
+
+test('the 32-resident consumer renders scoped presence through remount and rapid reconnect', {
+  timeout: 120_000,
+  skip: !hasCompatiblePresenceHost() && 'Set T3_ROOT to a host with the operator presence hook for the real renderer journey.',
+}, async t => {
+  const remote = await presenceRemote();
+  assert.ok(remote, 'Build the web remote or set T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE / TRACEDECAY_WEB_DIST.');
+  const page = await openPanel(t, remote, { presence: true });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 1360, height: 1060 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(scope => window.addPresenceColumn(scope), presenceScope);
+  await page.evaluate(scope => window.addPresenceColumn(scope), harborScope);
+  await installPresencePage(page);
+
+  const marker = page.locator('.td-town-operator');
+  const canvas = page.locator('canvas[data-level]');
+  const composer = page.getByRole('textbox', { name: presenceScope.projectId });
+  const harborComposer = page.getByRole('textbox', { name: harborScope.projectId });
+  const canvasStyle = { animations: 'disabled', style: '.td-town-title { visibility: hidden !important; }' };
+  await page.evaluate(() => window.presenceShow());
+  await canvas.waitFor();
+  await marker.waitFor({ state: 'detached' });
+  const absent = await canvas.screenshot(canvasStyle);
+
+  await composer.click();
+  await marker.waitFor({ state: 'visible' });
+  assert.match(await marker.textContent(), /You’re here · Orchard resident 31/);
+  assert.equal(await marker.evaluate(element => element.tabIndex), -1);
+  assert.equal(await marker.evaluate(element => getComputedStyle(element).pointerEvents), 'none');
+
+  const focused = await canvas.screenshot(canvasStyle);
+  const focusChanges = await changedPixels(absent, focused);
+  assert.ok(focusChanges > 40, 'focus must draw the operator traveller in the district canvas');
+  t.diagnostic(`focus canvas changed ${focusChanges} pixels`);
+
+  await composer.pressSequentially('abcdef', { delay: 8 });
+  await page.getByText('You’re composing · Orchard resident 31', { exact: false }).waitFor();
+  const composing = await canvas.screenshot(canvasStyle);
+  const composingChanges = await changedPixels(focused, composing);
+  assert.ok(composingChanges > 15, 'composing must change the canvas traveller');
+  t.diagnostic(`composing canvas changed ${composingChanges} pixels`);
+  await page.waitForTimeout(1700);
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
+  for (const generation of ['reconnect-a', 'reconnect-b', 'reconnect-c']) {
+    await page.evaluate(next => window.presenceShow(undefined, next), generation);
+    await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+    await composer.pressSequentially('x');
+    await page.getByText('You’re composing · Orchard resident 31', { exact: false }).waitFor();
+  }
+
+  await page.evaluate(() => {
+    for (let index = 0; index < 12; index += 1)
+      void window.presenceShow(undefined, `rapid-${index}`);
+  });
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
+  await page.evaluate(() => { document.getElementById('root').hidden = true; });
+  await marker.waitFor({ state: 'detached' });
+  await page.evaluate(() => { document.getElementById('root').hidden = false; });
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+  await page.evaluate(() => window.unmount());
+  await marker.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.presenceShow(undefined, 'remount'));
+  await composer.click();
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
+  await harborComposer.click();
+  await marker.waitFor({ state: 'detached' });
+  await page.evaluate(scope => window.presenceShow(scope, 'harbor'), harborScope);
+  await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
+  await harborComposer.pressSequentially('hello');
+  await page.getByText('You’re composing · Harbor resident', { exact: false }).waitFor();
+  await page.evaluate(() => window.presenceShow());
+  await marker.waitFor({ state: 'detached' });
+  await composer.click();
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
+  const zoom = page.getByRole('button', { name: 'Zoom in' });
+  await zoom.focus();
+  await marker.waitFor({ state: 'detached' });
+  await page.keyboard.press('Enter');
+  await marker.waitFor({ state: 'detached' });
+  assert.equal(await zoom.evaluate(element => element === document.activeElement), true);
+
+  await page.evaluate(() => window.presenceEvidence('stale'));
+  await marker.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.presenceEvidence('missing'));
+  await page.getByText('31 homes', { exact: false }).waitFor();
+  assert.equal(await marker.count(), 0);
+  await page.evaluate(() => window.presenceEvidence('complete'));
+  await composer.click();
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
+  await page.getByRole('button', { name: 'Replay', exact: true }).click();
+  await marker.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Back to live' }).click();
+  await composer.click();
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
+  await page.evaluate(() => window.presenceEvidence('denied'));
+  await page.getByText('Project evidence is unavailable for this project.').waitFor();
+  assert.equal(await marker.count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('an optional-free host integration leaves the consumer quiet without inventing a marker', {
+  timeout: 90_000,
+  skip: !process.env.T3_ROOT && 'Set T3_ROOT to the host checkout for the real renderer journey.',
+}, async t => {
+  const remote = await presenceRemote();
+  assert.ok(remote, 'Build the web remote or set T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE / TRACEDECAY_WEB_DIST.');
+  const page = await openPanel(t, remote);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setViewportSize({ width: 1360, height: 1060 });
+  await page.evaluate(scope => {
+    const column = document.createElement('section');
+    column.dataset.chatThreadKey = 'legacy-thread';
+    column.dataset.chatProjectId = scope.projectId;
+    column.innerHTML = '<form data-chat-composer-form><input data-testid="composer-editor" aria-label="' + scope.projectId + '"></form>';
+    document.body.prepend(column);
+  }, presenceScope);
+  await installPresencePage(page);
+  await page.evaluate(scope => window.presenceShowAbsent(scope), presenceScope);
+  await page.locator('canvas[data-level]').waitFor();
+  await page.getByRole('textbox', { name: presenceScope.projectId }).click();
+  await page.getByRole('textbox', { name: presenceScope.projectId }).pressSequentially('typing');
+  assert.equal(await page.locator('.td-town-operator').count(), 0);
+  assert.deepEqual(errors, []);
+});

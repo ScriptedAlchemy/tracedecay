@@ -76,7 +76,7 @@ function fixture() {
     assert.equal(expectedRevision, storageRevision);
     for (const { type, key, value } of changes) {
       assert.equal(type, 'put');
-      records.set(key, { key, schemaVersion: 1, value });
+      records.set(key, { key, schemaVersion: hostedSummaryCollection.schemaVersion, value });
     }
     return { revision: ++storageRevision, replayed: false };
   });
@@ -186,6 +186,8 @@ function fixture() {
       for (const [key, entry] of records) {
         const row = entry.value;
         if (row.status === 'latest-attempt') { records.delete(key); continue; }
+        delete row.coverage;
+        row.policyVersion = 1;
         row.interval = sha([1, sha([scope.environmentId, scope.projectId, scope.threadId]), row.checkout, row.sources.map(source => source.key)]);
         row.revision = sha([row.interval, modelSelection.instanceId, modelSelection.model, row.statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
         if (publication.runId === row.runId) publication.revision = row.revision;
@@ -329,3 +331,17 @@ test('keeps a full search response within the host wire limit', async () => {
   assert.ok(output.summaries.length > 0 && output.summaries.length < 5);
   assert.doesNotThrow(() => Schema.toJsonSchemaDocument(Schema.toEncoded(hostedSummaryHistoryDefinition.input)));
 });
+
+for (const operation of ['active', 'expand', 'search']) {
+  test(operation + ' withholds a publication deleted during source validation', async () => {
+    const app = fixture();
+    app.configure(true);
+    await app.publish(1, 'Withdrawn text.');
+    app.changeAtFinalWorkspaceRead(() => app.removePublication('run-1'));
+    const result = operation === 'active' ? await app.active()
+      : await app.history(operation === 'expand' ? { runId: 'run-1' } : { query: 'withdrawn' });
+    assert.equal(result.state, 'stale');
+    assert.equal(JSON.stringify(result).includes('Withdrawn text.'), false);
+    assert.equal(app.requests(), 1);
+  });
+}

@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { openPanel } from './openPanel.mjs';
+
+const head = 'a'.repeat(40);
+const earlier = 'c'.repeat(40);
+const base = 'b'.repeat(40);
+
+test('impact panel shows the checks commit and base only as the checks reply names them',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const page = await openPanel(t);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.evaluate(async ({ head, earlier, base }) => {
+      const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+      const linkKey = { host: 'github.com', repository: 'demo/mill', number: 1 };
+      window.reads = [];
+      const linked = checks => ({
+        state: 'observed', linkKey, revision: 'core:1:1', pullRequestState: 'open', headSha: head,
+        headRef: 'feature', baseRef: 'main', observedAt: 90, detailObservedAt: 123,
+        parts: [
+          { part: 'detail', state: 'observed', observedAt: 123 },
+          { part: 'activity', state: 'observed', observedAt: null },
+          { part: 'checks', state: 'observed', observedAt: 90 },
+        ],
+        comparedToLocalCommit: 'same', counts: [{ status: 'success', count: 1 }], attention: [],
+        approvals: 0, activity: null, coverage: 'partial', ...checks,
+      });
+      window.variants = [
+        linked({ checksCommit: earlier, checksBase: base, checksTargetCommit: 'different',
+          checksMatchHead: 'different', incomplete: true }),
+        linked({ checksCommit: null, checksBase: null, checksTargetCommit: 'unknown',
+          checksMatchHead: 'unknown', incomplete: false }),
+      ];
+      await window.mount({
+        availability: () => ({ available: false }),
+        commandAvailability: () => ({ available: false }),
+        async command() { return { ok: false, code: 'unavailable', retryable: false }; },
+        async invoke(_identity, operation, input) {
+          window.reads.push({ operation: operation.localId, input });
+          if (operation.localId === 'squad') return { ok: true, value: {
+            revision: 1, state: 'ready', next: null, threads: [{
+              type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: [], operations: [],
+              requests: [],
+              actors: [{ id: JSON.stringify(['thread', 'thread']), name: 'Scout', provider: 'codex', status: 'running',
+                parentId: null, link: 'root', startedAt: null, endedAt: null, files: [],
+                work: [{ id: 'pr-1', kind: 'pr', scope: 'demo/mill', key: '#1', title: 'Repair the bridge', linkKey }] }],
+            }],
+          } };
+          if (operation.localId !== 'impact') return { ok: false, code: 'unavailable', retryable: false };
+          return { ok: true, value: { decisions: [], more: false, projectRevision: 1,
+            linkedChecks: window.variants.shift(), analysis: {
+              state: 'ready', path: input.path, selection: 'file', generation: 'sample', head,
+              digest: 'd'.repeat(64), worktree: 'e'.repeat(64), sourceDigest: 'sanitized', reused: false,
+              omitted: 0, symbols: [], callers: [], tests: [], coverage: {
+                state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
+                filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesWithheld: 0, filesPartial: 0,
+                testAttributionLimited: false, testProviderState: 'ready', edgeAbstentions: 0, resultLimitReached: false,
+              },
+            } } };
+        },
+      }, {
+        scope,
+        activity: { subscribe() { return () => {}; } },
+        actions: { openResource() { return { status: 'completed' }; } },
+      });
+    }, { head, earlier, base });
+    await page.getByText('Code impact and decisions').click();
+    await page.getByLabel('Repository path').fill('src/lib.rs');
+    await page.getByLabel('Compare checks').selectOption({ label: 'demo/mill #1' });
+    const inspect = page.getByRole('button', { name: 'Inspect', exact: true });
+    const section = page.locator('.td-impact section').filter({ hasText: 'Linked pull request checks' });
+
+    await inspect.click();
+    const attributed = section.getByText(/^Checks ran on/);
+    await attributed.waitFor();
+    assert.equal(await attributed.innerText(),
+      `Checks ran on ${earlier} · base ${base} when observed · not the current pull request head · Compared with the local commit different`);
+    assert.match(await section.innerText(), new RegExp(`Pull request head ${head} on feature · base main`));
+    assert.equal(await section.getByText('The host does not say which commit the checks ran on.').count(), 0);
+    const read = await page.evaluate(() => window.reads.filter(r => r.operation === 'impact').at(-1).input);
+    assert.deepEqual(read.linkedPullRequest, { host: 'github.com', repository: 'demo/mill', number: 1 });
+
+    await inspect.click();
+    await section.getByText('The host does not say which commit the checks ran on.').waitFor();
+    assert.equal(await section.getByText(/^Checks ran on/).count(), 0);
+    // The detail head stays labelled as the pull request head, never as the checks commit.
+    assert.match(await section.innerText(), new RegExp(`Pull request head ${head}`));
+    assert.deepEqual(errors, []);
+  });

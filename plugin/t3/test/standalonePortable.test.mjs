@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { copyFile, cp, mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdtemp, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -43,24 +43,29 @@ process.on('exit', () => {
 `;
 const boundaryHookUrl = 'data:text/javascript;base64,' + Buffer.from(boundaryHook).toString('base64');
 
-export async function installStandalone(scratch) {
+export async function installStandalone(scratch, {
+  enginePath = join(source, 'engine.mjs'), withAddon = true, addonGz = process.env.TD_PORTABLE_ADDON_GZ,
+} = {}) {
   const root = join(scratch, 'standalone');
   const plugin = join(root, 'plugin/t3');
   const addon = join(root, addonPath);
   const home = join(scratch, 'standalone-home');
   const cli = join(plugin, 'standalone.mjs');
   const modules = join(plugin, 'node_modules');
-  await Promise.all([mkdir(join(plugin, 'src'), { recursive: true }), mkdir(modules, { recursive: true }),
+  await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
     mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([
     copyFile(join(source, 'standalone.mjs'), cli),
-    copyFile(join(source, 'engine.mjs'), join(plugin, 'engine.mjs')),
+    copyFile(join(source, 'src/standaloneHistory.ts'), join(plugin, 'src/standaloneHistory.ts')),
+    ...['plan.ts', 'read.ts', 'standalone.ts', 'standaloneConversation.ts'].map(name =>
+      copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),
+    copyFile(enginePath, join(plugin, 'engine.mjs')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     cp(dirname(require.resolve('effect/package.json')), join(modules, 'effect'),
       { recursive: true, dereference: true }),
-    process.env.TD_PORTABLE_ADDON_GZ
-      ? writeFile(addon, gunzipSync(readFileSync(process.env.TD_PORTABLE_ADDON_GZ)))
-      : copyFile(resolve(source, '../..', addonPath), addon),
+    withAddon && (addonGz
+      ? writeFile(addon, gunzipSync(readFileSync(addonGz)))
+      : copyFile(resolve(source, '../..', addonPath), addon)),
   ]);
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     HOME: home, CODEX_HOME: home, XDG_CONFIG_HOME: home, TMPDIR: tmpdir(),
@@ -68,10 +73,10 @@ export async function installStandalone(scratch) {
   return { cli, env, root };
 }
 
-export function runCli({ cli, env, root }, scratch, label, args) {
+export function runCli({ cli, env, root }, scratch, label, args, { input, status = 0 } = {}) {
   const callLog = join(scratch, `${label}.t3-imports.json`);
   const result = spawnSync(process.execPath, ['--import', boundaryHookUrl, cli, ...args], {
-    cwd: scratch,
+    cwd: scratch, input,
     encoding: 'utf8',
     timeout: 30_000,
     env: {
@@ -82,7 +87,7 @@ export function runCli({ cli, env, root }, scratch, label, args) {
   });
 
   assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.status, status, result.stderr || result.stdout);
   assert.deepEqual(
     JSON.parse(readFileSync(callLog, 'utf8')),
     [],
@@ -210,4 +215,18 @@ if (import.meta.main) test('standalone queries, maps, impact and citations run w
   assert.equal(stale.decisions[0].digest, citedDigest);
   assert.equal(stale.decisions[0].worktree, worktreeIdentity);
   assert.equal(stale.decisions[0].note, note);
+
+  // Keep the source bytes and path identical across two independent repositories.
+  const original = join(scratch, 'original-checkout');
+  await rename(repository, original);
+  await mkdir(repository);
+  git('init', '-q', '--template=');
+  await writeFile(source, initialSource);
+  const other = read('replacement', [repository, 'lib.rs', '--history', history]);
+  assert.equal(other.analysis.digest, saved.analysis.digest);
+  assert.equal(other.projectRevision, 0);
+  assert.deepEqual(other.decisions, []);
+  await rename(repository, join(scratch, 'second-checkout'));
+  await rename(original, repository);
+  assert.deepEqual(read('restored', [repository, 'lib.rs', '--history', history]).decisions, stale.decisions);
 });

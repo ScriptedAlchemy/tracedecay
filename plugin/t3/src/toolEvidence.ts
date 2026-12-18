@@ -9,13 +9,22 @@ import { activity } from './toolActivity.ts';
 
 const { cases } = Schema.Union(OrchestrationV2TurnItemJson.members).pipe(Schema.toTaggedUnion('type'));
 const status = Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']);
-const fields = ['type', 'id', 'threadId', 'runId', 'nodeId', 'startedAt', 'completedAt', 'updatedAt'] as const;
+const fields = ['type', 'id', 'threadId', 'runId', 'nodeId', 'startedAt', 'completedAt', 'updatedAt',
+  'toolNonExecutionKind'] as const;
 const terminalToolItem = Schema.Union([
-  cases.command_execution.mapFields(Struct.pick([...fields, 'input', 'exitCode'])),
-  cases.file_search.mapFields(Struct.pick(fields)),
-  cases.web_search.mapFields(Struct.pick(fields)),
-  cases.dynamic_tool.mapFields(Struct.pick([...fields, 'toolName'])),
-].map(item => item.mapFields(fields => ({ ...fields, status })))).pipe(Schema.toTaggedUnion('type'));
+  cases.command_execution
+    .mapFields(Struct.pick([...fields, 'input', 'exitCode']))
+    .mapFields(selected => ({ ...selected, status })),
+  cases.file_search
+    .mapFields(Struct.pick(fields))
+    .mapFields(selected => ({ ...selected, status })),
+  cases.web_search
+    .mapFields(Struct.pick(fields))
+    .mapFields(selected => ({ ...selected, status })),
+  cases.dynamic_tool
+    .mapFields(Struct.pick([...fields, 'toolName']))
+    .mapFields(selected => ({ ...selected, status })),
+]).pipe(Schema.toTaggedUnion('type'));
 
 export const isToolItemType = (type: string | undefined) =>
   type !== undefined && Object.hasOwn(terminalToolItem.cases, type);

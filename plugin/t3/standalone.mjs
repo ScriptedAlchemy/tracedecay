@@ -4,14 +4,16 @@ import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { addAbortSignal } from 'node:stream';
 import { parseArgs, promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 
-import { createReader } from './engine.mjs';
+import { createReader, repositoryIdentity } from './engine.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
+import { conversationHistory } from './src/standaloneHistory.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
 
 class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
@@ -29,19 +31,24 @@ const execute = promisify(execFile);
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const strict = { onExcessProperty: 'error' };
+const openHistory = file => Effect.try({ try: () => new DatabaseSync(file), catch: unavailable });
 
 const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
 const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, strict);
 const decodeSurveyInput = Schema.decodeUnknownEffect(surveyInput, strict);
 const decodeSurvey = Schema.decodeUnknownEffect(Survey);
 
-export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options) {
-  const root = options?.root;
+const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (root) {
   if (typeof root !== 'string' || !root || root.includes('\0') || Buffer.byteLength(root) > 4096)
     return yield* invalidInput();
   const workspaceRoot = yield* Effect.tryPromise({ try: () => realpath(root), catch: unavailable });
   const directory = yield* Effect.tryPromise({ try: () => lstat(workspaceRoot), catch: unavailable });
   if (!directory.isDirectory()) return yield* invalidInput();
+  return workspaceRoot;
+});
+
+export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options) {
+  const workspaceRoot = yield* checkoutDirectory(options?.root);
   const closeReader = reader => Effect.sync(() => reader.close());
   const reader = yield* Effect.acquireRelease(
     Effect.try({ try: () => createReader({ workspaceRoot, projectId: identity(workspaceRoot) }, addon), catch: unavailable }),
@@ -69,7 +76,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
 });
 
 // Git lists the main checkout first, including when called from a detached worktree.
-// Keep the main checkout's existing project key and the reader's exact source identity.
+// Older versions keyed shared histories solely by this path.
 async function projectRoot(workspaceRoot, signal) {
   const { stdout } = await execute('git', [
     '--no-optional-locks', '-c', 'core.fsmonitor=false', 'worktree', 'list', '--porcelain', '-z',
@@ -77,26 +84,37 @@ async function projectRoot(workspaceRoot, signal) {
     cwd: workspaceRoot, signal, timeout: 5000,
     env: { SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
+  }).catch(() => {
+    signal?.throwIfAborted();
+    throw unavailable();
   });
   const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
   if (!paths[0] || !paths.includes(workspaceRoot)) throw invalidInput();
-  return realpath(paths[0]);
+  return Effect.runPromise(checkoutDirectory(paths[0]));
 }
+
+const historyProject = (root, signal) => Effect.tryPromise({
+  try: () => repositoryIdentity(root, signal), catch: unavailable,
+});
 
 // Explicit adoption is separate from an inspection. A checkout's old revision is
 // preserved alongside the new shared sequence, even when both started at one.
 export async function adoptHistory({ root, history, signal }) {
   signal?.throwIfAborted();
   if (!history || history === ':memory:') throw invalidInput();
-  const workspaceRoot = await realpath(root);
-  const project = identity(await projectRoot(workspaceRoot, signal));
+  const workspaceRoot = await Effect.runPromise(checkoutDirectory(root));
+  const primary = await projectRoot(workspaceRoot, signal);
+  const project = await Effect.runPromise(historyProject(workspaceRoot, signal), { signal });
   const checkout = identity(workspaceRoot);
-  if (checkout === project) throw invalidInput();
-  const db = new DatabaseSync(await realpath(history));
+  const shared = primary === workspaceRoot;
+  const db = await Effect.runPromise(Effect.tryPromise({ try: () => realpath(history), catch: unavailable })
+    .pipe(Effect.flatMap(openHistory)));
   try {
     db.exec('BEGIN IMMEDIATE');
     const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
       FROM tracedecay_decisions WHERE project=?`).get(project);
+    if (!shared && db.prepare('SELECT 1 FROM tracedecay_decisions WHERE project=? LIMIT 1').get(identity(primary)))
+      throw new StandaloneError({ reason: 'incompatible' });
     const old = db.prepare(`SELECT revision, path, record FROM tracedecay_decisions
       WHERE project=? ORDER BY revision`);
     let count = 0;
@@ -109,12 +127,15 @@ export async function adoptHistory({ root, history, signal }) {
         throw invalidRecord();
       }
       count++;
-      if (decision.threadId !== null || decision.worktree !== checkout || decision.path !== row.path ||
-          decision.checkoutRevision !== undefined || decision.revision !== row.revision ||
+      if (decision.threadId !== null || decision.path !== row.path || decision.revision !== row.revision ||
+          (!shared && (decision.worktree !== checkout || decision.checkoutRevision !== undefined)) ||
           row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalidRecord();
     }
     signal?.throwIfAborted();
-    const moved = db.prepare(`UPDATE tracedecay_decisions
+    if (shared && count && latest) throw new StandaloneError({ reason: 'conflict' });
+    // The main sequence may already include linked decisions and adoption revisions.
+    const moved = shared ? db.prepare('UPDATE tracedecay_decisions SET project=? WHERE project=?')
+      .run(project, checkout) : db.prepare(`UPDATE tracedecay_decisions
       SET project=?, revision=revision+?,
           record=json_set(record, '$.checkoutRevision', revision, '$.revision', revision+?)
       WHERE project=?`).run(project, latest, latest, checkout);
@@ -130,20 +151,22 @@ export async function adoptHistory({ root, history, signal }) {
 export async function standalone({ root, history, path, symbol, note, signal }) {
   signal?.throwIfAborted();
   const request = Schema.decodeUnknownSync(ImpactQuery)({ path, ...(symbol && { symbol }) });
-  const workspaceRoot = await realpath(root);
+  const workspaceRoot = await Effect.runPromise(checkoutDirectory(root));
   const primary = history ? await projectRoot(workspaceRoot, signal) : workspaceRoot;
-  const projectId = identity(primary);
+  const projectId = history
+    ? await Effect.runPromise(historyProject(workspaceRoot, signal), { signal })
+    : identity(primary);
   signal?.throwIfAborted();
-  const db = new DatabaseSync(history ?? ':memory:');
+  const db = await Effect.runPromise(openHistory(history ?? ':memory:'));
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
       project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
       PRIMARY KEY (project, revision)
     ) STRICT`);
-    if (primary !== workspaceRoot && db.prepare(
-      'SELECT 1 FROM tracedecay_decisions WHERE project=? LIMIT 1',
-    ).get(identity(workspaceRoot))) {
-      // An older checkout-local history can have conflicting revisions. Never silently shadow it.
+    if (history && db.prepare(
+      'SELECT 1 FROM tracedecay_decisions WHERE project IN (?, ?) LIMIT 1',
+    ).get(identity(primary), identity(workspaceRoot))) {
+      // Path-only rows cannot prove which repository created them. Require explicit adoption.
       throw new StandaloneError({ reason: 'incompatible' });
     }
     // The collection revision and the path's records must come from the same SQLite snapshot.
@@ -179,7 +202,13 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
           ) : Effect.succeed({ state: 'unavailable' }),
         }),
       );
-      const result = yield* read;
+      const checkedRead = Effect.gen(function* () {
+        const result = yield* read;
+        if (history && (yield* historyProject(workspaceRoot, signal)) !== projectId)
+          return yield* unavailable();
+        return result;
+      });
+      const result = yield* checkedRead;
       if (note === undefined) return result;
       if (!history || result.analysis.state !== 'ready')
         return yield* Effect.fail(new Error('Saving a decision requires --history and an indexed source.'));
@@ -194,7 +223,7 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
         SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
         .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision);
       if (!saved.changes) return yield* new StandaloneError({ reason: 'conflict' });
-      return yield* read;
+      return yield* checkedRead;
     });
     return await Effect.runPromise(Effect.scoped(program), { signal });
   } finally {
@@ -202,10 +231,41 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
   }
 }
 
+// A conversation belongs to this physical checkout, including when a linked
+// worktree is later removed and another is created at the same path.
+export async function standaloneConversation({ root, history, request, signal }) {
+  signal?.throwIfAborted();
+  if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
+    throw invalidInput();
+  const checkout = Effect.gen(function* () {
+    const directory = yield* checkoutDirectory(root);
+    const stat = yield* Effect.tryPromise({ try: () => lstat(directory, { bigint: true }), catch: unavailable });
+    const project = yield* historyProject(directory, signal);
+    return identity(JSON.stringify([project, directory, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]));
+  });
+  return Effect.runPromise(Effect.scoped(conversationHistory(history, request, checkout)), { signal });
+}
+
+async function conversationInput(signal) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of addAbortSignal(signal, process.stdin)) {
+    bytes += chunk.length;
+    if (bytes > queryFrameBytes) throw invalidInput();
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  } catch {
+    throw invalidInput();
+  }
+}
+
 if (import.meta.main) {
   const { positionals, values } = parseArgs({
     allowPositionals: true, options: {
       history: { type: 'string' }, remember: { type: 'string' }, 'adopt-history': { type: 'boolean' },
+      conversation: { type: 'boolean' },
       'project-code': { type: 'string', multiple: true }, survey: { type: 'string', multiple: true },
     },
   });
@@ -215,7 +275,20 @@ if (import.meta.main) {
   process.once('SIGINT', () => controller.abort());
   const options = { root, history: values.history, signal: controller.signal };
   let result;
-  if (values['project-code'] || values.survey) {
+  if (values.conversation) {
+    if (positionals.length !== 1 || !values.history || adopt || values.remember !== undefined ||
+        values['project-code'] || values.survey)
+      throw new Error('Usage: standalone.mjs <checkout> --history file --conversation < request.json');
+    try {
+      const request = await conversationInput(controller.signal);
+      result = await standaloneConversation({ ...options, request });
+    } catch (error) {
+      if (controller.signal.aborted) result = { state: 'cancelled' };
+      else if (error.reason) result = { state: error.reason };
+      else throw error;
+      process.exitCode = 1;
+    }
+  } else if (values['project-code'] || values.survey) {
     const inputs = [...(values['project-code'] ?? []), ...(values.survey ?? [])];
     if (positionals.length !== 1 || inputs.length !== 1 || adopt ||
         values.history !== undefined || values.remember !== undefined)
@@ -229,7 +302,7 @@ if (import.meta.main) {
     })), { signal: controller.signal });
   } else {
     if (adopt && (positionals.length !== 1 || !values.history || values.remember !== undefined))
-      throw new Error('Usage: standalone.mjs <linked checkout> --history file --adopt-history');
+      throw new Error('Usage: standalone.mjs <checkout> --history file --adopt-history');
     if (!adopt && (positionals.length < 2 || positionals.length > 3))
       throw new Error('Usage: standalone.mjs <checkout> <relative path> [symbol] [--history file] [--remember text]');
     result = adopt ? await adoptHistory(options) : await standalone({ ...options, path, symbol, note: values.remember });

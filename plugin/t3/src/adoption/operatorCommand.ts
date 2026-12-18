@@ -12,7 +12,8 @@ import * as RpcSerialization from 'effect/rpc/RpcSerialization';
 import * as Socket from 'effect/socket/Socket';
 import { adoptionMaintenanceRelease, adoptionMaintenanceIdentity, adoptionMaintenanceProtocol } from './operator.ts';
 import { readAdoptionArtifact } from './operatorInput.ts';
-import { reviewAdoption } from './store.ts';
+import { preservedHandoff } from './schema.ts';
+import { reviewAdoption, reviewAdoptionHandoff } from './store.ts';
 
 const decodeTarget = Schema.decodeUnknownSync(Schema.fromJsonString(PluginOperationScope));
 const decodeTicket = Schema.decodeUnknownSync(Schema.Struct({ ticket: Schema.String }));
@@ -74,6 +75,16 @@ async function main() {
     }
     case 'review':
       return Effect.runPromise(reviewAdoption(readAdoptionArtifact(argument)));
+    case 'prepare-handoff': {
+      // Draft the preserved-identity handoff for a reviewed snapshot artifact.
+      const json = readAdoptionArtifact(argument);
+      const { digest } = await Effect.runPromise(reviewAdoption(json));
+      const handoff = preservedHandoff({ digest, export: JSON.parse(json) });
+      if (!handoff) throw new Error();
+      return handoff;
+    }
+    case 'review-handoff':
+      return Effect.runPromise(reviewAdoptionHandoff(readAdoptionArtifact(argument)));
     case 'run': {
       const outcome = await run(argument);
       if (outcome._tag === 'None') throw new Error();

@@ -17,7 +17,7 @@ import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { readPages } from '../src/readPages.ts';
 
-const dist = resolve(import.meta.dirname, '../dist');
+const dist = process.env.TRACEDECAY_TEST_DIST ?? resolve(import.meta.dirname, '../dist');
 let server;
 let manifest;
 after(async () => {
@@ -48,7 +48,18 @@ export function serverImports() {
   return { load, require };
 }
 
-export async function fixtureHost(t, projectId, packaged, retainedRoot) {
+export async function currentFixtureHost(t, projectId, retainedRoot) {
+  const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+  if (!store) return fixtureHost(t, projectId, undefined, retainedRoot);
+  const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { plugins } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS);
+  const selected = plugins.find(({ release }) => release.pluginId === identity.pluginId);
+  assert.equal(selected?.enabled, true);
+  assert.equal(selected.release.releaseId, identity.releaseId);
+  return fixtureHost(t, projectId, selected.release, retainedRoot);
+}
+
+export async function fixtureHost(t, projectId, packaged, retainedRoot, configureInfrastructure = layer => layer) {
   const { load, require } = serverImports();
   const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)));
   const NodeServices = await platform('NodeServices');
@@ -82,7 +93,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
   const stores = Layer.mergeAll(...await Promise.all([
     'plugins/DomainStore', 'plugins/FeatureStateStore', 'orchestration-v2/EffectOutbox',
     'orchestration-v2/CommandReceiptStore', 'orchestration-v2/EventStore',
-    'orchestration-v2/ProjectStore', 'orchestration-v2/ThreadViewers',
+    'orchestration-v2/ProjectStore', 'orchestration-v2/ThreadViewers', 'workspace/TaskFolderStore',
     'orchestration-v2/TurnItemPositionStore', 'persistence/OrchestrationEventStore',
   ].map(async name => (await load(name)).layer)), Projection.layer)
     .pipe(Layer.provideMerge(Sqlite.layerFromPath(join(root, 'host.sqlite'))));
@@ -143,12 +154,12 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
   })).pipe(Layer.provideMerge(stores));
   const base = (await load('plugins/FinalizationContributions')).layer.pipe(Layer.provideMerge(services));
   const cacheRoot = join(root, 'cache');
-  const infrastructure = Layer.mergeAll(
+  const infrastructure = configureInfrastructure(Layer.mergeAll(
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
     Storage.layer, Sink.layerFromStoresWithFeatures, Evidence.layer, coordinator,
     Workers.layerFromCacheRoot(cacheRoot).pipe(
       Layer.provide(Resources.layerFromRoot(packaged ? join(root, 'no-development-resources') : join(dist, 'resources')).pipe(Layer.provide(Processes.streamLayer)))),
-  ).pipe(Layer.provideMerge(base));
+  ).pipe(Layer.provideMerge(base)), Workers);
   const runtime = enabled => Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled, release }] },
     selected => loadNodePluginArtifact({ pluginId: selected.pluginId, releaseId: selected.releaseId,
       artifact: selected.artifacts.node }, featureNodeShares)).pipe(Layer.provideMerge(infrastructure));
@@ -174,7 +185,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
     Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
   const iso = DateTime.formatIso(now);
-  const createProjectAt = (projectId, workspaceRoot) => Effect.gen(function* () {
+  const createProjectAt = (projectId, workspaceRoot, trackedFolders = []) => Effect.gen(function* () {
     const commandId = 'create-' + projectId;
     const sink = yield* Sink.EventSinkV2;
     yield* sink.commitProjectCommand({
@@ -182,7 +193,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
       event: {
         eventId: 'created-' + projectId, aggregateKind: 'project', aggregateId: projectId, commandId,
         causationEventId: null, correlationId: null, metadata: {}, occurredAt: iso, type: 'project.created',
-        payload: { projectId, title: 'Fixture', workspaceRoot, defaultModelSelection: null, scripts: [],
+        payload: { projectId, title: 'Fixture', workspaceRoot, trackedFolders, defaultModelSelection: null, scripts: [],
           createdAt: iso, updatedAt: iso },
       },
     });

@@ -121,6 +121,29 @@ test('standalone CLI and scoped service return native symbol, caller, and reposi
   assert.deepEqual(await readdir(home), []);
 });
 
+test('standalone CLI and scoped reader agree on import-only impact and module declaration spans', async t => {
+  const { root, caller, read } = await fixture(t);
+  await writeFile(join(root, caller), 'import { greet } from "./nested/defs";\nexport function invoke() {}\n');
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const service = yield* openStandaloneQueries({ root });
+    for (const input of [
+      { operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' },
+      { operation: 'impact', symbol },
+      { operation: 'references', symbol },
+    ]) {
+      const api = yield* service.projectCode(input);
+      const cli = decodeCode(read(root, '--project-code', input));
+      assert.deepEqual(withoutTime(api), withoutTime(cli));
+      if (input.operation === 'dependencies') {
+        assert.deepEqual(names(cli), ['invoke', 'use.ts', './nested/defs']);
+        assert.equal(cli.nodes.at(-1).endColumn, 'import { greet } from "./nested/defs";'.length);
+      } else {
+        assert.deepEqual(cli.edges.map(row => row.kind), input.operation === 'impact' ? ['imports'] : ['imports', 'contains']);
+      }
+    }
+  })));
+});
+
 test('standalone queries refuse malformed input, path escape, and options that would create history', async t => {
   const { root, linked, scratch, run } = await fixture(t);
   const alias = 'src/escape.ts';

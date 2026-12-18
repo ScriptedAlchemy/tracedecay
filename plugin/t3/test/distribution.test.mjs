@@ -1,23 +1,39 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
-import { companionManifest, companionName, mergeDistributions, nativeTarget, releaseSnapshot } from '../distribution.mjs';
+import { buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
+  nativeTarget, publish, releaseSnapshot, selectVariant, stagingPrefix, targetKey } from '../distribution.mjs';
 import { packageRelease } from '../package.mjs';
 import { identity } from '../src/schema.ts';
 import { traceDecayRelease } from '../src/release.ts';
 
-const dist = new URL('../dist/', import.meta.url).pathname;
+const dist = process.env.TD_BUILD_DIST ?? new URL('../dist/', import.meta.url).pathname;
 const resourceDirectory = featureResourceDirectory(identity.pluginId, identity.releaseId);
 const realResources = JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
 const t3 = process.env.T3_ROOT;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+test('a local install promptly refuses a companion that is a named pipe', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tracedecay-companion-pipe-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync('mkfifo', [join(root, companionName)]);
+  const output = join(root, 'install');
+  assert.throws(() => execFileSync(process.execPath, [
+    new URL('../distribution.mjs', import.meta.url).pathname, 'install', root, output, '0'.repeat(64), root,
+  ], { timeout: 4000, stdio: 'pipe' }), error => {
+    assert.equal(error.status, 1, error.message);
+    assert.match(error.stderr.toString(), /Invalid or oversized file/);
+    return true;
+  });
+  assert.deepEqual(await readdir(root), [companionName]);
+});
 
 // A minimal 64-bit little-endian shared object: one load segment, an optional
 // interpreter and a dynamic section that names its libraries.
@@ -61,6 +77,7 @@ function machO(cpu) {
   const bytes = Buffer.alloc(32);
   bytes.writeUInt32LE(0xfeedfacf, 0);
   bytes.writeUInt32LE(cpu, 4);
+  bytes.writeUInt32LE(6, 12);
   return bytes;
 }
 
@@ -81,20 +98,40 @@ test('native target identity comes from the addon bytes', async () => {
   const addon = realResources.find(entry => entry.localId === 'addon');
   if (addon) {
     const packed = await readFile(join(dist, 'resources', resourceDirectory, addon.path));
-    assert.deepEqual(nativeTarget(gunzipSync(packed)),
-      { platform: addon.platforms[0], architecture: addon.architectures[0] });
+    const { napi, ...host } = hostTarget();
+    assert.ok(napi >= 8);
+    assert.deepEqual(nativeTarget(gunzipSync(packed)), host);
+    assert.deepEqual([host.platform, host.architecture], [addon.platforms[0], addon.architectures[0]]);
   }
 });
 
 test('a companion holds one release with distinct, explicit targets', () => {
-  const resource = (platform, architecture) => [{ localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
-    sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1 }];
+  const resource = (platform, architecture) => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
+    protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
+    maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
+    sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1,
+    gzip: { size: 1, sha256: '2'.repeat(64) } }];
   const variant = (platform, architecture, libc, release = traceDecayRelease('n', 'w', resource(platform, architecture))) =>
     ({ platform, architecture, libc, minNapi: 8, release, inventorySha256: 'a'.repeat(64) });
   const manifest = companionManifest([variant('linux', 'x64', 'glibc'), variant('darwin', 'arm64')]);
   assert.deepEqual(manifest.variants.map(entry => [entry.platform, entry.architecture, entry.libc]),
     [['darwin', 'arm64', undefined], ['linux', 'x64', 'glibc']]);
   assert.equal(canonicalArtifactJson(manifest).includes('"libc":null'), false);
+  const glibc = variant('linux', 'x64', 'glibc');
+  const musl = variant('linux', 'x64', 'musl');
+  assert.equal(selectVariant([glibc, musl], { ...musl, napi: 8 }), musl);
+  assert.throws(() => selectVariant([glibc], { ...musl, napi: 10 }), /compatible artifact/);
+  assert.throws(() => selectVariant([glibc], { ...glibc, napi: 7 }), /compatible artifact/);
+  // The refusal names what the release offers and the recovery paths.
+  assert.throws(() => selectVariant([glibc, variant('darwin', 'arm64')], { platform: 'darwin', architecture: 'x64', napi: 10 }),
+    /for darwin-x64, Node-API 10\. This release provides linux-x64-glibc \(Node-API 8\+\), darwin-arm64 \(Node-API 8\+\)\. .*JS-only build/);
+  assert.throws(() => companionManifest([{ ...glibc, minNapi: 0 }]), /Invalid variant/);
+  assert.throws(() => companionManifest([{ ...glibc, libc: 'other' }]), /Unsupported/);
+  assert.throws(() => companionManifest([{ ...glibc, architecture: 'ia32' }]), /Unsupported/);
+  const missingExpandedPin = resource('linux', 'x64');
+  delete missingExpandedPin[1].gzip;
+  assert.throws(() => companionManifest([variant('linux', 'x64', 'glibc', traceDecayRelease('n', 'w', missingExpandedPin))]),
+    /expanded addon/);
   assert.throws(() => companionManifest([variant('linux', 'x64')]), /require libc/);
   assert.throws(() => companionManifest([variant('darwin', 'arm64', 'glibc')]), /require libc/);
   assert.throws(() => companionManifest([variant('darwin', 'arm64'), variant('darwin', 'arm64')]), /Duplicate target/);
@@ -109,27 +146,28 @@ test('a companion holds one release with distinct, explicit targets', () => {
   /different releases/);
 });
 
-// What the paired consumer does after its pin check: select one variant and
-// let T3's artifact store install it from the inventory beside the companion.
-async function install(distribution, pin, target, destination) {
-  const bytes = await readFile(join(distribution, companionName));
-  assert.equal(sha256(bytes), pin);
-  const manifest = JSON.parse(bytes);
-  const matches = manifest.variants.filter(entry => entry.platform === target.platform
-    && entry.architecture === target.architecture && entry.libc === target.libc);
-  if (matches.length !== 1) throw new Error('No single variant matches this host.');
-  const [variant] = matches;
-  const lock = { format: 1, plugins: [{ pluginId: manifest.pluginId, releaseId: manifest.releaseId,
-    descriptorSha256: sha256(canonicalArtifactJson(variant.release)), inventorySha256: variant.inventorySha256 }] };
-  const { ArtifactFiles } = await import(pathToFileURL(join(t3, 'apps/server/src/plugins/artifactFiles.ts')));
-  const store = new ArtifactFiles(destination, lock, variant.platform, variant.architecture, join(distribution, 'plugin-artifacts'));
-  try {
-    const installed = await store.acquire(variant.release);
-    return { variant, installed, resources: store.resourceRoot(variant.release) };
-  } finally {
-    await store.close();
+test('publishing reclaims staging left by a killed installer and keeps a live one', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tracedecay-publish-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const exited = spawn(process.execPath, ['-e', '']);
+  await new Promise(done => exited.once('close', done));
+  const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+  t.after(() => live.kill('SIGKILL'));
+  const abandoned = join(root, stagingPrefix(exited.pid) + 'abc');
+  const running = join(root, stagingPrefix(live.pid) + 'abc');
+  const foreign = join(root, '.tracedecay-package-000000000000-1-abc');
+  for (const directory of [abandoned, running, foreign]) {
+    await mkdir(join(directory, 'seed'), { recursive: true });
+    await writeFile(join(directory, 'seed/partial'), 'x');
   }
-}
+  await publish(join(root, 'out'), async directory => {
+    assert.ok(basename(directory).startsWith(stagingPrefix()));
+    await writeFile(join(directory, companionName), '{}');
+    return {};
+  });
+  assert.deepEqual((await readdir(root)).sort(), [basename(foreign), basename(running), 'out'].sort());
+  await assert.rejects(publish(join(root, 'out'), async () => ({})), /EEXIST/);
+});
 
 async function files(root) {
   const found = [];
@@ -143,8 +181,7 @@ async function files(root) {
   return found;
 }
 
-// A fresh build of the current sources: the real remotes, the given addon and
-// the descriptor snapshot build.mjs records with them.
+// Synthetic second target for merge checks only. Never execute this inventory.
 async function build(root, name, platform, architecture, addon) {
   const fixture = join(root, name);
   for (const directory of ['node', 'web']) await cp(join(dist, directory), join(fixture, directory), { recursive: true });
@@ -153,12 +190,17 @@ async function build(root, name, platform, architecture, addon) {
   const engine = await readFile(join(dist, 'resources', resourceDirectory, 'engine.mjs'));
   await writeFile(join(resources, 'engine.mjs'), engine);
   await writeFile(join(resources, 'engine.node.gz'), addon);
+  const unpacked = gunzipSync(addon);
   const declared = realResources.map(entry => {
     const bytes = entry.localId === 'addon' ? addon : engine;
-    return { ...entry, size: bytes.length, sha256: sha256(bytes), platforms: [platform], architectures: [architecture] };
+    return { ...entry, size: bytes.length, sha256: sha256(bytes), platforms: [platform], architectures: [architecture],
+      ...(entry.gzip && { gzip: { size: unpacked.length, sha256: sha256(unpacked) } }) };
   });
   await writeFile(join(fixture, 'resources.json'), JSON.stringify(declared));
-  await writeFile(join(fixture, 'release.json'), releaseSnapshot(declared));
+  const snapshot = releaseSnapshot(declared);
+  await writeFile(join(fixture, 'release.json'), snapshot);
+  await writeFile(join(fixture, 'native-build.json'), await buildSnapshot(fixture, snapshot,
+    { ...nativeTarget(unpacked), minNapi: 8 }));
   return fixture;
 }
 
@@ -167,87 +209,125 @@ test('the package carries a pinned server-only companion and merges per-target b
     const root = await mkdtemp(join(tmpdir(), 'tracedecay-companion-'));
     try {
       const realAddon = realResources.find(entry => entry.localId === 'addon');
-      const darwinBuild = await build(root, 'darwin-dist', realAddon.platforms[0], realAddon.architectures[0],
-        await readFile(join(dist, 'resources', resourceDirectory, realAddon.path)));
+      const localBuild = join(root, 'local-dist');
+      await cp(dist, localBuild, { recursive: true });
       // A build whose bundle implements another descriptor, or none, cannot be packaged.
-      const stale = JSON.parse(await readFile(join(darwinBuild, 'release.json'), 'utf8'));
+      const stale = JSON.parse(await readFile(join(localBuild, 'release.json'), 'utf8'));
       stale.projectWorkers[0].version -= 1;
-      await writeFile(join(darwinBuild, 'release.json'), canonicalArtifactJson(stale));
-      await assert.rejects(packageRelease(t3, join(root, 'stale'), { dist: darwinBuild }), /Rebuild before packaging/);
-      await rm(join(darwinBuild, 'release.json'));
-      await assert.rejects(packageRelease(t3, join(root, 'stale'), { dist: darwinBuild }), /Rebuild before packaging/);
+      await writeFile(join(localBuild, 'release.json'), canonicalArtifactJson(stale));
+      await assert.rejects(packageRelease(t3, join(root, 'stale'), { dist: localBuild }), /Rebuild before packaging/);
+      await rm(join(localBuild, 'release.json'));
+      await assert.rejects(packageRelease(t3, join(root, 'stale'), { dist: localBuild }), /Rebuild before packaging/);
       await assert.rejects(readdir(join(root, 'stale')), /ENOENT/);
-      await writeFile(join(darwinBuild, 'release.json'), releaseSnapshot(JSON.parse(
-        await readFile(join(darwinBuild, 'resources.json'), 'utf8'))));
+      await writeFile(join(localBuild, 'release.json'), releaseSnapshot(JSON.parse(
+        await readFile(join(localBuild, 'resources.json'), 'utf8'))));
 
-      const darwin = join(root, 'darwin');
-      const packaged = await packageRelease(t3, darwin, { dist: darwinBuild });
+      const local = join(root, 'local');
+      const { napi, ...host } = hostTarget();
+      const packaged = await packageRelease(t3, local, { dist: localBuild, expectedTarget: targetKey(host) });
       const [locked] = packaged.lock.plugins;
-      assert.deepEqual(packaged.target, { platform: realResources[0].platforms[0],
-        architecture: realResources[0].architectures[0], minNapi: 8 });
-      assert.deepEqual((await readdir(darwin)).sort(), [companionName, 'plugin-artifacts', 'public']);
-      const published = await files(join(darwin, 'public'));
+      assert.deepEqual(packaged.target, { ...host, minNapi: 8 });
+      assert.deepEqual((await readdir(local)).sort(), [companionName, 'plugin-artifacts', 'public']);
+      await assert.rejects(packageRelease(t3, join(root, 'mismatch'),
+        { dist: localBuild, expectedTarget: 'win32-x64' }), /Expected win32/);
+      for (const path of ['node/remoteEntry.js', 'web/remoteEntry.js', 'resources/' + resourceDirectory + '/engine.mjs']) {
+        const file = join(localBuild, path);
+        await rm(file);
+        await writeFile(file, 'changed');
+        await assert.rejects(packageRelease(t3, join(root, 'mixed-build'), { dist: localBuild }),
+          /Rebuild before packaging|differ from the worker/);
+        await cp(join(dist, path), file);
+      }
+      const published = await files(join(local, 'public'));
       assert.ok(published.every(file => file.startsWith(`federation/installed/${locked.inventorySha256}/web/`)));
       assert.ok(!published.some(file => /\.node|resources\/|engine\.mjs/.test(file)));
-      const installed = join(darwin, 'plugin-artifacts/installed', locked.inventorySha256);
+      const installed = join(local, 'plugin-artifacts/installed', locked.inventorySha256);
       const inventory = JSON.parse(await readFile(join(installed, 'inventory.json'), 'utf8'));
       for (const name of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0']) {
         const original = await readFile(new URL(name === 'LICENSE-APACHE-2.0' ? '../' + name : '../../../' + name, import.meta.url));
         const path = 'web/' + name;
         assert.equal(inventory.files.find(file => file.path === path)?.sha256, sha256(original));
         assert.deepEqual(await readFile(join(installed, 'files', path)), original);
-        assert.deepEqual(await readFile(join(darwin, 'public/federation/installed', locked.inventorySha256, path)), original);
+        assert.deepEqual(await readFile(join(local, 'public/federation/installed', locked.inventorySha256, path)), original);
       }
-      const manifest = JSON.parse(await readFile(join(darwin, companionName), 'utf8'));
+      const manifest = JSON.parse(await readFile(join(local, companionName), 'utf8'));
       assert.deepEqual(Object.keys(manifest), ['format', 'pluginId', 'releaseId', 'variants']);
       assert.equal(manifest.variants.length, 1);
       assert.deepEqual(manifest.variants[0].release, packaged.release);
       assert.equal(manifest.variants[0].inventorySha256, locked.inventorySha256);
       assert.equal(sha256(canonicalArtifactJson(manifest.variants[0].release)), locked.descriptorSha256);
       // The existing offline installer output is still the selected distribution.
-      const selection = JSON.parse(await readFile(join(darwin, 'plugin-artifacts/selection.json'), 'utf8'));
+      const selection = JSON.parse(await readFile(join(local, 'plugin-artifacts/selection.json'), 'utf8'));
       assert.deepEqual(JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS).plugins[0].release, packaged.release);
 
-      const fresh = await install(darwin, packaged.companion.sha256, packaged.target, join(root, 'fresh-store'));
-      assert.equal(fresh.installed.digest, locked.inventorySha256);
-      assert.equal(sha256(await readFile(join(fresh.resources, realAddon.path))), realAddon.sha256);
-      await assert.rejects(install(darwin, packaged.companion.sha256,
-        { platform: 'linux', architecture: 'x64', libc: 'glibc' }, join(root, 'unsupported')), /No single variant/);
+      await writeFile(join(localBuild, 'resources', resourceDirectory, 'foreign.node.gz'), 'extra');
+      await assert.rejects(packageRelease(t3, join(root, 'unexpected'), { dist: localBuild }), /Unexpected native resource/);
+      const source = { directory: local, pin: packaged.companion.sha256 };
+      const fresh = join(root, 'fresh');
+      await assert.rejects(installDistribution(t3, fresh, { ...source, pin: '0'.repeat(64) }), /trusted SHA-256/);
+      assert.equal((await installDistribution(t3, fresh, source)).sha256, source.pin);
+      const freshStore = join(fresh, 'plugin-artifacts');
+      assert.deepEqual(JSON.parse(await readFile(join(freshStore, 'lock.json'))), packaged.lock);
+      assert.equal(sha256(await readFile(join(freshStore, 'installed', locked.inventorySha256,
+        'files/resources', resourceDirectory, realAddon.path))), realAddon.sha256);
+      await assert.rejects(installDistribution(t3, fresh, source), /EEXIST/);
+      const raced = join(root, 'raced');
+      const attempts = await Promise.allSettled([
+        installDistribution(t3, raced, source), installDistribution(t3, raced, source),
+      ]);
+      assert.deepEqual(attempts.map(result => result.status).sort(), ['fulfilled', 'rejected']);
+      assert.match(attempts.find(result => result.status === 'rejected').reason.code, /^(EEXIST|ENOTEMPTY)$/);
+      assert.deepEqual(JSON.parse(await readFile(join(raced, 'plugin-artifacts', 'lock.json'))), packaged.lock);
 
-      const linux = join(root, 'linux');
-      const linuxPackage = await packageRelease(t3, linux,
-        { dist: await build(root, 'linux-dist', 'linux', 'x64', gzipSync(elf(0x3e, { needed: ['libc.so.6'] }))) });
-      assert.deepEqual(linuxPackage.target, { platform: 'linux', architecture: 'x64', libc: 'glibc', minNapi: 8 });
-
+      const other = join(root, 'other');
+      const arch = host.architecture === 'x64' ? 'arm64' : 'x64';
+      const synthetic = gzipSync(elf(arch === 'x64' ? 0x3e : 0xb7, { needed: ['libc.so.6'] }));
+      const otherPackage = await packageRelease(t3, other,
+        { dist: await build(root, 'other-dist', 'linux', arch, synthetic) });
+      assert.deepEqual(otherPackage.target, { platform: 'linux', architecture: arch, libc: 'glibc', minNapi: 8 });
+      const foreign = { directory: other, pin: otherPackage.companion.sha256 };
+      await assert.rejects(installDistribution(t3, join(root, 'unsupported'), foreign), /compatible artifact/);
       const merged = join(root, 'merged');
-      const combined = await mergeDistributions(t3, merged, [linux, darwin]);
-      const mergedManifest = JSON.parse(await readFile(combined.manifest, 'utf8'));
-      assert.deepEqual(mergedManifest.variants.map(entry => [entry.platform, entry.libc ?? null]),
-        [['darwin', null], ['linux', 'glibc']]);
-      assert.deepEqual(mergedManifest.variants.map(entry => entry.release),
-        [packaged.release, linuxPackage.release]);
-      const linuxInstall = await install(merged, combined.sha256, linuxPackage.target, join(root, 'linux-store'));
-      assert.equal(linuxInstall.installed.digest, linuxPackage.lock.plugins[0].inventorySha256);
-      const darwinInstall = await install(merged, combined.sha256, packaged.target, join(root, 'darwin-store'));
-      assert.equal(darwinInstall.installed.digest, locked.inventorySha256);
+      const combined = await mergeDistributions(t3, merged, [foreign, source]);
+      const mergedManifest = JSON.parse(await readFile(combined.manifest));
+      assert.deepEqual(mergedManifest.variants.map(targetKey), [targetKey(host), targetKey(otherPackage.target)].sort());
+      assert.deepEqual(selectVariant(mergedManifest.variants, { ...host, napi }).release, packaged.release);
+      const otherDigest = otherPackage.lock.plugins[0].inventorySha256;
+      assert.deepEqual(mergedManifest.variants.find(item => item.inventorySha256 === otherDigest).release, otherPackage.release);
+      assert.equal(sha256(await readFile(join(merged, 'plugin-artifacts/installed', otherDigest,
+        'files/resources', resourceDirectory, realAddon.path))), sha256(synthetic));
+      // A missing foreign inventory must not interfere with this host's offline install.
+      await rm(join(merged, 'plugin-artifacts/installed', otherDigest), { recursive: true });
+      const chosen = join(root, 'chosen');
+      assert.equal((await installDistribution(t3, chosen, { directory: merged, pin: combined.sha256 })).sha256, combined.sha256);
+      assert.deepEqual(await readdir(join(chosen, 'plugin-artifacts/installed')), [locked.inventorySha256]);
+      await assert.rejects(mergeDistributions(t3, join(root, 'twice'), [source, source]), /Duplicate target/);
+      await assert.rejects(mergeDistributions(t3, merged, [foreign]), /EEXIST/);
+      await assert.rejects(mergeDistributions(t3, join(root, 'bad-pin'), [{ ...foreign, pin: source.pin }]), /trusted SHA-256/);
 
-      await assert.rejects(mergeDistributions(t3, join(root, 'twice'), [darwin, darwin]), /Duplicate target/);
-      await assert.rejects(mergeDistributions(t3, merged, [linux]), /EEXIST/);
-      const mixed = join(root, 'mixed');
-      await cp(linux, mixed, { recursive: true });
-      const changed = JSON.parse(await readFile(join(mixed, companionName), 'utf8'));
-      changed.variants[0].release.tools[0].title = 'Changed';
-      await rm(join(mixed, companionName));
-      await writeFile(join(mixed, companionName), JSON.stringify(changed));
-      await assert.rejects(mergeDistributions(t3, join(root, 'mixed-out'), [darwin, mixed]), /different releases/);
-      const damaged = join(root, 'damaged');
-      await cp(linux, damaged, { recursive: true });
-      const helper = join(damaged, 'plugin-artifacts/installed', linuxPackage.lock.plugins[0].inventorySha256,
-        'files/resources', resourceDirectory, 'engine.mjs');
+      const changed = async (edit, pattern) => {
+        const directory = await mkdtemp(join(root, 'mixed-'));
+        await cp(other, directory, { recursive: true });
+        const file = join(directory, companionName);
+        const value = JSON.parse(await readFile(file));
+        edit(value, value.variants[0]);
+        const bytes = canonicalArtifactJson(value);
+        await rm(file);
+        await writeFile(file, bytes);
+        await assert.rejects(mergeDistributions(t3, join(root, 'mixed-out'), [source, { directory, pin: sha256(bytes) }]), pattern);
+        await assert.rejects(readdir(join(root, 'mixed-out')), /ENOENT/);
+      };
+      await changed(value => { value.releaseId = 'different'; }, /mixes release/);
+      await changed((_, variant) => { variant.release.tools[0].title = 'Changed'; }, /different releases/);
+      await changed((_, variant) => { variant.libc = 'musl'; }, /companion target/);
+      await changed((_, variant) => { variant.minNapi = 7; }, /Node-API/);
+      await changed((_, variant) => { variant.release.projectWorkers[0].resources[0].protocol = 'other'; }, /query-v1/);
+      const helper = join(other, 'plugin-artifacts/installed', otherDigest, 'files/resources', resourceDirectory, 'engine.mjs');
       await rm(helper);
       await writeFile(helper, 'throw new Error("unexpected execution");', { mode: 0o444 });
-      await assert.rejects(mergeDistributions(t3, join(root, 'damaged-out'), [darwin, damaged]), /differ/);
+      await assert.rejects(mergeDistributions(t3, join(root, 'damaged-out'), [source, foreign]), /differ/);
       await assert.rejects(readdir(join(root, 'damaged-out')), /ENOENT/);
+      assert.ok(!(await readdir(root)).some(name => name.startsWith('.tracedecay-package-')));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
