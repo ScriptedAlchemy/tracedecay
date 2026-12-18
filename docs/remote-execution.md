@@ -43,7 +43,7 @@ Debian container and a clean checkout mounted at `/workspace`:
    executables inside the root filesystem. Docker export excludes mounts.
 2. From `/workspace`, fetch the actual targets, for example
    `bazel --batch --output_user_root=/tmp/bazel fetch --repository_cache=/opt/bazel-repo-cache //scripts:fabric_check_test //crates/tracedecay-cli:tracedecay`.
-   Prepare the pnpm store with `pnpm fetch` for JavaScript work. Include
+   Keep the resulting ignored `MODULE.bazel.lock` in the submitting checkout so Bazel can resolve registry hashes offline. Prepare the pnpm store with `pnpm fetch` for JavaScript work. Include
    any other tools and offline dependencies your command needs.
 3. Export the stopped container with `docker export -o dev.tar CONTAINER`.
    Keep credentials and machine-local configuration out of the image.
