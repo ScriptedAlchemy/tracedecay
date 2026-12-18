@@ -27,8 +27,7 @@ function sourceLabel(role: typeof SummaryCitation.Type['role'] | undefined) {
   return role === 'assistant' ? 'Assistant' : 'Message';
 }
 
-function Coverage({ coverage }: { coverage: typeof SummaryCoverage.Type | undefined }) {
-  if (!coverage) return null;
+function Coverage({ coverage }: { coverage: typeof SummaryCoverage.Type }) {
   const details = [
     coverage.omittedMessages && `${coverage.omittedMessages} eligible messages omitted`,
     coverage.clippedMessages && `${coverage.clippedMessages} messages excerpted`,

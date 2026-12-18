@@ -617,11 +617,13 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await page.evaluate(() => {
       window.summary = { state: 'ready', includeTools: false, multiStep: true, summary: {
         revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
+        coverage: { omittedMessages: 2, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
         statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
         sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
       } };
     });
     await button('Refresh summary').click();
+    await page.getByText('Summary coverage is partial. 2 eligible messages omitted.', { exact: true }).waitFor();
     const citation = button('User message · item 2');
     await citation.click();
     await page.getByText('Original message').waitFor();
