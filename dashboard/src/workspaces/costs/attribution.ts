@@ -169,7 +169,20 @@ interface ProviderSeries {
   points: (SeriesPoint | null)[];
 }
 
+/** Daily buckets are bounded separately from the range totals. Compare event
+ * counts, since per-day prices need not sum to the range estimate. */
+export function dailyCoverageNote(
+  scope: Pick<ProviderLedger, 'usageEvents' | 'undatedEvents'>,
+  included: number,
+): string | null {
+  const dated = scope.usageEvents - scope.undatedEvents;
+  if (included === dated) return null;
+  if (included > dated) return 'Daily counts exceed the dated usage in this range';
+  return `Partial daily series · ${included.toLocaleString()} of ${dated.toLocaleString()} dated events shown`;
+}
+
 export interface SpendSeries {
+  usageEvents: number;
   /** UTC day starts, seconds, ascending. */
   days: number[];
   series: ProviderSeries[];
@@ -218,6 +231,7 @@ export function buildSpendSeries(
   }
   return {
     days,
+    usageEvents: points.reduce((sum, point) => sum + point.usage_events, 0),
     series: providers
       .map((provider) => ({ provider, points: byProvider.get(provider) ?? [] }))
       .filter((entry) => entry.points.some((point) => point !== null)),
@@ -274,19 +288,22 @@ export function formatUtcDay(daySeconds: number): string {
   return new Date(daySeconds * 1000).toISOString().slice(0, 10);
 }
 
-/** Dollars, two places, with the sign the ledger recorded. `null` in, em dash
+/** Dollars, preserving sub-cent amounts and the sign the ledger recorded. `null` in, em dash
  * out: an unpriced figure is not a free one. */
 export function formatUsd(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '—';
+  if (value !== 0 && Math.abs(value) < 0.01) return `$${value}`;
   return `$${value.toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
 }
 
-/** A 0 to 1 fraction as a whole-number percentage, or an em dash. */
+/** Keep partial coverage distinguishable from both endpoints. */
 export function formatShare(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '—';
+  if (value > 0 && value < 0.001) return '<0.1%';
+  if (value > 0.999 && value < 1) return '>99.9%';
   return `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
 }
 
@@ -311,7 +328,7 @@ export function pricingClassSentence(row: ProviderRow): string {
     case 'priced':
       return `every one of ${row.usageEvents.toLocaleString()} usage events priced against the canonical table`;
     case 'partial':
-      return `${row.pricedEvents.toLocaleString()} of ${row.usageEvents.toLocaleString()} usage events priced; the dollar figure excludes the other ${row.unpricedEvents.toLocaleString()}`;
+      return `${row.pricedEvents.toLocaleString()} of ${row.usageEvents.toLocaleString()} usage events priced; the dollar figure excludes the other ${(row.usageEvents - row.pricedEvents).toLocaleString()}`;
     case 'unpriced':
       return `none of ${row.usageEvents.toLocaleString()} usage events could be priced, so this provider has no dollar figure`;
     default: {

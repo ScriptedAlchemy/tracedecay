@@ -55,6 +55,7 @@ use tracedecay_store::{
     AdmissionConfigV1, StoreAuthorityEpochV1, StoreIncarnationV1, VerifiedStoreLocatorV1,
 };
 
+mod export;
 mod membership;
 mod transfer;
 

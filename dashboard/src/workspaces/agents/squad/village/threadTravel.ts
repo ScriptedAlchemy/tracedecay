@@ -1,0 +1,246 @@
+import type { PublicCoast } from './coastalScene.ts';
+import type { WebGLRenderer } from 'three';
+import type { StreetKit } from './streetKit.ts';
+import { closeGraphics, type WorldGraphics } from './worldGraphics.ts';
+import type { ProjectWork, RepositorySurvey } from '../model.ts';
+import type { Resident } from './residents.ts';
+import { restorePose, type WalkPose, type Road, type RoadBounds } from './walkRoad.ts';
+import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { validPath } from './worldmap.ts';
+import { completed, observations } from './history.ts';
+
+export type RoomAddress = {
+  path: string; checkoutId: string; head: string | null; digest: string; definition: string;
+};
+type Position = { pose: WalkPose; lane?: DistrictSite };
+// A page may retain its public coast alongside the cleared renderer and street kit.
+export function crossing() {
+  let held: WorldGraphics | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function release() {
+    clearTimeout(timer);
+    const expired = held;
+    held = undefined;
+    if (expired) closeGraphics(expired);
+  }
+  return {
+    park(renderer: WebGLRenderer, kit: StreetKit, coast?: PublicCoast) {
+      release();
+      renderer.renderLists.dispose();
+      held = { renderer, kit, coast };
+      timer = setTimeout(release, 20000);
+    },
+    get canvas() { return held?.renderer.domElement; },
+    take(canvas: HTMLCanvasElement) {
+      if (!held || held.renderer.domElement !== canvas || held.renderer.getContext().isContextLost()) return;
+      clearTimeout(timer);
+      const transfer = held;
+      held = undefined;
+      return transfer;
+    },
+    release,
+  };
+}
+export type Journey = {
+  bridge?: ReturnType<typeof crossing>;
+  switched: boolean;
+  projectChanged: boolean;
+  origin?: Position;
+  room?: RoomAddress;
+  remember(position: Position): void;
+  place(room: RoomAddress | undefined): void;
+};
+
+// Scope lifetimes remain independent. Only an anonymous point on the road
+// and previously chosen addresses survive, never a reader, scene or actor.
+type Session = {
+  environment: string; project: string; panel: string; position?: Position;
+  rooms: Map<string, RoomAddress>; bridge: ReturnType<typeof crossing>;
+};
+const visits = new WeakMap<object, Session>();
+
+export function beginVisit(token: object, environment: string, project: string, panel: string) {
+  const old = visits.get(token);
+  const from = old?.environment === environment ? old : undefined;
+  const session: Session = { environment, project, panel, bridge: from?.bridge ?? crossing(), rooms: from?.rooms ?? new Map(),
+    ...(from?.position && { position: from.position }) };
+  const room = session.rooms.get(panel);
+  const journey: Journey = {
+    bridge: session.bridge,
+    switched: !!from && from.panel !== panel,
+    projectChanged: !!from && from.project !== project,
+    ...(from?.position && { origin: from.position }),
+    ...(room && { room }),
+    remember(position) { session.position = position; },
+    place(address) {
+      if (visits.get(token) !== session) return;
+      session.rooms.delete(panel);
+      if (address) session.rooms.set(panel, address);
+      if (session.rooms.size > 32) session.rooms.delete(session.rooms.keys().next().value!);
+    },
+  };
+  return { journey, activate: () => { visits.set(token, session); } };
+}
+
+// Keep enough geography to walk back along a street that has just gone
+// out of scope. Its old name, file, project and plot are no longer needed.
+export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
+  if (!site) return { pose: { ...pose } };
+  const lane = departingLane(site);
+  return { pose: { ...pose, path: lane.key }, lane };
+}
+
+export function observedDestination(resident: Resident) {
+  const actor = resident.actor;
+  if (!actor.checkout || actor.historyIncomplete) return;
+  const edits = observations(actor).filter(file => completed(file) && file.checkoutId === actor.checkout!.id)
+    .map(file => ({
+      at: Date.parse(file.at), reason: 'Last edit',
+      path: file.action === 'delete' ? null : resident.home?.resolved?.has(file)
+        ? resident.home.resolved.get(file) : file.path,
+    }));
+  const reads = (actor.tools ?? []).flatMap(tool => {
+    if (tool.status !== 'completed' || tool.checkoutId !== actor.checkout!.id || tool.fileAccess?.kind !== 'read' ||
+      (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
+    return [{ at: Date.parse(tool.at), reason: 'Last read',
+      path: tool.fileAccess.paths.length === 1 ? tool.fileAccess.paths[0] : null }];
+  });
+  const events = [...edits, ...reads].sort((a, b) => b.at - a.at);
+  const latest = events[0];
+  if (!latest?.path || events.some(e => e.at === latest.at && e.path !== latest.path)) return;
+  return { path: latest.path, reason: latest.reason, at: latest.at };
+}
+
+// A path must identify one gate regardless of survey or road order.
+function uniquePathIndex(rows: readonly { path: string }[], path: string) {
+  let index = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]!.path !== path) continue;
+    if (index !== -1) return -1;
+    index = i;
+  }
+  return index;
+}
+
+export async function locateStreet(
+  path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal,
+) {
+  if (path.length > 360 || !validPath(path)) return;
+  const parts = path.split('/');
+  const directory = parts.slice(0, -1).join('/');
+  const page = await read({ directory, locate: path, branches: false, offset: 0 }, signal);
+  signal.throwIfAborted();
+  if (!matchesCheckout(page, { id: root.checkoutId, branch: root.branch }) ||
+      page.head !== root.head || page.source !== root.source) return;
+  if (root.source === 'indexed' && (page.source !== 'indexed' ||
+      root.projectId !== page.projectId || root.generation !== page.generation)) return;
+  const index = uniquePathIndex(page.entries, path);
+  const entry = page.entries[index];
+  if (!entry || entry.folder) return;
+  const ordinal = entry.ordinal;
+  if (ordinal === undefined || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= page.total ||
+      ordinal % surveySize !== index) return;
+  const offset = ordinal - index;
+  if (!Number.isSafeInteger(page.total) || page.entries.length !== Math.min(surveySize, page.total - offset)) return;
+  if (page.largest.some(item => item.path === path && (item.folder || item.ordinal !== ordinal))) return;
+  return {
+    page, query: { directory, offset, branches: false },
+    parents: parts.slice(0, -1).map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),
+  };
+}
+
+export type Course = { via?: string; to: string; arrival?: 'square' | { pose: WalkPose; route: RoadBounds } };
+type Leg = { path: string; from: number; to: number; start: number; end: number };
+export type Street = Road & { site?: DistrictSite };
+
+// From the avenue, visit both sides of each pair before continuing inland.
+// Only addresses on this survey count. A departing shell can occupy the same
+// footprint without becoming a second destination.
+export function streetDoors(roads: readonly Street[]) {
+  const seen = new Set<string>(), ambiguous = new Set<string>();
+  const ordered: DistrictSite[] = [];
+  for (const { path, site } of roads) {
+    if (seen.has(path)) ambiguous.add(path);
+    seen.add(path);
+    if (site && site.key === path && !site.facade && path !== 'departure') ordered.push(site);
+  }
+  ordered.sort((a, b) => a.lane - b.lane || b.x - a.x || a.side - b.side);
+  for (const [i, site] of ordered.entries()) {
+    const other = ordered[i + 1];
+    if (other?.lane === site.lane && other.x === site.x && other.side === site.side) {
+      ambiguous.add(site.key);
+      ambiguous.add(other.key);
+    }
+  }
+  const doors = new Map<string, { previous?: string; next?: string }>();
+  let last: DistrictSite | undefined;
+  for (const site of ordered) {
+    if (ambiguous.has(site.key)) continue;
+    if (last?.lane === site.lane) {
+      doors.get(last.key)!.next = site.key;
+      doors.set(site.key, { previous: last.key });
+    } else doors.set(site.key, {});
+    last = site;
+  }
+  return doors;
+}
+
+// Follow the same curves, branch junctions and grades as the arrow keys.
+// Reaching a registered project gate is a waypoint, never a second host visit.
+export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
+  const legs: Leg[] = [];
+  let road = roads[uniquePathIndex(roads, here.path)];
+  const civicStart = !road?.site;
+  let distance = here.distance, total = 0;
+  function leg(path: string, to: number) {
+    const start = total;
+    total += Math.abs(distance - to);
+    if (total > start) legs.push({ path, from: distance, to, start, end: total });
+    distance = to;
+  }
+  const target = roads[uniquePathIndex(roads, course.to)];
+  if (!target) return;
+  const arrival = course.arrival;
+  if (arrival && arrival !== 'square' && (arrival.pose.path !== target.path || arrival.route.path !== target.path)) return;
+  const end: WalkPose = arrival && arrival !== 'square' ? restorePose(arrival.pose, arrival.route, target)
+    : { path: target.path, distance: arrival === 'square' ? 0 : target.length, facing: 1, side: 0 };
+  for (const path of [course.via, course.to]) {
+    if (!path) continue;
+    const next = roads[uniquePathIndex(roads, path)];
+    if (!road || !next) return;
+    if (next !== road) {
+      const fork = road.site && next.site ? streetFork(road.site, next.site) : 0;
+      leg(road.path, Math.min(distance, fork));
+    }
+    road = next;
+    leg(next.path, next === target ? end.distance : next.length);
+  }
+  if (!road) return;
+  // Keep short visits readable and long journeys bounded, even with many projects.
+  const express = total * 16 > 256;
+  const duration = express ? 10500 : Math.min(10500, 1150 + Math.sqrt(total) * 1750 + (course.via ? 1100 : 0));
+  // A repository can occupy thousands of terraces. Move the first and last
+  // few metres at the same pace on every long trip. Only compress distance
+  // while fully over the road, never at either doorstep or during a key step.
+  function ease(t: number) {
+    return t * t * (3 - 2 * t);
+  }
+  return (elapsed: number) => {
+    const t = Math.min(1, Math.max(0, elapsed / duration));
+    const edge = Math.min(t, 1 - t);
+    const middle = Math.max(0, Math.min(1, (t - .25) * 2));
+    const at = express ? 4 * ease(t) + (total - 4) * ease(ease(middle)) : total * ease(t);
+    const leg = legs.find(step => step.end > at);
+    if (!leg) return { pose: end, lift: 0, at: total, done: true, express: false };
+    const facing = leg.to > leg.from ? 1 : -1;
+    const pose: WalkPose = { path: leg.path, distance: leg.from + facing * (at - leg.start),
+      facing, side: here.side * Math.max(0, 1 - at * 10) + end.side * Math.max(0, 1 - (total - at) * 10) };
+    // At a civic door the canopy overhangs the first turn. Limit the
+    // departure and arrival lift by actual distance along the path, not
+    // just elapsed time. One road unit is sixteen world units.
+    const clearance = Math.min(1, civicStart ? at : 1, target.site ? 1 : total - at);
+    const lift = express ? 2 * ease(Math.min(clearance, Math.max(0, (edge - .05) * 5)))
+      : ease(Math.min(1, edge * 4)) * (course.via ? 1 : .78);
+    return { pose, at, done: false, lift, express };
+  };
+}

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tracedecay_runtime_core::resident_memory::ProcessSharedMemoryReservationV1;
+use tracedecay_process_resources::resident_memory::ProcessSharedMemoryReservationV1;
 
 use super::failure::{ProviderRunOutcome, TranscriptCatchUpFailure};
 use crate::admission::HostAdmissionStatus;

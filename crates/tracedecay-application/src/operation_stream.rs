@@ -20,8 +20,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracedecay_contracts::{
     CancellationContext, CapabilityGrantId, CapabilityGrantSnapshot, Deadline, DisclosureClass,
-    InvocationTarget, OperationReceipt, RequestContext, RequestId, ResolvedScope, ResumeToken,
-    StreamEvent, StreamEventKind, StreamFrontier, StreamGap, StreamTermination, now_micros,
+    OperationReceipt, RequestContext, RequestId, ResolvedScope, ResumeToken, StreamEvent,
+    StreamEventKind, StreamFrontier, StreamGap, StreamTermination, now_micros,
 };
 use tracedecay_domain::{
     ActorId, CursorBindingMismatchV1, CursorBindingV1, ProjectId, RetrievalGrainV1,
@@ -106,6 +106,7 @@ pub enum OperationKind {
     FeedbackGet,
     FeedbackExpand,
     FeedbackList,
+    WorkflowHistory,
     TestRun,
 }
 
@@ -380,37 +381,13 @@ impl OperationEventAuthority {
     }
 
     /// Reconstitutes transport controls over the exact authority retained for
-    /// an operation. The active-project identity is supplied by the
-    /// authenticated HTTP mount; client paths and scope payloads are never
-    /// accepted.
+    /// an operation. Only the authenticated HTTP mount supplies the active
+    /// project identity.
+    #[tracing::instrument(name = "usecases.operation.resolve_context", level = "trace", skip_all)]
     pub async fn resolve_request_context(
         &self,
         operation_id: &OperationId,
         active_project_id: &ProjectId,
-        controls: OperationRequestControls<'_>,
-    ) -> Result<RequestContext, OperationEventError> {
-        self.resolve_invocation_context_inner(operation_id, Some(active_project_id), None, controls)
-            .await
-    }
-
-    /// Daemon invocation admission resolves authority from the retained
-    /// operation and only revalidates a caller-carried exact scope.
-    pub async fn resolve_invocation_context(
-        &self,
-        operation_id: &OperationId,
-        target: &InvocationTarget,
-        controls: OperationRequestControls<'_>,
-    ) -> Result<RequestContext, OperationEventError> {
-        self.resolve_invocation_context_inner(operation_id, None, target.resolved(), controls)
-            .await
-    }
-
-    #[tracing::instrument(name = "usecases.operation.resolve_context", level = "trace", skip_all)]
-    async fn resolve_invocation_context_inner(
-        &self,
-        operation_id: &OperationId,
-        expected_project_id: Option<&ProjectId>,
-        expected_scope: Option<&ResolvedScope>,
         controls: OperationRequestControls<'_>,
     ) -> Result<RequestContext, OperationEventError> {
         let OperationRequestControls {
@@ -438,9 +415,7 @@ impl OperationEventAuthority {
         else {
             return Err(OperationEventError::NotFoundOrNotAuthorized);
         };
-        if expected_project_id.is_some_and(|project_id| scope.project_id != *project_id)
-            || expected_scope.is_some_and(|expected| scope != expected)
-        {
+        if scope.project_id != *active_project_id {
             return Err(OperationEventError::NotFoundOrNotAuthorized);
         }
         let grant = CapabilityGrantSnapshot::new(

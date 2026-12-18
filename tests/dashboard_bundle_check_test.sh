@@ -83,7 +83,7 @@ gate_run python3 "$checker" "$valid"
 gate_expect_success "valid bundle"
 
 # The producer owns gzip preparation. Its canonical inventory must validate and
-# produce the same digest when reused by a fresh native build; altered mappings
+# produce the digest recorded in the standalone package; altered mappings
 # or payload bytes must be refused before staging.
 python3 - "$valid" <<'PY'
 import gzip
@@ -115,7 +115,9 @@ import pathlib
 import runpy
 import sys
 
-bundle_digest = runpy.run_path(sys.argv[1])["bundle_digest"]
+checker = runpy.run_path(sys.argv[1])
+bundle_digest = checker["bundle_digest"]
+validate_bundle = checker["validate_bundle"]
 bundle = pathlib.Path(sys.argv[2])
 manifest = bundle / "asset-manifest.json"
 prepared = json.loads(manifest.read_text(encoding="utf-8"))
@@ -144,12 +146,19 @@ reordered = {
 manifest.write_text(json.dumps(reordered), encoding="utf-8")
 assert bundle_digest(bundle) == prepared_digest, "mapping digest must be canonical"
 
-# Removing only the selection changes the embedded routes and representation.
+# Removing only the selection changes the available routes and representations.
 # The original identity-only digest contract must remain unchanged.
 for mapping in [{"gzip": {}}, {}]:
     manifest.write_text(json.dumps({"allFiles": prepared["allFiles"], **mapping}), encoding="utf-8")
     assert bundle_digest(bundle) == identity_digest, "identity-only digest changed"
     assert bundle_digest(bundle) != prepared_digest, "mapping-only changes must change the digest"
+    # Digesting an inventory is independent of admitting it for installation.
+    try:
+        validate_bundle(bundle)
+    except ValueError as error:
+        assert "unmapped gzip payload" in str(error), error
+    else:
+        raise AssertionError("a standalone .gz model would be rejected by the daemon")
 manifest.write_text(json.dumps(prepared), encoding="utf-8")
 PY
 

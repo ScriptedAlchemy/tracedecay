@@ -1,0 +1,505 @@
+import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
+import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { Actor, RequestOwner, Squad, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { beginVisit, crossing as pageCrossing } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
+import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
+import { ResidentEvidence } from './ResidentEvidence.tsx';
+import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
+import { AdoptedPanel } from './AdoptedPanel.tsx';
+import { FileRelationships } from './FileRelationships.tsx';
+import { ThreadLoom } from './loom/ThreadLoom.tsx';
+import type { ProjectSnapshot } from './loom/project.ts';
+import { ImpactPanel } from './ImpactPanel.tsx';
+import { SummaryPanel } from './SummaryPanel.tsx';
+import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
+import { sourceOwner, squadForProject, threadKey } from './projection.ts';
+import { readPages } from './readPages.ts';
+import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
+import { boatChecks } from './impact.ts';
+import { identity, openIssues, readSquad, type ThreadSummary } from './schema.ts';
+import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
+import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
+import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
+import './client.css';
+
+declare const __TRACEDECAY_HAS_ENGINE__: boolean;
+const squadPageLocalId = 'squad';
+
+type SourceVisit = {
+  origin: NonNullable<ProjectWork['sourceReturn']>;
+  failure: Promise<string | null>;
+};
+type PanelState = { selectedId: string | null; source?: SourceVisit };
+const panelStateKey = 'tracedecay.workspace.selection';
+const panelLimit = 64;
+
+function restorePanelStates(): Map<string, PanelState> {
+  try {
+    const entries: unknown = JSON.parse(window.sessionStorage.getItem(panelStateKey) ?? '[]');
+    if (Array.isArray(entries)) {
+      return new Map(entries.slice(-panelLimit).flatMap(entry =>
+        Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string'
+          ? [[entry[0], { selectedId: entry[1] }] as const] : [],
+      ));
+    }
+  } catch {
+    // Panel selection remains available in memory when browser storage is unavailable.
+  }
+  return new Map();
+}
+
+const panelStates = restorePanelStates();
+const projectGates = new Map<string, FileGate>();
+
+type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
+const requests = new Map<string, RequestIntent>();
+
+function rememberPanelValue<T>(values: Map<string, T>, panel: string, value: T | null) {
+  values.delete(panel);
+  if (value !== null) values.set(panel, value);
+  const oldest = values.keys().next();
+  if (values.size > panelLimit && !oldest.done) values.delete(oldest.value);
+}
+
+function savePanelState(panel: string, state: PanelState) {
+  rememberPanelValue(panelStates, panel, state.selectedId === null ? null : state);
+  try {
+    const selections = [...panelStates].flatMap(([scope, { selectedId }]) =>
+      selectedId === null ? [] : [[scope, selectedId]],
+    );
+    if (selections.length) window.sessionStorage.setItem(panelStateKey, JSON.stringify(selections));
+    else window.sessionStorage.removeItem(panelStateKey);
+  } catch {
+    // Keep using the in-memory selection when browser storage is unavailable.
+  }
+}
+
+function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBridge }: {
+  environmentId: string;
+  projectId: string;
+  workspace?: WorkspacePanelProps;
+  pageActions?: PluginPageProps['actions'];
+  pageBridge?: ProjectWork['pageBridge'];
+}) {
+  const client = useFeatureClient();
+  const projectTravel = useProjectTravel();
+  const activity = workspace?.activity;
+  const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
+  const tools = useRef<HTMLDetailsElement | null>(null);
+  const inspectionOrigin = useRef<HTMLElement | null>(null);
+  const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
+  const [snapshot, setSnapshot] = useState<ProjectSnapshot | null>(null);
+  const model: Squad | undefined = snapshot?.squad;
+  const [loomOpen, setLoomOpen] = useState(false);
+  const loomButton = useRef<HTMLButtonElement>(null);
+  const [warning, setWarning] = useState<string | null>('Reading project evidence…');
+  const [paging, setPaging] = useState(false);
+  const notice = warning ?? (paging ? 'Refreshing project evidence…' : null);
+  const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
+  const operator = workspace && current && model && !notice && !model.coverage.stale
+    ? operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity)
+    : undefined;
+  const threadId = workspace?.scope.threadId;
+  const repositories = useMemo(() => createRepositorySelection(client, threadId === undefined
+    ? { type: 'project', environmentId, projectId }
+    : { environmentId, projectId, threadId }), [client, environmentId, projectId, threadId]);
+  useLayoutEffect(() => repositories.close, [repositories]);
+  const repositoryChoice = useSyncExternalStore(repositories.subscribe, repositories.getSnapshot);
+  const repository = repositoryChoice.selected;
+  const worldReaders = repositories.readers(repository);
+  const currentChoice = () => repositories.isCurrent(worldReaders);
+  const gateKey = (checkoutId: string) => JSON.stringify([environmentId, projectId, repository, checkoutId]);
+  const actorActions = workspace !== undefined || repository === undefined;
+  const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
+  const [sourceError, setSourceError] = useState<string | null>(null);
+  const [canInspect, setCanInspect] = useState(false);
+  const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
+  const [visit] = useState(() => {
+    const token = workspace?.followSession;
+    if (token && threadId)
+      return beginVisit(token, environmentId, projectId, panel);
+  });
+  useLayoutEffect(() => { visit?.activate(); }, [visit]);
+  const crossing = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const canvas = pageBridge?.canvas ?? visit?.journey.bridge?.canvas;
+    if (!model && canvas && crossing.current)
+      crossing.current.replaceChildren(canvas);
+  }, [model, visit, pageBridge]);
+  const [sourceReturn, setSourceReturn] = useState(() => panelStates.get(panel)?.source);
+  const [inspection, setInspection] = useState(sourceReturn);
+  const [returning, setReturning] = useState<RequestOwner>();
+  const [selectedId, select] = useState<string | null>(() => panelStates.get(panel)?.selectedId ?? null);
+  useLayoutEffect(() => {
+    if (!inspection) return;
+    let active = true;
+    void inspection.failure.then(message => {
+      if (!active || !message) return;
+      if (panelStates.get(panel)?.source === inspection) savePanelState(panel, { selectedId });
+      setSourceError(message);
+    });
+    return () => { active = false; };
+  }, [inspection, panel, selectedId]);
+  useLayoutEffect(() => {
+    if (threadId !== undefined) return;
+    // T3 can unmount before confirming focus. A changed or revoked repository cancels the return.
+    return repositories.subscribe(() => {
+      if (!repositories.isCurrent(worldReaders)) requests.delete(panel);
+    });
+  }, [panel, threadId, repositories, worldReaders]);
+  useLayoutEffect(() => {
+    // Only the returning mount can claim focus. The host may still be resolving the handoff.
+    const request = requests.get(panel);
+    if (!request) return;
+    const restore = () => {
+      requests.delete(panel);
+      setReturning(request.owner);
+    };
+    if (request.completed) {
+      restore();
+      return;
+    }
+    request.onComplete = restore;
+    return () => {
+      if (request.onComplete === restore) delete request.onComplete;
+    };
+  }, [panel]);
+  useEffect(() => {
+    if (model && sourceReturn && panelStates.get(panel)?.source === sourceReturn)
+      savePanelState(panel, { selectedId });
+    if (returning && model) {
+      setReturning(undefined);
+    }
+  }, [returning, model, panel, selectedId, sourceReturn]);
+
+  useEffect(() => {
+    const scope = { type: 'project' as const, environmentId, projectId };
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let scheduledAt = Infinity;
+    let busy = false;
+    let revision: number | undefined;
+    let dirty = false;
+    function schedule(delay: number) {
+      if (abort.signal.aborted || document.hidden) return;
+      if (busy) {
+        dirty = true;
+        return;
+      }
+      const due = performance.now() + delay;
+      if (scheduledAt <= due) return;
+      clearTimeout(timer);
+      scheduledAt = due;
+      timer = setTimeout(refresh, delay);
+    }
+    async function refresh() {
+      scheduledAt = Infinity;
+      if (document.hidden || abort.signal.aborted) return;
+      busy = true;
+      dirty = false;
+      const updating = 'Refreshing project evidence…';
+      const offline = 'Project evidence is temporarily unavailable. Retrying…';
+      const changed = 'Project evidence changed while loading. Reading the latest revision…';
+      try {
+        const outcome = await readPages({
+          signal: abort.signal,
+          ...(revision !== undefined && { knownRevision: revision }),
+          onRetry: ({ kind }) => {
+            if (!abort.signal.aborted) setWarning(kind === 'conflict' ? changed : offline);
+          },
+          readPage: async (input, signal) => {
+            const result = await client.invoke(identity, readSquad, input, { scope, signal });
+            if (!signal.aborted && result.ok && result.value.next) setPaging(true);
+            return result;
+          },
+        });
+        if (abort.signal.aborted) return;
+        if (outcome.status === 'cancelled') {
+          setWarning(offline);
+          return;
+        }
+        if (outcome.status === 'failed') {
+          if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
+            repositories.revoke();
+            revision = undefined;
+            setSnapshot(null);
+            setLoomOpen(false);
+            setCanInspect(false);
+            select(null);
+            setReturning(undefined);
+            setSourceReturn(undefined);
+            setInspection(undefined);
+            setSourceError(null);
+            requests.delete(panel);
+            savePanelState(panel, { selectedId: null });
+            setWarning('Project evidence is unavailable for this project.');
+          } else setWarning(outcome.kind === 'conflict' ? changed : offline);
+          return;
+        }
+        setCanInspect(true);
+        if (outcome.status === 'busy') {
+          setWarning(outcome.state === 'retrying' ? 'Recovering project evidence…' : updating);
+          return;
+        }
+        if (outcome.status === 'complete') {
+          setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
+          setSnapshot({
+            squad: squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads,
+              outcome.truncated, outcome.actorCount, outcome.lastReplayGap),
+            threads: outcome.threads,
+          });
+        }
+        revision = outcome.revision;
+        setWarning(null);
+      } catch {
+        if (!abort.signal.aborted) setWarning(offline);
+      } finally {
+        if (!abort.signal.aborted) setPaging(false);
+        busy = false;
+        schedule(dirty ? 250 : 5000);
+      }
+    }
+    const unsubscribe = activity?.subscribe(() => schedule(250));
+    const visibility = () => schedule(0);
+    document.addEventListener('visibilitychange', visibility);
+    schedule(0);
+    return () => {
+      abort.abort();
+      clearTimeout(timer);
+      unsubscribe?.();
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  }, [activity, client, environmentId, projectId, panel, threadId, repositories]);
+
+  const sourceAction = (workspace?.actions ?? pageActions)?.openSource;
+  const selected = model?.actors.find(actor => actor.id === selectedId);
+  const owner = selected && sourceOwner(selected);
+  const inspectSelected = selected && selected === current && canInspect
+    ? (path: string) => inspectPath(path)
+    : sourceAction && owner && selected ? (path: string, camera?: VillageViewpoint) => {
+      setSourceError(null);
+      const open = async () => sourceAction({ kind: 'workspace', environmentId, projectId, ...owner, path });
+      const unavailable = 'Source navigation is unavailable.';
+      const source = {
+        origin: { actorId: selected.id, checkoutDigest: owner.checkoutDigest, path, ...(camera && { camera }) },
+        failure: open().then(result => {
+          if (result.status === 'completed') return null;
+          return result.status === 'refused' ? `T3 could not open this file (${result.reason}).` : unavailable;
+        }, () => unavailable),
+      };
+      savePanelState(panel, { selectedId, source });
+      setInspection(source);
+    } : undefined;
+
+  async function openRequest(owner: RequestOwner) {
+    if (!currentChoice()) return;
+    const request: RequestIntent = { owner, completed: false };
+    setReturning(undefined);
+    rememberPanelValue(requests, panel, request);
+    try {
+      if (owner.environmentId !== environmentId || owner.projectId !== projectId)
+        throw new Error('This request belongs to a different project.');
+      const resource = { kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId } as const;
+      const action = workspace
+        ? workspace.actions.openResource(resource)
+        : await pageActions?.openRuntimeRequest({ ...resource, projectId });
+      const result = action?.status === 'pending' ? await action.result : action;
+      if (!result) throw new Error('T3 request navigation is unavailable.');
+      if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
+      if (result.status !== 'completed') throw new Error('T3 could not open this request.');
+      if (requests.get(panel) !== request || result.returnFocus === false) return;
+      request.completed = true;
+      request.onComplete?.();
+    } finally {
+      if (!request.completed && requests.get(panel) === request) requests.delete(panel);
+    }
+  }
+
+  function inspectPath(path: string, symbol?: string) {
+    const drawer = tools.current;
+    if (!drawer || !inspect.current) return;
+    const origin = drawer.ownerDocument.activeElement;
+    inspectionOrigin.current = origin instanceof HTMLElement && !drawer.contains(origin) &&
+      drawer.closest('.td-project-world')?.contains(origin) ? origin : null;
+    drawer.open = true;
+    inspect.current(path, symbol);
+  }
+
+  const toolsDrawer = workspace && <details className="td-world-tools" ref={tools}
+    onToggle={event => {
+      const drawer = event.currentTarget;
+      if (event.target !== drawer || drawer.open) return;
+      const origin = inspectionOrigin.current;
+      inspectionOrigin.current = null;
+      const { activeElement, body } = drawer.ownerDocument;
+      if (origin?.isConnected && (drawer.contains(activeElement) || activeElement === body))
+        origin.focus({ preventScroll: true });
+    }}>
+    <summary>Tools</summary>
+    <div className="td-world-tools-content">
+      {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
+      {canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
+      <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />
+      {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
+        Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
+          {new Date(compaction.updatedAt).toLocaleString()}
+        </time>
+      </p>}
+    </div>
+  </details>;
+  const utilities = <>
+    {model && <button ref={loomButton} type="button" className="td-squad-control" onClick={() => {
+      if (tools.current) tools.current.open = false;
+      setLoomOpen(true);
+    }}>Loom</button>}
+    {toolsDrawer}
+  </>;
+
+  return <div className={`td-project-world${model ? '' : ' td-project-world-loading'}`}
+    onClickCapture={event => {
+      if (tools.current?.open && event.target instanceof Element && event.target.closest('.td-symbol-open')) {
+        inspectionOrigin.current = null;
+        tools.current.open = false;
+      }
+    }}
+    onKeyDownCapture={event => {
+      if (event.key !== 'Escape' || !tools.current?.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      tools.current.open = false;
+      tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
+    }}>
+    {!model && (pageBridge || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
+    {!model && utilities}
+    {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
+      <div className="td-project-navigation-controls">
+        {repositoryChoice.offered.length > 0 && <label>Repository
+          <select value={repository ?? ''} onFocus={() => { if (currentChoice()) repositories.refresh(2000); }}
+            onChange={event => { if (currentChoice()) repositories.choose(event.currentTarget.value || undefined); }}>
+            <option value="">{projectFolderLabel}</option>
+            {repositoryChoice.offered.map(({ id }) => <option key={id} value={id}>{repositoryNames.get(id)}</option>)}
+          </select>
+        </label>}
+        {repositoryChoice.withdrawn && <p role="status">That repository is no longer available. Showing the project folder.</p>}
+      </div>}
+    {(notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || notice}</p>}
+    {model && <SquadView
+      model={warning ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
+      selectedId={selectedId}
+      utilityControls={utilities}
+      projectTravel={projectTravel}
+      {...(workspace && canInspect && {
+        renderEvidence: (actor: Actor) => <ResidentEvidence key={actor.id} scope={workspace.scope}
+          actor={actor} stale={!!notice || model.coverage.stale} />,
+      })}
+      projectWork={{
+        pageBridge,
+        ...(actorActions && sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
+        ...(projectTravel && !notice && !model.coverage.stale && {
+          rememberGate: (gate: FileGate) => {
+            if (currentChoice()) rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate);
+          },
+          ...(!workspace && { returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined }),
+        }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && { ...worldReaders, startOnFoot: !!projectTravel || !!visit }),
+        ...(repository !== undefined && { selectedRepository: repository }),
+        // The Tools drawer reads this thread's checkout. A path in a chosen repository is not a path there.
+        ...(workspace && canInspect && !notice && !model.coverage.stale && repository === undefined && {
+          inspectPath: (path, symbol) => {
+            if (currentChoice()) inspectPath(path, symbol);
+          },
+        }),
+        async readIssues(signal) {
+          if (!currentChoice()) throw new DOMException('Project changed.', 'AbortError');
+          const result = await client.invoke(identity, openIssues, {}, {
+            scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
+          });
+          if (!currentChoice()) throw new DOMException('Project changed.', 'AbortError');
+          if (!result.ok) throw new Error('Project issues unavailable');
+          return result.value;
+        },
+        ...(workspace && current && {
+          currentActorId: current.id,
+          ...(visit && !notice && !model.coverage.stale && repository === undefined && {
+            journey: visit.journey,
+            ...(typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
+          }),
+          ...(operator && repository === undefined && { operator }),
+          linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
+          async readChecks(item, signal) {
+            const link = current.work?.find(w => w.id === item.id);
+            if (link?.kind !== 'pr' || !link.linkKey) return { state: 'unlinked' } as const;
+            const result = await client.invoke(identity, boatChecks, link.linkKey, {
+              scope: workspace.scope, signal, deadlineMs: 20000,
+            });
+            return result.ok ? result.value : { state: 'unavailable' } as const;
+          },
+        }),
+      }}
+      {...(inspectSelected && actorActions && !notice && !model.coverage.stale && {
+        onInspectFile: (actor: Actor, path: string, camera?: VillageViewpoint) => { if (currentChoice() && actor.id === selectedId) void inspectSelected(path, camera); },
+      })}
+      {...(returning && { returnToRequest: returning })}
+      onSelect={id => {
+        if (!currentChoice()) return;
+        const next = selectedId === id ? null : id;
+        requests.delete(panel);
+        setReturning(undefined);
+        savePanelState(panel, { selectedId: next });
+        setSourceError(null);
+        setSourceReturn(undefined);
+        setInspection(undefined);
+        select(next);
+      }}
+      {...(actorActions && (workspace || pageActions?.openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
+    />}
+    {snapshot && loomOpen && <ThreadLoom snapshot={snapshot} notice={notice} currentId={current?.id}
+      onClose={() => {
+        setLoomOpen(false);
+        requestAnimationFrame(() => loomButton.current?.focus({ preventScroll: true }));
+      }} />}
+  </div>;
+}
+
+function Panel(props: WorkspacePanelProps) {
+  const { environmentId, projectId } = props.scope;
+  return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId])}
+    environmentId={environmentId} projectId={projectId} {...(props.projectNavigation && { navigation: props.projectNavigation })}>
+    <ProjectPanel environmentId={environmentId} projectId={projectId} workspace={props} />
+  </ProjectNavigation>;
+}
+
+// The host remounts its feature client and all descendants for each owner.
+// A page identity can recover only the cleared renderer and anonymous coast.
+const crossings = new WeakMap<object, ReturnType<typeof pageCrossing>>();
+
+function ProjectPage({ pageInstance, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
+  const playable = !!environmentId && !!projectId && !!projectNavigation && !resultKey?.startsWith('decision:');
+  const bridge = useMemo(() => {
+    if (!playable) return;
+    return (pageInstance && crossings.get(pageInstance)) ?? pageCrossing();
+  }, [pageInstance, environmentId, playable]);
+  useLayoutEffect(() => {
+    if (pageInstance && bridge) crossings.set(pageInstance, bridge);
+  }, [pageInstance, bridge]);
+  if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
+  return <ProjectNavigation key={JSON.stringify([environmentId, projectId])}
+    environmentId={environmentId} projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
+    {resultKey?.startsWith('decision:') ? threadId
+      ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
+        scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />
+      : <p role="status">Open this decision from a thread.</p>
+      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} pageBridge={bridge} />}
+  </ProjectNavigation>;
+}
+export const uiPlugin = {
+  ...identity, target: 'web',
+  contributions: [
+    { kind: 'workspace.panel', localId: 'agents', Component: Panel, followActiveThread: true },
+    { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
+    { kind: 'navigation.page', localId: squadPageLocalId, Component: ProjectPage },
+    backgroundConsumerSearchSource,
+    { localId: 'background-context', kind: 'composer.context.codec', codec: backgroundComposerCodec },
+  ],
+} satisfies UiPlugin;

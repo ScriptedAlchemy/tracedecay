@@ -5,18 +5,18 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use crate::chunks::{
-    CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1, module_import_language_path,
-    published_symbol_spans, typescript_family_path,
+    CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1, published_symbol_occurrences,
+    published_symbol_spans,
 };
 use crate::lineage::{GenerationSymbolIndexV1, LineageSymbolRecordV1};
 use crate::production::{
     CodeGraphBuildBoundV1, CodeGraphPageStoreV1, CodeGraphPageStoreWriterV1,
     PersistedCodeGraphPageV1, SealedCodeGraphPageStoreV1, SealedGenerationFileWindowsV1,
-    SealedGenerationSegmentReaderV1, sealed_page_graph_build_bound,
+    SealedGenerationSegmentReaderV1, sealed_page_graph_build_bound, unresolved_call_limitations,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeGenerationId, CodeSearchChunkV1, EdgeAuthorityV1,
-    FileOccurrenceId, RelationEdgeKindV1, SanitizedCodeFileV1, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, CodeGenerationId, CodeSearchChunkV1, FileOccurrenceId,
+    SanitizedCodeFileV1, SymbolOccurrenceId,
 };
 use tracedecay_graph_db::{
     GraphDbError, GraphEntity, GraphEntityId, GraphEntityRef, GraphGenerationRelation,
@@ -128,7 +128,6 @@ pub(crate) fn emit_persisted_code_graph_page(
                 .keys()
                 .filter(|occurrence| !page.placeholder_targets.contains(*occurrence)),
         )
-        .cloned()
         .collect::<HashSet<_>>();
     let unresolved_by_source = group_unresolved_calls(&page.unresolved_calls, check)?;
     let mut rows = emit_code_graph_rows(
@@ -157,108 +156,6 @@ pub(crate) fn emit_persisted_code_graph_page(
     rows.entities
         .retain(|entity| !foreign_placeholders.contains(&entity.identity));
     Ok(rows)
-}
-
-/// The unresolved receiver and import calls a graph discloses on their source
-/// symbols, derived from every retained reference and edge of a generation.
-///
-/// A dotted Rust-style call stays a limitation unless the canonical resolver
-/// bound its exact receiver site, and so does a call the extractor marked as
-/// sitting under an unmodeled import. TypeScript, Python, Go, Java, and Ruby
-/// calls are decided by their module resolvers and arrive in
-/// `import_unresolved`.
-pub(crate) fn unresolved_call_limitations<'a>(
-    references: &[(&str, &'a CodeIndexUnresolvedReferenceV1)],
-    edges: impl Iterator<Item = &'a CanonicalRelationEdgeV1>,
-    import_unresolved: Vec<CodeIndexUnresolvedReferenceV1>,
-    check: &dyn Fn() -> Result<(), GraphDbError>,
-) -> Result<Vec<CodeIndexUnresolvedReferenceV1>, CodeGraphProjectionError> {
-    let mut site_candidates = BTreeMap::new();
-    for &(_, reference) in references {
-        check()?;
-        reference
-            .validate()
-            .map_err(|error| CodeGraphProjectionError::Corrupt(error.to_string()))?;
-        if reference.kind == RelationEdgeKindV1::Calls && !reference.reference_name.contains('.') {
-            site_candidates
-                .entry((&reference.from_occurrence, reference.evidence_span))
-                .and_modify(|candidate| *candidate = None)
-                .or_insert(Some(reference.reference_name.as_str()));
-        }
-    }
-    let mut resolved_sites = BTreeMap::new();
-    let mut bound_call_sites = BTreeSet::new();
-    for edge in edges {
-        check()?;
-        if edge.kind == RelationEdgeKindV1::Calls {
-            bound_call_sites.insert((&edge.from_occurrence, edge.evidence_span));
-        }
-        if edge.kind == RelationEdgeKindV1::Calls && edge.authority == EdgeAuthorityV1::NameResolved
-        {
-            let site = (&edge.from_occurrence, edge.evidence_span);
-            // NameResolved is emitted only by the canonical retained-reference
-            // resolver. A unique qualified candidate ties that edge to this
-            // exact receiver site; bare or competing candidates cannot do so.
-            if let Some(Some(candidate)) = site_candidates.get(&site)
-                && let Some((owner, member)) = candidate.rsplit_once("::")
-                && !owner.is_empty()
-                && !member.is_empty()
-            {
-                resolved_sites.insert(site, member);
-            }
-        }
-    }
-    let mut unresolved_calls = Vec::new();
-    for &(logical_path, reference) in references {
-        check()?;
-        // The module resolvers decide which of these languages' retained
-        // calls are gaps.
-        if typescript_family_path(logical_path) || module_import_language_path(logical_path) {
-            continue;
-        }
-        // An enclosing-symbol fallback is not exact call-site proof, even
-        // when another relation carries the same broad source span.
-        let resolved_method_token =
-            reference
-                .reference_name
-                .rsplit('.')
-                .next()
-                .is_some_and(|member| {
-                    reference.evidence_span.len() == member.len() as u64
-                        && resolved_sites
-                            .get(&(&reference.from_occurrence, reference.evidence_span))
-                            == Some(&member)
-                });
-        if reference.kind == RelationEdgeKindV1::Calls
-            && reference.reference_name.contains('.')
-            && !resolved_method_token
-        {
-            unresolved_calls.push(reference.clone());
-            continue;
-        }
-        // A call under an import the extractor could not model stays a gap
-        // unless an edge binds its exact callee token.
-        if reference.kind == RelationEdgeKindV1::Calls && reference.unmodeled_import.is_some() {
-            let callee = reference
-                .reference_name
-                .rsplit("::")
-                .next()
-                .unwrap_or_default();
-            let bound = reference.evidence_span.len() == callee.len() as u64
-                && bound_call_sites
-                    .contains(&(&reference.from_occurrence, reference.evidence_span));
-            if !bound {
-                unresolved_calls.push(reference.clone());
-            }
-        }
-    }
-    // A call whose import names project code the seal could not bind is the
-    // same kind of disclosed gap as an unresolved Rust receiver.
-    check()?;
-    unresolved_calls.extend(import_unresolved);
-    unresolved_calls.sort();
-    unresolved_calls.dedup();
-    Ok(unresolved_calls)
 }
 
 pub(super) fn group_unresolved_calls<'a>(
@@ -369,19 +266,14 @@ fn sample_one_code_graph_file(
 ) -> Result<CodeGraphRowSampleV1, CodeGraphProjectionError> {
     let check = || Ok(());
     let snapshot = BTreeMap::from([(&file.snapshot.file_occurrence_id, file.snapshot)]);
-    let bound = file
-        .chunks
-        .iter()
-        .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.clone())
-        .chain(file.symbols.iter().map(|symbol| symbol.occurrence.clone()))
-        .collect::<HashSet<_>>();
+    let bound = published_symbol_occurrences(file.chunks, file.symbols).collect::<HashSet<_>>();
     let references = file
         .unresolved
         .iter()
         .map(|reference| (file.logical_path, reference))
         .collect::<Vec<_>>();
-    let unresolved =
-        unresolved_call_limitations(&references, file.edges.iter(), Vec::new(), &check)?;
+    let unresolved = unresolved_call_limitations(&references, file.edges.iter(), Vec::new())
+        .map_err(|error| CodeGraphProjectionError::Corrupt(error.to_string()))?;
     let unresolved_by_source = group_unresolved_calls(&unresolved, &check)?;
     let rows = emit_code_graph_rows(
         &CodeGraphRowContext {
@@ -510,7 +402,7 @@ pub(super) struct CodeGraphRowContext<'a> {
     /// `None` for a hermetic publish without a snapshot, whose chunks must
     /// name the serving generation instead.
     pub(super) files: Option<&'a BTreeMap<&'a FileOccurrenceId, &'a SanitizedCodeFileV1>>,
-    pub(super) bound: &'a HashSet<SymbolOccurrenceId>,
+    pub(super) bound: &'a HashSet<&'a SymbolOccurrenceId>,
     pub(super) unresolved_by_source:
         &'a BTreeMap<&'a SymbolOccurrenceId, Vec<CodeIndexUnresolvedReferenceV1>>,
 }
@@ -556,11 +448,7 @@ pub(super) fn build_projection(
     let symbols = production.map_or(&[][..], |inputs| inputs.symbols.symbols.as_slice());
     // The whole set is one batch, so every symbol it binds or describes is
     // bound for edge retention exactly as the batch itself sees it.
-    let bound = chunks
-        .iter()
-        .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.clone())
-        .chain(symbols.iter().map(|symbol| symbol.occurrence.clone()))
-        .collect::<HashSet<_>>();
+    let bound = published_symbol_occurrences(chunks, symbols).collect::<HashSet<_>>();
     let file_rows = files
         .as_ref()
         .map_or_default(|files| files.values().copied().collect::<Vec<_>>());

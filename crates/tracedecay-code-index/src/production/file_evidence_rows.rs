@@ -29,7 +29,7 @@ use tracedecay_domain::{
     CanonicalRelationEdgeV1, CodeGenerationId, EdgeAuthorityV1, FileOccurrenceId,
     RelationEdgeKindV1, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
 };
-use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
+use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use super::resolution_view::ResolutionMemoryChangeV1;
 use super::resolution_view::{

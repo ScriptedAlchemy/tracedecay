@@ -512,14 +512,13 @@ export const TOPOLOGY_GEOMETRY = {
   rowPitch: 40,
   padX: 88,
   padY: 36,
-  /** Room the last column's labels need to the right of their marks. */
-  labelRoom: 168,
   /** Widest a column may stretch when the aperture has width to spare. */
   maxColumnPitch: 320,
 } as const;
 
 export interface TopologyGeometry {
   readonly columnPitch: number;
+  readonly rowPitch: number;
 }
 
 /**
@@ -529,11 +528,12 @@ export interface TopologyGeometry {
  * `(width, columns)`, so a resize is the only thing that moves a mark.
  */
 export function columnPitchFor(width: number | null, columns: number): TopologyGeometry {
-  const { columnPitch, padX, labelRoom, maxColumnPitch } = TOPOLOGY_GEOMETRY;
-  if (width === null || columns <= 1) return { columnPitch };
-  const usable = width - padX * 2 - labelRoom;
+  const { columnPitch, padX, maxColumnPitch } = TOPOLOGY_GEOMETRY;
+  const rowPitch = 110;
+  if (width === null || columns <= 1) return { columnPitch, rowPitch };
+  const usable = width - padX * 2;
   const stretched = Math.floor(usable / (columns - 1));
-  return { columnPitch: Math.max(columnPitch, Math.min(maxColumnPitch, stretched)) };
+  return { columnPitch: Math.max(columnPitch, Math.min(maxColumnPitch, stretched)), rowPitch };
 }
 
 /** Pixel position of a mark in the field. */
@@ -543,7 +543,7 @@ export function markPosition(
 ): { x: number; y: number } {
   return {
     x: TOPOLOGY_GEOMETRY.padX + mark.generation * geometry.columnPitch,
-    y: TOPOLOGY_GEOMETRY.padY + mark.row * TOPOLOGY_GEOMETRY.rowPitch,
+    y: TOPOLOGY_GEOMETRY.padY + mark.row * geometry.rowPitch,
   };
 }
 
@@ -554,7 +554,7 @@ export function fieldSize(
 ): { width: number; height: number } {
   return {
     width: TOPOLOGY_GEOMETRY.padX * 2 + Math.max(0, model.columns - 1) * geometry.columnPitch,
-    height: TOPOLOGY_GEOMETRY.padY * 2 + Math.max(0, model.rows - 1) * TOPOLOGY_GEOMETRY.rowPitch,
+    height: TOPOLOGY_GEOMETRY.padY * 2 + Math.max(0, model.rows - 1) * geometry.rowPitch,
   };
 }
 

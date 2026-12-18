@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 
 use super::super::DashboardState;
 use super::super::read_model::DashboardCoverageCompletenessV1;
-use crate::tracedecay::facts::memory_application_for_db;
 use tracedecay_contracts::memory::{FactSearchGraphCoverageV1, FactSearchGraphDegradationV1};
 use tracedecay_domain::{FactId, PayloadAccessState};
+use tracedecay_session_memory::memory::memory_application_for_db;
 use tracedecay_store::{
     FactReadControl, ProjectMemoryDashboardEntityV1, ProjectMemoryDashboardFactSummaryV1,
     ProjectMemoryDashboardMemoryOverviewV1, ProjectMemoryFactProjectionV1,

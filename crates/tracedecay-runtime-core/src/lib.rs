@@ -1,10 +1,13 @@
 //! `TraceDecay` runtime kernel.
 //!
 //! This crate provides shared runtime services: cancellation and task ownership,
-//! process and profile leases, resource accounting (resident memory, background CPU),
+//! process and profile leases,
 //! the storage layout and store-identity resolver with the repository and
 //! worktree reads it depends on, the `SQLite` database facade with its
 //! migrations and read snapshots, and the per-shard runtime registry.
+//!
+//! The daemon and in-process index use `tracedecay-process-resources`
+//! directly for shared memory and CPU accounting.
 //!
 //! ## Dependent crates
 //!
@@ -99,7 +102,6 @@ pub const DAEMON_SHUTDOWN_DEADLINE: std::time::Duration = std::time::Duration::f
 /// Grace retained for forced task abort and join during daemon shutdown.
 pub const DAEMON_TASK_ABORT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
-pub mod background_cpu;
 pub mod branch;
 pub mod branch_meta;
 pub mod cancellation;
@@ -116,7 +118,6 @@ pub use tracedecay_rusqlite_runtime::native_runtime;
 pub mod operation_task_owner;
 pub mod os_str_bytes;
 pub mod path_safety;
-pub mod resident_memory;
 pub mod runtime_identity;
 pub mod runtime_telemetry;
 pub mod scope_identity;

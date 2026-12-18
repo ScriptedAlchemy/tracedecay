@@ -1,0 +1,214 @@
+import * as T from 'three';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { districtPlaces, districtRoute, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { avenueHeight } from './avenue.ts';
+import { avenueX } from './streetDistance.ts';
+import { coastalStreets } from './coastalStreets.ts';
+import { geometryBytes } from './loadBuilding.testHelper.ts';
+import { dispose, v } from './models.ts';
+import { streetKit } from './streetKit.ts';
+import { worldMap } from './worldmap.ts';
+
+async function mount() {
+  const bytes = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const kit = streetKit();
+  const scene = new T.Scene();
+  const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);
+  onTestFinished(() => {
+    street.release();
+    kit.close();
+    dispose(scene);
+    vi.unstubAllGlobals();
+  });
+  await kit.load();
+  return { scene, street };
+}
+
+function survey(imports: number[] = []) {
+  const entries = ['lib', 'main.ts', 'tests', 'shared.ts'].map(path => ({
+    path, files: path.includes('.') ? 1 : 2048, folder: !path.includes('.'), changed: 1, extension: '',
+  }));
+  const identity = { checkoutId: 'home', head: 'rev' };
+  const { routes } = worldMap(entries, identity, {
+    ...identity, state: 'partial', observedAt: 100, generation: 'current',
+    nodes: entries.map(entry => ({ id: entry.path, path: entry.path, kind: 'file' })),
+    edges: [['main.ts', 'lib'], ['lib', 'main.ts'], ['tests', 'lib'], ['tests', 'shared.ts']]
+      .map(([source, target], i) => ({ source: source!, target: target!, id: 'edge-' + i,
+        authority: 'name_resolved', kind: imports.includes(i) ? 'imports' : 'calls' })),
+    coverage: { filesIndexed: entries.length, filesListed: entries.length, unresolved: 0, truncated: false, limitations: [] },
+  });
+  const places = (offset: number) => districtPlaces([], { ...identity, entries, total: offset + entries.length, largest: [] }, offset)
+    .map(site => ({ ...site, linkedPlots: routes.filter(r => r.from === site.label || r.to === site.label).length }));
+  return { routes, places };
+}
+
+const standing = (scene: T.Scene) => scene.getObjectsByProperty('name', 'code-standpipe');
+const keys = (scene: T.Scene) => standing(scene).map(fitting => fitting.userData.site).sort();
+const gate = (site: DistrictSite) => v(site.x, site.y, site.z);
+
+it('points the paving at imported code on either bank and withdraws the arrows when only calls remain', async () => {
+  const { scene, street } = await mount();
+  const sites = survey().places(0);
+  const [lib, main, tests] = sites as [DistrictSite, DistrictSite, DistrictSite];
+  function pavement(site: DistrictSite, offset: number) {
+    const z = site.z - site.side * (1.08 - offset);
+    const down = new T.Raycaster(v(site.x + .18, site.y + .2, z), v(0, -1, 0), 0, .2);
+    const hit = down.intersectObject(standing(scene)[0]!.parent!)[0];
+    if (hit) expect(hit.point.y - site.y).toBeLessThan(.06);
+    return hit && (hit.object as T.Mesh).material instanceof T.MeshBasicMaterial;
+  }
+  function focus(imports: number[]) {
+    street.update(sites, survey(imports).routes);
+    street.focus(gate(lib), lib.key);
+    scene.updateMatrixWorld(true);
+  }
+  // At the outer end of a chevron the tail sits opposite its tip.
+  focus([0]); // main imports lib. The reverse edge is only a call.
+  expect(pavement(main, .07)).toBe(true);
+  expect(pavement(main, -.07)).toBe(false);
+  expect(pavement(lib, -.07)).toBe(true);
+  expect(pavement(lib, .07)).toBe(false);
+  expect(pavement(tests, .07)).toBeUndefined();
+  focus([0, 1]);
+  for (const site of [main, lib]) {
+    expect(pavement(site, .07)).toBe(true);
+    expect(pavement(site, -.07)).toBe(true);
+  }
+  focus([]);
+  expect(pavement(main, .07)).toBeUndefined();
+  expect(pavement(lib, -.07)).toBeUndefined();
+});
+
+it('binds one standpipe to each mounted endpoint of the focused graph, including a bidirectional pair', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const sites = places(4);
+  const [first, second, third, fourth] = sites as [DistrictSite, DistrictSite, DistrictSite, DistrictSite];
+  expect(routes.map(r => r.edges.length).sort()).toEqual([1, 1, 2]);
+  street.update(sites, routes);
+  street.focus(gate(first), first.key);
+  expect(keys(scene)).toEqual([first.key, second.key, third.key].sort());
+  expect(scene.getObjectByName(fourth.key)?.getObjectByName('code-lanterns')).toBeDefined();
+  const old = standing(scene)[0]!.parent!;
+  street.focus(gate(third), third.key);
+  expect(old.parent).toBeNull();
+  expect(keys(scene)).toEqual([first.key, third.key, fourth.key].sort());
+  street.update(sites, []);
+  street.focus(gate(third), '');
+  expect(standing(scene)).toHaveLength(0);
+  street.update([first], routes);
+  street.focus(gate(first), first.key);
+  expect(standing(scene)).toHaveLength(0);
+});
+
+it('withdraws the upright when its rail streams out and mounts the opposite endpoint on the high terrace', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const low = places(0)[0]!, high = places(surveySize * 6)[1]!;
+  street.update([low, high], routes);
+  street.focus(gate(low), low.key);
+  expect(keys(scene)).toEqual([low.key]);
+  street.focus(gate(high), low.key);
+  expect(scene.getObjectByName(low.key)).toBeUndefined();
+  expect(keys(scene)).toEqual([high.key]);
+  expect(standing(scene)[0]!.position.y).toBe(high.y);
+  street.focus(gate(high), 'hall');
+  expect(standing(scene)).toHaveLength(0);
+});
+
+it('lays the verified link along the measured avenue and never bridges unloaded remote terrain', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const low = places(0)[0]!;
+  for (const page of [2, 1_000_000]) {
+    const high = places(surveySize * page)[1]!;
+    street.update([low, high], routes);
+    street.focus(gate(low), low.key);
+    scene.updateMatrixWorld(true);
+    const pipes = standing(scene)[0]!.parent!;
+    const ray = (z: number) => new T.Raycaster(v(avenueX(z), avenueHeight(z) + .16, z), v(0, -1, 0), 0, .18);
+    for (let z = low.lane + 1; z < low.lane + 39; z++)
+      expect(ray(z).intersectObject(pipes).length, String(z)).toBeGreaterThan(0);
+    if (page > 2) {
+      const mid = (high.lane + low.lane) / 2;
+      expect(ray(mid).intersectObject(pipes)).toHaveLength(0);
+      expect(new T.Raycaster(v(-4, 5.512, mid), v(1, 0, 0), 0, 8).intersectObject(pipes)).toHaveLength(0);
+    }
+  }
+});
+
+it('joins real lamp rails to inlaid gate runs without obstructing the turn, threshold or sign', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey();
+  const sites = places(6);
+  street.update(sites, routes);
+  street.focus(gate(sites[0]!), sites[0]!.key);
+  scene.updateMatrixWorld(true);
+  const pipes = standing(scene)[0]!.parent!;
+  const down = v(0, -1, 0);
+  for (const site of sites.slice(0, 3)) {
+    const house = scene.getObjectByName(site.key)!;
+    const rail = house.getObjectByName('code-lanterns')!;
+    const side = Math.sign(rail.position.x);
+    const top = rail.localToWorld(v(side * .20, 0, .066));
+    const foot = house.localToWorld(v(side * 1.94, 0, 2.16));
+    expect(new T.Raycaster(top, down, 0, .05).intersectObject(pipes).length).toBeGreaterThan(0);
+    const wheel = foot.clone().add(v(0, .718, site.side * -.4));
+    expect(new T.Raycaster(wheel, v(0, 0, site.side), 0, .4).intersectObject(pipes).length).toBeGreaterThan(0);
+    for (const point of [foot, foot.clone().lerp(gate(site), .5), gate(site)]) {
+      const hit = new T.Raycaster(point.clone().add(v(0, .18, 0)), down, 0, .18).intersectObject(pipes);
+      expect(hit.length).toBeGreaterThan(0);
+    }
+    const route = districtRoute(site);
+    for (const lateral of [-.02, 0, .02]) {
+      for (let i = 0; i <= 60; i++) {
+        const { at } = route.position({ path: site.key, distance: route.length - i * .1 / 16, side: lateral, facing: 1 });
+        const hit = new T.Raycaster(at.clone().add(v(0, 2.1, 0)), down, 0, 2.04).intersectObject(pipes);
+        expect(hit).toHaveLength(0);
+      }
+    }
+    for (const x of [-.86, 0, .86]) {
+      const towardSign = house.localToWorld(v(x, 1.88, 3.5));
+      expect(new T.Raycaster(towardSign, v(0, 0, site.side), 0, 1.7).intersectObject(pipes)).toHaveLength(0);
+    }
+  }
+});
+
+it('maps the visible graph from the square and inspects a single directed link without replaying activity', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey([0]);
+  const sites = places(0);
+  const [lib, main] = sites as [DistrictSite, DistrictSite];
+  const overview = { center: gate(lib), radius: 36 };
+  street.update(sites, routes);
+  street.focus(gate(lib), 'hall', overview);
+  expect(keys(scene)).toEqual(sites.map(site => site.key).sort());
+  expect(street.trace(0, false)).toBe(false);
+  const pair = routes.find(r => r.from === 'lib' && r.to === 'main.ts')!;
+  expect(pair.origins).toEqual(['main.ts', 'lib']);
+  for (const site of [main, lib]) {
+    street.update(sites, [{ ...pair, traceFrom: site.label }]);
+    street.focus(gate(lib), lib.key);
+    expect(keys(scene)).toEqual([main.key, lib.key].sort());
+    expect(street.trace(0, false)).toBe(true);
+    const preview = scene.getObjectByName('pipe-inspection')!;
+    const beads = preview.children[0] as T.InstancedMesh;
+    const matrix = new T.Matrix4();
+    const point = () => { beads.getMatrixAt(0, matrix); return v().setFromMatrixPosition(matrix); };
+    const start = point();
+    expect(start.distanceTo(gate(site))).toBeLessThan(.06);
+    expect(street.trace(600, false)).toBe(true);
+    expect(start.distanceTo(point())).toBeGreaterThan(1);
+    expect(street.trace(6600, false)).toBe(false);
+    expect(preview.visible).toBe(false);
+  }
+  street.update(sites, [{ ...pair, traceFrom: main.label }]);
+  street.focus(gate(lib), main.key);
+  expect(street.trace(0, true)).toBe(false);
+  expect(street.trace(50, false)).toBe(false);
+  street.update(sites, []);
+  street.focus(gate(lib), main.key);
+  expect(scene.getObjectByName('pipe-inspection')).toBeUndefined();
+  expect(keys(scene)).toEqual([]);
+});

@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use crate::schema_stages::RegisteredSchemaAttachmentV1;
 use tracedecay_domain::UtcMicros;
-use tracedecay_domain::errors::{RETIRED_ORCHESTRATION_AUTHORITY, TraceDecayError};
+use tracedecay_domain::errors::{TraceDecayError, is_retired_catalog_authority};
 use tracedecay_runtime_core::{
     cancellation::CancellationToken,
     db::{
@@ -73,15 +73,11 @@ impl RefusedAuthorityV1 {
     }
 
     /// Whether every write in the store must remain fenced.
-    ///
-    /// Only a store that still holds retired orchestration tables is fenced
-    /// as a whole. Other refusals are scoped to their session feature, so the
-    /// authorities co-located in this shard stay writable.
     pub(crate) fn blocks_all_writes(&self) -> bool {
         matches!(
             self,
             Self::Shape { authority, .. }
-                if *authority == RETIRED_ORCHESTRATION_AUTHORITY
+                if is_retired_catalog_authority(authority)
         )
     }
 }

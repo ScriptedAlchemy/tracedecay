@@ -30,8 +30,10 @@ use super::super::{
     },
 };
 use super::{CodeIndexOwnerActivityV1, CodeIndexSchedulerRegistryV1};
+use tracedecay_process_resources::resident_memory::{
+    RESIDENT_OWNER_IDLE_WINDOW_V1, ResidentOwnersV1,
+};
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
-use tracedecay_runtime_core::resident_memory::{RESIDENT_OWNER_IDLE_WINDOW_V1, ResidentOwnersV1};
 
 /// Wake rounds driven from outside the worker. Each stands for the ordinary
 /// wake traffic a live daemon produces (cadence ticks, queries, sibling

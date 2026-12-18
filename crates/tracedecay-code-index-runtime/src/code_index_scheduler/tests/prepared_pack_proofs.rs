@@ -20,7 +20,7 @@ use tracedecay_code_index::production::{
 use tracedecay_code_index_retention::code_index_generations::acquire_code_generation_store_lock;
 use tracedecay_domain::{ManifestDigest, ProjectId, SanitizerRevision, sha256_hex_suffix};
 use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryPressureV1,
 };
 

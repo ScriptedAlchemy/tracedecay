@@ -33,6 +33,7 @@ tracedecay-framing = { path = "../tracedecay-framing" }
 tracedecay-lcm = { path = "../tracedecay-lcm" }
 tracedecay-privacy = { path = "../tracedecay-privacy" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
 tracedecay-store = { path = "../tracedecay-store" }

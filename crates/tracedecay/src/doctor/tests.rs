@@ -5,6 +5,77 @@ use tracedecay_daemon_protocol::{
 use tracedecay_runtime_core::git_discovery::REPOSITORY_DISCOVERY_DEFERRED_REASON_CODE;
 
 #[test]
+fn capture_health_checks_profile_without_a_project_and_only_the_selected_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = tracedecay_runtime_core::config::ProfileRoot::new(temp.path());
+    let project = tempfile::tempdir().unwrap();
+    let profile_ledger = profile
+        .data_dir()
+        .join(PROFILE_HOOK_ADMISSIONS_DIR)
+        .join("codex");
+    let check = || {
+        let mut dc = DoctorCounters::quiet();
+        check_persisted_state(&mut dc, &profile, project.path());
+        dc
+    };
+    assert_eq!(check().checks, Vec::<agents::DoctorCheckV1>::new());
+    assert!(!profile_ledger.exists());
+    std::fs::create_dir_all(&profile_ledger).unwrap();
+    let path = profile_ledger.join(LOG_FILE);
+    std::fs::write(&path, b"foreign!").unwrap();
+    let dc = check();
+    assert_eq!(doctor_result(&dc, false), DoctorCompletion::Issues(1));
+    assert!(dc.checks[0].message.contains(&path.display().to_string()));
+    assert!(
+        dc.checks[0]
+            .message
+            .contains("hook_v2_admission_ledger_unavailable")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"foreign!");
+    assert_eq!(std::fs::read_dir(&profile_ledger).unwrap().count(), 1);
+
+    tracedecay_runtime_core::storage::pin_fixture_repository_identity(
+        project.path(),
+        "proj_capture_health",
+    )
+    .unwrap();
+    let layout =
+        tracedecay_runtime_core::storage::resolve_layout(project.path(), profile.data_dir())
+            .unwrap();
+    let ledger = layout
+        .data_root
+        .join(PROJECT_HOOK_ADMISSIONS_DIR)
+        .join("pi");
+    std::fs::create_dir_all(&ledger).unwrap();
+    std::fs::write(ledger.join(LOG_FILE), b"foreign!").unwrap();
+    let dc = check();
+    assert_eq!(doctor_result(&dc, false), DoctorCompletion::Issues(2));
+    assert!(dc.checks[1].message.contains(&ledger.display().to_string()));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let mut other = DoctorCounters::quiet();
+    check_persisted_state(&mut other, &profile, elsewhere.path());
+    assert_eq!(doctor_result(&other, false), DoctorCompletion::Issues(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_health_refuses_a_linked_admission_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let directory = temp.path().join(PROFILE_HOOK_ADMISSIONS_DIR);
+    std::os::unix::fs::symlink(other.path(), &directory).unwrap();
+    let mut dc = DoctorCounters::quiet();
+    check_hook_admission_logs(&mut dc, &directory);
+    assert_eq!(doctor_result(&dc, false), DoctorCompletion::Issues(1));
+    assert!(
+        dc.checks[0]
+            .message
+            .contains(&directory.display().to_string())
+    );
+    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn domain_symbol_rules_warning_is_silent_without_the_file() {
     let project = tempfile::tempdir().expect("temp project root");
     assert_eq!(domain_symbol_rules_warning(project.path()), None);

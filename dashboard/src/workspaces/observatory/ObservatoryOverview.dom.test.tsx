@@ -75,6 +75,9 @@ describe('Observatory system evidence overview', () => {
     const findings = document.querySelector('[data-evidence-panel="findings"]');
     expect(findings?.querySelector('[data-evidence-coverage]')?.textContent).toBe('coverage 50%');
 
+    const hooks = document.querySelector('[data-evidence-panel="hooks"]');
+    expect(hooks?.querySelector('[data-evidence-coverage]')?.textContent).toBe('coverage unavailable');
+
     // Four authorities answered with an observation time, the unavailable
     // hint source included, since its envelope still says when the daemon
     // looked. jsdom gives the rail no width, so all four fold into one cluster
@@ -204,6 +207,19 @@ describe('Observatory system evidence overview', () => {
     expect(
       document.querySelector('[data-timeline-mark="pipeline"]')?.getAttribute('aria-pressed'),
     ).toBe('true');
+  });
+
+  it('withholds a redacted finding from comparison, selection and exact evidence', async () => {
+    stubRoutes({
+      '/api/doctor/findings?family=storage': () =>
+        envelope(findingsPayload(), { authorization: { outcome: 'redacted' } }),
+    });
+    renderObservatory('/observatory?inspect=findings&finding=0');
+    await waitFor(() => expect(panelState('findings')).toBe('restricted'));
+    expect(document.querySelector('[data-evidence-finding]')).toBeNull();
+    expect(document.querySelector('[data-inspector-finding]')).toBeNull();
+    expect(screen.getByLabelText('Exact evidence · Storage findings').textContent).toContain('redacted');
+    expect(document.body.textContent).not.toContain('one store over its soft budget');
   });
 
   it('drops a finding index the served report no longer carries', async () => {

@@ -352,7 +352,7 @@ async fn drain_all_hosts(
     data_root: &Path,
     delivery_settlements: &tracedecay_application::observability::DeliverySettlementAuthorityV1,
     project_sessions: &tracedecay_global_db::RegisteredGlobalDb,
-    background_cpu: &Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+    background_cpu: &Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
     redrive_gate: &mut PendingWorkRedriveGate,
 ) -> HookReplaySweepV1 {
     let mut sweep = HookReplaySweepV1::default();
@@ -426,7 +426,7 @@ async fn redrive_pending_work(
     now: UtcMicros,
     sweep: &mut HookReplaySweepV1,
     project_sessions: &tracedecay_global_db::RegisteredGlobalDb,
-    background_cpu: &Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+    background_cpu: &Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
     redrive_gate: &mut PendingWorkRedriveGate,
 ) {
     let Some(pending_work) = pending_work_for_redrive(graph, host, now, sweep).await else {
@@ -527,7 +527,7 @@ async fn drain_admitted_host_spool(
     now: UtcMicros,
     graph: &tracedecay_project::project::TraceDecay,
     project_sessions: &tracedecay_global_db::RegisteredGlobalDb,
-    background_cpu: &Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+    background_cpu: &Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
 ) -> Result<Option<HookReplayPassReportV1>, String> {
     let data_root = &graph.hook_store_layout().data_root;
     let root = hook_v2_spool_root(data_root, host);
@@ -677,7 +677,7 @@ pub(crate) fn register_hook_v2_replay_consumer(
     graph: Arc<tracedecay_project::project::TraceDecay>,
     delivery_settlements: Arc<tracedecay_application::observability::DeliverySettlementAuthorityV1>,
     project_sessions: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
-    background_cpu: Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+    background_cpu: Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
 ) -> ReplayConsumerStart {
     let data_root = graph.hook_store_layout().data_root.clone();
     let project_root = graph.project_root().to_path_buf();
@@ -1549,7 +1549,7 @@ mod tests {
         template: &tracedecay_hooks::HookEventEnvelopeV2,
         session: &tracedecay_hooks::NativeContextScoutLifecycleV1,
         project_sessions: &tracedecay_global_db::RegisteredGlobalDb,
-        background_cpu: &Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+        background_cpu: &Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
         settlements: &tracedecay_application::observability::DeliverySettlementAuthorityV1,
         runs: &mut tokio::sync::mpsc::UnboundedReceiver<Option<tracedecay_agent_hosts::agents::context_scout::address_registry::ContextScoutLifecycleAddressV1>>,
     ) {
@@ -1681,7 +1681,7 @@ mod tests {
         _settlement_runtime: tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime,
         project_sessions: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
         settlements: Arc<tracedecay_application::observability::DeliverySettlementAuthorityV1>,
-        background_cpu: Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+        background_cpu: Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
     }
 
     type ProjectGraph = Arc<tracedecay_project::project::TraceDecay>;
@@ -1758,7 +1758,7 @@ mod tests {
             project_sessions,
             settlements,
             background_cpu: Arc::new(
-                tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1::new(
+                tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1::new(
                     std::num::NonZeroUsize::MIN,
                 ),
             ),

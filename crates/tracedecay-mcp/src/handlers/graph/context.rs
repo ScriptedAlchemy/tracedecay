@@ -965,6 +965,7 @@ where
             memory_matches_error.as_deref(),
         )),
         pr_context: None,
+        source_read_receipts: Vec::new(),
     };
     let retrieval = ContextRetrievalPlanV1 {
         memory: context_memory_stage(

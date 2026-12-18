@@ -5,6 +5,7 @@ import { seriesLineStyle, seriesSwatchClass } from '../../viz/chart/series.ts';
 import { cn } from '../../ui/cn.ts';
 import { Corners } from '../../ui/instrument.tsx';
 import {
+  dailyCoverageNote,
   formatShare,
   formatUsd,
   formatUtcDay,
@@ -51,12 +52,14 @@ export function ProviderSpendField({
         data: series.days.map(formatUtcDay),
         boundaryGap: false,
         axisTick: { show: false },
-        axisLabel: { hideOverlap: true },
+        axisLabel: { hideOverlap: true, color: '#bdcfdb', fontSize: 12 },
       },
       yAxis: {
         type: 'value',
         axisLabel: {
-          formatter: (value: number) => `$${value.toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
+          color: '#bdcfdb',
+          fontSize: 12,
+          formatter: (value: number) => `$${value}`,
         },
       },
       tooltip: {
@@ -131,7 +134,7 @@ export function ProviderSpendField({
             >
               {ledger.usageEvents === 0
                 ? 'no usage observations in this range, an empty series, not a zero bill'
-                : 'usage was observed but none of it carries a timestamp, so there is no dated series to draw'}
+                : 'No daily buckets were returned for this range.'}
             </div>
           )}
           <SeriesDisclosure ledger={ledger} series={series} />
@@ -157,6 +160,8 @@ function SeriesDisclosure({
   series: SpendSeries | null;
 }) {
   const notes: string[] = [];
+  const coverage = dailyCoverageNote(ledger, series?.usageEvents ?? 0);
+  if (coverage) notes.push(coverage);
   if (series) {
     notes.push(`${series.days.length.toLocaleString()} UTC day buckets, aggregated by the daemon`);
     if (series.unpricedBuckets > 0) {
@@ -178,7 +183,7 @@ function SeriesDisclosure({
       {notes.length > 0 ? <p>{notes.join(' · ')}</p> : null}
       {series ? (
         <details className="group">
-          <summary className="td-hit -ml-2 cursor-pointer select-none px-2 text-text-secondary underline-offset-2 hover:underline">
+          <summary className="cursor-pointer list-inside py-2 text-text-primary underline underline-offset-4">
             series as table
           </summary>
           <div

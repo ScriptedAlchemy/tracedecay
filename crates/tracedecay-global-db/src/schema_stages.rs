@@ -3,7 +3,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use tracedecay_domain::errors::{ProjectOpenFailureKind, RETIRED_ORCHESTRATION_AUTHORITY};
+use tracedecay_domain::errors::{
+    ProjectOpenFailureKind, RETIRED_ORCHESTRATION_AUTHORITY, RETIRED_TOPOLOGY_AUTHORITY,
+};
 
 use super::configuration::contracts::ConfigurationError;
 use super::schema_contract::{
@@ -654,6 +656,12 @@ fn configuration_schema_error(
     move |error| match error {
         configuration::ConfigurationSchemaError::ResetRequired { reason } => {
             tracedecay_domain::errors::TraceDecayError::reset_required("configuration", reason)
+        }
+        configuration::ConfigurationSchemaError::RetiredTopology => {
+            tracedecay_domain::errors::TraceDecayError::reset_required(
+                RETIRED_TOPOLOGY_AUTHORITY,
+                "scoped reset requires verified generated defaults",
+            )
         }
         configuration::ConfigurationSchemaError::Storage(error) => {
             global_db_operation_error(operation, error)

@@ -1,0 +1,396 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
+use napi::Result;
+use napi_derive::napi;
+use tracedecay_code_index::extract::ParseOutcomeV1;
+use tracedecay_code_index::production::{
+    CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
+    CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1, MemorySealedPublicationStoreV1,
+};
+use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
+use tracedecay_domain::{
+    ChunkerRevision, CommitId, PolicyRevisionId, PrivacyDomainId, ProjectionKeyV1,
+    ProjectionKindV1, RelationEdgeKindV1, RepositoryDirtyStateV1, SnapshotFileDispositionV1,
+    SymbolOccurrenceId, canonical_sha256,
+};
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
+    ResidentMemoryReservationV1,
+};
+
+use crate::capture::{Capture, PreparedFile, SourceFile, SourceWindow, capture};
+use crate::facts::{self, Facts};
+use crate::selector::GenerationIndex;
+use crate::{Control, Scope, native_error, production_error};
+
+const RESULT_LIMIT: usize = 256;
+
+#[napi(object, object_from_js = false)]
+#[derive(Clone)]
+pub struct Coverage {
+    pub state: String,
+    pub scope: String,
+    pub relation_semantics: String,
+    pub files_listed: u32,
+    pub files_indexed: u32,
+    pub files_partial: u32,
+    pub files_unsupported: u32,
+    pub files_withheld: u32,
+    pub edge_abstentions: u32,
+    pub test_provider_state: String,
+    pub test_attribution_limited: bool,
+    pub result_limit_reached: bool,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Indexed {
+    pub generation: String,
+    pub head_commit: Option<String>,
+    pub source_windows: Vec<SourceWindow>,
+    pub partial_paths: Vec<String>,
+    pub coverage: Coverage,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Entry {
+    pub path: String,
+    pub name: String,
+    pub line: u32,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Impact {
+    pub generation: String,
+    pub path: String,
+    pub source_digest: Option<String>,
+    pub selection: String,
+    pub symbols: Vec<Entry>,
+    pub callers: Vec<Entry>,
+    pub tests: Vec<Entry>,
+    pub coverage: Coverage,
+}
+
+pub(crate) struct Generation {
+    publication: MemorySealedPublicationStoreV1,
+    pub(crate) index: GenerationIndex,
+    prepared: BTreeMap<String, PreparedFile>,
+    _resident_memory: ResidentMemoryReservationV1,
+    coverage: Coverage,
+}
+
+pub(crate) fn build_generation(
+    scope: &Scope,
+    files: Vec<SourceFile>,
+    commit: Option<CommitId>,
+    previous: Option<&Generation>,
+    memory: &Arc<ProcessResidentMemoryV1>,
+    control: &Control,
+) -> Result<(Generation, Indexed)> {
+    let Capture {
+        snapshot,
+        source_windows,
+        prepared,
+    } = capture(
+        files,
+        previous.map(|generation| &generation.prepared),
+        scope.repository.clone(),
+        scope.worktree.clone(),
+        commit,
+        control,
+    )?;
+    let config = CodeIndexProductionConfigV1 {
+        include_submodules: false,
+        project_id: scope.project.clone(),
+        repository: scope.repository.clone(),
+        sanitizer_revision: snapshot.sanitizer_revision.clone(),
+        policy_revision: PolicyRevisionId::new("policy.node-source.v1").map_err(native_error)?,
+        chunker_revision: ChunkerRevision::new("chunker.node.v1").map_err(native_error)?,
+        privacy_domain: PrivacyDomainId::new(scope.repository.as_str()).map_err(native_error)?,
+        privacy_key_epoch: 1,
+        max_snapshot_age_micros: None,
+    };
+    let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
+    let operation = memory.begin_operation();
+    // Share only the incumbent's immutable packs. Publication happens in an
+    // independent slot, so cancellation or a failed decode cannot replace it.
+    let store = match previous {
+        Some(previous) => previous.publication.fork_active(
+            &generation_scope,
+            &previous.index.sealed.manifest().generation_id,
+            &operation,
+        ),
+        None => Ok(MemorySealedPublicationStoreV1::default()),
+    }
+    .map_err(production_error)?;
+    let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
+    // Captured bytes request extraction, even during a cold fallback. Reuse only
+    // rows matched against the decoded seal after the owner's compatibility check.
+    let incumbent = if let Some(previous) = previous
+        && owner
+            .active_generation(&generation_scope, &operation)
+            .map_err(production_error)?
+            .is_some()
+    {
+        Some(&previous.prepared)
+    } else {
+        None
+    };
+    let captured_files = prepared
+        .iter()
+        .filter_map(|(path, row)| {
+            let prior = incumbent.and_then(|files| files.get(path));
+            if prior.is_some_and(|prior| prior.file == row.file) {
+                None
+            } else {
+                row.captured.clone()
+            }
+        })
+        .collect();
+    let request = CodeIndexBuildRequestV1 {
+        resident_memory: Arc::clone(memory),
+        sealed_at: snapshot.captured_at,
+        snapshot,
+        captured_files,
+        changed_files: BTreeSet::new(),
+        invalidations: BTreeSet::new(),
+        ignored_source_admissions: Vec::new(),
+        repository_parse_identity: CodeIndexRepositoryParseIdentityV1 {
+            include_submodules: false,
+            tree: None,
+            dirty: RepositoryDirtyStateV1::Dirty,
+        },
+        target_projection_key: ProjectionKeyV1 {
+            kind: ProjectionKindV1::Lexical,
+            schema_revision: "lexical.node.v1".to_owned(),
+            profile_digest: canonical_sha256(&"lexical.node.v1").map_err(native_error)?,
+        },
+    };
+    let published = owner
+        .build_and_publish(request, control)
+        .map_err(production_error)?;
+    control.checkpoint()?;
+    let sealed = store
+        .decode(published.manifest_bytes(), &operation)
+        .map_err(production_error)?;
+    // The successor is self-contained. Retain exactly its current pack roster
+    // and manifest, releasing superseded history before the candidate escapes.
+    let publication = store
+        .fork_active(
+            &generation_scope,
+            &sealed.manifest().generation_id,
+            &operation,
+        )
+        .map_err(production_error)?;
+    drop(published);
+    drop(owner);
+    drop(store);
+    control.checkpoint()?;
+    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
+    let test_attribution_limited = index.limited_test_roots.is_some();
+    if !test_attribution_limited {
+        index
+            .sealed
+            .prepare_test_attribution(control)
+            .map_err(production_error)?;
+    }
+    let resident_bytes = NonZeroU64::new(
+        index.retained_bytes().saturating_add(
+            prepared
+                .values()
+                .map(PreparedFile::retained_source_bytes)
+                .sum(),
+        ),
+    )
+    .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
+    let sealed = &index.sealed;
+    let resident_memory = memory
+        .reserve(
+            ResidentMemoryKeyV1 {
+                project_id: scope.project.clone(),
+                worktree_id: scope.worktree.clone(),
+                generation_id: sealed.manifest().generation_id.clone(),
+                component: ResidentMemoryComponentIdV1::new("node-decoded-generation")
+                    .map_err(native_error)?,
+            },
+            resident_bytes,
+        )
+        .map_err(native_error)?;
+    let provider = sealed.test_attribution_read();
+    let provider_state = serde_json::to_value(provider.provider_state).map_err(native_error)?;
+    let test_provider_state = provider_state
+        .as_str()
+        .ok_or_else(|| native_error("invalid test provider state"))?
+        .to_owned();
+    let files = &sealed.snapshot().files;
+    let coverage = Coverage {
+        state: "partial".to_owned(),
+        scope: "supplied_files".to_owned(),
+        relation_semantics: "static_candidates".to_owned(),
+        files_listed: files.len() as u32,
+        files_indexed: sealed.analysis_coverage().count() as u32,
+        files_partial: sealed.coverage().files_partial as u32,
+        files_unsupported: files
+            .iter()
+            .filter(|file| file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
+            .count() as u32,
+        files_withheld: files
+            .iter()
+            .filter(|file| file.disposition == SnapshotFileDispositionV1::Ignored)
+            .count() as u32,
+        edge_abstentions: u32::try_from(sealed.edge_abstentions().len()).map_err(native_error)?,
+        test_provider_state,
+        test_attribution_limited,
+        result_limit_reached: false,
+    };
+    let indexed = Indexed {
+        generation: sealed.manifest().generation_id.to_string(),
+        head_commit: sealed
+            .snapshot()
+            .source_revision
+            .as_ref()
+            .map(ToString::to_string),
+        source_windows,
+        partial_paths: sealed
+            .analysis_coverage()
+            .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::Partial { .. }))
+            .map(|(path, _)| path.to_owned())
+            .collect(),
+        coverage: coverage.clone(),
+    };
+    Ok((
+        Generation {
+            index,
+            publication,
+            prepared,
+            _resident_memory: resident_memory,
+            coverage,
+        },
+        indexed,
+    ))
+}
+
+impl Generation {
+    pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
+        facts::read(&self.index, &self.prepared, control, resolve_imports)
+    }
+
+    pub(crate) fn impact(
+        &self,
+        path: &str,
+        name: Option<&str>,
+        control: &Control,
+    ) -> Result<Impact> {
+        let sealed = &self.index.sealed;
+        let mut result = Impact {
+            generation: sealed.manifest().generation_id.to_string(),
+            path: path.to_owned(),
+            source_digest: None,
+            selection: "file_not_indexed".to_owned(),
+            symbols: Vec::new(),
+            callers: Vec::new(),
+            tests: Vec::new(),
+            coverage: self.coverage.clone(),
+        };
+        let Some(file) = self
+            .prepared
+            .get(path)
+            .map(|row| &row.file)
+            .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
+        else {
+            return Ok(result);
+        };
+        result.source_digest = Some(file.content_digest.to_string());
+
+        let symbols = &sealed.symbols().symbols;
+        let entry = |ordinal: usize| {
+            let (path, _) = self.index.location(ordinal)?;
+            let row = &symbols[ordinal];
+            Some((
+                path,
+                row.simple_name.as_str(),
+                row.start_line.saturating_add(1),
+            ))
+        };
+        let related = |id: &SymbolOccurrenceId| {
+            self.index.ordinal(id).and_then(entry).ok_or_else(|| {
+                native_error("sealed relation references an unavailable symbol anchor")
+            })
+        };
+        // Only bound the display rows. All matching occurrences still participate
+        // in ambiguity checks, incoming calls and test attribution.
+        let mut keep = |rows: &mut BTreeSet<_>, row| {
+            rows.insert(row);
+            if rows.len() > RESULT_LIMIT {
+                rows.pop_last();
+                result.coverage.result_limit_reached = true;
+            }
+        };
+        let mut selected = BTreeSet::new();
+        let mut targets = HashSet::new();
+        for (ordinal, symbol) in symbols.iter().enumerate() {
+            control.checkpoint()?;
+            if let Some(row) = entry(ordinal)
+                && path == row.0
+                && name
+                    .is_none_or(|name| name == symbol.simple_name || name == symbol.qualified_name)
+            {
+                targets.insert(&symbol.occurrence);
+                keep(&mut selected, row);
+            }
+        }
+        result.symbols = entries(selected);
+        result.selection = match (name, targets.len()) {
+            (None, _) => "file",
+            (Some(_), 0) => "symbol_not_found",
+            (Some(_), 1) => "symbol",
+            (Some(_), _) => "symbol_ambiguous",
+        }
+        .to_owned();
+        if targets.is_empty() || (name.is_some() && targets.len() > 1) {
+            return Ok(result);
+        }
+        let mut callers = BTreeSet::new();
+        for edge in sealed.edges() {
+            control.checkpoint()?;
+            if edge.kind == RelationEdgeKindV1::Calls && targets.contains(&edge.to_occurrence) {
+                keep(&mut callers, related(&edge.from_occurrence)?);
+            }
+        }
+        result.callers = entries(callers);
+        let mut tests = BTreeSet::new();
+        let attribution = sealed.test_attribution_read();
+        if let Some(join) = &attribution.evidence {
+            for record in &join.records {
+                control.checkpoint()?;
+                if matches!(
+                    record.disposition,
+                    GenerationTestJoinDispositionV1::Current { .. }
+                ) {
+                    for covered in &record.covered_occurrences {
+                        control.checkpoint()?;
+                        if targets.contains(&covered.occurrence_id) {
+                            keep(&mut tests, related(&record.attribution.test_occurrence)?);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if !self.coverage.test_attribution_limited {
+            return Err(native_error("generation test attribution unavailable"));
+        }
+        result.tests = entries(tests);
+        Ok(result)
+    }
+}
+
+fn entries(rows: BTreeSet<(&str, &str, u32)>) -> Vec<Entry> {
+    rows.into_iter()
+        .map(|(path, name, line)| Entry {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            line,
+        })
+        .collect()
+}

@@ -13,7 +13,7 @@ mod context;
 mod curation;
 mod dashboard;
 pub mod diff;
-pub mod encoding;
+pub use tracedecay_memory_ranking::encoding;
 pub mod entities;
 mod error;
 mod graph;

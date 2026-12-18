@@ -7,7 +7,7 @@
 //! which the Windows test-group filters in `.config/nextest.toml` match on.
 //!
 //! The build-support and packaging checks (`build_version_test`,
-//! `cli_boundary`, `dashboard_bundle_test`, `source_provenance_test`) were
+//! `cli_boundary`, `source_provenance_test`) were
 //! the crate's remaining default-feature singles and are modules here for the
 //! same reason.
 
@@ -17,7 +17,8 @@ mod cli_non_interactive_test;
 #[path = "../../../tracedecay/tests/common/mod.rs"]
 mod common;
 mod config_test;
-mod dashboard_bundle_test;
+#[path = "../../../tracedecay/tests/common/dashboard_package.rs"]
+mod dashboard_package;
 mod gain_test;
 mod monitor_test;
 // Mounted for cli_non_interactive_test, which exercises the compiled

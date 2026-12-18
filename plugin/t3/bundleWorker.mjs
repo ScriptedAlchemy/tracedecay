@@ -1,0 +1,32 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+export async function bundleWorker() {
+  const packageRoot = import.meta.dirname;
+  const dashboard = path.resolve(packageRoot, "../../dashboard");
+  const { rspack } = createRequire(path.join(dashboard, "package.json"))("@rsbuild/core");
+  const output = await mkdtemp(path.join(tmpdir(), "tracedecay-worker-"));
+  try {
+    await new Promise((done, fail) => {
+      rspack.rspack({
+        context: packageRoot,
+        entry: "./engine.mjs",
+        mode: "none",
+        target: "node",
+        devtool: false,
+        experiments: { outputModule: true },
+        module: { parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } } },
+        output: { path: output, filename: "engine.mjs", module: true, library: { type: "module" } },
+      }, (error, stats) => {
+        if (error) fail(error);
+        else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
+        else done();
+      });
+    });
+    return await readFile(path.join(output, "engine.mjs"));
+  } finally {
+    await rm(output, { recursive: true, force: true });
+  }
+}

@@ -214,6 +214,50 @@ async fn remote_operational_read_observes_mounted_authorities_and_fails_typed_wh
         credentials.operational_status().doctor_read(),
         RemoteOperationalReadV1::Unavailable
     );
+
+    // The enrollment wrote real frames. Shutdown must checkpoint them even
+    // while the registry is reachable, as it is when the daemon exits.
+    let database = std::fs::read_dir(profile_root.join("remote/nodes"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("remote.db"))
+        .find(|path| path.is_file())
+        .expect("provisioned remote database");
+    let wal = database.with_extension("db-wal");
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+    registry.shutdown_terminal_tasks().await.unwrap();
+    registry.cancel_memory_graph_reconciliation_tasks();
+    registry
+        .shutdown_memory_graph_reconciliation_tasks()
+        .await
+        .unwrap();
+    registry
+        .close_retained_graph_runtimes_for_shutdown(
+            std::time::Instant::now() + std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+    assert!(database.is_file());
+    match std::fs::metadata(&wal) {
+        Ok(metadata) => assert_eq!(metadata.len(), 0),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+    }
+    assert_eq!(
+        registry
+            .provision_remote_node(grant.clone(), remote_enrollment_admission_fixture(&grant))
+            .await,
+        Err(crate::RemoteNodeOperatorErrorV1::Unavailable)
+    );
+    drop(registry);
+    let reopened = DaemonSessionRuntimeRegistryV1::open(identity)
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .remote_credential_authority()
+            .registered_node_ids()
+            .unwrap(),
+        vec![node_id]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

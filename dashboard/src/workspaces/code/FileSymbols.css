@@ -1,0 +1,54 @@
+.file-symbols {
+  margin: auto;
+  padding: 0;
+  width: min(39rem, 94%);
+  max-height: 88%;
+  border: 1px solid #7894a1;
+  border-radius: 10px;
+  background: linear-gradient(120deg, #102a36, #08141f 72%);
+  box-shadow: 0 0 0 3px #10212c, 0 0 0 4px #a47949, 0 24px 70px #000c;
+  color: #e1f7fa;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.file-symbols[open] { display: flex; flex-direction: column }
+.file-symbols::backdrop { background: #01070fa8 }
+.file-symbols :is(header, footer) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  background: #0a1721;
+  gap: 6px;
+  padding: 4px 10px;
+}
+.file-symbols h2 { padding: 6px 4px; font-size: 15px; color: #9eefe5 }
+.file-symbols p { margin: 0; padding: 10px 14px; color: #bfd4df; font-size: 13px }
+.file-symbols button {
+  min-height: 44px;
+  min-width: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.file-symbols button:disabled { opacity: .44 }
+.file-symbols button:enabled:hover { background: #214759 }
+.file-symbols button:focus-visible { outline: 2px solid #69efdf; outline-offset: -2px }
+.file-symbols-list { overflow-y: auto; overscroll-behavior: contain }
+.file-symbols-list button {
+  display: grid;
+  width: 100%;
+  padding: 8px 14px;
+  text-align: left;
+  border-top: 1px solid #7894a133;
+  grid-template-columns: 5.5ch 1fr auto;
+  gap: 10px;
+}
+.file-symbols-list button > span:first-child { color: #ffce8a; font-size: 13px }
+.file-symbols-list small { font-weight: 400; color: #abc7d4; font-size: 13px }
+.file-symbols-degree { text-align: right; min-width: 5em; font-size: 13px }
+.file-symbols-degree i { display: block; height: 2px; margin: 3px 0 0 auto; background: #63e7de }
+.file-findings { max-height: 30vh; overflow-y: auto; background: #231f1f }
+.file-findings p { padding-block: 5px; color: #ffce83 }

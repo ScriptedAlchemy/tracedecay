@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tracedecay_code_index_runtime::CodeGraphReplayBindingV1;
 use tracedecay_domain::{CodeGenerationId, ProjectId, RepositoryId, WorktreeId};
 use tracedecay_graph_db::SealedGraphStateDigest;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryPressureV1, detected_process_resident_memory_limit_v1,
 };
 

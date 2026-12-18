@@ -22,7 +22,7 @@ interface TranscriptSearchResultsProps {
   read: ReadState<DashboardEnvelopeV1<LcmSearchPayloadV1>>;
   submitted: string;
   selection: SessionSelection | null;
-  onSelect: (selection: SessionSelection | null) => void;
+  onSelect: (selection: SessionSelection, message?: LcmMessageV1) => void;
 }
 
 export function TranscriptSearchResults({ read, submitted, selection, onSelect }: TranscriptSearchResultsProps) {
@@ -49,6 +49,10 @@ export function TranscriptSearchResults({ read, submitted, selection, onSelect }
             );
           }
           const hits = data.matches.messages;
+          const summaries = data.matches.summary_nodes;
+          const complete = envelope.coverage.completeness === 'complete' && data.next_cursor == null
+            && (envelope.domain_state === 'ready' || envelope.domain_state === 'complete_zero_findings')
+            && envelope.freshness.state === 'fresh';
           return (
             <div className="flex flex-col">
               <p className="tabular flex flex-wrap items-baseline gap-x-2 border-b border-edge-subtle px-3 py-1.5 text-sm text-text-muted">
@@ -61,11 +65,11 @@ export function TranscriptSearchResults({ read, submitted, selection, onSelect }
                 <span>· engine {data.engine}</span>
                 {data.next_cursor != null ? <span>· more matches follow (not loaded)</span> : null}
               </p>
-              {hits.length === 0 ? (
+              {hits.length === 0 && summaries.length === 0 ? (
                 <div className="p-3">
                   <StateChip
-                    kind="complete_zero_findings"
-                    detail={`no transcript message matches "${submitted}"`}
+                    kind={complete ? 'complete_zero_findings' : envelope.freshness.state === 'stale' ? 'stale' : 'partial'}
+                    detail={complete ? `no transcript matches "${submitted}"` : 'No matches on this loaded page'}
                   />
                 </div>
               ) : (
@@ -77,10 +81,31 @@ export function TranscriptSearchResults({ read, submitted, selection, onSelect }
                       selected={sameSelection(selection, hitSelection(hit))}
                       onSelect={() => {
                         const next = hitSelection(hit);
-                        onSelect(sameSelection(selection, next) ? null : next);
+                        onSelect(next, hit);
                       }}
                     />
                   ))}
+                  {summaries.map(node => {
+                    // A summary has a session id but no provider or raw message id.
+                    const target = { provider: null, sessionId: node.session_id };
+                    return (
+                      <DataRow key={JSON.stringify([node.session_id, node.node_id])}
+                        selected={sameSelection(selection, target)} onSelect={() => onSelect(target)} align="start" height={56}>
+                        <span className="td-legend w-14 shrink-0">Summary</span>
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="line-clamp-2 text-body leading-snug text-text-primary">
+                            {node.snippet ?? node.summary}
+                          </span>
+                          <span className="td-value truncate text-xs text-text-muted">
+                            {node.session_id} · {node.node_id}
+                          </span>
+                        </span>
+                        <span className="td-value shrink-0 text-sm text-text-muted max-md:hidden">
+                          {formatStamp(node.created_at)}
+                        </span>
+                      </DataRow>
+                    );
+                  })}
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-x-3 border-t border-edge-subtle px-3 py-1.5">

@@ -1,4 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
+import { ProjectMap, useProjectMap } from '../../viz/scene/ProjectMap';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { writeCodeLocation } from '../code/codeView';
+import './brain.css';
 import { GitBranch, FolderGit2 } from 'lucide-react';
 import { ScopedField } from './BrainField.tsx';
 import { BrainFieldViewSwitcher, useBrainFieldView } from './fieldView.tsx';
@@ -13,7 +17,7 @@ import { elideStart, splitCount } from '../../ui/format.ts';
 import { useScrollTabStop } from '../../ui/useScrollTabStop.ts';
 import { PROJECT_NOT_FOUND, useProjectEntry } from '../../data/query/projectRegistry.ts';
 import { type EnvelopeResult } from '../../data/query/envelope.ts';
-import { useScope } from '../../data/scope/store.ts';
+import { scopedWorkspacePath, useScope } from '../../data/scope/store.ts';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
 import { useDoctorFindings } from '../../data/query/doctor.ts';
 import { relativeAge } from '../../ui/time.ts';
@@ -49,11 +53,17 @@ import { SchemaConvergencePanel } from '../observatory/DoctorInspector.tsx';
 export function ScopedBrain({ projectId, label }: { projectId: string; label: string }) {
   const [fieldView, setFieldView] = useBrainFieldView();
   const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const pinned = params.get('brainSymbol');
+  function setPinned(id: string | null) {
+    const next = new URLSearchParams(params);
+    if (id) next.set('brainSymbol', id);
+    else next.delete('brainSymbol');
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
+  const scope = useScope((s) => s.scope);
   const selectAllProjects = useScope((s) => s.selectAllProjects);
 
-  // The holdings rail is a scroll container at `lg` and an ordinary block
-  // below it, so whether it needs a tab stop is a question about the rendered
-  // box rather than a constant.
   const holdingsRef = useRef<HTMLElement>(null);
   const holdingsTabStop = useScrollTabStop(holdingsRef);
 
@@ -88,7 +98,9 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
   );
   const doctor = useDoctorFindings({ refetchInterval: false, staleTime: 60_000 });
 
-  const graph = envelopePayload(subgraph.data);
+  const graphEnvelope = subgraph.data?.outcome === 'envelope' ? subgraph.data.envelope : undefined;
+  const graphStale = graphEnvelope?.freshness.state === 'stale' || graphEnvelope?.domain_state === 'stale';
+  const graph = graphStale ? undefined : graphEnvelope?.payload;
   const nodes = useMemo(
     () =>
       (graph?.nodes ?? []).map((node) => ({
@@ -96,6 +108,8 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
         label: node.name ?? node.qualified_name ?? node.id,
         kind: node.kind,
         degree: node.degree ?? undefined,
+        file: node.file_path,
+        line: node.start_line == null ? null : node.start_line + 1,
       })),
     [graph],
   );
@@ -119,6 +133,10 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
   const overviewRead = envelopePayload(overview.data);
   const totals = overviewRead?.totals ?? null;
 
+  const navigate = useNavigate();
+  const map = useProjectMap(typeof ResizeObserver !== 'undefined' && (totals?.files ?? 0) > 0);
+  const showMap = map && !pinned && (params.get('field') === 'files' ||
+    (!params.has('field') && (totals?.files ?? 0) > 80));
   const memoryStatusRead = envelopePayload(memoryStatus.data);
   const memory = memoryStatusRead?.exists === true ? memoryStatusRead.memory : null;
 
@@ -141,6 +159,8 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
         ? `${name}: the read failed${read.data.detail ? ` (${read.data.detail})` : ''}.`
         : null;
   const unmeasured = [
+    readAbsence('Symbol slice', subgraph),
+    graphStale ? 'The symbol slice is stale. Refresh the graph before selecting a symbol.' : null,
     readAbsence('Graph totals and symbol kinds', overview),
     readAbsence('Memory', memoryStatus),
     readAbsence('Analytics', analytics),
@@ -155,31 +175,71 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
       : null,
   ].filter((line): line is string => line !== null);
 
+  const selection = graph?.nodes.find((node) => node.id === pinned);
+  const [path, query] = scopedWorkspacePath(scope, 'code').split('?');
+  const destination = writeCodeLocation(new URLSearchParams(query), {
+    view: 'cortex', focusId: selection?.id ?? null,
+  });
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-3 border-b border-edge-subtle px-4 py-2">
-        <h1 className="text-sm font-semibold tracking-tight">Brain</h1>
-        <span className="min-w-0 truncate text-2xs text-text-muted">
-          scoped to {label}
-        </span>
-        <button
-          type="button"
-          onClick={selectAllProjects}
-          className="td-hit group ml-auto shrink-0"
-        >
-          <span className="border border-edge-subtle px-2 py-1 text-2xs text-text-secondary group-hover:bg-surface-2 group-hover:text-text-primary">
-            all projects
-          </span>
-        </button>
-      </div>
-      <BrainFieldViewSwitcher active={fieldView} onSelect={setFieldView} />
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        {/* Same stacking rule as the all-projects field: natural height in the
-          * narrow column (the shell's `main` is the scroll container), split
-          * panes from `lg`. */}
-        <div className="relative flex shrink-0 flex-col p-3 lg:min-h-0 lg:flex-1">
-          {/* Readouts reserve space above the graph at every viewport. */}
-          <div className="pointer-events-none mb-2 flex shrink-0 flex-wrap items-start gap-2">
+    <div className="brain-atlas td-night" onKeyDown={(event) => {
+      if (event.key !== 'Escape') return;
+      const panel = event.currentTarget.querySelector('details[open]');
+      if (panel instanceof HTMLDetailsElement) {
+        panel.open = false;
+        panel.querySelector('summary')?.focus();
+      } else setPinned(null);
+    }}>
+      <h1 className="sr-only">Brain scoped to {label}</h1>
+      {showMap ? <ProjectMap key={projectId} measurement={map} totals={totals}
+        onPin={node => navigate(path+'?'+writeCodeLocation(new URLSearchParams(query), {
+          view: 'cortex', focusId: node.id,
+        }))}/> : <ReadSection
+        title={`${label} graph`}
+        chrome="centered"
+        state={envelopeReadState(subgraph.isPending, subgraph.data, {
+          loading: `reading ${label} code graph`,
+          transport: 'the read failed',
+        })}
+      >
+        {(envelope) => {
+          const slice = envelope.payload;
+          if (graphStale) return <CenteredState title="The symbol slice is stale" kind="stale" />;
+          return nodes.length > 0 ? (
+            <ScopedField
+              variant={fieldView}
+              nodes={nodes}
+              edges={edges}
+              inspectedId={inspectedId}
+              onInspect={setInspectedId}
+              pinned={selection?.id ?? null}
+              onSelect={setPinned}
+              label={label}
+              caption={
+                <>
+                  {nodes.length} returned symbols · {edges.length} returned relations
+                  {graph?.capped.nodes || graph?.capped.edges
+                    ? ` · daemon capped ${[
+                        graph.capped.nodes ? 'symbols' : null,
+                        graph.capped.edges ? 'relations' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' and ')}`
+                    : ''}
+                </>
+              }
+            />
+          ) : (
+            <EmptySlice slice={slice} label={label} />
+          );
+        }}
+      </ReadSection>}
+      <div className="brain-bar">
+        <button type="button" className="td-hit" onClick={selectAllProjects}>← all projects</button>
+        <details name="brain-panels">
+          <summary>Evidence{unmeasured.length ? ' · partial' : ''}</summary>
+          <aside ref={holdingsRef} aria-label={`What TraceDecay holds for ${label}`}
+            tabIndex={holdingsTabStop} className="brain-drawer">
             <ScopedReadout
               items={[
                 { label: 'nodes', ...splitCount(totals?.nodes ?? null) },
@@ -197,89 +257,66 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
                 ))}
               </ul>
             ) : null}
+            <SchemaConvergencePanel
+              findings={envelopePayload(doctor.data)?.schema_convergences ?? []}
+            />
+            <ReadSection
+              title="Project"
+              chrome="centered"
+              state={projectContextReadState(context.isPending, context.data)}
+            >
+              {(data) => <ProjectHoldings data={data} />}
+            </ReadSection>
+            {overviewRead && overviewRead.totals.nodes > 0 ? (
+              <SymbolsByKind kinds={overviewRead.nodes_by_kind} total={overviewRead.totals.nodes} />
+            ) : null}
+            {usage && usage.by_category.length > 0 ? (
+              <ActivityByCategory categories={usage.by_category} total={usage.event_count} />
+            ) : null}
+            {nodes.length > 0 ? <section aria-label="Returned symbols" className="text-xs">
+              <h2 className="font-semibold">Returned symbols ({nodes.length})</h2>
+              <ul className="mt-2 space-y-1">
+                {nodes.map((node) => <li key={node.id}>
+                  <button type="button" className="td-hit w-full break-all border border-edge-subtle p-2 text-left" aria-pressed={selection?.id === node.id} onFocus={() => setInspectedId(node.id)} onClick={() => { setInspectedId(node.id); setPinned(node.id); }} onKeyDown={(event) => { if (event.key === 'Escape') setInspectedId(null); }}>
+                    {node.label} · {node.kind}
+                  </button>
+                  {inspectedId === node.id ? <dl className="space-y-1 p-2 text-2xs [&>dd]:break-all">
+                    <dt>Exact symbol ID</dt><dd>{node.id}</dd>
+                  {node.file ? <><dt>Source</dt><dd>{node.file}{node.line != null ? ` · L${node.line}` : null}</dd></> : null}
+                    <dt>Connectedness</dt><dd>{node.degree ?? 'not measured'}</dd>
+                    <dt>Returned relationships</dt><dd>{edges.filter((edge) => edge.source === node.id || edge.target === node.id).map((edge) => `${edge.source} → ${edge.target} (${edge.kind})`).join('; ') || 'none in this slice'}</dd>
+                  </dl> : null}
+                </li>)}
+              </ul>
+            </section> : null}
+          </aside>
+        </details>
+        {map && <button type="button" onClick={() => {
+          const next = new URLSearchParams(params);
+          next.set('field', showMap ? 'neural' : 'files');
+          next.delete('brainSymbol');
+          setParams(next, { replace: true, preventScrollReset: true });
+        }}>{showMap ? 'Symbol slice' : 'File map'}</button>}
+        <details name="brain-panels">
+          <summary>View</summary>
+          <div className="brain-drawer">
+            <BrainFieldViewSwitcher active={fieldView} onSelect={setFieldView} />
+            <p>Size shows connectedness. Prisms mark types and violet crystals mark usages. Wires show returned relationships. Select a symbol to open it in Code.</p>
           </div>
-          <ReadSection
-            title={`${label} graph`}
-            chrome="centered"
-            state={envelopeReadState(subgraph.isPending, subgraph.data, {
-              loading: `reading ${label} code graph`,
-              transport: 'the read failed',
-            })}
-          >
-            {(envelope) => {
-              const slice = envelope.payload;
-              return nodes.length > 0 ? (
-                <ScopedField
-                  variant={fieldView}
-                  nodes={nodes}
-                  edges={edges}
-                  inspectedId={inspectedId}
-                  onInspect={setInspectedId}
-                  label={label}
-                  caption={
-                    <>
-                      {nodes.length} returned symbols · {edges.length} returned relations
-                      {graph?.capped.nodes || graph?.capped.edges
-                        ? ` · daemon capped ${[
-                            graph.capped.nodes ? 'symbols' : null,
-                            graph.capped.edges ? 'relations' : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' and ')}`
-                        : ''}
-                    </>
-                  }
-                />
-              ) : (
-                <EmptySlice slice={slice} label={label} />
-              );
-            }}
-          </ReadSection>
-        </div>
-        <aside
-          ref={holdingsRef}
-          aria-label={`What TraceDecay holds for ${label}`}
-          // Only where it is really a scroller. Its overflow is applied at `lg`,
-          // so below that this is an ordinary block in the page flow, measured
-          // at 320 and 768 CSS px as `overflow-y: visible`, and a literal
-          // `tabIndex={0}` put a stop that does nothing in front of the holdings
-          // on exactly the screens where tabbing is most of the navigation.
-          tabIndex={holdingsTabStop}
-          className="flex w-full shrink-0 flex-col gap-3 border-t border-edge-subtle p-3 lg:w-80 lg:min-h-0 lg:overflow-auto lg:border-l lg:border-t-0"
-        >
-          <SchemaConvergencePanel
-            findings={envelopePayload(doctor.data)?.schema_convergences ?? []}
-          />
-          <ReadSection
-            title="Project"
-            chrome="centered"
-            state={projectContextReadState(context.isPending, context.data)}
-          >
-            {(data) => <ProjectHoldings data={data} />}
-          </ReadSection>
-          {overviewRead && overviewRead.totals.nodes > 0 ? (
-            <SymbolsByKind kinds={overviewRead.nodes_by_kind} total={overviewRead.totals.nodes} />
-          ) : null}
-          {usage && usage.by_category.length > 0 ? (
-            <ActivityByCategory categories={usage.by_category} total={usage.event_count} />
-          ) : null}
-          {nodes.length > 0 ? <section aria-label="Returned symbols" className="text-xs">
-            <h2 className="font-semibold">Returned symbols ({nodes.length})</h2>
-            <ul className="mt-2 space-y-1">
-              {nodes.map((node) => <li key={node.id}>
-                <button type="button" className="td-hit w-full break-all border border-edge-subtle p-2 text-left" aria-pressed={inspectedId === node.id} onFocus={() => setInspectedId(node.id)} onClick={() => setInspectedId(node.id)} onKeyDown={(event) => { if (event.key === 'Escape') setInspectedId(null); }}>
-                  {node.label} · {node.kind}
-                </button>
-                {inspectedId === node.id ? <dl className="space-y-1 p-2 text-2xs [&>dd]:break-all">
-                  <dt>Exact symbol ID</dt><dd>{node.id}</dd>
-                  <dt>Connectedness</dt><dd>{node.degree ?? 'not measured'}</dd>
-                  <dt>Returned relationships</dt><dd>{edges.filter((edge) => edge.source === node.id || edge.target === node.id).map((edge) => `${edge.source} → ${edge.target} (${edge.kind})`).join('; ') || 'none in this slice'}</dd>
-                </dl> : null}
-              </li>)}
-            </ul>
-          </section> : null}
-        </aside>
+        </details>
+        <Link className="ml-auto text-accent" to={`${path}?${destination}`}>
+          {selection ? 'Open symbol in Code ↗' : 'Open Code ↗'}
+        </Link>
       </div>
+      {selection ? <div className="brain-pin">
+        <div className="min-w-0">
+          <h2 className="break-all text-sm">{selection.name ?? selection.qualified_name ?? selection.id}</h2>
+          <p className="break-all font-mono text-xs text-text-secondary">{selection.file_path}
+            {selection.file_path && selection.start_line != null ? ` · L${selection.start_line + 1}` : null}
+          </p>
+        </div>
+        <button type="button" className="td-hit shrink-0" aria-label="Clear symbol focus" onClick={() => setPinned(null)}>×</button>
+      </div> : null}
     </div>
   );
 }

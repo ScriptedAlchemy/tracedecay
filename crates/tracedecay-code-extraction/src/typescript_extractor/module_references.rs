@@ -73,6 +73,82 @@ pub(super) fn module_call<'tree>(
 
 pub(super) fn extract_module_references(source: &str, tree: &Tree) -> TypeScriptModuleReferences {
     let _span = tracing::trace_span!("code_extraction.module_references").entered();
+    if tree.root_node().has_error()
+        && let Some((retry, parsed)) = parse_import_type_calls(source, tree)
+    {
+        return collect_references(&retry, &parsed);
+    }
+    collect_references(source, tree)
+}
+
+// Tree-sitter can read a generic call like f<typeof import("m")>() as
+// comparisons. A function return type forces the type grammar without
+// removing any source tokens. Accept the retry only if every inserted
+// prefix wraps exactly one literal import type in a call's type arguments.
+fn parse_import_type_calls(source: &str, tree: &Tree) -> Option<(String, Tree)> {
+    const PREFIX: &str = "() => ";
+    let mut retry = String::new();
+    let mut starts = Vec::new();
+    let mut last = 0;
+    for (offset, _) in source.match_indices('<') {
+        let start = offset + 1;
+        let tail = &source[start..];
+        if tail.starts_with("typeof import(") || tail.starts_with("import(") {
+            retry.push_str(&source[last..start]);
+            starts.push(retry.len());
+            retry.push_str(PREFIX);
+            last = start;
+        }
+    }
+    if starts.is_empty() {
+        return None;
+    }
+    retry.push_str(&source[last..]);
+    let grammar = ["typescript", "tsx"].into_iter().find(|key| {
+        crate::ts_provider::try_language(key).is_ok_and(|language| language == *tree.language())
+    })?;
+    let parsed = crate::ts_provider::parse_extractor_source(grammar, "TypeScript", &retry).ok()?;
+    let root = parsed.root_node();
+    if root.has_error() {
+        return None;
+    }
+    for start in starts {
+        let wrapper = root.named_descendant_for_byte_range(start, start + PREFIX.len())?;
+        validate_import_type(wrapper, start)?;
+    }
+    Some((retry, parsed))
+}
+
+fn validate_import_type(wrapper: TsNode<'_>, start: usize) -> Option<()> {
+    let types = wrapper.parent()?;
+    let call = types.parent()?;
+    if wrapper.kind() != "function_type"
+        || wrapper.start_byte() != start
+        || types.kind() != "type_arguments"
+        || types.named_child_count() != 1
+        || call.kind() != "call_expression"
+        || call.child_by_field_name("arguments")?.kind() != "arguments"
+    {
+        return None;
+    }
+    let ty = wrapper.child_by_field_name("return_type")?;
+    let import = match ty.kind() {
+        "type_query" => ty.named_child(0)?,
+        "member_expression" => {
+            (ty.child_by_field_name("property")?.kind() == "property_identifier").then_some(())?;
+            ty.child_by_field_name("object")?
+        }
+        _ => return None,
+    };
+    let args = import.child_by_field_name("arguments")?;
+    (import.kind() == "call_expression"
+        && import.child_by_field_name("function")?.kind() == "import"
+        && args.child_count() == 3
+        && args.child(1)?.kind() == "string")
+        .then_some(())
+}
+
+fn collect_references(source: &str, tree: &Tree) -> TypeScriptModuleReferences {
     let mut result = TypeScriptModuleReferences::default();
     if tree.root_node().has_error() {
         result
@@ -275,6 +351,46 @@ const text = "import('./string')";
                     .extractor_for_file(&format!("src/index.{lower}"))
                     .is_some()
             );
+        }
+    }
+
+    #[test]
+    fn generic_import_types_preserve_literals_and_surrounding_references() {
+        let source = r#"
+import './before';
+const actual = await original<typeof import('./module')>();
+const result = envelope<import("./types").Shape>({ actual }, "partial",);
+export * from './after';
+"#;
+        for extension in ["ts", "tsx"] {
+            let observed = references(source, extension);
+            assert!(observed.errors.is_empty(), "{extension}: {observed:?}");
+            assert_eq!(
+                observed
+                    .references
+                    .into_iter()
+                    .map(|reference| reference.specifier)
+                    .collect::<Vec<_>>(),
+                ["./before", "./module", "./types", "./after"]
+                    .map(|value| TypeScriptModuleSpecifier::Literal(value.to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn import_type_recovery_requires_a_complete_literal_type_and_clean_file() {
+        for source in [
+            "f<typeof import(name)>();",
+            "f<typeof import('./a', './b')>();",
+            "f<import('./types').>();",
+            "f<typeof import('./a')>(); const broken = ;",
+            "f<import('./types').Shape>(",
+            r#"const text = "f<typeof import('./a')>()"; const broken = ;"#,
+        ] {
+            for extension in ["ts", "tsx"] {
+                let observed = references(source, extension);
+                assert!(!observed.errors.is_empty(), "{extension}: {source}");
+            }
         }
     }
 

@@ -313,7 +313,8 @@ pub struct McpServer {
     host_admission_broker: Option<tracedecay_host_admission::SharedHostAdmissionBroker>,
     /// The process background CPU authority hook-driven observation capture
     /// prepares under; daemon-owned servers carry the bootstrap worker plan's.
-    background_cpu: Option<Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>>,
+    background_cpu:
+        Option<Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>>,
     project_session_refresh_wake:
         Option<Arc<dyn tracedecay_sessions::serving::SessionRefreshWorkerPort>>,
     user_session_refresh_wake:
@@ -530,6 +531,10 @@ impl McpServer {
         self.project_server_live
             .as_ref()
             .map(|live| live.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn project_route_liveness(&self) -> Option<Arc<AtomicBool>> {
+        self.project_server_live.clone()
     }
 
     /// Publish the route's Doctor report reader; a server keeps the first
@@ -1169,7 +1174,7 @@ impl McpServer {
 
     pub(crate) fn background_cpu_authority(
         &self,
-    ) -> Option<Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>> {
+    ) -> Option<Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>> {
         self.background_cpu.clone()
     }
 

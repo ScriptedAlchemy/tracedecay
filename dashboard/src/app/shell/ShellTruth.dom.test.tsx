@@ -22,7 +22,6 @@ const eventState = vi.hoisted(() => ({ state: 'connecting' as const }));
 
 vi.mock('../../data/sse/useEvents.tsx', () => ({
   useEventStreamState: () => ({ state: eventState.state, lastEventAt: null }),
-  useEventsConnection: () => null,
   // No connection is mounted here, so there is no projection to reconcile
   // against, the same reading the real hook gives for a null connection.
   useProjectionSync: () => ({ kind: 'unmounted' }) as const,

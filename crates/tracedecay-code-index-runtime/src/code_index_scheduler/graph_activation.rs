@@ -22,8 +22,8 @@ use tracedecay_code_index::graph_projection::{CodeGraphProjectionError, CodeGrap
 use tracedecay_code_index::production::{
     CodeIndexProductionErrorV1, CodeIndexPublicationStoreErrorV1,
 };
+use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 use tracedecay_runtime_core::native_runtime;
-use tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1;
 use tracedecay_store::GraphNativeWorkObserverV1;
 
 /// Test-only graph activation faults, keyed by worktree id. The worktree id
@@ -632,7 +632,7 @@ impl CodeGraphActivationAuthorityV1 {
                                 .as_str()
                                 .to_owned(),
                             limit:
-                                tracedecay_runtime_core::resident_memory::detected_process_resident_memory_limit_v1()
+                                tracedecay_process_resources::resident_memory::detected_process_resident_memory_limit_v1()
                                     .get(),
                         },
                     ));

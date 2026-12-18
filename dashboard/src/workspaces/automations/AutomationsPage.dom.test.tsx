@@ -3,9 +3,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { useScope } from "../../data/scope/store.ts";
 import { AutomationsPage } from "./AutomationsPage.tsx";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  useScope.getState().selectAllProjects();
+});
 
 /**
  * The Automations channel: five independent daemon reads drawn as one
@@ -14,6 +18,77 @@ afterEach(() => vi.unstubAllGlobals());
  * reaching the screen unchanged, or a typed absence standing where a value
  * was not served.
  */
+describe("Automation clock", () => {
+  it("keeps profile skills out of project reads including manual refresh", async () => {
+    useScope.getState().selectProject("p1", "Clock shop", "active");
+    const requests = stubAutomation();
+    renderAutomations(false);
+    const refresh = screen.getByRole("button", { name: "Refresh automation readings" });
+    await waitFor(() => expect(refresh.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(refresh);
+    await userEvent.click(screen.getByRole("button", { name: "Ledger & controls" }));
+    expect(screen.getByText(/Managed skills belong to the profile/)).toBeTruthy();
+    expect(requests.mock.calls.some(([input]) => String(input).includes("/automation/skills"))).toBe(false);
+  });
+
+  it("steps across schedules, follows the exact run and returns without writing", async () => {
+    const fetchMock = stubAutomation();
+    renderAutomations(false);
+    const clock = within(screen.getByRole("region", { name: "Automation clock" }));
+    await clock.findByText(/memory_curator · Not due · Skip · scheduler cooldown active/);
+    await userEvent.click(clock.getByRole("button", { name: "Next reading" }));
+    expect(clock.getByText(/session_reflector · Due now/)).toBeTruthy();
+    await userEvent.click(clock.getByRole("button", { name: "Next reading" }));
+    await userEvent.click(clock.getByRole("button", { name: "Next reading" }));
+    expect(clock.getByText(/user_job:nightly-sweep · Enabled · 0 3/)).toBeTruthy();
+    await userEvent.click(clock.getByRole("button", { name: /run-nightly-1/ }));
+    expect(clock.getByText(/run-nightly-1 · scheduler · running/)).toBeTruthy();
+    await userEvent.click(clock.getByRole("button", { name: "Next reading" }));
+    await userEvent.click(clock.getByRole("button", { name: "Next reading" }));
+    expect(clock.getByText(/model quota exhausted/)).toBeTruthy();
+    await userEvent.click(clock.getByRole("button", { name: "Inspect run" }));
+    expect(within(screen.getByTestId("run-inspector")).getByText(/model quota exhausted/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Back to clock/ }));
+    expect(clock.getByText(/run-sw-1 · scheduler · failed/)).toBeTruthy();
+    expect(document.activeElement).toBe(clock.getByRole("button", { name: "Inspect run" }));
+    await userEvent.click(clock.getByRole("button", { name: "Schedule" }));
+    expect(clock.getByText(/user_job:nightly-sweep · Enabled/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
+  it("distinguishes empty schedule readings from a partial ledger with no usable rows", async () => {
+    stubAutomation({
+      status: scheduler({ tasks: [] }), jobs: jobsBody([]),
+      runs: { ...runsBody([]), completeness: "partial", malformed_row_count: 2 },
+    });
+    renderAutomations(false);
+    await screen.findByText("No task readings or jobs");
+    await userEvent.click(screen.getByRole("button", { name: /Runs · 0 loaded/ }));
+    expect(screen.getByText("No runs in this partial page")).toBeTruthy();
+    expect(screen.getByText(/2 malformed ledger rows were omitted/)).toBeTruthy();
+    expect(screen.queryByText("No recorded runs")).toBeNull();
+  });
+
+  it("takes an empty ledger back to the schedule without dispatching an action", async () => {
+    const fetchMock = stubAutomation({ runs: runsBody([]) });
+    renderAutomations(false);
+    await userEvent.click(await screen.findByRole("button", { name: /Runs · 0 loaded/ }));
+    expect(screen.getByText("No recorded runs")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Check due tasks" }));
+    expect(screen.getByText(/1 of 3 tasks due/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
+  it("shows the schedule when the run read fails and never calls it empty", async () => {
+    stubAutomation({ runs: () => new Response("{}", { status: 500 }) });
+    renderAutomations(false);
+    await screen.findByText(/Runs · error/);
+    expect(screen.getByText(/memory_curator · Not due/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Runs" }));
+    expect(screen.getByText("Run ledger unread")).toBeTruthy();
+  });
+});
+
 describe("AutomationsPage scheduler bay", () => {
   it("reads configured as configuration and names the observed scheduler run separately", async () => {
     stubAutomation();
@@ -73,6 +148,21 @@ describe("AutomationsPage scheduler bay", () => {
       ),
     ).toBeTruthy();
     expect(within(bay).getByText(/tracedecay wipe --stale --yes/)).toBeTruthy();
+    expect(within(bay).getByText("Scheduler run history unavailable")).toBeTruthy();
+    expect(screen.getByText("task readings unavailable")).toBeTruthy();
+    expect(screen.queryByText(/of 0 due now|of 0 scheduler tasks|0 of 0 tasks due/)).toBeNull();
+    expect(screen.queryByText(/no scheduler-triggered run is recorded/)).toBeNull();
+  });
+
+  it("keeps a manual run out of the last scheduler run column", async () => {
+    stubAutomation({
+      runs: runsBody([{ ...run("manual", { task: "skill_writer", status: "failed" }), trigger: "manual_cli" }]),
+    });
+    renderAutomations();
+    await screen.findByTestId("run-row-manual");
+    const writer = within(screen.getByTestId("task-row-skill_writer"));
+    expect(writer.getByText("none recorded")).toBeTruthy();
+    expect(writer.queryByText("failed")).toBeNull();
   });
 
   it("prints each scheduler task with its due flag, skip reason and last run", async () => {
@@ -121,6 +211,7 @@ describe("AutomationsPage scheduler bay", () => {
 
 describe("AutomationsPage scheduler control", () => {
   it("uses the daemon response after pausing rather than optimistic state", async () => {
+    useScope.getState().selectProject("p1", "Clock shop", "active");
     let paused = false;
     const fetchMock = stubAutomation({
       status: () => jsonResponse(scheduler({ paused })),
@@ -135,6 +226,9 @@ describe("AutomationsPage scheduler control", () => {
     const resume = screen.getByRole<HTMLButtonElement>("button", { name: "Resume scheduler" });
     expect(resume.disabled).toBe(true);
     await userEvent.click(pause);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    const confirm = await screen.findByRole("button", { name: "Confirm pause for Clock shop (p1)" });
+    await userEvent.click(confirm);
 
     await waitFor(() =>
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "Resume scheduler" }).disabled).toBe(false),
@@ -143,6 +237,25 @@ describe("AutomationsPage scheduler control", () => {
     expect(screen.getByText("paused")).toBeTruthy();
     const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/scheduler/pause"));
     expect(call?.[1]?.method).toBe("POST");
+    expect(String(call?.[0])).toContain("/api/projects/p1/automation/scheduler/pause");
+    await userEvent.click(screen.getByRole("button", { name: "Resume scheduler" }));
+    await userEvent.click(screen.getByRole("button", { name: "Keep current state" }));
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  });
+
+  it("requires a named project and clears confirmation when permission changes", async () => {
+    const fetchMock = stubAutomation();
+    renderAutomations();
+    const pause = await screen.findByRole<HTMLButtonElement>("button", { name: "Pause scheduler" });
+    expect(pause.disabled).toBe(true);
+    act(() => useScope.getState().selectProject("p2", "Editors", "active"));
+    await userEvent.click(screen.getByRole("button", { name: "Ledger & controls" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Pause scheduler" }));
+    expect(screen.getByRole("button", { name: "Confirm pause for Editors (p2)" })).toBeTruthy();
+    act(() => useScope.getState().selectProject("p2", "Editors", "selected"));
+    expect(screen.queryByRole("button", { name: /Confirm pause/ })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Pause scheduler" }).disabled).toBe(true);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 
   it("draws no retry, cancel, run-now or approval control", async () => {
@@ -410,13 +523,14 @@ async function settledRegion(name: string): Promise<HTMLElement> {
   return region;
 }
 
-function renderAutomations() {
+function renderAutomations(ledger = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   render(
     <QueryClientProvider client={client}>
       <AutomationsPage />
     </QueryClientProvider>,
   );
+  if (ledger) fireEvent.click(screen.getByRole("button", { name: "Ledger & controls" }));
 }
 
 const NOW = 1_754_000_000;
@@ -626,7 +740,7 @@ function stubAutomation(overrides: Record<string, Reply> = {}) {
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input).split("?")[0] ?? "";
-    const key = url.slice(url.indexOf("/api/automation/") + "/api/automation/".length);
+    const key = url.slice(url.indexOf("/automation/") + "/automation/".length);
     // Accept the short form for the two control routes and the lists.
     const short = key.startsWith("scheduler/") ? key.slice("scheduler/".length) : key;
     const reply = key in overrides ? overrides[key] : short in overrides ? overrides[short] : (fallbacks[key] ?? fallbacks[short] ?? {});

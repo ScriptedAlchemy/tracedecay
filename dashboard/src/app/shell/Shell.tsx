@@ -1,100 +1,100 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router';
 import { workspaceForPathname } from '../workspaceCatalog.ts';
-import { NavRail } from './NavRail';
 import { ScopeBar } from './ScopeBar';
 import { ScopeUrlSync } from '../../data/scope/UrlSync.tsx';
-import {
-  QueryActivityStatus,
-  RegistryAuthorityStatus,
-  SourceProvenance,
-  StatusStrip,
-} from './StatusStrip';
+import { NavRail } from './NavRail';
+import { SourceMonitor } from './StatusStrip';
+import './shell.css';
 
 const CommandPalette = lazy(() =>
   import('./CommandPalette').then((m) => ({ default: m.CommandPalette })),
 );
 
-/** Global Cmd/Ctrl-K binding, kept out of CommandPalette so the dialog chunk
- * stays out of the initial shell payload until the palette is first opened.
- * The only global shortcut (NAVIGATION.md "Behavior"): no numeric or arrow
- * keys are bound shell-wide. */
-function usePaletteHotkey(setOpen: (open: boolean) => void) {
+export function Shell() {
+  const [panel, setPanel] = useState<'stations' | 'status' | 'palette' | null>(null);
+  const invoker = useRef<HTMLElement | null>(null);
+  const openPalette = useCallback((from: HTMLElement | null) => {
+    // Ctrl-K from another shell dialog replaces it. The original trigger
+    // survives that transition, the focused control inside the dialog does not.
+    if (panel === null) invoker.current = from;
+    setPanel('palette');
+  }, [panel]);
+  function controls(name: 'stations' | 'status') {
+    return {
+      open: panel === name,
+      onCloseAutoFocus(event: Event) {
+        // Radix restores focus asynchronously, after a replacement dialog
+        // may already have focused its input.
+        if (document.activeElement?.closest('[role="dialog"]')) event.preventDefault();
+      },
+      onOpenChange(open: boolean) {
+        if (open && document.activeElement instanceof HTMLElement) {
+          invoker.current = document.activeElement;
+        }
+        setPanel(open ? name : null);
+      },
+    };
+  }
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setOpen(true);
+    const handler = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (panel !== 'palette') {
+          openPalette(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+        }
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [setOpen]);
-}
+  }, [openPalette, panel]);
 
-/**
- * The persistent shell (NAVIGATION.md "Persistent regions"): one framed
- * night-glass instrument set into the chassis, navigation rail | (scope
- * register / main aperture / status strip). The frame is the one place
- * outside a hero aperture that carries a bezel: a cyan-gray hairline and four
- * corner marks, and nothing else.
- *
- * A workspace's inspector mounts inside its own content (archetype-owned), so
- * its width interacts with the content grid, not the shell.
- */
-export function Shell() {
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteMounted, setPaletteMounted] = useState(false);
-  const openPalette = useCallback((open: boolean) => {
-    if (open) setPaletteMounted(true);
-    setPaletteOpen(open);
-  }, []);
-  usePaletteHotkey(openPalette);
   const { pathname } = useLocation();
   const channel = workspaceForPathname(pathname);
+  const stage = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const main = stage.current!;
+    main.scrollTop = 0;
+    main.scrollLeft = 0;
+    if (!main.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const arrival = main.animate([
+      { opacity: 0.45, transform: 'scale(.985)' },
+      { opacity: 1, transform: 'scale(1)' },
+    ], { duration: 210, easing: 'cubic-bezier(.16,.74,.24,1)' });
+    return () => arrival.cancel();
+  }, [pathname]);
   return (
-    // The chassis pads the frame at desktop widths only: below `md` the rail
-    // is already compact and every pixel goes to the aperture.
-    <div className="td-chassis h-dvh w-full md:p-[6px]">
-      <div className="relative flex h-full w-full overflow-hidden border border-edge-frame bg-surface-0 text-text-primary">
-        <span aria-hidden className="td-corners pointer-events-none absolute inset-[5px] z-10" />
-        <a
-          href="#td-main"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-[var(--radius-panel)] focus:bg-surface-3 focus:px-3 focus:py-2"
-        >
-          Skip to content
-        </a>
-        <NavRail />
-        {paletteMounted ? (
-          <Suspense fallback={null}>
-            <CommandPalette open={paletteOpen} onOpenChange={openPalette} />
-          </Suspense>
-        ) : null}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <ScopeUrlSync />
-          <ScopeBar channel={channel} onOpenPalette={() => openPalette(true)} />
-          {/* Named because it is also the page's scroll container: a workspace
-            * whose content outruns the viewport scrolls HERE rather than losing
-            * the overflow, and Plan 11 licenses internal scrolling for labelled
-            * regions only. */}
-          <main
-            id="td-main"
-            aria-label="Active workspace"
-            className="min-h-0 min-w-0 flex-1 overflow-auto"
-          >
-            <Outlet />
-          </main>
-          <StatusStrip
-            queryActivity={
-              <>
-                <SourceProvenance />
-                <QueryActivityStatus />
-                <RegistryAuthorityStatus />
-              </>
-            }
+    <div className="td-shell bg-surface-0 text-text-primary">
+      <a
+        href="#td-main"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:bg-surface-3 focus:px-3 focus:py-2"
+      >
+        Skip to content
+      </a>
+      <ScopeUrlSync />
+      <ScopeBar
+        channel={channel}
+        navigation={<NavRail dialog={{ channel, ...controls('stations') }} />}
+        monitor={(annotation) => <SourceMonitor annotation={annotation} {...controls('status')} />}
+        onOpenPalette={openPalette}
+      />
+      <main ref={stage} id="td-main" aria-label="Active workspace" tabIndex={-1}>
+        <Outlet />
+      </main>
+      {panel === 'palette' && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open
+            onOpenChange={(open) => setPanel(open ? 'palette' : null)}
+            onReturnFocus={() => {
+              const target = invoker.current;
+              (target?.isConnected && target !== document.body
+                ? target
+                : document.getElementById('td-main'))?.focus({ preventScroll: true });
+            }}
           />
-        </div>
-      </div>
+        </Suspense>
+      )}
     </div>
   );
 }

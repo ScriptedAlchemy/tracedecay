@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use tracedecay_code_extraction::{
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedTypeScriptTypeRowV1,
-    ExtractionArtifactV1, SchemaEvidenceIssueV1,
+    ExtractionArtifactV1, SchemaEvidenceIssueV1, TypeScriptExtractor,
 };
 use tracedecay_domain::{
     CodeGenerationId, ComplexityAnalysisV1, ContentDigest, Edge, ExtractorRevision,
@@ -27,6 +27,29 @@ use super::{
 };
 
 const PARSER_IMPORT_ROWS_DIGEST_SEPARATOR: &str = "tracedecay.code-index-parser-import-rows.v1";
+
+/// Binding spans identify individual imported names. File relationships also
+/// need the whole statement, including multiline clauses and the terminator.
+/// Keep these presentation spans separate from the sealed binding authority.
+pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan>, String> {
+    let tree = if extension.eq_ignore_ascii_case("py") {
+        tracedecay_code_extraction::ts_provider::parse_extractor_source("python", "Python", source)?
+    } else {
+        TypeScriptExtractor::parse_source(source, extension)?
+    };
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    Ok(root
+        .named_children(&mut cursor)
+        .filter(|node| {
+            matches!(node.kind(), "import_statement" | "import_from_statement") && !node.has_error()
+        })
+        .map(|node| SourceSpan {
+            start_byte: node.start_byte() as u64,
+            end_byte: node.end_byte() as u64,
+        })
+        .collect())
+}
 
 /// The output of one language extractor for one validated file. Identical
 /// input, registry, and extractor revisions produce stable canonical rows

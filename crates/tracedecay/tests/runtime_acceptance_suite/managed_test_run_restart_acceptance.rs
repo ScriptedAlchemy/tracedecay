@@ -211,6 +211,7 @@ async fn a_session_attributed_test_run_survives_a_physical_daemon_restart_on_loo
     assert_ne!(daemon.id(), first_pid, "restart reused the daemon process");
     await_published_code_index(environment.home(), &project);
 
+    crate::dashboard_package::install_dashboard_package(environment.profile().data_dir());
     let started = mcp_tool(
         &environment,
         &handshake,

@@ -36,7 +36,7 @@ use tracedecay_code_index::production::{
 };
 use tracedecay_code_index::retained_parse::{RetainedParsePoolReleaseV1, SharedRetainedParsePool};
 use tracedecay_contracts::code_index_freshness::CodeGraphServingReadinessV1;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ResidentHoldingV1, ResidentOwnerBytesV1, ResidentOwnerKindV1, ResidentOwnerRegistrationV1,
     ResidentOwnerReleaseV1, ResidentOwnerSampleV1, ResidentOwnerScopeV1, ResidentOwnerV1,
     ResidentOwnersV1, ResidentSharedContentV1,
@@ -948,7 +948,7 @@ impl ResidentOwnerV1 for OutgoingGraphOwnerV1 {
 mod tests {
     use std::time::Duration;
 
-    use tracedecay_runtime_core::resident_memory::ResidentOwnersV1;
+    use tracedecay_process_resources::resident_memory::ResidentOwnersV1;
 
     use super::ParkHeadroomV1;
 

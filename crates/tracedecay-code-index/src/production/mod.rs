@@ -22,9 +22,9 @@ use tracedecay_domain::{
     SymbolOccurrenceId, TestAttributionEvidenceClassV1, UtcMicros, ValidatedCodeFileV1, WorktreeId,
     canonical_sha256,
 };
-use tracedecay_runtime_core::resident_memory::{
-    ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1, ResidentMemoryOperationV1,
-    ResidentMemoryReconstructionDemandV1,
+use tracedecay_process_resources::resident_memory::{
+    ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
+    ResidentMemoryComponentIdV1, ResidentMemoryOperationV1, ResidentMemoryReconstructionDemandV1,
 };
 
 use super::{
@@ -36,6 +36,7 @@ use super::{
         ChunkingFailureV1, CodeFileIndexArtifactsV1, CodeIndexEdgeAbstentionV1,
         CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1, DeterministicCodeChunker,
         ExactExtractionAuthorityV1, ExtractionAdmittedCodeSearchChunkV1, content_digest,
+        published_symbol_occurrences,
     },
     clones::{ClonePayloadBuildStatsV1, CodeIndexCloneBodyV1},
     extract::{ExtractionCancellation, TreeSitterExtractor, rebind_extraction_batch},
@@ -139,6 +140,7 @@ pub use partitioned_codec::{
     SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
     SealedGenerationSegmentReadV1, SealedGenerationSegmentReaderV1,
 };
+pub(crate) use resolution_outputs::unresolved_call_limitations;
 mod sealed_codec;
 pub use sealed_codec::{
     MAX_SEALED_CODE_GENERATION_BYTES_V1, SEALED_GENERATION_FORMAT_REVISION_V1,
@@ -546,7 +548,7 @@ impl ConstructionMemoryV1 {
                 CodeIndexProductionErrorV1::Contract("construction charge overflowed".to_owned())
             })?;
             let retained_bytes = self.charged_bytes;
-            let refused = |error: tracedecay_runtime_core::resident_memory::ResidentMemoryAdmissionFailureV1| {
+            let refused = |error: ResidentMemoryAdmissionFailureV1| {
                 tracing::trace!(prior_charged_bytes = retained_bytes, attempted_bytes = bytes,
                     additional_bytes = additional.get(), %error,
                     "construction admission refused");
@@ -1229,6 +1231,10 @@ impl SharedPhysicalCodeArtifactPoolV1 {
 }
 
 impl FileGenerationArtifactsV1 {
+    fn symbol_occurrences(&self) -> impl Iterator<Item = &SymbolOccurrenceId> {
+        published_symbol_occurrences(&self.artifacts.chunks.chunks, &self.artifacts.symbols)
+    }
+
     fn stale_clone_bindings(&self, current: &Self) -> u64 {
         let current = current
             .artifacts
@@ -1414,6 +1420,11 @@ impl ChunkPolicyRevisionSummaryV1 {
     }
 }
 
+pub struct ResolvedImport<'a> {
+    pub path: Option<&'a str>,
+    pub symbol: Option<SymbolOccurrenceId>,
+}
+
 impl CodeIndexPublishedGenerationV1 {
     /// Stage a validated decoded or restored generation through the canonical
     /// writer. The caller retains its decoded input; the returned publication
@@ -1479,6 +1490,72 @@ impl CodeIndexPublishedGenerationV1 {
 
     pub fn imports(&self) -> &[CodeIndexImportEvidenceV1] {
         &self.imports
+    }
+
+    /// Resolve TypeScript-family and Python imports using the same module authority
+    /// as call resolution. Match order is the order of the sealed import rows.
+    pub fn import_targets<'a>(
+        &'a self,
+        control: &'a dyn CodeIndexExecutionControlV1,
+    ) -> Result<
+        impl Iterator<Item = Result<Option<ResolvedImport<'a>>, CodeIndexProductionErrorV1>>,
+        CodeIndexProductionErrorV1,
+    > {
+        use resolution_view::ResolutionFileV1;
+        use typescript_resolution::{
+            ImportBindingOutcomeV1, ModuleTargetV1, TypeScriptModuleIndexV1,
+        };
+
+        lexical_page_source::checkpoint(control)?;
+        let modules = TypeScriptModuleIndexV1::new(&self.files)?;
+        let names = resolution_view::FileSymbolsByNameV1::new(&self.files)?;
+        let files = self
+            .files
+            .iter()
+            .map(|file| (file.logical_path(), file.language()))
+            .collect::<HashMap<_, _>>();
+        let python = self
+            .imports
+            .iter()
+            .any(|row| files.get(row.logical_path.as_str()) == Some(&"python"))
+            .then(|| module_resolution::ModuleImportIndexV1::new(&self.files))
+            .transpose()?;
+        Ok(self.imports.iter().map(move |binding| {
+            lexical_page_source::checkpoint(control)?;
+            if let Some(index) = &python
+                && files.get(binding.logical_path.as_str()) == Some(&"python")
+            {
+                return index.python_import_target(binding).map(Some);
+            }
+            if !files
+                .get(binding.logical_path.as_str())
+                .is_some_and(|language| crate::chunks::is_typescript_family(language))
+            {
+                return Ok(None);
+            }
+            let ModuleTargetV1::File(index) =
+                modules.resolve_specifier(&binding.logical_path, &binding.module_specifier)
+            else {
+                return Ok(Some(ResolvedImport {
+                    path: None,
+                    symbol: None,
+                }));
+            };
+            let path = self.files[index].authority.logical_path.as_str();
+            let symbol = match modules.resolve_import_binding(
+                &self.files,
+                &names,
+                binding,
+                RelationEdgeKindV1::Uses,
+            )? {
+                ImportBindingOutcomeV1::Bound(_, row) => Some(row.occurrence.clone()),
+                _ => None,
+            };
+            Ok(Some(ResolvedImport {
+                path: Some(path),
+                symbol,
+            }))
+        }))
     }
 
     pub fn schema_evidence(&self) -> impl Iterator<Item = &ExtractedSchemaEvidenceV1> {

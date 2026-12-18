@@ -1,3 +1,4 @@
+import { IdleInstrument } from '../../viz/scene/IdleInstrument';
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   SavingsModelsPayloadV1Schema,
@@ -12,7 +13,7 @@ import { useEnvelope } from '../../data/query/useEnvelope.ts';
 import { usePayload } from '../../data/query/usePayload.ts';
 import { cn } from '../../ui/cn.ts';
 import { formatCount, splitCount } from '../../ui/format.ts';
-import { Meter, Panel, Readout, WorkspaceHeader } from '../../ui/instrument.tsx';
+import { Meter, Panel, Readout } from '../../ui/instrument.tsx';
 import {
   ReadModelState,
   envelopeReadState,
@@ -40,6 +41,7 @@ import {
 import { PricingAuthority } from './PricingAuthority.tsx';
 import { ProviderLedgerTable } from './ProviderLedgerTable.tsx';
 import { ProviderSpendField } from './ProviderSpendField.tsx';
+import { SpendInstrument } from './SpendInstrument.tsx';
 
 const BASE = '/api/plugins/savings';
 
@@ -110,103 +112,129 @@ export function CostsPage() {
       : null;
 
   return (
-    <div className="flex h-full flex-col" role="region" aria-label="Costs content">
-      <WorkspaceHeader
-        path="costs"
-        title="Costs"
-        note="actual provider spend · canonical pricing · usage facts independent of price"
-      />
-      <QueryRegister
-        range={query.range}
-        onRange={query.setRange}
-        provider={query.provider}
-        selectedPresent={selectedPresent}
-        onClearProvider={() => query.setProvider(null)}
-        states={registerStates(overviewRead, attribution)}
-      />
-
-      <div className="grid gap-2 p-2 md:grid-cols-2 xl:grid-cols-12">
-        <Panel legend="Actual provider spend" className="md:col-span-2 xl:col-span-7">
-          <AttributionBody attribution={attribution}>
-            {(ready) => (
-              <ProviderSpendField
-                ledger={ready.ledger}
-                series={series}
-                rangeNote={costsRangeNote(query.range)}
-                inspected={inspected}
-                selected={query.provider}
-                onInspect={setInspected}
-                onSelect={query.setProvider}
-              />
-            )}
-          </AttributionBody>
-        </Panel>
-
-        <Panel legend="Usage" className="xl:col-span-2">
-          <UsageReadouts
-            ledger={ledger}
-            attribution={attribution}
-            overview={overviewRead}
-            range={query.range}
+    <div className="h-full min-w-0" role="region" aria-label="Costs content">
+      <div className="costs-surface">
+        <header className="costs-range" data-costs-register>
+          <h1 className="sr-only">Costs</h1>
+          <RangeControl range={query.range} onRange={query.setRange} />
+          <span>{costsRangeNote(query.range)}</span>
+          <span data-costs-selection={query.provider ?? 'all'}>
+            Costs / {query.provider ?? 'all'}
+            {!selectedPresent && query.provider !== null && ' · not in this range'}
+          </span>
+          {query.provider !== null && (
+            <button type="button" onClick={() => query.setProvider(null)}
+              aria-label={`Clear provider scope ${query.provider}`}>Clear</button>
+          )}
+        </header>
+        {attribution.kind === 'ready' ? (
+          <SpendInstrument
+            ledger={attribution.ledger}
+            usage={attribution.payload.provider_usage}
+            selected={query.provider}
+            onSelect={query.setProvider}
           />
-        </Panel>
-
-        <Panel legend="Provider pricing authority" className="xl:col-span-3">
-          <OverviewBody read={overviewRead}>
-            {(payload) => (
-              <PricingAuthority
-                pricing={payload.pricing}
-                ledger={ledger}
-                coverageStatus={
-                  attribution.kind === 'ready'
-                    ? attribution.payload.provider_usage_coverage
-                    : attribution.kind === 'unavailable'
-                      ? attribution.payload?.provider_usage_coverage ?? null
-                      : null
-                }
-              />
-            )}
-          </OverviewBody>
-        </Panel>
-
-        <Panel
-          legend="Provider spend detail · canonical pricing"
-          className="md:col-span-2 xl:col-span-9"
-          elevation="well"
-          bodyClassName="p-0"
-        >
-          <AttributionBody attribution={attribution}>
-            {(ready) => (
-              <div className="flex flex-col gap-2 p-3">
-                <ProviderLedgerTable
+        ) : (
+          <IdleInstrument station="costs" title={attribution.state === 'loading' ? 'Reading usage' : 'Spend cannot be calculated'}>
+            <ReadModelState kind={attribution.state} detail={attribution.detail} />
+          </IdleInstrument>
+        )}
+      </div>
+      <details className="costs-evidence" onToggle={(event) => {
+        if (event.currentTarget.open) event.currentTarget.scrollIntoView?.({ block: 'start' });
+      }}>
+        <summary>Inspect daily series, ledger and pricing evidence</summary>
+        <ul className="flex flex-wrap items-center gap-3 p-3" aria-label="Costs authority states">
+          {registerStates(overviewRead, attribution).map((state) => (
+            <li key={state.label} className="flex items-center gap-1.5">
+              <span className="td-legend">{state.label}</span>
+              <StateChip kind={state.kind} detail={state.detail} />
+            </li>
+          ))}
+        </ul>
+        <div className="grid gap-2 p-2 md:grid-cols-2 xl:grid-cols-12">
+          <Panel legend="Priced usage · daily estimates" className="md:col-span-2 xl:col-span-7">
+            <AttributionBody attribution={attribution}>
+              {(ready) => (
+                <ProviderSpendField
                   ledger={ready.ledger}
+                  series={series}
+                  rangeNote={costsRangeNote(query.range)}
                   inspected={inspected}
                   selected={query.provider}
-                  canonicalTotalUsd={canonicalTotalUsd}
                   onInspect={setInspected}
                   onSelect={query.setProvider}
                 />
-              </div>
-            )}
-          </AttributionBody>
-        </Panel>
+              )}
+            </AttributionBody>
+          </Panel>
 
-        <Panel legend="Inspector" className="md:col-span-2 xl:col-span-3">
-          <AttributionBody attribution={attribution}>
-            {(ready) => (
-              <CostsInspector
-                ledger={ready.ledger}
-                byModel={ready.payload.provider_usage.by_model}
-                inspected={inspected}
-                selected={selectedPresent ? query.provider : null}
-                pricingRevision={ready.payload.provider_usage.pricing_revision}
-              />
-            )}
-          </AttributionBody>
-        </Panel>
-      </div>
+          <Panel legend="Usage" className="xl:col-span-2">
+            <UsageReadouts
+              ledger={ledger}
+              attribution={attribution}
+              overview={overviewRead}
+              range={query.range}
+            />
+          </Panel>
 
-      <CanonicalCosts />
+          <Panel legend="Provider pricing authority" className="xl:col-span-3">
+            <OverviewBody read={overviewRead}>
+              {(payload) => (
+                <PricingAuthority
+                  pricing={payload.pricing}
+                  ledger={ledger}
+                  coverageStatus={
+                    attribution.kind === 'ready'
+                      ? attribution.payload.provider_usage_coverage
+                      : attribution.kind === 'unavailable'
+                        ? attribution.payload?.provider_usage_coverage ?? null
+                        : null
+                  }
+                />
+              )}
+            </OverviewBody>
+          </Panel>
+
+          <Panel
+            legend="Provider spend detail · canonical pricing"
+            className="md:col-span-2 xl:col-span-9"
+            elevation="well"
+            bodyClassName="p-0"
+          >
+            <AttributionBody attribution={attribution}>
+              {(ready) => (
+                <div className="flex flex-col gap-2 p-3">
+                  <ProviderLedgerTable
+                    ledger={ready.ledger}
+                    inspected={inspected}
+                    selected={query.provider}
+                    canonicalTotalUsd={canonicalTotalUsd}
+                    onInspect={setInspected}
+                    onSelect={query.setProvider}
+                  />
+                </div>
+              )}
+            </AttributionBody>
+          </Panel>
+
+          <Panel legend="Inspector" className="md:col-span-2 xl:col-span-3">
+            <AttributionBody attribution={attribution}>
+              {(ready) => (
+                <CostsInspector
+                  ledger={ready.ledger}
+                  byModel={ready.payload.provider_usage.by_model}
+                  inspected={inspected}
+                  selected={selectedPresent ? query.provider : null}
+                  pricingRevision={ready.payload.provider_usage.pricing_revision}
+                />
+              )}
+            </AttributionBody>
+          </Panel>
+        </div>
+
+        <CanonicalCosts />
+      </details>
     </div>
   );
 }
@@ -364,60 +392,6 @@ function usageState(payload: SavingsOverviewPayloadV1): RegisterState {
   }
 }
 
-function QueryRegister({
-  range,
-  onRange,
-  provider,
-  selectedPresent,
-  onClearProvider,
-  states,
-}: {
-  range: CostsRange;
-  onRange: (range: CostsRange) => void;
-  provider: string | null;
-  selectedPresent: boolean;
-  onClearProvider: () => void;
-  states: RegisterState[];
-}) {
-  return (
-    <div
-      className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-edge-subtle bg-surface-1 px-3 py-1"
-      data-costs-register
-    >
-      <RangeControl range={range} onRange={onRange} />
-      <span className="min-w-0 truncate text-sm text-text-muted">{costsRangeNote(range)}</span>
-      <span aria-hidden className="td-rule max-md:hidden" />
-      <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Costs authority states">
-        {states.map((state) => (
-          <li key={state.label} className="flex items-center gap-1.5">
-            <span className="td-legend">{state.label}</span>
-            <StateChip kind={state.kind} detail={state.detail} />
-          </li>
-        ))}
-        <li className="flex items-center gap-1.5" data-costs-selection={provider ?? 'all'}>
-          <span className="td-legend">selection</span>
-          <span className="td-value text-sm text-text-secondary">
-            Costs / {provider ?? 'all'}
-            {provider !== null && !selectedPresent ? (
-              <span className="text-text-muted"> · not in this range</span>
-            ) : null}
-          </span>
-          {provider !== null ? (
-            <button
-              type="button"
-              className="td-hit -my-2 px-1 text-body text-text-secondary underline-offset-2 hover:underline"
-              onClick={onClearProvider}
-              aria-label={`Clear provider scope ${provider}`}
-            >
-              clear
-            </button>
-          ) : null}
-        </li>
-      </ul>
-    </div>
-  );
-}
-
 /** The range tabs: ARIA tablist with a roving tabindex, the same pattern the
  * Observatory wings use, so the keyboard contract is one contract. */
 function RangeControl({
@@ -483,7 +457,7 @@ function RangeControl({
             onClick={() => onRange(candidate)}
             onKeyDown={(event) => onKeyDown(event, position)}
             className={cn(
-              'flex min-h-[44px] items-center gap-2 whitespace-nowrap border px-3 text-body',
+              'flex min-h-[44px] items-center gap-1 whitespace-nowrap border px-2 text-body',
               'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
               selected
                 ? 'border-edge-strong bg-surface-3 text-text-primary'

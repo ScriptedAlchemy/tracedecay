@@ -743,6 +743,7 @@ mod format_preserving_edit_tests {
             vec![HostConfigCreationV1 {
                 relative_path: "mcp.json".to_string(),
                 created_file: true,
+                created_claude_plugin_wildcard: false,
                 created_containers: vec![
                     "/mcpServers".to_string(),
                     "/mcpServers/tracedecay".to_string(),

@@ -79,9 +79,6 @@ BUILD_SCRIPT_DATA = {
     ],
     "tracedecay-sdk": ["//:Cargo.toml"],
     "tracedecay-cli": [
-        "//dashboard:dashboard_sources",
-        "//dashboard:app_dist",
-        "//dashboard:bundle_sha256",
         "//:version.txt",
         "//:product_git_sha",
     ],
@@ -163,9 +160,6 @@ BUILD_SCRIPT_SRCS_EXTRA = {
 # build_script_env values keyed per member.
 BUILD_SCRIPT_ENV = {
     "tracedecay-cli": {
-        "TRACEDECAY_SKIP_DASHBOARD_BUILD": "1",
-        "TRACEDECAY_DASHBOARD_DIST_DIR": "$(location //dashboard:app_dist)",
-        "TRACEDECAY_DASHBOARD_BUNDLE_SHA256_FILE": "$(location //dashboard:bundle_sha256)",
         "TRACEDECAY_RELEASE_GIT_SHA_FILE": "$(location //:product_git_sha)",
     },
 }
@@ -813,6 +807,28 @@ def q(items):
     return ", ".join(json.dumps(i) for i in items)
 
 
+def inactive_external_deps(package, features):
+    """Optional normal edges absent from this library's resolved Cargo features."""
+    deps = package["dependencies"]
+    # all_crate_deps can return an opaque select. crate_deps flattens
+    # dependency kinds, and removing renamed crates also requires pruning aliases.
+    if any(d["target"] or d["rename"] for d in deps if not d["kind"]):
+        return ()
+    optional = {
+        d["name"] for d in deps if not d["kind"] and d["source"] and d["optional"]
+    }
+    optional.difference_update(d["rename"] or d["name"] for d in deps if d["kind"])
+    if not optional:
+        return ()
+    # Cargo has expanded local features. Both dep:x and x/feature enable x,
+    # while x?/feature only forwards a feature if x is already enabled.
+    active = {
+        edge.removeprefix("dep:").split("/")[0]
+        for feature in features for edge in package["features"][feature]
+    }
+    return tuple(sorted(optional.difference(active, features)))
+
+
 def env_dict(env):
     """A Starlark dict literal with sorted keys."""
     return "{" + ", ".join(
@@ -863,6 +879,13 @@ def spawning_helpers(pattern, shared):
         if reached <= helpers:
             return frozenset(helpers)
         helpers |= reached
+
+
+def includes_dashboard_package(entry, sources):
+    """Sibling crates under tests/ and benches/ share a glob but have separate roots."""
+    if entry.parent.name in {"tests", "benches"}:
+        sources = ((path, text) for path, text in sources if path == entry)
+    return any("mod dashboard_package;" in text for _, text in sources)
 
 
 def reaches_runtime_binary(pattern, own, shared):
@@ -1261,11 +1284,14 @@ def main():
         shared = tuple(
             item for item in target_sources(t, tuple(extra_dirs)) if item not in own
         )
-        return {
+        runfiles = {
             variable: label
             for variable, label, pattern in RUNTIME_BINARIES
             if reaches_runtime_binary(pattern, own, shared)
         }
+        if includes_dashboard_package(Path(t["src_path"]).resolve(), own):
+            runfiles["TRACEDECAY_DASHBOARD_PACKAGE_DIR"] = "//dashboard:workspace_package"
+        return runfiles
 
     def needs_env_tmpdir(p, t, extra_dirs=()):
         """True when a target's sources compile env!("CARGO_TARGET_TMPDIR"),
@@ -1387,10 +1413,21 @@ def main():
         if has_build:
             build_script_label(build_tree)
 
+        # Resolve each distinct exclusion list once, preserving the hub's
+        # separation between normal dependencies and proc macros.
+        omitted = {
+            variant: inactive_external_deps(p, fmap[name])
+            for variant, fmap in variants[name].items() if lib_t and variant[0] == "norm"
+        }
+        groups = {
+            labels: f"_DEPS_{i}"
+            for i, labels in enumerate(sorted(set(omitted.values()) - {()}))
+        }
+        extra_load = ', "crate_deps"' if groups else ""
         out = [BANNER]
         out.append('package(default_visibility = ["//visibility:public"])\n')
         out.append(
-            f'load("@{CRATE_HUB}//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")\n'
+            f'load("@{CRATE_HUB}//:crates.bzl", "aliases", "all_crate_deps", "crate_edition"{extra_load})\n'
             'load("@rules_rust//cargo:defs.bzl", "cargo_build_script")\n'
             'load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")\n'
             'load("//scripts:bazel/rust_test.bzl", "perf_rustc_flags", "rust_test")\n'
@@ -1404,6 +1441,12 @@ def main():
             out.append('load("@aspect_rules_js//js:defs.bzl", "js_library")\n')
 
         if lib_t:
+            for labels, group in groups.items():
+                out.append(
+                    f"{group}_OMITTED = crate_deps([{q(labels)}])\n"
+                    f"{group} = [d for d in all_crate_deps(normal = True) if d not in {group}_OMITTED]\n"
+                    f"{group}_MACROS = [d for d in all_crate_deps(proc_macro = True) if d not in {group}_OMITTED]\n"
+                )
             for (vkind, closure), vfmap in sorted(
                 variants[name].items(),
                 key=lambda kv: tname(name, kv[0][0], kv[0][1]),
@@ -1422,6 +1465,9 @@ def main():
                 )
                 if has_build:
                     deps.append(build_script_label(vfmap))
+                group = groups.get(omitted.get((vkind, closure)))
+                external = group or "all_crate_deps(normal = True)"
+                macros = f"{group}_MACROS" if group else "all_crate_deps(proc_macro = True)"
                 lib_extra, lib_mod_labels, lib_pulled = extra_mod_srcs(
                     p, lib_t, covered=(Path(p["manifest_path"]).parent / "src",)
                 )
@@ -1446,8 +1492,8 @@ def main():
                     + (f" + [{q(inc_labels)}]" if inc_labels else "")
                     + ",",
                     f'    version = "{p["version"]}",',
-                    "    deps = all_crate_deps(normal = True) + [" + q(deps) + "],",
-                    '    proc_macro_deps = all_crate_deps(proc_macro = True),',
+                    f"    deps = {external} + [{q(deps)}],",
+                    f"    proc_macro_deps = {macros},",
                     '    aliases = aliases(normal = True),',
                     rustc_flags_attr,
                     "    crate_features = ["

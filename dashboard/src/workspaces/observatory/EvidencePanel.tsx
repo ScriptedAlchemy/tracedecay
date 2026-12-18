@@ -2,7 +2,8 @@ import type { KeyboardEvent, ReactNode } from 'react';
 import { cn } from '../../ui/cn.ts';
 import { Corners } from '../../ui/instrument.tsx';
 import {
-  coveragePercent,
+  coverageLabel,
+  scopeCoverage,
   evidenceStateLabel,
   evidenceTone,
   type EvidenceSourceId,
@@ -53,8 +54,10 @@ export function EvidenceChip({
 /** Coverage as the header prints it: a percent only when the authority gave
  * both figures; otherwise the completeness word or a stated absence. */
 function coverageLegend(summary: EvidenceSummary): string {
-  const percent = coveragePercent(summary.coverage);
-  if (percent != null) return `coverage ${percent}%`;
+  const percent = scopeCoverage(summary);
+  if (percent != null) return `coverage ${coverageLabel(percent)}`;
+  if (summary.state === 'unavailable' || summary.state === 'failed' || summary.state === 'denied' ||
+      summary.state === 'restricted') return 'coverage unavailable';
   if (summary.coverage) return `coverage ${summary.coverage.completeness}`;
   return 'coverage absent';
 }
@@ -151,14 +154,14 @@ export function EvidencePanel({
       {selected ? (
         <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-accent" />
       ) : null}
-      <header className="flex h-8 shrink-0 items-center gap-2 border-b border-edge-subtle px-2.5">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-edge-subtle px-2.5 py-1.5">
         <button
           type="button"
           id={titleId}
           data-evidence-panel-button={summary.id}
           aria-pressed={selected}
           aria-controls={EVIDENCE_INSPECTOR_ID}
-          className="td-title -my-[8px] min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)] truncate text-left text-text-primary after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
+          className="td-title -my-1.5 min-h-[var(--touch-target-min)] min-w-[var(--touch-target-min)] text-left leading-snug text-text-primary after:absolute after:inset-0 after:content-[''] focus-visible:outline-none"
           onClick={() => onSelect(summary.id)}
           onFocus={() => onPreview(summary.id)}
           onBlur={onPreviewEnd}

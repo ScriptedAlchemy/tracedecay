@@ -6,10 +6,12 @@ pub use tracedecay_sessions::runtime::{
     SessionActivityRow, SessionIngestHealth, SessionProviderCoverage, SessionProviderCoverageState,
 };
 
-/// Total savings + call count for a project (or all projects when `project` is None).
+/// Settled savings-ledger estimates for a project, or all projects.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SavingsTotal {
     pub saved_tokens: u64,
+    /// Estimated returned content; not observed host injection or provider usage.
+    pub response_tokens: u64,
     pub calls: u64,
 }
 
@@ -18,6 +20,8 @@ pub struct SavingsDay {
     /// Start-of-day epoch seconds (UTC).
     pub day: i64,
     pub saved_tokens: u64,
+    /// Estimated returned content; not observed host injection or provider usage.
+    pub response_tokens: u64,
     pub calls: u64,
 }
 

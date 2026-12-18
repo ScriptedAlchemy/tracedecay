@@ -82,6 +82,10 @@ impl AuthorizedTemporalExecutionRequest {
         self.cursor.as_deref()
     }
 
+    pub(crate) fn cursor_binding(&self) -> &CursorBindingV1 {
+        &self.cursor_binding
+    }
+
     pub const fn limit(&self) -> usize {
         self.limit
     }

@@ -233,6 +233,33 @@ impl DaemonRemoteReplayTransactionAuthorityV1 {
             .ok_or_else(|| "remote query target is not registered".to_owned())?;
         issue_target_lease(&target).map(|lease| lease.runtime_client())
     }
+
+    /// Projects whose session store is mounted as a replay target.
+    pub fn registered_project_ids(&self) -> Result<Vec<ProjectId>, String> {
+        Ok(self
+            .targets
+            .read()
+            .map_err(|_| "remote replay target registry lock is poisoned".to_owned())?
+            .keys()
+            .cloned()
+            .collect())
+    }
+
+    /// A lease on the registered project store replay commits into, for the
+    /// listener-free ledger read. `None` means the project's session store is
+    /// not mounted on this daemon.
+    pub(crate) fn registered_ledger_lease(
+        &self,
+        project_id: &ProjectId,
+    ) -> Result<Option<tracedecay_global_db::RegisteredGlobalDbLeaseV1>, String> {
+        let target = self
+            .targets
+            .read()
+            .map_err(|_| "remote replay target registry lock is poisoned".to_owned())?
+            .get(project_id)
+            .cloned();
+        target.map(|target| issue_target_lease(&target)).transpose()
+    }
 }
 
 impl RemoteReplayTransactionPortV1 for DaemonRemoteReplayTransactionAuthorityV1 {
@@ -440,16 +467,17 @@ async fn execute_replay(
         issue_target_lease(&target).map_err(|_| RemoteReplayTransactionErrorV1::Unavailable)?;
     match lease.runtime_client().dispatch_submit(request, probe).await {
         Ok(outcome) => map_submit_outcome(frame, current_writer, prepared.admission_bytes, outcome),
-        Err(StoreRuntimeRegistryFailure::StorageRuntime(error))
-            if matches!(
-                *error,
-                StorageRuntimeErrorV1::ObservationSourceCursorConflict { .. }
-                    | StorageRuntimeErrorV1::ObservationCursorAdvanceCollision
-                    | StorageRuntimeErrorV1::ObservationCursorAdvanceLedgerDisagreement { .. }
-            ) =>
-        {
-            Ok(RemoteReplayTransactionOutcomeV1::Refused)
-        }
+        Err(StoreRuntimeRegistryFailure::StorageRuntime(error)) => match *error {
+            StorageRuntimeErrorV1::SanitizationReceiptCollision => {
+                Ok(RemoteReplayTransactionOutcomeV1::Quarantined)
+            }
+            StorageRuntimeErrorV1::ObservationSourceCursorConflict { .. }
+            | StorageRuntimeErrorV1::ObservationCursorAdvanceCollision
+            | StorageRuntimeErrorV1::ObservationCursorAdvanceLedgerDisagreement { .. } => {
+                Ok(RemoteReplayTransactionOutcomeV1::Refused)
+            }
+            _ => Err(RemoteReplayTransactionErrorV1::Unavailable),
+        },
         Err(_) => Err(RemoteReplayTransactionErrorV1::Unavailable),
     }
 }

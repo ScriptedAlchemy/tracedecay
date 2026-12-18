@@ -6,6 +6,7 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use regex::{Regex, RegexBuilder};
 use tracedecay_domain::{IndexPathPolicyV1, forward_slash_path};
 
+pub use crate::MAX_INTERACTIVE_SOURCE_BYTES;
 use crate::parallelism::{CodeIndexParallelismErrorV1, install_interactive};
 use crate::source_walk::submodules::SourceWalkEntry;
 use crate::source_walk::{forward_slash_relative, source_walk};
@@ -13,7 +14,6 @@ use crate::source_walk::{forward_slash_relative, source_walk};
 const MAX_HITS_PER_FILE: usize = 20;
 const BINARY_SNIFF_BYTES: usize = 8_192;
 pub const MAX_LINE_BYTES: usize = 4_096;
-pub const MAX_INTERACTIVE_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct GrepSearchQuery {

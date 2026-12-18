@@ -32,8 +32,3 @@ package = "tracedecay-store"
 crate = "tracedecay_agent_hosts"
 module = "agents::plugin_bundle::plugin_bundle_generated"
 reason = "build-script generated OUT_DIR plugin bundle manifests"
-
-[[exclude]]
-crate = "tracedecay"
-module = "dashboard::assets::app_manifest"
-reason = "build-script generated OUT_DIR dashboard asset manifest"

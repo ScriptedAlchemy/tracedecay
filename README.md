@@ -111,9 +111,10 @@ tracedecay install --local --agent devin
 
 After setup, restart the agent so it loads the MCP server, plugin, hooks, or rules written for that host.
 
-Codex first-time installs drive `codex plugin add tracedecay@personal` themselves.
-Trust new command hooks inside Codex with `/hooks`, then start a new session so
-the installed cache is loaded.
+TraceDecay runs `codex plugin add tracedecay@personal` on first install.
+After installing or updating the plugin, open `/hooks` in Codex and review
+the TraceDecay hooks. Codex can skip hooks marked `modified` even when
+the commands are unchanged. Start a new session after review.
 
 ## Common commands
 
@@ -195,7 +196,13 @@ selection, provenance, and recovery behavior.
 
 ## Dashboard
 
+The dashboard is an optional npm package, `@tracedecay/dashboard`. The native
+binary does not include it, so install the package into your TraceDecay profile
+before the first launch. Its version must equal the binary's release.
+
 ```bash
+npm install --prefix ~/.tracedecay/dashboard --ignore-scripts \
+  @tracedecay/dashboard@<version>
 tracedecay dashboard --path /path/to/enrolled/repo
 tracedecay dashboard --path /path/to/enrolled/repo --port 8080
 tracedecay dashboard --path /path/to/enrolled/repo --port 0 --open
@@ -206,8 +213,10 @@ Launching from `$HOME` or another ambient root refuses and tells you to pass
 `--path`. Code search covers only that bound project; asking about another
 enrolled repo returns a typed `wrong_project` or `empty_scope` state instead of
 a successful empty hit list. The dashboard includes graph exploration, project
-memory, LCM session search, token savings, and cost views. See
-[docs/dashboard.md](docs/dashboard.md).
+memory, LCM session search, token savings, and cost views. Without the package,
+every other feature works and `tracedecay dashboard` reports
+`dashboard_missing`. See [docs/dashboard.md](docs/dashboard.md) for offline
+installs, the refusal codes, and upgrades.
 
 ## Privacy
 
@@ -275,10 +284,11 @@ Common fixes:
 
 Building from a source checkout uses Bazel for Rust dependencies and builds.
 Node.js 22+ and pnpm handle the JavaScript workspace. Run `pnpm install` at the
-repository root to install those packages. Bazel builds the dashboard bundle
-and passes it to the CLI build script for embedding. Release users should
-install the prebuilt, checksummed GitHub archive; workspace Cargo packages
-are private.
+repository root to install those packages. The native CLI builds without the
+dashboard. For a [local dashboard build](CONTRIBUTING.md), use
+`bazel build //dashboard:workspace_package`. This creates an unpacked directory
+for development and testing. Release users should install the prebuilt, checksummed GitHub archive;
+workspace Cargo packages are private.
 
 ```bash
 pnpm install

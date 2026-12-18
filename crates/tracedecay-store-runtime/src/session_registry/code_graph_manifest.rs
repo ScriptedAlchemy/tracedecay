@@ -24,7 +24,7 @@ use tracedecay_graph_db::{
     SpilledGraphGeneration,
 };
 use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1,
     ResidentMemoryOperationV1, ResidentMemoryPressureV1,
 };
@@ -1756,7 +1756,7 @@ pub(super) struct DaemonCodeGraphManifestProviderV1 {
 impl Default for DaemonCodeGraphManifestProviderV1 {
     fn default() -> Self {
         Self::with_pressure(
-            tracedecay_runtime_core::resident_memory::process_resident_memory_pressure_v1(),
+            tracedecay_process_resources::resident_memory::process_resident_memory_pressure_v1(),
         )
     }
 }
@@ -2028,10 +2028,10 @@ mod tests {
         GraphProjectionId, GraphProjectionIdentity, GraphProjectorRevision,
         SealedCodeGenerationReplay, SealedGraphStateDigest, SpilledGraphGeneration,
     };
-    use tracedecay_runtime_core::logging::capture_formatted_tracing;
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         ProcessResidentMemoryV1, ResidentMemoryPressureV1,
     };
+    use tracedecay_runtime_core::logging::capture_formatted_tracing;
     use tracedecay_store::{
         BrainId, GraphNamespaceV1, GraphProjectionIdV1, GraphProjectionIdentityV1, StoreShardIdV1,
         UserProfileId,

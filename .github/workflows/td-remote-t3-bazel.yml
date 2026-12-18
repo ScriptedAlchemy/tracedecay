@@ -1,0 +1,249 @@
+name: TraceDecay T3 remotes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - ".github/workflows/td-remote-t3-bazel.yml"
+      - ".github/tools/remote-canary/**"
+      - ".github/actions/setup-bazel/**"
+      - ".github/actions/setup-pnpm/**"
+      - "crates/tracedecay-engine-node/**"
+      - "crates/tracedecay-memory-ranking/**"
+      - "crates/tracedecay-process-resources/**"
+      - "crates/tracedecay-code-index/**"
+      - "crates/tracedecay-code-extraction/**"
+      - "crates/tracedecay/tests/native_engine_journey/**"
+      - "dashboard/src/workspaces/agents/**"
+      - "dashboard/scripts/bramblewick-*/**"
+      - "dashboard/package.json"
+      - "plugin/t3/**"
+      - "plugin/BUILD.bazel"
+      - "MODULE.bazel*"
+      - "Cargo.*"
+      - ".bazel*"
+      - "rust-toolchain.toml"
+      - "package.json"
+      - "pnpm-*.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    name: Native engine and packaged T3 remotes
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      T3_PIN_SHA: 86ffc4cdd46fd5f9f54f6ed9e2f7d5c1775f35e2
+      T3_ROOT: ${{ github.workspace }}/t3code
+      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check out the pinned T3 host
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ScriptedAlchemy/t3code
+          ref: ${{ env.T3_PIN_SHA }}
+          path: t3code
+          persist-credentials: false
+
+      - name: Verify both inputs
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
+          test -f plugin/t3/build.mjs
+          test -f crates/tracedecay-engine-node/BUILD.bazel
+          echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.14.0"
+          package-manager-cache: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          cache-key: td-remote-t3-engine-macos
+          remote-download-outputs: toplevel
+
+      - name: Build the native engine and verify its contract
+        run: |
+          bazel build --config=ci //crates/tracedecay-engine-node:addon
+          test -s "$TRACEDECAY_ENGINE_ADDON"
+          bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+          bazel test --config=ci --test_output=errors \
+            //crates/tracedecay-memory-ranking:unit_test \
+            //crates/tracedecay-process-resources:unit_test
+          bazel test --config=ci --test_output=errors \
+            --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Select the package manager from the T3 checkout
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: t3code/package.json
+          dest: ${{ runner.temp }}/t3-pnpm
+
+      - name: Install the host dependencies used by the remotes
+        working-directory: t3code
+        run: |
+          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
+          test "$(node -p 'process.versions.node')" = "$(node -p 'require("./package.json").engines.node')"
+          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+
+      - name: Pack the portable feature SDK and build only from its archive
+        working-directory: t3code
+        run: |
+          node scripts/pack-feature-sdk.ts "$RUNNER_TEMP/feature-sdk-archive" --revision "$T3_PIN_SHA"
+          node scripts/check-feature-sdk-archive.ts "$RUNNER_TEMP"/feature-sdk-archive/*.tgz
+          (cd "$RUNNER_TEMP/feature-sdk-archive" && shasum -a 256 -c SHA256SUMS)
+          mkdir "$RUNNER_TEMP/feature-sdk"
+          tar -xzf "$RUNNER_TEMP"/feature-sdk-archive/*.tgz -C "$RUNNER_TEMP/feature-sdk"
+          echo "FEATURE_SDK=$RUNNER_TEMP/feature-sdk/package" >> "$GITHUB_ENV"
+          echo "Feature SDK SHA-256 $(cut -d' ' -f1 "$RUNNER_TEMP/feature-sdk-archive/SHA256SUMS")" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and type-check the Node and web remotes
+        run: |
+          node plugin/t3/build.mjs "$FEATURE_SDK" --engine
+          dashboard/node_modules/.bin/tsc --noEmit -p plugin/t3
+          node -e 'const resources = require("./plugin/t3/dist/resources.json")
+            for (const id of ["engine", "addon"]) {
+              if (!resources.some(r => r.localId === id && r.size > 0)) throw Error("Missing " + id)
+            }'
+
+      - name: Use the host's shared modules for integration tests
+        # Tests import the running host and compare its singleton identity with the installed remote.
+        # This only relinks source imports. It leaves the SDK-built artifacts intact.
+        run: node plugin/t3/build.mjs "$T3_ROOT" --prepare
+
+      - name: Verify the shared village and repository journeys
+        working-directory: dashboard
+        run: |
+          node_modules/.bin/tsc --noEmit
+          node_modules/.bin/vitest run src/workspaces/agents/squad src/workspaces/agents/standaloneWorld.test.ts --maxWorkers=2
+
+      - name: Verify graph, checkout lifetime and source ownership
+        run: |
+          bash .github/tools/remote-canary/node-test.sh \
+            dashboard/scripts/bramblewick-index/index.test.mjs plugin/t3/test/worldPlaces.test.mjs \
+            plugin/t3/test/projectTravelWorld.test.mjs plugin/t3/test/worldGraph.test.mjs plugin/t3/test/readerRetention.test.mjs \
+            plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs
+
+      - name: Exercise standalone history, portable installation and CodeGraph behavior
+        run: |
+          test -s "$TRACEDECAY_ENGINE_ADDON"
+          bash .github/tools/remote-canary/node-test.sh \
+            plugin/t3/test/standalone.test.mjs plugin/t3/test/standaloneQueries.test.mjs \
+            plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/codegraph.test.mjs
+
+      - name: Test native reads, packaging, and offline activation
+        run: |
+          bash .github/tools/remote-canary/node-test.sh \
+            plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/nativeStaging.test.mjs plugin/t3/test/projectCode.test.mjs \
+            plugin/t3/test/distribution.test.mjs \
+            plugin/t3/test/peerActivity.test.mjs plugin/t3/test/portableParity.test.mjs
+          # Two upgrade cases require a previous distribution and its pin.
+          node --test plugin/t3/test/package.test.mjs
+
+      - name: Install the Chromium builds pinned by the dashboard and T3
+        # Direct binaries keep pnpm from resyncing the filtered host install.
+        run: |
+          dashboard/node_modules/.bin/playwright install --only-shell chromium
+          "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
+
+      - name: Exercise the emitted web panels, selection and decision results in a browser
+        run: |
+          bash .github/tools/remote-canary/node-test.sh dashboard/scripts/bramblewick-blender/catalog.test.mjs \
+            plugin/t3/test/panel*.test.mjs plugin/t3/test/fileRelationships*.test.mjs \
+            plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs plugin/t3/test/worldReaders.test.mjs \
+            plugin/t3/test/adoptedConsumerPanel.test.mjs
+
+      - name: Test replay, consent, domain reads and adoption against the T3 host
+        run: |
+          bash .github/tools/remote-canary/node-test.sh \
+            plugin/t3/test/*[Rr]eplay*.test.mjs plugin/t3/test/canonicalFeedCoverage.test.mjs \
+            plugin/t3/test/generationModel.test.mjs plugin/t3/test/backgroundConsumerSchedule.test.mjs \
+            plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
+            plugin/t3/test/curationAssist.test.mjs plugin/t3/test/curation.test.mjs \
+            plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
+            plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \
+            plugin/t3/test/hostDeliveryScope.test.mjs \
+            plugin/t3/test/summary*.test.mjs \
+            plugin/t3/test/residentEvidence*.test.mjs plugin/t3/test/checkoutRetention.test.mjs \
+            plugin/t3/test/backgroundConsumerSearch.test.mjs \
+            plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
+            plugin/t3/test/repositorySelection.test.mjs \
+            plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
+            plugin/t3/test/cleanAdoption.test.mjs
+
+      - name: Walk into an installed building and method, verify source and open the owning request
+        id: village
+        env:
+          TD_BUILD_DIST: ${{ github.workspace }}/plugin/t3/dist
+          TD_MAP_SHOTS: ${{ runner.temp }}/village
+        run: |
+          node --test plugin/t3/test/installedVillage.mjs
+          TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
+
+      - name: Retain installed keyboard and touch views
+        if: ${{ !cancelled() && steps.village.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bramblewick-installed-${{ github.sha }}
+          path: ${{ runner.temp }}/village/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install the canary archive offline and query it through T3
+        run: |
+          bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary"
+          {
+            echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA"
+            echo
+            echo "Manifest SHA-256 $(cat "$RUNNER_TEMP/canary/manifest.sha256")"
+            echo
+            echo "Archive SHA-256 $(cut -d' ' -f1 "$RUNNER_TEMP/canary/SHA256SUMS")"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the tested macOS arm64 companion
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tracedecay-t3-darwin-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/canary/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Retain the feature SDK the remotes were built from
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: t3-feature-sdk-darwin-arm64-${{ env.T3_PIN_SHA }}
+          path: ${{ runner.temp }}/feature-sdk-archive/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish the tested archive through pkg.pr.new
+        if: >-
+          vars.TD_PKG_PR_NEW == 'true' &&
+          github.event_name == 'pull_request' &&
+          !github.event.pull_request.draft &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          npm ci --prefix .github/tools/remote-canary --ignore-scripts --no-audit --no-fund
+          .github/tools/remote-canary/node_modules/.bin/pkg-pr-new publish \
+            --no-compact --comment=off --json "$RUNNER_TEMP/preview.json" \
+            "$RUNNER_TEMP"/canary/*.tgz "$RUNNER_TEMP"/feature-sdk-archive/*.tgz
+          node -e 'const {packages} = require(process.argv[1]);
+            if (packages.length !== 2 || packages.some(p => !p.url)) throw Error("Missing canary URL");
+            for (const p of packages) console.log(p.name + " " + p.url)' "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"

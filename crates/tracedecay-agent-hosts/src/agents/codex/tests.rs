@@ -290,6 +290,108 @@ fn codex_command_hook_hash_propagates_canonicalization_failure() {
 }
 
 #[test]
+fn capture_health_distinguishes_local_hashes_from_codex_trust() {
+    let home = tempfile::tempdir().unwrap();
+    let hooks = home.path().join("hooks.json");
+    fs::write(
+        &hooks,
+        codex_plugin_hooks(r#"{"hooks":{}}"#, TEST_BIN).unwrap(),
+    )
+    .unwrap();
+    let path = home.path().join("config.toml");
+    let check = |contents: &str| {
+        fs::write(&path, contents).unwrap();
+        let mut dc = DoctorCounters::quiet();
+        doctor_check_hooks(&mut dc, &hooks, &path, CODEX_DEFAULT_MARKETPLACE_NAME);
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        dc
+    };
+    let entries = managed_entries(TEST_BIN);
+    let mut commands = String::from("[hooks.state]\n");
+    for entry in &entries {
+        commands.push_str(&format!(
+            "[hooks.state.\"{}\"]\ntrusted_hash = \"{}\"\n",
+            entry.trust_key, entry.hash
+        ));
+    }
+    let hash = "trusted_content_hash = \"sha256:other-bundle\"\ntrusted_hash = ";
+    let mixed = check(&commands.replacen("trusted_hash = ", hash, 1));
+    assert!(
+        mixed
+            .checks
+            .iter()
+            .any(|check| check.message.contains("At least one hook lacks"))
+    );
+    for report in [
+        check(&commands),
+        mixed,
+        check(&commands.replace("trusted_hash = ", hash)),
+    ] {
+        assert!(report.checks.iter().any(|check| {
+            check.level == crate::agents::DoctorCheckLevelV1::Warning
+                && check.message.contains("configured")
+                && check.message.contains("admission is unverified")
+                && check.message.contains("trusted_content_hash")
+                && check.message.contains("/hooks")
+        }));
+        assert!(report.checks.iter().all(|check| {
+            !matches!(
+                check.level,
+                crate::agents::DoctorCheckLevelV1::Pass | crate::agents::DoctorCheckLevelV1::Info
+            ) || !check.message.contains("trust")
+        }));
+    }
+    assert_eq!(check("").pending_actions, 1);
+    assert_eq!(
+        check(&commands.replace(&entries[0].hash, "changed")).pending_actions,
+        1
+    );
+    assert_eq!(check("[malformed").issues, 1);
+}
+
+#[test]
+fn capture_health_compares_only_the_selected_codex_hooks_to_the_trust_table() {
+    let home = tempfile::tempdir().unwrap();
+    let marketplace = codex_personal_marketplace_path(home.path());
+    fs::create_dir_all(marketplace.parent().unwrap()).unwrap();
+    fs::write(marketplace, r#"{"name":"personal"}"#).unwrap();
+    let current = codex_plugin_current_cached_install_dir(home.path());
+    let old = codex_plugin_cached_root(home.path(), "personal").join("0.1.0");
+    for (dir, command) in [(&old, "/old/tracedecay"), (&current, TEST_BIN)] {
+        fs::create_dir_all(dir.join(".codex-plugin")).unwrap();
+        fs::create_dir_all(dir.join("hooks")).unwrap();
+        fs::write(
+            dir.join(".codex-plugin/plugin.json"),
+            r#"{"name":"tracedecay"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("hooks/hooks.json"),
+            codex_plugin_hooks(r#"{"hooks":{}}"#, command).unwrap(),
+        )
+        .unwrap();
+    }
+    let mut dc = DoctorCounters::quiet();
+    doctor_check_plugin(
+        &mut dc,
+        ProfileRoot::under_home(home.path()).data_dir(),
+        home.path(),
+    );
+    assert_eq!(dc.pending_actions, 1);
+    let registered: Vec<_> = dc
+        .checks
+        .iter()
+        .filter(|check| check.message.contains("lifecycle hooks registered"))
+        .collect();
+    assert_eq!(registered.len(), 1);
+    assert!(
+        registered[0]
+            .message
+            .contains(&current.display().to_string())
+    );
+}
+
+#[test]
 fn codex_hook_trust_state_reports_missing_entries() {
     let entries = managed_entries(TEST_BIN);
     // Record trust for only the post_tool_use hook; the rest are missing.
@@ -464,6 +566,96 @@ trusted_hash = "sha256:foreign"
         config2["hooks"]["state"].as_table().unwrap().len(),
         CODEX_MANAGED_HOOKS.len() + 1
     );
+}
+
+#[test]
+fn sync_codex_hook_trust_preserves_operator_approval_when_command_changes() {
+    for inline in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let plugin_dir = install_codex_personal_bootstrap(home.path(), TEST_BIN).unwrap();
+        let entries = managed_entries(TEST_BIN);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.event_label == "session_start")
+            .unwrap();
+        let config_path = codex_config_path(home.path());
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let original = if inline {
+            format!(
+                "[hooks.state]\n# operator approval\n\"{}\" = {{ trusted_hash = \"{}\", enabled = false, trusted_content_hash = \"sha256:reviewed-bundle\", future_approval = {{ owner = \"operator\" }} }}\n",
+                entry.trust_key, entry.hash
+            )
+        } else {
+            format!(
+                "[hooks.state]\n[hooks.state.\"{}\"]\ntrusted_hash = \"{}\"\n# operator approval\nenabled = false\ntrusted_content_hash = \"sha256:reviewed-bundle\"\nfuture_approval = {{ owner = \"operator\" }}\n",
+                entry.trust_key, entry.hash
+            )
+        };
+        std::fs::write(&config_path, original).unwrap();
+
+        let hooks_path = plugin_dir.join("hooks/hooks.json");
+        let mut hooks = load_json_file_strict(&hooks_path).unwrap();
+        hooks["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9);
+        safe_write_json_file(&hooks_path, &hooks).unwrap();
+        let changed_entries = codex_hook_trust_entries(&hooks).unwrap();
+        let changed = changed_entries
+            .iter()
+            .find(|changed| changed.trust_key == entry.trust_key)
+            .unwrap();
+        assert_ne!(changed.hash, entry.hash);
+
+        sync_codex_hook_trust(home.path(), TEST_BIN).unwrap();
+
+        let config = load_toml_file(&config_path).unwrap();
+        let record = &config["hooks"]["state"][&entry.trust_key];
+        assert_eq!(record["trusted_hash"].as_str(), Some(changed.hash.as_str()));
+        assert_eq!(record["enabled"].as_bool(), Some(false));
+        assert_eq!(
+            record["trusted_content_hash"].as_str(),
+            Some("sha256:reviewed-bundle"),
+            "only Codex may replace the operator-approved bundle fingerprint"
+        );
+        assert_eq!(
+            record["future_approval"]["owner"].as_str(),
+            Some("operator")
+        );
+        let updated = std::fs::read_to_string(&config_path).unwrap();
+        assert!(updated.contains("# operator approval"));
+
+        sync_codex_hook_trust(home.path(), TEST_BIN).unwrap();
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), updated);
+    }
+}
+
+#[test]
+fn sync_codex_hook_trust_rejects_non_table_records_without_rewriting_config() {
+    for malformed in ["\"invalid-record\"", "[]"] {
+        let home = tempfile::tempdir().unwrap();
+        install_codex_personal_bootstrap(home.path(), TEST_BIN).unwrap();
+        let entries = managed_entries(TEST_BIN);
+        let first = entries.first().unwrap();
+        let last = entries.last().unwrap();
+        assert_ne!(first.trust_key, last.trust_key);
+        let config_path = codex_config_path(home.path());
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let original = format!(
+            "# retain exact bytes on failure\n[hooks.state]\n\"{}\" = {{ trusted_hash = \"sha256:old\", enabled = false }}\n\"{}\" = {malformed}\n\"tracedecay@personal:hooks/hooks.json:retired:0:0\" = {{ trusted_hash = \"sha256:retired\" }}\n",
+            first.trust_key, last.trust_key
+        );
+        std::fs::write(&config_path, &original).unwrap();
+
+        let error = sync_codex_hook_trust(home.path(), TEST_BIN)
+            .err()
+            .expect("a malformed hook record must reject the transaction");
+
+        assert!(error.to_string().contains(&last.trust_key));
+        assert!(error.to_string().contains("is not a table"));
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            original,
+            "failed sync must retain earlier hashes and retired records too"
+        );
+    }
 }
 
 #[test]
@@ -1328,6 +1520,228 @@ fn install_preview_refuses_foreign_entrypoints_as_ownership_conflict() {
         "{message}"
     );
     assert!(operator_skill.is_file(), "preview mutates nothing");
+}
+
+const RETIRED_SKILL: &str = ".codex/plugins/tracedecay/skills/managing-work/SKILL.md";
+const RETIRED_SKILL_BYTES: &[u8] = b"---\nname: managing-work\ndescription: retired\n---\n";
+
+/// A home whose Codex plugin source still carries a skill an earlier release
+/// shipped and recorded in its Core install receipt, beside every current
+/// bundle file that release would also have recorded.
+fn home_with_receipt_owned_retired_skill(
+    component_set: &crate::agents::host_bundle_registry::VerifiedEmbeddedHostComponentSetV1,
+) -> (tempfile::TempDir, ProfileRoot, PathBuf) {
+    use crate::agents::host_bundle::{HostKindV1, resolved_host_bundle_lifecycle_root};
+
+    let home = tempfile::tempdir().unwrap();
+    let profile = ProfileRoot::under_home(home.path());
+    let lifecycle = resolved_host_bundle_lifecycle_root(profile.data_dir());
+    fs::create_dir_all(&lifecycle).unwrap();
+    install_codex_personal_bootstrap(home.path(), TEST_BIN).unwrap();
+    let retired = home.path().join(RETIRED_SKILL);
+    fs::create_dir_all(retired.parent().unwrap()).unwrap();
+    fs::write(&retired, RETIRED_SKILL_BYTES).unwrap();
+    let mut recorded = vec![(RETIRED_SKILL.to_owned(), RETIRED_SKILL_BYTES.to_vec())];
+    for artifact in &component_set.component_set.components[0].manifest.artifacts {
+        if let Ok(bytes) = fs::read(home.path().join(&artifact.relative_path)) {
+            recorded.push((artifact.relative_path.clone(), bytes));
+        }
+    }
+    let recorded = recorded
+        .iter()
+        .map(|(relative, bytes)| (relative.as_str(), bytes.as_slice()))
+        .collect::<Vec<_>>();
+    crate::agents::host_bundle::write_install_receipt_for_test(
+        &lifecycle,
+        HostKindV1::Codex,
+        HostComponentV1::Core,
+        &recorded,
+    );
+    (home, profile, retired)
+}
+
+fn codex_core_request(
+    operation: crate::agents::host_bundle::HostBundleLifecycleOpV1,
+) -> crate::agents::host_bundle::HostComponentSetExecutionRequestV1 {
+    use crate::agents::host_bundle::{
+        HostComponentSetExecutionRequestV1, HostComponentSetLifecycleRequestV1, HostKindV1,
+    };
+
+    HostComponentSetExecutionRequestV1 {
+        lifecycle: HostComponentSetLifecycleRequestV1 {
+            operation,
+            expected_host: HostKindV1::Codex,
+            expected_components: vec![HostComponentV1::Core],
+            explicit_confirmation: true,
+            explicit_adoption: false,
+        },
+        operation_id: [43; 16],
+    }
+}
+
+/// A skill an earlier release shipped is TraceDecay's own receipt-owned
+/// orphan, not a foreign file: update plans its receipt-derived removal,
+/// install refuses with the update remediation, and a file no receipt records
+/// still refuses as foreign.
+#[test]
+fn update_retires_receipt_owned_skills_and_still_refuses_foreign_entrypoints() {
+    use crate::agents::host_bundle::{
+        HostArtifactActionV1, HostBundleError, HostBundleLifecycleOpV1, HostBundleWriterV1,
+        HostComponentSetRegistrationV1, HostComponentSetTransactionV1, HostKindV1,
+        resolved_host_bundle_lifecycle_root,
+    };
+
+    let component_set =
+        crate::agents::host_bundle_registry::verified_embedded_host_component_set_with_tracedecay_bin(
+            HostKindV1::Codex,
+            &[HostComponentV1::Core],
+            0,
+            TEST_BIN,
+            &crate::agents::serve_args::ServeArgs::default(),
+        )
+        .unwrap();
+    let (home, profile, retired) = home_with_receipt_owned_retired_skill(&component_set);
+    let registration = |operation| {
+        crate::agents::host_component_registration::CatalogHostComponentRegistrationAuthority::new_with_tracedecay_bin(
+            &profile,
+            "codex",
+            home.path(),
+            operation,
+            TEST_BIN.to_string(),
+        )
+        .unwrap()
+    };
+
+    let install = codex_core_request(HostBundleLifecycleOpV1::Install);
+    let error = registration(HostBundleLifecycleOpV1::Install)
+        .preflight(&component_set.component_set, &install)
+        .expect_err("install never removes orphans, so it must not converge over one");
+    let HostBundleError::OwnershipConflict(message) = error else {
+        panic!("expected an ownership conflict, got {error:?}");
+    };
+    assert!(
+        message.contains(&retired.display().to_string()),
+        "{message}"
+    );
+    assert!(message.contains("earlier TraceDecay release"), "{message}");
+    assert!(message.contains("tracedecay update-plugin"), "{message}");
+    assert!(!message.contains("not shipped by any"), "{message}");
+
+    let update = codex_core_request(HostBundleLifecycleOpV1::Update);
+    let mut writer = HostBundleWriterV1::open_with_lifecycle_root(
+        home.path(),
+        resolved_host_bundle_lifecycle_root(profile.data_dir()),
+    )
+    .unwrap();
+    let preview = HostComponentSetTransactionV1::new(&mut writer)
+        .preview(
+            &component_set.component_set,
+            &update,
+            &component_set,
+            &mut registration(HostBundleLifecycleOpV1::Update),
+        )
+        .expect("update plans the retired skill's receipt-derived removal");
+    assert!(
+        preview.component_plans.iter().any(|plan| {
+            plan.mutations.iter().any(|mutation| {
+                mutation.relative_path == RETIRED_SKILL
+                    && mutation.action == HostArtifactActionV1::Remove
+            })
+        }),
+        "{:?}",
+        preview.component_plans
+    );
+    assert_eq!(
+        fs::read(&retired).unwrap(),
+        RETIRED_SKILL_BYTES,
+        "preview mutates nothing"
+    );
+
+    fs::write(&retired, "edited by operator").unwrap();
+    let changed = HostComponentSetTransactionV1::new(&mut writer).preview(
+        &component_set.component_set,
+        &update,
+        &component_set,
+        &mut registration(HostBundleLifecycleOpV1::Update),
+    );
+    assert!(matches!(
+        changed,
+        Err(HostBundleError::OwnershipConflict(_))
+    ));
+    assert_eq!(fs::read(&retired).unwrap(), b"edited by operator");
+    fs::write(&retired, RETIRED_SKILL_BYTES).unwrap();
+
+    let operator_skill = home
+        .path()
+        .join(".codex/plugins/tracedecay/skills/operator-owned/SKILL.md");
+    fs::create_dir_all(operator_skill.parent().unwrap()).unwrap();
+    fs::write(&operator_skill, "---\nname: operator-owned\n---\n").unwrap();
+    let error = registration(HostBundleLifecycleOpV1::Update)
+        .preflight(&component_set.component_set, &update)
+        .expect_err("a file no receipt records stays foreign");
+    let HostBundleError::OwnershipConflict(message) = error else {
+        panic!("expected an ownership conflict, got {error:?}");
+    };
+    assert!(
+        message.contains(&operator_skill.display().to_string()),
+        "{message}"
+    );
+    assert!(message.contains("not shipped by any"), "{message}");
+    assert!(
+        !message.contains(&retired.display().to_string()),
+        "{message}"
+    );
+}
+
+#[test]
+fn doctor_separates_receipt_owned_retired_skills_from_foreign_entrypoints() {
+    use crate::agents::host_bundle::HostKindV1;
+
+    let component_set =
+        crate::agents::host_bundle_registry::verified_embedded_host_component_set_with_tracedecay_bin(
+            HostKindV1::Codex,
+            &[HostComponentV1::Core],
+            0,
+            TEST_BIN,
+            &crate::agents::serve_args::ServeArgs::default(),
+        )
+        .unwrap();
+    let (home, profile, retired) = home_with_receipt_owned_retired_skill(&component_set);
+    let retired_display = retired.display().to_string();
+    let report = || {
+        let mut dc = DoctorCounters::quiet();
+        doctor_check_plugin(&mut dc, profile.data_dir(), home.path());
+        dc
+    };
+
+    let only_retired = report();
+    assert!(only_retired.checks.iter().any(|check| {
+        check.level == crate::agents::DoctorCheckLevelV1::Warning
+            && check.message.contains(&retired_display)
+            && check.message.contains("tracedecay update-plugin")
+    }));
+    assert!(!only_retired.checks.iter().any(|check| {
+        check.level == crate::agents::DoctorCheckLevelV1::Issue
+            && check.message.contains(&retired_display)
+    }));
+
+    let operator_skill = home
+        .path()
+        .join(".codex/plugins/tracedecay/skills/operator-owned/SKILL.md");
+    fs::create_dir_all(operator_skill.parent().unwrap()).unwrap();
+    fs::write(&operator_skill, "---\nname: operator-owned\n---\n").unwrap();
+    let with_foreign = report();
+    assert!(with_foreign.checks.iter().any(|check| {
+        check.level == crate::agents::DoctorCheckLevelV1::Issue
+            && check
+                .message
+                .contains(&operator_skill.display().to_string())
+            && !check.message.contains(&retired_display)
+    }));
+    assert!(with_foreign.checks.iter().any(|check| {
+        check.level == crate::agents::DoctorCheckLevelV1::Warning
+            && check.message.contains(&retired_display)
+    }));
 }
 
 /// Install an executable `codex` on the host-program search path only.

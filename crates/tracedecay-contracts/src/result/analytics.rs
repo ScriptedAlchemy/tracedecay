@@ -5,6 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tracedecay_domain::GitOidV1;
 
 use crate::retrieval::PrSymbolPageV1;
 
@@ -15,6 +16,21 @@ pub struct InvocationAnalyticsV1 {
     pub context_memory: Option<ContextMemoryAnalyticsV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_context: Option<PrContextAnalyticsV1>,
+    /// Exact committed source admitted by the operation and represented in
+    /// its budgeted result. An absent receipt grants no source-read credit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_read_receipts: Vec<GitSourceReadReceiptV1>,
+}
+
+/// Byte evidence for a source file read from one selected Git revision.
+/// This records admitted source, not a later working-tree metadata estimate.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitSourceReadReceiptV1 {
+    pub file: String,
+    pub revision: GitOidV1,
+    pub blob: GitOidV1,
+    pub bytes: u64,
 }
 
 impl InvocationAnalyticsV1 {
@@ -27,6 +43,9 @@ impl InvocationAnalyticsV1 {
         if let Some(pr_context) = &self.pr_context {
             value["stage_timings_us"] = json!(pr_context.stage_timings_us);
             value["symbol_coverage"] = json!(pr_context.symbol_coverage);
+        }
+        if !self.source_read_receipts.is_empty() {
+            value["source_read_receipts"] = json!(self.source_read_receipts);
         }
         value
     }

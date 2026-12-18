@@ -50,21 +50,20 @@ Dashboard `contracts:generate` and `contracts:check` run the
 Use your current checkout; no particular absolute path or historical PR branch
 is required. See [AGENTS.md](AGENTS.md) for checkout safety and shared-work rules.
 
-The dashboard bundle at `dashboard/app-dist/` is generated output and is
-git-ignored, so a fresh clone has none. The CLI build script
-(`crates/tracedecay-cli/build.rs`), the only crate that embeds the bundle,
-builds the frontend into an immutable, digest-named copy under its own
-`OUT_DIR` rather than embedding `app-dist`: `pnpm run build` runs when the
-frontend inputs' content fingerprint changes, and the Rust build fails if pnpm
-is missing or the installed packages no longer match `pnpm-lock.yaml`. Setting
-`TRACEDECAY_SKIP_DASHBOARD_BUILD` stages a prebuilt `dashboard/app-dist`
-instead, and only when `TRACEDECAY_DASHBOARD_BUNDLE_SHA256` holds that
-bundle's digest (print it with `python3 scripts/check-dashboard-bundle.py
-dashboard/app-dist --print-digest`); a missing or mismatched digest fails the
-build. Bazel builds the bundle as `//dashboard:app_dist` and passes it and
-its `//dashboard:bundle_sha256` digest to that skip mode; release workflows
-ship only that embedded output. GitHub Releases ship prebuilt binaries;
-workspace Cargo packages are private.
+Build the standalone dashboard with `bazel build //dashboard:workspace_package`.
+This produces an unpacked package in `bazel-bin/dashboard/workspace-package`.
+Tests use that directory directly. To try the dashboard locally, install a
+copy into the serving profile. Use `--install-links` so npm copies the local
+package instead of creating a symlink that the daemon will reject.
+
+```sh
+npm install --offline --ignore-scripts --install-links \
+  --prefix "${TRACEDECAY_DATA_DIR:-$HOME/.tracedecay}/dashboard" \
+  "$PWD/bazel-bin/dashboard/workspace-package"
+```
+
+The CLI builds independently. Only distribution checks and releases need
+`//dashboard:npm_package`. See the [dashboard guide](docs/dashboard.md).
 
 Do not assume a green baseline for the full suite: run it and read the
 failures; treat new failures in code you touched as yours.
@@ -92,7 +91,7 @@ precedence and acceptance.
 crates/tracedecay/     Composition-root library and its integration suites
 crates/tracedecay-cli/ Shipped tracedecay binary and CLI integration suites
 crates/               Workspace members (code-extraction, graph-db, domain, hosts, …)
-dashboard/            Embedded React dashboard
+dashboard/            Standalone React dashboard and shared host UI
 plugin/               Host bundles (Claude, Codex, Cursor, Kimi, OpenCode)
 tests/                Shared fixtures, distribution suites, and cross-crate gates
 docs/                 Design docs and the V2 roadmap

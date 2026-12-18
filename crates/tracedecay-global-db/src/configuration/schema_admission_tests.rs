@@ -278,3 +278,26 @@ async fn writer_ledger_tables_do_not_deny_fresh_store_evidence() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn retired_topology_catalog_without_work_tables_has_its_own_refusal() {
+    let directory = tempfile::tempdir().unwrap();
+    let connection = tracedecay_runtime_core::db::engine::TestConnection::open(
+        &directory.path().join("retired-configuration.db"),
+    );
+    connection
+        .execute_batch(crate::tests::retired_topology_configuration_fixture())
+        .await
+        .unwrap();
+    assert_eq!(
+        super::admit_configuration_schema(&*connection, None).await,
+        Err(ConfigurationSchemaError::RetiredTopology)
+    );
+    connection
+        .execute_batch(
+            "CREATE INDEX extra_ref_rule ON configuration_topology_protected_refs(rule_ordinal)",
+        )
+        .await
+        .unwrap();
+    assert_reset_required(super::admit_configuration_schema(&*connection, None).await);
+}

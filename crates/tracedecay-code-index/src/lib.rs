@@ -4,15 +4,16 @@
 //! chunks, and capability emission port traits, plus the generation engine:
 //! immutable generation planning/sealing, increment planning, symbol lineage
 //! resolution, projection receipt construction, and the generation-bound
-//! test-attribution join. No parser acquisition, filesystem access, storage,
-//! or scheduling lives here; capture owns intake snapshots, the owning stores
-//! retain evidence, and the projector composition owns publication.
+//! test-attribution join. The `live-source` feature adds checkout traversal,
+//! text and structural search, and audits of unmounted files. Consumers that
+//! supply captured files can select grammar tiers independently of that feature.
 //!
 //! Contract constructors in this tree validate canonical identities built
 //! from controlled formats; the `expect` on those constructor calls documents
 //! the canonical-by-construction invariant and can never fail in practice.
 #![allow(clippy::expect_used)]
 
+#[cfg(feature = "live-source")]
 pub mod ast_grep_search;
 pub mod capabilities;
 pub mod chunks;
@@ -21,6 +22,7 @@ pub mod extract;
 pub mod generations;
 pub mod git_projection;
 pub mod graph_projection;
+#[cfg(feature = "live-source")]
 pub mod grep_search;
 pub mod incremental;
 pub mod intake;
@@ -34,13 +36,18 @@ pub mod projection;
 pub mod provider;
 pub mod receipts;
 pub mod retained_parse;
+#[cfg(feature = "live-source")]
 pub mod source_walk;
 pub mod test_attribution;
+#[cfg(feature = "live-source")]
 pub mod unmounted_files;
 
 pub use self::intake::CodeIndexIntake;
 
 use self::languages::LanguageRegistry;
+
+/// Per-file byte limit for interactive source reads and scans.
+pub const MAX_INTERACTIVE_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Whether an extracted symbol is the callback of a JavaScript/TypeScript
 /// test-framework call (`test("title", …)`, `it(…)`, `describe(…)`). The

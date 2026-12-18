@@ -1,6 +1,6 @@
 //! `tracedecay dashboard`, local HTTP server for the dashboard UIs.
 //!
-//! Serves TraceDecay's embedded dashboard and its project-scoped JSON APIs:
+//! Serves TraceDecay's standalone dashboard and its project-scoped JSON APIs:
 //!
 //! - `/api/plugins/holographic/*`  → canonical project facts, verified Grafeo
 //!   topology, and deterministic MAP-C projections derived on read
@@ -13,19 +13,14 @@
 //! mounted for the selected project.
 
 use tracedecay_application as application;
-pub use tracedecay_application::git_query;
-pub use tracedecay_contracts::request_identity;
 pub(crate) use tracedecay_graph_query as graph;
-pub mod tracedecay;
-// Crate-root re-exports the composition root reaches through its
-// `crate::dashboard::*` shim: the application-surface injection contract and
-// the dashboard-facing project runtime trait.
+
 pub use application_surface::{
     DashboardApplicationRouters, DashboardApplicationRuntime, DashboardConfigurationApplyError,
     DashboardConfigurationApplyFuture, DashboardDaemonReadUnavailableV1,
     DashboardNativeIntegrationStatusFuture, DashboardScopeSetReadFuture,
 };
-pub use tracedecay::DashboardProjectContext;
+pub use project_graph::DashboardProjectContext;
 
 mod access;
 pub use access::DashboardAccessToken;
@@ -58,7 +53,6 @@ pub mod cloud;
 mod code_diagnostics_api;
 pub mod code_index_freshness_api;
 pub mod code_read_api;
-pub mod config;
 #[doc(hidden)]
 pub mod contract_schema;
 mod delivery_agent_usage;

@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
+
+/** Utility panels stay closed until the user chooses Tools. */
+export async function openTools(page) {
+  const drawer = page.locator('.td-squad details.td-world-tools');
+  await drawer.waitFor({ state: 'visible' });
+  assert.equal(await drawer.evaluate(element => element.open), false, 'Tools starts collapsed');
+  await drawer.locator(':scope > summary').click();
+  assert.equal(await drawer.evaluate(element => element.open), true, 'the Tools disclosure opens its panels');
+  return drawer;
+}
+
+export async function openPanel(t, {
+  remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'),
+  pageOptions, configureHost, presence = false,
+} = {}) {
+  const web = resolve(process.env.T3_ROOT, 'apps/web');
+  const require = createRequire(join(web, 'package.json'));
+  const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
+  const { chromium } = require('playwright');
+  const root = await mkdtemp(join(tmpdir(), 'td-curation-web-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
+  const presenceImports = presence ? `
+    import { useOperatorPresenceSnapshot } from ${JSON.stringify(join(web, 'src/components/plugins/useOperatorPresence.ts'))};
+    import { HiddenThreadContext } from ${JSON.stringify(join(web, 'src/components/chat/backgroundThread.ts'))};
+    import { scopedThreadKey, scopeThreadRef } from '@t3tools/client-runtime/environment';
+  ` : '';
+  const presenceMounts = presence ? `
+    window.addPresenceColumn = (scope) => {
+      const column = document.createElement('section');
+      column.dataset.chatThreadKey = scopedThreadKey(scopeThreadRef(scope.environmentId, scope.threadId));
+      column.dataset.chatProjectId = scope.projectId;
+      column.innerHTML = '<form data-chat-composer-form><input data-testid="composer-editor" aria-label="' + scope.projectId + '"></form>';
+      document.body.prepend(column);
+    };
+    function InstrumentedPanel({ Panel, props, generation }) {
+      const { environmentId, threadId, projectId } = props.scope;
+      const signals = useOperatorPresenceSnapshot(window, scopeThreadRef(environmentId, threadId), projectId, generation);
+      return createElement(Panel, { ...props, operatorActivity: signals.activity });
+    }
+    window.mountPresence = async (client, panels, generation, hidden) => {
+      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
+      const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
+      root.render(createElement(FeatureClientProvider, { client },
+        createElement(HiddenThreadContext.Provider, { value: hidden },
+          ...panels.map(props => createElement(InstrumentedPanel, { Panel: Component, props, generation })))));
+    };
+  ` : '';
+  const entry = join(root, 'host.mjs');
+  await writeFile(entry, `
+    import { createInstance } from '@module-federation/runtime';
+    import { makeFeatureHostShares } from '@t3tools/plugin-api/feature-sharing';
+    import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
+    import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
+    import { createElement } from 'react';
+    import { createRoot } from 'react-dom/client';
+    ${presenceImports}
+    ${featureClientShareKeys.map((key, i) => `import * as m${i} from "${key}";`).join('\n')}
+    const bounds = document.createElement('style');
+    bounds.textContent = 'html, body { height: 100%; margin: 0; } body { display: flex; flex-direction: column; } #root { display: flex; flex: 1; min-width: 0; min-height: 0; } #root[hidden] { display: none; }';
+    document.head.append(bounds);
+    createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
+      shared: makeFeatureHostShares({${featureClientShareKeys.map((key, i) => `"${key}":m${i}`).join(',')}}) });
+    const root = createRoot(document.getElementById('root'));
+    ${presenceMounts}
+    window.mount = async (client, props, kind = 'workspace.panel') => {
+      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
+      const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
+      root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
+    };
+    window.unmount = () => root.render(null);
+  `);
+  const host = join(root, 'host');
+  const config = await configureHost?.({ web, require, root });
+  const builder = await createRsbuild({
+    cwd: root,
+    rsbuildConfig: {
+      ...config,
+      ...(presence ? { resolve: { ...config?.resolve, alias: { ...config?.resolve?.alias, '~': join(web, 'src') } } } : {}),
+      source: { ...config?.source, entry: { host: entry } },
+      output: { ...config?.output, assetPrefix: '/', distPath: { root: host } },
+    },
+  });
+  await builder.build();
+  const browser = await chromium.launch({
+    headless: true,
+    args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 460, height: 840 }, ...pageOptions });
+  page.setDefaultTimeout(8000);
+  const origin = 'http://127.0.0.1:41273';
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || url.pathname.startsWith('/.well-known/')) return route.abort();
+    const isRemote = url.pathname.startsWith('/remote/');
+    const directory = isRemote ? remote : host;
+    const file = resolve(directory, url.pathname.slice(isRemote ? 8 : 1));
+    return file.startsWith(directory + sep) ? route.fulfill({ path: file }) : route.abort();
+  });
+  await page.goto(origin + '/host.html');
+  return page;
+}

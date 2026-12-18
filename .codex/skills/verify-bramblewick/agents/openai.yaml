@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Bramblewick"
+  short_description: "Run installed Bramblewick journeys and retain proof"
+  default_prompt: "Use $verify-bramblewick to run the installed walkthrough and report evidence and coverage gaps."

@@ -1,3 +1,6 @@
+#[path = "../../../tests/common/dashboard_package.rs"]
+mod dashboard_package;
+
 use super::super::project_open_admission::ProjectRouteKey;
 use super::*;
 use crate::daemon::AuthenticatedFirstRequest;
@@ -3573,6 +3576,7 @@ async fn production_composition_dashboard_persists_project_settings_over_http() 
     let harness = ProductionProjectCompositionHarnessV1::open(temp.path(), vec![project.clone()])
         .await
         .expect("production composition");
+    dashboard_package::install_dashboard_package(harness.profile_root());
     let dashboard = harness
         .call_tool(
             &project,

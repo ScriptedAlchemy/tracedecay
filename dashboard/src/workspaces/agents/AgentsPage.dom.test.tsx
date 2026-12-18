@@ -1,6 +1,7 @@
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentsPage } from './AgentsPage.tsx';
 import type {
@@ -114,6 +115,48 @@ describe('AgentsPage read coverage', () => {
 
     expect(await screen.findByText(/recent suffix · 10,000 rows scanned/i)).toBeTruthy();
     expect(screen.queryByText(/all time, hook log/i)).toBeNull();
+  });
+
+  it('refreshes visible session data without repeatedly folding analytics or scanning messages', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = { agent: 'Codex', sessions: 42 };
+      stubAnalytics({
+        'subagent-tree': subagentTree(),
+        agents: { available: true, source: 'sessions', by_agent: [agent] },
+        usage: usageSummary({ message_count: 2 }),
+        diagnostics: diagnosticsPayload({ available: false }),
+        underused: underusedPayload(),
+      });
+      const { unmount } = renderAgents();
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      await advance(50);
+      expect(screen.getByText('42')).toBeTruthy();
+      const initial = vi.mocked(fetch).mock.calls.length;
+      agent.sessions = 43;
+      await advance(59_000);
+      expect(vi.mocked(fetch).mock.calls).toHaveLength(initial);
+      await advance(1_000);
+      expect(screen.getByText('43')).toBeTruthy();
+      const refreshed = () => vi.mocked(fetch).mock.calls.slice(initial).map(([url]) => String(url)).sort();
+      expect(refreshed()).toEqual(['/api/plugins/analytics/agents', '/api/plugins/analytics/subagent-tree']);
+      act(() => focusManager.setFocused(false));
+      await advance(65_000);
+      expect(refreshed()).toHaveLength(2);
+      act(() => focusManager.setFocused(true));
+      await advance(50);
+      expect(refreshed().filter(url => url.endsWith('/subagent-tree'))).toHaveLength(2);
+      unmount();
+      const count = refreshed().length;
+      await advance(65_000);
+      expect(refreshed()).toHaveLength(count);
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
   });
 
   it('renders subagent delegation counts from the session store', async () => {
@@ -267,6 +310,48 @@ describe('AgentsPage read coverage', () => {
     expect(screen.getByLabelText('Independent authorities').textContent).toMatch(/scan ceiling/);
   });
 
+  it.each(['partial', 'stale'])('does not infer an empty store from a %s tree', async state => {
+    stubAnalytics({
+      usage: usageSummary({ message_count: 2 }),
+      diagnostics: diagnosticsPayload({ available: false }),
+      underused: underusedPayload(),
+      'subagent-tree': fixtureEnvelope(subagentTree({
+        nodes: [], sessions_read: 0, root_count: 0, edge_count: 0,
+      }), state),
+    });
+    renderAgents();
+    expect(await screen.findByText(/Current session coverage is incomplete/)).toBeTruthy();
+    expect(authorityState('hierarchy')).toBe(state);
+    expect(screen.queryByText(/empty store/i)).toBeNull();
+    expect(document.querySelector('[data-delegation-topology]')).toBeNull();
+  });
+
+  it('moves keyboard focus into a bundle and restores it when the bundle is folded', async () => {
+    const user = userEvent.setup();
+    const children = Array.from({ length: 9 }, (_, index) => treeNode({
+      session_id: `worker-${index}`, depth: 1, parent_session_id: 'root',
+      agent: 'Worker', link: 'linked', is_subagent: true,
+    }));
+    stubAnalytics({
+      usage: usageSummary({ message_count: 2 }),
+      diagnostics: diagnosticsPayload({ available: false }),
+      underused: underusedPayload(),
+      'subagent-tree': subagentTree({
+        nodes: [treeNode({ session_id: 'root', depth: 0, descendants: children.length }), ...children],
+        sessions_read: 10, root_count: 1, edge_count: 9, max_depth: 1,
+      }),
+    });
+    renderAgents();
+    const bundle = await screen.findByRole('button', { name: /^9 × Worker/ });
+    bundle.focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement?.getAttribute('aria-label')).toContain('codex session worker-0');
+    screen.getByRole('button', { name: /^Fold 9 × Worker/ }).focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^9 × Worker/ }));
+    expect(document.querySelector('[data-topology-selected]')).toBeNull();
+  });
+
   it('bundles fan-out past the limit and opens a bundle on a reader\'s click', async () => {
     const children = Array.from({ length: 10 }, (_, index) =>
       treeNode({
@@ -333,6 +418,17 @@ describe('AgentsPage read coverage', () => {
     await screen.findByText('11 sessions · 1 drawn · 10 folded · 2 generations');
     expect(document.querySelectorAll('[data-topology-control="bundle"]')).toHaveLength(2);
     expect(screen.queryByLabelText('Opened bundles and generations')).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole('region', { name: 'Agents content' }), { key: 'Escape' });
+    const exactTree = document.querySelector<HTMLDetailsElement>('[data-agent-exact-tree]')!;
+    fireEvent.click(within(exactTree).getByText(/exact tree · 11 sessions/));
+    const foldedRow = exactTree.querySelector<HTMLElement>('[data-subagent-node="child-0"]')!;
+    fireEvent.click(within(foldedRow).getByRole('button'));
+    await waitFor(() => expect(inspector.getAttribute('data-agent-inspector-mode')).toBe('selected'));
+    expect(inspector).toHaveProperty('textContent', expect.stringContaining('toolu_0'));
+    expect(within(inspector as HTMLElement).getByRole('link', { name: 'Open in Sessions' }).getAttribute('href'))
+      .toBe('/sessions?sessionId=child-0&sessionProvider=codex');
+    expect(document.querySelector('[data-topology-id="codex:child-0"]')).toBeNull();
   });
 
   it('keeps an unavailable subagent read distinct from zero delegations', async () => {
@@ -551,7 +647,7 @@ function renderAgents() {
   });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/agents?view=topology']}>
         <AgentsPage />
       </MemoryRouter>
     </QueryClientProvider>,

@@ -7,6 +7,11 @@ use super::{
 };
 
 pub mod harness;
+
+pub fn retired_topology_configuration_fixture() -> &'static str {
+    include_str!("configuration/store/tests/fixtures/configuration-registry-revision3.sql")
+}
+
 #[cfg(test)]
 mod hook_route_analytics;
 #[cfg(test)]
@@ -143,7 +148,7 @@ async fn remote_deletion_tombstone_preserves_exact_identity_and_cleanup_state() 
     assert!(matches!(
         harness
             .registered
-            .transition_remote_deletion_tombstone(&settled_record, settling, partial)
+            .transition_remote_deletion_tombstone(&settled_record, settling, partial.clone())
             .await
             .expect("persist partial cleanup state"),
         RemoteDeletionTombstoneTransitionOutcome::Updated(RemoteDeletionTombstone {
@@ -151,6 +156,45 @@ async fn remote_deletion_tombstone_preserves_exact_identity_and_cleanup_state() 
             ..
         })
     ));
+    let account = RemoteDeletionTombstone {
+        target: RemoteDeletionTarget::Account,
+        project_id: None,
+        tombstone_id: "tombstone.account".to_owned(),
+        ..pending.clone()
+    };
+    let other = RemoteDeletionTombstone {
+        profile_id: "profile.other".to_owned(),
+        ..pending.clone()
+    };
+    for row in [&other, &account] {
+        harness
+            .registered
+            .record_remote_deletion_tombstone(row.clone())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        harness
+            .registered
+            .remote_deletion_tombstones(&pending.profile_id)
+            .await
+            .unwrap(),
+        [
+            account,
+            RemoteDeletionTombstone {
+                cleanup: partial,
+                ..pending
+            }
+        ]
+    );
+    assert_eq!(
+        harness
+            .registered
+            .remote_deletion_tombstones(&other.profile_id)
+            .await
+            .unwrap(),
+        [other]
+    );
 }
 
 #[tokio::test]
@@ -1659,6 +1703,88 @@ async fn registered_runtime_does_not_recreate_a_missing_database() {
     assert!(
         !db_path.exists(),
         "failed write recreated the database path"
+    );
+}
+
+#[tokio::test]
+async fn savings_response_estimates_include_zero_savings_and_keep_scope() {
+    let harness = RegisteredGlobalDbHarness::open("savings-response-estimates").await;
+    let database = &harness.registered;
+    let day = 86_400;
+    for (project, tool, before, after, timestamp) in [
+        ("/project", "tracedecay_context", 1_000, 100, day),
+        ("/project", "tracedecay_hook_runtime", 0, 500, day + 1),
+        ("/project", "tracedecay_context", 100, 200, day * 2),
+        ("/other", "tracedecay_context", 1_000, 50, day * 2),
+    ] {
+        database
+            .try_record_savings(project, tool, before, after, timestamp)
+            .await
+            .unwrap();
+    }
+
+    let total = database.sum_savings(Some("/project"), 0).await.unwrap();
+    assert_eq!(
+        (total.saved_tokens, total.response_tokens, total.calls),
+        (900, 800, 3)
+    );
+    let recent = database.sum_savings(None, day * 2).await.unwrap();
+    assert_eq!(
+        (recent.saved_tokens, recent.response_tokens, recent.calls),
+        (950, 250, 2)
+    );
+
+    let history = database.savings_history(Some("/project"), 0).await.unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        (
+            history[0].day,
+            history[0].saved_tokens,
+            history[0].response_tokens,
+            history[0].calls
+        ),
+        (day * 2, 0, 200, 1)
+    );
+    assert_eq!(
+        (
+            history[1].day,
+            history[1].saved_tokens,
+            history[1].response_tokens,
+            history[1].calls
+        ),
+        (day, 900, 600, 2)
+    );
+    let filtered = database
+        .savings_history(Some("/project"), day * 2)
+        .await
+        .unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].response_tokens, 200);
+
+    let (all, watermark) = database
+        .savings_totals_with_watermark(None, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        (all.saved_tokens, all.response_tokens, all.calls),
+        (1_850, 850, 4)
+    );
+    assert_eq!(
+        watermark, 4,
+        "response totals must not replace the receipt watermark"
+    );
+
+    let empty = database.sum_savings(Some("/absent"), 0).await.unwrap();
+    assert_eq!(
+        (empty.saved_tokens, empty.response_tokens, empty.calls),
+        (0, 0, 0)
+    );
+    assert!(
+        database
+            .savings_history(Some("/absent"), 0)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 

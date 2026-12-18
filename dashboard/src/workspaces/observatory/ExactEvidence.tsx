@@ -7,6 +7,7 @@ import { CanonicalObservations } from './CanonicalObservations.tsx';
 import { CloneIndexStatus } from './CloneIndexStatus.tsx';
 import { CodeIndexPipeline } from './CodeIndexPipeline.tsx';
 import { DoctorInspector } from './DoctorInspector.tsx';
+import { BlockedBody } from './EvidencePanel.tsx';
 import { HookHints } from './HookHints.tsx';
 import { PerformanceBudgets } from './PerformanceBudgets.tsx';
 import { PerformanceComparisons } from './PerformanceComparisons.tsx';
@@ -54,6 +55,10 @@ export function ExactEvidence({
 }
 
 function ExactEvidenceBody({ id, reads }: { id: EvidenceSourceId; reads: ObservatoryReads }) {
+  const summary = reads.summaries[id];
+  if (summary.authorization != null && summary.authorization !== 'authorized') {
+    return <BlockedBody summary={summary} />;
+  }
   switch (id) {
     case 'observations':
       return <CanonicalObservations />;

@@ -4,6 +4,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoomPage } from './LoomPage.tsx';
+import { LoomTemporalPayloadV1Schema } from '../../contracts/generated.ts';
+import { projectJourney } from '../../viz/temporal/journey.ts';
+import { datedStops, forkCurve, panToTime, supportedJourney, threadWindow, weaveThreads } from './weave.ts';
 import { sessionHref } from '../sessions/SessionPivots.tsx';
 import { useScope } from '../../data/scope/store.ts';
 import { applicationSuccess } from '../../test/applicationEnvelope.ts';
@@ -1038,6 +1041,38 @@ describe('LoomPage', () => {
     );
   });
 
+  it('follows a refreshed loaded tail without duplicating host refreshes or moving a paused turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const route = '/api/lcm/session/';
+      const routes = { ...HAPPY, [route]: { status: 200, body: readyEnvelope(CHAIN) } };
+      const { client } = renderLoom(routes, sessionHref('loom', { provider: 'cursor', sessionId: 'sess-open' }, useScope.getState().scope));
+      const chainReads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/lcm/session/')).length;
+      const advance = async (ms: number) => {
+        await act(() => vi.advanceTimersByTimeAsync(ms));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+      };
+      await advance(50);
+      expect(screen.getByText('stored ordinal 2')).toBeTruthy();
+      await advance(15_000);
+      await act(() => client.invalidateQueries({ queryKey: ['loom', 'chain'] }));
+      await advance(16_000);
+      expect(chainReads()).toBe(2);
+      routes[route].body = readyEnvelope({ ...CHAIN, messages: CHAIN.messages.slice(0, 2) });
+      await advance(15_000);
+      expect(chainReads()).toBe(3);
+      expect(screen.getByText('stored ordinal 1')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Inspect stored event m0' }));
+      routes[route].body = readyEnvelope(CHAIN);
+      await advance(30_000);
+      expect(chainReads()).toBe(4);
+      expect(screen.getByText('stored ordinal 0')).toBeTruthy();
+      expect(screen.getByTestId('loom-url').textContent).toContain('loomEvent=m0');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('follows appended admitted page members but retains or discloses an inspected identity on refetch', async () => {
     const routes = { ...HAPPY, '/api/lcm/session/': { status: 200, body: readyEnvelope(CHAIN) } };
     const { client } = renderLoom(routes);
@@ -1138,6 +1173,34 @@ describe('LoomPage', () => {
     expect(screen.queryByText(/commit_sessions has no attribution for this session/)).toBeNull();
   });
 
+  it('keeps an undated deep link inspectable without rendering it on another lane', async () => {
+    const sessions = TEMPORAL.payload.sessions.map(row => row.session_id === 'sess-open'
+      ? { ...row, started_at: null } : row);
+    renderLoom({
+      ...HAPPY,
+      '/api/loom/temporal': { status: 200, body: { ...TEMPORAL, payload: { ...TEMPORAL.payload, sessions } } },
+    }, sessionHref('loom', { provider: 'cursor', sessionId: 'sess-open' }, useScope.getState().scope));
+    expect(await screen.findByText(/selected session has no usable start time/)).toBeTruthy();
+    const link = screen.getByRole('link', { name: 'Open in Sessions' }) as HTMLAnchorElement;
+    const params = new URL(link.href).searchParams;
+    expect(params.get('sessionId')).toBe('sess-open');
+    expect(params.get('sessionProvider')).toBe('cursor');
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/lcm/session/'))).toBe(false);
+  });
+
+  it('reports opening and incomplete reads without asserting an empty store', async () => {
+    const route = '/api/loom/temporal';
+    const routes = { ...HAPPY, [route]: { status: 200, body: {
+      ...TEMPORAL, domain_state: 'loading', payload: { ...TEMPORAL.payload, available: false, sessions: [], total: 0 },
+    } } };
+    const { client } = renderLoom(routes);
+    expect(await screen.findByText(/session store opening/)).toBeTruthy();
+    routes[route].body = { ...TEMPORAL, payload: { ...TEMPORAL.payload, sessions: [] } };
+    await act(() => client.invalidateQueries({ queryKey: ['loom', 'temporal'] }));
+    expect(await screen.findByText(/No sessions on this page of 3 recorded sessions/)).toBeTruthy();
+    expect(screen.queryByText(/holds no sessions/)).toBeNull();
+  });
+
   it('distinguishes a store that reports itself unavailable from an empty one', async () => {
     renderLoom({
       '/api/loom/temporal': {
@@ -1207,5 +1270,90 @@ describe('LoomPage', () => {
       expect(screen.getByText(grade)).toBeTruthy();
     }
     expect(screen.getByText('NOW = newest record in this loaded page · not a live stream')).toBeTruthy();
+  });
+});
+
+describe('Loom recording projection', () => {
+  function pageWithDelegation() {
+    const page = LoomTemporalPayloadV1Schema.parse(linkedTemporal(true).payload);
+    const child = page.sessions[1]!;
+    child.parent_session_id = 'sess-open';
+    child.parent_tool_use_id = 'tool-parent-7';
+    page.events = [{
+      provider: 'cursor', session_id: 'sess-open', kind: 'tool_call',
+      message_id: 'fork', ordinal: 5, recorded_at: NOW - 6800,
+      label: 'Delegate', tool_use_id: child.parent_tool_use_id,
+    }];
+    return projectJourney({
+      temporal: page, hierarchy: null, hierarchyState: 'unavailable',
+      selected: null, encounters: [],
+    });
+  }
+
+  it('keeps recorded fork positions and never merges on an overlapping lifetime', () => {
+    const projection = pageWithDelegation();
+    const inferred = projection.relations.find(link => link.kind === 'rejoin')!;
+    expect(inferred.grade).toBe('inferred');
+    const page = supportedJourney(projection);
+    expect(page.relations).toHaveLength(1);
+    expect(page.relations[0]).toMatchObject({ kind: 'spawn', grade: 'exact', time: NOW - 6800 });
+    const child = weaveThreads(page).find(thread => thread.lane.sessionId === 'sess-closed');
+    expect(child?.fork?.fromEventId).toBe('msg:' + LANE('cursor', 'sess-open') + ':fork');
+    const receipt = { ...inferred, kind: 'result' as const, grade: 'explicit' as const };
+    expect(supportedJourney({ ...page, relations: [...page.relations, receipt] }).relations).toContain(receipt);
+  });
+
+  it('keeps the field in time order across lanes and leaves undated records out of the clock', () => {
+    const page = pageWithDelegation();
+    const undated = { ...page.events[0]!, id: 'undated', time: null };
+    const stops = datedStops({ ...page, events: [undated, ...page.events] });
+    expect(stops.map(stop => stop.id)).not.toContain(undated.id);
+    expect(stops.map(stop => stop.time)).toEqual(stops.map(stop => stop.time).sort((a, b) => a - b));
+    expect(stops.find(stop => stop.ref === 'fork')?.time).toBe(NOW - 6800);
+  });
+
+  it('peels from the parent tangent and joins the outgoing thread without shifting time', () => {
+    const parent = (x: number) => 150 + x * .25;
+    const child = (x: number) => 100 - x * .1;
+    const y = forkCurve(parent, child, 100, 180);
+    expect(y(100)).toBe(parent(100));
+    expect((y(100.001) - y(100)) * 1000).toBeCloseTo(.25, 3);
+    expect(y(140)).toBeLessThan(parent(140));
+    expect(y(140)).toBeGreaterThan(child(140));
+    expect((y(180) - y(179.999)) * 1000).toBeCloseTo(-.1, 3);
+    expect(y(180)).toBe(child(180));
+    expect(y(300)).toBe(child(300));
+    const nested = forkCurve(y, () => 255, 122, 166);
+    expect(nested(122)).toBe(y(122));
+    expect(nested(166)).toBe(255);
+  });
+
+  it('reserves both sides of a parent and keeps unrelated sessions outside its family', () => {
+    const page = supportedJourney(pageWithDelegation());
+    const fork = page.relations[0]!;
+    const child = page.lanes.find(lane => lane.id === fork.toLaneId)!;
+    const sibling = { ...child, id: 'sibling' };
+    const threads = weaveThreads({ ...page, lanes: [...page.lanes, sibling],
+      relations: [...page.relations, { ...fork, id: 'other', toLaneId: sibling.id }] });
+    const home = (id: string) => threads.find(t => t.lane.id === id)!.home;
+    const low = Math.min(home(child.id), home(sibling.id));
+    const high = Math.max(home(child.id), home(sibling.id));
+    expect(home(fork.fromLaneId)).toBeGreaterThan(low);
+    expect(home(fork.fromLaneId)).toBeLessThan(high);
+    for (const t of threads) {
+      if (!t.fork && t.lane.id !== fork.fromLaneId) expect(t.home < low || t.home > high).toBe(true);
+    }
+  });
+
+  it('frames a delegation, retaining the camera scale as the cursor moves off screen', () => {
+    const threads = weaveThreads(pageWithDelegation());
+    const focus = threadWindow(threads, null, { start: NOW - 86400, end: NOW });
+    expect(focus.start).toBeLessThan(NOW - 7200);
+    expect(focus.end).toBeGreaterThan(NOW - 5400);
+    expect(focus.end - focus.start).toBeLessThan(3600);
+    expect(panToTime(focus, NOW - 6800)).toBe(focus);
+    const shifted = panToTime(focus, NOW);
+    expect(shifted.end - shifted.start).toBeCloseTo(focus.end - focus.start);
+    expect((shifted.start + shifted.end) / 2).toBeCloseTo(NOW);
   });
 });

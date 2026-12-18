@@ -192,8 +192,9 @@ corrections, not acceptance of the still-unverified checkpoint above.
 
 ## Rejected and superseded frontend approaches
 
-- **Module Federation is rejected.** The dashboard is one ordinary Rsbuild
-  application and React tree, not a federated composition.
+- **The standalone dashboard stays one Rsbuild application and React tree.**
+  The [T3 plugin](../../../plugin/t3/README.md) separately exports the shared
+  Squad view through Module Federation. T3 supplies its own shell and React runtime.
 - **Vite and an ADR about the bundler are rejected.** The user's exact
   instruction is "use rsbuild. no adr. just pick rsbuild."
 - **The pre-V2 dashboard is rejected as a frontend base.** "Gut the existing
@@ -337,8 +338,8 @@ Build and packaging:
 - One npm package at `dashboard/` producing ONE application: a single shell
   with one lazy, code-split route chunk per workspace. The legacy
   seven-bundle plugin-eval/SDK-injection composition is retired; workspaces
-  are ordinary routed modules inside one React tree. Module Federation and
-  Vite are rejected; neither is a future seam.
+  are ordinary routed modules inside one React tree. The standalone shell
+  loads no remotes. Host adapters and manifests live in `plugin/t3/` only.
 - The Rust integration contract is retained exactly: dist artifacts are
   embedded into the binary at compile time (zero filesystem dependency at
   runtime, offline-complete), `build.rs` keeps the content-stamp

@@ -1,10 +1,11 @@
+import { IdleInstrument } from '../../viz/scene/IdleInstrument';
 /**
  * SESSIONS, channel 04: complete message timeline and session index.
  *
  * Four typed authorities compose the surface and stay separately qualified:
  *
  *   timeline   `GET /api/lcm/timeline?bucket=day|hour&limit=N`
- *             the hero aperture: message volume per UTC bucket with token
+ *             message volume per UTC bucket with token
  *              provenance, over the most-recent N dated buckets.
  *   index      `GET /api/loom/temporal?limit=rows&offset=…`, the retained
  *              session store's provider-qualified rows, one real page at a
@@ -20,7 +21,7 @@
  * Hover inspects and never selects: a hovered row marks its start bucket on
  * the time field; a hovered bucket dims the rows that did not start in it.
  */
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   LcmOverviewPayloadV1Schema,
@@ -32,9 +33,10 @@ import { useLcmTimeline } from '../../data/query/sessionReads.ts';
 import { useEnvelope } from '../../data/query/useEnvelope.ts';
 import { envelopeReadState } from '../../ui/ReadSection.tsx';
 import { SearchField } from '../../ui/search/SearchField.tsx';
-import { WorkspaceHeader } from '../../ui/instrument.tsx';
-import { useScrollTabStop } from '../../ui/useScrollTabStop.ts';
+import { scopeKey, useScope } from '../../data/scope/store.ts';
+import { Recording, messageKey, reveal, sessionCue } from './Recording.tsx';
 import { LcmOverviewPanel } from './LcmOverviewPanel.tsx';
+import { SESSION_PAGE_STALE_TIME, sessionReadStatus, useSessionRefresh } from './useSessionRefresh.ts';
 import { SessionIndex } from './SessionIndex.tsx';
 import { SessionInspector } from './SessionInspector.tsx';
 import { TranscriptSearchResults } from './TranscriptSearch.tsx';
@@ -63,7 +65,11 @@ export function SessionsPage() {
     ['sessions', 'index', view.rows, view.page],
     `/api/loom/temporal?limit=${view.rows}&offset=${pageOffset(view.page, view.rows)}`,
     LoomTemporalPayloadV1Schema,
+    { staleTime: SESSION_PAGE_STALE_TIME },
   );
+  useSessionRefresh(index);
+  useSessionRefresh(timeline);
+  useSessionRefresh(overview, view.selection == null);
 
   const [query, setQuery] = useState('');
   const [submitted, setSubmitted] = useState('');
@@ -73,6 +79,7 @@ export function SessionsPage() {
     LcmSearchPayloadV1Schema,
     { enabled: submitted !== '' },
   );
+  useSessionRefresh(search);
 
   // Two inspect channels, one in each direction; neither is selection.
   const [inspectedBucket, setInspectedBucket] = useState<string | null>(null);
@@ -98,95 +105,160 @@ export function SessionsPage() {
   });
 
   const selection = view.selection;
-  const select = (next: SessionSelection | null) => update({ selection: next });
+  const scope = useScope(state => scopeKey(state.scope));
+  const inspector = useRef<HTMLElement>(null);
+  const archive = useRef<HTMLDivElement>(null);
+  const timelinePanel = useRef<HTMLDivElement>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  const deckButton = () => workspace.current?.querySelector<HTMLButtonElement>('.session-tape__open');
+  const returnTo = useRef<HTMLElement | null>(null);
+  const deck = JSON.stringify([scope, view.page, view.rows]);
+  const [lastCue, setLastCue] = useState<{ deck: string; key: string } | null>(null);
+  const [hit, setHit] = useState<{ scope: string; key: string; sessionId: string } | null>(null);
+  const sessions = indexRead.kind === 'ready' && indexRead.value.payload.available
+    ? indexRead.value.payload.sessions : [];
+  const select = (next: SessionSelection | null, key?: string) => {
+    if (next) {
+      if (sessions.some(row => row.provider === next.provider && row.session_id === next.sessionId)) {
+        setLastCue({ deck, key: JSON.stringify([next.provider, next.sessionId]) });
+      }
+      setHit(key ? { scope, key, sessionId: next.sessionId } : null);
+    }
+    update({ selection: next });
+  };
+  const wasOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (selection) {
+      reveal(inspector.current);
+    } else if (wasOpen.current) {
+      const prior = returnTo.current;
+      reveal(prior?.isConnected ? prior : deckButton() ?? archive.current);
+      returnTo.current = null;
+    }
+    wasOpen.current = !!selection;
+  }, [selection?.provider, selection?.sessionId, hit]);
 
-  const apertureRef = useRef<HTMLDivElement | null>(null);
-  const apertureTabStop = useScrollTabStop(apertureRef);
-
-  // From `lg` up the workspace is a fixed-height instrument: the aperture
-  // column scrolls (or the index rows scroll inside their panel) and the
-  // inspector scrolls beside it. Below `lg` the two stack and the page grows to
-  // its content, so `main#td-main` scrolls the whole workspace instead of the
-  // column overflowing into the inspector.
   return (
-    <div className="flex flex-col lg:h-full lg:min-h-0">
-      <WorkspaceHeader
-        path="sessions"
-        title="Sessions"
-        note="complete message timeline and session index"
-      />
-      <div className="flex flex-1 max-lg:flex-col lg:min-h-0">
-        <div
-          ref={apertureRef}
-          role="region"
-          aria-label="Timeline and session index"
-          tabIndex={apertureTabStop}
-          className="flex min-w-0 flex-1 flex-col gap-3 p-3 lg:min-h-0 lg:overflow-auto"
+    <div className="session-room" ref={workspace}>
+      {!selection && indexRead.kind === 'ready' && indexRead.value.payload.available &&
+        indexRead.value.payload.total === 0 && sessions.length === 0 && (
+        <IdleInstrument station="sessions" title="No recordings yet">
+          <p>Recorded sessions will appear here as playable reels.</p>
+          <button type="button" onClick={() => reveal(archive.current)}>Index &amp; search</button>
+        </IdleInstrument>
+      )}
+      {selection ? (
+        <aside
+          ref={inspector}
+          tabIndex={-1}
+          aria-label="Inspector"
+          onKeyDown={event => {
+            if (event.key === 'Escape' && !event.defaultPrevented) select(null);
+          }}
         >
-          <div className="shrink-0">
-            <VolumeTimeline
-              read={timelineRead}
-              bucket={view.bucket}
-              window={view.window}
-              onBucketChange={(bucket) => update({ bucket })}
-              onWindowChange={(window) => update({ window })}
-              inspectedBucket={rowBucket}
-              onInspectBucket={setInspectedBucket}
-            />
-          </div>
-          <div className="max-w-2xl shrink-0">
-            <SearchField
-              value={query}
-              onChange={setQuery}
-              onSubmit={() => setSubmitted(query.trim())}
-              onClear={() => {
-                setQuery('');
-                setSubmitted('');
-              }}
-              label="Search transcripts"
-              placeholder="Search transcripts"
-              hint="press / to focus, Esc to clear · full text over persisted transcripts, separate from the index page"
-              submitted={submitted}
-            />
-          </div>
-          {submitted !== '' ? (
-            <TranscriptSearchResults
-              read={searchRead}
-              submitted={submitted}
-              selection={selection}
-              onSelect={select}
-            />
-          ) : (
-            <SessionIndex
-              read={indexRead}
-              page={view.page}
-              rows={view.rows}
-              onPageChange={(page) => update({ page })}
-              onRowsChange={(rows) => update({ rows, page: 1 })}
-              selection={selection}
-              onSelect={select}
-              onInspectRow={setInspectedRow}
-              inspectedBucket={inspectedBucket}
-              bucket={view.bucket}
-            />
+          <SessionInspector
+            key={`${selection.provider ?? ''}\u0000${selection.sessionId}`}
+            selection={selection}
+            initialMessage={hit?.scope === scope && hit.sessionId === selection.sessionId ? hit.key : null}
+            index={indexRead}
+            indexPage={view.page}
+            onSelectProvider={(provider) =>
+              update({ selection: { provider, sessionId: selection.sessionId } })
+            }
+            onClose={() => select(null)}
+          />
+        </aside>
+      ) : sessions.length > 0 && (
+        <Recording
+          key={deck}
+          mode="session"
+          cues={sessions.map(sessionCue)}
+          cueKey={lastCue?.deck === deck ? lastCue.key : null}
+          onCueChange={key => setLastCue({ deck, key })}
+          page={view.page}
+          status={indexRead.kind === 'ready' ? sessionReadStatus(indexRead.value) : ''}
+          onOpen={position => {
+            const row = sessions[position]!;
+            returnTo.current = null;
+            select({ provider: row.provider, sessionId: row.session_id });
+          }}
+          actions={<>
+            <button type="button" onClick={() => reveal(archive.current)}>Index &amp; search</button>
+            <button type="button" onClick={() => reveal(timelinePanel.current)}>Volume</button>
+          </>}
+        />
+      )}
+      <div
+        ref={archive}
+        tabIndex={-1}
+        role="region"
+        aria-label="Timeline and session index"
+        className="grid min-w-0 grid-cols-1 gap-3 p-3"
+        onClickCapture={event => {
+          // Touch browsers can activate a row without moving document.activeElement.
+          if (event.target instanceof Element) {
+            const row = event.target.closest<HTMLButtonElement>('button[aria-pressed]');
+            if (row) returnTo.current = row;
+          }
+        }}
+      >
+        <div className="session-archive-tools flex flex-wrap items-center gap-2 bg-surface-0">
+          <SearchField
+            value={query}
+            onChange={setQuery}
+            onSubmit={() => setSubmitted(query.trim())}
+            onClear={() => {
+              setQuery('');
+              setSubmitted('');
+            }}
+            label="Search transcripts"
+            placeholder="Search transcripts"
+            submitted={submitted}
+          />
+          {(selection || sessions.length > 0) && (
+            <button
+              type="button"
+              className="td-hit text-sm"
+              onClick={() => reveal(selection ? inspector.current : deckButton() ?? null)}
+            >
+              {selection ? 'Back to thread' : 'Back to reels'}
+            </button>
           )}
         </div>
-        <aside
-          aria-label="Inspector"
-          className="shrink-0 overflow-auto border-edge-subtle bg-surface-1 max-lg:h-[28rem] max-lg:border-t lg:w-80 lg:border-l xl:w-[22rem]"
-        >
-          {selection ? (
-            <SessionInspector
-              key={`${selection.provider ?? ''}\u0000${selection.sessionId}`}
-              selection={selection}
-              index={indexRead}
-              indexPage={view.page}
-              onSelectProvider={(provider) =>
-                update({ selection: { provider, sessionId: selection.sessionId } })
-              }
-              onClose={() => select(null)}
-            />
-          ) : (
+        {submitted !== '' ? (
+          <TranscriptSearchResults
+            read={searchRead}
+            submitted={submitted}
+            selection={selection}
+            onSelect={(next, message) => select(next, message && messageKey(message))}
+          />
+        ) : (
+          <SessionIndex
+            read={indexRead}
+            page={view.page}
+            rows={view.rows}
+            onPageChange={(page) => update({ page })}
+            onRowsChange={(rows) => update({ rows, page: 1 })}
+            selection={selection}
+            onSelect={select}
+            onInspectRow={setInspectedRow}
+            inspectedBucket={inspectedBucket}
+            bucket={view.bucket}
+          />
+        )}
+        <div ref={timelinePanel} tabIndex={-1} className="min-w-0 scroll-mt-16">
+          <VolumeTimeline
+            read={timelineRead}
+            bucket={view.bucket}
+            window={view.window}
+            onBucketChange={(bucket) => update({ bucket })}
+            onWindowChange={(window) => update({ window })}
+            inspectedBucket={rowBucket}
+            onInspectBucket={setInspectedBucket}
+          />
+        </div>
+        {!selection && (
+          <aside className="min-w-0" aria-label="Inspector">
             <LcmOverviewPanel
               overview={overviewRead}
               timeline={timelineRead}
@@ -195,8 +267,8 @@ export function SessionsPage() {
               page={view.page}
               rows={view.rows}
             />
-          )}
-        </aside>
+          </aside>
+        )}
       </div>
     </div>
   );

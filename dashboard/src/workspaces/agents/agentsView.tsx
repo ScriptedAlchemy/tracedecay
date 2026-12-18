@@ -5,7 +5,7 @@ import {
   type AnalyticsSubagentNodeV1,
   type AnalyticsSubagentTreePayloadV1,
 } from '../../contracts/generated.ts';
-import { cn } from '../../ui/cn';
+import { Network, Rows3, UsersRound } from 'lucide-react';
 import {
   joinIndexRow,
   readSessionSelection,
@@ -15,34 +15,23 @@ import {
 import type { TopologyMark } from './delegationTopology.ts';
 import type { TopologyInteraction } from './DelegationTopology.tsx';
 
-/**
- * The Agents views. Both read the same fitted topology and hand the page the
- * same inspect/select acts; they differ in which dimension carries the
- * reading. Topology lays generations across and sizes rings by sessions
- * beneath; Timeline lays the store's recorded start and end across and keeps
- * the hierarchy down. The view lives in `?view` the way Code's lens and
- * Work's camera do, replaced rather than pushed.
- */
-export type AgentsView = 'topology' | 'timeline';
+export type AgentsView = 'squad' | 'topology' | 'timeline';
 
 const AGENTS_VIEW_PARAM = 'view';
 
-const AGENTS_VIEWS: readonly { readonly value: AgentsView; readonly label: string; readonly note: string }[] = [
-  { value: 'topology', label: 'Topology', note: 'generations across · rings sized by sessions beneath' },
-  { value: 'timeline', label: 'Timeline', note: 'recorded start → end across · hierarchy down' },
+const AGENTS_VIEWS: readonly { readonly value: AgentsView; readonly label: string; readonly note: string; readonly icon: typeof Network }[] = [
+  { value: 'squad', label: 'Squad', icon: UsersRound, note: 'retained sessions and delegation' },
+  { value: 'topology', label: 'Topology', icon: Network, note: 'generations across · rings sized by sessions beneath' },
+  { value: 'timeline', label: 'Timeline', icon: Rows3, note: 'recorded start → end across · hierarchy down' },
 ];
-
-export function agentsViewNote(view: AgentsView): string {
-  return AGENTS_VIEWS.find((candidate) => candidate.value === view)!.note;
-}
 
 export function useAgentsView(): [AgentsView, (next: AgentsView) => void] {
   const [params, setParams] = useSearchParams();
-  const active: AgentsView = params.get(AGENTS_VIEW_PARAM) === 'timeline' ? 'timeline' : 'topology';
+  const active = AGENTS_VIEWS.find((view) => view.value === params.get(AGENTS_VIEW_PARAM))?.value ?? 'squad';
   const select = useCallback(
     (next: AgentsView) => {
       const updated = new URLSearchParams(params);
-      if (next === 'topology') updated.delete(AGENTS_VIEW_PARAM);
+      if (next === 'squad') updated.delete(AGENTS_VIEW_PARAM);
       else updated.set(AGENTS_VIEW_PARAM, next);
       setParams(updated, { replace: true });
     },
@@ -95,8 +84,6 @@ function resolveAgentsSelection(
   }
 }
 
-/** The view tabs, in the workspace's control bar under the header: engraved,
- * the active one framed in signal cyan with a position bar. */
 export function AgentsViewSwitcher({
   active,
   onSelect,
@@ -105,8 +92,9 @@ export function AgentsViewSwitcher({
   onSelect: (view: AgentsView) => void;
 }) {
   return (
-    <nav aria-label="Agents view" className="flex min-w-0 flex-wrap items-center gap-1 p-1" data-agents-view={active}>
-      <ol className="flex min-w-0 flex-wrap items-center gap-1">
+    <nav aria-label="Agents view" className="td-agents-nav" data-agents-view={active}>
+      <h1>Agents</h1>
+      <ol>
         {AGENTS_VIEWS.map((view) => {
           const selected = view.value === active;
           return (
@@ -117,15 +105,8 @@ export function AgentsViewSwitcher({
                 title={view.note}
                 onClick={() => onSelect(view.value)}
                 data-agents-view-option={view.value}
-                className={cn(
-                  'relative flex min-h-[44px] min-w-24 items-center justify-center border px-3 text-2xs uppercase tracking-[0.14em]',
-                  'focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
-                  selected
-                    ? 'border-accent/70 bg-surface-2 text-text-primary shadow-[inset_0_1px_0_var(--raw-membrane-lift)]'
-                    : 'border-edge-subtle text-text-secondary hover:border-edge-strong hover:bg-surface-2',
-                )}
               >
-                <span aria-hidden className={cn('absolute inset-x-2 bottom-0 h-px', selected ? 'bg-accent' : 'bg-transparent')} />
+                <view.icon aria-hidden size={16} />
                 {view.label}
               </button>
             </li>

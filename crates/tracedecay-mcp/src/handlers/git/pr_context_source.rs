@@ -7,6 +7,7 @@ use tracedecay_application::git_intelligence::{
     NativeGitIntelligence, analyze_source_changes,
 };
 use tracedecay_code_extraction::LanguageRegistry;
+use tracedecay_contracts::GitSourceReadReceiptV1;
 use tracedecay_contracts::retrieval::{
     GitContextSourceSideV1, GitDeclarationChangeKindV1, PrContextAreaV1, PrContextEntryPointV1,
     PrContextExcerptV1, PrContextFileV1, PrContextLocationV1, PrContextQualityV1,
@@ -22,6 +23,7 @@ pub(super) struct SourceBrief {
     pub entries: Vec<PrContextEntryPointV1>,
     pub quality: Vec<PrContextQualityV1>,
     pub source: PrContextSourceV1,
+    pub source_read_receipts: Vec<GitSourceReadReceiptV1>,
     pub additions: u64,
     pub deletions: u64,
     pub clean_at_head: bool,
@@ -247,6 +249,7 @@ pub(super) fn compare_source(
         .map_err(|error| error.to_string())?;
     let mut brief = SourceBrief {
         additions: 0, deletions: 0, changes: Vec::new(), areas: Vec::new(), entries: Vec::new(), quality: Vec::new(),
+        source_read_receipts: Vec::new(),
         source: PrContextSourceV1 { state: PrContextSourceStateV1::Ready, detail: "Exact merge-base and head blobs; declaration contracts compared. Line totals use the native Myers diff without materializing a full PR patch.".to_owned() },
         clean_at_head: false,
     };
@@ -262,6 +265,14 @@ pub(super) fn compare_source(
             Ok(source) => {
                 additions = Some(source.additions);
                 deletions = Some(source.deletions);
+                if let Some(blob) = &source.after_blob {
+                    brief.source_read_receipts.push(GitSourceReadReceiptV1 {
+                        file: file.path.clone(),
+                        revision: head.clone(),
+                        blob: blob.clone(),
+                        bytes: source.after.len() as u64,
+                    });
+                }
                 checkpoint(cancelled)?;
                 match analyze_source_changes(&registry, file, &source) {
                     Ok(analysis) => {

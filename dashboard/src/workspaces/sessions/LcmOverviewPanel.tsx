@@ -271,6 +271,8 @@ function IndexPageStatus({
       <Legend>index page</Legend>
       {index.kind === 'blocked' ? (
         <StateChip kind={index.state} detail={index.detail} />
+      ) : !index.value.payload.available && index.value.domain_state === 'loading' ? (
+        <StateChip kind="loading" detail="session store opening" />
       ) : index.value.payload.available === false ? (
         <StateChip kind="unknown" detail="session store not readable" />
       ) : (

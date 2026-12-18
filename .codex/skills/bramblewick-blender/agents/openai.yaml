@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bramblewick Blender"
+  short_description: "Edit and verify Bramblewick models in Blender"
+  default_prompt: "Use $bramblewick-blender to inspect and edit a game model and verify its GLB round trip."

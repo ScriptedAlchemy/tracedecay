@@ -317,7 +317,38 @@ export function coveragePercent(coverage: EvidenceCoverage | null): number | nul
   if (!coverage) return null;
   const { examined, denominator } = coverage;
   if (examined == null || denominator == null || denominator <= 0) return null;
-  return Math.max(0, Math.min(100, Math.round((examined / denominator) * 100)));
+  if (examined < 0 || examined > denominator) return null;
+  return (examined / denominator) * 100;
+}
+
+export function coverageLabel(percent: number): string {
+  if (percent > 0 && percent < 1) return '<1%';
+  if (percent > 99 && percent < 100) return '>99%';
+  return `${Math.round(percent)}%`;
+}
+
+/** A typed refusal can arrive with a payload. Keep that payload out of the
+ * timeline, finding selection and secondary reads as well as the dial. */
+export function disclosedResult<T>(result: EnvelopeResult<T> | undefined): EnvelopeResult<T> | undefined {
+  if (result?.outcome !== 'envelope') return result;
+  const state = result.envelope.authorization.outcome;
+  return state === 'authorized' ? result : { outcome: 'transport', state, responseReceived: true };
+}
+
+/** A transport can describe how much of its request it covered even when
+ * the payload itself is unavailable. Never light the dial from that ratio. */
+export function scopeCoverage(summary: EvidenceSummary): number | null {
+  if (summary.authorization !== 'authorized') return null;
+  switch (summary.state) {
+    case 'building':
+    case 'partial':
+    case 'measured':
+    case 'empty':
+    case 'stale':
+      return coveragePercent(summary.coverage);
+    default:
+      return null;
+  }
 }
 
 export function coverageSentence(coverage: EvidenceCoverage | null): string {
@@ -365,7 +396,7 @@ function envelopeSummary<T>(
   if (read.pending) {
     return { ...base, state: 'loading', stateDetail: 'request in flight' };
   }
-  const result = read.result;
+  const result = disclosedResult(read.result);
   if (result === undefined) {
     return { ...base, state: 'unavailable', stateDetail: 'no response recorded' };
   }
@@ -373,6 +404,8 @@ function envelopeSummary<T>(
     return {
       ...base,
       state: evidenceStateOf(result.state),
+      authorization: result.state === 'denied' || result.state === 'unauthorized' || result.state === 'redacted'
+        ? result.state : null,
       stateDetail: result.detail ?? result.state.replaceAll('_', ' '),
     };
   }
@@ -458,7 +491,10 @@ export function doctorSummary(read: EvidenceRead<DoctorFindingsPayloadV1>): Evid
     const unavailableFamilies =
       payload.report_coverage?.families.filter(
         (family) => family.consultation.status === 'unavailable',
-      ).length ?? 0;
+      ).length;
+    const familyDetail = unavailableFamilies == null
+      ? 'family coverage not published'
+      : `${unavailableFamilies} families unavailable`;
     const consulted =
       payload.report_coverage?.families.filter(
         (family) => family.consultation.status === 'consulted',
@@ -476,7 +512,7 @@ export function doctorSummary(read: EvidenceRead<DoctorFindingsPayloadV1>): Evid
               denominator: families,
               unit: 'families',
             },
-      affected: `${payload.entries.length.toLocaleString()} findings · ${problems} problem · ${unavailableFamilies} families unavailable · ${payload.schema_convergences.length} schema convergences`,
+      affected: `${payload.entries.length.toLocaleString()} findings · ${problems} problem · ${familyDetail} · ${payload.schema_convergences.length} schema convergences`,
       note: payload.note,
     };
   });
@@ -560,7 +596,7 @@ export function pipelineSummary(read: EvidenceRead<CodeIndexFreshnessPayloadV1>)
       grade === 'denied' || grade === 'failed' || grade === 'restricted' || grade === 'unavailable'
         ? grade
         : worktrees.length === 0
-          ? 'empty'
+          ? grade === 'measured' ? 'empty' : grade
           : building > 0
             ? 'building'
             : grade;
@@ -630,19 +666,20 @@ export function findingsSummary(read: EvidenceRead<DoctorFindingsPayloadV1>): Ev
       (entry) => entry.finding.state === 'degraded' || entry.finding.state === 'stale',
     ).length;
     const real = payload.storage_kind_statuses.filter((status) => status.state === 'real').length;
+    const total = payload.storage_kind_statuses.length;
     const grade = evidenceStateOf(envelope.domain_state);
+    const incomplete = real < total;
+    const producers = total ? `${real} of ${total} producers real` : 'producer coverage not published';
     return {
-      state: grade === 'measured' && payload.entries.length === 0 ? 'empty' : grade,
-      coverage: {
-        completeness:
-          payload.storage_kind_statuses.length > 0 && real === payload.storage_kind_statuses.length
-            ? 'complete'
-            : envelope.coverage.completeness,
+      state: grade !== 'measured' && grade !== 'empty' ? grade
+        : incomplete ? 'partial' : payload.entries.length === 0 ? 'empty' : grade,
+      coverage: total === 0 ? null : {
+        completeness: incomplete ? 'partial' : 'complete',
         examined: real,
-        denominator: payload.storage_kind_statuses.length,
+        denominator: total,
         unit: 'producers real',
       },
-      affected: `${payload.entries.length.toLocaleString()} findings · ${problems} problem · ${real} of ${payload.storage_kind_statuses.length} producers real`,
+      affected: `${payload.entries.length.toLocaleString()} findings · ${problems} problem · ${producers}`,
       note: payload.note,
     };
   });

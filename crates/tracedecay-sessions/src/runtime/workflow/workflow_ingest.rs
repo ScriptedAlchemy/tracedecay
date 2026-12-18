@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
+use tracedecay_capture::parse_rfc3339_timestamp;
 use tracedecay_domain::ProjectId;
 
 use crate::admission::DEFAULT_MAX_RECORDS;
-use crate::host_ports::parse_timestamp;
 use crate::runtime::shared::ProjectRootMatcher;
 use crate::runtime::snapshot_observation::{
     MAX_SNAPSHOT_METADATA_BYTES, read_snapshot_text_bounded,
@@ -569,8 +569,7 @@ fn run_start_ts(meta: &Value) -> Option<i64> {
     ms_field_to_secs(meta, "startTime").or_else(|| {
         meta.get("timestamp")
             .and_then(Value::as_str)
-            .and_then(parse_timestamp)
-            .and_then(|secs| i64::try_from(secs).ok())
+            .and_then(parse_rfc3339_timestamp)
     })
 }
 
@@ -692,8 +691,7 @@ fn update_transcript_summary(summary: &mut TranscriptSummary, value: &Value) {
     if let Some(ts) = value
         .get("timestamp")
         .and_then(Value::as_str)
-        .and_then(parse_timestamp)
-        .and_then(|secs| i64::try_from(secs).ok())
+        .and_then(parse_rfc3339_timestamp)
     {
         if summary.first_ts.is_none() {
             summary.first_ts = Some(ts);

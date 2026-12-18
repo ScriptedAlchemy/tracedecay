@@ -25,6 +25,7 @@ sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
+tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-contracts = { path = "../tracedecay-contracts" }
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false }
 tracedecay-code-index-runtime = { path = "../tracedecay-code-index-runtime", default-features = false }
@@ -35,6 +36,7 @@ tracedecay-global-db = { path = "../tracedecay-global-db" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
 tracedecay-host-admission = { path = "../tracedecay-host-admission" }
 tracedecay-lcm = { path = "../tracedecay-lcm" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-query = { path = "../tracedecay-query" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }

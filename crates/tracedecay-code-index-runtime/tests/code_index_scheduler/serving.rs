@@ -42,6 +42,12 @@ use tracedecay_domain::{
     ScoreDomainId, SingleRootScopeV1, TemporalModeV1, UtcMicros, VectorWatermark, WorktreeId,
     encode_lowercase_hex, sha256_hex_suffix,
 };
+use tracedecay_process_resources::resident_memory::{
+    DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1, ProcessResidentSampleV1,
+    RESIDENT_MEMORY_PRESSURE_HIGH_WATERMARK_PERMILLE_V1, ResidentMemoryAdmissionFailureV1,
+    ResidentMemoryComponentIdV1, ResidentMemoryKeyV1, ResidentMemoryPressureV1,
+    resident_memory_watermark_bytes_v1,
+};
 use tracedecay_query::retrieval::{
     RetrievalPortError,
     exact::{CentralExactAdmissionAuthorityV1, ExactAdmissionAuthority, ExactLaneRequest},
@@ -53,12 +59,6 @@ use tracedecay_query::retrieval::{
         CodeLexicalArtifactReaderV1, CodeLexicalArtifactRestoreWitnessV1, LexicalLaneRequest,
         LexicalRouteKindV1, LexicalRoutingV1,
     },
-};
-use tracedecay_runtime_core::resident_memory::{
-    DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1, ProcessResidentSampleV1,
-    RESIDENT_MEMORY_PRESSURE_HIGH_WATERMARK_PERMILLE_V1, ResidentMemoryAdmissionFailureV1,
-    ResidentMemoryComponentIdV1, ResidentMemoryKeyV1, ResidentMemoryPressureV1,
-    resident_memory_watermark_bytes_v1,
 };
 
 use tracedecay_session_temporal_store::SessionTemporalAccess;

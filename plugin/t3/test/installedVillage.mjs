@@ -1,0 +1,592 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
+import * as Effect from 'effect/Effect';
+import * as Layer from 'effect/Layer';
+import { serverImports } from './fixtureHost.mjs';
+import { withVillageHost } from './installedVillageHost.mjs';
+import { openPanel } from './openPanel.mjs';
+import { villageControls, walkVillage } from './walkVillage.mjs';
+
+async function configureHost({ web, require }) {
+  const { pluginReact } = await import(require.resolve('@rsbuild/plugin-react'));
+  const { pluginQueryImports } = await import(join(web, 'rsbuild/assets.ts'));
+  const fixture = join(import.meta.dirname, 'installedVillageWeb.mjs');
+  const services = new Set([
+    '~/connection/runtime', '~/state/entities', '~/state/server', '~/state/threads', '~/state/session',
+    '~/threadPopoutStore', '@t3tools/client-runtime/state/runtime',
+  ]);
+  return {
+    plugins: [pluginReact(), pluginQueryImports()],
+    resolve: { alias: { '~': join(web, 'src') }, dedupe: ['react', 'react-dom'] },
+    source: { preEntry: [fixture] },
+    output: { minify: false },
+    performance: { printFileSize: false },
+    tools: {
+      rspack(config, { rspack }) {
+        config.resolve.modules = ['node_modules', join(web, 'node_modules')];
+        config.plugins.push(new rspack.NormalModuleReplacementPlugin(/^(~|@t3tools)\//, resource => {
+          if (resource.context === join(web, 'src/components/plugins') && services.has(resource.request))
+            resource.request = fixture;
+        }));
+      },
+    },
+  };
+}
+
+async function workspaceReader(root) {
+  const { load, require } = serverImports();
+  const fileSystem = await load('workspace/WorkspaceFileSystem');
+  const paths = await load('workspace/WorkspacePaths');
+  const config = await load('config');
+  const services = await import(require.resolve('@effect/platform-node/NodeServices'));
+  const layer = Layer.mergeAll(
+    paths.layer, config.layerTest(root, join(root, '..', 'test-home')),
+    Layer.mock((await load('workspace/KnownWorkspaces')).KnownWorkspaces)({}),
+    Layer.mock((await load('workspace/WorkspaceEntries')).WorkspaceEntries)({}),
+  ).pipe(Layer.provideMerge(services.layer));
+  return input => Effect.runPromise(Effect.gen(function* () {
+    return yield* (yield* fileSystem.make).readFile(input);
+  }).pipe(Effect.provide(layer), Effect.scoped));
+}
+
+function styleSourceDialog(page) {
+  return page.addStyleTag({ content: `
+    [role="dialog"][data-operator-activity="file"] { position: fixed; inset: 10%; display: flex; flex-direction: column; z-index: 100; background: white }
+    .file-preview-virtualizer { flex: 1; overflow: auto; min-height: 0 } .contents { display: contents }
+  ` });
+}
+
+async function openThreadPanel(t, host, readSource, readOperation) {
+  const { target, scope, release, entry, workspaceRoot, permissions } = host;
+  const { pluginId, releaseId, hostApiVersion } = release;
+  const identity = { pluginId, releaseId, hostApiVersion };
+  const touch = process.env.TOUCH === '1';
+  const remote = dirname(join(host.destination, 'public', release.artifacts.web.entry));
+  const page = await openPanel(t, { remote, configureHost, pageOptions: {
+    viewport: { width: touch ? 390 : 1300, height: 900 }, hasTouch: touch, reducedMotion: 'reduce',
+  } });
+  const errors = [];
+  const reads = [];
+  page.on('pageerror', error => { errors.push(error.message); console.error(error); });
+  await styleSourceDialog(page);
+  await page.exposeFunction('villageRpc', async (tag, input) => {
+    if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
+      assert.equal(input.threadId, scope.threadId);
+      return host.readProjection();
+    }
+    assert.equal(tag, WS_METHODS.projectsReadFile);
+    assert.equal(input.relativePath, target.path);
+    assert.equal(input.includeSourceIdentity, true);
+    return readSource(input, page);
+  });
+  await page.exposeFunction('villageRead', async (received, id, input, requestedScope) => {
+    try {
+      assert.deepEqual(received, identity);
+      const operation = release.operations.find(row => row.localId === id);
+      assert.deepEqual(requestedScope, operation.scope === 'project'
+        ? { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId } : scope);
+      const read = readOperation ? readOperation(id, input, page) : host.read(id, input);
+      reads.push(read);
+      return { ok: true, value: await read };
+    } catch (error) {
+      errors.push(error.message);
+      console.error('Read failed', id, error);
+      throw error;
+    }
+  });
+  await page.evaluate(options => window.startVillage(options), {
+    scope, workspaceRoot, permissions, projection: await host.readProjection(),
+    entry,
+  });
+  return { page, touch, errors, reads };
+}
+
+test('installed village enters a file and method, verifies source and restores request focus in the fixture host', async t => {
+  for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
+    'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
+    assert.equal(process.env[name], undefined);
+  await withVillageHost(t, async host => {
+    const { target, request, scope, workspaceRoot, permissions } = host;
+    const readFileAt = await workspaceReader(workspaceRoot);
+    let checkout = workspaceRoot;
+    let linkedSource;
+    const rosters = [];
+    let graphIdentity;
+    let refreshed = false;
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, async input => {
+      assert.equal(input.cwd, checkout);
+      const file = await readFileAt(input);
+      if (input.cwd === host.otherRoot) linkedSource = file.sourceIdentity;
+      return file;
+    }, async (id, input, panel) => {
+      const reread = id === 'checkout-graph' && rosters.length > 1 && !refreshed;
+      if (reread)
+        assert.ok(await panel.locator('.td-walk').evaluate(walk => walk.contains(document.activeElement)));
+      const value = await host.read(id, input);
+      if (id === 'checkout-graph') {
+        assert.ok(value.edges.length > 0);
+        assert.ok(input.checkoutId);
+        graphIdentity ??= input.checkoutId;
+        assert.equal(input.checkoutId, graphIdentity);
+        console.log('Native graph', input.paths, value.state, input.checkoutId);
+        if (reread) refreshed = true;
+      }
+      if (id === 'squad' && value.state === 'ready') rosters.push(value);
+      return value;
+    });
+    const panelUrl = page.url();
+    const { path, line, checkoutDigest, sha256 } = target;
+    const expected = { kind: 'workspace', ...scope, path, line, checkoutDigest, sha256 };
+    const advance = async () => {
+      assert.equal(await host.requestStatus(), undefined);
+      assert.ok(rosters[0].threads[0].operations.some(item => item.kind === 'file_search' && item.status === 'running'));
+      await host.advance();
+      const events = await page.evaluate(owner => window.updateOwner(owner), await host.readProjection());
+      console.log('Activity after search', events);
+      assert.ok(events.some(([kind, status]) => kind === 'file_change' && status === 'running'));
+      await t.waitFor(() => assert.ok(refreshed), { timeout: 10000 });
+      const [{ requests, actors, operations }] = rosters.at(-1).threads;
+      const reviewer = actors.find(actor => actor.name === 'Reviewer');
+      const tester = actors.find(actor => actor.name === 'Tester');
+      const lead = actors.find(actor => actor.link === 'root');
+      assert.equal(reviewer.parentId, tester.id);
+      assert.equal(tester.parentId, lead.id);
+      const pending = requests.find(item => item.owner.requestId === request.requestId);
+      assert.deepEqual(pending.implicated, { actorId: reviewer.id, precision: 'ancestor' });
+      assert.deepEqual(pending.owner, { ...scope, requestId: request.requestId });
+      assert.ok(operations.some(item => item.actorId === tester.id && item.kind === 'test' && item.status === 'running'));
+      assert.ok(operations.some(item => item.actorId === lead.id && item.kind === 'file_change' && item.status === 'running'));
+      console.log('Nested request', pending);
+    };
+    let sourceOwner;
+    const checkSource = async definition => {
+      const dialog = page.getByRole('dialog');
+      const highlight = dialog.locator('[data-file-link-reveal]');
+      await highlight.waitFor();
+      assert.equal(await highlight.getAttribute('data-line'), String(line));
+      const file = join(workspaceRoot, path);
+      const source = await readFile(file, 'utf8');
+      assert.equal(await highlight.textContent(), source.split('\n')[line - 1]);
+      await page.waitForFunction(() => window.sources.length === 1);
+      assert.deepEqual(await page.evaluate(() => window.sources), [{ location: expected, result: { status: 'completed' } }]);
+      assert.equal(await dialog.getAttribute('data-operator-path'), path);
+      assert.equal(await dialog.getAttribute('data-operator-owner-project-id'), scope.projectId);
+      sourceOwner = await dialog.getAttribute('data-operator-owner-thread-key');
+      assert.ok(sourceOwner);
+      const reading = page.locator('.td-walk [data-character="traveller"][title^="You’re reading a file · "]');
+      await reading.waitFor({ state: 'attached' });
+      assert.ok((await reading.getAttribute('title')).endsWith(' · ' + scope.threadId));
+      const close = async () => {
+        if (touch) await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
+        else {
+          await page.locator('[role="dialog"]:focus-within').waitFor();
+          await page.keyboard.press('Escape');
+        }
+        await dialog.waitFor({ state: 'detached' });
+      };
+      await close();
+      await reading.waitFor({ state: 'detached' });
+      console.log('Revealed', expected);
+
+      // Exercise the host presence hook with trusted input on a scoped fixture editor.
+      await page.evaluate(({ owner, project }) => {
+        const column = document.createElement('div');
+        Object.assign(column.dataset, { chatColumn: '', chatThreadKey: owner, chatProjectId: project, chatComposerForm: '' });
+        const editor = document.createElement('textarea');
+        editor.dataset.testid = 'composer-editor';
+        column.append(editor);
+        document.body.append(column);
+      }, { owner: sourceOwner, project: scope.projectId });
+      const editor = page.getByTestId('composer-editor');
+      const traveller = page.locator('.td-walk [data-character="traveller"]');
+      const here = traveller.and(page.locator('[title^="You’re here · "]'));
+      const typing = traveller.and(page.locator('[title^="✎ You’re composing · "]'));
+      await editor.focus();
+      await here.waitFor({ state: 'attached' });
+      await page.keyboard.type('x');
+      await typing.waitFor({ state: 'attached' });
+      await here.waitFor({ state: 'attached' });
+      await editor.evaluate(node => { node.parentElement.dataset.chatProjectId = 'other'; });
+      await here.waitFor({ state: 'detached' });
+      await page.keyboard.type('y');
+      assert.equal(await typing.count(), 0);
+      assert.equal(await here.count(), 0);
+      await editor.evaluate(node => node.parentElement.remove());
+      console.log('Verified file activity, trusted composing, idle focus and withdrawal in a different project');
+
+      const choose = locator => touch ? locator.tap() : locator.click();
+      await page.evaluate(scope => window.setPermissions([scope]), AuthOrchestrationReadScope);
+      await choose(definition);
+      await page.getByText('T3 denied access to this file.').waitFor();
+      assert.equal(await dialog.count(), 0);
+      await page.evaluate(scopes => window.setPermissions(scopes), permissions);
+      checkout = host.otherRoot;
+      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await choose(definition);
+      await page.getByText('T3 could not verify the inspected checkout.').waitFor();
+      assert.ok(linkedSource, 'The host must read the matching file in the linked checkout');
+      assert.equal(linkedSource.sha256, target.sha256);
+      assert.equal(linkedSource.checkoutDigest, createHash('sha256').update(host.otherRoot).digest('hex'));
+      assert.notEqual(linkedSource.checkoutDigest, target.checkoutDigest);
+      assert.equal(await dialog.count(), 0);
+      checkout = workspaceRoot;
+      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await writeFile(file, '// changed after inspection\n' + source);
+      await choose(definition);
+      const current = page.getByRole('button', { name: 'Open current file' });
+      await current.waitFor();
+      assert.equal(await dialog.count(), 0);
+      await choose(current);
+      await dialog.locator('diffs-container').getByText('// changed after inspection').waitFor();
+      await page.waitForFunction(() => window.sources.length === 5);
+      assert.equal(await highlight.count(), 0);
+      await close();
+      await page.evaluate(() => window.replaceSession());
+      await choose(current);
+      await page.getByText('This file is unavailable in the current conversation.').waitFor();
+      assert.equal(await dialog.count(), 0);
+      const actions = await page.evaluate(() => window.sources.slice(1));
+      assert.deepEqual(actions, [
+        { location: expected, result: { status: 'refused', reason: 'permission-denied' } },
+        { location: expected, result: { status: 'refused', reason: 'scope-mismatch' } },
+        { location: expected, result: { status: 'refused', reason: 'source-changed' } },
+        { location: { kind: 'workspace', ...scope, path, checkoutDigest }, result: { status: 'completed' } },
+        { location: { kind: 'workspace', ...scope, path, checkoutDigest }, result: { status: 'refused', reason: 'inactive' } },
+      ]);
+      console.log('Subsequent source outcomes', actions.map(action => action.result));
+    };
+    const backToPanel = async () => {
+      assert.equal(page.url(), panelUrl + '#conversation');
+      assert.equal(await page.locator('.td-project-world').count(), 0);
+      await page.goBack();
+      await page.waitForURL(panelUrl);
+      await page.locator('[data-chat-thread-key]').waitFor({ state: 'detached' });
+    };
+    try {
+      await walkVillage(t, page, { target, touch, advance, checkSource, requestId: request.requestId });
+      const row = page.locator('[data-runtime-request-id]:focus');
+      await row.waitFor();
+      assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
+      assert.equal(await page.locator('[data-chat-thread-key]').getAttribute('data-chat-thread-key'), sourceOwner);
+      await row.getByText('Check the library changes').waitFor();
+      assert.equal(await row.getByRole('button').count(), 0);
+      assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
+      assert.equal(await host.requestStatus(), 'pending');
+      assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
+      console.log('Walk and pending request', JSON.stringify({ request }));
+      await backToPanel();
+      const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+      const reopen = card.getByRole('button', { name: 'Open request' });
+      await reopen.and(page.locator(':focus')).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
+      assert.equal(await host.requestStatus(), 'pending');
+      if (touch) await reopen.tap();
+      else await page.keyboard.press('Enter');
+      await row.waitFor();
+      assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
+      await host.expire();
+      await page.evaluate(owner => window.updateOwner(owner), await host.readProjection());
+      await page.getByText('Check the library changes').waitFor({ state: 'detached' });
+      await page.getByText('Check the build').waitFor();
+      await backToPanel();
+      await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+      await page.getByText('Check the build', { exact: true }).waitFor();
+      assert.equal(await card.count(), 0);
+      assert.deepEqual(await page.evaluate(() => window.destinations), [request, request]);
+      assert.equal(await host.requestStatus(), 'expired');
+      console.log('Returned to the exact Open request control while pending, to Attention after expiry');
+      await page.close();
+      await Promise.all(reads);
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      if (!page.isClosed()) console.error(await page.evaluate(() => ({ body: document.body.innerText.slice(0, 1500),
+        focus: document.activeElement?.outerHTML.slice(0, 150),
+        sources: window.sources, destinations: window.destinations })));
+      throw error;
+    }
+  });
+});
+
+test('Map refuses a late method read and opens a fresh inspection in the moved thread', async t => {
+  await withVillageHost(t, async host => {
+    const { scope, target, workspaceRoot, otherRoot } = host;
+    const { path, sha256, checkoutDigest } = target;
+    const linked = createHash('sha256').update(otherRoot).digest('hex');
+    assert.notEqual(linked, checkoutDigest);
+    const read = await workspaceReader(workspaceRoot);
+    const checkouts = [];
+    let surveyed = false;
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, async (input, panel) => {
+      assert.equal(input.cwd, checkouts.length ? otherRoot : workspaceRoot);
+      const file = await read(input);
+      checkouts.push(input.cwd);
+      assert.equal(file.sourceIdentity.sha256, sha256);
+      if (checkouts.length === 1) {
+        const moved = await host.moveToLinkedWorktree();
+        await panel.evaluate(owner => window.updateOwner(owner), moved);
+      } else {
+        assert.equal(file.sourceIdentity.checkoutDigest, linked);
+      }
+      return file;
+    }, async (id, input) => {
+      const result = await host.read(id, input);
+      if (id === 'checkout-map') surveyed = true;
+      return result;
+    });
+    const choose = control => touch ? control.tap() : control.press('Enter');
+    const button = name => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog');
+    const location = { kind: 'workspace', ...scope, path, line: 2, sha256, checkoutDigest };
+    const stale = { location, result: { status: 'refused', reason: 'scope-mismatch' } };
+    try {
+      const overview = button('Map overview');
+      await overview.or(button('Walk Bramblewick')).first().waitFor();
+      // Let the initial directory read finish in its own checkout. The move
+      // below deliberately interrupts the method read while it is in flight.
+      await t.waitFor(() => assert.ok(surveyed), { timeout: 30000 });
+      if (await overview.isVisible()) await choose(overview);
+      await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
+      await page.getByText(/3D is unavailable/).waitFor();
+      await page.getByRole('region', { name: 'Squad map' }).waitFor();
+      await button('Retry village').waitFor();
+      await choose(page.locator('.td-world-tools > summary'));
+      const impact = page.locator('.td-impact').filter({ has: page.getByText('Code impact and decisions', { exact: true }) });
+      if (!await impact.evaluate(node => node.open)) await choose(impact.locator(':scope > summary'));
+      await impact.getByLabel('Repository path').fill(path);
+      const writer = button('Open ' + path + '::Writer::run at line 2');
+      const mismatch = page.getByText('T3 could not verify the inspected checkout.');
+      const inspect = async () => {
+        await choose(button('Inspect'));
+        await mismatch.waitFor({ state: 'hidden' });
+        await button('Open ' + path + '::Reader::run at line 6').waitFor();
+        assert.equal(await impact.getByLabel('Symbol (optional)').inputValue(), '');
+        await choose(writer);
+      };
+      await inspect();
+      await mismatch.waitFor();
+      assert.deepEqual(await page.evaluate(() => window.sources), [stale]);
+      assert.equal(await dialog.count(), 0);
+      await choose(writer);
+      await page.waitForFunction(() => window.sources.length === 2);
+      await mismatch.waitFor();
+      assert.deepEqual(await page.evaluate(() => window.sources), [stale, stale]);
+      assert.equal(await dialog.count(), 0);
+      assert.deepEqual(checkouts, [workspaceRoot, otherRoot]);
+      await inspect();
+      await page.waitForFunction(() => window.sources.length === 3);
+      assert.deepEqual(await page.evaluate(() => window.sources.at(-1)), {
+        location: { ...location, checkoutDigest: linked }, result: { status: 'completed' },
+      });
+      const highlight = dialog.locator('[data-file-link-reveal]');
+      await highlight.waitFor();
+      assert.equal(await highlight.getAttribute('data-line'), '2');
+      assert.equal(await highlight.textContent(), (await readFile(join(otherRoot, path), 'utf8')).split('\n')[1]);
+      assert.ok(checkouts.length > 2);
+      await Promise.all(reads);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+async function withProjectPage(t, run) {
+  await withVillageHost(t, async host => {
+    const { scope, workspaceRoot, permissions, release, entry } = host;
+    const { environmentId, projectId, threadId } = scope;
+    const { pluginId, releaseId, hostApiVersion } = release;
+    const identity = { pluginId, releaseId, hostApiVersion };
+    const remote = dirname(join(host.destination, 'public', release.artifacts.web.entry));
+    const touch = process.env.TOUCH === '1';
+    const page = await openPanel(t, { remote, configureHost, pageOptions: {
+      viewport: { width: touch ? 390 : 1100, height: 840 }, hasTouch: touch, reducedMotion: 'reduce',
+    } });
+    const errors = [];
+    const lookups = [];
+    const readFileAt = await workspaceReader(workspaceRoot);
+    let moved = false;
+    page.on('pageerror', error => { errors.push(error.message); console.error(error); });
+    await page.exposeFunction('villageRpc', async (tag, input) => {
+      if (tag === WS_METHODS.projectsReadFile) {
+        assert.equal(input.cwd, workspaceRoot);
+        assert.equal(input.relativePath, host.target.path);
+        assert.equal(input.includeSourceIdentity, true);
+        return readFileAt(input);
+      }
+      if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
+        assert.equal(input.threadId, threadId);
+        const owner = await host.readProjection();
+        if (moved && !input.fields) owner.thread.worktreePath = host.otherRoot;
+        return owner;
+      }
+      assert.equal(tag, ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata);
+      assert.deepEqual(input.threadIds, [threadId]);
+      lookups.push(input.threadIds);
+      return host.membership(input.threadIds);
+    });
+    await page.exposeFunction('villageRead', async (received, id, input, requested) => {
+      assert.deepEqual(received, identity);
+      assert.ok([projectId, 'other'].includes(requested.projectId));
+      assert.deepEqual(requested, { type: 'project', environmentId, projectId: requested.projectId });
+      return { ok: true, value: await host.read(id, input, requested.projectId) };
+    });
+    await host.advance();
+    const start = async () => page.evaluate(options => window.startVillage(options), {
+      scope, workspaceRoot, permissions, entry, projection: await host.readProjection(), projectRelease: release,
+    });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const activate = villageControls(page, touch);
+    try {
+      await start();
+      await button('Requests').waitFor();
+      const origin = page.url();
+      const search = new URLSearchParams(new URL(origin).hash.split('?')[1]);
+      assert.deepEqual(Object.fromEntries(search), { environmentId, projectId });
+      await run({ page, host, activate, button, origin, start, lookups, moveOwner: () => { moved = true; } });
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      console.error(await page.evaluate(() => ({ url: location.href, body: document.body.innerText.slice(0, 1400),
+        focus: document.activeElement?.outerHTML.slice(0, 170) })), lookups);
+      throw error;
+    } finally {
+      await page.close();
+    }
+  });
+}
+
+test('the installed project page restores the resident and zoom when the source owner moves', async t => {
+  await withProjectPage(t, async ({ page, host, activate, button, origin, moveOwner }) => {
+    const lead = page.locator('.td-town-label').filter({ hasText: 'Lead' });
+    await activate(lead);
+    const inspect = button('Inspect current file');
+    await inspect.waitFor();
+    await styleSourceDialog(page);
+    const file = join(host.workspaceRoot, host.target.path);
+    const moved = file + '.renamed';
+    await rename(file, moved);
+    await activate(inspect);
+    await page.getByText(/could not open this file .*unavailable/).waitFor();
+    assert.equal(page.url(), origin);
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await rename(moved, file);
+    const initial = await lead.evaluate(node => node.getBoundingClientRect().y);
+    await activate(button('Zoom in'));
+    const zoomed = () => page.waitForFunction(y => {
+      const selected = document.querySelector('.td-town-label[aria-pressed=true]');
+      return selected && Math.abs(selected.getBoundingClientRect().y - y) > 5;
+    }, initial);
+    await zoomed();
+    await activate(inspect);
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('diffs-container').getByText('export class Reader {', { exact: true }).waitFor();
+    assert.equal(await dialog.getAttribute('data-operator-path'), host.target.path);
+    await page.goBack();
+    await page.waitForURL(origin);
+    await inspect.and(page.locator(':focus')).waitFor();
+    await zoomed();
+    moveOwner();
+    await activate(inspect);
+    await page.waitForURL(url => url.hash.endsWith('/' + host.scope.threadId));
+    await page.waitForURL(origin);
+    await inspect.and(page.locator(':focus')).waitFor();
+    await zoomed();
+    assert.equal(await lead.getAttribute('aria-pressed'), 'true');
+    await page.getByText(/could not open this file .*unavailable/).waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await activate(button('Replay'));
+    await button('Back to live').waitFor();
+    console.log('A renamed file stayed unavailable. An owner move returned to the same zoom, resident and file button.');
+  });
+});
+
+test('the installed project page returns from a lead-owned request to its nested worker only once', async t => {
+  await withProjectPage(t, async ({ page, host, activate, button, origin, start, lookups }) => {
+    const { scope: { environmentId, projectId, threadId }, request } = host;
+    const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+    const open = card.getByRole('button', { name: 'Open request' });
+    const selected = page.getByRole('region', { name: 'Selected agent' }).getByText('Reviewer', { exact: true });
+    const row = page.locator('[data-runtime-request-id]:focus');
+    const select = async () => {
+      await activate(button('Requests'));
+      await activate(card.getByRole('button', { name: /Reviewer/ }));
+      await selected.waitFor();
+    };
+    const visit = async () => {
+      await activate(open);
+      await row.waitFor();
+      assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
+      await row.getByText('Check the library changes').waitFor();
+      assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
+      assert.ok(page.url().endsWith('/' + environmentId + '/' + threadId));
+      assert.equal(await host.requestStatus(), 'pending');
+    };
+    const back = async () => {
+      await page.goBack();
+      await page.waitForURL(origin);
+      await row.waitFor({ state: 'detached' });
+    };
+    await select();
+    await visit();
+    await back();
+    await open.and(page.locator(':focus')).waitFor();
+    await selected.waitFor();
+    const count = lookups.length;
+    assert.ok(count > 0);
+    await page.reload();
+    await start();
+    await selected.waitFor();
+    assert.equal(page.url(), origin);
+    assert.equal(await open.and(page.locator(':focus')).count(), 0);
+    assert.equal(lookups.length, count);
+    assert.equal(await host.requestStatus(), 'pending');
+    console.log('Returned from the exact lead approval to Reviewer. Reload preserved selection without requesting navigation.');
+    await visit();
+    const other = () => page.evaluate(() => window.showProject('other'));
+    const original = () => page.evaluate(id => window.showProject(id), projectId);
+    await other();
+    await button('Requests').waitFor();
+    assert.equal(await selected.count(), 0);
+    assert.equal(await card.count(), 0);
+    await original();
+    await open.and(page.locator(':focus')).waitFor();
+    await selected.waitFor();
+    await other();
+    await button('Requests').waitFor();
+    await original();
+    await selected.waitFor();
+    assert.equal(await open.and(page.locator(':focus')).count(), 0);
+    console.log('A second project inherited no request. Only the first return to the original project took focus.');
+
+    for (const state of ['disconnected', 'revoked']) {
+      await visit();
+      await page.evaluate(state => {
+        if (state === 'disconnected') window.connection = null;
+        else window.permissions = [];
+      }, state);
+      await back();
+      await page.getByText('Project evidence is unavailable for this project.').waitFor();
+      assert.equal(await selected.count(), 0);
+      assert.equal(await card.count(), 0);
+      await page.reload();
+      await start();
+      await button('Requests').waitFor();
+      assert.equal(await selected.count(), 0);
+      assert.equal(await open.and(page.locator(':focus')).count(), 0);
+      await select();
+      console.log('Cleared selection and focus on return after access was', state);
+    }
+    await visit();
+    await host.expire();
+    await back();
+    await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+    await selected.waitFor();
+    assert.equal(await card.count(), 0);
+    await page.getByText('Check the build', { exact: true }).waitFor();
+    assert.equal(await host.requestStatus(), 'expired');
+    console.log('After expiry the reviewer stayed selected, Attention took focus and the other approval stayed pending.');
+  });
+});

@@ -122,14 +122,13 @@ pub async fn hook_codex_user_prompt_submit(runtime: &HookRuntimeV1) -> i32 {
         &event,
         &parsed,
     );
-    if let Some(root) = root.as_deref() {
-        super::reset_counter_for_project(runtime, root, Some(&hook_telemetry)).await;
-    }
-    let session_id = event_session_id(&parsed);
-    if root.is_none() {
-        // Keep recall current for a session with no project route.
-        super::ingest_user_session(runtime, "Codex", session_id, Some(&hook_telemetry)).await;
-    }
+    codex_prompt_action(
+        runtime,
+        root.as_deref(),
+        event_session_id(&parsed),
+        &hook_telemetry,
+    )
+    .await;
     let context = Box::pin(codex_user_prompt_submit_context_with_root(
         &runtime.profile,
         &parsed,
@@ -157,6 +156,31 @@ pub async fn hook_codex_user_prompt_submit(runtime: &HookRuntimeV1) -> i32 {
         return 1;
     }
     0
+}
+
+async fn codex_prompt_action(
+    runtime: &HookRuntimeV1,
+    root: Option<&Path>,
+    session_id: Option<String>,
+    telemetry: &super::analytics::HookTimingSpan,
+) {
+    let budget = if root.is_some() {
+        tracedecay_hooks::HOOK_SYNCHRONOUS_BUDGET
+    } else {
+        super::HOT_INGEST_BUDGET
+    };
+    super::await_within_stop_budget(
+        async {
+            if let Some(root) = root {
+                super::reset_counter_for_project(runtime, root, Some(telemetry)).await;
+            } else {
+                super::ingest_user_session(runtime, "Codex", session_id, Some(telemetry)).await;
+            }
+        },
+        budget,
+        Some(telemetry),
+        || tracing::warn!("Codex prompt hook timed out waiting for the daemon. Run `tracedecay doctor` to check capture."),
+    ).await;
 }
 
 pub async fn codex_user_prompt_submit_context_for_event(
@@ -392,6 +416,39 @@ mod tests {
     use tracedecay_domain::configuration::ContextScoutIntentKindV1;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn capture_health_bounds_codex_prompt_work_and_records_timeout() {
+        let project = tempfile::tempdir().unwrap();
+        for root in [None, Some(project.path())] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut runtime =
+                crate::ports::hook_runtime::crate_test_runtime(ProfileRoot::new(profile.path()));
+            runtime.daemon_tool = |_, _, _, _, _| Box::pin(std::future::pending());
+            let span = record_hook_invoked_parsed(
+                &runtime,
+                root,
+                HostIntegrationIdV1::Codex,
+                "UserPromptSubmit",
+                "{}",
+                &Value::Null,
+            );
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                codex_prompt_action(&runtime, root, Some("session".to_owned()), &span),
+            )
+            .await
+            .unwrap();
+            drop(span);
+            let rows =
+                std::fs::read_to_string(profile.path().join("hook_analytics.jsonl")).unwrap();
+            let row: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+            assert_eq!(row["event"], "hook_completed");
+            assert_eq!(row["timeout"]["timed_out"], true);
+            assert_eq!(row["disposition"]["class"], "timeout");
+            assert!(row["daemon_rtt_us"].is_null());
+        }
+    }
 
     #[test]
     fn codex_prompt_hints_dedupe_by_session_and_category() {

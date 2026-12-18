@@ -143,7 +143,7 @@ fn format_capable_tools_advertise_markdown_json_without_tables() {
                 "type": "string",
                 "enum": ["markdown", "json"],
                 "default": "markdown",
-                "description": "Output format. Default 'markdown' (compact, LLM-optimized; no tables). 'json' for machine-readable output."
+                "description": "Compact, table-free Markdown or machine-readable JSON."
             }),
             "{tool_name} format schema"
         );

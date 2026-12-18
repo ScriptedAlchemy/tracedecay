@@ -23,6 +23,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tower = { workspace = true, features = ["util"] }
 tracedecay-daemon-control = { path = "../tracedecay-daemon-control" }
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-project = { path = "../tracedecay-project" }
 tracedecay-automation-runtime = { path = "../tracedecay-automation-runtime" }
 tracedecay-maintenance = { path = "../tracedecay-maintenance" }

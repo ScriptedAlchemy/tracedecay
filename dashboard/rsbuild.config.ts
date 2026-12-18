@@ -2,10 +2,24 @@ import { defineConfig } from '@rsbuild/core';
 import { pluginReact } from '@rsbuild/plugin-react';
 import { pluginPreparedDashboardAssets } from './prepare-assets.ts';
 
-// Canonical dashboard build. build.rs embeds this build's output into the
-// binary served at `/`, including every client-routed workspace.
 export default defineConfig({
   plugins: [pluginReact(), pluginPreparedDashboardAssets()],
+  // A stylesheet can be requested from the standalone root or below Hermes.
+  // Resolve fonts and instrument finishes relative to the emitted CSS file.
+  tools: {
+    cssExtract: { loaderOptions: { publicPath: 'auto' } },
+    // The package server reserves .gz for negotiated HTTP representations.
+    // Bramblewick decodes these packed models itself after checking the bytes.
+    rspack: {
+      module: {
+        rules: [{
+          test: /\.glb\.gz$/,
+          type: 'asset/resource',
+          generator: { filename: 'static/assets/[name].[contenthash:10].bin' },
+        }],
+      },
+    },
+  },
   source: {
     entry: { index: './src/app/main.tsx' },
   },
@@ -16,9 +30,6 @@ export default defineConfig({
     template: './src/app/index.html',
   },
   output: {
-    // The CLI build script points this at a staging directory it owns, so a
-    // Rust build never writes to, or races `rsbuild dev` for, the
-    // checkout-global app-dist. Unset, every other producer keeps app-dist.
     distPath: { root: process.env['TRACEDECAY_DASHBOARD_DIST_PATH'] ?? 'app-dist' },
     cleanDistPath: true,
     manifest: {

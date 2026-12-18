@@ -1,0 +1,719 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { PluginOperationJson } from '@t3tools/contracts';
+import * as Schema from 'effect/Schema';
+import { createReader } from '../engine.mjs';
+import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
+import { RepositoryGraph } from '../src/core/survey.ts';
+import { nativeAddon } from './engineResources.mjs';
+
+const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
+const caller = 'export function caller() { const label = "😀"; return greet(); }';
+const symbol = { name: 'greet', filePath: 'src/defs.ts' };
+const validateResult = Schema.decodeUnknownSync(ProjectCodeQueryResult);
+const validateFrame = Schema.decodeUnknownSync(PluginOperationJson);
+const validateQuery = Schema.decodeUnknownSync(ProjectCodeQuery);
+
+async function fixture(t) {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-query-')));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const root = join(temp, 'project');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args], {
+    cwd: temp, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  git('init', '-q', root);
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, symbol.filePath), definition);
+  await writeFile(join(root, 'src/use.ts'), 'import { greet } from "./defs";\n' + caller + '\n');
+  await writeFile(join(root, 'src/reach.test.ts'), 'import { caller } from "./use";\nexport function reaches() { caller(); }\n');
+  await writeFile(join(root, 'lib.rs'), 'pub fn target() {}\npub fn wrapper() { target(); }\n#[test]\nfn checks() { wrapper(); }\n');
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, nativeAddon);
+  t.after(() => reader.close());
+  async function run(query, path = null) {
+    const result = await reader.query(path, { projectCode: validateQuery(query) });
+    const frame = { id: 123456789, value: result };
+    validateFrame(frame);
+    assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= 65536);
+    assert.deepEqual(validateResult(result), result);
+    assert.equal(result.operation, query.operation);
+    assert.equal(result.checkoutPath, path ?? root);
+    for (const edge of result.edges) {
+      assert.ok(result.nodes.some(node => node.id === edge.source));
+      assert.ok(result.nodes.some(node => node.id === edge.target));
+    }
+    return result;
+  }
+  return { root, reader, run, temp, git };
+}
+
+const names = result => result.nodes.map(node => node.name);
+const groupNames = (result, key) => result.symbolGroups[0][key].map(id => result.nodes.find(node => node.id === id).name);
+
+test('repository world graph retains real native call and import evidence across a dirty checkout update', async t => {
+  const { root, reader, run, git } = await fixture(t);
+  git('-C', root, 'add', '.');
+  git('-C', root, 'commit', '-qm', 'graph fixture');
+  const environmentId = 'world-native-fixture';
+  const input = { paths: ['src', 'lib.rs'], environmentId,
+    checkoutId: createHash('sha256').update(JSON.stringify([environmentId, root])).digest('hex'),
+    head: git('-C', root, 'rev-parse', 'HEAD').toString().trim() };
+  const decode = Schema.decodeUnknownSync(RepositoryGraph);
+  const outline = await run({ operation: 'symbols', filePath: symbol.filePath });
+  const greet = outline.nodes.find(node => node.name === 'greet');
+  const first = decode(await reader.query(null, { worldGraph: input }));
+  assert.equal(first.state, 'partial');
+  assert.ok(first.nodes.some(node => node.id === greet.id && node.path === symbol.filePath));
+  const byId = new Map(first.nodes.map(node => [node.id, node]));
+  assert.ok(first.edges.some(edge => edge.kind === 'calls' && edge.target === greet.id &&
+    byId.get(edge.source)?.path === 'src/use.ts'));
+  assert.ok(first.edges.some(edge => edge.kind === 'imports' && edge.authority === 'module_resolved' &&
+    byId.get(edge.source)?.path === 'src/use.ts' && byId.get(edge.target)?.path === symbol.filePath));
+  assert.ok(first.edges.every(edge => ['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'module_resolved'].includes(edge.authority)));
+  assert.equal(first.coverage.filesIndexed, 4);
+  assert.equal((await reader.query(null, { worldGraph: input })).generation, first.generation);
+  await writeFile(join(root, symbol.filePath), 'export function renamed() {}\n');
+  const changed = decode(await reader.query(null, { worldGraph: input }));
+  assert.equal(changed.state, 'partial');
+  assert.notEqual(changed.generation, first.generation);
+  assert.ok(!changed.nodes.some(node => node.id === greet.id));
+  assert.ok(!changed.edges.some(edge => edge.source === greet.id || edge.target === greet.id));
+  const stale = decode(await reader.query(null, { worldGraph: { ...input, head: '0'.repeat(40) } }));
+  assert.equal(stale.state, 'stale');
+  assert.deepEqual(stale.edges, []);
+});
+
+test('project queries preserve native symbol and call evidence, UTF-16 locations and shortest routes', async t => {
+  const { run, reader } = await fixture(t);
+  const outline = await run({ operation: 'symbols', filePath: symbol.filePath });
+  assert.deepEqual(names(outline), ['greet', 'separate']);
+  const [greet] = outline.nodes;
+  assert.deepEqual([greet.startLine, greet.startColumn, greet.endLine, greet.endColumn], [1, 7, 3, 1]);
+  assert.equal(greet.isExported, true);
+  assert.deepEqual(outline.sourceDigests, [{ path: symbol.filePath, verified: true,
+    digest: createHash('sha256').update(definition).digest('hex') }]);
+  const search = await run({ operation: 'search', text: 'GREE' });
+  assert.equal(search.matches[0].symbol.id, greet.id);
+  const callers = await run({ operation: 'callers', symbol: { ...symbol, line: 2 } });
+  assert.equal(callers.selection.state, 'matched');
+  assert.deepEqual(names(callers), ['greet', 'caller']);
+  assert.equal(callers.edges[0].kind, 'calls');
+  assert.equal(callers.edges[0].referenceName, 'greet');
+  assert.equal(callers.edges[0].evidenceGrade, 'static-candidate');
+  assert.deepEqual([callers.edges[0].line, callers.edges[0].column], [2, caller.indexOf('greet()')]);
+  const references = await run({ operation: 'references', symbol });
+  assert.deepEqual(names(references), ['greet', 'caller', 'use.ts', 'defs.ts']);
+  assert.deepEqual(references.edges.map(({ kind }) => kind), ['calls', 'imports', 'contains']);
+  const container = references.nodes[3];
+  assert.equal(container.kind, 'file');
+  assert.deepEqual([container.startLine, container.startColumn, container.endLine, container.endColumn], [1, 0, 5, 0]);
+  const membership = references.edges[2];
+  assert.deepEqual([membership.source, membership.target, membership.line, membership.column, membership.evidenceGrade],
+    [container.id, greet.id, null, null, 'static-candidate']);
+  assert.deepEqual([references.edges[1].line, references.edges[1].column], [1, 9]);
+  assert.deepEqual(names(await run({ operation: 'callees', symbol: { name: 'caller' } })), ['caller', 'greet']);
+  const impact = await run({ operation: 'impact', symbol });
+  assert.deepEqual(names(impact), ['greet', 'caller', 'use.ts', 'reaches', 'reach.test.ts']);
+  assert.deepEqual(impact.edges.map(edge => edge.kind), ['calls', 'imports', 'calls', 'imports', 'imports']);
+  const route = { operation: 'path', from: { name: 'reaches' }, to: symbol };
+  assert.equal((await run({ ...route, depth: 1 })).pathSearch.found, false);
+  const found = await run(route);
+  assert.equal(found.pathSearch.found, true);
+  assert.deepEqual(names(found), ['reaches', 'caller', 'greet']);
+  assert.deepEqual(found.edges.map(edge => [edge.source, edge.target]),
+    found.nodes.slice(1).map((node, i) => [found.nodes[i].id, node.id]));
+  const legacy = await reader.query(null, { path: 'lib.rs', symbol: 'target' });
+  assert.equal(legacy.reused, true);
+  assert.deepEqual(legacy.tests.map(item => item.name), ['checks']);
+});
+
+test('file impact identifies colliding methods only at unique source lines', async t => {
+  const { root, reader } = await fixture(t);
+  const path = 'src/library.ts';
+  await writeFile(join(root, path), [
+    'export class Writer { run() {} }',
+    'export class Reader { run() {} }',
+    'class A { stop() {} } class B { stop() {} }',
+  ].join('\n'));
+  const whole = await reader.query(null, { path });
+  assert.equal(whole.selection, 'file');
+  const methods = whole.symbols.filter(row => row.name === 'run').sort((a, b) => a.line - b.line);
+  assert.deepEqual(methods.map(row => [row.line, row.qualifiedName]), [
+    [1, path + '::Writer::run'], [2, path + '::Reader::run'],
+  ]);
+  const shared = whole.symbols.filter(row => row.name === 'stop');
+  assert.deepEqual(shared.map(row => [row.line, row.qualifiedName]), [[3, undefined]]);
+});
+
+test('a TypeScript import by emitted .js name is evidence without a reaching call', async t => {
+  const { root, run } = await fixture(t);
+  const source = 'import { greet as alias } from "./defs.js";\nexport function caller() {}\n';
+  await writeFile(join(root, 'src/use.ts'), source);
+  const refs = await run({ operation: 'references', symbol });
+  assert.deepEqual(refs.edges.map(({ kind, referenceName, line, column }) => [kind, referenceName, line, column]),
+    [['imports', 'greet', 1, 9], ['contains', null, null, null]]);
+  const dependency = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
+  const importer = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  for (const answer of [dependency, importer]) {
+    assert.deepEqual(answer.files.map(row => row.path).sort(), [symbol.filePath, 'src/use.ts']);
+  }
+  assert.deepEqual((await run({ operation: 'callers', symbol })).edges, []);
+  assert.deepEqual(groupNames(await run({ operation: 'tests', symbol }), 'tests'), []);
+});
+
+test('multiline module statements and binding sites have separate verified UTF-16 spans', async t => {
+  const { root, run } = await fixture(t);
+  const prefix = '/* 😀 */ ';
+  const source = prefix + 'import {\n  greet as alias, separate\n} from "./defs.js"; // trailing\n' +
+    'import "./defs";\nexport function caller() { alias(); }\n';
+  await writeFile(join(root, 'src/use.ts'), source);
+  const inbound = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  const imports = inbound.nodes.filter(node => node.kind === 'import');
+  assert.deepEqual(imports.map(n => [n.name, n.startLine, n.startColumn, n.endLine, n.endColumn]), [
+    ['./defs.js', 1, prefix.length, 3, '} from "./defs.js";'.length],
+    ['./defs', 4, 0, 4, 'import "./defs";'.length],
+  ]);
+  assert.equal(new Set(imports.map(node => node.id)).size, 2);
+  assert.deepEqual(inbound.sourceDigests.find(row => row.path === 'src/use.ts'),
+    { path: 'src/use.ts', digest: createHash('sha256').update(source).digest('hex'), verified: true });
+  const refs = await run({ operation: 'references', symbol });
+  const binding = refs.edges.find(row => row.kind === 'imports');
+  assert.deepEqual([binding.line, binding.column, binding.referenceName], [2, 2, 'greet']);
+  const noDeclaration = await run({ operation: 'affected', filePath: 'src/use.ts', lineRanges: [{ start: 1, end: 4 }] });
+  assert.deepEqual(noDeclaration.nodes, []);
+  const outbound = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
+  assert.deepEqual(names(outbound), ['greet', 'separate', 'defs.ts']);
+});
+
+test('removing only the call preserves dependency evidence without claiming callers or test reachability', async t => {
+  const { root, run } = await fixture(t);
+  const use = 'src/use.ts', test = 'src/reach.test.ts';
+  const line = 'export function caller() { const label = "😀"; greet(); unknown(); }';
+  const source = 'import { greet } from "./defs";\n' + line + '\n';
+  const edit = source.replace('greet();', '    42 ;');
+  assert.equal(Buffer.byteLength(source), Buffer.byteLength(edit));
+  await writeFile(join(root, use), source);
+  const affected = { operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] };
+  const before = await run(affected);
+  assert.deepEqual(groupNames(before, 'callers'), ['caller']);
+  assert.deepEqual(groupNames(before, 'tests'), ['reaches']);
+  assert.deepEqual(before.edges.map(edge => edge.kind), ['calls', 'calls', 'imports']);
+  for (const operation of ['references', 'callers', 'impact', 'tests']) {
+    const answer = await run({ operation, symbol });
+    const from = answer.nodes.find(node => node.name === 'caller');
+    assert.deepEqual(answer.unresolvedReferences, [{ from: from.id, name: 'unknown', kind: 'calls',
+      filePath: use, language: 'typescript', line: 2, column: line.indexOf('unknown()'), candidates: [] }]);
+    assert.equal(answer.sourceDigests.find(row => row.path === use).digest, createHash('sha256').update(source).digest('hex'));
+  }
+  await writeFile(join(root, use), edit);
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [use]);
+  const after = await run(affected);
+  assert.equal(after.index.generation, before.index.generation + 1);
+  assert.deepEqual(groupNames(after, 'callers'), []);
+  assert.deepEqual(groupNames(after, 'tests'), []);
+  assert.deepEqual(after.edges.map(row => row.kind), ['imports']);
+  assert.deepEqual(after.sourceDigests.find(row => row.path === use),
+    { path: use, verified: true, digest: createHash('sha256').update(edit).digest('hex') });
+  assert.deepEqual((await run({ operation: 'callers', symbol })).edges, []);
+  const tests = await run({ operation: 'tests', symbol });
+  assert.deepEqual(groupNames(tests, 'tests'), []);
+  assert.deepEqual(tests.edges, []);
+  const impact = await run({ operation: 'impact', symbol });
+  assert.deepEqual(names(impact), ['greet', 'use.ts', 'reach.test.ts']);
+  assert.deepEqual(impact.edges.map(edge => [edge.kind, edge.line, edge.column]), [['imports', 1, 9], ['imports', 1, 0]]);
+  assert.deepEqual(names(await run({ operation: 'impact', symbol, depth: 1 })), ['greet', 'use.ts']);
+  assert.deepEqual(impact.unresolvedReferences, []);
+  const route = await run({ operation: 'path', from: { name: 'reaches', filePath: test }, to: symbol });
+  assert.equal(route.pathSearch.found, false);
+  assert.deepEqual([route.nodes, route.edges], [[], []]);
+  assert.deepEqual(route.selection.candidates.map(node => node.path), [test, symbol.filePath]);
+  assert.deepEqual(route.sourceDigests, [
+    { path: test, verified: true, digest: createHash('sha256').update(
+      'import { caller } from "./use";\nexport function reaches() { caller(); }\n').digest('hex') },
+    { path: symbol.filePath, verified: true, digest: createHash('sha256').update(definition).digest('hex') },
+  ]);
+});
+
+test('affected ranges, reaching tests and file dependencies stay tied to extracted occurrences', async t => {
+  const { run } = await fixture(t);
+  const result = await run({ operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] });
+  assert.equal(result.symbolGroups.length, 1);
+  assert.equal(result.symbolGroups[0].symbol, result.nodes.find(node => node.name === 'greet').id);
+  assert.deepEqual(groupNames(result, 'callers'), ['caller']);
+  assert.deepEqual(groupNames(result, 'tests'), ['reaches']);
+  const crowded = await run({ operation: 'affected', filePath: symbol.filePath,
+    lineRanges: [{ start: 3, end: 4 }, { start: 2, end: 3 }], limit: 2 });
+  assert.deepEqual(names(crowded), ['greet', 'separate']);
+  assert.deepEqual(crowded.symbolGroups.map(group => group.symbol), crowded.nodes.map(node => node.id));
+  assert.equal(crowded.coverage.resultLimitReached, true);
+  assert.deepEqual(groupNames(await run({ operation: 'tests', symbol, depth: 1 }), 'tests'), []);
+  const rust = await run({ operation: 'tests', symbol: { name: 'target' } });
+  assert.deepEqual(groupNames(rust, 'tests'), ['checks']);
+  assert.equal(rust.nodes.find(node => node.name === 'checks').startLine, 4);
+  for (const [filePath, direction] of [['src/use.ts', 'imports'], [symbol.filePath, 'imported-by']]) {
+    const dependencies = await run({ operation: 'dependencies', filePath, direction });
+    assert.deepEqual(dependencies.files.map(file => file.path).sort(), [symbol.filePath, 'src/use.ts']);
+  }
+});
+
+test('freshness never builds and compares saved bytes against the retained generation', async t => {
+  const { root, run } = await fixture(t);
+  const freshness = { operation: 'freshness' };
+  assert.equal((await run(freshness)).index.state, 'unindexed');
+  assert.equal((await run(freshness)).index.generation, 0);
+  const status = await run({ operation: 'status' });
+  assert.equal(status.coverage.state, 'partial');
+  assert.deepEqual(status.coverage.indexedLanguages, ['rust', 'typescript']);
+  assert.equal(status.stats.files, 4);
+  assert.equal((await run(freshness)).index.state, 'partial');
+  await writeFile(join(root, symbol.filePath), 'export function changed() {}\n');
+  const stale = await run(freshness);
+  assert.equal(stale.index.state, 'stale');
+  assert.deepEqual(stale.index.changedPaths, [symbol.filePath]);
+  assert.equal(stale.index.generation, status.index.generation);
+  assert.equal((await run(freshness)).index.state, 'stale');
+  const next = await run({ operation: 'symbols', name: 'changed' });
+  assert.deepEqual(names(next), ['changed']);
+  assert.equal(next.index.generation, status.index.generation + 1);
+  await rm(join(root, symbol.filePath));
+  assert.deepEqual((await run(freshness)).index.changedPaths, [symbol.filePath]);
+});
+
+test('ambiguous and missing selectors abstain, invalid paths and unrelated repositories are refused', async t => {
+  const { reader, run, root, git, temp } = await fixture(t);
+  await writeFile(join(root, 'duplicate.ts'), 'export function greet() {}\n');
+  const ambiguous = await run({ operation: 'callers', symbol: { name: 'greet' }, limit: 1 });
+  assert.equal(ambiguous.selection.state, 'ambiguous');
+  assert.equal(ambiguous.coverage.resultLimitReached, true);
+  assert.deepEqual(ambiguous.edges, []);
+  assert.equal((await run({ operation: 'callers', symbol: { ...symbol, line: 4 } })).selection.state, 'not-found');
+  const path = await run({ operation: 'path', from: { name: 'caller' }, to: { name: 'greet' } });
+  assert.equal(path.pathSearch.unresolvedEndpoint, 'to');
+  const foreign = join(temp, 'foreign');
+  git('init', '-q', foreign);
+  await symlink(join(root, 'lib.rs'), join(root, 'alias.rs'));
+  for (const projectCode of [{ operation: 'unknown' }, { operation: 'symbols', filePath: 'alias.rs' },
+    { operation: 'callers', symbol: { name: 'target', filePath: '../lib.rs' } }]) {
+    assert.deepEqual(await reader.query(null, { projectCode }), { state: 'unavailable' });
+  }
+  assert.deepEqual(await reader.query(foreign, { projectCode: { operation: 'status' } }), { state: 'unavailable' });
+  const pending = reader.query(null, { projectCode: { operation: 'status' } });
+  reader.close();
+  await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('dense results fit a query-v1 frame without orphaning evidence', async t => {
+  const { run, root } = await fixture(t);
+  await writeFile(join(root, 'dense.rs'), 'pub fn dense_target() {}\n' + Array.from({ length: 220 }, (_, i) =>
+    'pub fn candidate_' + i + '() { dense_target(); }').join('\n'));
+  const search = await run({ operation: 'search', text: 'candidate_', limit: 200 });
+  assert.ok(search.matches.length > 0 && search.matches.length < 200);
+  assert.equal(search.coverage.resultLimitReached, true);
+  assert.deepEqual(search.matches.map(match => match.symbol), search.nodes);
+  const callers = await run({ operation: 'callers', symbol: { name: 'dense_target' }, limit: 200 });
+  assert.ok(callers.edges.length > 0);
+  assert.equal(callers.coverage.resultLimitReached, true);
+});
+
+test('a linked checkout never borrows the main generation or its source evidence', async t => {
+  const { root, temp, git, run } = await fixture(t);
+  const linked = join(temp, 'linked');
+  git('-C', root, 'worktree', 'add', '--quiet', '--orphan', linked);
+  await writeFile(join(linked, 'lib.rs'), 'pub fn linked() { missing(); }\n');
+  const main = await run({ operation: 'symbols', filePath: 'lib.rs' });
+  assert.ok(names(main).includes('target'));
+  assert.equal((await run({ operation: 'freshness' }, linked)).index.state, 'unindexed');
+  const alias = join(temp, 'linked-alias');
+  await symlink(linked, alias, 'dir');
+  const result = await run({ operation: 'callees', symbol: { name: 'linked' } }, alias);
+  const direct = await run({ operation: 'status' }, linked);
+  assert.equal(direct.index.generation, result.index.generation);
+  assert.notEqual(result.index.generation, main.index.generation);
+  assert.deepEqual(names(result), ['linked']);
+  assert.notEqual(result.sourceDigests[0].digest, main.sourceDigests[0].digest);
+  assert.equal(result.unresolvedReferences[0].name, 'missing');
+  assert.equal(result.unresolvedReferences[0].column, 'pub fn linked() { '.length);
+  assert.equal(result.coverage.pendingReferences, 1);
+  assert.deepEqual((await run({ operation: 'freshness' })).index, main.index);
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'linked' })), []);
+  assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' }, linked)), ['linked']);
+  assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' })), names(main));
+});
+
+test('literal queries can find late paths and status preserves the focused generation', async t => {
+  const { root, run } = await fixture(t);
+  await Promise.all(Array.from({ length: 75 }, (_, i) =>
+    writeFile(join(root, 'a' + i + '.ts'), 'export function filler' + i + '() {}\n')));
+  await writeFile(join(root, 'zz.ts'), 'export function distinctZebra() {}\n');
+  const search = await run({ operation: 'search', text: 'DISTINCTzeb' });
+  assert.deepEqual(names(search), ['distinctZebra']);
+  assert.ok(search.coverage.filesSkipped > 0);
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'distinctZebra' })), ['distinctZebra']);
+  const focused = await run({ operation: 'symbols', filePath: 'zz.ts' });
+  const status = await run({ operation: 'status' });
+  assert.equal(status.index.generation, focused.index.generation);
+  await writeFile(join(root, 'zz.ts'), 'export function changed() {}\n');
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, ['zz.ts']);
+  assert.equal((await run({ operation: 'status' })).index.generation, focused.index.generation + 1);
+});
+
+test('name-only queries extract a late declaration when earlier mentions fill the sample', async t => {
+  const { root, run } = await fixture(t);
+  await Promise.all(Array.from({ length: 64 }, (_, i) =>
+    writeFile(join(root, 'a' + i + '.test.ts'), 'export const mention = "greet";\n')));
+  await writeFile(join(root, 'a-caller.ts'),
+    '// function greet() {}\nimport { greet } from "./src/defs";\nexport function directCaller() { greet(); }\n');
+
+  const search = await run({ operation: 'search', text: 'GREET' });
+  assert.deepEqual(search.matches.map(match => match.symbol.path), [symbol.filePath]);
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'greet' })), ['greet']);
+  const query = { operation: 'callers', symbol: { name: 'greet' } };
+  const calls = await run(query);
+  assert.equal(calls.selection.state, 'matched');
+  const [declaration] = calls.selection.candidates;
+  assert.equal(declaration.path, symbol.filePath);
+  const caller = calls.nodes.find(node => node.name === 'directCaller' && node.path === 'a-caller.ts');
+  assert.ok(calls.edges.some(edge => edge.source === caller?.id && edge.target === declaration.id &&
+    edge.kind === 'calls' && edge.evidenceGrade === 'static-candidate'));
+  assert.equal(calls.coverage.state, 'partial');
+  assert.ok(calls.coverage.filesSkipped > 0);
+
+  await writeFile(join(root, symbol.filePath), 'export function renamed() {}\n');
+  const freshness = await run({ operation: 'freshness' });
+  assert.equal(freshness.index.state, 'stale');
+  assert.ok(freshness.index.changedPaths.includes(symbol.filePath));
+  assert.equal((await run(query)).selection.state, 'not-found');
+});
+
+test('path-qualified queries and the impact inspector retain distant callers beyond a crowded directory', async t => {
+  const { root, run, reader } = await fixture(t);
+  await Promise.all(Array.from({ length: 80 }, (_, i) =>
+    writeFile(join(root, 'src', 'b' + i + '.ts'), 'export function spacer' + i + '() {}\n')));
+  await mkdir(join(root, 'external'));
+  await writeFile(join(root, 'external', 'late.test.ts'),
+    'import { greet } from "../src/defs";\nexport function distantTest() { greet(); }\n');
+  const callers = await run({ operation: 'callers', symbol });
+  assert.ok(names(callers).includes('distantTest'));
+  assert.ok(names(callers).includes('caller'));
+  const tests = await run({ operation: 'tests', symbol });
+  assert.ok(groupNames(tests, 'tests').includes('distantTest'));
+  const affected = await run({ operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] });
+  assert.ok(groupNames(affected, 'tests').includes('distantTest'));
+  const impact = await reader.query(null, { path: symbol.filePath, symbol: symbol.name });
+  assert.ok(impact.tests.some(row => row.name === 'distantTest'));
+  assert.equal(impact.coverage.state, 'partial');
+});
+
+test('imported Effect.fn definitions retain their cross-file callers', async t => {
+  const { root, run } = await fixture(t);
+  await writeFile(join(root, 'src/plan.ts'), 'import * as Effect from "effect/Effect";\n' +
+    'export const plan = Effect.fn("plan")(function* () { return 42; });');
+  await writeFile(join(root, 'src/entry.ts'), 'import { plan } from "./plan";\n' +
+    'export function compute() { return plan(); }');
+  const result = await run({ operation: 'callers', symbol: { name: 'plan', filePath: 'src/plan.ts' } });
+  assert.deepEqual(names(result), ['plan', 'compute']);
+  assert.equal(result.edges[0].kind, 'calls');
+});
+
+test('changing the destination of a registered symlink cannot redirect a retained project reader', async t => {
+  const { root, temp, git } = await fixture(t);
+  const alias = join(temp, 'alias');
+  await symlink(root, alias, 'dir');
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: alias }, nativeAddon);
+  t.after(() => reader.close());
+  const input = { projectCode: { operation: 'symbols', filePath: 'lib.rs' } };
+  const first = await reader.query(null, input);
+  assert.equal(first.checkoutPath, alias);
+  assert.ok(names(first).includes('target'));
+  const foreign = join(temp, 'foreign');
+  git('init', '-q', foreign);
+  await writeFile(join(foreign, 'lib.rs'), 'pub fn elsewhere() {}');
+  await rm(alias);
+  await symlink(foreign, alias, 'dir');
+  assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { survey: {
+    directory: '', branches: false, environmentId: 'fixture', offset: 0,
+  }}), { state: 'unavailable' });
+});
+
+test('a retained reader refuses code, survey, and impact from a replacement at the registered path', async t => {
+  const { root, temp, git, reader } = await fixture(t);
+  const code = { projectCode: { operation: 'symbols', filePath: 'lib.rs' } };
+  const survey = { survey: { directory: '', branches: false, environmentId: 'fixture', offset: 0 } };
+  const impact = { path: 'lib.rs', symbol: 'target' };
+  const linked = join(temp, 'linked');
+  git('-C', root, 'worktree', 'add', '--quiet', '--orphan', linked);
+  await writeFile(join(linked, 'lib.rs'), 'pub fn linked() {}\n');
+  assert.ok(names(await reader.query(null, code)).includes('target'));
+  assert.ok((await reader.query(null, survey)).entries.some(entry => entry.path === 'lib.rs'));
+  assert.equal((await reader.query(null, impact)).state, 'ready');
+  assert.deepEqual(names(await reader.query(linked, code)), ['linked']);
+
+  const replacement = join(temp, 'replacement');
+  git('init', '-q', replacement);
+  await writeFile(join(replacement, 'lib.rs'), 'pub fn target() {}\npub fn foreign() { target(); }\n');
+  await rename(root, join(temp, 'moved'));
+  await rename(replacement, root);
+  for (const input of [code, { projectCode: { operation: 'freshness' } }, survey, impact]) {
+    assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  }
+  await rename(join(root, '.git'), join(temp, 'replacement-git'));
+  await rename(join(temp, 'moved', '.git'), join(root, '.git'));
+  assert.deepEqual(await reader.query(null, code), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(linked, code), { state: 'unavailable' });
+});
+
+test('a retained query rechecks Git identity before returning native code evidence', async t => {
+  const { root, temp, git, reader, run } = await fixture(t);
+  const replacement = join(temp, 'replacement');
+  git('init', '-q', replacement);
+  const code = { operation: 'symbols', filePath: 'lib.rs' };
+  assert.ok(names(await run(code)).includes('target'));
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const select = CodeEngine.prototype.selectProjectCodeV1;
+  const replaceGit = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const value = await select.apply(this, args);
+    await rename(join(root, '.git'), join(temp, 'old-git'));
+    await rename(join(replacement, '.git'), join(root, '.git'));
+    return value;
+  }, { times: 1 });
+  assert.deepEqual(await reader.query(null, { projectCode: code }), { state: 'unavailable' });
+  assert.equal(replaceGit.mock.callCount(), 1);
+  assert.deepEqual(await reader.query(null, { projectCode: { operation: 'freshness' } }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { survey: {
+    directory: '', branches: false, environmentId: 'fixture', offset: 0,
+  }}), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { path: 'lib.rs', symbol: 'target' }), { state: 'unavailable' });
+});
+
+test('a retained reader follows Git branch switches within the same repository', async t => {
+  const { root, git, reader, run } = await fixture(t);
+  const main = git('-C', root, 'symbolic-ref', '--short', 'HEAD').toString().trim();
+  git('-C', root, 'add', 'lib.rs');
+  git('-C', root, 'commit', '-qm', 'main sources');
+  const code = { operation: 'symbols', filePath: 'lib.rs' };
+  const initial = await run(code);
+  assert.ok(names(initial).includes('target'));
+  git('-C', root, 'switch', '-qc', 'topic');
+  await writeFile(join(root, 'lib.rs'), 'pub fn topic() {}\n');
+  git('-C', root, 'commit', '-qam', 'topic sources');
+  const switched = await run(code);
+  assert.deepEqual(names(switched), ['topic']);
+  assert.ok(switched.index.generation > initial.index.generation);
+  assert.equal((await reader.query(null, { survey: {
+    directory: '', branches: false, environmentId: 'fixture', offset: 0,
+  }})).branch, 'topic');
+  git('-C', root, 'switch', '-q', main);
+  assert.deepEqual(names(await run(code)), names(initial));
+});
+
+test('memory-only ranking works without a Git checkout', async t => {
+  const reader = createReader({ projectId: 'fixture' }, nativeAddon);
+  t.after(() => reader.close());
+  const [score] = await reader.query(null, { memoryRank: {
+    query: 'sqlite',
+    tokens: ['sqlite'],
+    candidates: [{
+      content: 'sqlite', entities: ['sqlite'], trust: 1, updatedAt: 1,
+      retrievalCount: 0, fts: 1, jaccard: 1,
+    }],
+    now: 1,
+  }});
+  assert.equal(score.scoreMillionths, 1_000_000);
+});
+
+test('status revalidates the generation with one native census and no graph copies', async t => {
+  const { root, run } = await fixture(t);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const census = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1');
+  const facts = t.mock.method(CodeEngine.prototype, 'facts');
+  const first = await run({ operation: 'status' });
+  assert.equal(census.mock.callCount(), 1);
+  assert.deepEqual(await run({ operation: 'status' }), first);
+  assert.equal(census.mock.callCount(), 1);
+  await writeFile(join(root, symbol.filePath), 'export function edited() {}');
+  const next = await run({ operation: 'status' });
+  assert.equal(next.index.generation, first.index.generation + 1);
+  assert.equal(census.mock.callCount(), 2);
+  assert.deepEqual(await run({ operation: 'status' }), next);
+  assert.equal(census.mock.callCount(), 2);
+  assert.equal(facts.mock.callCount(), 0);
+});
+
+test('name-only Rust receiver evidence stays heuristic, direct and separate from test reachability', async t => {
+  const { run, root } = await fixture(t);
+  await writeFile(join(root, 'chunk.rs'), 'pub struct Chunk;\nimpl Chunk {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
+  await writeFile(join(root, 'link.rs'), 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.set_prevent_integration(true); }\n' +
+    'pub fn unrelated(component: &mut Widget) { component.set_prevent_integration(true); }\n');
+  const symbol = { filePath: 'chunk.rs', name: 'set_prevent_integration' };
+  const answer = await run({ operation: 'callers', symbol });
+  assert.deepEqual(names(answer), [symbol.name, 'connect']);
+  assert.equal(answer.edges[0].evidenceGrade, 'heuristic-candidate');
+  assert.equal(answer.edges[0].referenceName, 'new_chunk.set_prevent_integration');
+  assert.equal(answer.edges[0].line, 1);
+  assert.equal(answer.edges[0].column, 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.'.length);
+  assert.deepEqual(answer.unresolvedReferences[0].candidates, [answer.nodes[0].id]);
+  assert.equal((await run({ operation: 'path', from: {name:'connect'}, to:symbol })).pathSearch.found, false);
+  await writeFile(join(root, 'elsewhere.rs'), 'pub struct Other;\nimpl Other {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
+  assert.deepEqual(names(await run({ operation: 'callers', symbol })), [symbol.name]);
+});
+
+test('imported-by resolves nearby relative modules before unrelated same-name paths fill the sample', async t => {
+  const { run, root } = await fixture(t);
+  await Promise.all(Array.from({ length: 75 }, (_, i) => writeFile(join(root, 'a' + i + '.ts'),
+    'import { different } from "./elsewhere/defs";\nexport const unrelated' + i + ' = different;\n')));
+  const result = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  assert.deepEqual(result.files.map(f => f.path).sort(), ['src/defs.ts', 'src/use.ts']);
+});
+
+test('callers and importers beyond the old 64-file sample stay in one fresh roster', async t => {
+  const { root, run } = await fixture(t);
+  await mkdir(join(root, 'callers'));
+  await Promise.all([
+    ...Array.from({ length: 80 }, (_, i) => writeFile(join(root, 'src', 'b' + i + '.ts'),
+      'export function spacer' + i + '() {}\n')),
+    ...Array.from({ length: 90 }, (_, i) => writeFile(join(root, 'callers', 'c' + i + '.ts'),
+      'import { greet } from "../src/defs";\nexport function c' + i + '() { greet(); }\n')),
+    writeFile(join(root, 'callers', 'zz.test.ts'),
+      'import { greet } from "../src/defs";\nexport function lateTest() { greet(); }\n'),
+  ]);
+  // Unrelated context keeps the original sample size.
+  const unrelated = await run({ operation: 'symbols', filePath: 'lib.rs' });
+  assert.equal(unrelated.stats.files, 64);
+
+  const importers = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit: 200 });
+  const paths = importers.files.map(file => file.path);
+  assert.equal(paths.filter(path => path.startsWith('callers/')).length, 91);
+  assert.ok(paths.includes('src/use.ts'));
+  assert.equal(importers.coverage.state, 'partial');
+  assert.ok(importers.coverage.filesSkipped > 0);
+  assert.equal(importers.coverage.limitations.some(text => text.includes('matching the query were not analyzed')), false);
+
+  const callers = await run({ operation: 'callers', symbol, limit: 200 });
+  assert.equal(callers.stats.files, 93);
+  assert.ok(names(callers).length > 64);
+  const tests = await run({ operation: 'tests', symbol });
+  assert.ok(groupNames(tests, 'tests').includes('lateTest'));
+
+  const late = 'callers/c89.ts';
+  await writeFile(join(root, late), 'export function c89() {}\n');
+  const stale = await run({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.deepEqual(stale.index.changedPaths, [late]);
+  const next = await run({ operation: 'callers', symbol, limit: 200 });
+  assert.equal(next.index.generation, tests.index.generation + 1);
+  assert.equal(names(next).includes('c89'), false);
+});
+
+test('large matching sources yield to the byte budget and the omission is reported', async t => {
+  const { root, run } = await fixture(t);
+  const padding = ('// ' + 'x'.repeat(76) + '\n').repeat(3000);
+  await Promise.all(['big', 'zfar', 'fill'].map(name => mkdir(join(root, name))));
+  await Promise.all([
+    ...Array.from({ length: 70 }, (_, i) => writeFile(join(root, 'fill', 'f' + i + '.ts'),
+      'export function filler' + i + '() {}\n')),
+    ...Array.from({ length: 5 }, (_, i) => writeFile(join(root, 'big', 'm' + i + '.ts'),
+      'import { greet } from "../src/defs";\nexport function big' + i + '() { greet(); }\n' + padding)),
+    writeFile(join(root, 'zfar', 'late.ts'), 'import { greet } from "../src/defs";\nexport function late() { greet(); }\n'),
+  ]);
+  const callers = await run({ operation: 'callers', symbol });
+  assert.ok(names(callers).includes('late'));
+  assert.ok(names(callers).includes('caller'));
+  const bigs = names(callers).filter(name => name.startsWith('big'));
+  assert.ok(bigs.length >= 1 && bigs.length < 5);
+  assert.equal(callers.coverage.state, 'partial');
+  const omission = callers.coverage.limitations.find(text => text.includes('matching the query were not analyzed'));
+  assert.match(omission, new RegExp('^' + (5 - bigs.length) + ' of 7 source files'));
+  const status = await run({ operation: 'status' });
+  assert.ok(status.coverage.limitations.includes(omission));
+  await writeFile(join(root, 'zfar', 'late.ts'), 'export function late() {}\n');
+  const stale = await run({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.ok(stale.coverage.limitations.includes(omission));
+});
+
+test('large checkout discovery reports its scope and keeps explicit untracked endpoints outside it', async t => {
+  const { root, run, git } = await fixture(t);
+  // Populate only the Git index, like a checkout with an absent vendor tree.
+  const blob = git('-C', root, 'hash-object', '-w', symbol.filePath).toString().trim();
+  execFileSync('git', ['-C', root, 'update-index', '--index-info'], {
+    input: Array.from({ length: 4200 }, (_, i) => `100644 ${blob}\tvendor/file${i}.ts\n`).join(''),
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  await mkdir(join(root, 'client'));
+  await writeFile(join(root, 'client/remote.ts'),
+    'import { greet } from "../src/defs";\nexport function outside() { greet(); }\n');
+  const callers = await run({ operation: 'callers', symbol });
+  assert.equal(callers.coverage.state, 'partial');
+  assert.ok(callers.coverage.limitations.some(text => text.includes('src/')));
+  assert.deepEqual(names(callers), ['greet', 'caller']);
+  const path = await run({ operation: 'path', from: { name: 'outside', filePath: 'client/remote.ts' }, to: symbol });
+  assert.equal(path.pathSearch.found, true);
+  assert.deepEqual(names(path), ['outside', 'greet']);
+  await writeFile(join(root, symbol.filePath), 'export function replacement() {}\n');
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [symbol.filePath]);
+});
+
+test('redacted lines cannot supply declarations or shift verified call sites on later lines', async t => {
+  const { root, run } = await fixture(t);
+  const filePath = 'src/partially-redacted.ts';
+  const credential = ['sk', '-test-', '1234567890abcdef'].join('');
+  const call = 'export function invoke() { const label = "😀"; return lookup(); }';
+  const source = [
+    'export function lookup() { return 1; }',
+    'export const deploymentKey = "' + credential + '";',
+    call,
+    '',
+  ].join('\n');
+  await writeFile(join(root, filePath), source);
+  const outline = await run({ operation: 'symbols', filePath });
+  assert.deepEqual(names(outline), ['lookup', 'invoke']);
+  assert.equal(outline.coverage.state, 'partial');
+  assert.deepEqual(outline.sourceDigests, [{ path: filePath, verified: true,
+    digest: createHash('sha256').update(source).digest('hex') }]);
+  const calls = await run({ operation: 'callers', symbol: { name: 'lookup', filePath } });
+  assert.deepEqual(names(calls), ['lookup', 'invoke']);
+  assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column, edge.referenceName]),
+    [[3, call.indexOf('lookup()'), 'lookup']]);
+  const refs = await run({ operation: 'references', symbol: { name: 'lookup', filePath } });
+  assert.deepEqual(refs.edges.map(edge => edge.kind), ['calls']);
+  assert.deepEqual(names(refs), ['lookup', 'invoke']);
+  assert.ok(!JSON.stringify([outline, calls, refs]).includes(credential));
+});
+
+test('world review checks private declarations across files before display limits and rechecks Git-visible text', async t => {
+  const { root, reader } = await fixture(t);
+  const environmentId = 'world-review';
+  const request = { paths: ['src'], environmentId, head: null,
+    checkoutId: createHash('sha256').update(JSON.stringify([environmentId, root])).digest('hex') };
+  const read = async (change = {}) => Schema.decodeUnknownSync(RepositoryGraph)(
+    await reader.query(null, { worldGraph: { ...request, ...change } }));
+  const padding = Array.from({ length: 220 }, (_, i) => `export function public${i}() { public${(i + 1) % 220}(); }`).join('\n');
+  await writeFile(join(root, 'src/a.ts'), padding + '\nfunction lateHelper() {}\nfunction externallyMentioned() {}\n');
+  await writeFile(join(root, 'src/b.ts'), 'function active() {}\nactive();\nfunction reviewMe() {}\n');
+  await writeFile(join(root, 'unrelated.ts'), 'function unrelated() {}\n');
+  await writeFile(join(root, 'notes.txt'), 'externallyMentioned');
+  const ordinary = await read();
+  assert.equal(ordinary.unused, undefined);
+  const graph = await read({ reviewUnused: true });
+  assert.equal(graph.coverage.truncated, true);
+  assert.equal(graph.generation, ordinary.generation);
+  const paths = new Map(ordinary.nodes.map(row => [row.id, row.path]));
+  const roads = ordinary.edges.filter(edge => paths.get(edge.source) !== paths.get(edge.target));
+  assert.ok(roads.length);
+  for (const road of roads) assert.ok(graph.edges.some(edge => edge.id === road.id));
+  assert.ok(Buffer.byteLength(JSON.stringify(graph)) <= 65_472);
+  assert.deepEqual(graph.unused.candidates.map(row => [row.path, row.name, row.startLine]).sort(), [
+    ['src/a.ts', 'lateHelper', 221], ['src/b.ts', 'reviewMe', 3],
+  ]);
+  const late = graph.unused.candidates.find(row => row.name === 'lateHelper');
+  assert.ok(!graph.nodes.some(row => row.id === late.id));
+  await writeFile(join(root, 'notes.txt'), 'externallyMentioned reviewMe lateHelper');
+  assert.deepEqual((await read({ reviewUnused: true })).unused.candidates, []);
+  assert.equal((await read({ head: '0'.repeat(40), reviewUnused: true })).unused, undefined);
+});

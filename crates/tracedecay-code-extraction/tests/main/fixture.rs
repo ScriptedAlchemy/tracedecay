@@ -572,6 +572,8 @@ fn test_fixture_cpp() {
             "~Rectangle",
             "area",
             "perimeter",
+            "push",
+            "size",
         ]
     );
     assert_eq!(
@@ -611,6 +613,10 @@ fn test_fixture_cpp() {
         ref_names(&result, EdgeKind::Calls),
         [
             "std::sqrt",
+            "data_.reserve",
+            "data_.size",
+            "data_.push_back",
+            "data_.size",
             "shape.name",
             "shape.area",
             "shape.perimeter",

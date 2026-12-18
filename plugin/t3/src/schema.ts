@@ -1,0 +1,196 @@
+import { GitRefName, IsoDateTime, OrchestrationV2TurnItemStatus, PositiveInt, PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
+import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
+import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import * as Schema from 'effect/Schema';
+import * as SchemaGetter from 'effect/SchemaGetter';
+import * as Tuple from 'effect/Tuple';
+import { ProviderChoice } from './generationModel.ts';
+import { Places, RepositoryGraph, Survey, graphInput, placesInput, surveyInput } from './core/survey.ts';
+
+export { Places, RepositoryGraph, Survey };
+
+const nullable = Schema.NullOr(Schema.String);
+const checkout = Schema.Struct({
+  id: Schema.String, name: Schema.String, branch: nullable,
+  digest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+});
+const workIdentity = { id: Schema.String, scope: Schema.String, key: Schema.String, title: nullable };
+const linkedWork = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('pr'), ...workIdentity,
+    linkKey: Schema.optionalKey(Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int })),
+    stack: Schema.optionalKey(Schema.Struct({
+      base: GitRefName, partial: Schema.Boolean,
+      layers: Schema.Array(Schema.Struct({ id: Schema.String, position: PositiveInt })),
+    })),
+    snapshot: Schema.NullOr(Schema.Struct({
+      state: PullRequestState, draft: Schema.Boolean, checks: Schema.NullOr(PullRequestChecksState),
+      review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
+      headBranch: Schema.optionalKey(GitRefName), baseBranch: Schema.optionalKey(GitRefName),
+      updatedAt: Schema.optionalKey(Schema.String), rebaseRequired: Schema.optionalKey(Schema.Boolean),
+      linesChanged: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    })) }),
+  Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
+]);
+// The server can trim the work list to fit the thread after projection.
+const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
+  decode: SchemaGetter.passthrough(),
+  encode: SchemaGetter.transform(work => {
+    const ids = new Set(work.filter(item => item.kind === 'pr').map(item => item.id));
+    return work.map(item => {
+      if (item.kind !== 'pr' || !item.stack) return item;
+      const layers = item.stack.layers.filter(layer => ids.has(layer.id));
+      if (layers.length === item.stack.layers.length) return item;
+      const snapshot = item.snapshot && { ...item.snapshot };
+      if (snapshot && snapshot.baseBranch !== item.stack.base) delete snapshot.baseBranch;
+      return { ...item, snapshot, stack: { ...item.stack, layers, partial: true } };
+    });
+  }),
+}));
+const actor = Schema.Struct({
+  childThreadId: Schema.optionalKey(Schema.String),
+  settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
+  historyIncomplete: Schema.optionalKey(Schema.Literal(true)),
+  files: Schema.optionalKey(Schema.Array(Schema.Struct({
+    id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
+    status: Schema.String, at: Schema.String, checkoutId: nullable,
+    previousPath: Schema.optionalKey(Schema.String),
+    revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
+    additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
+  }))),
+  tools: Schema.optionalKey(Schema.Array(Schema.Struct({
+    id: Schema.String, at: Schema.String,
+    kind: Schema.Literals(['command', 'test', 'file_search', 'web_search', 'message']),
+    status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']),
+    checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int),
+    fileAccess: Schema.optionalKey(Schema.Struct({
+      kind: Schema.Literals(['read', 'search']), paths: Schema.Array(Schema.String),
+    })),
+  }))),
+  checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(visibleWork),
+  id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,
+  link: Schema.Literals(['root', 'linked', 'missing_parent', 'cycle']),
+  status: nullable, startedAt: nullable, endedAt: nullable,
+});
+const operation = Schema.Struct({
+  childThreadId: Schema.optionalKey(Schema.String),
+  id: Schema.String, actorId: nullable, kind: Schema.String, label: Schema.String, status: Schema.String,
+});
+const request = Schema.Struct({
+  owner: Schema.Struct({
+    environmentId: Schema.String, projectId: Schema.String, threadId: Schema.String, requestId: Schema.String,
+  }),
+  implicated: Schema.NullOr(Schema.Struct({
+    actorId: Schema.String, precision: Schema.Literals(['exact', 'ancestor']),
+  })),
+  kind: Schema.String, reason: nullable,
+  response: Schema.Union([
+    Schema.Struct({ type: Schema.Literals(['live', 'message']) }),
+    Schema.Struct({ type: Schema.Literal('not_resumable'), reason: Schema.String }),
+  ]),
+});
+
+export const ThreadSummary = Schema.Struct({
+  type: Schema.Literal('thread'),
+  threadId: Schema.String,
+  revision: Schema.String,
+  watermark: Schema.optionalKey(Schema.Int),
+  actors: Schema.Array(actor),
+  operations: Schema.Array(operation),
+  compaction: Schema.optionalKey(Schema.Struct({
+    status: OrchestrationV2TurnItemStatus, updatedAt: IsoDateTime,
+  })),
+  requests: Schema.Array(request),
+  deliveries: Schema.optionalKey(Schema.Array(Schema.Struct({
+    messageId: Schema.String, senderThreadId: Schema.String, recipientThreadId: Schema.String, at: Schema.String,
+  }))),
+  gaps: Schema.Array(Schema.String),
+});
+export type ThreadSummary = typeof ThreadSummary.Type;
+
+const sequence = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequence });
+export type ReplayGap = typeof ReplayGap.Type;
+
+export const Checkpoint = Schema.Struct({
+  type: Schema.Literal('checkpoint'),
+  cache: Schema.String,
+  cursor: Schema.NullOr(Schema.String),
+  watermark: Schema.optionalKey(sequence),
+  lastReplayGap: Schema.optionalKey(ReplayGap),
+});
+
+export const identity = {
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v35', hostApiVersion: '1',
+} as const;
+
+export const generationModels = defineFeatureOperation({
+  localId: 'generation-models', version: '1', scope: 'thread', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Schema.Array(ProviderChoice),
+  error: Schema.Never,
+});
+
+export const openIssues = defineFeatureOperation({
+  localId: 'open-issues', version: '1', scope: 'project', access: 'read',
+  input: Schema.Struct({}),
+  output: Schema.Struct({
+    observedAt: Schema.String, partial: Schema.Boolean,
+    issues: Schema.Array(Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity, stateName: Schema.String })),
+  }),
+  error: FeatureProjectStorageError,
+});
+
+export const readSquad = defineFeatureOperation({
+  localId: 'squad', version: '1', scope: 'project', access: 'read',
+  input: Schema.Struct({
+    cursor: Schema.optionalKey(FeatureProjectStorageCursor),
+    knownRevision: Schema.optionalKey(Schema.Int),
+    countActors: Schema.optionalKey(Schema.Boolean),
+  }),
+  output: Schema.Struct({
+    revision: Schema.Int,
+    state: Schema.Literals(['ready', 'updating', 'unchanged', 'retrying']),
+    threads: Schema.Array(ThreadSummary),
+    lastReplayGap: Schema.optionalKey(ReplayGap),
+    actorCount: Schema.optionalKey(Schema.Int),
+    next: Schema.NullOr(FeatureProjectStorageCursor),
+  }),
+  error: FeatureProjectStorageError,
+});
+
+const survey = {
+  version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
+} as const;
+const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}$/));
+const projectSelection = Schema.fieldsAssign({ repository: Schema.optionalKey(projectRepositoryId) });
+export const projectRepositories = defineFeatureOperation({
+  localId: 'project-repositories', version: '1', scope: 'project', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Schema.Struct({
+    repositories: Schema.Array(Schema.Struct({ id: projectRepositoryId, name: Schema.String.check(Schema.isMaxLength(96)) }))
+      .check(Schema.isMaxLength(129)),
+  }),
+  error: FeatureProjectStorageError,
+});
+
+const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(Schema.String.check(Schema.isBetweenLength(1, 512))) });
+export const projectSurvey = defineFeatureOperation({ ...survey, input: projectSelection(surveyInput), localId: 'project-map', scope: 'project' });
+export const threadSurvey = defineFeatureOperation({
+  ...survey, input: selectable(surveyInput), localId: 'checkout-map', scope: 'thread',
+});
+
+const graph = {
+  version: '1', access: 'read', input: graphInput, output: RepositoryGraph, error: FeatureProjectStorageError,
+} as const;
+export const projectGraph = defineFeatureOperation({ ...graph, input: projectSelection(graphInput), localId: 'project-graph', scope: 'project' });
+export const threadGraph = defineFeatureOperation({
+  ...graph, input: selectable(graphInput), localId: 'checkout-graph', scope: 'thread',
+});
+
+const places = {
+  version: '2', access: 'read', input: placesInput, output: Places, error: FeatureProjectStorageError,
+} as const;
+export const projectPlaces = defineFeatureOperation({ ...places, input: placesInput.mapMembers(Tuple.map(projectSelection)), localId: 'project-places', scope: 'project' });
+export const threadPlaces = defineFeatureOperation({
+  ...places, input: placesInput.mapMembers(Tuple.map(selectable)), localId: 'checkout-places', scope: 'thread',
+});

@@ -1,0 +1,8 @@
+import * as Schema from 'effect/Schema';
+
+export const relativePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(360),
+  Schema.makeFilter(value => !/[\\:\x00-\x1f]/.test(value) && value.split('/').every(
+    part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')));
+
+const encoder = new TextEncoder();
+export const codePath = relativePath.check(Schema.makeFilter(value => encoder.encode(value).length <= 360));

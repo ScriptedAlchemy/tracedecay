@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createReader } from '../engine.mjs';
+import { nativeAddon } from './engineResources.mjs';
+
+const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+const definition = 'export function greet() { return 1; }\n';
+const caller = 'import { greet } from "./defs";\nexport function caller() { return greet(); }\n';
+const symbol = { name: 'greet', filePath: 'defs.ts' };
+const names = value => value.nodes.map(node => node.name);
+const digest = source => createHash('sha256').update(source).digest('hex');
+
+async function fixture(t, sources) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-native-selector-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', root], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  const write = (path, source) => writeFile(join(root, path), source);
+  await Promise.all(Object.entries(sources).map(([path, source]) => write(path, source)));
+  const reader = createReader({ projectId: 'selector-fixture', workspaceRoot: root }, nativeAddon);
+  t.after(() => reader.close());
+  return { root, write, run: projectCode => reader.query(null, { projectCode }) };
+}
+
+test('warm selectors return bounded native rows and rebuild after an equal-length caller edit', async t => {
+  const files = { 'defs.ts': definition, 'use.ts': caller };
+  for (let i = 2; i < 64; i++) {
+    files['other' + i + '.ts'] = Array.from({ length: 8 }, (_, j) =>
+      'export function unrelated' + i + '_' + j + '() { return ' + j + '; }\n').join('');
+  }
+  const calls = { operation: 'callers', symbol, limit: 2 };
+  const outline = { operation: 'symbols', filePath: symbol.filePath };
+  const { root, run, write } = await fixture(t, files);
+  const sourcePath = join(root, 'use.ts');
+  await utimes(sourcePath, 1_700_000_000, 1_700_000_000);
+  const { mtime } = await stat(sourcePath);
+  const { selectProjectCodeV1 } = CodeEngine.prototype;
+  const transfers = [];
+  const select = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const value = await selectProjectCodeV1.apply(this, args);
+    const { files, symbols, relations, unresolved } = value;
+    transfers.push([files.length, symbols.length, relations.length, unresolved.length]);
+    return value;
+  });
+  const index = t.mock.method(CodeEngine.prototype, 'index');
+  const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
+  const census = t.mock.method(CodeEngine.prototype, 'facts');
+  const cold = await run(calls);
+  assert.deepEqual(names(cold), ['greet', 'caller']);
+  assert.equal(cold.coverage.filesIndexed, 64);
+  assert.equal(cold.coverage.state, 'partial');
+  assert.equal(cold.edges.length, 1);
+  assert.equal(cold.edges[0].column, 'export function caller() { return '.length);
+  assert.equal(cold.stats.nodes, 498);
+  assert.deepEqual(cold.sourceDigests.map(row => row.digest), [digest(definition), digest(caller)]);
+  assert.equal(cold.coverage.resultLimitReached, false);
+
+  for (let repeat = 0; repeat < 5; repeat++) {
+    assert.deepEqual(await run(calls), cold);
+    const symbols = await run(outline);
+    assert.deepEqual(names(symbols), ['greet']);
+    assert.equal(symbols.index.generation, cold.index.generation);
+    assert.deepEqual(symbols.stats, cold.stats);
+  }
+  assert.equal((await run({ operation: 'status' })).index.generation, cold.index.generation);
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(census.mock.callCount(), 0);
+  assert.equal(select.mock.callCount(), 11);
+  assert.deepEqual(transfers, [[2, 2, 1, 0],
+    ...Array.from({ length: 5 }, () => [[2, 2, 1, 0], [1, 1, 0, 0]]).flat()]);
+
+  const edit = caller.replace('greet();', '    42 ;');
+  assert.equal(Buffer.byteLength(edit), Buffer.byteLength(caller));
+  await write('use.ts', edit);
+  await utimes(sourcePath, mtime, mtime);
+  assert.equal((await stat(sourcePath)).mtimeMs, mtime.getTime());
+  const stale = await run({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.deepEqual(stale.index.changedPaths, ['use.ts']);
+  assert.equal(index.mock.callCount(), 1);
+  const changed = await run(calls);
+  assert.deepEqual(names(changed), ['greet']);
+  assert.equal(changed.edges.length, 0);
+  assert.equal(changed.index.generation, cold.index.generation + 1);
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(update.mock.callCount(), 1);
+  const [changedFiles, retainedFiles] = update.mock.calls[0].arguments;
+  assert.deepEqual(changedFiles.map(({ path, source }) => [path, source]), [['use.ts', edit]]);
+  assert.equal(retainedFiles.length, 63);
+  assert.ok(retainedFiles.every(row => !('source' in row)));
+  assert.deepEqual(transfers.at(-1), [1, 1, 0, 0]);
+  assert.equal(census.mock.callCount(), 0);
+});
+
+test('a saved edit to an unselected file invalidates a warm response before publication', async t => {
+  const { root, run, write } = await fixture(t, {
+    'defs.ts': definition, 'use.ts': caller, 'quiet.ts': 'export function idle() {}',
+  });
+  const quiet = join(root, 'quiet.ts');
+  await utimes(quiet, 1_700_000_000, 1_700_000_000);
+  const query = { operation: 'callers', symbol };
+  const baseline = await run(query);
+  const { selectProjectCodeV1 } = CodeEngine.prototype;
+  t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const result = await selectProjectCodeV1.apply(this, args);
+    await write('quiet.ts', 'export function live() {}');
+    await utimes(quiet, 1_700_000_000, 1_700_000_000);
+    return result;
+  }, { times: 1 });
+  assert.deepEqual(await run(query), { state: 'unavailable' });
+  const next = await run(query);
+  assert.deepEqual(next.edges, baseline.edges);
+  assert.equal(next.index.generation, baseline.index.generation + 1);
+});
+
+test('cold and edited status reads transfer only the native census and still verify their sources', async t => {
+  const { run, write } = await fixture(t, { 'defs.ts': definition, 'use.ts': caller });
+  const { selectProjectCodeV1 } = CodeEngine.prototype;
+  const transfers = [];
+  let editDuringRead = false;
+  t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const value = await selectProjectCodeV1.apply(this, args);
+    transfers.push([args[0], value.files.length, value.symbols.length, value.relations.length, value.unresolved.length]);
+    if (editDuringRead) {
+      editDuringRead = false;
+      await write('defs.ts', definition.replace('return 1', 'return 2'));
+    }
+    return value;
+  });
+  const facts = t.mock.method(CodeEngine.prototype, 'facts', () => {
+    throw new Error('Status cannot transfer the full graph');
+  });
+  const query = { operation: 'status' };
+  const initial = await run(query);
+  assert.equal(initial.stats.nodes, 2);
+  assert.equal(initial.stats.edges, 1);
+  assert.equal(initial.stats.files, 2);
+  assert.deepEqual(await run(query), initial);
+  assert.deepEqual(transfers, [['status', 0, 0, 0, 0]]);
+  await write('use.ts', caller.replace('greet();', '    42 ;'));
+  const edited = await run(query);
+  assert.equal(edited.index.generation, initial.index.generation + 1);
+  assert.equal(edited.stats.edges, 0);
+  assert.deepEqual(transfers.at(-1), ['status', 0, 0, 0, 0]);
+  await write('use.ts', caller);
+  editDuringRead = true;
+  assert.deepEqual(await run(query), { state: 'unavailable' });
+  const verified = await run(query);
+  assert.equal(verified.stats.edges, 1);
+  assert.equal(verified.index.generation, edited.index.generation + 2);
+  assert.ok(transfers.every(([, ...sizes]) => sizes.every(size => size === 0)));
+  assert.equal(facts.mock.callCount(), 0);
+});
+
+test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {
+  const zebra = 'export function zebra() { return 2; }\n';
+  const files = { 'aa.ts': definition, 'zz.ts': zebra };
+  for (let i = 0; i < 63; i++) files[`other${i}.ts`] = `export function idle${i}() {}\n`;
+  const { root, run } = await fixture(t, files);
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture',
+    '-c', 'user.email=fixture@example.test', ...args], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    encoding: 'utf8',
+  });
+  git('add', '-A');
+  git('commit', '-qm', 'query selection');
+  const head = git('rev-parse', 'HEAD').trim();
+  const index = t.mock.method(CodeEngine.prototype, 'index');
+  const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
+  const facts = t.mock.method(CodeEngine.prototype, 'facts');
+  const outline = name => run({ operation: 'symbols', name });
+
+  const first = await outline('greet');
+  assert.deepEqual(names(first), ['greet']);
+  assert.equal(first.index.headCommit, head);
+  assert.equal(first.coverage.filesIndexed, 64);
+  assert.equal(first.coverage.filesSkipped, 1);
+  assert.equal(first.coverage.state, 'partial');
+  assert.equal(first.sourceDigests[0].digest, digest(definition));
+  assert.ok(!index.mock.calls[0].arguments[0].some(row => row.path === 'zz.ts'));
+
+  const second = await outline('zebra');
+  assert.deepEqual(names(second), ['zebra']);
+  assert.equal(second.index.headCommit, head);
+  assert.equal(second.index.generation, first.index.generation + 1);
+  assert.equal(second.sourceDigests[0].digest, digest(zebra));
+  assert.deepEqual(await outline('zebra'), second);
+  const [added, shared, indexedHead] = update.mock.calls[0].arguments;
+  assert.deepEqual(added.map(({ path, source }) => [path, source]), [['zz.ts', zebra]]);
+  assert.equal(shared.length, 63);
+  assert.ok(shared.every(row => !('source' in row)));
+  assert.equal(indexedHead, head);
+
+  const again = await outline('greet');
+  assert.deepEqual(names(again), ['greet']);
+  assert.equal(again.index.headCommit, head);
+  assert.equal(again.index.generation, second.index.generation + 1);
+  assert.equal(update.mock.calls[1].arguments[0].length, 1);
+  assert.equal(update.mock.calls[1].arguments[1].length, 63);
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(update.mock.callCount(), 2);
+  assert.equal(facts.mock.callCount(), 0);
+});
+
+test('native callers preserve ambiguity, depth, repeated edges and result caps', async t => {
+  const { run } = await fixture(t, {
+    'defs.ts': definition,
+    'Zoo.ts': '\nexport function greet() {}\n',
+    'apple.ts': 'export function greet() {}\n',
+    'use.ts': 'import { greet } from "./defs";\n' +
+      'export function caller() { greet(); greet(); unknown(); }\n' +
+      'export function upstream() { caller(); }\n',
+  });
+  const ambiguous = await run({ operation: 'callers', symbol: { name: 'greet' }, limit: 1 });
+  assert.equal(ambiguous.selection.state, 'ambiguous');
+  const expected = ['defs.ts', 'Zoo.ts', 'apple.ts'].sort((a, b) => a.localeCompare(b));
+  assert.deepEqual(ambiguous.selection.candidates.map(node => node.path), expected.slice(0, 1));
+  assert.deepEqual(ambiguous.nodes, []);
+  assert.deepEqual(ambiguous.edges, []);
+  assert.equal(ambiguous.coverage.resultLimitReached, true);
+  const all = await run({ operation: 'symbols', name: 'greet' });
+  assert.deepEqual(all.nodes.map(node => node.path), expected);
+  assert.equal((await run({ operation: 'callers', symbol: { ...symbol, line: 2 } })).selection.state, 'not-found');
+
+  const direct = await run({ operation: 'callers', symbol, depth: 1 });
+  assert.deepEqual(names(direct), ['greet', 'caller']);
+  assert.equal(direct.edges.length, 2);
+  assert.deepEqual(direct.unresolvedReferences.map(row => row.name), ['unknown']);
+  const transitive = await run({ operation: 'callers', symbol, depth: 2 });
+  assert.deepEqual(names(transitive), ['greet', 'caller', 'upstream']);
+  assert.equal(transitive.edges.length, 3);
+
+  const limited = await run({ operation: 'callers', symbol, depth: 2, limit: 2 });
+  assert.deepEqual(names(limited), ['greet', 'caller']);
+  assert.deepEqual(limited.edges, direct.edges);
+  assert.equal(limited.coverage.resultLimitReached, true);
+});
+
+test('lineage proves unique complete lines against the native declaration without changing navigation', async t => {
+  const lines = ['// é\r\n', 'export function load() {\r\n', '  return 1;\r\n', '}\r\n', '// é\r\n', '// end'];
+  const content = lines.join('');
+  const { root, write } = await fixture(t, { 'sample.ts': content });
+  const reader = createReader({ projectId: 'proof', workspaceRoot: root }, nativeAddon);
+  t.after(() => reader.close());
+  const navigation = () => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'sample.ts' } });
+  const before = await navigation();
+  const prove = (filePath, postimages, symbol = 'load') => reader.query(null, { codeLineage: { filePath, postimages, symbol } });
+  const line = (startLine, value, lineCount = 1) => ({ startLine, lineCount, digest: digest(value) });
+  const requests = [line(1, lines[0]), line(2, lines.slice(1, 4).join(''), 3), line(5, lines[4]),
+    line(6, lines[5]), line(7, ''), line(1, '// é\n'), line(4, lines[2])];
+  const proof = await prove('sample.ts', requests);
+  assert.equal(proof.digest, digest(content));
+  assert.equal(proof.symbolsComplete, true);
+  assert.deepEqual(proof.symbols.map(s => [s.name, s.startLine, s.endLine]), [['load', 2, 4]]);
+  assert.deepEqual(proof.postimages, ['ambiguous', 'matched', 'ambiguous', 'matched', 'historical', 'historical', 'historical']);
+  assert.deepEqual((await prove('sample.ts', [], 'missing')).symbols, []);
+  assert.deepEqual(await navigation(), before);
+  assert.equal((await prove('../sample.ts', [])).state, 'unavailable');
+  assert.equal((await prove('absent.ts', [])).state, 'missing');
+  assert.equal((await prove('sample.ts', Array(65).fill(requests[0]))).state, 'unavailable');
+  await write('sample.ts', content.replace('1', '2'));
+  assert.equal((await prove('sample.ts', requests)).postimages[1], 'historical');
+});

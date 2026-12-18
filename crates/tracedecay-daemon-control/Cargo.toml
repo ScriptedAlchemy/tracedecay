@@ -22,6 +22,7 @@ tracedecay-domain = { path = "../tracedecay-domain" }
 # Bazel graph is generated from the Linux resolution and cannot carry a
 # Windows-only member dependency.
 tracedecay-private-fs = { path = "../tracedecay-private-fs" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
 tracing.workspace = true
 

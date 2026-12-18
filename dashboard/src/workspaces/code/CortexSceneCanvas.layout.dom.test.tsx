@@ -76,7 +76,7 @@ afterEach(() => {
 
 function mockCanvas() {
   const context = new Proxy({}, { get: () => () => {}, set: () => true });
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+  vi.spyOn<{ getContext(type: string): RenderingContext | null }, 'getContext'>(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
     context as unknown as RenderingContext,
   );
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({

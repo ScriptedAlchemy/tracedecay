@@ -1,11 +1,13 @@
-import type { AnalyticsRecentHookV1 } from '../../contracts/generated.ts';
+import type { AnalyticsRecentHookV1, AnalyticsSubagentNodeV1 } from '../../contracts/generated.ts';
 import type { EvidenceGrade as EvidenceGradeKind } from '../../ui/EvidenceGrade.tsx';
-import type {
-  DelegationTopologyModel,
-  TopologyBundleMark,
-  TopologyMark,
-  TopologySessionMark,
+import {
+  markId,
+  type DelegationTopologyModel,
+  type TopologyBundleMark,
+  type TopologyMark,
+  type TopologySessionMark,
 } from './delegationTopology.ts';
+import { subagentLabel } from './subagentTree.ts';
 
 /**
  * What the Agents inspector is looking at, and what each of its sections may
@@ -25,11 +27,66 @@ export type InspectorSubject =
   | { readonly kind: 'bundle'; readonly mark: TopologyBundleMark; readonly mode: 'inspecting' }
   | { readonly kind: 'none'; readonly detail: string };
 
+export function retainFoldedSelection(
+  model: DelegationTopologyModel,
+  nodes: readonly AnalyticsSubagentNodeV1[],
+  selected: AnalyticsSubagentNodeV1,
+): DelegationTopologyModel {
+  const id = markId(selected);
+  if (model.marks.some((mark) => mark.id === id)) return model;
+
+  const linkedTo = (child: AnalyticsSubagentNodeV1, parent: AnalyticsSubagentNodeV1) =>
+    child.link === 'linked' && child.provider === parent.provider && child.parent_session_id === parent.session_id;
+  const parent = nodes.find((node) => linkedTo(selected, node));
+  const children = nodes.filter((node) => linkedTo(node, selected));
+  const drawn = new Set(model.marks.map((mark) => mark.id));
+  const parentId = parent === undefined ? null : markId(parent);
+  const retained = [
+    ...(parent === undefined ? [] : [retainedMark(parent, null)]),
+    retainedMark(selected, parentId, children.length),
+    ...children.map((child) => retainedMark(child, id)),
+  ];
+  return {
+    ...model,
+    marks: [...model.marks, ...retained.filter((mark) => !drawn.has(mark.id))],
+    edges: [
+      ...model.edges,
+      ...children.map((child) => ({
+        id: JSON.stringify([id, markId(child)]),
+        from: id,
+        to: markId(child),
+        kind: 'delegation' as const,
+        toolUseId: child.parent_tool_use_id,
+      })),
+    ],
+  };
+}
+
+function retainedMark(
+  node: AnalyticsSubagentNodeV1,
+  parentId: string | null,
+  drawnChildren = 0,
+): TopologySessionMark {
+  return {
+    kind: 'session',
+    id: markId(node),
+    label: subagentLabel(node),
+    node,
+    generation: node.depth,
+    row: 0,
+    parentId,
+    drawnChildren,
+    foldedDescendants: 0,
+    depthOpened: false,
+    openedBundles: [],
+  };
+}
+
 export function resolveSubject(
   model: DelegationTopologyModel,
   inspectedId: string | null,
   selectedId: string | null,
-  defaultSessionId: string | null,
+  defaultId: string | null,
 ): InspectorSubject {
   const byId = new Map(model.marks.map((mark) => [mark.id, mark]));
   const inspected = inspectedId === null ? undefined : byId.get(inspectedId);
@@ -44,14 +101,8 @@ export function resolveSubject(
       detail: 'the selected session is folded out of the field; open its bundle or generation to inspect it',
     };
   }
-  const fallback =
-    defaultSessionId === null
-      ? undefined
-      : model.marks.find(
-          (mark): mark is TopologySessionMark =>
-            mark.kind === 'session' && mark.node.session_id === defaultSessionId,
-        );
-  if (fallback) return { kind: 'session', mark: fallback, mode: 'default' };
+  const fallback = defaultId === null ? undefined : byId.get(defaultId);
+  if (fallback?.kind === 'session') return { kind: 'session', mark: fallback, mode: 'default' };
   return {
     kind: 'none',
     detail:

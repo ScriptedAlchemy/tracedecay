@@ -1,0 +1,138 @@
+# Bramblewick world geometry
+
+Use these rules when changing the playable world. They describe the target
+behavior. Verify what the current build supports before reporting coverage.
+
+## Delegation
+
+Never assign visual work to a Seed model, including Doubao Seed. This covers
+design, layout, rendering code, animation, Blender assets, image capture and
+visual review. Check the resolved model before delegating, including aliases
+and fallbacks. Pass this rule to every subagent. Split mixed tasks first.
+Seed models may handle only the clearly nonvisual part.
+
+## Generate one connected world
+
+- Build one continuous landmass across the authorized registry. A project is
+  a region. Connect regions on foot without scene swaps. Give each checkout
+  a distinct address even when paths or branch names match. A multi-repository
+  project can have a non-Git root. Keep every surveyed address reachable with
+  no active agents, including files with no known edges.
+- Ownership anchors geography. A package or application forms a district, a
+  folder forms a street or courtyard, and one file gets one addressed building.
+  A large file can grow connected wings. Keep tests and generated files with
+  their owners. Civic landmarks provide access to services across the world.
+- Derive layout from the real hierarchy and verified module and symbol graph.
+  Use file counts to allocate land, directory depth to shape terraces and
+  bounded declaration counts to size buildings. Use verified relationships
+  to place connections and ports between owners. Coupling can suggest a move.
+  Only a confirmed move changes the address.
+  A filename alone cannot establish an entry point, generated file or role.
+- Keep the checkout and path stable across camera, page and detail changes.
+  Identify declarations in their revision and enclosing scope. Line numbers
+  locate source but shift during edits. Mark uncertain rename matches. Update
+  affected interiors and dependencies without reshuffling unrelated streets.
+- Stream nearby detail and group distant buildings. Zoom, search and travel
+  must resolve to the same addresses. Load more entries as the walker
+  approaches a survey boundary. Never recycle doors for unrelated files,
+  split projects into isolated islands or hard-code an example repository.
+
+## Project the same geometry at every scale
+
+- Derive overview, streets, collision, picking and guidance from one plan of
+  foundations, doorways, path segments, terrain heights and watercourses.
+  Project that plan through the camera. Matching labels alone is insufficient.
+  If three gates line a street, keep them in that order on the map. A bridge
+  must span the same channel and land on the same banks in both views.
+- Use the playable survey and graph adapters in
+  `dashboard/src/workspaces/agents/squad/village`. Check `useWorldMap` and
+  `worldMap` for admitted relations and `CoastalWalk` for mounted travel.
+  Resolve each endpoint to its deepest visible owner. Preserve direction,
+  relation kind, authority and exact endpoints when bundling links.
+  For example, an import from a file in one package to a second package
+  connects their ports. Removing that import removes its link. Keep both
+  buildings and pedestrian access unless their ownership also changed.
+- Draw walkable streets, stairs and bridges for access. Show static dependencies
+  as inspectable conduits. Show execution only from a selected recording.
+  Grade road wear by observed traversals. The current thresholds are rural
+  path (0–2), worn track (3–7), cobbled road (8–23) and busy avenue (24+).
+  Traffic does not establish a dependency or prove that code ran.
+  Keep unresolved references at their verified source, with no invented target.
+  Show partial coverage and withhold stale directions. Distinguish unreachable
+  from selected roots, unobserved in a run and unanalyzed. Quiet streets
+  cannot establish that code is dead. Attach diagnostics to their source,
+  revision and assumptions.
+- Give each file a symbol directory. Generate rooms for supported declarations,
+  including nested and anonymous ones. Group operations into basic blocks with
+  input ports, branches, dispatch, loops, state access, suspension and exits
+  where analysis establishes them. Separate the definition from each invocation.
+  Show missing analysis or external source at the boundary. Never infer behavior
+  from a name or use a hand-built example as a generic interior.
+- Mark suggested moves and PR changes as previews. Leave
+  the actual building in place. A federation gateway represents the selected
+  host, artifact and exposure. A proposal ship represents a proposed change.
+
+## Show real work
+
+- The operator is a persistent character. Every other resident represents an
+  actual agent thread. Do not populate empty streets with shopkeepers or
+  simulated work. Replay real searches, edits, tests and subagent messages.
+  Preserve concurrent operations and their owners. Distinguish requests, attempts
+  and observed outcomes. Show pending approval, failure, completion, idle time
+  and stale evidence separately.
+- Anchor issues and requests to the work they concern. Keep the owning thread
+  distinct from where work happens. Use real PRs for boats. Size boats relative
+  to other open PRs using a documented measure and keep each vessel tied to
+  its PR. Aim for about ten vessel types. Show decay for stale branches,
+  worktrees and PRs when supported.
+- Put navigation and inspection in the world. Keep the view clear of permanent
+  dashboard panels. Retain accessible controls and text alternatives. Pan and
+  travel with the active T3 thread. Keep movement keys scoped to focused play.
+  Do not bind WASD or intercept typing in T3.
+
+## Build and prove the playable route
+
+- Aim for a hand-painted fantasy town with winding lanes, inland valleys,
+  terraced neighborhoods and a working harbor. Author and inspect reusable
+  assets in Blender. Adapt editable, licensed models. Record their source and
+  license. Do not use AI-generated meshes or a separate preview renderer as
+  the asset pipeline. Retire superseded tools when callers migrate. Place assets
+  in the shipped scene, with walkable cobbles, varied buildings, clear signs
+  and grounded vegetation. Check actual transformed meshes, including instances.
+- Check tread support, slopes, railings, camera clearance, doors and resident
+  spacing. Trace water from spring through falls and channel to the sea.
+  Sweep the full boat and rigging through the bridge and back. Check motion
+  and reduced motion. A still image cannot prove clearance or travel.
+  Use the focused checks in `village/worldmap.test.ts`, `village/coast.test.ts`,
+  `village/streetClearance.test.ts`, `village/harborContinuity.test.ts` and
+  `CoastalDistrict.dom.test.tsx` for the affected behavior.
+- Walk by default for people and agents. Animate intermediate positions and
+  turns. Allow manual interruption. Report blocked travel and retain position.
+  Jump only on explicit request. Arrival never opens a file or acts on a request
+  automatically. Return to the originating gate after inspection.
+- Test in the installed plugin with real repositories, including a large one.
+  Compare the overview and on-foot view at matching addresses. Walk from the
+  coast through nested inland streets to an arbitrary file and function, inspect
+  source, then return. Check keyboard and touch, thread changes and restoration.
+  With the graph card open on a phone, verify that Enter folder and Jump to
+  square each respond to a tap without blocking the other.
+  Exercise the agent controller with compact route results and optional
+  frames or short clips. For whole-world acceptance cover active projects and
+  replay real T3 Code, Rspack and Module Federation journeys. Report
+  coverage gaps and measure graph reads under concurrent agent activity.
+
+## Regression checks
+
+| Rule | Enforcement |
+| --- | --- |
+| A live checkout cannot fall back to an imported index after a pending, denied or failed read. | The indexed source in `CoastalWalk` alone enables import. `CoastalDistrict.dom.test.tsx` and `Symbols.dom.test.tsx` exercise the boundary. |
+| The village opens on foot in the navigation-enabled host. Preserve explicit source and resident returns. | `Village` owns the initial outing and current street. `Village.dom.test.tsx` and `installedProjectTravel.test.mjs` check arrival and departure. |
+| The overview frames the occupied plots. Nearby residents and street gates use the same Blender exports. | `streetKit.ts` owns the six roots per world. `world.dom.test.ts` checks the camera and lifetime. `coastalStreets.test.ts` probes both sides of the street and late loads. |
+| Keep the walker visible on the turn past the opposite sign. | `streetCamera` constrains the camera in the lane. `coastalStreets.test.ts` casts through the mounted signs and buildings over both turns. |
+| Show source labels only with their complete building. | `interiors` keeps the previous shell until the requested models arrive. `interiors.test.ts` checks delayed, cancelled and failed loads. |
+| Retry a failed street at its original address. Keep callback signs tied to their source IDs. | `useSurvey.refresh` retains the query. `CoastalDistrict.dom.test.tsx` and `fileHouse.test.ts` check recovery, labels and picking. |
+| Report imports separately from verified callers and tests. | The worker and impact schema carry explicit importer locations. `worldPlaces.test.mjs` checks the source and line. |
+| Prove playability in the installed host on working files. | Use the installed journey and travel checks for regressions. Record a separate live walk and compare source, scope and assets using the Blender guide. |
+| Carry an active game into the next authorized thread without keeping old actions. Keep the composer usable during travel. | T3 owns the opt-in `followActiveThread` session and revokes the old panel. `ProjectNavigation.browser.test.tsx` covers the transfer, closed panels and stale visits. `CoastalDistrict.dom.test.tsx` covers focus, cancellation and a newer destination. |
+| Find an observed file on its actual directory page. Reject changed checkout or revision evidence. | The worker's `locate` query uses the same ordering as manual paging. `survey.test.mjs` compares both routes. `threadTravel.test.ts` rejects foreign, ambiguous and stale destinations. |
+| Keep a single walker and an unobstructed camera between doors. Remove the old sign before the new thread loads. | `walkCourse` follows the manual routes. `coastalStreets.test.ts` checks sight lines against the shipped meshes. `coast.test.ts` sweeps both directions through the hillside gardens. `threadTravel.test.ts` covers separate resident doors and expiry of unused graphics. |

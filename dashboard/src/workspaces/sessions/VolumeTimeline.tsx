@@ -171,7 +171,7 @@ export function VolumeTimeline({
   onInspectBucket,
 }: VolumeTimelineProps): ReactNode {
   const controls = (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 max-md:w-full md:shrink-0">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <Segmented label="Bucket" options={BUCKET_OPTIONS} value={bucket} onChange={onBucketChange} />
       <span className="td-legend">dated buckets</span>
       <Segmented
@@ -190,9 +190,7 @@ export function VolumeTimeline({
     <Panel
       legend={TITLE}
       actions={controls}
-      // Six options do not fit beside the legend below `md`; the header wraps
-      // there instead of clipping the window controls off the edge.
-      headerClassName="max-md:h-auto max-md:flex-wrap max-md:gap-y-1 max-md:py-1"
+      headerClassName="h-auto flex-wrap gap-y-1 py-1"
       elevation="well"
       footer={footer}
     >
@@ -444,17 +442,12 @@ function VolumeField({
           })}
         </svg>
       </div>
-      <div aria-hidden className="relative ml-9 h-4">
-        {xLabelIndices(count, xLabelTarget(bucket)).map((index, position) => (
+      <div aria-hidden className="session-volume-axis relative ml-9 h-4">
+        {xLabelIndices(count, xLabelTarget(bucket)).map((index) => (
           <span
             key={index}
-            className={cn(
-              'td-value absolute top-0 -translate-x-1/2 whitespace-nowrap text-xs leading-none text-text-muted',
-              // Every other label yields below `md`, where the field is too
-              // narrow to hold them all; the exact-bucket table keeps every key.
-              position % 2 === 1 && 'max-md:hidden',
-            )}
-            style={{ left: `${((index + COLUMN_WIDTH / 2) / count) * 100}%` }}
+            className="td-value absolute top-0 -translate-x-1/2 whitespace-nowrap text-xs leading-none text-text-muted"
+            style={{ left: `clamp(6ch, ${((index + COLUMN_WIDTH / 2) / count) * 100}%, 100% - 6ch)` }}
           >
             {axisLabel(buckets[index]!.bucket, bucket)}
           </span>
@@ -487,47 +480,49 @@ function ExactBuckets({ buckets }: { buckets: readonly LcmTimelineBucketV1[] }) 
         Exact buckets ({buckets.length.toLocaleString()})
       </summary>
       {open ? (
-        <table className="w-full border-collapse text-left">
-          <thead>
-            <tr className="border-b border-edge-subtle">
-              <th scope="col" className="td-legend py-1 pr-2 font-normal">
-                bucket
-              </th>
-              <th scope="col" className="td-legend py-1 pr-2 text-right font-normal">
-                messages
-              </th>
-              <th scope="col" className="td-legend py-1 pr-2 text-right font-normal">
-                counted
-              </th>
-              <th scope="col" className="td-legend py-1 pr-2 text-right font-normal">
-                unknown
-              </th>
-              <th scope="col" className="td-legend py-1 font-normal">
-                tokens
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.bucket} data-bucket-row={row.bucket} className="border-b border-edge-subtle">
-                <td className="td-value py-0.5 pr-2 text-sm text-text-primary">{row.bucket}</td>
-                <td className="td-value py-0.5 pr-2 text-right text-sm" data-cell="numeric">
-                  {row.count.toLocaleString()}
-                </td>
-                <td className="td-value py-0.5 pr-2 text-right text-sm" data-cell="numeric">
-                  {row.known_message_count.toLocaleString()}
-                </td>
-                <td className="td-value py-0.5 pr-2 text-right text-sm" data-cell="numeric">
-                  {row.unknown_message_count.toLocaleString()}
-                </td>
-                <td className="td-value py-0.5 text-sm text-text-muted">
-                  {tokenCountLabel(row.token_count, row.token_count_provenance) ??
-                    'token count unavailable'}
-                </td>
+        <div role="region" tabIndex={0} aria-label="Exact bucket values" className="overflow-x-auto">
+          <table className="w-full min-w-[34rem] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-edge-subtle">
+                <th scope="col" className="td-legend py-1 pr-2 font-normal">
+                  bucket
+                </th>
+                <th scope="col" className="td-legend py-1 pr-2 text-right font-normal">
+                  messages
+                </th>
+                <th scope="col" className="td-legend py-1 pr-2 text-right font-normal">
+                  counted
+                </th>
+                <th scope="col" className="td-legend py-1 pr-2 text-right font-normal">
+                  unknown
+                </th>
+                <th scope="col" className="td-legend py-1 font-normal">
+                  tokens
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.bucket} data-bucket-row={row.bucket} className="border-b border-edge-subtle">
+                  <td className="td-value py-0.5 pr-2 text-sm text-text-primary">{row.bucket}</td>
+                  <td className="td-value py-0.5 pr-2 text-right text-sm" data-cell="numeric">
+                    {row.count.toLocaleString()}
+                  </td>
+                  <td className="td-value py-0.5 pr-2 text-right text-sm" data-cell="numeric">
+                    {row.known_message_count.toLocaleString()}
+                  </td>
+                  <td className="td-value py-0.5 pr-2 text-right text-sm" data-cell="numeric">
+                    {row.unknown_message_count.toLocaleString()}
+                  </td>
+                  <td className="td-value py-0.5 text-sm text-text-muted">
+                    {tokenCountLabel(row.token_count, row.token_count_provenance) ??
+                      'token count unavailable'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
     </details>
   );

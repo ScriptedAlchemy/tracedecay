@@ -1,0 +1,2074 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { OrchestrationV2TurnItemJson } from '@t3tools/contracts';
+import {
+  FeatureEvidenceError, FeatureEvidenceWorkspace, FeatureProjectEvidence,
+} from '@t3tools/plugin-api/feature-evidence';
+import {
+  FeatureProjectStorage, FeatureProjectStorageCommit, FeatureProjectStorageWriter,
+} from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
+import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+
+import { readThread } from '../src/evidence.ts';
+import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
+import { squadForProject } from '../src/projection.ts';
+import { worker } from '../src/release.ts';
+import { ThreadSummary } from '../src/schema.ts';
+import { featurePlugin, synchronize } from '../src/server.ts';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+
+const timestamp = '2026-12-11T00:00:00.000Z';
+const workspaceRoot = '/fixtures/secret-project-parent/trace';
+function appThread(id, fields = {}) {
+  return {
+    id, projectId: 'project', title: id, providerInstanceId: 'codex',
+    createdBy: 'user', creationSource: 'web', modelSelection: { instanceId: 'codex', model: 'gpt-6' },
+    runtimeMode: 'auto', interactionMode: 'default', branch: null, worktreePath: null,
+    activeProviderThreadId: null, forkedFrom: null, createdAt: timestamp, updatedAt: timestamp,
+    archivedAt: null, deletedAt: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    ...fields,
+  };
+}
+
+function prLink(number, fields = {}) {
+  return {
+    host: 'github.com', repository: 'Team/Repo', number,
+    url: 'https://github.com/Team/Repo/pull/' + number,
+    source: 'agent', linkedAt: timestamp, snapshot: null, stack: null, ...fields,
+  };
+}
+
+function legacyPr(number, fields = {}) {
+  return { projectId: 'project', repository: 'team/repo', number,
+    url: 'https://github.com/team/repo/pull/' + number, ...fields };
+}
+
+function issueLink(fields = {}) {
+  return {
+    tracker: 'linear', host: 'linear.app', scope: 'ENG', key: 'ENG-123', displayKey: 'ENG-123',
+    title: 'Improve discovery', projectId: 'project', url: 'https://linear.app/team/issue/ENG-123',
+    source: 'manual', linkedAt: timestamp, ...fields,
+  };
+}
+
+function subagentRecord(i, status, childThreadId = 'thread-' + i) {
+  return {
+    id: 'child-' + i, threadId: 'lead', runId: 'run', parentNodeId: 'root',
+    origin: 'provider_native', createdBy: 'agent', driver: 'codex', providerInstanceId: 'codex',
+    providerThreadId: null, childThreadId, nativeTaskRef: null,
+    prompt: 'Review', title: 'Review ' + i + ' ' + 'x'.repeat(105), model: null,
+    status, result: null, startedAt: timestamp,
+    completedAt: status === 'completed' ? timestamp : null, updatedAt: timestamp,
+  };
+}
+
+function executionNode(id, kind, parentNodeId) {
+  return {
+    id, kind, parentNodeId, rootNodeId: 'root', runId: 'run', threadId: 'lead',
+    status: parentNodeId ? 'running' : 'completed', countsForRun: false,
+    providerThreadId: null, providerTurnId: null, nativeItemRef: null,
+    runtimeRequestId: null, checkpointScopeId: null, startedAt: timestamp,
+    completedAt: parentNodeId ? null : timestamp,
+  };
+}
+
+const turnItemPayload = Schema.fromJsonString(OrchestrationV2TurnItemJson);
+const decodeTurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
+const encodeTurnItem = Schema.encodeSync(turnItemPayload);
+
+function fileItem(id, nodeId, details = {}) {
+  return decodeTurnItem({
+    id, threadId: 'lead', runId: 'run', nodeId, providerThreadId: null, providerTurnId: null,
+    nativeItemRef: null, parentItemId: null, ordinal: 1, status: 'completed', title: null,
+    startedAt: timestamp, completedAt: timestamp, updatedAt: timestamp,
+    type: 'file_change', fileName: 'src/index.ts', ...details,
+  });
+}
+
+function messageReceipt(id, threadId = 'lead', provenance = {}) {
+  return {
+    id, threadId, text: 'private-message-body',
+    message: { threadId, role: 'user', createdBy: 'agent', creationSource: 'mcp',
+      senderThreadId: 'reviewer', createdAt: timestamp, ...provenance },
+  };
+}
+
+function sourceFor(threadId, records = {}, archived = false, oversizedThread = false, options = {}) {
+  const scope = { environmentId: 'environment', projectId: 'project', threadId, ...options.scope };
+  const thread = records.thread?.find(row => row.id === threadId);
+  const recordsOf = kind => (records[kind] ?? []).filter(row => !row.threadId || row.threadId === threadId);
+  const json = (kind, row) => kind === 'turn-item' && row.updatedAt?._tag === 'Utc'
+    ? encodeTurnItem(row) : JSON.stringify(row);
+  const turnItems = recordsOf('turn-item');
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const changes = (options.checkoutChanges ?? options.changes ?? [
+    change('thread.created', threadId),
+    ...[...new Set(turnItems.map(row => row.runId))].filter(Boolean).map(id => change('run.created', id)),
+    ...turnItems.map(row => change('turn-item.updated', row.id)),
+  ]).map((row, index) => ({ sequence: index + 1, ...row }));
+  const watermark = changes.length;
+  return {
+    readWorkspace: Effect.succeed(Schema.decodeUnknownSync(FeatureEvidenceWorkspace)({
+      scope, revision: 'opaque', watermark, projectTitle: 'Trace', threadTitle: thread?.title ?? threadId,
+      workspaceRoot, cwd: thread?.worktreePath ?? workspaceRoot,
+      worktreePath: thread?.worktreePath ?? null, branch: thread?.branch ?? null,
+      projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
+    })),
+    query({ kind, revision, activeOnly, turnItemFilter, messageMetadata, cursor, limit }) {
+      assert.equal(revision, 'opaque');
+      options.queries?.push({ kind, turnItemFilter, messageMetadata, cursor, limit });
+      if (kind === 'thread') {
+        const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
+          : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
+        return Effect.succeed({ items, revision, watermark, nextCursor: null, completeness: 'complete' });
+      }
+      if (turnItemFilter === 'compactions' && options.compactionError)
+        return Effect.fail(new FeatureEvidenceError({ reason: options.compactionError }));
+      if (turnItemFilter === 'file-changes' && options.fileFilter === 'reject')
+        return Effect.fail(new FeatureEvidenceError({ reason: 'invalid-input' }));
+      if (turnItemFilter === 'finished-tools' && ['invalid-input', 'undeclared'].includes(options.finishedFilter))
+        return Effect.fail(new FeatureEvidenceError({ reason: options.finishedFilter }));
+      if (kind === 'message') {
+        assert.equal(messageMetadata, true);
+        if (['undeclared', 'invalid-input', 'stale'].includes(options.messageMetadata))
+          return Effect.fail(new FeatureEvidenceError({ reason: options.messageMetadata }));
+      }
+      const items = recordsOf(kind).filter((item) =>
+        (!activeOnly || ['pending', 'waiting', 'running', 'queued', 'preparing', 'starting', 'active'].includes(item.status) ||
+          (kind === 'provider-thread' && item.pendingBackgroundTasks?.length)) &&
+        (turnItemFilter !== 'compactions' || item.type === 'compaction') &&
+        (turnItemFilter !== 'active-tools' || ['pending','waiting','running'].includes(item.status)) &&
+        (turnItemFilter !== 'finished-tools' || options.finishedFilter === 'ignore' || (
+          ['command_execution', 'file_search', 'web_search', 'dynamic_tool'].includes(item.type) &&
+          ['completed', 'failed', 'cancelled', 'interrupted'].includes(item.status)
+        )) &&
+        (turnItemFilter !== 'file-changes' || options.fileFilter === 'ignore' || ['file_change', 'checkpoint'].includes(item.type)));
+      const offset = Number(cursor ?? 0);
+      const more = offset + limit < items.length;
+      const page = {
+        revision: kind === 'message' ? options.messageRevision?.(cursor) ?? revision
+          : turnItemFilter === 'finished-tools' ? options.finishedRevision ?? revision : revision,
+        watermark, completeness: more ? 'more' : 'complete',
+        items: items.slice(offset, offset + limit).map(row => ({
+          id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
+          ...(turnItemFilter === 'compactions' && { turnItemStatus: row.status, turnItemUpdatedAt: row.updatedAt }),
+          ...(kind === 'message' && options.messageMetadata !== 'ignore' && row.message && { message: row.message }),
+        })),
+        nextCursor: more ? String(offset + limit) : null,
+      };
+      return Effect.succeed(options.queryPage?.({ kind, turnItemFilter, cursor }, page) ?? page);
+    },
+    readChanges({ afterSequence, throughSequence, limit }) {
+      if (options.changesError) return Effect.fail(new FeatureEvidenceError({ reason: options.changesError }));
+      assert.equal(throughSequence, watermark);
+      const prunedThroughSequence = options.prunedThroughSequence ?? 0;
+      if (options.changes && afterSequence < prunedThroughSequence) return Effect.succeed({
+        items: [], nextSequence: afterSequence, throughSequence, prunedThroughSequence, completeness: 'resync-required',
+      });
+      const pending = changes.filter(row => row.sequence > afterSequence);
+      const page = {
+        items: pending.slice(0, limit), throughSequence, prunedThroughSequence,
+        nextSequence: pending.length > limit ? pending[limit - 1].sequence : throughSequence,
+        completeness: pending.length > limit ? 'more' : 'complete',
+      };
+      return Effect.succeed(options.checkoutPage?.(page) ?? page);
+    },
+    readRecord({ kind, id, revision, offset, limit }) {
+      assert.equal(revision, 'opaque');
+      assert.notEqual(kind, 'message', 'Squad reads metadata without hydrating message bodies');
+      options.reads?.push({ kind, id, offset, limit });
+      const record = recordsOf(kind).find((item) => item.id === id);
+      if (!record) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
+      const returned = options.replaceRecord?.(kind, record) ?? record;
+      const characters = [...json(kind, returned)];
+      const nextOffset = offset + limit < characters.length ? offset + limit : null;
+      return Effect.succeed({ json: characters.slice(offset, offset + limit).join(''),
+        revision: options.recordRevision?.(kind, id, offset) ?? revision, encoding: 'orchestration-v2-json',
+        characters: characters.length, nextOffset, completeness: nextOffset === null ? 'complete' : 'more' });
+    },
+    readLinkedPullRequest() { assert.fail('Squad should use only saved thread links'); },
+  };
+}
+
+test('attests the same checkout before and after its first file change', async () => {
+  const thread = appThread('lead', { worktreePath: workspaceRoot, branch: 'main' });
+  const records = {
+    thread: [thread],
+    node: [executionNode('root', 'root_turn', null), executionNode('search', 'tool_call', 'root')],
+    'turn-item': [fileItem('search', 'search', {
+      type: 'file_search', pattern: 'Reader', status: 'running', completedAt: null,
+    })],
+  };
+  const digest = 'a'.repeat(64);
+  const observe = async (state, readCheckoutIdentity) => {
+    const source = sourceFor(thread.id, state);
+    const summary = await Effect.runPromise(readThread({ ...source, readCheckoutIdentity }, thread.id));
+    return squadForProject('project', [summary], false).actors[0];
+  };
+  const attest = revision => {
+    assert.equal(revision, 'opaque');
+    return Effect.succeed({ digest, binding: 'b'.repeat(64) });
+  };
+
+  const before = await observe(records, attest);
+  const edited = {
+    ...records,
+    'turn-item': [...records['turn-item'], fileItem('edit', 'root', {
+      status: 'running', completedAt: null,
+      changes: [{ operation: 'update', path: 'src/index.ts' }],
+    })],
+  };
+  const after = await observe(edited, attest);
+  assert.equal(before.files, undefined);
+  assert.deepEqual(after.files.map(file => [file.kind, file.path, file.checkoutId]), [
+    ['file_change', 'src/index.ts', before.checkout.id],
+  ]);
+  assert.equal(before.checkout.digest, digest);
+  assert.deepEqual(after.checkout, before.checkout);
+
+  for (const reason of ['undeclared', 'unavailable']) {
+    const unavailable = await observe(records, () => Effect.fail(new FeatureEvidenceError({ reason })));
+    assert.equal(unavailable.checkout.digest, undefined);
+    assert.equal(unavailable.files, undefined);
+  }
+  await assert.rejects(observe(records, () => Effect.fail(new FeatureEvidenceError({ reason: 'stale' }))),
+    { reason: 'stale' });
+});
+
+test('retains an oversized thread and resolves overlapping calls through its completed turn', async () => {
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    node: [executionNode('root', 'root_turn', null), executionNode('a', 'tool_call', 'root'),
+      executionNode('b', 'tool_call', 'root')],
+    'runtime-request': [{
+      id: '0', nodeId: 'a', providerTurnId: null, nativeRequestRef: null, kind: 'command',
+      status: 'pending', responseCapability: { type: 'not_resumable', reason: 'Session ended' },
+      createdAt: timestamp, resolvedAt: null,
+    }],
+    'turn-item': [
+      { id: 'other', threadId: 'lead', runId: 'run', type: 'tool_call', reason: null, questions: null, prompt: ['unrelated'] },
+      { id: 'approval', threadId: 'lead', runId: 'run', type: 'approval_request', requestId: '0', reason: 'Needs permission' },
+    ],
+  }, false, true), 'lead'));
+  assert.equal(summary.actors.length, 1);
+  assert.equal(summary.actors[0].status, null);
+  assert.equal(summary.operations.length, 2);
+  assert.notEqual(summary.operations[0].id, summary.operations[1].id);
+  assert.ok(summary.operations.every((operation) => operation.actorId === summary.actors[0].id));
+  assert.equal(summary.requests[0].owner.threadId, 'lead');
+  assert.equal(summary.requests[0].owner.requestId, '0');
+  assert.equal(summary.requests[0].reason, 'Needs permission');
+  assert.equal(summary.requests[0].response.reason, 'Session ended');
+  assert.match(summary.gaps.join(' '), /oversized source record/);
+  assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
+});
+
+test('an archive before or during roster hydration withholds the project', async () => {
+  for (const [archiveAt, reason] of [[1, 'invalid-scope'], [2, 'stale']]) {
+    const source = sourceFor('lead', { thread: [appThread('lead')] });
+    let reads = 0;
+    const readWorkspace = source.readWorkspace.pipe(Effect.map(row => ({ ...row, projectArchived: ++reads >= archiveAt })));
+    await assert.rejects(Effect.runPromise(readThread({ ...source, readWorkspace }, 'lead')), { reason });
+  }
+});
+
+test('the roster withholds mismatched execution and request evidence', async () => {
+  const records = {
+    thread: [appThread('lead')],
+    subagent: [subagentRecord(1, 'running', null)],
+    node: [executionNode('root', 'root_turn', null), executionNode('call', 'tool_call', 'root')],
+    'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+    'turn-item': [fileItem('reason', 'root', { type: 'approval_request', requestId: 'approval',
+      requestKind: 'command', reason: 'Needs permission' })],
+  };
+  for (const [kind, change, check] of [
+    ['subagent', { threadId: 'other' }, summary => assert.equal(summary.actors.length, 1)],
+    ['node', { runId: 'other' }, summary => assert.ok(!summary.operations.some(row => row.kind === 'tool_call'))],
+    ['runtime-request', { id: 'other' }, summary => assert.deepEqual(summary.requests, [])],
+    ['turn-item', { threadId: 'other' }, summary => assert.equal(summary.requests[0].reason, null)],
+  ]) {
+    const source = sourceFor('lead', records, false, false, {
+      replaceRecord: (type, row) => type === kind ? { ...row, ...change } : row,
+    });
+    const summary = await Effect.runPromise(readThread(source, 'lead'));
+    check(summary);
+    assert.match(summary.gaps.join(' '), /source identity/);
+  }
+});
+
+test('a broken delegation continuation leaves a gap and preserves live work', async () => {
+  const source = sourceFor('lead', {
+    thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    subagent: [subagentRecord(1, 'running', null)],
+  }, false, false, { queryPage: ({ kind }, page) => kind === 'subagent' ? { ...page, completeness: 'more' } : page });
+  const result = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(result.actors.length, 2);
+  assert.match(result.gaps.join(' '), /continuation/);
+});
+
+test('overlapping delegation pages keep one actor and one operation per source', async () => {
+  const source = sourceFor('lead', {
+    thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    subagent: [subagentRecord(1, 'running', null), subagentRecord(2, 'running', null)],
+  }, false, false, {
+    queryPage: ({ kind, cursor }, page) => kind !== 'subagent' || cursor ? page :
+      { ...page, nextCursor: '1', completeness: 'more' },
+  });
+  const result = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(result.actors.length, 3);
+  assert.equal(result.operations.length, 2);
+});
+
+test('joining a delegate and child thread is independent of page order', async () => {
+  const [lead, child] = await Promise.all(['lead', 'child'].map((id) =>
+    Effect.runPromise(readThread(sourceFor(id), id))));
+  const parentId = lead.actors[0].id;
+  const delegate = { ...child.actors[0], parentId, name: 'Relay', link: 'linked', status: 'running' };
+  child.actors[0] = { ...child.actors[0], parentId, link: 'linked' };
+  lead.actors.push(delegate);
+  const partial = squadForProject('project', [lead], true);
+  assert.equal(partial.actors.find(a => a.id === parentId).threadId, 'lead');
+  assert.equal(partial.actors.find(a => a.id === delegate.id).threadId, undefined);
+  for (const pages of [[lead, child], [child, lead]]) {
+    const squad = squadForProject('project', pages, false);
+    assert.equal(squad.actors.length, 2);
+    assert.deepEqual(squad.actors.find((actor) => actor.id === delegate.id), { ...delegate, threadId: 'child' });
+  }
+});
+
+test('persisted turn-item files reach the exact actor through the Squads operation and project projection', async () => {
+  const store = workerStore();
+  const childPath = '/fixtures/private-worktree/child';
+  const later = '2026-12-11T01:00:00.000Z';
+  const thread = [appThread('lead'), appThread('child', { worktreePath: childPath,
+    lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' },
+  })];
+  const node = [
+    executionNode('root', 'root_turn', null),
+    { ...executionNode('edit', 'tool_call', 'root'), status: 'completed' },
+    executionNode('delegate-edit', 'tool_call', 'child-0'),
+    executionNode('missing-delegate', 'subagent', 'root'),
+    executionNode('ambiguous-edit', 'tool_call', 'missing-delegate'),
+    { ...executionNode('other-run', 'tool_call', 'root'), runId: 'other' },
+    { ...executionNode('other-root', 'tool_call', 'root'), rootNodeId: 'unknown-root' },
+    { ...executionNode('child-root', 'root_turn', null), rootNodeId: 'child-root', threadId: 'child', runId: null },
+    { ...executionNode('child-edit', 'tool_call', 'child-root'), rootNodeId: 'child-root', threadId: 'child', runId: null },
+  ];
+  const items = [
+    fileItem('first-id-is-later', 'root', { type: 'checkpoint', checkpointId: 'internal-checkpoint',
+      scopeId: 'internal-scope', completedAt: later, updatedAt: later, files: [
+        { path: 'src/index.ts', kind: 'modified', additions: 1, deletions: 0 },
+        { path: ' src with spaces.ts ', kind: 'modified', additions: 2, deletions: 0 },
+      ] }),
+    fileItem('second-id-is-earlier', 'edit', { updatedAt: later, additions: 32, deletions: 12, diffStr: 'private edit body', changes: [
+      { operation: 'update', path: workspaceRoot + '/src/./index.ts' },
+      { operation: 'update', path: './src/index.ts' },
+      { operation: 'update', path: 'src/renamed.ts', oldPath: 'src/old.ts' },
+      { operation: 'delete', path: 'src/deleted.ts' },
+      { operation: 'unknown command payload', path: 'docs/example.md' },
+      { operation: 'update', path: '../private-traversal' },
+      { operation: 'update', path: '/etc/private-absolute' },
+      { operation: 'update', path: workspaceRoot + '-other/private-sibling' },
+      { operation: 'update', path: 'file:///private-url' },
+      { operation: 'update', path: './file:///private-url' },
+      { operation: 'update', path: 'C:' + String.fromCharCode(92) + 'private-drive' },
+      { operation: 'update', path: 'src/private' + String.fromCharCode(92) + 'escape' },
+      { operation: 'update', path: 'src/private' + String.fromCharCode(1) + 'path' },
+    ] }),
+    fileItem('running', 'edit', { fileName: 'pending.ts', status: 'running', completedAt: null, updatedAt: later }),
+    fileItem('failed', 'edit', { fileName: 'failed.ts', status: 'failed' }),
+    fileItem('repeat-path', 'edit', { completedAt: later, updatedAt: later, additions: 18, deletions: 0 }),
+    fileItem('native-delegate', 'delegate-edit', { fileName: 'delegate.ts' }),
+    fileItem('unknown-delegate', 'ambiguous-edit', { fileName: 'never-lead.ts' }),
+    fileItem('no-node', null, { fileName: 'never-lead.ts' }),
+    fileItem('mismatched-run', 'other-run', { fileName: 'never-lead.ts' }),
+    fileItem('mismatched-root', 'other-root', { fileName: 'never-lead.ts' }),
+    fileItem('child-edit-record', 'child-edit', { threadId: 'child', runId: null, fileName: childPath + '/src/child.ts' }),
+    fileItem('placeholder', 'edit', { fileName: 'Write result',
+      nativeItemRef: { driver: 'claudeAgent', nativeId: 'internal-native-id', strength: 'strong' } }),
+    fileItem('command', 'edit', { type: 'command_execution', input: 'private command', output: 'x'.repeat(150000) }),
+  ];
+  await store.run(['lead', 'child'], undefined, {
+    records: { thread, node, subagent: [subagentRecord(0, 'completed', 'child')], 'turn-item': items },
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      assert.ok(threads.every(summary => summary.requests.length === 0));
+      for (const pages of [threads, [...threads].reverse()]) {
+        const { actors, coverage } = squadForProject('project', pages, false);
+        const lead = actors.find(actor => actor.id === '["thread","lead"]');
+        const child = actors.find(actor => actor.id === '["thread","child"]');
+        const completedEdits = lead.files.filter(file => file.kind === 'file_change' && file.status === 'completed');
+        const original = completedEdits.find(file => file.path === 'src/index.ts' && file.at === timestamp);
+        assert.deepEqual(original, {
+          id: original.id, kind: 'file_change', path: 'src/index.ts', status: 'completed',
+          at: timestamp, checkoutId: lead.checkout.id, action: 'update',
+        });
+        assert.match(original.id, /^[0-9a-f]{64}$/);
+        assert.equal(completedEdits.find(file => file.path === 'src/renamed.ts').previousPath, 'src/old.ts');
+        const repeat = completedEdits.find(file => file.path === 'src/index.ts' && file.at === later);
+        assert.deepEqual([repeat.additions, repeat.deletions], [18, 0]);
+        assert.equal(lead.files.find(file => file.kind === 'checkpoint' && file.path === 'src/index.ts').additions, 1);
+        assert.deepEqual(completedEdits.filter(file => file.id === original.id).map(file => [file.path, file.action]), [
+          ['docs/example.md', undefined], ['src/deleted.ts', 'delete'], ['src/index.ts', 'update'], ['src/renamed.ts', 'rename'],
+        ]);
+        assert.equal(completedEdits.filter(file => file.path === 'src/index.ts').length, 2);
+        assert.equal(lead.files.find(file => file.path === 'pending.ts').at, later);
+        assert.equal(lead.files.find(file => file.path === 'failed.ts').status, 'failed');
+        assert.deepEqual(lead.files.filter(file => file.kind === 'checkpoint').map(file => [file.path, file.action, file.at]), [
+          [' src with spaces.ts ', 'modified', later], ['src/index.ts', 'modified', later],
+        ]);
+        assert.deepEqual(lead.files.map(file => file.at), lead.files.map(file => file.at).sort());
+        assert.equal(child.parentId, lead.id);
+        assert.deepEqual(child.files.map(file => [file.path, file.checkoutId]).sort(), [
+          ['delegate.ts', null], ['src/child.ts', child.checkout.id],
+        ]);
+        assert.match(coverage.reasons.join(' '), /no known actor/);
+        assert.match(coverage.reasons.join(' '), /no safe workspace-relative path/);
+        assert.doesNotMatch(JSON.stringify(actors), /private|never-lead|internal-|Write result|"revision"/);
+        assert.equal(squadForProject('project', [...pages, ...pages], false).actors
+          .find(actor => actor.id === child.id).files.length, 2);
+      }
+    },
+  });
+});
+
+test('a host ignoring or rejecting the file filter leaves pending request details available', async () => {
+  const records = {
+    node: [executionNode('root', 'root_turn', null)],
+    'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+    'turn-item': [
+      fileItem('command', 'root', { type: 'command_execution', input: 'private command', output: 'x'.repeat(120000) }),
+      fileItem('request', 'root', { type: 'approval_request', requestId: 'approval', requestKind: 'command',
+        reason: 'Needs permission', prompt: 'y'.repeat(5000) }),
+      fileItem('edit', 'root'),
+    ],
+  };
+  for (const fileFilter of ['ignore', 'reject']) {
+    const reads = [];
+    const queries = [];
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+      fileFilter, finishedFilter: 'undeclared', reads, queries,
+    }), 'lead'));
+    assert.equal(summary.requests[0].reason, 'Needs permission');
+    assert.deepEqual(summary.actors[0].files?.map(item => item.path), fileFilter === 'ignore' ? ['src/index.ts'] : undefined);
+    assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === 'file-changes').length, 1);
+    assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === undefined).length, 1);
+    const command = reads.filter(read => read.id === 'command');
+    assert.equal(command.length, fileFilter === 'ignore' ? 2 : 1);
+    assert.ok(command.every(read => read.offset === 0 && read.limit === 2048));
+    assert.match(summary.gaps.join(' '), /file history/);
+  }
+});
+
+function workerStore() {
+  const records = new Map();
+  const commits = [];
+  const cursors = [];
+  const stop = new Error('worker idle');
+  const interrupted = new Error('publication interrupted');
+  const run = async (ids, failAt, options = {}) => {
+    const archived = new Set(options.archived ?? []);
+    const failures = options.failures ?? {};
+    const wakes = options.wakes ?? [];
+    const task = synchronize.pipe(
+      Effect.provideService(FeatureProjectWorker, {
+        project: { environmentId: 'environment', projectId: 'project' },
+        generation: 'generation', cache: { revision: 'workspace-' + worker.version },
+        worktrees: ({ afterThreadId, limit }) => {
+          const offset = afterThreadId === undefined ? 0 : ids.indexOf(afterThreadId) + 1;
+          const items = ids.slice(offset, offset + limit).map((threadId) => ({ threadId, archived: archived.has(threadId) }));
+          return Effect.succeed({ items, complete: offset + limit >= ids.length, nextThreadId: items.at(-1)?.threadId });
+        },
+      }),
+      Effect.provideService(FeatureProjectStorage, {
+        read: (_, key) => Effect.sync(() => ({
+          revision: commits.length, record: records.has(key) ? { value: records.get(key) } : null,
+        })),
+      }),
+      Effect.provideService(FeatureProjectStorageWriter, {
+        commit: (_, input) => Effect.suspend(() => {
+          if (commits.length === failAt) return Effect.fail(interrupted);
+          const commit = Schema.decodeUnknownSync(FeatureProjectStorageCommit)(input);
+          assert.equal(commit.expectedRevision, commits.length);
+          for (const change of commit.changes) {
+            if (change.type === 'clear') records.clear();
+            else if (change.type === 'delete') records.delete(change.key);
+            else records.set(change.key, change.value);
+          }
+          commits.push(commit);
+          return Effect.succeed({ revision: commits.length });
+        }),
+      }),
+      Effect.provideService(FeatureProjectEvidence, {
+        thread: (id) => Effect.succeed(options.threadSource
+          ? options.threadSource(id, archived.has(id))
+          : sourceFor(id, options.records ?? {}, archived.has(id), false, options.source)),
+        readChanges: Effect.fn('readChanges')(function* ({ cursor }) {
+          if (options.onWindow) yield* Effect.promise(() => options.onWindow(cursor));
+          cursors.push(cursor);
+          if (cursor === 'broken') yield* new FeatureEvidenceError({ reason: 'invalid-input' });
+          const failure = failures.readChanges?.shift();
+          if (failure) yield* new FeatureEvidenceError({ reason: failure });
+          if (options.window) return { watermark: 1, ...options.window(cursor) };
+          return {
+            watermark: 1,
+            cursor: 'checkpoint-1', completeness: cursor ? 'complete' : 'resync-required',
+            items: options.changes ?? [],
+          };
+        }),
+        awaitChange: () => Effect.gen(function* () {
+          if (options.onReady) yield* Effect.promise(options.onReady);
+          const next = wakes.shift();
+          if (next === undefined) return yield* Effect.fail(stop);
+          if (next) return yield* new FeatureEvidenceError({ reason: next });
+        }),
+      }),
+    );
+    const observed = await Effect.runPromise(Effect.flip(task));
+    assert.equal(observed, failAt === undefined ? stop : interrupted);
+  };
+  return { records, commits, cursors, run };
+}
+
+const checkpointOf = (store) => store.records.get('checkpoint');
+const threadKeys = (store) => [...store.records.keys()].filter((key) => key.startsWith('thread/')).sort();
+
+test('small refreshes publish a single checkpoint and an idle restart is a no-op', async () => {
+  const store = workerStore();
+  await store.run(['one', 'two']);
+  assert.equal(store.commits.length, 1);
+  assert.equal(store.records.size, 3);
+  await store.run(['one', 'two']);
+  assert.equal(store.commits.length, 1);
+  assert.deepEqual(store.cursors, [undefined, 'checkpoint-1']);
+  store.records.set('checkpoint', { ...store.records.get('checkpoint'), cursor: 'broken' });
+  await store.run(['two']);
+  assert.deepEqual(store.cursors.slice(-2), ['broken', undefined]);
+  assert.equal(store.records.has('thread/one'), false);
+});
+
+test('an empty project window advances only the checkpoint and resumes from its final cursor', async () => {
+  const store = workerStore();
+  await store.run(['one']);
+  const original = store.records.get('thread/one');
+  const window = cursor => cursor === 'checkpoint-1'
+    ? { cursor: 'intermediate', completeness: 'more', items: [] }
+    : { cursor: 'checkpoint-2', completeness: 'complete', items: [] };
+  await store.run(['one'], undefined, { window });
+  assert.deepEqual(store.commits[1]?.changes.map(change => change.key), ['checkpoint']);
+  assert.equal(store.records.get('thread/one'), original);
+  await store.run(['one'], undefined, { window });
+  assert.deepEqual(store.cursors, [undefined, 'checkpoint-1', 'intermediate', 'checkpoint-2']);
+  assert.equal(store.commits.length, 2);
+});
+
+test('a repeated continuation discards the partial window and resynchronizes membership', async () => {
+  const store = workerStore();
+  await store.run(['one']);
+  let pages = 0;
+  const window = cursor => {
+    assert.ok(++pages <= 3, 'The worker must not loop on a repeated cursor');
+    return cursor === undefined ? { cursor: 'new', completeness: 'resync-required', items: [] } :
+      { cursor: 'stuck', completeness: 'more', items: [{ threadId: 'wrong', membership: 'present' }] };
+  };
+  await store.run(['two'], undefined, { window });
+  assert.deepEqual(store.cursors, [undefined, 'checkpoint-1', 'stuck', undefined]);
+  assert.deepEqual(threadKeys(store), ['thread/two']);
+  assert.equal(checkpointOf(store).cursor, 'new');
+});
+
+test('interrupted multi-page publication withholds the cursor until the whole project is rebuilt', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i);
+  await store.run(ids, 1);
+  assert.equal(store.records.get('checkpoint').cursor, null);
+  await store.run(ids);
+  assert.equal(store.records.get('checkpoint').cursor, 'checkpoint-1');
+  assert.equal(store.records.size, ids.length + 1);
+  assert.equal(store.commits.length, 4);
+  assert.deepEqual(store.cursors, [undefined, undefined]);
+});
+
+test('a stale awaitChange cursor is caught up from the start instead of failing the worker', async () => {
+  const store = workerStore();
+  await store.run(['one'], undefined, { wakes: ['stale', 'stale'] });
+  assert.deepEqual(store.cursors, [undefined, undefined, undefined]);
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-1');
+});
+
+test('a transient read failure is retried with backoff and never publishes partial evidence', async () => {
+  const store = workerStore();
+  await store.run(['one'], undefined, { failures: { readChanges: ['unavailable', 'internal'] } });
+  assert.equal(store.commits.length, 1);
+  assert.deepEqual(threadKeys(store), ['thread/one']);
+});
+
+test('an archived thread is removed on catch-up and on rebuild, and restored when unarchived', async () => {
+  const store = workerStore();
+  await store.run(['one', 'two']);
+  assert.deepEqual(threadKeys(store), ['thread/one', 'thread/two']);
+  const change = { sequence: 1, subject: 'thread', eventType: 'thread.metadata-updated', threadId: 'two', membership: 'present' };
+  await store.run(['one', 'two'], undefined, { archived: ['two'], changes: [change] });
+  assert.deepEqual(threadKeys(store), ['thread/one']);
+  store.records.set('checkpoint', { ...checkpointOf(store), cursor: 'broken' });
+  await store.run(['one', 'two'], undefined, { archived: ['two'] });
+  assert.deepEqual(threadKeys(store), ['thread/one']);
+  await store.run(['one', 'two'], undefined, { changes: [change] });
+  assert.deepEqual(threadKeys(store), ['thread/one', 'thread/two']);
+});
+
+async function readSquadPage(store, input = {}, readRevision = () => store.commits.length) {
+  const [handler] = await Effect.runPromise(featurePlugin.activate);
+  return Effect.runPromise(handler.handle(input).pipe(
+    Effect.provideService(FeatureProjectStorage, {
+      read: (_, key) => Effect.succeed({
+        revision: readRevision(key), record: store.records.has(key) ? { value: store.records.get(key) } : null,
+      }),
+      list: (_, { prefix = '', cursor, limit = 32 }) => Effect.sync(() => {
+        const rows = [...store.records].filter(([key]) => key.startsWith(prefix) && key > (cursor?.afterKey ?? ''))
+          .sort(([a], [b]) => a < b ? -1 : 1);
+        const records = rows.slice(0, limit).map(([key, value]) => ({ key, schemaVersion: 1, value }));
+        const revision = store.commits.length;
+        return { revision, complete: rows.length <= limit, records,
+          ...(rows.length > limit && { nextCursor: { afterKey: records.at(-1).key, revision } }) };
+      }),
+    }),
+    Effect.provideService(FeatureServiceInvocation, {
+      scope: { type: 'project', environmentId: 'environment', projectId: 'project' },
+      principal: { sessionId: 'session' }, pluginId: 'tracedecay/workspace', consumerPluginId: 'tracedecay/workspace',
+    }),
+  ));
+}
+
+test('a reader sees retrying while a pass is in flight and never a false unchanged', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i);
+  await store.run(ids, 1);
+  const revision = store.commits.length;
+  assert.equal((await readSquadPage(store, { knownRevision: revision })).state, 'retrying');
+  await store.run(ids, undefined, { onReady: async () => {
+    const settled = await readSquadPage(store);
+    assert.equal(settled.state, 'ready');
+    assert.equal((await readSquadPage(store, { knownRevision: settled.revision })).state, 'unchanged');
+  } });
+  await assert.rejects(readSquadPage(store), { reason: 'unavailable' });
+});
+
+test('only an unreplayed window is reported after snapshot recovery, including on the next restart', async () => {
+  const store = workerStore();
+  async function observe(cursor, watermark, completeness, expected) {
+    await store.run(['one'], undefined, {
+      window: () => ({ cursor, watermark, completeness, items: [] }),
+      onReady: async () => {
+        const page = await readSquadPage(store);
+        assert.deepEqual(page.lastReplayGap, expected);
+        const { coverage } = squadForProject('project', page.threads, false, undefined, page.lastReplayGap);
+        assert.equal(coverage.reasons.some(reason => reason.includes('events 13–17')), Boolean(expected));
+      },
+    });
+  }
+  await observe('initial', 9, 'resync-required', undefined);
+  await observe('advanced', 12, 'complete', undefined);
+  const gap = { afterSequence: 12, throughSequence: 17 };
+  await observe('rebuilt', 17, 'resync-required', gap);
+  await observe('current', 20, 'complete', gap);
+  await observe('again', 20, 'resync-required', gap);
+  await observe('new-history', 3, 'resync-required', undefined);
+});
+
+test('a failed wake pauses reads until the same worker has caught up again', async () => {
+  const store = workerStore();
+  let ready = 0;
+  await store.run(['one'], undefined, {
+    wakes: ['unavailable'],
+    onWindow: async cursor => {
+      if (cursor) assert.equal((await readSquadPage(store)).state, 'retrying');
+    },
+    onReady: async () => {
+      ready++;
+      assert.equal((await readSquadPage(store)).state, 'ready');
+    },
+  });
+  assert.equal(ready, 2);
+  assert.equal(store.commits.length, 1);
+});
+
+test('the newest observed status wins without losing the delegation link or parsing revisions', async () => {
+  const [lead, child] = await Promise.all(['lead', 'child'].map(id =>
+    Effect.runPromise(readThread(sourceFor(id), id))));
+  lead.revision = 'opaque-z';
+  child.revision = 'opaque-a';
+  child.watermark = 9;
+  lead.actors.push({ ...child.actors[0], name: 'Relay', link: 'linked',
+    parentId: lead.actors[0].id, status: 'running' });
+  child.actors[0].status = 'completed';
+  child.actors[0].endedAt = timestamp;
+  for (const pages of [[child, lead], [lead, child]]) {
+    const actor = squadForProject('project', pages, false).actors.find(row => row.id === child.actors[0].id);
+    assert.equal(actor.name, 'Relay');
+    assert.equal(actor.link, 'linked');
+    assert.equal(actor.status, 'completed');
+    assert.equal(actor.endedAt, timestamp);
+  }
+});
+
+test('saved thread links and checkout identity reach the owning actor through storage', async () => {
+  const store = workerStore();
+  const snapshot = {
+    title: 'Project search update', state: 'open', isDraft: true, headBranch: 'search', baseBranch: 'main',
+    updatedAt: timestamp, syncedAt: timestamp, reviewDecision: 'changes-requested', checksState: 'pending',
+  };
+  const childPath = '/fixtures/secret-worktree-parent/trace';
+  const thread = [
+    appThread('lead', { branch: 'main', pullRequests: [prLink(123, { snapshot: { ...snapshot, additions: 931, deletions: 80 } })], issues: [issueLink()] }),
+    appThread('child', {
+      branch: 'child-branch', worktreePath: childPath,
+      lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' },
+      pullRequests: [prLink(124, { snapshot: { ...snapshot, title: 'Delegate work', isDraft: false,
+        reviewDecision: undefined, checksState: undefined } })],
+    }),
+    appThread('same-checkout', { branch: 'other-observed-branch' }),
+    appThread('title-only', { title: 'Fix issue ENG-123 and PR #123' }),
+  ];
+  await store.run(thread.map(row => row.id), undefined, {
+    records: { thread, node: [executionNode('root', 'root_turn', null)],
+      subagent: [subagentRecord(0, 'running', 'child'), subagentRecord(1, 'running', null)] },
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const leadThread = threads.find(row => row.threadId === 'lead');
+      assert.equal(leadThread.actors.filter(actor => actor.work || actor.checkout).length, 1);
+      for (const pages of [threads, [...threads].reverse()]) {
+        const { actors } = squadForProject('project', pages, false);
+        const actor = id => actors.find(row => row.id === JSON.stringify(['thread', id]));
+        const lead = actor('lead');
+        const child = actor('child');
+        const same = actor('same-checkout');
+        assert.equal(child.name, 'Review 0 ' + 'x'.repeat(105));
+        assert.equal(child.status, 'running');
+        assert.equal(child.parentId, lead.id);
+        assert.match(lead.checkout.id, /^[0-9a-f]{64}$/);
+        assert.deepEqual(lead.checkout, { id: same.checkout.id, name: 'trace', branch: 'main' });
+        assert.equal(same.checkout.branch, 'other-observed-branch');
+        assert.equal(child.checkout.name, 'trace');
+        assert.equal(child.checkout.branch, 'child-branch');
+        assert.notEqual(lead.checkout.id, child.checkout.id);
+        assert.equal(actor('title-only').checkout.branch, null);
+        assert.equal(actor('title-only').work, undefined);
+        assert.deepEqual(lead.work.map(({ id, ...work }) => work), [
+          { kind: 'pr', scope: 'Team/Repo', key: '#123', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 123 }, title: 'Project search update',
+            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp, updatedAt: timestamp,
+              headBranch: 'search', baseBranch: 'main', linesChanged: 1011 } },
+          { kind: 'issue', scope: 'ENG', key: 'ENG-123', title: 'Improve discovery' },
+        ]);
+        assert.deepEqual(child.work.map(({ id, ...work }) => work), [
+          { kind: 'pr', scope: 'Team/Repo', key: '#124', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 124 }, title: 'Delegate work',
+            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp, updatedAt: timestamp,
+              headBranch: 'search', baseBranch: 'main' } },
+        ]);
+        const native = actors.find(row => row.id === JSON.stringify(['node', 'lead', 'child-1']));
+        assert.equal(native.work, undefined);
+        assert.equal(native.checkout, undefined);
+      }
+      assert.doesNotMatch(JSON.stringify(threads), /secret-project-parent|secret-worktree-parent/);
+    },
+  });
+});
+
+function nativeStack(...numbers) {
+  return {
+    kind: 'native', id: 'private-stack-id', number: 19, url: 'https://github.com/Team/Repo/stacks/19', base: 'main',
+    layers: numbers.map(number => ({ number, headBranch: 'layer-' + number, state: 'open' })),
+  };
+}
+
+function prSnapshot(headBranch, baseBranch) {
+  return { title: 'Saved change', state: 'open', isDraft: false, headBranch, baseBranch, updatedAt: null, syncedAt: timestamp };
+}
+
+test('native stack layers reach the squad by visible repository work id, in bottom-up order', async () => {
+  const store = workerStore();
+  const stack = nativeStack(91, 7, 35);
+  const thread = [appThread('lead', { pullRequests: [
+    prLink(7, { stack, snapshot: prSnapshot('layer-7', 'layer-91') }),
+    prLink(91, { repository: 'other/repo', url: 'https://github.com/other/repo/pull/91' }),
+    prLink(35, { host: 'forge.test', url: 'https://forge.test/Team/Repo/pull/35' }),
+    prLink(35, { source: 'stack' }),
+    prLink(91, { host: 'GITHUB.COM', repository: 'team/repo', snapshot: prSnapshot('layer-91', 'main') }),
+    prLink(11, { snapshot: prSnapshot('topic', 'layer-7') }),
+    prLink(12, { stack }),
+    prLink(13, { stack: nativeStack(13, 13) }),
+  ] })];
+  await store.run(['lead'], undefined, { records: { thread }, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    const { work } = squadForProject('project', threads, false).actors[0];
+    assert.deepEqual(work[0].stack, { base: 'main', partial: false, layers: [
+      { id: work[4].id, position: 1 }, { id: work[0].id, position: 2 }, { id: work[3].id, position: 3 },
+    ] });
+    assert.equal(work[0].snapshot.baseBranch, 'layer-91');
+    assert.equal(work[0].snapshot.headBranch, 'layer-7');
+    assert.ok(work.slice(1).every(item => !('stack' in item)));
+    assert.doesNotMatch(JSON.stringify(threads), /private-stack-id|stacks\/19|layer-35/);
+  } });
+});
+
+test('dismissed, missing, ambiguous and other-thread layers leave gaps without disclosing names or ids', async () => {
+  const store = workerStore();
+  const stack = nativeStack(1, 2, 3, 4, 4, 5, 8);
+  const thread = [
+    appThread('lead', { pullRequests: [
+      prLink(1), prLink(2, { source: 'stack-dismissed' }), prLink(2, { snapshot: prSnapshot('hidden-head', 'main') }),
+      prLink(3, { repository: 'other/repo', url: 'https://github.com/other/repo/pull/3' }),
+      prLink(4), prLink(5, { stack, snapshot: prSnapshot('layer-5', 'layer-2') }),
+      prLink(6, { snapshot: prSnapshot('topic', 'hidden-head') }),
+      prLink(8, { stack: { ...nativeStack(8), id: 'different-stack' } }),
+      prLink(9, { source: 'stack-dismissed', stack: nativeStack(9) }),
+      prLink(10, { snapshot: prSnapshot('another-topic', 'layer-9') }),
+    ] }),
+    appThread('other', { pullRequests: [prLink(2), prLink(3)] }),
+  ];
+  await store.run(['lead', 'other'], undefined, { records: { thread }, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    const [lead, other] = threads.map(row => row.actors[0].work);
+    assert.deepEqual(lead.map(item => item.key), ['#1', '#3', '#4', '#5', '#6', '#8', '#10']);
+    assert.deepEqual(lead[3].stack, { base: 'main', partial: true, layers: [
+      { id: lead[0].id, position: 1 }, { id: lead[3].id, position: 6 },
+    ] });
+    assert.equal(lead[3].snapshot.headBranch, 'layer-5');
+    assert.doesNotMatch(JSON.stringify(lead), /hidden-head|layer-[23489]|private-stack-id|different-stack|baseBranch/);
+    for (const { id } of other) assert.ok(!JSON.stringify(lead).includes(id));
+  } });
+});
+
+test('large repeated stacks stay bounded, retain the owner and drop references trimmed by storage', async () => {
+  const numbers = Array.from({ length: 32 }, (_, index) => index + 1);
+  const stack = nativeStack(...numbers);
+  const pullRequests = numbers.map(number => prLink(number, { stack }));
+  const store = workerStore();
+  await store.run(['lead'], undefined, { records: { thread: [appThread('lead', { pullRequests })] } });
+  const summary = store.records.get('thread/lead');
+  const work = summary.actors[0].work;
+  assert.equal(work.length, numbers.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 48000);
+  for (const item of work) {
+    assert.ok(item.stack.partial);
+    assert.ok(item.stack.layers.length > 1);
+    assert.equal(item.stack.layers.find(layer => layer.id === item.id).position, item.linkKey.number);
+  }
+
+  const crowded = workerStore();
+  const many = [prLink(1, { stack: nativeStack(1, 260) }),
+    ...Array.from({ length: 259 }, (_, i) => prLink(i + 2))];
+  await crowded.run(['lead'], undefined, { records: { thread: [appThread('lead', { pullRequests: many })] } });
+  const retained = crowded.records.get('thread/lead').actors[0].work;
+  assert.ok(retained.length < many.length);
+  assert.deepEqual(retained[0].stack, {
+    base: 'main', partial: true, layers: [{ id: retained[0].id, position: 1 }],
+  });
+});
+
+test('thread work uses canonical PR links and honors saved dismissals', async () => {
+  const snapshot = {
+    title: 'Synced title', state: 'merged', isDraft: false, headBranch: 'topic', baseBranch: 'main',
+    updatedAt: null, syncedAt: timestamp, reviewDecision: 'approved', checksState: 'passing',
+  };
+  const enterprise = prLink(123, { host: 'git.example.test', url: 'https://git.example.test:8443/team/repo/pull/123' });
+  const meta = appThread('lead', {
+    pullRequests: [prLink(123), prLink(123, { host: 'GITHUB.COM', repository: 'team/repo', snapshot }),
+      enterprise, prLink(8, { host: 'source.tanstack.com', repository: '%40Team/Repo.private',
+        url: 'https://source.tanstack.com/@Team/Repo/pull/8' }),
+      prLink(8, { host: 'source.tanstack.com', repository: 'team/repo',
+        url: 'https://source.tanstack.com/@Team/Repo/pull/8', snapshot }),
+      prLink(42, { source: 'stack-dismissed' }), prLink(42, { repository: 'team/repo', snapshot })],
+    linkedPullRequest: legacyPr(88), branchPullRequest: legacyPr(42),
+    issues: [issueLink(), issueLink({ host: 'LINEAR.APP', scope: 'eng', projectId: 'other' }),
+      issueLink({ tracker: 'jira', host: 'jira.example.test', url: 'https://jira.example.test/browse/ENG-123' }),
+      issueLink({ tracker: 'github', scope: 'Team/Repo', host: 'github.com', key: '123', displayKey: '#123',
+        url: 'https://github.com/Team/Repo/issues/123' }),
+      issueLink({ tracker: 'github', scope: 'crew/mill', host: 'github.com', key: '7', displayKey: '#7',
+        title: 'Mill issue', url: 'https://github.com/crew/mill/issues/7' }),
+      issueLink({ tracker: 'gitlab', scope: 'crew/mill', host: 'gitlab.com', key: '7', displayKey: '#7',
+        title: 'Mill issue', url: 'https://gitlab.com/crew/mill/issues/7' })],
+  });
+  const workOf = async row => (await Effect.runPromise(
+    readThread(sourceFor(row.id, { thread: [row] }), row.id))).actors[0].work;
+  const work = await workOf(meta);
+  assert.equal(new Set(work.map(item => item.id)).size, 8);
+  assert.deepEqual(work.map(({ scope, key }) => [scope, key]), [
+    ['team/repo', '#123'], ['git.example.test:8443/Team/Repo', '#123'],
+    ['source.tanstack.com/team/repo', '#8'], ['ENG', 'ENG-123'],
+    ['jira.example.test/ENG', 'ENG-123'], ['github.com/Team/Repo', '#123'],
+    ['github.com/crew/mill', '#7'], ['gitlab.com/crew/mill', '#7'],
+  ]);
+  const repositoryIssues = work.filter(item => item.kind === 'issue' && item.key === '#7');
+  assert.equal(repositoryIssues.length, 2);
+  assert.notEqual(repositoryIssues[0].id, repositoryIssues[1].id);
+  assert.deepEqual(repositoryIssues.map(item => item.scope), ['github.com/crew/mill', 'gitlab.com/crew/mill']);
+  assert.equal(work[0].snapshot.state, 'merged');
+  assert.equal(work[0].snapshot.review, 'approved');
+  assert.equal(work[0].snapshot.checks, 'passing');
+  assert.equal(work[2].title, 'Synced title');
+  const manual = await workOf(appThread('manual', { pullRequests: [prLink(123, { repository: 'team/repo', source: 'manual' })] }));
+  assert.deepEqual(manual, [{ ...work[0], linkKey: { ...work[0].linkKey, repository: 'team/repo' }, title: null, snapshot: null }]);
+  assert.equal(await workOf(appThread('legacy', { linkedPullRequest: legacyPr(123) })), undefined);
+  const branch = await workOf(appThread('branch', { branchPullRequest: legacyPr(123, { url: enterprise.url }) }));
+  assert.equal(branch, undefined);
+  assert.equal(await workOf(appThread('unlinked', { pullRequests: [], linkedPullRequest: legacyPr(123) })), undefined);
+  assert.equal(await workOf(appThread('dismissed', {
+    pullRequests: [prLink(42, { source: 'stack-dismissed' })], branchPullRequest: legacyPr(42),
+  })), undefined);
+});
+
+test('forge aliases and equivalent repository escaping identify the same saved PR', async () => {
+  const thread = appThread('lead', { pullRequests: [
+    prLink(12, { host: 'altssh.gitlab.com', repository: 'team/Ä project',
+      url: 'https://gitlab.com/team/%C3%84%20project/-/merge_requests/12' }),
+    prLink(12, { host: 'gitlab.com', repository: 'TEAM/%C3%84%20project',
+      url: 'https://gitlab.com/TEAM/%C3%84%20project/-/merge_requests/12' }),
+    prLink(13, { host: 'altssh.bitbucket.org', repository: 'team/repo',
+      url: 'https://bitbucket.org/team/repo/pull-requests/13' }),
+    prLink(13, { host: 'bitbucket.org', repository: 'team/repo', url: 'https://bitbucket.org/team/repo/pull-requests/13' }),
+    prLink(14, { host: 'project.visualstudio.com', repository: 'DefaultCollection/_git/team%20repo',
+      url: 'https://project.visualstudio.com/DefaultCollection/_git/team%20repo/pullrequest/14' }),
+    prLink(14, { host: 'dev.azure.com', repository: 'project/team%20repo/_git/team%20repo',
+      url: 'https://dev.azure.com/project/team%20repo/_git/team%20repo/pullrequest/14' }),
+  ] });
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [thread] }), 'lead'));
+  assert.deepEqual(summary.actors[0].work.map(entry => entry.key), ['#12', '#13', '#14']);
+});
+
+test('a capped roster counts a shared actor once and withholds an incomplete total', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 34 }, (_, i) => 'worker-' + (100 + i));
+  await store.run(ids, undefined, { records: { thread: ids.map(id => appThread(id)) }, onReady: async () => {
+    const last = store.records.get('thread/' + ids.at(-1));
+    const first = store.records.get('thread/' + ids[0]);
+    store.records.set('thread/' + ids.at(-1), { ...last, actors: [...last.actors, first.actors[0]] });
+    const page = await readSquadPage(store, { countActors: true });
+    assert.ok(page.next);
+    assert.equal(page.actorCount, 34);
+    const squad = squadForProject('project', page.threads, true, page.actorCount);
+    assert.equal(squad.coverage.omittedActors, 34 - squad.actors.length);
+    store.records.set('thread/' + ids.at(-1), { ...last, gaps: ['Incomplete evidence'] });
+    assert.equal((await readSquadPage(store, { countActors: true })).actorCount, undefined);
+  } });
+});
+
+test('delegations follow off-page membership without hiding native tasks or the actual request owner', async () => {
+  const store = workerStore();
+  const ids = ['lead', ...Array.from({ length: 31 }, (_, i) => 'other-' + i), 'reviewer', 'retired'];
+  const records = {
+    thread: ids.map(id => appThread(id)),
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: [
+      { ...subagentRecord(0, 'running', 'reviewer'), origin: 'app_owned' },
+      subagentRecord(1, 'completed', 'retired'), subagentRecord(2, 'running', null),
+    ],
+    'runtime-request': [{ id: 'approval', nodeId: 'child-0', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+  };
+  await store.run(ids, undefined, { records, onReady: async () => {
+    const page = await readSquadPage(store, { countActors: true });
+    assert.ok(page.next);
+    assert.equal(page.threads.some(row => row.threadId === 'reviewer'), false);
+    const lead = page.threads[0];
+    assert.equal(lead.actors.length, 4);
+    assert.equal(lead.operations.length, 2);
+    assert.equal(lead.requests[0].implicated.actorId, '["thread","reviewer"]');
+    assert.equal(page.actorCount, ids.length + 1);
+    await assert.rejects(readSquadPage(store, {}, key =>
+      key === 'thread/reviewer' ? page.revision + 1 : page.revision), { reason: 'conflict' });
+    const reviewer = store.records.get('thread/reviewer');
+    store.records.delete('thread/reviewer');
+    store.records.delete('thread/retired');
+    const after = await readSquadPage(store);
+    const remaining = after.threads[0];
+    assert.deepEqual(remaining.actors.map(actor => actor.id), ['["thread","lead"]', '["node","lead","child-2"]']);
+    assert.deepEqual(remaining.operations.map(op => op.id), ['["lead","delegate","child-2"]']);
+    assert.equal(remaining.requests[0].implicated, null);
+    assert.deepEqual(remaining.requests[0].owner, lead.requests[0].owner);
+    assert.ok(!remaining.gaps.some(gap => gap.includes('project membership')));
+    store.records.set('thread/reviewer', reviewer);
+    assert.deepEqual((await readSquadPage(store)).threads[0].operations, lead.operations);
+  } });
+});
+
+test('an oversized delegation list keeps active children and reports unverified history', async () => {
+  const store = workerStore();
+  const children = Array.from({ length: 70 }, (_, i) => 'worker-' + (100 + i));
+  const ids = ['lead', ...children];
+  const records = {
+    thread: ids.map(id => appThread(id)),
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: children.map((id, i) => subagentRecord(i, i === 69 ? 'running' : 'completed', id)),
+  };
+  await store.run(ids, undefined, { records, onReady: async () => {
+    let reads = 0;
+    const page = await readSquadPage(store, {}, key => {
+      if (key.startsWith('thread/')) reads++;
+      return store.commits.length;
+    });
+    const [lead] = page.threads;
+    assert.equal(reads, 64);
+    assert.equal(lead.actors.length, 65);
+    assert.equal(lead.operations[0].childThreadId, children.at(-1));
+    assert.ok(lead.actors.some(actor => actor.childThreadId === children.at(-1)));
+    assert.match(lead.gaps.join(' '), /project membership/);
+    assert.equal((await readSquadPage(store, { cursor: page.next })).threads[0].threadId, children[0]);
+  } });
+});
+
+test('a sender read on a newer revision invalidates the entire squad page', async () => {
+  const store = workerStore();
+  const ids = ['lead', ...Array.from({ length: 31 }, (_, i) => 'other-' + i), 'reviewer'];
+  await store.run(ids, undefined, {
+    records: { message: [messageReceipt('one'), messageReceipt('two')] },
+    onReady: async () => {
+      const page = await readSquadPage(store);
+      assert.equal(page.threads.some(row => row.threadId === 'reviewer'), false);
+      assert.deepEqual(page.threads[0].deliveries.map(row => row.messageId), ['one', 'two']);
+      await assert.rejects(readSquadPage(store, {}, key =>
+        key === 'thread/reviewer' ? page.revision + 1 : page.revision), { reason: 'conflict' });
+    },
+  });
+});
+
+test('recorded local messages reach the squad only when both owning threads are loaded', async () => {
+  const store = workerStore();
+  await store.run(['lead', 'reviewer', 'other'], undefined, {
+    records: {
+      thread: ['lead', 'reviewer', 'other'].map(id => appThread(id)),
+      node: [executionNode('root', 'root_turn', null)],
+      subagent: [subagentRecord(1, 'running', 'reviewer'), subagentRecord(2, 'running', 'placeholder')],
+      message: [
+        messageReceipt('mcp-receipt'), messageReceipt('mcp-receipt'),
+        messageReceipt('server-receipt', 'lead', { creationSource: 'server' }),
+        messageReceipt('other-recipient', 'other'),
+        messageReceipt('cross-project', 'lead', { senderThreadId: 'placeholder' }),
+        messageReceipt('linked', 'lead', { senderThreadId: undefined, linkedSender: { environmentId: 'peer', threadId: 'reviewer' } }),
+        messageReceipt('both-senders', 'lead', { linkedSender: { environmentId: 'environment', threadId: 'reviewer' } }),
+        messageReceipt('unknown-sender', 'lead', { senderThreadId: undefined }),
+        messageReceipt('self', 'lead', { senderThreadId: 'lead' }),
+        messageReceipt('human', 'lead', { createdBy: 'user', creationSource: 'web' }),
+        messageReceipt('provider', 'lead', { creationSource: 'provider' }),
+        messageReceipt('system', 'lead', { role: 'system', createdBy: 'system', creationSource: 'server' }),
+        messageReceipt('assistant', 'lead', { role: 'assistant' }),
+        messageReceipt('wrong-recipient', 'lead', { threadId: 'other' }),
+        messageReceipt('invalid-time', 'lead', { createdAt: 'not a date' }),
+        messageReceipt('collision', 'lead'), messageReceipt('collision', 'lead', { senderThreadId: 'other' }),
+        messageReceipt('cross-recipient-collision', 'lead'), messageReceipt('cross-recipient-collision', 'other'),
+      ],
+    },
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const lead = threads.find(thread => thread.threadId === 'lead');
+      assert.deepEqual(lead.deliveries.map(row => row.messageId), [
+        'cross-recipient-collision', 'mcp-receipt', 'server-receipt',
+      ]);
+      assert.match(lead.gaps.join(' '), /ambiguous senders/);
+      assert.match(lead.gaps.join(' '), /mismatched recipients/);
+      assert.match(lead.gaps.join(' '), /conflicting source identities/);
+      assert.match(lead.gaps.join(' '), /invalid timestamps/);
+      assert.match(lead.gaps.join(' '), /outside the project/);
+      const { deliveries, coverage } = squadForProject('project', [...threads, lead], false);
+      assert.deepEqual(deliveries, [
+        { messageId: 'mcp-receipt', senderThreadId: 'reviewer', recipientThreadId: 'lead', at: timestamp },
+        { messageId: 'other-recipient', senderThreadId: 'reviewer', recipientThreadId: 'other', at: timestamp },
+        { messageId: 'server-receipt', senderThreadId: 'reviewer', recipientThreadId: 'lead', at: timestamp },
+      ]);
+      assert.equal(coverage.actors, 'complete');
+      assert.equal(coverage.requests, 'complete');
+      const subset = squadForProject('project', [lead], false);
+      assert.ok(subset.actors.some(actor => actor.id === JSON.stringify(['thread', 'reviewer'])));
+      assert.equal(subset.deliveries, undefined);
+      assert.match(subset.coverage.reasons.join(' '), /both owning threads/);
+      assert.ok(!JSON.stringify({ threads, deliveries }).includes('private-message-body'));
+      assert.ok(!JSON.stringify([...store.records]).includes('private-message-body'));
+    },
+  });
+});
+
+test('a host that omits or rejects message provenance still provides the same live state', async () => {
+  const records = { thread: [appThread('lead')], message: [messageReceipt('mcp-receipt')] };
+  const read = messageMetadata => Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    messageMetadata,
+  }), 'lead'));
+  const supported = await read();
+  assert.equal(supported.deliveries.length, 1);
+  assert.equal(supported.actors[0].quiet, true);
+  for (const behavior of ['ignore', 'invalid-input', 'undeclared']) {
+    const summary = await read(behavior);
+    assert.deepEqual(summary.actors, supported.actors);
+    assert.deepEqual(summary.operations, supported.operations);
+    assert.deepEqual(summary.requests, supported.requests);
+    assert.equal(summary.deliveries, undefined);
+    assert.match(summary.gaps.join(' '), /Message receipts/);
+    assert.equal(squadForProject('project', [summary], false).coverage.actors, 'complete');
+  }
+});
+
+test('a message metadata page from a different revision invalidates the entire thread read', async () => {
+  const records = { thread: [appThread('lead')], message: Array.from({ length: 51 }, (_, i) => messageReceipt('receipt-' + i)) };
+  for (const options of [{ messageRevision: cursor => cursor && 'moved' }, { messageMetadata: 'stale' }]) {
+    await assert.rejects(Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead')), {
+      reason: 'stale',
+    });
+  }
+});
+
+test('message metadata reads and retained receipts stay bounded by count and UTF-8 bytes', async () => {
+  for (const longIds of [false, true]) {
+    const queries = [];
+    const message = Array.from({ length: 205 }, (_, i) => messageReceipt(
+      longIds ? '🧪'.repeat(120) + i : String(i), 'lead',
+      { createdAt: new Date(Date.parse(timestamp) + i * 1000).toISOString() },
+    ));
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message },
+      false, false, { queries }), 'lead'));
+    assert.deepEqual(queries.filter(query => query.kind === 'message').map(query => [query.cursor, query.limit]), [
+      [undefined, 50], ['50', 50], ['100', 50], ['150', 50],
+    ]);
+    assert.ok(Buffer.byteLength(JSON.stringify({ deliveries: summary.deliveries })) <= 4096);
+    assert.equal(summary.deliveries.at(-1).messageId, message[199].id);
+    if (longIds) assert.ok(summary.deliveries.length > 0 && summary.deliveries.length < 32);
+    else assert.equal(summary.deliveries.length, 32);
+    assert.match(summary.gaps.join(' '), /source history limit/);
+    assert.match(summary.gaps.join(' '), /thread metadata limit/);
+  }
+});
+
+test('message receipts yield the storage budget to active delegates and pending requests', async () => {
+  const store = workerStore();
+  const records = {
+    thread: ['lead', 'reviewer'].map(id => appThread(id)),
+    subagent: Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running', null)),
+    node: [executionNode('root', 'root_turn', null)],
+    message: Array.from({ length: 40 }, (_, i) => messageReceipt('receipt-' + i)),
+    'turn-item': Array.from({ length: 120 }, (_, i) => fileItem('edit-' + i, 'root', {
+      fileName: 'src/' + '🧪'.repeat(120) + i + '.ts',
+    })),
+    'runtime-request': [{ id: 'approval', nodeId: 'child-29', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+  };
+  await store.run(['lead', 'reviewer'], undefined, {
+    records,
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const summary = threads.find(thread => thread.threadId === 'lead');
+      assert.ok(Buffer.byteLength(JSON.stringify(store.records.get('thread/lead'))) <= 48000);
+      assert.match(summary.gaps.join(' '), /Message receipts exceeded the thread display budget/);
+      assert.equal(summary.deliveries, undefined);
+      assert.equal(summary.actors.filter(actor => actor.status === 'running').length, 30);
+      assert.equal(summary.operations.filter(op => op.kind === 'subagent').length, 30);
+      assert.equal(summary.requests[0].owner.requestId, 'approval');
+      assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+      assert.ok(summary.actors[0].files.length > 0);
+    },
+  });
+});
+
+test('a request keeps its T3 owner when the display budget removes its implicated actor', async () => {
+  const store = workerStore();
+  const children = Array.from({ length: 190 }, (_, i) => subagentRecord(i, 'running', null));
+  const records = {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: children,
+    'runtime-request': [children[0], children.at(-1)].map(({ id }) => ({
+      id: 'approval-' + id, nodeId: id, providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null,
+    })),
+  };
+  await store.run(['lead'], undefined, { records, onReady: async () => {
+    const [lead] = (await readSquadPage(store)).threads;
+    assert.match(lead.gaps.join(' '), /display budget/);
+    assert.ok(lead.actors.some(actor => actor.id === lead.requests[0].implicated.actorId));
+    assert.equal(lead.requests[1].implicated, null);
+    assert.deepEqual(lead.requests[1].owner, {
+      environmentId: 'environment', projectId: 'project', threadId: 'lead', requestId: 'approval-child-189',
+    });
+  } });
+});
+
+test('rebuilds pre-attestation rosters with one checkout read per admitted thread', async () => {
+  const store = workerStore();
+  const admitted = Array.from({ length: 65 }, (_, index) => 'thread-' + index);
+  const ids = [...admitted, 'archived', 'foreign', 'no-checkout'];
+  const digest = 'a'.repeat(64);
+  const attestations = [];
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-16', cursor: 'old-cursor' });
+  store.records.set('thread/retired', { type: 'thread', threadId: 'retired', revision: 'old',
+    actors: [], operations: [], requests: [], gaps: [] });
+  await store.run(ids, undefined, {
+    archived: ['archived'],
+    threadSource: (id, archived) => {
+      const source = sourceFor(id, {}, archived, false, {
+        scope: id === 'foreign' ? { projectId: 'other' } : {},
+      });
+      return {
+        ...source,
+        readWorkspace: id === 'no-checkout'
+          ? source.readWorkspace.pipe(Effect.map(workspace => ({ ...workspace, cwd: '' })))
+          : source.readWorkspace,
+        readCheckoutIdentity: (revision) => Effect.sync(() => {
+          assert.equal(revision, 'opaque');
+          attestations.push(id);
+          return { digest, binding: 'b'.repeat(64) };
+        }),
+      };
+    },
+  });
+  assert.deepEqual(store.cursors, [undefined]);
+  assert.deepEqual(attestations.sort(), admitted.sort());
+  for (const id of admitted) {
+    const actor = store.records.get('thread/' + id).actors[0];
+    assert.equal(actor.checkout.digest, digest);
+    assert.equal(actor.files, undefined);
+  }
+  for (const id of ['retired', 'archived', 'foreign']) assert.equal(store.records.has('thread/' + id), false);
+  assert.equal(store.records.get('thread/no-checkout').actors[0].checkout, undefined);
+});
+
+test('a changed worker cache refreshes version 8 summaries with recorded message receipts', async () => {
+  const store = workerStore();
+  const old = {
+    type: 'thread', threadId: 'lead', revision: 'before', actors: [{ id: 'old', name: 'Old', provider: 'codex',
+      parentId: null, link: 'root', status: null, startedAt: null, endedAt: null }],
+    operations: [], requests: [], gaps: ['Some tool observations had no known actor.'],
+  };
+  assert.deepEqual(Schema.decodeUnknownSync(ThreadSummary)(old), old);
+  store.records.set('thread/lead', old);
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-8', cursor: 'old-cursor' });
+  const thread = [appThread('lead', { issues: [issueLink()] })];
+  const node = [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root')]
+    .map(row => ({ ...row, status: 'completed' }));
+  const command = { type: 'command_execution', exitCode: 0 };
+  await store.run(['lead'], undefined, { records: { thread, node, message: [messageReceipt('mcp-receipt')], 'turn-item': [
+    fileItem('preparation', 'root', { ...command, input: 'Preparing workspace' }),
+    fileItem('agent-command', 'exact', { ...command, input: 'node -e 1' }),
+  ] } });
+  assert.deepEqual(store.cursors, [undefined]);
+  const rebuilt = store.records.get('thread/lead');
+  assert.equal(rebuilt.actors[0].work[0].key, 'ENG-123');
+  assert.deepEqual(rebuilt.gaps, []);
+  assert.deepEqual(rebuilt.actors[0].tools.map(tool => tool.kind), ['command']);
+  assert.deepEqual(rebuilt.deliveries, [
+    { messageId: 'mcp-receipt', senderThreadId: 'reviewer', recipientThreadId: 'lead', at: timestamp },
+  ]);
+  assert.equal(store.records.get('checkpoint').cache, `workspace-${worker.version}`);
+});
+
+test('a thread change replaces saved work and checkout metadata', async () => {
+  const store = workerStore();
+  const thread = [appThread('lead', { branch: 'main', pullRequests: [prLink(123)], issues: [issueLink()] })];
+  await store.run(['lead'], undefined, { records: { thread } });
+  const initial = store.records.get('thread/lead').actors[0];
+  assert.equal(initial.work.length, 2);
+  const changed = [appThread('lead', {
+    branch: 'next', worktreePath: '/fixtures/secret-next-parent/next', pullRequests: [], issues: [],
+  })];
+  await store.run(['lead'], undefined, {
+    records: { thread: changed },
+    changes: [{ sequence: 1, subject: 'thread', eventType: 'thread.metadata-updated', threadId: 'lead', membership: 'present' }],
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const changedActor = squadForProject('project', threads, false).actors[0];
+      assert.equal(changedActor.work, undefined);
+      assert.equal(changedActor.checkout.name, 'next');
+      assert.equal(changedActor.checkout.branch, 'next');
+      assert.notEqual(changedActor.checkout.id, initial.checkout.id);
+    },
+  });
+});
+
+test('published replay retains historical observations without assigning them to a moved checkout', async () => {
+  const store = workerStore();
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const oldItems = [fileItem('old-file', 'old-root'), fileItem('old-test', 'old-tool', {
+    type: 'command_execution', input: 'pnpm test', exitCode: 0,
+  })];
+  const oldRun = oldItems[0].runId;
+  const original = [executionNode('old-root', 'root_turn', null), executionNode('old-tool', 'tool_call', 'old-root')]
+    .map(row => ({ ...row, rootNodeId: 'old-root', status: 'completed' }));
+  const before = [change('thread.created', 'lead'), change('run.created', oldRun),
+    ...oldItems.map(({ id }) => change('turn-item.updated', id))];
+  const project = async () => {
+    const { threads } = await readSquadPage(store);
+    return squadForProject('project', threads, false);
+  };
+  let first;
+  await store.run(['lead'], undefined, {
+    records: { thread: [appThread('lead')], node: original, 'turn-item': oldItems },
+    source: { checkoutChanges: before },
+    onReady: async () => { [first] = (await project()).actors; },
+  });
+  assert.equal(first.files[0].checkoutId, first.checkout.id);
+  assert.equal(first.tools[0].checkoutId, first.checkout.id);
+
+  const current = [executionNode('new-root', 'root_turn', null), executionNode('new-tool', 'tool_call', 'new-root')]
+    .map(row => ({ ...row, rootNodeId: 'new-root', runId: 'new-run', status: 'completed' }));
+  const newItems = [fileItem('new-file', 'new-root', { runId: 'new-run' }),
+    fileItem('new-test', 'new-tool', { type: 'command_execution', input: 'pnpm test', runId: 'new-run' })];
+  const checkoutChanges = [...before, change('thread.metadata-updated', 'lead'), change('run.created', 'new-run'),
+    ...newItems.map(({ id }) => change('turn-item.updated', id))];
+  const records = { thread: [appThread('lead', { worktreePath: '/fixtures/second' })],
+    node: [...original, ...current], 'turn-item': [...oldItems, ...newItems] };
+  let moved;
+  await store.run(['lead'], undefined, { records, source: { checkoutChanges },
+    changes: [{ ...checkoutChanges.at(-1), sequence: 8, threadId: 'lead', membership: 'present' }],
+    onReady: async () => { moved = await project(); },
+  });
+  const { actors: [second], coverage } = moved;
+  assert.notEqual(second.checkout.id, first.checkout.id);
+  for (const [prior, observed] of [[first.files, second.files], [first.tools, second.tools]]) {
+    assert.deepEqual(observed.find(row => row.id === prior[0].id), { ...prior[0], checkoutId: null });
+    assert.equal(observed.find(row => row.id !== prior[0].id).checkoutId, second.checkout.id);
+  }
+  assert.match(coverage.reasons.join(' '), /checkout.*could not be verified/i);
+
+  const pruned = await Effect.runPromise(readThread(sourceFor('lead', records, false, false,
+    { checkoutChanges, prunedThroughSequence: 2 }), 'lead'));
+  assert.ok([...pruned.actors[0].files, ...pruned.actors[0].tools].every(row => row.checkoutId === null));
+});
+
+test('turn-item replay deduplicates page overlap and reports a missing continuation', async () => {
+  const reads = [];
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    'turn-item': [fileItem('first', 'root', { fileName: 'first.ts' }),
+      fileItem('second', 'root', { fileName: 'second.ts' })] };
+  let first;
+  const read = (lastPage) => Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    reads,
+    queryPage: ({ turnItemFilter, cursor }, page) => {
+      if (turnItemFilter !== 'file-changes') return page;
+      if (cursor === undefined) {
+        [first] = page.items;
+        return { ...page, items: [first], nextCursor: '1', completeness: 'more' };
+      }
+      return lastPage(page);
+    },
+  }), 'lead'));
+  const overlapping = await read(page => ({ ...page, items: [first, ...page.items] }));
+  assert.deepEqual(overlapping.actors[0].files.map(file => file.path).sort(), ['first.ts', 'second.ts']);
+  assert.equal(reads.filter(row => row.kind === 'turn-item' && row.id === first.id).length, 1);
+  const conflicting = await read(page => ({ ...page, items: [{ ...first, runId: 'foreign-run' }, ...page.items] }));
+  assert.deepEqual(conflicting.actors[0].files.map(file => file.path), ['second.ts']);
+  assert.match(conflicting.gaps.join(' '), /source identity/);
+  const interrupted = await read(page => ({ ...page, completeness: 'more' }));
+  assert.deepEqual(interrupted.actors[0].files.map(file => file.path), ['first.ts']);
+  assert.match(interrupted.gaps.join(' '), /file history pages were unavailable/);
+});
+
+test('explicit non-execution and inconsistent file times do not become replay activity', async () => {
+  const records = { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('tool', 'tool_call', 'root')],
+    'turn-item': [
+      fileItem('declined-write', 'tool', { toolNonExecutionKind: 'declined', status: 'failed' }),
+      fileItem('declined-command', 'tool', { toolNonExecutionKind: 'declined', type: 'command_execution',
+        input: 'pnpm test', status: 'failed' }),
+      fileItem('bad-time', 'root', { completedAt: '2026-12-12T00:00:00.000Z' }),
+      fileItem('valid-file', 'root', { fileName: 'valid.ts' }),
+    ] };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records), 'lead'));
+  assert.deepEqual(summary.actors[0].files.map(file => file.path), ['valid.ts']);
+  assert.equal(summary.actors[0].tools, undefined);
+  assert.deepEqual(summary.gaps, ['Some file history records had inconsistent timestamps.']);
+});
+
+test('large saved work lists leave room for active delegates and pending requests', async () => {
+  const store = workerStore();
+  const issues = Array.from({ length: 80 }, (_, i) => issueLink({
+    key: 'ENG-' + i, displayKey: 'ENG-' + i, title: '🔎'.repeat(270),
+  }));
+  const thread = [appThread('lead', { issues })];
+  const subagent = Array.from({ length: 230 }, (_, i) => subagentRecord(i, i < 200 ? 'completed' : 'running'));
+  await store.run(['lead'], undefined, {
+    records: { thread, node: [executionNode('root', 'root_turn', null)], subagent, 'runtime-request': [{
+      id: 'approval-1', nodeId: 'child-229', providerTurnId: null, nativeRequestRef: null, kind: 'command',
+      status: 'pending', responseCapability: { type: 'live', providerSessionId: 'provider-session' },
+      createdAt: timestamp, resolvedAt: null,
+    }] },
+  });
+  const summary = store.records.get('thread/lead');
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+  assert.match(summary.gaps.join(' '), /Some linked work exceeded/);
+  assert.ok(summary.actors[0].work.length > 0 && summary.actors[0].work.length < issues.length);
+  assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
+  assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
+  assert.equal(summary.requests[0].owner.requestId, 'approval-1');
+  assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+});
+
+test('a busy lead keeps all 30 live delegates when 200 older delegations fill the history pages', async () => {
+  const store = workerStore();
+  const subagent = Array.from({ length: 230 }, (_, i) => subagentRecord(i, i < 200 ? 'completed' : 'running'));
+  await store.run(['lead'], undefined, {
+    records: { node: [executionNode('root', 'root_turn', null)], subagent },
+  });
+  const summary = store.records.get('thread/lead');
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+  assert.ok(summary.gaps.length > 0);
+  assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
+  assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
+  assert.ok(summary.operations.every(o => o.actorId === summary.actors[0].id));
+});
+
+test('file history yields the thread budget to active delegates and pending requests', async () => {
+  const store = workerStore();
+  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running', null));
+  const items = Array.from({ length: 225 }, (_, i) => fileItem('edit-' + i, 'root', {
+    fileName: 'src/' + '🔎'.repeat(130) + i + '.ts',
+    completedAt: new Date(Date.parse(timestamp) + i * 1000).toISOString(),
+    updatedAt: new Date(Date.parse(timestamp) + i * 1000).toISOString(),
+  }));
+  const oversized = fileItem('oversized', 'root', { diffStr: 'x'.repeat(150000) });
+  await store.run(['lead'], undefined, {
+    records: { node: [executionNode('root', 'root_turn', null)], subagent,
+      'turn-item': [oversized, ...items],
+      'runtime-request': [{ id: 'approval', nodeId: 'child-29', providerTurnId: null, nativeRequestRef: null,
+        kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+        createdAt: timestamp, resolvedAt: null }],
+    },
+    onReady: async () => {
+      const { threads: [summary] } = await readSquadPage(store);
+      assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+      assert.match(summary.gaps.join(' '), /file records exceeded the source record limit/);
+      assert.match(summary.gaps.join(' '), /additional file history beyond the display limit/);
+      assert.match(summary.gaps.join(' '), /file history exceeded the thread display budget/);
+      assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
+      assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
+      assert.equal(summary.requests[0].owner.requestId, 'approval');
+      assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+      const files = summary.actors[0].files;
+      assert.ok(files.length > 0 && files.length < 199);
+      assert.ok(files.at(-1).path.endsWith('198.ts'));
+      assert.deepEqual(files.map(file => file.at), files.map(file => file.at).sort());
+    },
+  });
+});
+
+test('large file item bodies are omitted after a bounded source read', async () => {
+  const reads = [];
+  const items = Array.from({ length: 7 }, (_, i) => fileItem('large-edit-' + i, 'root', {
+    fileName: 'src/' + i + '.ts', diffStr: 'x'.repeat(120000),
+  }));
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    node: [executionNode('root', 'root_turn', null)], 'turn-item': items,
+  }, false, false, { reads }), 'lead'));
+  assert.equal(summary.actors[0].files.length, 4);
+  assert.match(summary.gaps.join(' '), /file history exceeded the source read limit/);
+  assert.ok(reads.filter(read => read.kind === 'turn-item').reduce((sum, read) => sum + read.limit, 0) < 524288);
+  for (const item of items.slice(4))
+    assert.deepEqual(reads.filter(read => read.id === item.id).map(read => read.offset), [0]);
+});
+
+test('only exact active tool items animate a call and input bodies stay out of the projection', async () => {
+  const details = [
+    { type: 'command_execution', input: 'pnpm test private-path' },
+    { type: 'web_search', patterns: ['private-query'] },
+    { type: 'file_search', pattern: 'private-query' },
+    { type: 'file_change', fileName: 'src/lib.ts' },
+    { type: 'dynamic_tool', toolName: 'send_message', input: { body: 'private-note' } },
+    { type: 'command_execution', input: 'echo pnpm test' },
+    { type: 'web_search', runId: 'other-run' },
+  ];
+  const tool = index => 'tool-' + index;
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null),
+      ...details.map((_,i) => executionNode(tool(i), 'tool_call', 'root'))],
+    'turn-item': details.map((entry,i) => fileItem('it-' + i, tool(i), {
+      ...entry, status: 'running', completedAt: null,
+    })),
+  }), 'lead'));
+  assert.deepEqual(summary.operations.map(o => o.kind),
+    ['test','web_search','file_search','file_change','message','command','tool_call']);
+  assert.doesNotMatch(JSON.stringify(summary), /private-|pnpm test/);
+});
+
+test('terminal tool outcomes survive storage with exact actors and leave live operations and private bodies out of Replay', async () => {
+  const store = workerStore();
+  const later = '2026-12-11T01:00:00.000Z';
+  const thread = [appThread('lead'), appThread('child', {
+    worktreePath: '/fixtures/child',
+    lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' },
+  })];
+  const details = [
+    { type: 'command_execution', input: '/bin/zsh -lc "pnpm test private-path"', output: 'private-output',
+      exitCode: 1, status: 'failed', completedAt: later, updatedAt: later },
+    { type: 'command_execution', input: 'pnpm test private-check', output: 'private-results', completedAt: null },
+    { type: 'command_execution', input: 'echo pnpm test', exitCode: 0 },
+    { type: 'file_search', pattern: 'private-query', status: 'cancelled' },
+    { type: 'web_search', patterns: ['private-query'], status: 'interrupted' },
+    { type: 'dynamic_tool', toolName: 't3-code.t3_thread_send', input: { message: 'private-body' } },
+    { type: 'dynamic_tool', toolName: 'mcp__t3-code__t3_project_code_query', input: { query: 'private-query' } },
+    { type: 'dynamic_tool', toolName: 't3-codeXt3_thread_send', input: { message: 'private-body' } },
+    { type: 'command_execution', input: 'rg private-live-query', status: 'running', completedAt: null },
+  ];
+  const node = [executionNode('root', 'root_turn', null),
+    ...details.map((detail, index) => ({ ...executionNode('tool-' + index, 'tool_call', 'root'),
+      status: detail.status ?? 'completed' })),
+    { ...executionNode('delegate-message', 'tool_call', 'child-0'), status: 'completed' },
+    { ...executionNode('child-root', 'root_turn', null), rootNodeId: 'child-root', threadId: 'child', runId: null },
+    { ...executionNode('child-tool', 'tool_call', 'child-root'), rootNodeId: 'child-root', threadId: 'child', runId: null,
+      status: 'completed' },
+  ];
+  const records = { thread, node, subagent: [subagentRecord(0, 'completed', 'child')], 'turn-item': [
+    fileItem('has-file-evidence', 'root'),
+    ...details.map((detail, index) => fileItem('record-' + index, 'tool-' + index, detail)),
+    fileItem('native-delegate-tool', 'delegate-message', { type: 'dynamic_tool', toolName: 'SendMessage', input: 'private-note' }),
+    fileItem('record-2', 'child-tool', { type: 'command_execution', threadId: 'child', runId: null, input: 'echo private-child' }),
+  ] };
+  const project = async () => {
+    const { threads } = await readSquadPage(store);
+    const getActors = pages => squadForProject('project', pages, false).actors;
+    assert.deepEqual(getActors(threads).map(a => a.tools), getActors([...threads, ...threads]).map(a => a.tools));
+    const actor = id => getActors(threads).find(row => row.id === JSON.stringify(['thread', id]));
+    assert.deepEqual(actor('child'), getActors([...threads].reverse()).find(a => a.id === '["thread","child"]'));
+    assert.doesNotMatch(JSON.stringify([...store.records]), /private-|record-\d|native-delegate-tool|pnpm test|toolName|"patterns"/);
+    return { lead: actor('lead'), child: actor('child'), threads };
+  };
+  let original;
+  await store.run(['lead', 'child'], undefined, { records, onReady: async () => {
+    const { lead, child, threads } = await project();
+    const outcome = ({ kind, status, exitCode }) => [kind, status, exitCode];
+    assert.deepEqual(lead.tools.map(outcome).sort(), [
+      ['command', 'completed', 0], ['file_search', 'cancelled', undefined], ['file_search', 'completed', undefined],
+      ['message', 'completed', undefined], ['test', 'completed', undefined], ['test', 'failed', 1],
+      ['web_search', 'interrupted', undefined],
+    ]);
+    assert.deepEqual(lead.files.map(file => file.path), ['src/index.ts']);
+    assert.ok(lead.tools.every(tool => tool.checkoutId === lead.checkout.id));
+    assert.ok(lead.tools.every(tool => /^[0-9a-f]{64}$/.test(tool.id)));
+    assert.equal(new Set(lead.tools.map(tool => tool.id)).size, lead.tools.length);
+    assert.deepEqual(lead.tools.map(tool => tool.at), [...Array(6).fill(timestamp), later]);
+    original = lead.tools.at(-1).id;
+    assert.equal(child.parentId, lead.id);
+    assert.deepEqual(child.tools.map(({ kind, checkoutId }) => [kind, checkoutId]).sort(), [
+      ['command', child.checkout.id], ['message', null],
+    ]);
+    assert.ok(!child.tools.some(tool => lead.tools.some(rootTool => rootTool.id === tool.id)));
+    assert.deepEqual(threads.flatMap(t => t.operations).map(o => o.kind), ['file_search']);
+  } });
+
+  await store.run(['lead', 'child'], undefined, { records: { ...records, 'turn-item': [
+    fileItem('record-0', 'tool-0', { ...details[0], exitCode: 2 }), records['turn-item'].at(-1),
+  ] }, changes: [
+    { sequence: 1, subject: 'thread', eventType: 'turn-item.updated', threadId: 'lead', membership: 'present' },
+  ], onReady: async () => {
+    const { lead, child } = await project();
+    assert.deepEqual(lead.tools.map(tool => [tool.id, tool.exitCode]), [[original, 2]]);
+    assert.deepEqual(child.tools.map(tool => tool.kind), ['command']);
+  } });
+
+  await store.run(['lead'], undefined, { records, archived: ['child'], changes: [
+    { sequence: 2, subject: 'thread', eventType: 'thread.metadata-updated', threadId: 'child', membership: 'removed' },
+  ], onReady: async () => {
+    const { child } = await project();
+    assert.equal(child, undefined);
+  } });
+
+  await store.run(['lead'], undefined, { records: { ...records, node: node.map(row =>
+    row.id === 'root' ? { ...row, status: 'rolled_back' } : row),
+  }, changes: [
+    { sequence: 3, subject: 'thread', eventType: 'node.updated', threadId: 'lead', membership: 'present' },
+  ], onReady: async () => {
+    const { lead, child } = await project();
+    assert.equal(lead.tools, undefined);
+    assert.equal(child, undefined);
+  } });
+});
+
+test('auditable search and native Read targets survive retained projection without private tool bodies', async () => {
+  const store = workerStore();
+  store.records.set('thread/lead', { type: 'thread', threadId: 'lead', revision: 'old',
+    actors: [], operations: [], requests: [], gaps: [] });
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-13', cursor: 'old-cursor' });
+  const later = '2026-12-11T00:00:01.000Z';
+  const records = { thread: [appThread('lead')],
+    node: ['root', 'search', 'read'].map(id => ({
+      ...executionNode(id, id === 'root' ? 'root_turn' : 'tool_call', id === 'root' ? null : 'root'),
+      status: 'completed',
+    })),
+    'turn-item': [
+      fileItem('search-record', 'search', { type: 'file_search', pattern: 'private-search-query', results: [
+        { fileName: 'src/context.ts', preview: 'private-source-preview' },
+        { fileName: workspaceRoot + '/src/context.ts', line: 3 },
+        { fileName: 'src/main.ts' },
+      ] }),
+      fileItem('read-record', 'read', { type: 'dynamic_tool', toolName: 'Read',
+        nativeItemRef: { driver: 'claudeAgent', nativeId: 'private-native-tool-id', strength: 'strong' },
+        input: { file_path: workspaceRoot + '/src/context.ts', offset: 1, limit: 20 },
+        output: 'private-read-output', completedAt: later, updatedAt: later }),
+    ],
+  };
+  await store.run(['lead'], undefined, { records, onReady: async () => {
+    assert.deepEqual(store.cursors, [undefined]);
+    assert.equal(store.records.get('checkpoint').cache, `workspace-${worker.version}`);
+    const { threads } = await readSquadPage(store);
+    const projected = squadForProject('project', threads, false);
+    const actor = projected.actors[0];
+    assert.deepEqual(actor.tools.map(tool => tool.fileAccess), [
+      { kind: 'search', paths: ['src/context.ts', 'src/main.ts'] },
+      { kind: 'read', paths: ['src/context.ts'] },
+    ]);
+    assert.ok(actor.tools.every(tool => tool.checkoutId === actor.checkout.id));
+    assert.deepEqual(squadForProject('project', [...threads, ...threads], false).actors[0].tools, actor.tools);
+    assert.doesNotMatch(JSON.stringify([...store.records]), /private-|secret-project-parent|file_path|offset|preview/);
+  } });
+});
+
+test('moving a thread does not reassign relative edits or completed searches to its new checkout', async () => {
+  const store = workerStore();
+  const originalPath = '/fixtures/previous/trace';
+  const changes = [
+    { subject: 'thread', eventType: 'thread.created', entityId: 'lead' },
+    { subject: 'thread', eventType: 'run.created', entityId: 'run' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'edit' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'search-record' },
+  ];
+  const records = {
+    node: [executionNode('root', 'root_turn', null),
+      { ...executionNode('search', 'tool_call', 'root'), status: 'completed', completedAt: timestamp }],
+    'turn-item': [
+      fileItem('edit', 'root', { fileName: 'src/edit.ts' }),
+      fileItem('search-record', 'search', { type: 'file_search', results: [{ fileName: 'src/context.ts' }] }),
+    ],
+  };
+  const read = async (worktreePath, title) => {
+    await store.run(['lead'], undefined, {
+      records: { ...records, thread: [appThread('lead', { worktreePath, title })] },
+      source: { changes },
+      changes: [{ sequence: changes.length, subject: 'thread', eventType: 'thread.metadata-updated',
+        threadId: 'lead', membership: 'present' }],
+    });
+    return squadForProject('project', [store.records.get('thread/lead')], false);
+  };
+
+  const [original] = (await read(originalPath, 'Initial title')).actors;
+  const originalId = original.checkout.id;
+  assert.deepEqual(original.files.map(file => [file.path, file.checkoutId]), [['src/edit.ts', originalId]]);
+  assert.deepEqual(original.tools.map(tool => [tool.checkoutId, tool.fileAccess]), [
+    [originalId, { kind: 'search', paths: ['src/context.ts'] }],
+  ]);
+
+  changes.push({ subject: 'thread', eventType: 'thread.metadata-updated', entityId: 'lead' });
+  const renamed = await read(originalPath, 'Updated title');
+  assert.equal(renamed.actors[0].files[0].id, original.files[0].id);
+  assert.equal(renamed.actors[0].tools[0].id, original.tools[0].id);
+  assert.match(renamed.coverage.reasons.join(' '), /metadata changed.*checkout/i);
+
+  changes.push({ subject: 'thread', eventType: 'thread.metadata-updated', entityId: 'lead' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'edit' });
+  const { actors: [moved], coverage } = await read('/fixtures/current/trace', 'Updated title');
+  assert.notEqual(moved.checkout.id, originalId);
+  assert.deepEqual(moved.files.map(file => [file.path, file.checkoutId]), [['src/edit.ts', null]]);
+  assert.deepEqual(moved.tools.map(tool => [tool.kind, tool.checkoutId, tool.fileAccess]), [
+    ['file_search', null, undefined],
+  ]);
+  assert.match(coverage.reasons.join(' '), /metadata changed.*checkout/i);
+});
+
+test('a project root update leaves a later journey intact across change pages and pruning', async () => {
+  const later = '2026-12-11T00:00:01.000Z';
+  const last = '2026-12-11T00:00:02.000Z';
+  const records = {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null),
+      { ...executionNode('current', 'root_turn', null), rootNodeId: 'current', runId: 'next' }],
+    'turn-item': [
+      fileItem('old', 'root', { fileName: 'old/a.ts' }),
+      fileItem('absolute', 'root', { fileName: '/fixtures/old/trace/src/private.ts' }),
+      fileItem('first', 'current', { runId: 'next', fileName: 'src/a.ts', completedAt: later, updatedAt: later }),
+      fileItem('second', 'current', { runId: 'next', fileName: 'test/a.ts', completedAt: last, updatedAt: last }),
+    ],
+  };
+  const changes = [
+    { subject: 'thread', eventType: 'run.created', entityId: 'run' },
+    ...Array.from({ length: 99 }, () => ({ subject: 'thread', eventType: 'node.updated', entityId: 'root' })),
+    { subject: 'project', eventType: 'project.meta-updated', entityId: 'project' },
+    { subject: 'thread', eventType: 'run.created', entityId: 'next' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'first' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'second' },
+  ];
+  const longHistory = [
+    ...changes.slice(0, -3),
+    ...Array.from({ length: 900 }, () => ({ subject: 'thread', eventType: 'node.updated', entityId: 'root' })),
+    ...changes.slice(-3),
+  ];
+  for (const source of [{ changes }, { changes, prunedThroughSequence: 101 }, { changes: longHistory }]) {
+    const { actors: [actor], gaps } = await Effect.runPromise(readThread(
+      sourceFor('lead', records, false, false, source), 'lead'));
+    assert.deepEqual(actor.files.map(file => [file.path, file.checkoutId]), [
+      ['old/a.ts', null], ['src/a.ts', actor.checkout.id], ['test/a.ts', actor.checkout.id],
+    ]);
+    assert.match(gaps.join(' '), /checkout/i);
+    const plots = ['old', 'src', 'test'].map(path => ({ path, folder: true }));
+    const journey = observedTravel([{ actor }], plots, {
+      scope: 'project', checkoutId: actor.checkout.id, branch: actor.checkout.branch,
+    });
+    assert.equal(journey.unqualified, 1);
+    assert.deepEqual(journey.routes.map(({ from, to }) => [from, to]), [['src', 'test']]);
+  }
+  const between = '2026-12-11T00:00:01.500Z';
+  records['turn-item'].push(fileItem('omitted', 'root', {
+    fileName: '/fixtures/old/trace/src/omitted.ts', completedAt: between, updatedAt: between,
+  }));
+  const { actors: [interrupted] } = await Effect.runPromise(readThread(
+    sourceFor('lead', records, false, false, { changes }), 'lead'));
+  assert.equal(interrupted.historyIncomplete, true);
+});
+
+test('unavailable checkout history leaves activity unplaced and stale reads invalidate the snapshot', async () => {
+  const read = changesError => Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('reader', 'tool_call', 'root')],
+    'turn-item': [
+      fileItem('checkpoint', 'root', { type: 'checkpoint', checkpointId: 'checkpoint',
+        scopeId: 'scope', files: [{ path: 'src/a.ts', kind: 'modified', additions: 1, deletions: 0 }] }),
+      fileItem('access', 'reader', { type: 'dynamic_tool', toolName: 'Read', input: { file_path: 'src/a.ts' },
+        nativeItemRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' } }),
+    ],
+  }, false, false, { changesError }), 'lead'));
+  for (const error of ['undeclared', 'unavailable']) {
+    const { actors: [actor], gaps } = await read(error);
+    assert.equal(actor.files[0].checkoutId, null);
+    assert.equal(actor.tools[0].checkoutId, null);
+    assert.equal(actor.tools[0].fileAccess, undefined);
+    assert.match(gaps.join(' '), /checkout history is incomplete/i);
+  }
+  await assert.rejects(read('stale'), { reason: 'stale' });
+});
+
+test('file targets fail closed for failed, unowned, ambiguous, escaping, and foreign tool records', async () => {
+  const read = { type: 'dynamic_tool', toolName: 'Read',
+    nativeItemRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' },
+    input: { file_path: 'src/ok.ts' } };
+  const details = [
+    read,
+    { ...read, status: 'failed' },
+    { ...read, status: 'cancelled' },
+    { ...read, input: { file_path: '../other/private.ts' } },
+    { ...read, input: { file_path: '/outside/private.ts' } },
+    { ...read, input: { file_path: 'src/a.ts', path: 'src/b.ts' } },
+    { ...read, input: { path: 'src/unknown.ts' } },
+    { ...read, nativeItemRef: { driver: 'codex', nativeId: 'native', strength: 'strong' } },
+    { type: 'file_search', results: [{ fileName: 'src/valid.ts' }, { fileName: '../outside.ts' }] },
+    { type: 'file_search', pattern: 'src/guess.ts' },
+    { type: 'command_execution', input: 'rg private-query src/guess.ts', exitCode: 0 },
+    { ...read, id: 'foreign-record' },
+  ];
+  const records = { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), ...details.map((_, i) =>
+      executionNode('target-' + i, 'tool_call', 'root')),
+      executionNode('delegate-tool', 'tool_call', 'child-0')].map(row => ({ ...row, status: 'completed' })),
+    subagent: [subagentRecord(0, 'completed')],
+    'turn-item': [...details.map((detail, i) => fileItem('target-record-' + i, 'target-' + i, detail)),
+      fileItem('delegate-read', 'delegate-tool', read)],
+  };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    replaceRecord(kind, row) {
+      return kind === 'turn-item' && row.id === 'foreign-record' ? { ...row, threadId: 'else' } : row;
+    },
+  }), 'lead'));
+  assert.deepEqual(summary.actors.flatMap(actor => actor.tools ?? []).filter(tool => tool.fileAccess)
+    .map(tool => tool.fileAccess), [{ kind: 'read', paths: ['src/ok.ts'] }]);
+  assert.ok(summary.actors[0].tools.some(tool => tool.status === 'failed' && !tool.fileAccess));
+  assert.ok(summary.actors.some(actor => actor.tools?.some(tool => tool.checkoutId === null && !tool.fileAccess)));
+  assert.match(summary.gaps.join(' '), /auditable file targets/);
+  assert.match(summary.gaps.join(' '), /unsafe or ambiguous/);
+  assert.match(summary.gaps.join(' '), /source identity/);
+  assert.doesNotMatch(JSON.stringify(summary), /private-|guess\.ts|outside\.ts/);
+  assert.ok(summary.actors.every(actor => actor.historyIncomplete));
+});
+
+test('a rejected timestamp marks only its known actor and survives project profile merging', async () => {
+  const read = { type: 'dynamic_tool', toolName: 'Read',
+    nativeItemRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' }, input: { file_path: 'src/a.ts' } };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(0, 'completed')],
+    node: [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root')]
+      .map(row => ({ ...row, status: 'completed' })),
+    'turn-item': [fileItem('valid-read', 'exact', read), fileItem('bad-read', 'exact', {
+      ...read, startedAt: '2026-12-12T00:00:00.000Z',
+    })],
+  }), 'lead'));
+  assert.equal(summary.actors[0].historyIncomplete, true);
+  assert.equal(summary.actors[0].tools.length, 1);
+  assert.equal(summary.actors[1].historyIncomplete, undefined);
+  const later = { ...summary, watermark: (summary.watermark ?? 0) + 1,
+    actors: summary.actors.map(({ historyIncomplete: _gap, ...actor }) => actor) };
+  const projected = squadForProject('project', [summary, later], false);
+  assert.equal(projected.actors.find(actor => actor.id === summary.actors[0].id).historyIncomplete, true);
+  assert.equal(projected.actors.find(actor => actor.id === summary.actors[1].id).historyIncomplete, undefined);
+});
+
+test('storage keeps clean retained suffixes usable and marks an omitted event inside their window', async () => {
+  const at = index => new Date(Date.parse(timestamp) + index * 1000).toISOString();
+  const read = (index, path) => fileItem('read-' + index, 'exact', {
+    type: 'dynamic_tool', toolName: 'Read', input: { file_path: path },
+    nativeItemRef: { driver: 'claudeAgent', nativeId: 'native-' + index, strength: 'strong' },
+    completedAt: at(index), updatedAt: at(index),
+  });
+  const suffix = Array.from({ length: 100 }, (_, index) => read(index, 'src/' + 'a'.repeat(1500) + index + '.ts'));
+  const middle = fileItem('large-middle', 'exact', {
+    type: 'file_search', results: Array.from({ length: 50 }, (_, index) => ({ fileName: 'src/' + 'b'.repeat(1000) + index + '.ts' })),
+    completedAt: at(2), updatedAt: at(2),
+  });
+  for (const [items, incomplete] of [[suffix, false], [[read(1, 'src/a.ts'), middle, read(3, 'src/b.ts')], true]]) {
+    const store = workerStore();
+    await store.run(['lead'], undefined, { records: { thread: [appThread('lead')],
+      node: [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root')]
+        .map(row => ({ ...row, status: 'completed' })), 'turn-item': items }, onReady: async () => {
+      const { threads: [summary] } = await readSquadPage(store);
+      const actor = squadForProject('project', [summary], false).actors[0];
+      assert.ok(Buffer.byteLength(JSON.stringify(store.records.get('thread/lead'))) <= 48000);
+      assert.equal(actor.historyIncomplete, incomplete ? true : undefined);
+      if (incomplete) assert.equal(actor.tools.length, 2);
+      else {
+        assert.ok(actor.tools.length > 1 && actor.tools.length < items.length);
+        assert.deepEqual(actor.tools.map(tool => tool.at), items.slice(-actor.tools.length)
+          .map(item => JSON.parse(encodeTurnItem(item)).completedAt));
+      }
+    } });
+  }
+});
+
+test('tool history rejects mismatched source, run, ancestry, and invalid timestamps', async () => {
+  const node = [executionNode('root', 'root_turn', null),
+    executionNode('exact', 'tool_call', 'root'), executionNode('orphan', 'tool_call', 'missing'),
+    { ...executionNode('wrong-run', 'tool_call', 'root'), runId: 'other' },
+    { ...executionNode('wrong-root', 'tool_call', 'root'), rootNodeId: 'other' },
+    { ...executionNode('foreign', 'tool_call', 'root'), threadId: 'else' },
+  ].map(row => ({ ...row, status: 'completed' }));
+  const record = (id, nodeId, details = {}) => fileItem(id, nodeId, { type: 'command_execution', input: 'pwd', ...details });
+  const records = { thread: [appThread('lead')], node, 'turn-item': [
+    record('valid', 'exact'), record('wrong-thread', 'exact'), record('wrong-item-id', 'exact'),
+    record('wrong-row-run', 'exact'), record('missing-node', null), record('wrong-ancestry', 'orphan'),
+    record('wrong-node-run', 'wrong-run'), record('wrong-node-root', 'wrong-root'), record('wrong-node-thread', 'foreign'),
+    record('not-tool-node', 'root'), record('invalid-stamp', 'exact'),
+    record('time-travel', 'exact', { startedAt: '2026-12-12T01:00:00.000Z' }),
+  ] };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    replaceRecord(kind, row) {
+      if (kind !== 'turn-item') return;
+      if (row.id === 'wrong-thread') return { ...row, threadId: 'else' };
+      if (row.id === 'wrong-item-id') return { ...row, id: 'wrong-item-iD' };
+      if (row.id === 'wrong-row-run') return { ...row, runId: 'bad' };
+      if (row.id === 'invalid-stamp') return { ...JSON.parse(encodeTurnItem(row)), completedAt: 'x'.repeat(timestamp.length) };
+    },
+  }), 'lead'));
+  assert.equal(summary.actors[0].tools.length, 1);
+  assert.match(summary.gaps.join(' '), /source identity/);
+  assert.match(summary.gaps.join(' '), /no known actor/);
+  assert.match(summary.gaps.join(' '), /timestamp|decoded/);
+});
+
+test('workspace preparation on a launched run root is host setup, not an unowned tool', async () => {
+  const preparation = { type: 'command_execution', input: 'Preparing workspace', output: 'Workspace preparation completed.', exitCode: 0 };
+  const read = (nodes, items) => Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root'), ...nodes]
+      .map(row => row.status === 'rolled_back' ? row : { ...row, status: 'completed' }),
+    'turn-item': [fileItem('agent-command', 'exact', { type: 'command_execution', input: 'node -e 1', exitCode: 0 }), ...items],
+  }), 'lead'));
+  const launched = await read([], [fileItem('preparation', 'root', preparation)]);
+  assert.deepEqual(launched.gaps, []);
+  assert.deepEqual(launched.actors[0].tools.map(tool => [tool.kind, tool.status]), [['command', 'completed']]);
+
+  for (const [nodes, nodeId, details] of [
+    [[], 'root', { ...preparation, input: 'pwd' }],
+    [[executionNode('message', 'assistant_message', 'root')], 'message', preparation],
+    [[{ ...executionNode('other-root', 'root_turn', null), rootNodeId: 'other-root', runId: 'other' }], 'other-root', preparation],
+    [[{ ...executionNode('rolled-root', 'root_turn', null), rootNodeId: 'rolled-root', status: 'rolled_back' }], 'rolled-root', preparation],
+    [[], null, preparation],
+  ]) {
+    const summary = await read(nodes, [fileItem('unowned', nodeId, details)]);
+    assert.deepEqual(summary.gaps, ['Some tool observations had no known actor.'], JSON.stringify(nodeId));
+    assert.equal(summary.actors[0].tools.length, 1);
+  }
+});
+
+test('an older host keeps pending requests, file changes, and live tools when terminal history is unavailable', async () => {
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null),
+    executionNode('live', 'tool_call', 'root')], 'turn-item': [
+    fileItem('file', 'root'),
+    fileItem('live', 'live', { type: 'command_execution', input: 'rg private-query', status: 'running', completedAt: null }),
+    fileItem('approval-row', 'root', { type: 'approval_request', requestId: 'approval', requestKind: 'command' }),
+  ], 'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
+    kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+    createdAt: timestamp, resolvedAt: null }] };
+  for (const finishedFilter of ['undeclared', 'invalid-input', 'ignore']) {
+    const store = workerStore();
+    await store.run(['lead'], undefined, { records, source: { finishedFilter }, onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const { actors, operations, requests, coverage } = squadForProject('project', threads, false);
+      assert.equal(actors[0].tools, undefined);
+      assert.deepEqual(actors[0].files.map(file => file.path), ['src/index.ts']);
+      assert.deepEqual(operations.map(operation => operation.kind), ['file_search']);
+      assert.equal(requests[0].owner.requestId, 'approval');
+      assert.match(coverage.reasons.join(' '), /tool history/);
+    } });
+  }
+});
+
+test('a changed terminal history page or record revision fails the thread snapshot', async () => {
+  const records = { node: [executionNode('root', 'root_turn', null)], 'turn-item': [
+    fileItem('test', 'root', { type: 'command_execution', input: 'pnpm test', output: 'x'.repeat(16000) }),
+  ] };
+  for (const options of [{ finishedRevision: 'changed' }, {
+    recordRevision: (kind, id, offset) => kind === 'turn-item' && id === 'test' && offset > 0 ? 'changed' : 'opaque',
+  }]) {
+    await assert.rejects(Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead')),
+      { reason: 'stale' });
+  }
+});
+
+test('project storage excludes a thread served from another environment', async () => {
+  const store = workerStore();
+  await store.run(['lead']);
+  assert.ok(store.records.has('thread/lead'));
+  await store.run(['lead'], undefined, { source: { scope: { environmentId: 'foreign' } }, changes: [
+    { sequence: 1, subject: 'thread', eventType: 'turn-item.updated', threadId: 'lead', membership: 'present' },
+  ], onReady: async () => {
+    assert.deepEqual((await readSquadPage(store)).threads, []);
+  } });
+});
+
+test('a large tool history stays bounded and leaves storage space for active work and file evidence', async () => {
+  const store = workerStore();
+  const reads = [];
+  const queries = [];
+  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running', null));
+  const stamp = index => new Date(Date.parse(timestamp) + index * 1000).toISOString();
+  const files = Array.from({ length: 140 }, (_, i) => fileItem('file-' + i, 'root', {
+    fileName: 'src/' + '🔎'.repeat(130) + i + '.ts', completedAt: stamp(i), updatedAt: stamp(i),
+  }));
+  const results = Array.from({ length: 225 }, (_, i) => fileItem('tool-' + i, 'done', {
+    type: 'command_execution', input: 'pnpm test private-test', output: 'private-output',
+    completedAt: stamp(i + 80), updatedAt: stamp(i + 80),
+  }));
+  const oversized = fileItem('big-tool', 'done', {
+    type: 'command_execution', input: 'pwd', output: 'private-output'.repeat(11000),
+  });
+  const records = { thread: [appThread('lead')], subagent, node: [executionNode('root', 'root_turn', null),
+    { ...executionNode('done', 'tool_call', 'root'), status: 'completed' }],
+  'turn-item': [oversized, ...results, ...files], 'runtime-request': [{ id: 'approval', nodeId: 'child-29',
+    providerTurnId: null, nativeRequestRef: null, kind: 'command', status: 'pending',
+    responseCapability: { type: 'live', providerSessionId: 'session' }, createdAt: timestamp, resolvedAt: null }] };
+  await store.run(['lead'], undefined, { records, source: { reads, queries }, onReady: async () => {
+    const { threads: [summary] } = await readSquadPage(store);
+    assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+    assert.match(summary.gaps.join(' '), /tool records exceeded the source record limit/);
+    assert.match(summary.gaps.join(' '), /additional tool history beyond the display limit/);
+    assert.match(summary.gaps.join(' '), /tool history exceeded the thread display budget/);
+    assert.equal(summary.actors.filter(actor => actor.status === 'running').length, 30);
+    assert.equal(summary.operations.filter(operation => operation.kind === 'subagent').length, 30);
+    assert.equal(summary.requests[0].owner.requestId, 'approval');
+    assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+    assert.ok(summary.actors[0].files.length > 0);
+    const tools = summary.actors[0].tools;
+    assert.ok(tools.length > 0 && tools.length < 199);
+    assert.equal(tools.at(-1).at, stamp(278));
+    assert.ok(!reads.some(read => read.id === 'big-tool'));
+    assert.equal(queries.filter(query => query.turnItemFilter === 'finished-tools').length, 2);
+  } });
+});
+
+test('the terminal history read limit bounds a thread with large command results', async () => {
+  const reads = [];
+  const node = [executionNode('root', 'root_turn', null),
+    { ...executionNode('done', 'tool_call', 'root'), status: 'completed' }];
+  const items = Array.from({ length: 7 }, (_, i) => fileItem('large-tool-' + i, 'done', {
+    type: 'command_execution', input: 'pwd', output: 'x'.repeat(120000),
+  }));
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', { node, 'turn-item': items }, false, false,
+    { reads }), 'lead'));
+  assert.equal(summary.actors[0].tools.length, 4);
+  assert.match(summary.gaps.join(' '), /tool history exceeded the source read limit/);
+  for (const item of items.slice(4))
+    assert.deepEqual(reads.filter(read => read.id === item.id).map(read => read.offset), [0]);
+});
+
+test('a settled child keeps the owning thread settlement when merged with a delegation', async () => {
+  const parent = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(1, 'completed', 'child')],
+    node: [executionNode('root', 'root_turn', null)],
+  }), 'lead'));
+  const child = await Effect.runPromise(readThread(sourceFor('child', {
+    thread: [appThread('child', { settledOverride: 'settled', settledAt: timestamp })],
+  }), 'child'));
+  const result = squadForProject('project', [parent, child], false);
+  assert.equal(result.actors.find(a => a.id === child.actors[0].id).settled, true);
+  assert.equal(result.actors.find(a => a.id === parent.actors[0].id).settled, undefined);
+});
+
+test('distinguishes a quiet thread from explicit settlement, missing evidence and a run without nodes', async () => {
+  const observed = async (records) => (await Effect.runPromise(readThread(sourceFor('lead',records),'lead'))).actors[0];
+  const thread = [appThread('lead', {})];
+  assert.equal((await observed({ thread })).quiet, true);
+  assert.equal((await observed({ thread, run:[{id:'run1',status:'queued'}] })).quiet, undefined);
+  assert.equal((await observed({})).quiet, undefined);
+  const settled = await observed({thread:[appThread('lead',{settledOverride:'settled',settledAt:timestamp})]});
+  assert.equal(settled.settled, true);
+  assert.equal(settled.quiet, undefined);
+});
+
+
+test('projects only T3 compaction metadata, including terminal failure and interruption', async () => {
+  const item = (status, updatedAt = timestamp, id = 'first') => ({
+    id, type: 'compaction', status, updatedAt, summary: 'private native summary',
+  });
+  const read = async (items, options = {}) => {
+    const reads = [];
+    const result = await Effect.runPromise(readThread(sourceFor('lead', {
+      thread: [appThread('lead')], 'turn-item': items,
+    }, false, false, { ...options, reads }), 'lead'));
+    assert.ok(!reads.some(row => row.kind === 'turn-item'));
+    assert.doesNotMatch(JSON.stringify(result), /private native summary/);
+    return result.compaction;
+  };
+  for (const status of ['running', 'completed', 'cancelled', 'failed', 'interrupted']) {
+    assert.deepEqual(await read([item(status), item('pending', '2026-12-10T00:00:00.000Z', 'last')]),
+      { status, updatedAt: timestamp });
+  }
+  assert.equal(await read([]), undefined);
+  assert.equal(await read([item('completed'), item('running', timestamp, 'another')]), undefined);
+  for (const compactionError of ['invalid-input', 'undeclared']) {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+      thread: [appThread('lead')], 'turn-item': [item('completed')],
+    }, false, false, { compactionError }), 'lead'));
+    assert.equal(summary.compaction, undefined);
+    assert.deepEqual(summary.gaps, ['Compaction status is unavailable from this host.']);
+    assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
+  }
+  assert.equal(await read(Array.from({ length: 101 }, (_, i) => item('running', timestamp, String(i)))), undefined);
+  await assert.rejects(read([], { compactionError: 'stale' }), error => error._tag === 'FeatureEvidenceError' && error.reason === 'stale');
+});
+
+test('partial or contradictory compaction metadata yields a coverage gap without a latest status', async () => {
+  const item = { id: 'compaction', type: 'compaction', status: 'completed', updatedAt: timestamp };
+  const records = { thread: [appThread('lead')], 'turn-item': [item] };
+  for (const rewrite of [
+    page => ({ ...page, completeness: 'more' }),
+    page => ({ ...page, items: [...page.items, { ...page.items[0], runId: 'another-run' }] }),
+    page => ({ ...page, items: [{ ...page.items[0], turnItemStatus: undefined }] }),
+  ]) {
+    const reads = [];
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+      reads,
+      queryPage: ({ turnItemFilter }, page) => turnItemFilter === 'compactions' ? rewrite(page) : page,
+    }), 'lead'));
+    assert.equal(summary.compaction, undefined);
+    assert.deepEqual(summary.gaps, ['The latest compaction status could not be established.']);
+    assert.ok(reads.every(row => row.kind !== 'turn-item'));
+  }
+});

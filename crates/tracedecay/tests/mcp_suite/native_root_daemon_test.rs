@@ -54,6 +54,9 @@ fn start_hosted_dashboard(session: &mut ServeSession) -> (u16, String) {
 async fn daemon_on_the_native_root_serves_tool_mcp_and_dashboard_then_stops_clean() {
     let home = TempDir::new().unwrap();
     let project = init_project_with_file(home.path(), &format!("pub fn {MARKER}() {{}}\n")).await;
+    crate::dashboard_package::install_dashboard_package(
+        common::isolated_profile_under_home(home.path()).data_dir(),
+    );
     let log_dir = TempDir::new().unwrap();
     let log_path = log_dir.path().join("daemon.log");
     let log_file = std::fs::File::create(&log_path).expect("daemon log file");

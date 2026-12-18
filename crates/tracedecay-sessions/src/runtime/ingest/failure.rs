@@ -446,7 +446,7 @@ pub(super) fn warn_transcript_catch_up_failure(
     provider: &'static str,
     source: &'static str,
     error: &source::TranscriptIngestError,
-    message: &'static str,
+    message: impl std::fmt::Display,
 ) -> TranscriptCatchUpFailure {
     let failure = classify_transcript_ingest_failure(provider, source, error);
     tracing::warn!(

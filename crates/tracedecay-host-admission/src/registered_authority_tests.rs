@@ -14,7 +14,7 @@ use tracedecay_domain::{
 };
 use tracedecay_global_db::{GlobalDbObservationStore, RegisteredGlobalDb};
 use tracedecay_privacy::{ObservationRecordParseErrorV1, parse_normalized_observation_record_v1};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::db::{
     Database, DatabaseAuthority, TestDatabaseRuntimeMode, TestRuntimeProfileIdentityV1,
 };

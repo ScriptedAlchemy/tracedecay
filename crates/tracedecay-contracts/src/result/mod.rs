@@ -7,7 +7,8 @@ mod receipt;
 mod stream;
 
 pub use analytics::{
-    ContextMemoryAnalyticsV1, InvocationAnalyticsV1, PrContextAnalyticsV1, PrContextStageTimingsV1,
+    ContextMemoryAnalyticsV1, GitSourceReadReceiptV1, InvocationAnalyticsV1, PrContextAnalyticsV1,
+    PrContextStageTimingsV1,
 };
 pub use envelope::{
     APPLICATION_PROBLEM_REVISION, ApplicationEnvelope, ApplicationOutcome,

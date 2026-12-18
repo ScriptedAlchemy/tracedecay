@@ -38,7 +38,7 @@ import {
   type ExplorerLaneReadModel,
   type ExplorerStreamSnapshot,
 } from './laneModel.ts';
-import { LANES, type Hit, type LaneId } from './model.ts';
+import { hitAddress, LANES, type Hit, type LaneId } from './model.ts';
 
 /* ------------------------------------------------------------------ routes */
 
@@ -235,8 +235,13 @@ export function useExplorerController(): ExplorerController {
   const writability = useMemo(() => explorerReadScope(scope), [scope]);
   const [query, setQuery] = useState('');
   const [submitted, setSubmitted] = useState('');
-  const [run, setRun] = useState<ExplorerStreamSnapshot>();
-  const [transport, setTransport] = useState<{ state: DashboardDomainStateV1; detail?: string }>();
+  const requestScope = `${scopeKey(scope)}:${writability.state}`;
+  const lastRequestScope = useRef(requestScope);
+  const currentScope = lastRequestScope.current === requestScope;
+  const [snapshot, setRun] = useState<ExplorerStreamSnapshot>();
+  const [failure, setTransport] = useState<{ state: DashboardDomainStateV1; detail?: string }>();
+  const run = currentScope ? snapshot : undefined;
+  const transport = currentScope ? failure : undefined;
   const [cancelling, setCancelling] = useState(false);
   const [laneFilter, setLaneFilter] = useState<LaneId | null>(null);
   const [facet, setFacet] = useState<ExplorerFacet | null>(null);
@@ -343,14 +348,35 @@ export function useExplorerController(): ExplorerController {
     const laneRows = new Map<LaneId, readonly Hit[]>(
       lanes.map((lane) => {
         const rows = laneHits(lane);
+        // Message and summary ids can repeat across providers. Keep every
+        // occurrence independently pickable without using its rank for Back.
+        const ids = new Set<string>();
+        const unique = rows.map((hit, index) => {
+          if (ids.has(hit.key)) return { ...hit, key: `occurrence:${index}:${hit.key}` };
+          ids.add(hit.key);
+          return hit;
+        });
         return [
           lane.lane,
-          facet && facet.lane === lane.lane ? rows.filter((hit) => hit.facet === facet.value) : rows,
+          facet && facet.lane === lane.lane ? unique.filter((hit) => hit.facet === facet.value) : unique,
         ];
       }),
     );
     return { visibleLanes, laneRows };
   }, [facet, laneFilter, lanes]);
+
+  // A refresh can replace a row while the inspector is open. Use the same
+  // identity as Back, and never let a new occupant of the old rank inherit it.
+  function currentHit(hit: Hit | null): Hit | null {
+    if (!hit || !currentScope) return null;
+    const rows = laneRows.get(hit.lane) ?? [];
+    const unchanged = rows.find(row => row.raw === hit.raw);
+    if (unchanged) return unchanged;
+    const id = hitAddress(hit);
+    if (!id) return null;
+    const matches = rows.filter(row => hitAddress(row) === id);
+    return matches.length === 1 ? matches[0]! : null;
+  }
 
   const dispatch = (nextQuery: string) => {
     requestGeneration.current += 1;
@@ -394,15 +420,13 @@ export function useExplorerController(): ExplorerController {
     });
   };
 
-  const requestScope = `${scopeKey(scope)}:${writability.state}`;
-  const lastRequestScope = useRef(requestScope);
   useEffect(() => {
     if (lastRequestScope.current === requestScope) return;
     lastRequestScope.current = requestScope;
-    if (submitted === '') return;
     setSelected(null);
     setPeeked(null);
-    dispatch(submitted);
+    setFacet(null);
+    if (submitted !== '') dispatch(submitted);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestScope]);
 
@@ -454,8 +478,8 @@ export function useExplorerController(): ExplorerController {
       : undefined,
     laneFilter,
     facet,
-    selected,
-    peeked,
+    selected: currentHit(selected),
+    peeked: currentHit(peeked),
     setQuery,
     submit: (value) => {
       const nextQuery = (value ?? query).trim();

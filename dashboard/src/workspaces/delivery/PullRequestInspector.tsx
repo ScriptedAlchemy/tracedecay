@@ -10,14 +10,16 @@ import { useScope } from '../../data/scope/store.ts';
 import { StateChip, type DomainStateKind } from '../../ui/StateChip.tsx';
 import { Panel } from '../../ui/instrument.tsx';
 import { cn } from '../../ui/cn.ts';
-import type { DeliveryContext } from './deliveryContext.ts';
+import { useProjectOverview, type DeliveryContext } from './deliveryContext.ts';
+import { overviewReadState } from './ProjectionLedger.tsx';
+import { buildReviewModel, ProjectionGap, threadAnchor } from './ReviewPanels.tsx';
+import { matchingEvidence } from './switchyard.ts';
 import {
   ControlLink,
   GradeMark,
   IdentityRow,
   ProviderStateChip,
   ReadOnlyProviderBadge,
-  shortSha,
 } from './deliveryChrome.tsx';
 import { formatMicrosUtc } from '../../ui/format.ts';
 import {
@@ -97,10 +99,12 @@ export function PullRequestInspector({
         </div>
       </header>
 
+      <GateEvidence context={context} row={row} />
+
       <dl className="border-b border-edge-subtle px-3 py-2">
         <IdentityRow label="project" value={project?.label ?? row.project_id} />
         <IdentityRow label="branch" value={row.branch_ref} />
-        <IdentityRow label="indexed head" value={shortSha(row.indexed_head_commit_id)} />
+        <IdentityRow label="indexed head" value={row.indexed_head_commit_id} />
         <IdentityRow label="generation" value={row.indexed_generation} />
         <IdentityRow label="repository" value={row.repository_id} />
       </dl>
@@ -145,7 +149,7 @@ export function PullRequestInspector({
         {row.attention.map((item) => (
           <Panel key={item.id} legend={attentionSourceLabel(item.source)} bodyClassName="p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <StateChip kind={attentionStateKind(item.state)} detail={item.coverage} />
+              <StateChip kind={attentionStateKind(item.state)} detail={item.state} />
               <span className="flex items-center gap-2">
                 <StateChip kind={coverageKind(item.coverage)} />
                 <span className="font-mono text-3xs text-text-muted">
@@ -269,6 +273,50 @@ export function PullRequestInspector({
         ))}
       </div>
     </section>
+  );
+}
+
+function GateEvidence({ context, row }: { context: DeliveryContext; row: DeliveryInboxPullRequestV1 }) {
+  const overview = useProjectOverview(row.project_id);
+  const state = overviewReadState(overview.isPending, overview.data);
+  if (state.kind === 'blocked') {
+    return (
+      <div className="border-b border-edge-subtle p-3 text-xs text-text-secondary">
+        Review and check records <StateChip kind={state.state} detail={state.detail} />
+      </div>
+    );
+  }
+  const model = buildReviewModel(state.value, row, null);
+  const { threads, checks } = matchingEvidence(model, row);
+  const open = (thread: string | null, check: string | null) =>
+    context.navigate({ mode: 'review', pullRequest: row.id, lane: null, thread, check });
+  return (
+    <div className="grid gap-1 border-b border-edge-subtle p-3 text-xs text-text-secondary">
+      <h3 className="font-semibold text-text-primary">Review comments on this PR</h3>
+      {model.reviews.state.kind !== 'served' ? <ProjectionGap state={model.reviews.state} /> : null}
+      {model.reviews.value && !threads.length ? <p>No matching observation in this read.</p> : null}
+      {threads.slice(0, 3).map(({ id, latest }) => (
+        <div key={id} className="flex flex-wrap items-center gap-x-2">
+          <button type="button" className="td-hit text-left text-accent" onClick={() => open(id, null)}>
+            {threadAnchor(latest)}
+          </button>
+          <span>{latest.review_state.replaceAll('_', ' ')} · {latest.lifecycle} · {latest.provider_outcome}</span>
+        </div>
+      ))}
+      {threads.length > 3 ? <span>{threads.length - 3} more in Review</span> : null}
+      <h3 className="mt-2 font-semibold text-text-primary">Checks on the indexed head</h3>
+      {model.checks.state.kind !== 'served' ? <ProjectionGap state={model.checks.state} /> : null}
+      {model.checks.value && !checks.length ? <p>No matching check in this read.</p> : null}
+      {checks.slice(0, 3).map(({ check }) => (
+        <div key={check.id} className="flex flex-wrap items-center gap-x-2">
+          <button type="button" className="td-hit text-left text-accent" onClick={() => open(null, check.id)}>
+            {check.label}
+          </button>
+          <span>{(check.check_conclusion ?? check.check_status).replaceAll('_', ' ')}</span>
+        </div>
+      ))}
+      {checks.length > 3 ? <span>{checks.length - 3} more in Review</span> : null}
+    </div>
   );
 }
 

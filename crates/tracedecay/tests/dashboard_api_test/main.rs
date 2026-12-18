@@ -8,6 +8,8 @@
 #![allow(clippy::too_many_lines)]
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/dashboard_package.rs"]
+mod dashboard_package;
 mod runtime;
 
 mod dashboard_api_support;

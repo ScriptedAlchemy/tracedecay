@@ -13,6 +13,26 @@ py_binary(
     main = "check-rusqlite-storage-boundary.py",
 )
 
+py_binary(
+    name = "package_dashboard",
+    srcs = [
+        "check-dashboard-bundle.py",
+        "package-dashboard.py",
+    ],
+    main = "package-dashboard.py",
+    visibility = ["//dashboard:__pkg__"],
+)
+
+py_test(
+    name = "remote_brain_retirement_check_test",
+    size = "small",
+    srcs = [
+        "remote-brain-retirement-check.py",
+        "test-remote-brain-retirement-check.py",
+    ],
+    main = "test-remote-brain-retirement-check.py",
+)
+
 py_test(
     name = "rusqlite_storage_boundary_test",
     size = "small",

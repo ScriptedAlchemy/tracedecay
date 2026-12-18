@@ -16,6 +16,7 @@ use tracedecay_api::configuration::{
     parse_user_settings_patch, settings_validation_error,
     validate_code_index_worker_settings_patch,
 };
+use tracedecay_contracts::request_identity::{GlobalRequestSurface, mint_global_request_id};
 use tracedecay_contracts::{
     ApplicationOutcome, ApplicationProblemEnvelope, ApplicationProblemKind,
     SettingsValidationIssueV1,
@@ -30,10 +31,9 @@ use crate::application::settings_control::{
     ProjectSettingsPatchV1, ProjectSettingsPreviewErrorV1, TelemetrySettingsPatchV1,
     context_scout_settings_are_enabled, effective_context_scout_settings, preview_project_settings,
 };
-use crate::request_identity::{GlobalRequestSurface, mint_global_request_id};
 use tracedecay_configuration::{
-    UserSettingsMutationV1, UserSettingsSnapshotV1, parse_duration_millis,
-    plan_user_settings_mutation,
+    PinnedRuntimeConfiguration, UserSettingsMutationV1, UserSettingsSnapshotV1,
+    parse_duration_millis, plan_user_settings_mutation,
 };
 use tracedecay_domain::configuration::{
     CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1, ConfigurationIdempotencyKey,
@@ -165,7 +165,7 @@ struct ProjectEditableSettingsV1 {
 }
 
 fn project_editable_settings(
-    configuration: &crate::config::PinnedRuntimeConfiguration,
+    configuration: &PinnedRuntimeConfiguration,
 ) -> ProjectEditableSettingsV1 {
     let config = configuration.config();
     ProjectEditableSettingsV1 {
@@ -621,7 +621,7 @@ fn user_settings_payload(
 }
 
 fn automation_settings_payload(
-    project_configuration: &crate::config::PinnedRuntimeConfiguration,
+    project_configuration: &PinnedRuntimeConfiguration,
 ) -> AutomationSettingsPayloadV1 {
     let automation = &project_configuration.config().automation;
     AutomationSettingsPayloadV1 {
@@ -750,22 +750,21 @@ mod tests {
 
     use super::*;
     use serde_json::json;
-    use tracedecay_configuration::config::registry::ConfigurationRegistry;
-    use tracedecay_configuration::config::resolver::resolve_configuration;
+    use tracedecay_configuration::RuntimeConfigurationTarget;
     use tracedecay_domain::ProjectId;
     use tracedecay_domain::configuration::{
         CONTEXT_SCOUT_SETTINGS_SETTING_KEY, CodeIndexWorkerLimitingReasonV1, ConfigurationValueV1,
         ContextScoutConfigurationStateV1,
     };
+    use tracedecay_global_db::configuration::registry::ConfigurationRegistry;
+    use tracedecay_global_db::configuration::resolver::resolve_configuration;
 
-    fn pinned_defaults(
-        revision: &ConfigurationRevisionId,
-    ) -> crate::config::PinnedRuntimeConfiguration {
+    fn pinned_defaults(revision: &ConfigurationRevisionId) -> PinnedRuntimeConfiguration {
         let snapshot = resolve_configuration(&ConfigurationRegistry::core().unwrap(), &[])
             .unwrap()
             .snapshot;
-        crate::config::PinnedRuntimeConfiguration::new(
-            tracedecay_configuration::config::RuntimeConfigurationTarget {
+        PinnedRuntimeConfiguration::new(
+            RuntimeConfigurationTarget {
                 profile_root: PathBuf::from("/profile"),
                 project_id: ProjectId::new("project.settings.scout").unwrap(),
                 project_root: PathBuf::from("/project"),

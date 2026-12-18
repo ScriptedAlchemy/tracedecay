@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use super::graph_service::{GraphReadAdmissionOperation, admitted_graph};
@@ -25,9 +26,17 @@ use super::util::{JsonPath, JsonQuery, query_rows};
 use super::{DashboardHttpRequestControlV1, DashboardState, RequestControl};
 use crate::graph::health::{dependency_depth, dsm_clusters};
 use crate::graph::{CodeGraphReadError, GraphQueryError};
+use crate::project_graph::retained_route_is_live;
 use tracedecay_code_index::graph_projection::{CodeGraphSemanticEdgeV1, CodeGraphSymbolSummaryV1};
 use tracedecay_contracts::CallableCodeOperationKind;
-use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
+use tracedecay_contracts::code_index_freshness::{
+    CodeIndexFreshnessCoverageV1, CodeIndexWorktreeFreshnessV1,
+};
+use tracedecay_domain::{
+    EdgeAuthorityV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
+    validate_code_logical_path,
+};
+use tracedecay_global_db::{ProjectRegistryContext, registry_context_candidate_roots};
 use tracedecay_graph_query::VerifiedGraphQuery;
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_runtime_core::native_runtime;
@@ -39,6 +48,15 @@ const TEST_CALLER_DEPTH: usize = 3;
 const FACT_MATCH_LIMIT: usize = 100;
 const STRATA_MAX_FILES: usize = 50_000;
 const STRATA_MAX_DEPENDENCY_EDGES: usize = 250_000;
+const FILE_GRAPH_SYMBOL_LIMIT: usize = 32;
+const FILE_GRAPH_CALL_LIMIT: usize = 16;
+const FILE_GRAPH_UNRESOLVED_LIMIT: usize = 4;
+const DIRECTORY_PAGE_LIMIT: usize = 100;
+
+#[path = "graph_reachability.rs"]
+mod reachability;
+pub(super) use reachability::ReachabilityMeasurementV1;
+use reachability::reachability;
 
 #[cfg(test)]
 #[path = "graph_structure_api_tests.rs"]
@@ -147,6 +165,84 @@ pub(super) struct StrataMeasurementV1 {
     files: Vec<StrataFileV1>,
     clusters: Vec<StrataClusterV1>,
     scan: StrataScanV1,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(super) struct VerifiedFileParamsV1 {
+    path: String,
+    #[serde(default)]
+    include_source: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct VerifiedFileSymbolV1 {
+    occurrence_id: String,
+    identity: String,
+    qualified_name: String,
+    kind: String,
+    source_span: SourceSpan,
+    start_line: u32,
+    line_span: u32,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct VerifiedFileCallV1 {
+    from_occurrence_id: String,
+    to_occurrence_id: String,
+    target_path: Option<String>,
+    kind: &'static str,
+    authority: EdgeAuthorityV1,
+    evidence_span: SourceSpan,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct VerifiedFileMeasurementV1 {
+    worktree_id: String,
+    revision: String,
+    graph_generation: String,
+    path: String,
+    file_occurrence_id: String,
+    content_digest: String,
+    source: Option<String>,
+    symbols: Vec<VerifiedFileSymbolV1>,
+    calls: Vec<VerifiedFileCallV1>,
+    unresolved_calls: Vec<VerifiedFileUnresolvedCallV1>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct VerifiedFileUnresolvedCallV1 {
+    from_occurrence_id: String,
+    evidence_span: SourceSpan,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(super) struct VerifiedDirectoryParamsV1 {
+    #[serde(default)]
+    directory: String,
+    after: Option<String>,
+    worktree_id: Option<String>,
+    graph_generation: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct VerifiedDirectoryFileV1 {
+    path: String,
+    file_occurrence_id: Option<String>,
+    content_digest: Option<String>,
+    #[schemars(with = "String")]
+    disposition: SnapshotFileDispositionV1,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(super) struct VerifiedDirectoryMeasurementV1 {
+    directory: String,
+    source_reference: Option<String>,
+    worktree_id: String,
+    revision: String,
+    graph_generation: String,
+    omitted_sources: u64,
+    next_after: Option<String>,
+    files: Vec<VerifiedDirectoryFileV1>,
 }
 
 /// One cached dependency-strata computation for a code-graph generation.
@@ -258,6 +354,12 @@ contracted_graph_routes! {
     "/api/plugins/graph/strata"
         => strata
         => StructureReadV1<StrataMeasurementV1>,
+    "/api/plugins/graph/verified-file"
+        => verified_file
+        => StructureReadV1<VerifiedFileMeasurementV1>,
+    "/api/plugins/graph/verified-directory"
+        => verified_directory
+        => StructureReadV1<VerifiedDirectoryMeasurementV1>,
     "/api/plugins/graph/node/{node_id}/facts"
         => node_facts
         => StructureReadV1<FactMatchesMeasurementV1>,
@@ -267,6 +369,9 @@ contracted_graph_routes! {
     "/api/plugins/graph/node/{node_id}/sessions"
         => node_sessions
         => StructureReadV1<NodeSessionsMeasurementV1>,
+    "/api/plugins/graph/reachability"
+        => reachability
+        => StructureReadV1<ReachabilityMeasurementV1>,
 }
 
 /// `GET /api/plugins/graph/call-chain`
@@ -525,6 +630,443 @@ async fn strata(
         tracing::trace_span!("dashboard_api.graph.strata"),
     )
     .await
+}
+
+async fn verified_file(
+    State(state): State<DashboardState>,
+    RequestControl(control): RequestControl,
+    JsonQuery(params): JsonQuery<VerifiedFileParamsV1>,
+) -> Response {
+    match read_verified_file(&state, &control, &params.path, params.include_source).await {
+        Ok(envelope) => Json(envelope).into_response(),
+        Err(error) => graph_error_response::<VerifiedFileMeasurementV1>(&state, error),
+    }
+}
+
+async fn verified_directory(
+    State(state): State<DashboardState>,
+    RequestControl(control): RequestControl,
+    JsonQuery(params): JsonQuery<VerifiedDirectoryParamsV1>,
+) -> Response {
+    match read_verified_directory(&state, &control, params).await {
+        Ok(envelope) => Json(envelope).into_response(),
+        Err(error) => graph_error_response::<VerifiedDirectoryMeasurementV1>(&state, error),
+    }
+}
+
+async fn read_verified_directory(
+    state: &DashboardState,
+    control: &DashboardHttpRequestControlV1,
+    params: VerifiedDirectoryParamsV1,
+) -> Result<DashboardEnvelopeV1<StructureReadV1<VerifiedDirectoryMeasurementV1>>, CodeGraphReadError>
+{
+    let prefix = if params.directory.is_empty() {
+        String::new()
+    } else {
+        validate_code_logical_path(&params.directory).map_err(|error| {
+            CodeGraphReadError::InvalidRequest {
+                detail: error.to_string(),
+            }
+        })?;
+        format!("{}/", params.directory)
+    };
+    if let Some(after) = params.after.as_deref()
+        && (validate_code_logical_path(after).is_err()
+            || !after.starts_with(&prefix)
+            || params.worktree_id.is_none()
+            || params.graph_generation.is_none())
+    {
+        return Err(CodeGraphReadError::InvalidRequest {
+            detail:
+                "the directory cursor must name a path in its worktree, directory and generation"
+                    .to_owned(),
+        });
+    }
+    let graph = admitted_graph(state, control, CallableCodeOperationKind::Facets).await?;
+    let registry = verified_checkout_registry_context(state).await?;
+    let identity = verified_checkout_generation(state, &graph).await?;
+    let generation = graph.generation().as_str();
+    if params
+        .worktree_id
+        .as_deref()
+        .is_some_and(|id| id != identity.worktree_id)
+        || params
+            .graph_generation
+            .as_deref()
+            .is_some_and(|id| id != generation)
+    {
+        return Err(CodeGraphReadError::Stale {
+            detail: "the directory cursor is for a different checkout generation".to_owned(),
+        });
+    }
+    let mut rows = graph
+        .files_under_directory(&prefix, params.after.as_deref(), DIRECTORY_PAGE_LIMIT + 1)
+        .map_err(super::graph_service::graph_query_read_error)?;
+    let has_more = rows.len() > DIRECTORY_PAGE_LIMIT;
+    rows.truncate(DIRECTORY_PAGE_LIMIT);
+    let next_after = rows
+        .last()
+        .filter(|_| has_more)
+        .map(|row| row.logical_path.clone());
+    let files = rows
+        .into_iter()
+        .map(|file| {
+            let present = file.disposition == SnapshotFileDispositionV1::Present;
+            VerifiedDirectoryFileV1 {
+                path: file.logical_path,
+                file_occurrence_id: present.then(|| file.file_occurrence_id.as_str().to_owned()),
+                content_digest: present.then(|| file.content_digest.as_str().to_owned()),
+                disposition: file.disposition,
+            }
+        })
+        .collect::<Vec<_>>();
+    confirm_verified_checkout(state, control, &graph, &registry, &identity).await?;
+
+    let (domain_state, coverage) = if has_more {
+        let mut coverage = DashboardCoverageV1::unknown();
+        coverage.completeness = super::read_model::DashboardCoverageCompletenessV1::Partial;
+        coverage
+            .omission_reasons
+            .push("directory_has_more".to_owned());
+        (DashboardDomainStateV1::Partial, coverage)
+    } else {
+        (
+            DashboardDomainStateV1::Ready,
+            DashboardCoverageV1::complete(files.len() as u64, "remaining_files"),
+        )
+    };
+    Ok(DashboardEnvelopeV1::new(
+        scope_from_state(state),
+        domain_state,
+        coverage,
+        super::graph_service::graph_envelope_freshness(graph.freshness()),
+        StructureReadV1::Measured {
+            measurement: VerifiedDirectoryMeasurementV1 {
+                directory: params.directory,
+                source_reference: identity.source_reference,
+                worktree_id: identity.worktree_id,
+                revision: identity.revision,
+                graph_generation: generation.to_owned(),
+                omitted_sources: identity.omitted_sources,
+                next_after,
+                files,
+            },
+        },
+    )
+    .with_version(DashboardVersionV1 {
+        entity_version: None,
+        graph_version: Some(generation.to_owned()),
+    }))
+}
+
+async fn read_verified_file(
+    state: &DashboardState,
+    control: &DashboardHttpRequestControlV1,
+    path: &str,
+    include_source: bool,
+) -> Result<DashboardEnvelopeV1<StructureReadV1<VerifiedFileMeasurementV1>>, CodeGraphReadError> {
+    validate_code_logical_path(path).map_err(|error| CodeGraphReadError::InvalidRequest {
+        detail: error.to_string(),
+    })?;
+    let graph = admitted_graph(state, control, CallableCodeOperationKind::Callees).await?;
+    let registry = verified_checkout_registry_context(state).await?;
+    let identity = verified_checkout_generation(state, &graph).await?;
+    let file = graph
+        .file_by_logical_path(path)
+        .map_err(super::graph_service::graph_query_read_error)?
+        .ok_or_else(|| CodeGraphReadError::Refused {
+            detail: "the requested file has no row in the verified generation".to_owned(),
+        })?;
+    if file.disposition != SnapshotFileDispositionV1::Present {
+        return Err(CodeGraphReadError::Refused {
+            detail: format!(
+                "the requested source file is unavailable: {:?}",
+                file.disposition
+            ),
+        });
+    }
+    let source_query =
+        admitted_graph(state, control, CallableCodeOperationKind::SourceMetadata).await?;
+    if source_query.generation() != graph.generation()
+        || source_query.freshness().is_stale()
+        || !source_query
+            .request_context()
+            .scope()
+            .identifies_same_checkout(graph.request_context().scope())
+    {
+        return Err(CodeGraphReadError::Stale {
+            detail: "source and relationships do not share a current checkout generation"
+                .to_owned(),
+        });
+    }
+    let source = source_query
+        .sanitized_file(path)
+        .await
+        .map_err(super::graph_service::graph_query_read_error)?;
+    let summaries = graph
+        .symbols_in_logical_file(path, FILE_GRAPH_SYMBOL_LIMIT + 1)
+        .map_err(super::graph_service::graph_query_read_error)?;
+    let mut limitations = Vec::new();
+    if summaries.len() > FILE_GRAPH_SYMBOL_LIMIT {
+        limitations.push("file_symbol_limit".to_owned());
+    }
+    let mut symbols = Vec::new();
+    let mut calls = Vec::new();
+    let mut unresolved_calls = Vec::new();
+    let mut call_limit = false;
+    let mut omitted_call_edges = false;
+    let mut unresolved_limit = false;
+    for summary in summaries.into_iter().take(FILE_GRAPH_SYMBOL_LIMIT) {
+        let metadata = summary.metadata.as_ref().ok_or_else(|| {
+            graph_reset_required("verified file symbol is missing lineage metadata")
+        })?;
+        let binding = summary
+            .binding
+            .as_ref()
+            .filter(|binding| {
+                binding.file == file.file_occurrence_id
+                    && binding.logical_path.as_deref() == Some(path)
+            })
+            .ok_or_else(|| {
+                graph_reset_required("verified symbol belongs to another file occurrence")
+            })?;
+        let source_span = binding.source_span.ok_or_else(|| {
+            graph_reset_required("verified file symbol is missing its source span")
+        })?;
+        if source_span.start_byte > source_span.end_byte
+            || source_span.end_byte > source.len() as u64
+        {
+            return Err(graph_reset_required(
+                "verified symbol span exceeds the sealed source",
+            ));
+        }
+        symbols.push(VerifiedFileSymbolV1 {
+            occurrence_id: summary.occurrence.as_str().to_owned(),
+            identity: metadata.identity.as_str().to_owned(),
+            qualified_name: metadata.qualified_name.clone(),
+            kind: metadata.kind.clone(),
+            source_span,
+            start_line: metadata.start_line,
+            line_span: metadata.line_span,
+        });
+        let outgoing = graph
+            .callees_truncated(
+                std::slice::from_ref(&summary.occurrence),
+                &[RelationEdgeKindV1::Calls],
+                FILE_GRAPH_CALL_LIMIT + 1,
+            )
+            .map_err(super::graph_service::graph_query_read_error)?;
+        for edges in outgoing {
+            call_limit |= edges.len() > FILE_GRAPH_CALL_LIMIT;
+            for edge in edges.into_iter().take(FILE_GRAPH_CALL_LIMIT) {
+                match verified_file_call(edge) {
+                    Some(call) => calls.push(call),
+                    None => omitted_call_edges = true,
+                }
+            }
+        }
+        if let Some(unresolved) = graph
+            .unresolved_call_sites(&summary.occurrence, FILE_GRAPH_UNRESOLVED_LIMIT)
+            .map_err(super::graph_service::graph_query_read_error)?
+        {
+            unresolved_limit |= unresolved.has_more;
+            unresolved_calls.extend(unresolved.references.into_iter().map(|reference| {
+                VerifiedFileUnresolvedCallV1 {
+                    from_occurrence_id: reference.from_occurrence.as_str().to_owned(),
+                    evidence_span: reference.evidence_span,
+                }
+            }));
+        }
+    }
+    if call_limit {
+        limitations.push("outgoing_call_limit".to_owned());
+    }
+    if omitted_call_edges {
+        limitations.push("nonstatic_call_evidence_excluded".to_owned());
+    }
+    if unresolved_limit || !unresolved_calls.is_empty() {
+        limitations.push("unresolved_calls".to_owned());
+    }
+    confirm_verified_checkout(state, control, &graph, &registry, &identity).await?;
+    let (domain_state, coverage) = if limitations.is_empty() {
+        (
+            DashboardDomainStateV1::Ready,
+            DashboardCoverageV1::complete(1, "file"),
+        )
+    } else {
+        (
+            DashboardDomainStateV1::Partial,
+            DashboardCoverageV1::partial(1, 0, "file", limitations),
+        )
+    };
+    let graph_generation = graph.generation().as_str().to_owned();
+    Ok(DashboardEnvelopeV1::new(
+        scope_from_state(state),
+        domain_state,
+        coverage,
+        super::graph_service::graph_envelope_freshness(graph.freshness()),
+        StructureReadV1::Measured {
+            measurement: VerifiedFileMeasurementV1 {
+                worktree_id: identity.worktree_id,
+                revision: identity.revision,
+                graph_generation: graph_generation.clone(),
+                path: path.to_owned(),
+                file_occurrence_id: file.file_occurrence_id.as_str().to_owned(),
+                content_digest: file.content_digest.as_str().to_owned(),
+                source: include_source.then_some(source),
+                symbols,
+                calls,
+                unresolved_calls,
+            },
+        },
+    )
+    .with_version(DashboardVersionV1 {
+        entity_version: None,
+        graph_version: Some(graph_generation),
+    }))
+}
+
+fn verified_file_call(call: CodeGraphSemanticEdgeV1) -> Option<VerifiedFileCallV1> {
+    let edge = call.edge;
+    match edge.authority {
+        EdgeAuthorityV1::SyntaxExact
+        | EdgeAuthorityV1::NameResolved
+        | EdgeAuthorityV1::CompilerOrLspResolved => Some(VerifiedFileCallV1 {
+            from_occurrence_id: edge.from_occurrence.as_str().to_owned(),
+            to_occurrence_id: edge.to_occurrence.as_str().to_owned(),
+            target_path: call
+                .neighbor
+                .binding
+                .and_then(|binding| binding.logical_path),
+            kind: edge.kind.as_str(),
+            authority: edge.authority,
+            evidence_span: edge.evidence_span,
+        }),
+        _ => None,
+    }
+}
+
+async fn verified_checkout_registry_context(
+    state: &DashboardState,
+) -> Result<ProjectRegistryContext, CodeGraphReadError> {
+    if state.project_route_live.is_none() {
+        return Err(CodeGraphReadError::MissingRegistry);
+    }
+    if !retained_route_is_live(state.project_route_live.as_ref()) {
+        return Err(CodeGraphReadError::Denied);
+    }
+    let registry = state
+        .savings_db
+        .as_ref()
+        .ok_or(CodeGraphReadError::MissingRegistry)?;
+    let project_id = state
+        .project_id
+        .as_deref()
+        .ok_or(CodeGraphReadError::Denied)?;
+    registry
+        .project_registry_context_by_id(project_id)
+        .await
+        .map_err(|error| CodeGraphReadError::Unavailable {
+            detail: error.to_string(),
+        })?
+        .filter(|context| registry_context_candidate_roots(context).contains(&state.project_root))
+        .ok_or(CodeGraphReadError::Denied)
+}
+
+async fn confirm_verified_checkout(
+    state: &DashboardState,
+    control: &DashboardHttpRequestControlV1,
+    graph: &VerifiedGraphQuery,
+    registry: &ProjectRegistryContext,
+    identity: &VerifiedCheckout,
+) -> Result<(), CodeGraphReadError> {
+    if &verified_checkout_generation(state, graph).await? != identity {
+        return Err(CodeGraphReadError::Stale {
+            detail: "the graph worktree or revision changed during the read".to_owned(),
+        });
+    }
+    if &verified_checkout_registry_context(state).await? != registry {
+        return Err(CodeGraphReadError::Denied);
+    }
+    if control.cancellation().is_cancelled() {
+        return Err(CodeGraphReadError::Cancelled);
+    }
+    if control
+        .deadline()
+        .is_elapsed_at(tracedecay_contracts::now_micros())
+    {
+        return Err(CodeGraphReadError::TimedOut);
+    }
+    if !retained_route_is_live(state.project_route_live.as_ref()) {
+        return Err(CodeGraphReadError::Denied);
+    }
+    Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+struct VerifiedCheckout {
+    omitted_sources: u64,
+    worktree_id: String,
+    revision: String,
+    source_reference: Option<String>,
+}
+
+async fn verified_checkout_generation(
+    state: &DashboardState,
+    graph: &VerifiedGraphQuery,
+) -> Result<VerifiedCheckout, CodeGraphReadError> {
+    let stale = || CodeGraphReadError::Stale {
+        detail: "the graph generation is not current for this checkout".to_owned(),
+    };
+    if graph.freshness().is_stale() {
+        return Err(stale());
+    }
+    let reader = state
+        .code_index_freshness_reader
+        .as_ref()
+        .ok_or(CodeGraphReadError::MissingRegistry)?;
+    let observation = reader(state.project_root.clone())
+        .await
+        .map_err(|_| CodeGraphReadError::Unavailable {
+            detail: "the checkout code-index freshness read failed".to_owned(),
+        })?
+        .ok_or(CodeGraphReadError::MissingRegistry)?;
+    let scope = graph.request_context().scope();
+    if state.project_id.as_deref() != Some(scope.project_id.as_str()) {
+        return Err(CodeGraphReadError::Denied);
+    }
+    if !matches_file_generation(
+        &state.project_root,
+        scope,
+        graph.generation().as_str(),
+        &observation,
+    ) {
+        return Err(stale());
+    }
+    Ok(VerifiedCheckout {
+        omitted_sources: observation.omitted_sources.map_or(0, |files| files.count),
+        worktree_id: observation.worktree_id.ok_or_else(stale)?,
+        revision: observation.source_revision.ok_or_else(stale)?,
+        source_reference: observation.source_reference,
+    })
+}
+
+fn matches_file_generation(
+    root: &Path,
+    scope: &tracedecay_contracts::ResolvedScope,
+    generation: &str,
+    observation: &CodeIndexWorktreeFreshnessV1,
+) -> bool {
+    observation.is_authoritative()
+        && (observation.coverage != CodeIndexFreshnessCoverageV1::PartialOmittedSources
+            || observation
+                .omitted_sources
+                .as_ref()
+                .is_some_and(|files| files.count > 0))
+        && Path::new(&observation.worktree_root) == root
+        && observation.repository_id.as_deref() == Some(scope.repository_id.as_str())
+        && observation.worktree_id.as_deref() == Some(scope.worktree_id.as_str())
+        && observation.latest_generation_id.as_deref() == Some(generation)
 }
 
 /// `GET /api/plugins/graph/node/{node_id}/facts`

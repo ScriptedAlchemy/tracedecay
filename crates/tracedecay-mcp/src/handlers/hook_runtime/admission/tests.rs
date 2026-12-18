@@ -56,7 +56,7 @@ fn record_hook_v2_admission(
     envelope: &tracedecay_hooks::HookEventEnvelopeV2,
     now: UtcMicros,
 ) -> Option<tracedecay_hooks::HookAdmissionLedgerReceiptV1> {
-    let staged = stage_hook_v2_admission(data_root, envelope, None, None, Some(0), now)?;
+    let staged = stage_hook_v2_admission(data_root, envelope, None, None, Some(0), now).ok()?;
     staged.commit.wait().ok()?;
     Some(staged.receipt)
 }
@@ -377,7 +377,9 @@ fn admission_ledgers_cycle_past_the_open_bound_without_restart() {
     for (pair, root) in roots.iter().enumerate() {
         let staged =
             stage_hook_v2_admission(root.path(), &envelope, Some(&envelope), None, Some(0), now)
-                .unwrap_or_else(|| panic!("project/host pair {pair} must admit without restart"));
+                .unwrap_or_else(|error| {
+                    panic!("project/host pair {pair} failed admission: {error}")
+                });
         staged.commit.wait().unwrap();
         assert_eq!(
             staged.receipt.decision,
@@ -675,6 +677,56 @@ fn an_admission_ledger_root_that_is_not_a_directory_is_unavailable_not_empty() {
         ),
         "an unusable admission ledger is a typed failure, not nothing owed: {pending:?}"
     );
+}
+
+#[test]
+fn an_undecodable_profile_ledger_is_unavailable_and_unchanged() {
+    let profile = tempfile::tempdir().unwrap();
+    let profile_root = private_profile_root(profile.path());
+    let identity =
+        tracedecay_daemon_identity::profile_identity::load_or_create(&profile_root).unwrap();
+    let ledger_root = profile_root
+        .join(tracedecay_hooks::PROFILE_HOOK_ADMISSIONS_DIR)
+        .join("codex");
+    std::fs::create_dir_all(&ledger_root).unwrap();
+    let log = ledger_root.join("admissions.v2.log");
+    let foreign = *b"TDL2\x02\x00\x00\x00\x00\x00\x01\x00\xee\xff";
+    std::fs::write(&log, foreign).unwrap();
+    let decoded = tracedecay_hooks::decode_native_hook_event(
+        tracedecay_domain::NativeHostIdentityV1::Codex,
+        br#"{"hook_event_name":"SessionStart"}"#,
+    )
+    .unwrap();
+    let admission = serde_json::json!(tracedecay_hooks::ProfileScopedNativeHookAdmissionV1 {
+        decoded,
+        material: tracedecay_hooks::NativeEnvelopeMaterialV1 {
+            event_id: [7; 16],
+            protected_session_id: [8; 32],
+            observed_at: UtcMicros(1_000),
+            tool_id: None,
+            effect_receipt_id: None,
+            file_id: None,
+            changed_range_count: 0,
+        },
+    });
+
+    for _ in 0..2 {
+        assert_eq!(
+            hook_v2_profile_admit(admission.clone(), &profile_root, &identity).unwrap(),
+            HookV2ProfileAdmissionResultV1::Unavailable {}
+        );
+        assert_eq!(std::fs::read(&log).unwrap(), foreign);
+    }
+
+    let preserved = ledger_root.join("undecodable");
+    std::fs::rename(&log, &preserved).unwrap();
+    assert_eq!(
+        hook_v2_profile_admit(admission, &profile_root, &identity).unwrap(),
+        HookV2ProfileAdmissionResultV1::Accepted {
+            disposition: HookRuntimeDispositionV1::Accepted,
+        }
+    );
+    assert_eq!(std::fs::read(preserved).unwrap(), foreign);
 }
 
 /// A Claude tool call mints its lifecycle only for the intent pass. With the

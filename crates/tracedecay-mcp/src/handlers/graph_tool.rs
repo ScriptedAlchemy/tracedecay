@@ -6,8 +6,11 @@
 
 use crate::response_handles::{ResponseHandlePublisher, ResponseHandleStore};
 
+use std::collections::{BTreeMap, btree_map::Entry};
+
 use serde_json::{Value, json};
 use tracedecay_application::code_index::CodeIndexIgnoredDependencyAdmissionPortV1;
+use tracedecay_contracts::GitSourceReadReceiptV1;
 use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1};
 use tracedecay_contracts::retrieval::{
     AdminCliSurfaceRequestV1, DerivesResultV1, ImpactResultV1, NodeResultV1, PrContextResultV1,
@@ -52,7 +55,10 @@ use crate::handlers::support::{
 use crate::handlers::verified_read::{
     VerifiedGraphOpen, VerifiedGraphRead, verified_read_operation as read,
 };
-use crate::tools::response_trailers::{CODE_GRAPH_FRESHNESS_TRAILER_PREFIX, ResponseTrailer};
+use crate::tools::response_trailers::{
+    CODE_GRAPH_FRESHNESS_TRAILER_PREFIX, ResponseTrailer, ToolTokenAccounting, estimated_tokens,
+    record_token_accounting, response_tokens,
+};
 use crate::tools::{render, renderers};
 use crate::{McpToolContext, ToolResult};
 
@@ -363,9 +369,8 @@ fn graph_tool_body(
 /// Renders a typed graph-tool result as its tool result, with the stale-graph
 /// trailer every surface appends.
 ///
-/// Token accounting stays with the caller that owns raw-file sizes. The MCP
-/// server uses its retained cache; the CLI stats the project files. Rendering
-/// them here would mark the result accounted and skip that cache.
+/// A PR brief uses its admitted Git-source receipts. Other reads leave token
+/// accounting with the caller that owns raw-file sizes.
 pub fn render_graph_tool(
     response_handles: Option<&ResponseHandlePublisher>,
     args: &Value,
@@ -385,12 +390,32 @@ pub fn render_graph_tool(
     // A JSON body takes the verdict before it renders, so a truncated
     // body's stored handle carries it too, not only the preview envelope.
     let body = || graph_tool_body(args, &result, worktree);
+    let mut pr_baseline = None;
     let mut rendered = match &result {
         GraphToolResultV1::Context(context) => render_context(response_handles, args, context)?,
         GraphToolResultV1::PrContext(PrContextResultV1::Brief(brief)) => {
-            rendered_tool_result(response_handles, args, &body()?, Vec::new(), || {
+            let value = body()?;
+            let text = if render::wants_json(args) {
+                value.to_string()
+            } else {
                 render_pr_context_brief(brief)
-            })
+            };
+            // A transport preview does not establish which source evidence
+            // reached the caller. It earns no full-file-read credit.
+            pr_baseline = Some(
+                if text.len() <= tracedecay_mcp_catalog::MAX_RESPONSE_CHARS {
+                    admitted_pr_tokens(
+                        &brief.head_oid,
+                        &touched_files,
+                        analytics
+                            .as_ref()
+                            .map_or(&[], |value| value.source_read_receipts.as_slice()),
+                    )
+                } else {
+                    0
+                },
+            );
+            rendered_tool_result(response_handles, args, &value, Vec::new(), || text)
         }
         GraphToolResultV1::Node(NodeResultV1::NotFound(not_found)) => {
             not_found_tool_result(not_found)?
@@ -518,10 +543,46 @@ pub fn render_graph_tool(
         cost: cost.as_ref(),
     }
     .attach(&mut rendered);
+    if let Some(raw_file_tokens) = pr_baseline {
+        let accounting = ToolTokenAccounting {
+            raw_file_tokens,
+            response_tokens: response_tokens(&rendered),
+        };
+        record_token_accounting(&mut rendered, accounting);
+    }
     Ok(match analytics {
         Some(analytics) => rendered.with_internal_analytics(analytics.ledger_value()),
         None => rendered,
     })
+}
+
+fn admitted_pr_tokens(
+    head: &str,
+    touched_files: &[String],
+    receipts: &[GitSourceReadReceiptV1],
+) -> u64 {
+    let mut files = BTreeMap::new();
+    for receipt in receipts {
+        if !touched_files.contains(&receipt.file) {
+            continue;
+        }
+        match files.entry(receipt.file.as_str()) {
+            Entry::Vacant(entry) => {
+                entry.insert(Some(receipt));
+            }
+            Entry::Occupied(mut entry) => {
+                if *entry.get() != Some(receipt) {
+                    entry.insert(None);
+                }
+            }
+        }
+    }
+    files
+        .into_values()
+        .flatten()
+        .filter(|receipt| receipt.revision.as_str() == head)
+        .map(|receipt| estimated_tokens(receipt.bytes))
+        .fold(0, u64::saturating_add)
 }
 
 /// Opens a graph read with the worktree verdict search opens with: the
@@ -800,6 +861,7 @@ mod tests {
                 error: None,
             }),
             pr_context: None,
+            source_read_receipts: Vec::new(),
         };
         let completion = |analytics| GraphToolCompletionV1 {
             result: GraphToolResultV1::Context(Box::new(plan_context())),

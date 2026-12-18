@@ -7,6 +7,10 @@ license = "MIT"
 description = "Transport-neutral application contracts for TraceDecay V2"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
+[features]
+default = ["remote-brain"]
+remote-brain = []
+
 [dependencies]
 schemars.workspace = true
 getrandom.workspace = true

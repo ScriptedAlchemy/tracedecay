@@ -1076,6 +1076,7 @@ impl DaemonRetainedRuntimeRegistrar {
                 },
                 || async {
                     Ok(RegisteredRetainedRuntime {
+                        operation_events: self.service.operation_events(),
                         scope: scope.clone(),
                         actor: actor.clone(),
                         grant: grant.clone(),

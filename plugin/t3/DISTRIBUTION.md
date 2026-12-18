@@ -1,0 +1,391 @@
+# Distributing the T3 feature release
+
+`package.mjs` turns one native build into an offline T3 distribution. It also writes a
+pinned companion manifest that lets a T3 execution host install the matching addon
+from a URL.
+
+## Portable feature SDK
+
+A host maintainer can export the feature SDK from an installed T3 checkout with
+`node scripts/export-feature-sdk.ts /path/to/new-sdk`. Transfer the directory with
+relative symlinks intact. Use a trusted export from the host revision you intend
+to run. The SDK contains executable build tools. Its descriptor checks the host
+API, platform, CPU and installed React and Effect versions. It does not authenticate
+the producer. Use the same build platform and Linux libc as the exporter.
+
+For a single archive, run these commands in a T3 checkout that includes
+the feature SDK packer. Use a clean checkout of the intended host revision
+and a new output directory.
+
+```sh
+node scripts/pack-feature-sdk.ts "$OUTPUT/sdk-archive" --revision "$(git rev-parse HEAD)"
+node scripts/check-feature-sdk-archive.ts "$OUTPUT"/sdk-archive/*.tgz
+```
+
+For a trusted archive, set `ARCHIVE` to the downloaded file and `SDK_PIN` to
+its SHA-256 from the producer. Extract with tar to preserve the package links.
+An npm install discards those links.
+
+```sh
+test "$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)" = "$SDK_PIN" || exit 1
+sdk_dir=$(mktemp -d)
+tar -xzf "$ARCHIVE" -C "$sdk_dir"
+T3_SDK="$sdk_dir/package"
+```
+
+From the TraceDecay root, run `pnpm install --frozen-lockfile` for the shared
+dashboard source dependencies. The T3 distribution builds its own web remote
+and needs no standalone dashboard tarball or profile installation.
+
+Build the native addon with Bazel, or supply a prebuilt addon and its trusted digest
+with `--addon` and `--addon-sha256`. From the TraceDecay root, with Node 24.2 or
+newer, set `T3_SDK` to the exported directory and `OUT` to an empty directory.
+
+```sh
+node plugin/t3/build.mjs "$T3_SDK" --engine --dist "$OUT/build"
+node plugin/t3/package.mjs "$T3_SDK" "$OUT/release" --dist "$OUT/build"
+# Use the sha256 printed by the producer, verified through your release channel.
+node plugin/t3/distribution.mjs install "$T3_SDK" "$OUT/installed" "$PIN" "$OUT/release"
+node plugin/t3/qualification.mjs smoke "$OUT/release" "$PIN"
+```
+
+The build prepares the plugin's local dependency links. Run `build.mjs "$T3_SDK"
+--prepare` before packaging or installing in another clean TraceDecay checkout.
+The build, package and offline install steps work without an application checkout.
+The T3 host integration tests still need an installed host. To test export and
+relocation against that host, run `TD_TEST_SDK_EXPORT=1 T3_ROOT="$T3_ROOT" node
+--test plugin/t3/test/sdk.test.mjs`.
+
+## Layout
+
+```
+<distribution>/
+  federation-artifacts.json      server-only companion, pinned by SHA-256
+  public/federation/installed/<inventory>/web/...      browser remote only
+  plugin-artifacts/
+    installed/<inventory>/inventory.json
+    installed/<inventory>/files/{node,web,resources/...}
+    lock.json, selection.json    selected installations only
+```
+
+`public/` holds the web remote and the license and attribution files. Each
+inventory pins `web/LICENSE`, `web/NOTICE` and `web/LICENSE-APACHE-2.0` in
+the installed store so both the offline distribution and browser copy include them.
+The Node remote, the worker helper and the
+compressed addon stay under `plugin-artifacts/`. The companion sits outside
+`public/`, so the browser never receives it.
+
+Native builds require a T3 host that supports gzip staging for project worker
+data. The companion requires size and SHA-256 pins for both the compressed and
+expanded addon. T3 expands the verified addon once per release registration into
+its private worker staging directory. Concurrent project workers and replacement
+children load that same read-only file. T3 removes it when the registration
+closes and reclaims abandoned staging after a host crash. A fresh host
+registration expands the addon again.
+
+## Companion manifest
+
+```ts
+{
+  format: 1,
+  pluginId: string,
+  releaseId: string,
+  variants: Array<{
+    platform: "darwin" | "linux",
+    architecture: "arm64" | "x64",
+    libc?: "glibc" | "musl",       // Linux only
+    minNapi: number,               // Node-API level of the addon
+    release: FeaturePluginRelease, // prepared release: installed web entry, target resources
+    inventorySha256: string        // plugin-artifacts/installed/<this>/inventory.json
+  }>
+}
+```
+
+The file is canonical JSON: keys sorted, no whitespace, variants ordered by target.
+The pin is the SHA-256 of its exact bytes. Each variant's release hashes to the
+`descriptorSha256` that T3's lock expects. Each inventory hashes to its directory
+name.
+
+The target identity comes from the addon bytes, not from the machine that packages
+them. `distribution.mjs` reads the Mach-O or ELF header for the platform and CPU. For
+Linux it reads the C library from the addon's `DT_NEEDED` and interpreter entries.
+Packaging fails if the addon disagrees with its declared worker resources, or if the
+C library is missing or ambiguous. `minNapi` is the highest `napiN` feature of the
+`napi` crate in `crates/tracedecay-engine-node/Cargo.toml`. The current value is 8.
+
+A companion holds one release. Every variant must have the same plugin ID, release
+ID and descriptor, apart from its installed web entry and its worker resources. Two
+variants cannot share a target.
+
+## Produce one target
+
+Use a native runner for each execution target. Start from the same TraceDecay
+revision and the same compatible T3 checkout with JavaScript dependencies
+installed. Run these commands from the TraceDecay root with Node 26.14.0.
+Export `T3_ROOT` pointing to the T3 checkout and set `OUT` to a private, empty working directory.
+For example, on a Linux x64 runner with glibc use the following commands.
+
+```sh
+export TARGET=linux-x64-glibc
+bazel build //crates/tracedecay-engine-node:addon
+export TD_BUILD_DIST="$OUT/build"
+node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$TARGET" --dist "$TD_BUILD_DIST"
+node plugin/t3/package.mjs "$T3_ROOT" "$OUT/release" --dist "$TD_BUILD_DIST" --target "$TARGET"
+node --test plugin/t3/test/distribution.test.mjs plugin/t3/test/package.test.mjs
+```
+
+The build loads the actual addon and checks the worker contract. For a trusted
+prebuilt addon from the same sources, replace the Bazel step by adding
+`--addon "$ADDON" --addon-sha256 "$ADDON_PIN"` to the build command. Use the
+SHA-256 of the **uncompressed** Node library from the build system. The pin,
+binary type, CPU, libc and runtime Node-API checks precede loading. The target
+argument asserts the intended runner. It cannot cross-compile or relabel bytes.
+
+The optional `--dist` selects a new build directory. Without it the scripts
+use `plugin/t3/dist`. A native build records the canonical descriptor in
+`release.json` and binds its digest, target, Node-API level and every emitted
+Node and web asset to `native-build.json`. The packager checks the copy it
+will ship, including both worker resources. Rebuild after any change, including
+a change to the release ID. A development build without `--engine` supports
+JS-only knowledge access and cannot produce a native companion.
+
+Save the printed lock, target and **companion** SHA-256 in a trusted release
+channel. Keep each release and pin immutable. Give a changed build a new
+`identity.releaseId` in `src/schema.ts` before building every target. Per-target
+bundles must agree on the release, worker helper and protocol. The addon,
+platform declarations, inventory and installed web entry can vary.
+
+## Merge and install
+
+On a separate packaging machine, first run
+`node plugin/t3/build.mjs "$T3_ROOT" --prepare` to link the T3 dependencies.
+Use one trusted companion pin and directory per input. The merge checks the
+pins before parsing, checks each selected inventory through T3's artifact store
+and rechecks the native headers against the manifest. It emits a new pin for the
+combined companion. A merged source has no selected lock or selection.
+
+```sh
+node plugin/t3/distribution.mjs merge "$T3_ROOT" "$OUT/combined" \
+  "$MAC_PIN" "$MAC_RELEASE" "$LINUX_PIN" "$LINUX_RELEASE"
+```
+
+For offline installation, transfer a single-target or combined source with its
+companion and the matching `plugin-artifacts/installed/` tree. Obtain the
+trusted companion pin separately. Run the following on the execution host
+with the same packaging tools. The source can be read-only. The command
+installs only the matching inventory, recreates the browser tree, lock and
+selection, and preserves the exact companion bytes and pin.
+
+```sh
+node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOURCE"
+```
+
+For a hosted source, use T3's installer with a credential-free HTTPS URL ending
+in `federation-artifacts.json`. Place `plugin-artifacts/installed/` beside the
+manifest. Only expose the selected installation's `public/` tree to browsers.
+
+```sh
+node "$T3_ROOT/scripts/install-plugin-artifacts.ts" \
+  --manifest "$URL" --sha256 "$PIN" --output "$OUT/installed"
+```
+
+The installation machine needs the tooling for the chosen command. Runtime
+selection uses the packaged files. Neither a browser nor a paired phone chooses
+the server addon. A local package, merge or offline install uses a new directory
+and publishes it by rename after verification. T3's URL installer can also
+verify an existing installation offline using the same output and trusted pin.
+
+## Target selection and recovery
+
+- Use `darwin-arm64`, `darwin-x64`, `linux-x64-glibc`, `linux-arm64-glibc`,
+  `linux-x64-musl` or `linux-arm64-musl` only on a matching runner. These
+  are recognized target names. Each needs a real successful native build,
+  installation and runtime test before advertising it. The automated ELF and
+  merge fixtures alone establish no runtime support. Ambiguous ELF libc,
+  universal Mach-O, Windows and 32-bit libraries are refused.
+  [Qualify every target](#qualify-every-target) before publishing a companion.
+- T3 allows 64 MiB per file and 512 MiB per inventory. A companion is limited
+  to 8 MiB. The expanded addon is limited to 192 MiB.
+- On a mismatch, check the execution host and the trusted release pin. Never
+  rewrite a manifest to fit a host. Use a matching release or the JS-only
+  build if the target is unavailable.
+- After an interrupted URL acquisition, repeat the same command. T3 reclaims
+  the abandoned staging directory under its output lock. A corrupt download
+  cannot replace the selected release. Keep the previous installation selected
+  until verification of the separate candidate succeeds.
+
+## Qualify every target
+
+A companion may name a target only after its exact inventory answered a native
+query on a matching host. On each execution host, run the smoke command against
+the final single-target or combined source with its trusted pin. Use the runtime
+that will host the worker: the default is the current Node, `--runtime` selects
+another executable, and `--electron` runs a packaged Electron binary as Node.
+
+```sh
+node plugin/t3/qualification.mjs smoke "$SOURCE" "$PIN" > "$TARGET-node.json"
+node plugin/t3/qualification.mjs smoke "$SOURCE" "$PIN" \
+  --runtime "$APP_EXECUTABLE" --electron > "$TARGET-electron.json"
+```
+
+The smoke selects the variant for that runtime's OS, CPU, libc and Node-API
+level. Run it from the packaging source for that release so it can check the
+declared Node-API level against the addon build. It refuses an indeterminate libc.
+It checks the inventory digest, both worker files against their declarations
+and the addon header against the target. It then starts the shipped `engine.mjs`
+with `PATH=/usr/bin:/bin`, no global Git configuration and a temporary home, and
+queries two synthetic Git repositories concurrently over `query-v1`. The workers
+share a read-only stage and use separate homes. The receipt records the
+inventory, descriptor, companion pin, runtime versions and both verified source
+digests. Every target requires both queries and the project isolation check.
+Run the smoke again for any receipt that lacks evidence from the second project.
+
+Before publishing, check each advertised runtime against the receipts from trusted runners.
+
+```sh
+node plugin/t3/qualification.mjs check "$SOURCE" "$PIN" --require node receipts/*.json
+node plugin/t3/qualification.mjs check "$SOURCE" "$PIN" --require electron receipts/*.json
+```
+
+The check fails and names each target without a passing receipt for its
+inventory and descriptor from a matching runtime at or above its Node-API level.
+Merging preserves inventories and descriptors, so per-target receipts remain
+valid for the combined companion. Remove an unqualified variant by merging only
+qualified inputs. Never edit the companion. Receipts from emulated or foreign
+hosts do not qualify a target. Verify runner provenance separately. The check
+uses local records and cannot establish where they came from. Omitting
+`--require` checks for at least one runtime per target. These commands require
+a runtime that can execute Node scripts and do not verify a self-contained
+server executable. Run `TD_QUALIFY_DISTRIBUTION="$SOURCE"
+TD_QUALIFY_SHA256="$PIN" node --test plugin/t3/test/qualification.test.mjs`
+to repeat the smoke with corrupted-copy refusals.
+
+## Select a release or roll back
+
+For an external T3 server, keep the two distributions in separate directories.
+Set `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to the chosen distribution's
+`plugin-artifacts/` directory and serve its matching `public/` files. Clear
+explicit `T3CODE_FEATURE_PLUGINS`, `T3CODE_PLUGIN_ARTIFACT_STORE`, and
+`T3CODE_PLUGIN_ARTIFACT_LOCK` overrides to use the package's selection and
+lock. Select one release of `tracedecay/workspace` per T3 process.
+
+Packaged T3 Desktop sets `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to its
+bundle's `plugin-artifacts/` directory when launching its local backend,
+overriding any value inherited from the launch environment. To select a
+different bundled release, use the Desktop build that includes that release
+and its matching web assets.
+
+Before rolling back, choose **Stop review** for each pending decision review
+and **Disable summaries** in each thread where you enabled them. A provider
+may already have accepted an in-flight request. Stopping it cannot guarantee
+that the provider will cancel the charge.
+
+To roll back, stop T3 and restart with the same profile. For an external server,
+select the previous distribution's artifact store and matching public files.
+For T3 Desktop, start the build that bundles the previous release. The profile
+owns project data and delivery receipts. T3 refuses access to a project collection
+if the selected release falls below the collection's persisted reader compatibility floor.
+
+If the previous release cannot display summary history or stop pending work,
+reopen the same profile with the compatible release. Check the review status
+and summary history before starting another request. An interrupted request
+may have reached the provider. Check the provider’s usage records before
+trying again.
+
+V9 uses project worker version 12. Build the matching addon and helper
+together. Use a T3 host with verified gzip staging, repository-bound project
+workers, scoped descendant reads and the delegation index. Regenerate the
+selection after rebuilding. An old running host cannot verify this release.
+
+V5 through v8 use project worker version 11. Use a T3 host with the file preview action,
+validated project reads, a checkout-bound task query, provider generation,
+provider selection revisions and compaction metadata. Keep the same compatible host for upgrade and rollback.
+
+**Before upgrading to v8**, stop pending reviews and use a T3 host that
+supports project derivations and the `derived-state.erase` intent. Earlier
+hosts cannot process the new retraction command. Keep the compatible host
+when rolling back. V8 clears matching assisted-review snapshots in the same
+project as part of a new retraction. Installing v8 does not repeat earlier
+retractions, and an older plugin will not clear these snapshots.
+
+**Before upgrading to v7**, stop pending generation work and shut down T3.
+Keep the existing profile authoritative. Use a host with provider dispatch accounting
+and migration 153. Keep that host when selecting an earlier plugin. An
+older host may refuse the newer database.
+
+The first summary access in a thread upgrades its summary state to version 2.
+Earlier plugins cannot read or publish summaries for migrated threads. Select
+v7 again to restore access. Keep older writers away from untouched threads.
+If an old writer has already discarded history pointers, records without
+verifiable consent remain unavailable. Preserve the original store for
+review. Starting a new opt-in cannot recover earlier consent.
+
+**When upgrading to v6**, select the connected provider and model again.
+V5 selections lack the revision that T3 checks before dispatch. Select again
+if the account or route changes. If T3 cannot establish account identity,
+a host restart or instance replacement also invalidates the selection.
+HTTP generator settings stay separate.
+
+**Before returning to v5**, stop pending reviews and disable provider summaries
+in v6. Preserve the profile and inspect any interrupted work first. V5 showed a completed v6 provider summary as stale and an interrupted
+attempt as empty in the downgrade test. Returning to v6 restored the
+summary and the interruption notice without repeating either request.
+V5 cannot show the new review confirmation. Stopping a request cannot reverse usage already incurred. Keep the
+revision-aware T3 host in place when switching plugin versions.
+
+**Before returning to v4**, stop pending provider reviews and disable provider
+summaries in each opted-in thread while v5 is active. V4 cannot interpret,
+cancel or disable those settings. V4 reports both reads as unavailable. If it
+drains queued provider tasks, they fail without calling an HTTP generator
+with the same ID. Returning to v5 restores the settings without retrying those
+tasks. V5 can show the review as pending until 60 seconds after the original
+request. Cancel it in v5 before requesting another review.
+An opt-in left enabled resumes on future eligible runs. An interrupted
+generation may still count against usage.
+
+**Summary rollback has limits.** V3 can treat a v4 summary as stale because it
+does not understand the opt-in revision. A new publication under v3 replaces
+the v4 history pointers. Re-upgrading cannot restore those pointers. V4 can
+read a legacy summary only through a pointer in the current domain. It cannot
+use an unbound v3 publication for a session handoff. Preserve the profile
+before downgrading if you need to retain that history.
+
+The profile cache is verified on reuse. A damaged seed can be bypassed by an
+intact warm cache. A damaged cached helper makes the release unavailable even
+if the seed is intact. The package test covers both a cold and a warm install.
+
+### Test an upgrade with the previous package
+
+After building the new native release, run the following command from the
+TraceDecay root. Choose the previous single-target distribution for the same
+platform and a stock T3 host that supports both releases.
+
+```sh
+T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION=/path/to/previous-release \
+  node --test plugin/t3/test/package.test.mjs
+```
+
+The test refuses a reused release ID. It starts three processes with a shared
+temporary profile. The previous release saves a cited decision and delivers it
+once. After a file edit, both the candidate and the previous release must
+identify the changed citation, preserve the original receipt and refuse a
+second delivery. This checks plugin compatibility on one host schema. Moving
+from the fork database requires a separate [adoption check](ADOPTION.md).
+
+### Rehearse the pinned installer
+
+For the full acquisition test, supply the two original distributions and
+their independently recorded pins. Use a host compatible with both. Run
+from the same build environment as above.
+
+```sh
+TD_PREVIOUS_DISTRIBUTION="$PREVIOUS" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
+TD_CANDIDATE_DISTRIBUTION="$CANDIDATE" TD_CANDIDATE_SHA256="$CANDIDATE_PIN" \
+  node --test plugin/t3/test/package.test.mjs
+```
+
+The test serves the pinned bytes on literal loopback, interrupts the T3 CLI
+during addon acquisition and checks failed downloads, wrong pins, unsupported
+CPU and Node-API requirements, retry, offline verification, native queries and
+rollback. It uses a disposable profile and Git fixture. The other package tests
+also exercise the current native build selected by `TD_BUILD_DIST`.

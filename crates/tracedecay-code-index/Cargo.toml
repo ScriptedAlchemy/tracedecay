@@ -9,13 +9,23 @@ description = "In-process structural code search for TraceDecay"
 
 [package.metadata.bazel.test_features.code_index_suite]
 default-features = false
-features = ["lite", "medium"]
+features = ["lite", "medium", "live-source"]
 
 [features]
 default = [
     "lite",
     "medium",
     "full",
+    "live-source",
+]
+# The hosted engine receives a roster of supplied files. Only live checkout
+# search and auditing need repository discovery and working-tree traversal.
+live-source = [
+    "dep:ast-grep-core",
+    "dep:gix",
+    "dep:ignore",
+    "dep:regex",
+    "dep:tracedecay-runtime-core",
 ]
 # Core documentation and package manifests are admitted with `lite`, see the
 # extraction crate's feature. Local aliases keep grammar-specific consumers
@@ -68,25 +78,26 @@ lang-toml = ["tracedecay-code-extraction/lang-toml"]
 lang-lean = ["tracedecay-code-extraction/lang-lean"]
 
 [dependencies]
-ast-grep-core = "0.50"
+ast-grep-core = { version = "0.50", optional = true }
 flate2.workspace = true
-gix.workspace = true
+gix = { workspace = true, optional = true }
 miniz_oxide.workspace = true
 base64.workspace = true
 hex.workspace = true
-ignore = "0.4"
+ignore = { version = "0.4", optional = true }
 rayon.workspace = true
-regex = "1"
+regex = { version = "1", optional = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-tracedecay-contracts = { path = "../tracedecay-contracts" }
+tracedecay-contracts = { path = "../tracedecay-contracts", default-features = false }
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-graph-db = { path = "../tracedecay-graph-db" }
-tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
+tracedecay-process-resources = { path = "../tracedecay-process-resources" }
+tracedecay-runtime-core = { path = "../tracedecay-runtime-core", optional = true }
 tracing.workspace = true
 tree-sitter.workspace = true
 
@@ -117,6 +128,7 @@ test = false
 name = "partitioned_codec"
 harness = false
 test = false
+required-features = ["live-source"]
 
 [[bench]]
 name = "sealed_storage"
@@ -132,6 +144,7 @@ test = false
 name = "source_search"
 harness = false
 test = false
+required-features = ["live-source"]
 
 [[bench]]
 name = "git_ancestry"

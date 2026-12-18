@@ -489,8 +489,7 @@ struct KimiStopEvent {
 struct PiLifecycleEvent {
     id: String,
     session_id: String,
-    #[serde(rename = "cwd")]
-    _cwd: IgnoredAny,
+    cwd: String,
 }
 
 /// The lifecycle payload Factory Droid writes for its `SessionStart` and
@@ -643,7 +642,10 @@ fn decode_pi(raw: &Value) -> Result<NativeHookSignalV1, NativeHookDecodeError> {
         _ => return Err(NativeHookDecodeError::UnsupportedNativeEvent),
     };
     let event = decode_shape::<PiLifecycleEvent>(raw)?;
-    if event.id.is_empty() || event.session_id.is_empty() {
+    if event.id.trim().is_empty()
+        || event.session_id.trim().is_empty()
+        || event.cwd.trim().is_empty()
+    {
         return Err(NativeHookDecodeError::MissingTypedIdentity);
     }
     Ok(NativeHookSignalV1::SessionBoundary(boundary))

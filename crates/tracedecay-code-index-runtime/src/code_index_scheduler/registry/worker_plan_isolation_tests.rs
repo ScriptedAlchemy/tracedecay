@@ -21,7 +21,7 @@ use tracedecay_code_index::parallelism::{
 };
 use tracedecay_domain::ProjectId;
 use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 
 use super::super::memory_tests::ledger_memory;
 use super::super::tests::commit_fixture_checkout;

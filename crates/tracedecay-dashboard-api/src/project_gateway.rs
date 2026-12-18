@@ -157,7 +157,7 @@ pub(super) async fn project_scoped_api_gateway(
         return match rewritten.parse::<Uri>() {
             Ok(uri) => {
                 *req.uri_mut() = uri;
-                match router.oneshot(req).await {
+                match router.oneshot(forwarded_request(req)).await {
                     Ok(response) => response,
                     Err(err) => gateway_problem(
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -249,6 +249,18 @@ pub(super) fn is_selected_project_event_delivery_ack(method: &Method, tail: &str
     method == Method::POST && tail == "events/delivery-ack"
 }
 
+// Axum appends inner path captures to the outer project and wildcard.
+// Start a fresh match while retaining the caller's cancellation and deadline.
+fn forwarded_request(mut req: Request<Body>) -> Request<Body> {
+    let extensions = req.extensions_mut();
+    let control = extensions.remove::<DashboardHttpRequestControlV1>();
+    extensions.clear();
+    if let Some(control) = control {
+        extensions.insert(control);
+    }
+    req
+}
+
 async fn forward_project_request(
     project_api: Router<DashboardState>,
     state: DashboardState,
@@ -256,16 +268,7 @@ async fn forward_project_request(
 ) -> Response {
     tracing::Instrument::instrument(
         async move {
-            let (mut parts, body) = req.into_parts();
-            let request_control = parts
-                .extensions
-                .get::<DashboardHttpRequestControlV1>()
-                .cloned();
-            parts.extensions.clear();
-            if let Some(request_control) = request_control {
-                parts.extensions.insert(request_control);
-            }
-            let req = Request::from_parts(parts, body);
+            let req = forwarded_request(req);
             match project_api.with_state(state).oneshot(req).await {
                 Ok(response) => response,
                 Err(err) => (
@@ -281,4 +284,42 @@ async fn forward_project_request(
         tracing::trace_span!("dashboard_api.http.forward_project"),
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::routing::post;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn scoped_feedback_extracts_only_the_inner_operation() {
+        let outer = Router::new().route(
+            "/api/projects/{project}/{*tail}",
+            post(|mut req: Request<Body>| async move {
+                *req.uri_mut() = Uri::from_static("/proximity");
+                Router::new()
+                    .route(
+                        "/{operation}",
+                        post(|AxumPath(operation): AxumPath<String>| async move { operation }),
+                    )
+                    .oneshot(forwarded_request(req))
+                    .await
+                    .unwrap()
+            }),
+        );
+        let response = outer
+            .oneshot(
+                Request::post("/api/projects/proj_one/feedback/proximity")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 100)
+            .await
+            .unwrap();
+        assert_eq!(body, "proximity");
+    }
 }

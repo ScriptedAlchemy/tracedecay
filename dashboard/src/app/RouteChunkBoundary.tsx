@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { Corners } from '../ui/instrument.tsx';
 import { StateChip, type DomainStateKind } from '../ui/StateChip';
 
 export type RouteChunkLoader = () => Promise<{ default: ComponentType }>;
@@ -48,8 +47,9 @@ function asError(error: unknown): Error {
 
 function ChunkFallback() {
   return (
-    <div className="flex items-center gap-3 border-b border-edge-subtle px-4 py-2">
-      <span className="text-sm font-semibold tracking-tight text-text-muted">Loading…</span>
+    <div className="td-transfer" role="status">
+      <span className="td-transfer-lens" aria-hidden />
+      <span className="sr-only">Loading…</span>
     </div>
   );
 }
@@ -63,10 +63,10 @@ function RouteChunkUnavailable({
 }) {
   const presentation = routeChunkPresentation(error);
   return (
-    <div className="td-graticule flex h-full min-h-48 items-center justify-center bg-surface-0 p-8">
-      <div className="relative flex max-w-md flex-col items-center gap-3 border border-edge-subtle bg-surface-1 px-8 py-6 text-center">
-        <Corners />
-        <h1 className="text-2xs font-semibold uppercase tracking-[0.2em] text-text-primary">
+    <div className="td-transfer p-4">
+      <div className="td-panel relative flex max-w-md flex-col items-center gap-3 border border-edge-subtle bg-surface-1 px-6 py-5 text-center">
+        <span className="td-transfer-lens" aria-hidden />
+        <h1 className="text-lg font-semibold text-text-primary">
           {presentation.title}
         </h1>
         <span aria-hidden className="h-px w-10 bg-edge-strong" />

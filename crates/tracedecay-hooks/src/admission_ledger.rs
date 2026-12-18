@@ -51,6 +51,7 @@ use tracedecay_private_fs::framed_log::{
     DirectorySyncPolicy, atomic_write as shared_atomic_write, read_bounded as shared_read_bounded,
     sync_directory as shared_sync_directory, truncate_file as shared_truncate_file,
     validate_regular_or_missing as shared_validate_regular,
+    with_owned_temp_publish as shared_owned_temp_publish,
 };
 
 use crate::{
@@ -80,7 +81,7 @@ const FRAME_SUPERSEDED: u8 = 7;
 const ORDERED_ADMITTED_BODY_BYTES: usize = ADMITTED_BODY_BYTES + 8;
 /// Superseded frames the log may carry before an append compacts it.
 const COMPACTION_SLACK_BYTES: u64 = 256 * 1024;
-const LOG_FILE: &str = "admissions.v2.log";
+pub const LOG_FILE: &str = "admissions.v2.log";
 const LOCK_FILE: &str = "admissions.v1.lock";
 /// The directory under a project's hook data root holding one admission
 /// ledger per host.
@@ -200,6 +201,12 @@ pub enum HookAdmissionLedgerError {
     RecordUnencodable,
     #[error("hook admission ledger record is not canonically decodable")]
     RecordUndecodable,
+    #[error("hook admission log is empty or exceeds the size limit")]
+    InvalidLogLength,
+    #[error("hook admission log length changed during inspection")]
+    LogChanged,
+    #[error("hook admission log ends with an incomplete frame")]
+    IncompleteTail,
     #[error("hook admission ledger identity is invalid")]
     InvalidIdentity,
     #[error("hook admission ledger admission order is exhausted")]
@@ -212,6 +219,20 @@ pub enum HookAdmissionLedgerError {
     WorkCapacityExceeded,
     #[error("hook admission ledger holds a pre-log shape this binary does not open")]
     ResetRequired,
+}
+
+impl HookAdmissionLedgerError {
+    /// Retrying the same admission cannot clear these on-disk failures.
+    pub const fn is_persistent(self) -> bool {
+        matches!(
+            self,
+            Self::RecordUndecodable
+                | Self::InvalidLogLength
+                | Self::ResetRequired
+                | Self::UnsafePath
+                | Self::OrderExhausted
+        )
+    }
 }
 
 /// Bounded recovery report for an opened ledger.
@@ -344,9 +365,25 @@ pub struct HookAdmissionLedgerV1 {
 }
 
 impl HookAdmissionLedgerV1 {
+    /// Check an existing log without taking the daemon's writer lease or recovering its tail.
+    pub fn inspect_log(root: &Path) -> Result<(), HookAdmissionLedgerError> {
+        if !existing_directory(root)? {
+            return Ok(());
+        }
+        let limit = HookAdmissionLedgerLimitsV1::stock().max_log_bytes();
+        if let Some(bytes) = read_bounded(&log_path(root), limit)?
+            && scan_log(&bytes, |_| Ok(()))? != bytes.len()
+        {
+            return Err(HookAdmissionLedgerError::IncompleteTail);
+        }
+        Ok(())
+    }
+
     /// Open (and bounded-recover) the ledger for one host. A root still
     /// holding the pre-log shape is refused with
-    /// [`HookAdmissionLedgerError::ResetRequired`] and left untouched.
+    /// [`HookAdmissionLedgerError::ResetRequired`] and left untouched, as is
+    /// a log that does not decode. A torn tail is truncated only after its
+    /// bytes are preserved beside the log.
     #[tracing::instrument(name = "hooks.admission.open", level = "trace", skip_all)]
     pub fn open(
         root: impl Into<PathBuf>,
@@ -364,21 +401,8 @@ impl HookAdmissionLedgerV1 {
             }
         }
         let path = log_path(&root);
-        let log_exists = validate_member(&path)?;
-        let mut headerless = !log_exists;
-        let (frames, truncated_tail_bytes) = if log_exists {
-            let bytes = read_bounded(&path, limits.max_log_bytes())?.unwrap_or_default();
-            let (frames, valid_end) = scan_log(&bytes)?;
-            headerless = valid_end < HEADER_BYTES;
-            let torn = (bytes.len() - valid_end) as u64;
-            if torn > 0 {
-                shared_truncate_file(&path, valid_end as u64)
-                    .map_err(|_| HookAdmissionLedgerError::Io)?;
-            }
-            (frames, torn)
-        } else {
-            (Vec::new(), 0)
-        };
+        let bytes = read_bounded(&path, limits.max_log_bytes())?;
+        let log_exists = bytes.is_some();
         let file = Arc::new(open_log_file(&path, log_exists)?);
         let mut ledger = Self {
             root,
@@ -405,9 +429,20 @@ impl HookAdmissionLedgerV1 {
             generation: 0,
             written: 0,
         };
-        let (dropped_expired_records, admitted_frames) = ledger.replay(frames, now)?;
+        let (dropped_expired_records, admitted_frames, truncated_tail_bytes) =
+            if let Some(bytes) = bytes {
+                let (expired, admitted, valid_end) = ledger.replay(&bytes, now)?;
+                if valid_end < bytes.len() {
+                    preserve_torn_tail(&ledger.root, valid_end, &bytes[valid_end..], now)?;
+                    shared_truncate_file(&path, valid_end as u64)
+                        .map_err(|_| HookAdmissionLedgerError::Io)?;
+                }
+                (expired, admitted, (bytes.len() - valid_end) as u64)
+            } else {
+                (0, 0, 0)
+            };
         let dropped_overflow_records = ledger.trim_to(limits.max_records as usize);
-        if headerless
+        if !log_exists
             || dropped_expired_records > 0
             || dropped_overflow_records > 0
             || (ledger.entries.len() as u64) < admitted_frames
@@ -627,16 +662,14 @@ impl HookAdmissionLedgerV1 {
         Ok(removed)
     }
 
-    /// Rebuild memory from the log's frames in order. Returns the expired
-    /// admissions dropped and the live admission frames seen.
     fn replay(
         &mut self,
-        frames: Vec<LogFrame>,
+        bytes: &[u8],
         now: UtcMicros,
-    ) -> Result<(u32, u64), HookAdmissionLedgerError> {
+    ) -> Result<(u32, u64, usize), HookAdmissionLedgerError> {
         let mut dropped_expired_records = 0u32;
         let mut admitted_frames = 0u64;
-        for frame in frames {
+        let valid_end = scan_log(bytes, |frame| {
             match frame {
                 LogFrame::Admitted {
                     identity,
@@ -653,7 +686,7 @@ impl HookAdmissionLedgerV1 {
                     self.forget(&identity);
                     if is_expired(admitted_at, now, self.limits.max_age_micros) {
                         dropped_expired_records = dropped_expired_records.saturating_add(1);
-                        continue;
+                        return Ok(());
                     }
                     admitted_frames = admitted_frames.saturating_add(1);
                     self.entries.insert(
@@ -703,8 +736,9 @@ impl HookAdmissionLedgerV1 {
                     }
                 }
             }
-        }
-        Ok((dropped_expired_records, admitted_frames))
+            Ok(())
+        })?;
+        Ok((dropped_expired_records, admitted_frames, valid_end))
     }
 
     /// Continue the existing log as it stands. A killed predecessor may have
@@ -1131,31 +1165,43 @@ fn identity_at(body: &[u8]) -> [u8; IDENTITY_BYTES] {
     identity
 }
 
-/// Scan the log. Returns every intact frame in file order and where the
-/// intact prefix ends; the rest is a torn or foreign tail. A checksummed frame
-/// that does not decode is a format error, not a tail.
-fn scan_log(bytes: &[u8]) -> Result<(Vec<LogFrame>, usize), HookAdmissionLedgerError> {
-    if bytes.len() < HEADER_BYTES || bytes[..HEADER_BYTES] != log_header() {
-        return Ok((Vec::new(), 0));
+/// Only a short append can be recovered. A foreign header or corrupt frame
+/// must never authorize truncation of the records behind it.
+fn scan_log(
+    bytes: &[u8],
+    mut visit: impl FnMut(LogFrame) -> Result<(), HookAdmissionLedgerError>,
+) -> Result<usize, HookAdmissionLedgerError> {
+    if !bytes.starts_with(&log_header()) {
+        return Err(HookAdmissionLedgerError::RecordUndecodable);
     }
-    let mut frames = Vec::new();
     let mut offset = HEADER_BYTES;
     while let Some(prefix) = bytes.get(offset..offset + FRAME_PREFIX_BYTES) {
         let length = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
         let kind = prefix[4];
-        if length > MAX_FRAME_BODY_BYTES {
-            break;
+        let valid_length = match kind {
+            FRAME_ORDERED_ADMITTED => length >= ORDERED_ADMITTED_BODY_BYTES,
+            FRAME_NEXT_ORDER => length == 8,
+            FRAME_WORK | FRAME_NATIVE_LIFECYCLE => length > IDENTITY_BYTES,
+            FRAME_COMPLETED | FRAME_SUPERSEDED => length == IDENTITY_BYTES,
+            _ => false,
+        };
+        if !valid_length || length > MAX_FRAME_BODY_BYTES {
+            return Err(HookAdmissionLedgerError::RecordUndecodable);
         }
         let end = offset + FRAME_PREFIX_BYTES + length;
-        let Some(checksum) = bytes.get(end..end + CHECKSUM_PREFIX_BYTES) else {
+        let Some(frame) = bytes.get(offset..end) else {
             break;
         };
-        if frame_checksum(&bytes[offset..end])[..CHECKSUM_PREFIX_BYTES] != *checksum {
+        let checksum_bytes = (bytes.len() - end).min(CHECKSUM_PREFIX_BYTES);
+        if frame_checksum(frame)[..checksum_bytes] != bytes[end..end + checksum_bytes] {
+            return Err(HookAdmissionLedgerError::RecordUndecodable);
+        }
+        if checksum_bytes < CHECKSUM_PREFIX_BYTES {
             break;
         }
-        let body = &bytes[offset + FRAME_PREFIX_BYTES..end];
-        frames.push(match (kind, body.len()) {
-            (FRAME_ORDERED_ADMITTED, length) if length >= ORDERED_ADMITTED_BODY_BYTES => {
+        let body = &frame[FRAME_PREFIX_BYTES..];
+        visit(match kind {
+            FRAME_ORDERED_ADMITTED => {
                 let mut digest = [0u8; DIGEST_BYTES];
                 digest.copy_from_slice(&body[IDENTITY_BYTES..IDENTITY_BYTES + DIGEST_BYTES]);
                 let mut admitted = [0u8; 8];
@@ -1170,17 +1216,17 @@ fn scan_log(bytes: &[u8]) -> Result<(Vec<LogFrame>, usize), HookAdmissionLedgerE
                     work: decode_work(&body[ORDERED_ADMITTED_BODY_BYTES..])?,
                 }
             }
-            (FRAME_NEXT_ORDER, 8) => {
+            FRAME_NEXT_ORDER => {
                 let mut next_order = [0u8; 8];
                 next_order.copy_from_slice(body);
                 LogFrame::NextOrder(u64::from_le_bytes(next_order))
             }
-            (FRAME_WORK, length) if length > IDENTITY_BYTES => LogFrame::Work {
+            FRAME_WORK => LogFrame::Work {
                 identity: identity_at(body),
                 envelope: decode_work(&body[IDENTITY_BYTES..])?
                     .ok_or(HookAdmissionLedgerError::RecordUndecodable)?,
             },
-            (FRAME_COMPLETED | FRAME_SUPERSEDED, IDENTITY_BYTES) => LogFrame::Settled {
+            FRAME_COMPLETED | FRAME_SUPERSEDED => LogFrame::Settled {
                 identity: identity_at(body),
                 settlement: if kind == FRAME_COMPLETED {
                     HookAdmissionWorkSettlementV1::Completed
@@ -1188,7 +1234,7 @@ fn scan_log(bytes: &[u8]) -> Result<(Vec<LogFrame>, usize), HookAdmissionLedgerE
                     HookAdmissionWorkSettlementV1::Superseded
                 },
             },
-            (FRAME_NATIVE_LIFECYCLE, length) if length > IDENTITY_BYTES => {
+            FRAME_NATIVE_LIFECYCLE => {
                 let identity = identity_at(body);
                 let lifecycle: crate::NativeContextScoutLifecycleV1 =
                     serde_json::from_slice(&body[IDENTITY_BYTES..])
@@ -1202,14 +1248,33 @@ fn scan_log(bytes: &[u8]) -> Result<(Vec<LogFrame>, usize), HookAdmissionLedgerE
                 }
             }
             _ => return Err(HookAdmissionLedgerError::RecordUndecodable),
-        });
+        })?;
         offset = end + CHECKSUM_PREFIX_BYTES;
     }
-    Ok((frames, offset))
+    Ok(offset)
 }
 
 fn log_path(root: &Path) -> PathBuf {
     root.join(LOG_FILE)
+}
+
+/// Publishes a byte-exact copy of a truncated tail beside the log, never
+/// replacing an existing file.
+fn preserve_torn_tail(
+    root: &Path,
+    offset: usize,
+    tail: &[u8],
+    now: UtcMicros,
+) -> Result<(), HookAdmissionLedgerError> {
+    let destination = root.join(format!("{LOG_FILE}.torn-tail.{}.{offset}", now.0));
+    shared_owned_temp_publish(
+        &destination,
+        "hook-admissions-torn-tail",
+        tracedecay_private_fs::framed_log::rename_noreplace,
+        |file| file.write_all(tail),
+        DIRECTORY_POLICY,
+    )
+    .map_err(|_| HookAdmissionLedgerError::Io)
 }
 
 fn log_header() -> [u8; HEADER_BYTES] {
@@ -1258,14 +1323,18 @@ fn is_expired(admitted_at: UtcMicros, now: UtcMicros, max_age_micros: i64) -> bo
     now.0.saturating_sub(admitted_at.0) > max_age_micros
 }
 
-fn ensure_root(root: &Path) -> Result<(), HookAdmissionLedgerError> {
+fn existing_directory(root: &Path) -> Result<bool, HookAdmissionLedgerError> {
     match fs::symlink_metadata(root) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(HookAdmissionLedgerError::UnsafePath);
-        }
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(HookAdmissionLedgerError::Io),
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(HookAdmissionLedgerError::UnsafePath),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(HookAdmissionLedgerError::Io),
+    }
+}
+
+fn ensure_root(root: &Path) -> Result<(), HookAdmissionLedgerError> {
+    if existing_directory(root)? {
+        return Ok(());
     }
     fs::create_dir_all(root).map_err(|_| HookAdmissionLedgerError::Io)?;
     #[cfg(unix)]
@@ -1284,6 +1353,16 @@ fn read_bounded(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>, HookAdmi
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
             Err(HookAdmissionLedgerError::UnsafePath)
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            match fs::symlink_metadata(path) {
+                Ok(meta) if !meta.is_file() => Err(HookAdmissionLedgerError::UnsafePath),
+                Ok(meta) if meta.len() == 0 || meta.len() > maximum as u64 => {
+                    Err(HookAdmissionLedgerError::InvalidLogLength)
+                }
+                Ok(_) => Err(HookAdmissionLedgerError::LogChanged),
+                Err(_) => Err(HookAdmissionLedgerError::Io),
+            }
         }
         Err(_) => Err(HookAdmissionLedgerError::Io),
     }
@@ -2163,28 +2242,84 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_log_is_replaced_by_an_empty_one() {
-        let root = TestDir::new("ledger-foreign");
-        fs::write(root.path().join(LOG_FILE), [0xAB; 32]).unwrap();
+    fn capture_health_refuses_malformed_logs_without_replacing_records() {
+        let mut retired = log_header().to_vec();
+        encode_frame(1, &[9; ADMITTED_BODY_BYTES], &mut retired).unwrap();
+        let mut bad_checksum = log_header().to_vec();
+        encode_frame(FRAME_NEXT_ORDER, &7_u64.to_le_bytes(), &mut bad_checksum).unwrap();
+        *bad_checksum.last_mut().unwrap() ^= 1;
+        let mut oversized = log_header().to_vec();
+        oversized.extend_from_slice(&u32::MAX.to_le_bytes());
+        oversized.push(FRAME_WORK);
+        let mut incomplete_retired = retired[..HEADER_BYTES + FRAME_PREFIX_BYTES].to_vec();
+        incomplete_retired[HEADER_BYTES + 4] = 8;
+        let mut invalid_length = log_header().to_vec();
+        invalid_length.extend_from_slice(&128_u32.to_le_bytes());
+        invalid_length.push(FRAME_NEXT_ORDER);
+        let mut partial_checksum = bad_checksum[..bad_checksum.len() - 1].to_vec();
+        *partial_checksum.last_mut().unwrap() ^= 1;
+        for bytes in [
+            vec![0xab; 32],
+            retired,
+            bad_checksum,
+            oversized,
+            incomplete_retired,
+            invalid_length,
+            partial_checksum,
+        ] {
+            let profile = TestDir::new("ledger-malformed");
+            let root = profile
+                .path()
+                .join(PROFILE_HOOK_ADMISSIONS_DIR)
+                .join("codex");
+            fs::create_dir_all(&root).unwrap();
+            let path = log_path(&root);
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                HookAdmissionLedgerV1::inspect_log(&root),
+                Err(HookAdmissionLedgerError::RecordUndecodable)
+            );
+            assert!(!root.join(LOCK_FILE).exists());
+            assert!(hook_admission_reset_required_roots(profile.path()).is_empty());
+            assert!(matches!(
+                HookAdmissionLedgerV1::open(
+                    &root,
+                    NativeHostIdentityV1::Codex,
+                    HookAdmissionLedgerLimitsV1::stock(),
+                    UtcMicros(1)
+                ),
+                Err(HookAdmissionLedgerError::RecordUndecodable)
+            ));
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+    }
 
-        let (mut ledger, report) = HookAdmissionLedgerV1::open(
-            root.path(),
-            NativeHostIdentityV1::ClaudeCode,
-            HookAdmissionLedgerLimitsV1::stock(),
-            UtcMicros(1),
-        )
-        .unwrap();
-        assert_eq!(report.truncated_tail_bytes, 32);
+    #[test]
+    fn capture_health_reads_a_live_log_without_a_writer_lease() {
+        let root = TestDir::new("ledger-inspect");
+        let mut ledger = open(root.path(), UtcMicros(1));
+        ledger.admit(&envelope(9, 5), UtcMicros(2)).unwrap();
+        let bytes = fs::read(log_path(root.path())).unwrap();
+        HookAdmissionLedgerV1::inspect_log(root.path()).unwrap();
+        assert_eq!(fs::read(log_path(root.path())).unwrap(), bytes);
         assert_eq!(
-            ledger.admit(&envelope(9, 5), UtcMicros(2)).unwrap(),
-            HookAdmissionDecisionV1::Admitted
-        );
-        drop(ledger);
-        let mut reopened = open(root.path(), UtcMicros(3));
-        assert_eq!(
-            reopened.admit(&envelope(9, 5), UtcMicros(4)).unwrap(),
+            ledger.admit(&envelope(9, 5), UtcMicros(3)).unwrap(),
             HookAdmissionDecisionV1::ExactDuplicate
         );
+    }
+
+    #[test]
+    fn capture_health_bounds_a_sparse_log_before_decoding() {
+        let root = TestDir::new("ledger-oversize");
+        let path = log_path(root.path());
+        let len = HookAdmissionLedgerLimitsV1::stock().max_log_bytes() as u64 + 1;
+        File::create(&path).unwrap().set_len(len).unwrap();
+        assert_eq!(
+            HookAdmissionLedgerV1::inspect_log(root.path()),
+            Err(HookAdmissionLedgerError::InvalidLogLength)
+        );
+        assert_eq!(fs::metadata(&path).unwrap().len(), len);
+        assert!(!root.path().join(LOCK_FILE).exists());
     }
 
     #[test]
@@ -2244,7 +2379,7 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_tail_is_truncated_without_losing_the_valid_prefix() {
+    fn capture_health_preserves_a_torn_append_for_writer_recovery() {
         let root = TestDir::new("ledger");
         {
             let mut ledger = open(root.path(), UtcMicros(1));
@@ -2252,8 +2387,15 @@ mod tests {
         }
         let path = root.path().join(LOG_FILE);
         let mut bytes = fs::read(&path).unwrap();
-        bytes.extend_from_slice(&[0xAB; 20]);
+        let mut append = Vec::new();
+        encode_frame(FRAME_COMPLETED, &[9; IDENTITY_BYTES], &mut append).unwrap();
+        bytes.extend_from_slice(&append[..20]);
         fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            HookAdmissionLedgerV1::inspect_log(root.path()),
+            Err(HookAdmissionLedgerError::IncompleteTail)
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
 
         let (mut ledger, report) = HookAdmissionLedgerV1::open(
             root.path(),
@@ -2265,9 +2407,77 @@ mod tests {
 
         assert_eq!(report.truncated_tail_bytes, 20);
         assert_eq!(report.live_records, 1);
+        let valid_end = bytes.len() - 20;
+        assert_eq!(
+            fs::read(
+                root.path()
+                    .join(format!("{LOG_FILE}.torn-tail.3.{valid_end}"))
+            )
+            .unwrap(),
+            &bytes[valid_end..],
+            "the truncated tail survives byte-for-byte beside the log"
+        );
+        assert_eq!(fs::read(&path).unwrap(), &bytes[..valid_end]);
         assert_eq!(
             ledger.admit(&envelope(9, 5), UtcMicros(4)).unwrap(),
             HookAdmissionDecisionV1::ExactDuplicate
         );
+    }
+
+    /// A final frame whose length runs past the end of the file reads as a
+    /// torn append, but a corrupt length field reads the same way. The open
+    /// keeps the cut bytes instead of discarding what it cannot verify.
+    #[test]
+    fn a_frame_length_past_the_end_is_preserved_before_truncation() {
+        let root = TestDir::new("ledger-overlong");
+        {
+            let mut ledger = open(root.path(), UtcMicros(1));
+            ledger.admit(&envelope(9, 5), UtcMicros(2)).unwrap();
+        }
+        let path = log_path(root.path());
+        let valid = fs::read(&path).unwrap();
+        let mut bytes = valid.clone();
+        bytes.extend_from_slice(&(ORDERED_ADMITTED_BODY_BYTES as u32 + 64).to_le_bytes());
+        bytes.push(FRAME_ORDERED_ADMITTED);
+        bytes.extend_from_slice(&[0x5a; 40]);
+        fs::write(&path, &bytes).unwrap();
+        // The preserved name is taken: the open refuses rather than
+        // replacing it or truncating without a copy.
+        let taken = root
+            .path()
+            .join(format!("{LOG_FILE}.torn-tail.3.{}", valid.len()));
+        fs::write(&taken, b"earlier evidence").unwrap();
+        assert!(matches!(
+            HookAdmissionLedgerV1::open(
+                root.path(),
+                NativeHostIdentityV1::ClaudeCode,
+                HookAdmissionLedgerLimitsV1::stock(),
+                UtcMicros(3),
+            ),
+            Err(HookAdmissionLedgerError::Io)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(&taken).unwrap(), b"earlier evidence");
+
+        let (_, report) = HookAdmissionLedgerV1::open(
+            root.path(),
+            NativeHostIdentityV1::ClaudeCode,
+            HookAdmissionLedgerLimitsV1::stock(),
+            UtcMicros(4),
+        )
+        .unwrap();
+        assert_eq!(
+            report.truncated_tail_bytes,
+            (bytes.len() - valid.len()) as u64
+        );
+        assert_eq!(
+            fs::read(
+                root.path()
+                    .join(format!("{LOG_FILE}.torn-tail.4.{}", valid.len()))
+            )
+            .unwrap(),
+            &bytes[valid.len()..]
+        );
+        assert_eq!(fs::read(&path).unwrap(), valid);
     }
 }

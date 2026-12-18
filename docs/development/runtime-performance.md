@@ -393,9 +393,11 @@ counters.
 
 The existing `large_repos` benchmark also provides a finite audit through the
 production composition. Build it with
-`bazel build //crates/tracedecay:large_repos`, then pass
+`bazel build //crates/tracedecay:large_repos //dashboard:workspace_package`, then pass
 `$(bazel info bazel-bin)/crates/tracedecay/large_repos` explicitly to the wrapper.
-This uses the assertion-enabled optimization levels from Cargo's `perf` profile.
+Set `TRACEDECAY_DASHBOARD_PACKAGE_DIR` if the workspace dashboard package directory
+lives outside `bazel-bin/dashboard`. The build uses assertion-enabled
+optimization levels from Cargo's `perf` profile.
 
 ```sh
 TRACEDECAY_BENCH_PROFILE=perf scripts/run-tool-performance.sh \

@@ -34,12 +34,13 @@ use tracedecay_domain::{
     SanitizationReceiptV1, SanitizerDispositionV1, SensitivityV1, SessionId,
 };
 use tracedecay_sdk::client::{Client, ClientError, ConnectionMode};
-use tracedecay_sdk::operations::{ApplicationWorkflows, TypedOperation};
+use tracedecay_sdk::operations::ApplicationWorkflows;
 use tracedecay_sdk::remote_client::EnrolledRemoteClient;
 
 use super::production_daemon::{
     Daemon, enrollment_request, now_micros, query_policy, remote_admission, remote_grant,
-    replay_policy, spawn_remote_daemon, stop_daemon,
+    replay_policy, spawn_daemon_without_remote_listener, spawn_remote_daemon, stop_daemon,
+    workflow_probe,
 };
 use super::tls_fixture::tls_identity;
 use crate::isolated_profile::apply_isolated_profile_env as isolated;
@@ -141,9 +142,7 @@ impl RemoteDaemonFixture {
         ))
         .build()
         .unwrap();
-        let list =
-            serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
-                .unwrap();
+        let list = workflow_probe();
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             match client.execute::<ApplicationWorkflows>(&list) {
@@ -199,6 +198,35 @@ impl RemoteDaemonFixture {
         self.local_token = authority["auth_token"].as_str().unwrap().to_owned();
         self.remote = remote;
         self.wait_until_project_serves();
+    }
+
+    /// Stops this daemon and starts it on the same profile without the
+    /// Remote Brain listener flags. Returns the new daemon authority record.
+    fn restart_without_remote_listener(&mut self) -> Value {
+        stop_daemon(&mut self.daemon);
+        fs::remove_file(self.profile().join("daemon-authority.json")).ok();
+        let (daemon, authority) = spawn_daemon_without_remote_listener(
+            &production_binary(),
+            &self.home(),
+            &self.profile(),
+            &self.project(),
+        );
+        self.daemon = daemon;
+        self.local_base = format!(
+            "http://{}",
+            authority["http_application_endpoint"].as_str().unwrap()
+        );
+        self.local_token = authority["auth_token"].as_str().unwrap().to_owned();
+        self.wait_until_project_serves();
+        authority
+    }
+
+    /// Runs `tracedecay` with `args` as this profile's operator.
+    fn tracedecay(&self, args: &[&str]) -> std::process::Output {
+        let mut command = Command::new(production_binary());
+        command.args(args).current_dir(self.project());
+        isolated(&mut command, &self.home(), &self.profile());
+        command.output().unwrap()
     }
 
     /// Runs `tracedecay remote revoke` against this daemon, as its operator.
@@ -372,10 +400,42 @@ fn observation(project_id: &str, observation_id: &str) -> DurableObservationV1 {
 /// project store advances that source's cursor on each commit, so every later
 /// observation of the session must start where the previous one ended.
 fn observation_at(project_id: &str, observation_id: &str, start: u64) -> DurableObservationV1 {
-    let payload = json!({"kind": "assistant_message", "body": "remote journey observation"});
+    observation_with_body(
+        project_id,
+        observation_id,
+        start,
+        "remote journey observation",
+    )
+}
+
+fn observation_with_body(
+    project_id: &str,
+    observation_id: &str,
+    start: u64,
+    body: &str,
+) -> DurableObservationV1 {
+    observation_with_receipt(
+        project_id,
+        observation_id,
+        start,
+        body,
+        "receipt.remote-journey",
+    )
+}
+
+/// A journey observation whose sanitization receipt is `receipt_id`. A
+/// receipt id names one payload, so a different body needs its own receipt.
+fn observation_with_receipt(
+    project_id: &str,
+    observation_id: &str,
+    start: u64,
+    body: &str,
+    receipt_id: &str,
+) -> DurableObservationV1 {
+    let payload = json!({"kind": "assistant_message", "body": body});
     let receipt = SanitizationReceiptV1::new(
         SanitizationReceiptRefV1::new(
-            SanitizationReceiptId::new("receipt.remote-journey").unwrap(),
+            SanitizationReceiptId::new(receipt_id).unwrap(),
             ComponentVersion::new("sanitizer.remote-journey.v1").unwrap(),
         )
         .unwrap(),
@@ -1265,6 +1325,644 @@ fn a_laptop_captures_offline_and_its_frames_reach_one_fenced_authority_until_rev
         let mut daemon = fixture.daemon;
         stop_daemon(&mut daemon);
     }
+}
+
+#[test]
+#[ignore = "requires a prebuilt production tracedecay daemon"]
+fn a_conflicting_sanitization_receipt_quarantines_the_frame_and_preserves_order() {
+    let mut desktop = RemoteDaemonFixture::start("remote-receipt-desktop");
+    let laptop = RemoteDaemonFixture::start("remote-receipt-laptop");
+    let node_id = BrainNodeId::new("node.remote-receipt-laptop").unwrap();
+    let mut grant = remote_grant(
+        desktop.brain_id.clone(),
+        node_id.clone(),
+        &desktop.project_id,
+        &GRANT_CREDENTIAL,
+    );
+    grant.capabilities = [
+        RemoteCapabilityV1::CaptureOffline,
+        RemoteCapabilityV1::DiscoverAuthority,
+        RemoteCapabilityV1::TransferFrame,
+        RemoteCapabilityV1::Replay,
+        RemoteCapabilityV1::Query,
+        RemoteCapabilityV1::ServeAuthority,
+    ]
+    .into_iter()
+    .collect();
+    desktop.provision_and_enroll(&grant);
+    let fence = writer_fence(&desktop.brain_id, 1, node_id.as_str());
+    let writer: RemoteWriterAuthorityV1 = serde_json::from_value(json!({
+        "project_id": desktop.project_id,
+        "scope": grant.scope,
+        "authority": {"fence": fence, "credential_revision": 1, "observed_at": now_micros()},
+    }))
+    .unwrap();
+    desktop.publish_writer(&node_id, &writer);
+    let brain_id = desktop.brain_id.clone();
+    let operate = |operation: &str, endpoint: &str| {
+        laptop.node_operation(operation, endpoint, &brain_id, &node_id, &grant.scope)
+    };
+    assert_eq!(
+        operate("join", &desktop.remote_endpoint()).0,
+        reqwest::StatusCode::OK,
+    );
+    assert_eq!(
+        operate("join", &unreachable_endpoint()).0,
+        reqwest::StatusCode::BAD_GATEWAY,
+    );
+
+    let observations = [
+        observation_at(&desktop.project_id, "observation.remote-receipt-first", 0),
+        observation_with_body(
+            &desktop.project_id,
+            "observation.remote-receipt-conflict",
+            1,
+            "a different payload with the same receipt id",
+        ),
+        observation_at(&desktop.project_id, "observation.remote-receipt-third", 2),
+    ];
+    let mut events: Vec<String> = Vec::new();
+    for (sequence, observation) in (1..).zip(&observations) {
+        let receipt = laptop
+            .local_client()
+            .capture(&capture_request(
+                &format!("request.remote-receipt-capture-{sequence}"),
+                &node_id,
+                &writer,
+                RemoteCaptureSequenceV1 {
+                    sequence,
+                    previous_event_id: events.last().cloned(),
+                },
+                observation.clone(),
+            ))
+            .unwrap()
+            .result
+            .expect("offline capture admits each internally consistent observation")
+            .outcome
+            .payload()
+            .cloned()
+            .unwrap();
+        events.push(receipt.event_id);
+    }
+    let (status, drained) = operate("drain", &desktop.remote_endpoint());
+    assert_eq!(status, reqwest::StatusCode::OK, "{drained}");
+    assert_eq!(desktop.status()["spool"]["pending_count"], json!(3));
+
+    let replay = |desktop: &RemoteDaemonFixture, request_id: &str| {
+        desktop
+            .client(ENROLLMENT_CREDENTIAL)
+            .replay_pending(&replay_request(
+                request_id,
+                &node_id,
+                &fence,
+                RemoteReplayPendingRequestV1 {},
+            ))
+            .unwrap()
+            .result
+            .unwrap_or_else(|problem| panic!("expected a durable replay stop: {problem:?}"))
+            .outcome
+            .payload()
+            .cloned()
+            .unwrap()
+    };
+    let first = replay(&desktop, "request.remote-receipt-replay");
+    assert_eq!(first.acknowledged.len(), 1);
+    assert_eq!(first.acknowledged[0].receipt.event_id, events[0]);
+    let stop = first.stopped_at.unwrap();
+    assert_eq!(stop.event_id, events[1]);
+    assert_eq!(stop.sequence, 2);
+    assert_eq!(stop.refusal, RemoteReplayRefusalV1::Quarantined);
+    assert_eq!(stop.finding, RemoteReplayFindingV1::StoreRefused);
+    assert!(stop.replayed.is_some());
+
+    desktop.restart();
+    let again = replay(&desktop, "request.remote-receipt-retry");
+    assert_eq!(again.acknowledged.len(), 1);
+    assert_eq!(again.acknowledged[0].receipt, first.acknowledged[0].receipt);
+    assert!(again.acknowledged[0].replayed.is_none());
+    assert_eq!(
+        again.stopped_at,
+        Some(RemoteReplayPendingStopV1 {
+            replayed: None,
+            ..stop
+        }),
+    );
+    let spool = &desktop.status()["spool"];
+    assert_eq!(spool["pending_count"], json!(1));
+    assert_eq!(spool["quarantined_count"], json!(1));
+
+    let node = desktop.client(ENROLLMENT_CREDENTIAL);
+    let exact_query = |observation: &DurableObservationV1| {
+        node.query(&query_request(&node_id, &grant.scope, &fence, observation))
+            .unwrap()
+            .result
+            .unwrap()
+            .outcome
+            .payload()
+            .unwrap()
+            .observation
+            .clone()
+    };
+    let RemoteExactObservationResultV1::Found(found) = exact_query(&observations[0]) else {
+        panic!("the committed observation stays readable");
+    };
+    assert_eq!(found.observation, observations[0]);
+    assert_eq!(
+        exact_query(&observations[1]),
+        RemoteExactObservationResultV1::NotFound,
+    );
+    assert_eq!(
+        exact_query(&observations[2]),
+        RemoteExactObservationResultV1::NotFound,
+    );
+
+    for fixture in [laptop, desktop] {
+        let mut daemon = fixture.daemon;
+        stop_daemon(&mut daemon);
+    }
+}
+
+#[test]
+#[ignore = "requires a prebuilt production tracedecay daemon"]
+fn replayed_observations_are_read_and_exported_without_the_remote_listener() {
+    let mut desktop = RemoteDaemonFixture::start("remote-ledger-desktop");
+    let laptop = RemoteDaemonFixture::start("remote-ledger-laptop");
+    let node_id = BrainNodeId::new("node.remote-ledger-laptop").unwrap();
+    let mut grant = remote_grant(
+        desktop.brain_id.clone(),
+        node_id.clone(),
+        &desktop.project_id,
+        &GRANT_CREDENTIAL,
+    );
+    grant.capabilities = [
+        RemoteCapabilityV1::CaptureOffline,
+        RemoteCapabilityV1::DiscoverAuthority,
+        RemoteCapabilityV1::TransferFrame,
+        RemoteCapabilityV1::Replay,
+        RemoteCapabilityV1::Query,
+        RemoteCapabilityV1::ServeAuthority,
+    ]
+    .into_iter()
+    .collect();
+    desktop.provision_and_enroll(&grant);
+    let fence = writer_fence(&desktop.brain_id, 1, node_id.as_str());
+    let writer: RemoteWriterAuthorityV1 = serde_json::from_value(json!({
+        "project_id": desktop.project_id,
+        "scope": grant.scope,
+        "authority": {"fence": fence, "credential_revision": 1, "observed_at": now_micros()},
+    }))
+    .unwrap();
+    desktop.publish_writer(&node_id, &writer);
+    let brain_id = desktop.brain_id.clone();
+    let operate = |operation: &str, endpoint: &str| {
+        laptop.node_operation(operation, endpoint, &brain_id, &node_id, &grant.scope)
+    };
+    assert_eq!(
+        operate("join", &desktop.remote_endpoint()).0,
+        reqwest::StatusCode::OK,
+    );
+    assert_eq!(
+        operate("join", &unreachable_endpoint()).0,
+        reqwest::StatusCode::BAD_GATEWAY,
+    );
+
+    // The second body is large enough to live in the content-addressed body
+    // table, so the ledger must inline it rather than export a reference.
+    let observations = [
+        observation_at(&desktop.project_id, "observation.remote-ledger-first", 0),
+        observation_with_receipt(
+            &desktop.project_id,
+            "observation.remote-ledger-large",
+            1,
+            &"remote ledger body ".repeat(400),
+            "receipt.remote-ledger-large",
+        ),
+    ];
+    let mut events: Vec<String> = Vec::new();
+    for (sequence, observation) in (1..).zip(&observations) {
+        let receipt = laptop
+            .local_client()
+            .capture(&capture_request(
+                &format!("request.remote-ledger-capture-{sequence}"),
+                &node_id,
+                &writer,
+                RemoteCaptureSequenceV1 {
+                    sequence,
+                    previous_event_id: events.last().cloned(),
+                },
+                observation.clone(),
+            ))
+            .unwrap()
+            .result
+            .expect("offline capture admits each observation")
+            .outcome
+            .payload()
+            .cloned()
+            .unwrap();
+        events.push(receipt.event_id);
+    }
+    let (status, drained) = operate("drain", &desktop.remote_endpoint());
+    assert_eq!(status, reqwest::StatusCode::OK, "{drained}");
+
+    let replay = |desktop: &RemoteDaemonFixture, request_id: &str| {
+        desktop
+            .client(ENROLLMENT_CREDENTIAL)
+            .replay_pending(&replay_request(
+                request_id,
+                &node_id,
+                &fence,
+                RemoteReplayPendingRequestV1 {},
+            ))
+            .unwrap()
+            .result
+            .unwrap_or_else(|problem| panic!("expected replay receipts: {problem:?}"))
+            .outcome
+            .payload()
+            .cloned()
+            .unwrap()
+    };
+    let first = replay(&desktop, "request.remote-ledger-replay");
+    assert_eq!(first.stopped_at, None);
+    assert_eq!(
+        first
+            .acknowledged
+            .iter()
+            .map(|acknowledged| acknowledged.receipt.event_id.clone())
+            .collect::<Vec<_>>(),
+        events
+    );
+    let exact_query = |desktop: &RemoteDaemonFixture, observation: &DurableObservationV1| {
+        let found = desktop
+            .client(ENROLLMENT_CREDENTIAL)
+            .query(&query_request(&node_id, &grant.scope, &fence, observation))
+            .unwrap()
+            .result
+            .unwrap()
+            .outcome
+            .payload()
+            .unwrap()
+            .observation
+            .clone();
+        let RemoteExactObservationResultV1::Found(found) = found else {
+            panic!("the replayed observation is readable through the listener");
+        };
+        assert_eq!(&found.observation, observation);
+        found.sequence
+    };
+    let sequences: Vec<u64> = observations
+        .iter()
+        .map(|observation| exact_query(&desktop, observation))
+        .collect();
+
+    // ── The listener is retired: no TLS endpoint, no credential, no policy.
+    let authority = desktop.restart_without_remote_listener();
+    assert!(
+        authority["remote_brain_tls_endpoint"].is_null(),
+        "{authority}"
+    );
+    let status: Value =
+        serde_json::from_slice(&desktop.tracedecay(&["remote", "status", "--json"]).stdout)
+            .unwrap();
+    assert_eq!(status["listener"], json!("disabled"), "{status}");
+
+    let fence_json = serde_json::to_value(&fence).unwrap();
+    for (index, observation) in observations.iter().enumerate() {
+        let output = desktop.tracedecay(&[
+            "remote",
+            "ledger",
+            "--project-id",
+            desktop.project_id.as_str(),
+            "--observation-id",
+            observation.observation_id().as_str(),
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let page: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let rows = page["observations"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{page}");
+        let row = &rows[0];
+        let stored: DurableObservationV1 =
+            serde_json::from_str(row["observation_json"].as_str().unwrap()).unwrap();
+        assert_eq!(&stored, observation, "the exact observation comes back");
+        assert_eq!(row["sequence"].as_u64(), Some(sequences[index]));
+        let event = &row["remote_event"];
+        assert_eq!(event["event_id"].as_str(), Some(events[index].as_str()));
+        assert_eq!(
+            event["capture_sequence"].as_u64(),
+            Some(u64::try_from(index).unwrap() + 1)
+        );
+        assert_eq!(event["node_id"].as_str(), Some(node_id.as_str()));
+        assert_eq!(
+            serde_json::from_str::<Value>(event["writer_fence_json"].as_str().unwrap()).unwrap(),
+            fence_json
+        );
+        assert!(row["receipt_json"].is_string(), "{row}");
+        assert!(
+            page["writer_fences"].as_array().unwrap().iter().any(
+                |installed| serde_json::from_str::<Value>(
+                    installed["writer_fence_json"].as_str().unwrap()
+                )
+                .unwrap()
+                    == fence_json
+            ),
+            "{page}"
+        );
+    }
+    let absent = observation_at(&desktop.project_id, "observation.remote-ledger-never", 9);
+    let missing = desktop.tracedecay(&[
+        "remote",
+        "ledger",
+        "--project-id",
+        desktop.project_id.as_str(),
+        "--observation-id",
+        absent.observation_id().as_str(),
+        "--json",
+    ]);
+    assert!(missing.status.success());
+    let missing: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(missing["observations"], json!([]), "{missing}");
+
+    let ledger_page = |desktop: &RemoteDaemonFixture| -> Value {
+        let output = desktop.tracedecay(&[
+            "remote",
+            "ledger",
+            "--project-id",
+            desktop.project_id.as_str(),
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let retired_ledger = ledger_page(&desktop);
+    // Follow the public cursor until exhaustion. Both observations must
+    // survive the page boundary regardless of how the last page is signaled.
+    let mut after = 0;
+    let mut paged = Vec::new();
+    loop {
+        let output = desktop.tracedecay(&[
+            "remote",
+            "ledger",
+            "--project-id",
+            desktop.project_id.as_str(),
+            "--after-sequence",
+            &after.to_string(),
+            "--limit",
+            "1",
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let page: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let rows = page["observations"].as_array().unwrap();
+        assert!(rows.len() <= 1);
+        for row in rows {
+            let stored: DurableObservationV1 =
+                serde_json::from_str(row["observation_json"].as_str().unwrap()).unwrap();
+            paged.push(stored);
+        }
+        assert_eq!(page["high_sequence"], retired_ledger["high_sequence"]);
+        if page["next_after_sequence"].is_null() {
+            break;
+        }
+        assert!(!rows.is_empty() && paged.len() <= observations.len());
+        let next = page["next_after_sequence"].as_u64().unwrap();
+        assert!(next > after);
+        after = next;
+    }
+    assert_eq!(paged, observations);
+
+    let export_path = desktop.scratch.path().join("remote-export.jsonl");
+    let export_arg = export_path.to_str().unwrap().to_owned();
+    let output = desktop.tracedecay(&[
+        "remote",
+        "export",
+        "--output",
+        export_arg.as_str(),
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["replayed_observations"], json!(2), "{summary}");
+    assert_eq!(summary["pending_spool_frames"], json!(0), "{summary}");
+    assert_eq!(summary["quarantined_spool_frames"], json!(0), "{summary}");
+    assert!(summary["nodes"].as_u64().unwrap() >= 1, "{summary}");
+    let contents = fs::read_to_string(&export_path).unwrap();
+    let (body, trailer) = contents
+        .strip_suffix('\n')
+        .unwrap()
+        .rsplit_once('\n')
+        .unwrap();
+    let trailer: Value = serde_json::from_str(trailer).unwrap();
+    assert_eq!(trailer["record"], json!("trailer"));
+    assert_eq!(
+        trailer["sha256"].as_str(),
+        Some(
+            tracedecay_domain::canonical_text::sha256_hex(format!("{body}\n").as_bytes()).as_str()
+        ),
+        "the trailer seals every exported line"
+    );
+    let records: Vec<Value> = body
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["record"], json!("header"));
+    assert_eq!(
+        records[0]["format"],
+        json!("tracedecay.remote-brain-export.v2")
+    );
+    assert_eq!(records[1]["record"], "profile_deletions");
+    assert!(!records[1]["profile_id"].as_str().unwrap().is_empty());
+    assert_eq!(records[1]["tombstones"], json!([]));
+    assert_eq!(summary["profile_deletion_tombstones"], 0);
+    assert!(
+        records[0]["projects"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(desktop.project_id))
+    );
+    let exported: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["record"] == json!("ledger_page"))
+        .flat_map(|record| record["page"]["observations"].as_array().unwrap())
+        .filter(|row| !row["remote_event"].is_null())
+        .collect();
+    assert_eq!(
+        exported
+            .iter()
+            .map(|row| row["remote_event"]["event_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        events.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    for (row, observation) in exported.iter().zip(&observations) {
+        let stored: DurableObservationV1 =
+            serde_json::from_str(row["observation_json"].as_str().unwrap()).unwrap();
+        assert_eq!(&stored, observation);
+    }
+    assert!(
+        records
+            .iter()
+            .any(|record| record["record"] == json!("node_page")
+                && record["page"]["table"] == json!("remote_enrollments")
+                && !record["page"]["rows"].as_array().unwrap().is_empty()),
+        "the node store's enrollments are exported"
+    );
+    let refused = desktop.tracedecay(&["remote", "export", "--output", export_arg.as_str()]);
+    assert!(
+        !refused.status.success(),
+        "an existing export is never replaced"
+    );
+    assert_eq!(fs::read_to_string(&export_path).unwrap(), contents);
+
+    // ── Re-enabled: the same Brain serves, a resend commits nothing, and the
+    // ledger and exact query agree with what the retired daemon exported.
+    desktop.restart();
+    let resend = replay(&desktop, "request.remote-ledger-resend");
+    assert_eq!(resend.stopped_at, None);
+    assert_eq!(
+        resend
+            .acknowledged
+            .iter()
+            .map(|acknowledged| &acknowledged.receipt)
+            .collect::<Vec<_>>(),
+        first
+            .acknowledged
+            .iter()
+            .map(|acknowledged| &acknowledged.receipt)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        resend
+            .acknowledged
+            .iter()
+            .all(|acknowledged| acknowledged.replayed.is_none())
+    );
+    assert_eq!(ledger_page(&desktop), retired_ledger);
+    assert_eq!(
+        observations
+            .iter()
+            .map(|observation| exact_query(&desktop, observation))
+            .collect::<Vec<_>>(),
+        sequences
+    );
+
+    for fixture in [laptop, desktop] {
+        let mut daemon = fixture.daemon;
+        stop_daemon(&mut daemon);
+    }
+}
+
+#[test]
+#[ignore = "requires a prebuilt production tracedecay daemon"]
+fn listener_free_export_seals_the_recorded_profile_deletion_and_cleanup_state() {
+    verify_profile_deletion_export(false);
+}
+
+#[test]
+#[ignore = "requires a prebuilt production tracedecay daemon"]
+fn listener_free_export_keeps_the_account_decision_before_shutdown() {
+    verify_profile_deletion_export(true);
+}
+
+fn verify_profile_deletion_export(account: bool) {
+    let mut desktop = RemoteDaemonFixture::start("profile_export");
+    desktop.restart_without_remote_listener();
+    let export = |name: &str| {
+        let path = desktop.scratch.path().join(name);
+        let output = desktop.tracedecay(&[
+            "remote",
+            "export",
+            "--output",
+            path.to_str().unwrap(),
+            "--json",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let contents = fs::read_to_string(&path).unwrap();
+        let (body, trailer) = contents
+            .strip_suffix('\n')
+            .unwrap()
+            .rsplit_once('\n')
+            .unwrap();
+        let trailer: Value = serde_json::from_str(trailer).unwrap();
+        assert_eq!(trailer["summary"], summary);
+        assert_eq!(
+            trailer["sha256"],
+            tracedecay_domain::canonical_text::sha256_hex(format!("{body}\n").as_bytes())
+        );
+        let records: Vec<Value> = body
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|record| record["record"] == "profile_deletions")
+            .collect();
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(
+            summary["profile_deletion_tombstones"],
+            record["tombstones"].as_array().unwrap().len()
+        );
+        record.clone()
+    };
+
+    let request = if account {
+        json!({"target": "account", "tombstone_id": "remove.disposable.account"})
+    } else {
+        json!({
+            "target": "project",
+            "project_id": desktop.project_id,
+            "tombstone_id": "remove.disposable.project"
+        })
+    };
+    let before = now_micros().0;
+    let (status, body) = desktop.local_post("/remote-deletions", &request);
+    let receipt: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(receipt["tombstone_recorded"], true);
+    let cleanup = match (status, receipt["status"].as_str()) {
+        (reqwest::StatusCode::OK, Some("deleted")) => json!({"status": "deleted"}),
+        (reqwest::StatusCode::CONFLICT, Some("settling")) => {
+            let failure = &receipt["failure"];
+            assert_eq!(failure["retryable"], true);
+            json!({"status": "settling", "failure_code": failure["code"],
+                "phase": failure["phase"], "retryable": true})
+        }
+        _ => panic!("unexpected deletion receipt {status}: {receipt}"),
+    };
+    let after = now_micros().0;
+    let archived = export("deleted.jsonl");
+    assert_eq!(archived["profile_id"], receipt["profile_id"]);
+    let recorded = archived["tombstones"][0]["recorded_at_micros"]
+        .as_i64()
+        .unwrap();
+    assert!((before..=after).contains(&recorded));
+    assert_eq!(
+        archived["tombstones"],
+        json!([{
+            "target": request["target"],
+            "profile_id": receipt["profile_id"],
+            "project_id": request.get("project_id"),
+            "tombstone_id": request["tombstone_id"],
+            "recorded_at_micros": recorded,
+            "cleanup": cleanup
+        }])
+    );
 }
 
 fn replay_request<T>(

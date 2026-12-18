@@ -1,0 +1,381 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { availableParallelism, loadavg, uptime } from 'node:os';
+import { basename, resolve } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { threadKey } from '../src/projection.ts';
+import { openPanel } from './openPanel.mjs';
+
+function population(size) {
+  const threadId = 'scale';
+  const scope = { environmentId: 'env', projectId: 'project', threadId: size > 1 ? 'viewer' : threadId };
+  const root = threadKey(threadId);
+  const teamSize = 6;
+  const actors = [];
+  const operations = [];
+  for (let i = 0; i < size; i++) {
+    const lead = i - (i % teamSize);
+    const node = String(i);
+    const id = i === 0 ? root : i === 1 ? threadKey('viewer') : JSON.stringify(['node', threadId, node]);
+    const parentId = i === 0 ? null : i === lead ? root : actors[lead].id;
+    const name = 'Resident ' + (i + 1);
+    const status = i === 0 || lead + teamSize >= size ? 'running' : 'completed';
+    const actor = {
+      id, name, provider: 'codex', parentId, link: parentId ? 'linked' : 'root',
+      status, startedAt: null, endedAt: null,
+    };
+    if (i === lead) {
+      actor.files = [{
+        id: 'edit-' + i, kind: 'file_change', path: 'packages/team-' + i + '/index.ts',
+        status: 'completed', at: '2026-12-12T00:00:00Z', checkoutId: null,
+      }];
+    }
+    actors.push(actor);
+    if (parentId && status === 'running') {
+      operations.push({ id: JSON.stringify([threadId, 'delegate', node]), actorId: parentId,
+        kind: 'subagent', label: name, status });
+    }
+  }
+  const threads = [{
+    type: 'thread', threadId, revision: 'initial', watermark: 1,
+    actors, operations, requests: [], gaps: [],
+  }];
+  const request = {
+    owner: { ...scope, threadId, requestId: 'proposal-' + size },
+    implicated: { actorId: actors.at(-1).id, precision: 'ancestor' },
+    kind: 'command', reason: 'Check the proposal', response: { type: 'live' },
+  };
+  if (size > 1) {
+    const other = { ...request, owner: { ...scope, requestId: 'existing' },
+      implicated: { actorId: actors[1].id, precision: 'ancestor' }, reason: 'Existing request' };
+    threads.unshift({ ...threads[0], threadId: 'viewer', actors: [actors[1]], operations: [], requests: [other] });
+  }
+  return { scope, threads, request };
+}
+
+function install({ scope, threads, request }) {
+  const log = window.log = { mountAt: performance.now(), reads: [], opened: [], frames: [], failures: [], draws: 0, lost: 0 };
+  const payloads = [];
+  window.fixtureBytes = () => payloads.reduce((n, value) => n + new Blob([JSON.stringify(value)]).size, 0);
+  const gl = WebGL2RenderingContext.prototype;
+  let tick;
+  for (const draw of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
+    const submit = gl[draw];
+    gl[draw] = function (...args) {
+      submit.apply(this, args);
+      log.draws++;
+      if (tick !== document.timeline.currentTime) {
+        tick = document.timeline.currentTime;
+        log.frames.push(performance.now());
+      }
+    };
+  }
+  for (const event of ['pointerdown', 'keydown']) {
+    addEventListener(event, e => {
+      log.input = e.pointerType || e.key;
+      log.inputAt = e.timeStamp;
+    }, true);
+  }
+  log.requestPath = [];
+  addEventListener('focusin', ({ target }) => {
+    if (log.eventAt && !log.clickAt) log.requestPath.push(target.getAttribute('aria-label') || target.textContent.trim());
+  });
+  addEventListener('click', e => { log.clickAt = performance.now(); }, true);
+  let revision = 1;
+  const client = {
+    commandAvailability: () => ({ available: false }),
+    async invoke(_, { localId }, input) {
+      let value;
+      if (localId === 'squad') {
+        const same = input.knownRevision === revision;
+        value = { revision, state: same ? 'unchanged' : 'ready', next: null, threads: same ? [] : threads };
+      } else if (localId === 'checkout-map') {
+        value = { checkoutId: 'fixture', branch: 'main', head: null, baseline: null, shallow: false,
+          count: 0, total: 0, partial: false, observedAt: Date.now(), tips: [], entries: [], largest: [], changes: [] };
+      } else {
+        log.failures.push(localId);
+        return { ok: false, code: 'unavailable', retryable: false };
+      }
+      payloads.push(value);
+      log.reads.push({ localId, at: performance.now(), revision, state: value.state });
+      return { ok: true, value };
+    },
+  };
+  const props = {
+    scope,
+    activity: { subscribe(refresh) { window.refresh = refresh; return () => { delete window.refresh; }; } },
+    actions: { openResource(resource) {
+      log.opened.push(resource);
+      log.openAt = performance.now();
+      return { status: 'completed' };
+    } },
+  };
+  window.change = pending => {
+    const last = threads.at(-1);
+    revision++;
+    threads = [...threads.slice(0, -1), { ...last, revision: String(revision), watermark: revision,
+      requests: pending ? [request] : [] }];
+    if (pending) log.eventAt = performance.now();
+    window.refresh();
+  };
+  window.show = () => window.mount(client, props);
+  return window.show();
+}
+
+async function activate(page, cdp, control, result) {
+  await control.waitFor();
+  if (result.touch) {
+    await control.scrollIntoViewIfNeeded();
+    const point = await control.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return node.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    });
+    assert.ok(point, 'touch target obscured');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    const limit = await page.locator('button, a, input, select, summary, [tabindex]').count();
+    for (let i = 0; !await control.evaluate(node => node.matches(':focus')); i++) {
+      assert.ok(i <= limit, 'unreachable by Tab');
+      await page.keyboard.press('Tab');
+      result.tabs++;
+    }
+    await page.keyboard.press('Enter');
+  }
+}
+
+async function sample(cdp) {
+  const { metrics } = await cdp.send('Performance.getMetrics');
+  return Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
+}
+
+async function dispose(canvas, page, count) {
+  await canvas.evaluate(node => {
+    node.addEventListener('webglcontextlost', () => window.log.lost++, { once: true });
+    window.unmount();
+  });
+  await page.waitForFunction(count => window.log.lost === count && !document.querySelector('.td-squad'), count);
+}
+
+async function exercise(page, cdp, result, native) {
+  const { size, touch } = result;
+  const fixture = population(size);
+  const { environmentId, projectId, threadId, requestId } = fixture.request.owner;
+  const initial = size > 1 ? 1 : 0;
+  const button = name => page.getByRole('button', { name, exact: true });
+  const requests = button('Requests');
+  const card = page.locator('.td-squad-request').filter({ has: page.getByText(requestId, { exact: true }) });
+  const open = card.getByRole('button', { name: 'Open request', exact: true });
+  const canvas = page.locator('.td-town[data-ready=true] canvas[data-level]');
+  await page.setViewportSize({ width: touch ? 390 : 1300, height: 900 });
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: touch });
+  await page.emulateMedia({ reducedMotion: touch ? 'reduce' : 'no-preference' });
+  result.beforeMountHeapBytes = (await sample(cdp)).JSHeapUsedSize;
+  await page.evaluate(install, fixture);
+  await canvas.waitFor();
+  await page.waitForFunction(native => window.log.draws && (!native ||
+    window.log.reads.some(r => r.localId === 'checkout-map')), native);
+  result.mountToDrawMs = await page.evaluate(() => window.log.frames[0] - window.log.mountAt);
+  assert.equal((await button('Residents').textContent()).trim(), 'Residents ' + size);
+  assert.equal((await requests.textContent()).trim(), 'Requests ' + initial);
+  result.scene = await canvas.evaluate(node => {
+    const gl = node.getContext('webgl2');
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return { ...node.dataset, renderer: gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) };
+  });
+  function checkDetail(scene) {
+    const detail = Number(scene.detail);
+    assert.ok(detail >= 0 && detail <= Math.min(16, size), 'unexpected resident detail count ' + detail);
+    return detail;
+  }
+  checkDetail(result.scene);
+  result.individualLabel = await page.locator('.td-town-label').getByText('Resident ' + size, { exact: true }).isVisible();
+
+  result.phase = 'arrival';
+  await page.evaluate(() => window.change(true));
+  result.emitted = true;
+  await page.waitForFunction(count => {
+    const node = document.querySelector('button[aria-label="Requests"]');
+    if (node?.textContent.trim() !== 'Requests ' + count || !node.checkVisibility()) return false;
+    const rect = node.getBoundingClientRect();
+    if (!node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) return false;
+    window.log.badgeAt = performance.now();
+    return true;
+  }, initial + 1);
+  result.phase = 'open';
+  await activate(page, cdp, requests, result);
+  result.tabsToRequests = result.tabs;
+  await open.waitFor();
+  if (!touch) {
+    result.requestPath = await page.evaluate(() => window.log.requestPath);
+    const attention = page.getByRole('heading', { name: 'Attention', exact: true });
+    assert.ok(await attention.evaluate(node => node.matches(':focus')), 'Requests did not focus Attention');
+    assert.deepEqual(await page.evaluate(() => window.log.opened), [], 'opening the drawer dispatched a request');
+  }
+  assert.deepEqual(await card.locator('dd').allTextContents(), [environmentId, projectId, threadId, requestId]);
+  await card.getByRole('button', { name: 'Resident ' + size, exact: true }).waitFor();
+  await activate(page, cdp, open, result);
+  await page.waitForFunction(() => window.log.opened.length);
+  const { opened, eventAt, badgeAt, inputAt, clickAt, input, openAt, reads } = await page.evaluate(() => window.log);
+  result.tabsToOpen = result.tabs;
+  if (!touch) assert.ok(result.tabsToOpen - result.tabsToRequests <= 2 * (initial + 1), 'Tab traversed controls outside the request list');
+  assert.deepEqual(opened, [{ kind: 'runtime-request', environmentId, threadId, requestId }]);
+  assert.equal(input, touch ? 'touch' : 'Enter');
+  const readAt = reads.find(r => r.localId === 'squad' && r.revision === 2 && r.state === 'ready').at;
+  assert.ok(eventAt <= readAt && readAt <= badgeAt && badgeAt <= inputAt && inputAt <= clickAt && clickAt <= openAt,
+    JSON.stringify({ eventAt, readAt, badgeAt, inputAt, clickAt, openAt }));
+  Object.assign(result, { correct: true, eventToReadMs: readAt - eventAt, eventToBadgeMs: badgeAt - eventAt,
+    eventToOpenMs: openAt - eventAt, inputToOpenMs: openAt - inputAt, clickToOpenMs: openAt - clickAt });
+
+  result.phase = 'return';
+  await dispose(canvas, page, 1);
+  await page.evaluate(() => window.show());
+  await open.waitFor();
+  assert.ok(await open.evaluate(node => node.matches(':focus')), 'focus did not return to the exact request');
+  result.focus = true;
+  await page.evaluate(() => window.change(false));
+  await card.waitFor({ state: 'detached' });
+  assert.equal((await requests.textContent()).trim(), 'Requests ' + initial);
+  await activate(page, cdp, button('Close details'), result);
+  await canvas.waitFor();
+  if (native) await page.waitForFunction(() => window.log.reads.filter(r => r.localId === 'checkout-map').length >= 2);
+  // Inspect the directory after returning so Explore cannot change the initial Tab path.
+  result.phase = 'directory';
+  await activate(page, cdp, button('Explore'), result);
+  // Mount may have sampled an earlier frame of the camera's move to the current street.
+  await page.locator('.td-town-map-counts').waitFor();
+  result.directoryScene = await canvas.evaluate(node => ({
+    detail: node.dataset.detail, level: node.dataset.level,
+    counts: node.closest('.td-town').querySelector('.td-town-map-counts').textContent,
+  }));
+  result.counts = result.directoryScene.counts;
+  const detail = checkDetail(result.directoryScene);
+  const rest = result.directoryScene.level === 'home' ? 'outside view' : 'folded';
+  assert.equal(result.counts, detail + ' visible · ' + (size - detail) + ' ' + rest + ' · 0 omitted');
+  if (size >= 50) {
+    const streets = page.locator('.td-streets-row button');
+    assert.ok(await streets.count() > 0, 'missing street directory');
+    const titles = await streets.evaluateAll(nodes => nodes.map(node => node.title));
+    result.outsideDirectoryPage = titles.every(title => !title.includes('Resident ' + size));
+    assert.ok(result.outsideDirectoryPage, 'target already present on current directory page');
+  }
+  await activate(page, cdp, button('Explore'), result);
+  result.phase = 'frames';
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await button('Resume animation').waitFor();
+  result.zoomInputToDrawMs = [];
+  for (const name of ['Zoom in', 'Reset view', 'Zoom in', 'Reset view']) {
+    const before = await canvas.getAttribute('data-span');
+    if (touch) await activate(page, cdp, button(name), result);
+    else await button(name).press('Enter');
+    await page.waitForFunction(before => {
+      const span = document.querySelector('.td-town canvas')?.dataset.span;
+      return span && span !== before && window.log.frames.at(-1) >= window.log.inputAt;
+    }, before);
+    result.zoomInputToDrawMs.push(await page.evaluate(() => window.log.frames.at(-1) - window.log.inputAt));
+  }
+  await page.waitForFunction(() => performance.now() - window.log.frames.at(-1) >= 200);
+  // The initial camera follows the current resident. Reset frames the entire settlement.
+  result.resetLevel = await canvas.getAttribute('data-level');
+  if (size >= 50) assert.ok(['street', 'district'].includes(result.resetLevel), 'expected grouped view after reset');
+  result.phase = 'idle';
+  const before = await sample(cdp);
+  const n = await page.evaluate(() => window.log.frames.length);
+  await delay(500);
+  const after = await sample(cdp);
+  result.idleMs = 1000 * (after.Timestamp - before.Timestamp);
+  result.idleTaskMs = 1000 * (after.TaskDuration - before.TaskDuration);
+  result.idleThreadCpuMs = 1000 * (after.ThreadTime - before.ThreadTime);
+  assert.ok(result.idleMs > 0 && result.idleThreadCpuMs >= 0 && result.idleThreadCpuMs <= result.idleMs);
+  result.idleFrames = await page.evaluate(() => window.log.frames.length) - n;
+  result.heapBytes = after.JSHeapUsedSize;
+  assert.equal(result.idleFrames, 0, 'paused village continued drawing');
+  result.phase = 'offscreen';
+  await canvas.evaluate(node => {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) { observer.disconnect(); window.log.offscreen = true; }
+    });
+    observer.observe(node);
+    node.style.transform = 'translateX(-200vw)';
+  });
+  await page.waitForFunction(() => window.log.offscreen);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await button('Pause animation').waitFor();
+  await button('Zoom in').press('Enter');
+  await delay(500);
+  result.hiddenFrames = await page.evaluate(() => window.log.frames.length) - n;
+  assert.equal(result.hiddenFrames, 0, 'offscreen village continued drawing');
+  await canvas.evaluate(node => { node.style.transform = ''; });
+  await page.waitForFunction(n => window.log.frames.length >= n + 5, n);
+  const frames = await page.evaluate(n => window.log.frames.slice(n, n + 5), n);
+  result.resumedZoomFrameIntervalsMs = frames.slice(1).map((time, i) => time - frames[i]);
+  await dispose(canvas, page, 2);
+  result.afterDisposeHeapBytes = (await sample(cdp)).JSHeapUsedSize;
+  result.phase = 'disposed';
+  if (!touch) assert.ok(result.tabsToRequests <= 5,
+    'Requests must be reachable within the display and HUD controls, got ' + result.tabsToRequests + ' Tabs');
+}
+
+function machine() {
+  const processes = execFileSync('ps', ['-A', '-o', 'pid=,pcpu=,comm='], { encoding: 'utf8' })
+    .trim().split('\n').map(line => line.trim().split(/\s+/))
+    .sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 8)
+    .map(([pid, cpu, ...command]) => [pid, cpu, basename(command.join(' '))]);
+  return { cores: availableParallelism(), uptime: uptime(), load: loadavg(), processes };
+}
+
+const mode = process.env.BRAMBLEWICK_SCALE;
+test('Synthetic WebGL request qualification', { skip: !mode }, async t => {
+  assert.ok(['full', 'smoke'].includes(mode) && process.env.T3_ROOT && process.env.TD_BUILD_DIST,
+    'Set T3_ROOT, TD_BUILD_DIST and BRAMBLEWICK_SCALE=full or smoke');
+  const web = resolve(process.env.TD_BUILD_DIST, 'web');
+  process.env.TRACEDECAY_WEB_DIST = web;
+  const native = existsSync(resolve(process.env.TD_BUILD_DIST, 'native-build.json'));
+  const manifest = createHash('sha256').update(readFileSync(resolve(web, 'mf-manifest.json'))).digest('hex');
+  console.log(JSON.stringify({ mode, web, manifest, native, t3: process.env.T3_ROOT, node: process.version, before: machine() }));
+  const page = await openPanel(t);
+  console.log(JSON.stringify({ chromium: page.context().browser().version() }));
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const results = [];
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('requestfailed', request => errors.push(request.url() + ' ' + request.failure()?.errorText));
+  page.on('response', response => { if (!response.ok()) errors.push(response.status() + ' ' + response.url()); });
+  for (const size of [1, 10, 50, 200]) for (const touch of [false, true]) {
+    if (mode === 'smoke' && size !== (touch ? 200 : 1)) continue;
+    const result = { size, touch, phase: 'mount', tabs: 0, errors: [] };
+    try {
+      await page.reload();
+      await exercise(page, cdp, result, native);
+    } catch (error) {
+      result.errors.push(error.stack);
+    }
+    try {
+      const { opened, reads, draws, lost, failures, fixtureBytes } = await page.evaluate(() =>
+        ({ ...window.log, fixtureBytes: window.fixtureBytes() }));
+      Object.assign(result, { opened, draws, lost, calls: reads.length, fixtureBytes });
+      result.errors.push(...failures);
+      if (result.correct && opened.length !== 1) {
+        result.correct = false;
+        result.errors.push('duplicate request action on return');
+      }
+    } catch (error) {
+      result.errors.push(error.message);
+    }
+    result.errors.push(...errors.splice(0));
+    results.push(result);
+    console.log(JSON.stringify(result));
+  }
+  const failed = results.filter(r => r.errors.length);
+  const emitted = results.filter(r => r.emitted).length;
+  const correct = results.filter(r => r.correct).length;
+  console.log(JSON.stringify({ cases: results.length, successes: results.length - failed.length, errors: failed.length,
+    emitted, correct, missed: emitted - correct, unattempted: results.length - emitted, after: machine() }));
+  assert.equal(failed.length, 0, 'see failed cases above');
+});

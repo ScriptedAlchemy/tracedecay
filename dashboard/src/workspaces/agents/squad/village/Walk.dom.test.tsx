@@ -1,0 +1,461 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
+import type { Plot } from './useSurvey.ts';
+import { districtPlaces, districtRoute, surveySize } from './coastalDistrict.ts';
+import { warningsByPlot, worldMap } from './worldmap.ts';
+
+const entries = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map(path => ({
+  path, folder: false, extension: '.ts', files: 1, changed: 0,
+}));
+const census = { entries, checkoutId: 'fixture', total: entries.length, largest: [] };
+const sites = districtPlaces([], census);
+const plots: Plot[] = sites.map(({ key, label, entry }) => ({ key, label, entry }));
+const streets = () => sites.map(districtRoute);
+
+function mount(start = streets) {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const view = document.defaultView!;
+  vi.spyOn(view, 'requestAnimationFrame').mockImplementation((callback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.spyOn(view, 'cancelAnimationFrame').mockImplementation((key) => {
+    frames.delete(key);
+  });
+  const step = (time: number) =>
+    act(() => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach((fn) => fn(time));
+    });
+  const graphics = { release: vi.fn(), step: vi.fn(() => 0), cast: vi.fn() };
+  const bookmark: WalkBookmark = {};
+  const visit = vi.fn();
+  const props = {
+    graphics, plots, start, bookmark, visit,
+    exit: vi.fn(),
+    inspectable: true,
+    residents: () => [],
+    visitResident: vi.fn(),
+    boats: [],
+    review: {
+      enabled: false, available: false, pending: false, graph: undefined,
+      plots: warningsByPlot(entries, undefined), toggle: vi.fn(),
+    },
+    village: {
+      workspace: false, projects: false, shop: [], harbor: null,
+      graph: worldMap(entries, undefined, undefined),
+      symbols: () => null, gate: () => null, guide: () => undefined, arrive: vi.fn(),
+    },
+  };
+  const ui = render(
+    <>
+      <GuidedWalk {...props} />
+      <input />
+    </>,
+  );
+  const region = screen.getByRole('group', { name: 'Walk Bramblewick' });
+  return { ...ui, graphics, region, frames, bookmark, step, visit, props };
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it('releases the scene on unmount even when no footpaths were available', () => {
+  const { region, bookmark, graphics, frames, unmount } = mount(() => []);
+  expect(region.dataset.zone).toBe('No footpaths available');
+  expect(bookmark.pose).toBeUndefined();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(0);
+  expect(graphics.release).not.toHaveBeenCalled();
+  unmount();
+  expect(graphics.release).toHaveBeenCalledOnce();
+});
+
+it('shows code warnings for the entry at the footpath and gate, then clears them on refresh', () => {
+  const { props, rerender } = mount();
+  const path = entries[0]!.path;
+  const review = { ...props.review, enabled: true, plots: warningsByPlot(entries, {
+    candidates: [{ id: 'fn', path, name: 'helper', startLine: 3 }],
+    unmounted: [{ path, manifest: 'package.json', ecosystem: 'npm', package: 'app' }],
+    limited: false,
+  }) };
+  rerender(<GuidedWalk {...props} review={review} />);
+  const label = '⚠ ' + path + ' · 1 unused candidate · 1 unmounted file';
+  expect(screen.getByRole('option', { name: label })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  expect(screen.getByRole('status').textContent).toContain(label);
+  rerender(<GuidedWalk {...props} />);
+  expect(screen.getByRole('status').textContent).not.toContain('⚠');
+});
+
+it('switches between the harbor and overlook without moving and returns to the street on arrow input', () => {
+  const { region, bookmark, graphics, props } = mount();
+  const start = bookmark.pose;
+  const harbor = screen.getByRole('button', { name: 'Harbor' });
+  const overlook = screen.getByRole('button', { name: 'Overlook' });
+  fireEvent.click(harbor);
+  expect(harbor.getAttribute('aria-pressed')).toBe('true');
+  expect(graphics.step).toHaveBeenLastCalledWith(start, 0, { view: 'harbor', yaw: 0, pitch: 0 }, false);
+  fireEvent.click(overlook);
+  expect(bookmark.look?.view).toBe('overlook');
+  expect(bookmark.pose).toBe(start);
+  fireEvent.click(overlook);
+  expect(bookmark.look).toBeUndefined();
+  fireEvent.click(harbor);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(harbor.getAttribute('aria-pressed')).toBe('false');
+  expect(bookmark.pose!.distance).toBeGreaterThan(0);
+  fireEvent.keyDown(region, { key: 'Escape' });
+  expect(props.exit).toHaveBeenCalledOnce();
+});
+
+it('ignores a held Escape that reaches the walk after an inner panel closed', () => {
+  const { region, props } = mount();
+  region.focus();
+  fireEvent.keyDown(region, { key: 'Escape', repeat: true });
+  expect(props.exit).not.toHaveBeenCalled();
+  fireEvent.keyDown(region, { key: 'Escape' });
+  expect(props.exit).toHaveBeenCalledOnce();
+});
+
+it('clears the viewpoint handler when refreshed streets become unavailable', () => {
+  const { region, bookmark, graphics, frames, props, rerender } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
+  expect(bookmark.look?.view).toBe('harbor');
+  rerender(<GuidedWalk {...props} start={() => []} />);
+  const rendered = graphics.step.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(region.dataset.zone).toBe('No footpaths available');
+  expect(bookmark.look).toBeUndefined();
+  expect(bookmark.pose).toBeUndefined();
+  expect(graphics.step).toHaveBeenCalledTimes(rendered);
+  expect(frames.size).toBe(0);
+});
+
+it('leaves letter keys and shortcuts alone and stops immediately when the walker loses focus', () => {
+  const { region, frames, bookmark, step } = mount();
+  for (const key of 'wasdWASD') expect(fireEvent.keyDown(region, { key })).toBe(true);
+  expect(fireEvent.keyDown(region, { key: 'ArrowLeft', metaKey: true })).toBe(true);
+  expect(frames.size).toBe(0);
+  expect(fireEvent.keyDown(region, { key: 'ArrowUp' })).toBe(false);
+  const first = bookmark.pose!.distance;
+  step(0);
+  step(performance.now() + 50);
+  expect(bookmark.pose!.distance).toBeGreaterThan(first);
+  act(() => screen.getByRole('textbox').focus());
+  expect(region.textContent).toContain('Walk paused');
+  const last = bookmark.pose;
+  expect(frames.size).toBe(0);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowUp' });
+  step(performance.now() + 500);
+  expect(bookmark.pose).toEqual(last);
+});
+
+it('keeps a held key moving through slow paints without replaying a long stall', () => {
+  const { region, step, bookmark, graphics } = mount();
+  vi.spyOn(window.performance, 'now').mockReturnValue(1000);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const first = bookmark.pose!.distance;
+  graphics.step.mockClear();
+  step(1240);
+  expect(bookmark.pose!.distance - first).toBeCloseTo(0.235 * 0.24, 6);
+  expect(graphics.step).toHaveBeenCalledOnce();
+  const beforeStall = bookmark.pose!.distance;
+  step(6240);
+  expect(bookmark.pose!.distance - beforeStall).toBeCloseTo(0.235 * 0.32, 6);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  const stopped = bookmark.pose;
+  step(7000);
+  expect(bookmark.pose).toBe(stopped);
+});
+
+it('uses arrow keys to choose a road, walks to its gate and preserves the step through refresh', () => {
+  const { region, bookmark, step, visit, props, rerender, unmount, frames } = mount();
+  const first = bookmark.pose!.path;
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  const other = bookmark.pose!.path;
+  expect(first).not.toEqual(other);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const start = performance.now();
+  const length = streets().find(route => route.path === other)!.length;
+  const framesToGate = Math.ceil(length / (.235 * .08)) + 2;
+  for (let i = 1; i <= framesToGate; i++) step(start + i * 80);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(region.dataset.zone).toBe('Gate');
+  expect(frames.size).toBe(0);
+  fireEvent.keyDown(region, { key: 'Enter' });
+  expect(visit).toHaveBeenCalledWith(plots.find((p) => p.key === other));
+  const saved = bookmark.pose;
+  rerender(
+    <>
+      <GuidedWalk {...props} plots={[...plots].reverse()} start={() => streets().reverse()} />
+      <input />
+    </>,
+  );
+  expect(bookmark.pose).toEqual(saved);
+  rerender(<><GuidedWalk {...props} inspectable={false} /><input /></>);
+  expect(screen.getByRole('status').textContent).toContain('Inspect files in a thread workspace');
+  expect(screen.queryByRole('button', { name: 'Inspect file' })).toBeNull();
+  fireEvent.keyDown(region, { key: 'Enter' });
+  expect(visit).toHaveBeenCalledTimes(1);
+  fireEvent.keyDown(region, { key: 'ArrowDown' });
+  expect(frames.size).toBe(1);
+  unmount();
+  expect(frames.size).toBe(0);
+});
+
+it('restores the same gate on a resized street without automatically opening the file', () => {
+  const { props, bookmark, region, rerender, visit } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  const longer = districtPlaces([], { ...census, total: entries.length + surveySize }, surveySize).map(districtRoute);
+  expect(longer[0]!.length).toBeGreaterThan(bookmark.pose!.distance);
+  rerender(<GuidedWalk {...props} start={() => longer} />);
+  expect(region.dataset.zone).toBe('Gate');
+  expect(bookmark.pose).toMatchObject({ path: plots[0]!.key, distance: longer[0]!.length });
+  expect(visit).not.toHaveBeenCalled();
+});
+
+it('stops and returns to the square when a refreshed street loses the chosen address', () => {
+  const { props, bookmark, region, frames, rerender } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(bookmark.pose!.distance).toBeGreaterThan(0);
+  expect(frames.size).toBe(1);
+  rerender(<GuidedWalk {...props} plots={plots.slice(1)} start={() => streets().slice(1)} />);
+  expect(bookmark.pose).toEqual({ path: plots[1]!.key, distance: 0, facing: 1, side: 0 });
+  expect(region.dataset.zone).toBe('Market square');
+  expect(frames.size).toBe(0);
+});
+
+it('keeps a held arrow moving on a refreshed road without switching to the overview', () => {
+  const { region, graphics, bookmark, step, props, rerender } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const start = bookmark.pose!.distance;
+  rerender(<><GuidedWalk {...props} plots={[...plots].reverse()} start={() => streets().reverse()} /><input /></>);
+  step(performance.now() + 60);
+  expect(bookmark.pose!.distance).toBeGreaterThan(start);
+  expect(graphics.release).not.toHaveBeenCalled();
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+});
+
+it('remembers only an anonymous lane for the journey and leaves the map shortcut local to play', () => {
+  const { bookmark, region, props, rerender } = mount();
+  const journey = { switched: false, projectChanged: false, remember: vi.fn(), place: vi.fn() };
+  rerender(<GuidedWalk {...props} village={{ ...props.village, journey }} />);
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(bookmark.pose!.distance).toBeGreaterThan(0);
+  const last = journey.remember.mock.lastCall![0];
+  expect(last.pose).toEqual({ ...bookmark.pose, path: 'departure' });
+  expect(last.lane).toMatchObject({ key: 'departure', x: sites[1]!.x, z: sites[1]!.z });
+  expect(last.lane.entry).toBeUndefined();
+  fireEvent.keyDown(region, { key: 'm', metaKey: true });
+  expect(props.exit).not.toHaveBeenCalled();
+  fireEvent.keyDown(region, { key: 'm' });
+  expect(props.exit).toHaveBeenCalledOnce();
+});
+
+it('orbits only with a captured drag and recentres at a new destination', () => {
+  const { bookmark, region, props, rerender } = mount();
+  region.setPointerCapture = vi.fn();
+  const pose = bookmark.pose;
+  function pointer(type: string, x: number) {
+    const event = new MouseEvent(type, { clientX: x, clientY: 40, bubbles: true });
+    Object.defineProperty(event, 'pointerId', { value: 3 });
+    fireEvent(region, event);
+  }
+  pointer('pointermove', 200);
+  expect(bookmark.look).toBeUndefined();
+  pointer('pointerdown', 200);
+  rerender(<><GuidedWalk {...props} start={() => streets()} /><input /></>);
+  pointer('pointermove', 150);
+  pointer('lostpointercapture', 150);
+  const look = bookmark.look;
+  expect(look?.yaw).toBeGreaterThan(0);
+  pointer('pointermove', 90);
+  rerender(<GuidedWalk {...props} plots={[...plots].reverse()} start={() => streets().reverse()} />);
+  expect(bookmark.pose).toEqual(pose);
+  expect(bookmark.look).toEqual(look);
+  fireEvent.keyDown(screen.getByRole('group', { name: 'Walk Bramblewick' }), { key: 'ArrowLeft' });
+  expect(bookmark.look).toBeUndefined();
+});
+
+it('opens the character’s own agent details and retires the label when the thread leaves', () => {
+  const { rerender, props, graphics } = mount();
+  const visitResident = vi.fn();
+  const resident = (threadId: string) => ({
+    actor: {
+      id: JSON.stringify(['thread', threadId]), threadId, name: 'Scout', provider: 'test',
+      link: 'root' as const, parentId: null, status: null, startedAt: null, endedAt: null,
+    },
+    active: [], place: 0, requests: 0,
+  });
+  const current = resident('current');
+  const shop = resident('shop');
+  const gate = resident('gate');
+  const village = { ...props.village, shop: [shop] };
+  rerender(<GuidedWalk {...props} village={village} traveller={current} residents={() => [gate]} visitResident={visitResident} />);
+  for (const [role, person] of [['traveller', current], ['fox', shop], ['gate', gate]] as const) {
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(role + ' · ' + person.actor.threadId) }));
+    expect(visitResident).toHaveBeenLastCalledWith(person.actor.id);
+  }
+  expect(screen.queryByRole('button', { name: /rabbit/ })).toBeNull();
+  const stalled = { ...gate, actor: { ...gate.actor, status: 'failed' } };
+  rerender(<GuidedWalk {...props} residents={() => [stalled]} visitResident={visitResident} />);
+  const button = screen.getByRole('button', { name: /gate · gate/ });
+  expect(button.textContent).toContain('Failed');
+  expect(button.getAttribute('aria-description')).toBe('Failed');
+  rerender(<GuidedWalk {...props} residents={() => [{ ...stalled, requests: 2 }]} visitResident={visitResident} />);
+  expect(button.textContent).toContain('2 requests');
+  expect(button.getAttribute('aria-description')).toBe('Request pending');
+  expect(button.title.endsWith(' · gate')).toBe(true);
+  fireEvent.click(button);
+  expect(visitResident).toHaveBeenLastCalledWith(gate.actor.id);
+  rerender(<GuidedWalk {...props} />);
+  expect(screen.queryByRole('button', { name: /Visit Scout/ })).toBeNull();
+  expect(graphics.cast).toHaveBeenLastCalledWith([], []);
+});
+
+function holdControl(name: string) {
+  const button = screen.getByRole('button', { name });
+  button.setPointerCapture = vi.fn();
+  return (type: string, pointerId: number) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0 });
+    Object.defineProperty(event, 'pointerId', { value: pointerId });
+    fireEvent(button, event);
+  };
+}
+
+it('keeps the keyboard hold when a pointer releases after a street refresh', () => {
+  const { region, bookmark, props, rerender, step, frames } = mount();
+  const pointer = holdControl('Walk forward');
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  const path = bookmark.pose!.path;
+  fireEvent.keyDown(region, { key: 'ArrowRight', repeat: true });
+  fireEvent.keyUp(region, { key: 'ArrowRight' });
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const distance = bookmark.pose!.distance;
+  pointer('pointerdown', 1);
+  expect(bookmark.pose!.distance).toBe(distance);
+  expect(frames.size).toBe(1);
+  const [previousFrame] = frames.values();
+  rerender(<><GuidedWalk {...props} start={() => streets()} /><input /></>);
+  act(() => previousFrame!(performance.now() + 50));
+  expect(bookmark.pose!.distance).toBe(distance);
+  expect(frames.size).toBe(1);
+  pointer('pointerup', 1);
+  pointer('lostpointercapture', 1);
+  expect(document.activeElement).toBe(region);
+  expect(frames.size).toBe(1);
+  step(performance.now() + 50);
+  expect(bookmark.pose).toMatchObject({ path, side: 0 });
+  expect(bookmark.pose!.distance).toBeGreaterThan(distance);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(0);
+});
+
+it('releases only the matching pointer and ignores duplicate releases after cancellation', () => {
+  const { region, frames, step, bookmark, graphics } = mount();
+  const pointer = holdControl('Walk forward');
+  pointer('pointerdown', 1);
+  pointer('pointerdown', 2);
+  const distance = bookmark.pose!.distance;
+  pointer('pointerup', 1);
+  pointer('lostpointercapture', 1);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(1);
+  step(performance.now() + 50);
+  expect(bookmark.pose!.distance).toBeGreaterThan(distance);
+  pointer('pointercancel', 2);
+  expect(frames.size).toBe(0);
+  graphics.step.mockClear();
+  pointer('lostpointercapture', 2);
+  expect(graphics.step).not.toHaveBeenCalled();
+});
+
+it('does not resume a released pointer after refreshing the street or an unrelated release', () => {
+  const { region, props, rerender, frames, step } = mount();
+  const pointer = holdControl('Walk forward');
+  pointer('pointerdown', 7);
+  pointer('pointerup', 7);
+  rerender(<><GuidedWalk {...props} start={() => streets()} /><input /></>);
+  expect(frames.size).toBe(0);
+  fireEvent.keyDown(region, { key: 'ArrowDown' });
+  const now = performance.now();
+  step(now + 50);
+  step(now + 100);
+  expect(region.dataset.zone).toBe('Market square');
+  expect(frames.size).toBe(0);
+  pointer('lostpointercapture', 7);
+  expect(frames.size).toBe(0);
+});
+
+it('holds a focused movement button through repeat and independent pointer and click input', () => {
+  const { frames, bookmark, step } = mount();
+  const button = screen.getByRole('button', { name: 'Walk forward' });
+  const pointer = holdControl('Walk forward');
+  act(() => button.focus());
+  expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(false);
+  const distance = bookmark.pose!.distance;
+  expect(distance).toBeGreaterThan(0);
+  fireEvent.keyDown(button, { key: 'Enter', repeat: true });
+  pointer('pointerdown', 5);
+  pointer('lostpointercapture', 5);
+  fireEvent.click(button, { detail: 0 });
+  expect(document.activeElement).toBe(button);
+  expect(bookmark.pose!.distance).toBe(distance);
+  expect(frames.size).toBe(1);
+  step(performance.now() + 50);
+  expect(bookmark.pose!.distance).toBeGreaterThan(distance);
+  fireEvent.keyUp(button, { key: 'Enter' });
+  expect(frames.size).toBe(0);
+});
+
+it('turns a tap and an accessibility click into visible individual steps without an animation hold', () => {
+  const { bookmark, frames } = mount();
+  const button = screen.getByRole('button', { name: 'Walk forward' });
+  const pointer = holdControl('Walk forward');
+  act(() => button.blur());
+  fireEvent.click(button, { detail: 0 });
+  const first = bookmark.pose!.distance;
+  expect(first).toBeGreaterThan(.014);
+  pointer('pointerdown', 2);
+  pointer('pointerup', 2);
+  fireEvent.click(button, { detail: 1 });
+  expect(bookmark.pose!.distance).toBeCloseTo(first * 2);
+  expect(frames.size).toBe(0);
+});
+
+it('announces fast travel only during a long guided trip and lands immediately with reduced motion', () => {
+  const media = { matches: false };
+  vi.stubGlobal('matchMedia', () => media);
+  try {
+    const distant = districtPlaces([], { ...census,
+      entries: entries.map((entry, i) => ({ ...entry, parcel: i * 12000 })) }).map(districtRoute);
+    const { props, step, bookmark, rerender } = mount(() => distant);
+    const to = distant[1]!.path;
+    const finish = vi.fn();
+    const follow = { name: 'Target', course: { to }, destination: to, path: to,
+      phase: 'walking' as const, reason: 'Selected file', problem: 'Route unavailable',
+      explicit: false, target: undefined, room: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+    rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
+    step(100);
+    expect(screen.getByRole('status').textContent).toContain('Fast travel');
+    expect(bookmark.pose!.distance).toBe(0);
+    for (let t = 200; t <= 3000; t += 100) step(t);
+    rerender(<><GuidedWalk {...props} start={() => distant} village={{ ...props.village, follow }} /><input /></>);
+    expect(props.graphics.step).toHaveBeenLastCalledWith(bookmark.pose, 0, { pitch: 0, yaw: 0, lift: 2 }, false);
+    media.matches = true;
+    step(3100);
+    expect(finish).toHaveBeenCalledWith(true);
+    expect(screen.getByRole('status').textContent).not.toContain('Fast travel');
+    expect(bookmark.pose).toMatchObject({ path: to, distance: distant[1]!.length });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

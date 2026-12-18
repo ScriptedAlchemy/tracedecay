@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use tracedecay_automation_runtime::automation::host_io::HostIo;
 use tracedecay_automation_runtime::automation::registered_run_store::RegisteredAutomationRunStore;
+use tracedecay_configuration::PinnedRuntimeConfiguration;
+use tracedecay_configuration::config::cached_runtime_configuration;
 use tracedecay_contracts::RemoteOperationalStatusReaderV1;
 use tracedecay_contracts::code_index_freshness::CodeIndexFreshnessReader;
 use tracedecay_contracts::doctor::{DoctorReportV1, LanguageServerReadV1};
@@ -84,6 +86,8 @@ pub struct DashboardStateCompositionV1 {
     /// surface reports the shipped product build.
     pub build_version: &'static str,
     pub project_graph_resolver: Option<crate::project_graph::RetainedProjectGraphResolver>,
+    /// Liveness of the daemon route that owns this checkout.
+    pub project_route_live: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Exact-project admission for generation-pinned code-graph reads. This
     /// stays separate from the projection port so the HTTP boundary must
     /// present real request identity, deadline, and live cancellation on each
@@ -206,6 +210,8 @@ pub struct DashboardState {
     /// Resolves other registered projects only when their graph is already
     /// mounted by the daemon.
     pub project_graph_resolver: Option<crate::project_graph::RetainedProjectGraphResolver>,
+    /// Liveness of the daemon route that owns this checkout.
+    pub project_route_live: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Immutable authoritative owner for every memory operation served here.
     pub memory_owner: FactOwnerV1,
     /// Active code-graph database. This can be branch-specific.
@@ -316,9 +322,7 @@ pub struct DashboardState {
 impl DashboardState {
     /// The configuration this dashboard's project store published. The store
     /// is its owning profile's shard, which names whose pin to read.
-    pub(crate) fn cached_runtime_configuration(
-        &self,
-    ) -> Result<crate::config::PinnedRuntimeConfiguration> {
+    pub(crate) fn cached_runtime_configuration(&self) -> Result<PinnedRuntimeConfiguration> {
         let profile_root = self
             .project_id
             .as_deref()
@@ -329,7 +333,7 @@ impl DashboardState {
                 )
             })
             .ok_or_else(|| config_error("dashboard project store is not a profile shard"))?;
-        crate::config::cached_runtime_configuration(profile_root, &self.project_root)
+        cached_runtime_configuration(profile_root, &self.project_root)
     }
 
     pub fn reconcile_automation_scheduler(&self) {
@@ -431,6 +435,7 @@ pub(super) async fn build_state_inner(
     let DashboardStateCompositionV1 {
         build_version,
         project_graph_resolver,
+        project_route_live,
         code_graph_read_admission,
         code_graph_projection_read_port,
         code_read_authority,
@@ -529,6 +534,7 @@ pub(super) async fn build_state_inner(
         code_read_authority,
         project_graph,
         project_graph_resolver,
+        project_route_live,
         memory_owner,
         graph_conn: mem_db.read_connection(),
         _database_guards: vec![mem_db.clone()],
@@ -589,9 +595,10 @@ pub async fn build_state_with_automation_reconciler(
 /// dashboard project picker. Automation authority is inherited from the active
 /// dashboard state so daemon-selected projects cannot fall back to direct open.
 pub async fn build_selected_project_state(
-    cg: Arc<DashboardProjectContext>,
+    graph: crate::project_graph::RetainedProjectGraph,
     active: &DashboardState,
 ) -> Result<DashboardState> {
+    let cg = graph.context;
     build_state_inner(
         cg.as_ref(),
         Some(Arc::clone(&cg)),
@@ -599,11 +606,9 @@ pub async fn build_selected_project_state(
         DashboardStateCompositionV1 {
             build_version: active.build_version,
             project_graph_resolver: active.project_graph_resolver.clone(),
-            // Both verified code-graph ports are exact-project authorities;
-            // the active project's admission must never be reused for a
-            // selected project.
-            code_graph_read_admission: None,
-            code_graph_projection_read_port: None,
+            project_route_live: graph.route_live,
+            code_graph_read_admission: graph.admission,
+            code_graph_projection_read_port: graph.projection,
             code_read_authority: None,
             project_sessions: DashboardSessionMountV1::Unavailable,
             // This capability is profile-global and its route is deliberately

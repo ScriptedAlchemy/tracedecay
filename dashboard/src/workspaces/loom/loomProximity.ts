@@ -7,6 +7,7 @@ import {
   proximityPage,
   useFeedbackProximity,
 } from '../../viz/proximity/index.ts';
+import { useSessionRefresh } from '../sessions/useSessionRefresh.ts';
 import type { ApplicationResult } from '../../data/applicationApi.ts';
 
 export interface LoomProximityState {
@@ -19,6 +20,7 @@ export interface LoomProximityState {
 export function useLoomProximity(): LoomProximityState {
   const [params, setParams] = useSearchParams();
   const proximity = useFeedbackProximity(true);
+  useSessionRefresh(proximity);
   const encounters =
     proximity.data?.outcome === 'value'
       ? proximityPage(proximity.data.value)?.encounters ?? []

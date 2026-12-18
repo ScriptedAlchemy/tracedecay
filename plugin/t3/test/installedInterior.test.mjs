@@ -1,0 +1,443 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import * as Effect from 'effect/Effect';
+import { createRecorder } from '../../../dashboard/scripts/bramblewick-record/recorder.ts';
+import { readPlace } from '../../../dashboard/src/workspaces/agents/squad/village/program.ts';
+import { indexRecording } from '../../../dashboard/src/workspaces/agents/squad/village/recording.ts';
+import { hostCode } from './hostCodeFixture.mjs';
+import { openPanel } from './openPanel.mjs';
+import { villageFrames } from './villageFrames.mjs';
+
+const tally = `import { fold } from './bump.mjs';
+export function measure(amount) { return fold(amount); }
+export class Ledger {
+  constructor(total) { this.total = total; }
+  get balance() { return this.total; }
+  set balance(total) { this.total = total; }
+  entries(values) { return values.map(item => measure(item)); }
+}
+export async function settle(host, ticket, probes, ids) {
+  const invocation = probes.begin(host, ids.entry);
+  if (!ticket.ready) {
+    probes.observe(invocation, ids.fail, { outcome: 'throw' });
+    throw new Error('closed');
+  }
+  const value = await ticket.ready;
+  probes.observe(invocation, ids.wait, { state: ticket, async: ticket.ready, outcome: 'resolve' });
+  return measure(value);
+}
+export function quote(total) {
+  const entry = new Ledger(total);
+  return entry.entries([total]);
+}
+`;
+const bump = `export function fold(amount) { return amount * 2; }
+import { basename } from 'node:path';
+export function label(path) { return basename(path); }
+`;
+const digest = text => createHash('sha256').update(text).digest('hex');
+
+// Run only the disposable module written by this test. The hosted inspector
+// itself never evaluates the code. The recording verifier consumes its program.
+async function record(program, root, output) {
+  const entry = program.files.find(f => f.path === 'tally.mjs').definitions.find(d => d.name === 'settle');
+  const operations = entry.blocks.flatMap(b => b.operations);
+  const wait = operations.find(op => op.kind === 'await');
+  const fail = operations.find(op => op.kind === 'throw');
+  assert.equal(wait.text, 'await ticket.ready');
+  const plan = {
+    readSource: path => readFileSync(join(root, path)),
+    probes: [wait, fail].map(op => ({ definition: entry.id, operation: op.id })),
+  };
+  const recorder = createRecorder(program, plan);
+  const { settle } = await import(pathToFileURL(join(root, 'tally.mjs')));
+  const host = {}, ticket = { ready: Promise.resolve(9) };
+  const run = (owner, state) => settle(owner, state, recorder, { entry: entry.id, wait: wait.id, fail: fail.id });
+  assert.deepEqual(await Promise.all([run(host, ticket), run(host, ticket), run({}, { ready: Promise.resolve(5) })]),
+    [18, 18, 10]);
+  await recorder.write(output);
+  const transcript = JSON.parse(await readFile(output, 'utf8'));
+  const { recording: { events }, probes } = indexRecording(transcript, program);
+  assert.equal(new Set(events.map(e => e.invocation)).size, 3);
+  for (const key of ['host', 'state', 'asyncId']) {
+    assert.ok(events[0][key]);
+    assert.equal(events[0][key], events[1][key]);
+    assert.notEqual(events[0][key], events[2][key]);
+  }
+  assert.ok(probes.get(entry.id).has(fail.id));
+  assert.ok(events.every(e => e.operation === wait.id && e.outcome === 'resolve'));
+  assert.throws(() => indexRecording({ ...transcript, revision: 'other' }, program), /revision/);
+  return transcript;
+}
+
+test('installed rooms follow calls, replay local probes and reject changed sources', {
+  skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&
+    'Requires an installed TraceDecay distribution and T3_ROOT.',
+}, async t => {
+  const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+  const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(
+    row => row.enabled && row.release.pluginId === 'tracedecay/workspace');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'td-interior-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8',
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  }).trim();
+  git('init', '-q', '-b', 'main', '--template=');
+  await writeFile(join(root, 'tally.mjs'), tally);
+  const twin = 'twins/tally.mjs';
+  await mkdir(join(root, 'twins'));
+  await writeFile(join(root, twin), 'export function opposite(amount) { return -amount; }');
+  await writeFile(join(root, 'bump.mjs'), bump);
+  await writeFile(join(root, 'notes.blah'), 'Inventory notes');
+  await writeFile(join(root, 'broken.ts'), 'export const broken = ;');
+  await writeFile(join(root, 'census.py'), 'class Census:\n    def enroll(self):\n        return 1\n');
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Inventory');
+  const revision = git('rev-parse', 'HEAD');
+  const { host, scope, scratch } = await hostCode(t, root, false, release);
+  const remote = dirname(join(store, '..', 'public', release.artifacts.web.entry));
+  const page = await openPanel(t, { remote, pageOptions: { viewport: { width: 1280, height: 880 } } });
+  const errors = [];
+  const models = new Set();
+  const requested = new Set();
+  const modelName = url => new URL(url).pathname.match(/\/([^/]+)\.glb(?:\.|$)/)?.[1];
+  page.on('request', request => {
+    const name = modelName(request.url());
+    if (name) requested.add(name);
+  });
+  page.on('response', response => {
+    const name = modelName(response.url());
+    if (name && response.ok()) models.add(name);
+  });
+  page.on('pageerror', error => errors.push(error.message));
+  await host.run(Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const [{ pluginId, releaseId, hostApiVersion, generation, available }] = runtime.catalog;
+    assert.equal(available, true);
+    assert.equal(releaseId, release.releaseId);
+    const identity = { pluginId, releaseId, hostApiVersion };
+    const execute = Effect.runPromiseWith(yield* Effect.context());
+    const places = [];
+    const reads = [];
+    let id = 0;
+    yield* Effect.promise(async () => {
+      await page.exposeFunction('readFeature', async (plugin, operationId, operationVersion, input, options) => {
+        assert.deepEqual(plugin, identity);
+        const pending = execute(runtime.invoke({ ...identity, generation, operationId, operationVersion,
+          scope: options.scope, input, requestId: 'room-' + ++id,
+          ...(options.deadlineMs !== undefined && { deadlineMs: options.deadlineMs }) }, host.principal));
+        reads.push(pending);
+        const { value } = await pending;
+        if (operationId === 'checkout-places') {
+          assert.deepEqual(options.scope, scope);
+          places.push({ input, value });
+        }
+        return { ok: true, value };
+      });
+      await page.evaluate(scope => window.mount({
+        availability: () => ({ available: true }),
+        commandAvailability: () => ({ available: true }),
+        invoke: (plugin, op, input, { scope, deadlineMs }) =>
+          window.readFeature(plugin, op.localId, op.version, input, { scope, deadlineMs }),
+      }, { scope, actions: {} }), scope);
+
+      const street = page.getByRole('group', { name: 'Walk Bramblewick' });
+      const button = name => street.getByRole('button', { name, exact: typeof name === 'string' });
+      function received(path) {
+        const pages = places.filter(row => row.input.path === path && row.value.state === 'page');
+        return readPlace(query => pages.find(p => p.value.offset === (query.offset ?? 0)).value,
+          pages[0].input, new AbortController().signal);
+      }
+      const room = street.getByRole('region', { name: 'Symbol directory' });
+      const operationCode = room.locator('.td-operation-text');
+      const frame = villageFrames(t, page, false);
+      function checkModels(...expected) {
+        // Count even failed requests. A fallback to a detached cutaway would
+        // otherwise go unnoticed if the obsolete asset returned a 404.
+        assert.deepEqual(requested, new Set(expected));
+        assert.deepEqual(models, new Set(expected));
+      }
+      async function ready(kind, state = 'ready') {
+        await room.and(page.locator(`[data-interior="${kind}"][data-model="${state}"]`)).waitFor();
+      }
+      async function enter(path) {
+        const roads = street.getByRole('combobox', { name: 'Village footpath' });
+        await roads.selectOption({ label: path });
+        await button('Go to gate').click();
+        await street.getByText('Checking connections…').waitFor({ state: 'detached' });
+        await button('Enter building').waitFor();
+        const [kind, , address] = JSON.parse(await street.getAttribute('data-road'));
+        assert.deepEqual([kind, address], ['path', path]);
+        if (path === 'tally.mjs') await frame('tally-gate', 'street');
+        await button('Enter building').click();
+        await room.getByRole('region', { name: 'Indexed symbols' }).waitFor();
+        const header = room.locator('header');
+        await header.getByText(path, { exact: true }).waitFor();
+        await header.getByText(revision.slice(0, 12), { exact: true }).waitFor();
+        await ready('file');
+      }
+      try {
+        const start = page.getByRole('button', { name: 'Walk Bramblewick' });
+        await street.or(start).first().waitFor();
+        if (!await street.count()) await start.click();
+        // At the square there is no physical address. The live checkout
+        // offers search only and must never fall back to a local index.
+        await street.getByRole('option', { name: 'tally.mjs', exact: true }).waitFor({ state: 'attached' });
+        await button('Symbols').click();
+        await room.getByLabel('Search this checkout').waitFor();
+        assert.equal(await room.getByLabel('Open local index').count(), 0);
+        assert.equal(await room.getAttribute('data-interior'), null);
+        assert.equal(await room.getAttribute('data-model'), null);
+        await page.locator('.td-town-viewport canvas[data-scene="street"]:not([data-gate]):not([data-building])').waitFor();
+        await button('Street').click();
+
+        await enter('tally.mjs');
+        await frame('tally-studies', 'file');
+        const directorySearch = street.getByLabel('Search definitions');
+        await directorySearch.fill('Ledger.entries');
+        await button(/^Ledger.entries tally/).waitFor();
+        assert.equal(await button(/^measure tally/).count(), 0);
+        await directorySearch.clear();
+        checkModels('streets');
+
+        // The only additional asset is the workshop. Its load may lag the
+        // source controls, which must remain usable at the same address.
+        const workshop = Promise.withResolvers();
+        await page.route(/\/workshop\.glb/, async route => {
+          await workshop.promise;
+          await route.fallback();
+        }, { times: 1 });
+        try {
+          await button(/^measure tally/).click();
+          await ready('function', 'loading');
+          await button('call · L2').click();
+          await street.getByText('Binding · resolved').waitFor();
+          assert.equal(models.has('workshop'), false);
+        } finally {
+          workshop.resolve();
+        }
+        await ready('function');
+        await frame('tally-workshop', 'function');
+        checkModels('streets', 'workshop');
+        await button('Follow fold').click();
+        await street.getByText('bump.mjs · L1–1').waitFor();
+        // A source link to another file does not put that file's machine
+        // behind tally's door. Keep its text readable without a 3D target.
+        await ready('function', 'unavailable');
+        assert.equal(await street.locator('.td-workshop-floor').count(), 0);
+        await frame('tally-external-reference', 'street');
+        await button('return · L1').click();
+        await street.getByText('bump.mjs::fold', { exact: true }).waitFor();
+        assert.equal(await operationCode.innerText(), 'return amount * 2;');
+        await button('Back').click();
+        await ready('function');
+        await frame('tally-resumed', 'function');
+        assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
+        assert.equal(await operationCode.innerText(), 'fold(amount)');
+        await street.getByText('Static structure · Possible paths', { exact: true }).waitFor();
+        assert.equal(await street.getByLabel('Open local index').count(), 0);
+        const upload = street.getByLabel('Open recording');
+        assert.equal(await upload.count(), 1);
+
+        const directory = await received('tally.mjs');
+        const { program } = directory;
+        assert.equal(program.revision, revision);
+        assert.equal(program.dirty, false);
+        assert.equal(directory.files.get('tally.mjs').digest, digest(tally));
+        assert.equal(directory.files.get('bump.mjs').digest, digest(bump));
+        const declarations = directory.files.get('tally.mjs').definitions;
+        for (const kind of ['constructor', 'getter', 'setter', 'callback']) assert.ok(declarations.some(d => d.kind === kind));
+        assert.equal(declarations.find(d => d.kind === 'callback').owner, 'Ledger.entries');
+        const call = declarations.find(d => d.name === 'measure').blocks.flatMap(b => b.operations).find(o => o.kind === 'call');
+        assert.equal(directory.definitions.get(call.target).file.path, 'bump.mjs');
+        const external = directory.files.get('bump.mjs').definitions.find(d => d.name === 'label')
+          .blocks.flatMap(b => b.operations).find(op => op.kind === 'call');
+        assert.equal(external.externalModule, 'node:path');
+        assert.equal(external.binding, 'unresolved');
+        assert.equal(external.target, undefined);
+        t.diagnostic(JSON.stringify({ releaseId, revision, analyzer: program.analyzer, models: [...models] }));
+        const localIndex = join(scratch, 'program.json');
+        execFileSync(process.execPath, [join(import.meta.dirname, '../../../dashboard/scripts/bramblewick-index/index.mjs'),
+          root, localIndex]);
+        const run = join(scratch, 'run.json');
+        const recording = await record(JSON.parse(await readFile(localIndex, 'utf8')), root, run);
+        const { events } = indexRecording(recording, program).recording;
+        await upload.setInputFiles({ name: 'quiet.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify({ ...recording, events: [] })) });
+        await street.getByText('Local recording · 0 events · 2 manual probes').waitFor();
+        assert.ok(await street.getByText(/No events were recorded/).isVisible());
+        assert.equal(await button('Next event').count(), 0);
+        assert.equal(await operationCode.innerText(), 'fold(amount)');
+        await upload.setInputFiles(run);
+        await street.getByText('Local recording · 3 events · 2 manual probes').waitFor();
+        assert.deepEqual(places.at(-1).input, { ...places[0].input, digest: digest(tally) });
+        const checked = places.length;
+        for (const event of events) {
+          await button('Next event').click();
+          await street.getByText('Recorded execution', { exact: true }).waitFor();
+          await street.getByText(event.host + ' · ' + event.invocation + ' · ' + Number(event.at.toFixed(2)) +
+            ' ms resolve · State ' + event.state + ' · Async ' + event.asyncId, { exact: true }).waitFor();
+          assert.equal(await button('await · L15 · Observed').getAttribute('aria-pressed'), 'true');
+          assert.equal(await operationCode.innerText(), 'await ticket.ready');
+        }
+        assert.equal(await button('Next event').isDisabled(), true);
+        await street.getByText('1 probe without an event in this invocation so far').click();
+        await street.getByText(/Missing events do not establish/).waitFor();
+        await button('Inspect throw · L13').click();
+        assert.equal(await operationCode.innerText(), "throw new Error('closed');");
+        await street.getByText('Static structure · Possible paths').waitFor();
+        await button('Back').click();
+        await street.getByText(/host-2 · invocation-3/).waitFor();
+        await button('Previous event').click();
+        await street.getByText(/host-1 · invocation-2/).waitFor();
+        await button('Back').click();
+        assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
+        assert.equal(await operationCode.innerText(), 'fold(amount)');
+        assert.equal(places.length, checked);
+        await upload.setInputFiles({ name: 'other.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify({ ...recording, revision: 'other' })) });
+        await street.getByText(/Recording rejected/).waitFor();
+        assert.equal(await button('Next event').count(), 0);
+        assert.equal(places.length, checked);
+        t.diagnostic(JSON.stringify({ invocations: events.map(({ host, invocation, state, asyncId }) =>
+          ({ host, invocation, state, asyncId })), playbackReads: places.length - checked }));
+
+        await button('Back').click();
+        await street.getByText('Coverage and boundaries').click();
+        await street.getByText(/Isolated TypeScript compiler host/).waitFor();
+        await street.locator('.td-place-file details details').filter({ hasText: 'broken.ts' }).locator('summary').click();
+        await street.getByText(/TS1109 · L1/).waitFor();
+        await street.getByText('Coverage and boundaries').click();
+        await button(/^Ledger.entries tally/).click();
+        await button('call · L7').click();
+        await street.getByText('Binding · unresolved').waitFor();
+        assert.equal(await street.locator('[data-follow]').count(), 0);
+        await button('Back').click();
+        const search = street.getByLabel('Search definitions');
+        await search.fill('quote');
+        await button(/^quote tally/).click();
+        await button('call · L21').click();
+        await street.getByText('Binding · candidate · Overrides not enumerated').waitFor();
+        await button('Inspect candidate entries').click();
+        await street.getByText('tally.mjs::Ledger::entries').waitFor();
+        await button('Back').click();
+        assert.equal(await operationCode.innerText(), 'entry.entries([total])');
+        await button('Back').click();
+        await search.fill('Ledger.constructor');
+        await button(/^Ledger.constructor tally/).click();
+        await button('input · L4').click();
+        assert.equal(await operationCode.innerText(), 'total');
+        await button('read · L4').last().click();
+        assert.equal(await operationCode.innerText(), 'total');
+        await street.getByText('Reference · local').waitFor();
+        await button('write · L4').click();
+        assert.equal(await operationCode.innerText(), 'this.total = total');
+        await street.getByText('Reference · member').waitFor();
+        await button('Back').click();
+        await search.fill('settle');
+        await button(/^settle tally/).click();
+        await button('branch · L11').click();
+        await button(/^false → block/).click();
+        await button('await · L15').click();
+        assert.equal(await operationCode.innerText(), 'await ticket.ready');
+        await button('Back').click();
+        await street.getByLabel('Search this checkout').fill('fold');
+        await button('Find').click();
+        const hit = button(/^fold bump/);
+        await hit.waitFor();
+        await writeFile(join(root, 'bump.mjs'), bump.replace('* 2', '* 3'));
+        await upload.setInputFiles(run);
+        await street.getByText(/Could not recheck this checkout/).waitFor();
+        assert.equal(await upload.count(), 0);
+        assert.equal(await button('Next event').count(), 0);
+        assert.equal(places.at(-1).input.path, 'tally.mjs');
+        assert.equal(places.at(-1).input.digest, digest(tally));
+        assert.equal(places.at(-1).value.state, 'page');
+        assert.notEqual(places.at(-1).value.generation, places[0].value.generation);
+        await hit.click();
+        await street.getByText(/checkout changed/).waitFor();
+        assert.equal(places.at(-1).input.digest, digest(bump));
+        assert.equal(places.at(-1).value.state, 'stale');
+        assert.equal(await street.getByLabel('Block').count(), 0);
+        await button('Find').click();
+        await hit.click();
+        await button('return · L1').click();
+        assert.equal(await operationCode.innerText(), 'return amount * 3;');
+        const edited = await received('bump.mjs');
+        assert.equal(edited.program.revision, revision);
+        assert.equal(edited.program.dirty, true);
+        assert.equal(edited.files.get('bump.mjs').digest, digest(bump.replace('* 2', '* 3')));
+        assert.equal(edited.files.get('tally.mjs').digest, digest(tally));
+        assert.throws(() => indexRecording(recording, edited.program), /digest/);
+        await upload.setInputFiles(run);
+        await street.getByText(/Recording rejected/).waitFor();
+        assert.equal(await button('Next event').count(), 0);
+        await button('Street').click();
+        assert.equal(await street.evaluate(w => w === document.activeElement && w.dataset.zone === 'Gate'), true);
+        await street.getByRole('status').getByText('tally.mjs', { exact: true }).waitFor();
+        await frame('tally-return', 'street');
+        const gate = await street.getAttribute('data-road');
+        await page.keyboard.press('Enter');
+        await ready('file');
+        const beforeRefresh = places.length;
+        await button('Refresh file').click();
+        await button(/^measure tally/).click();
+        await ready('function');
+        assert.ok(places.length > beforeRefresh);
+        assert.deepEqual(places.at(-1).input, places[0].input);
+        assert.notEqual(places.at(-1).value.generation, places[0].value.generation);
+        await button('call · L2').click();
+        assert.equal(await operationCode.innerText(), 'fold(amount)');
+        await button('Street').click();
+        assert.equal(await street.getAttribute('data-road'), gate);
+        assert.ok(await street.evaluate(node => node === document.activeElement));
+        await button('Return to square').click();
+        await enter('census.py');
+        await button(/^Census.enroll census/).click();
+        await street.getByText('census.py · L2–3').waitFor();
+        await street.getByText(/Declaration only/).waitFor();
+        assert.equal(await street.getByLabel('Block').count(), 0);
+        await button('Street').click();
+        await button('Return to square').click();
+        await enter('notes.blah');
+        await street.getByText(/unsupported · 0 declarations/).waitFor();
+        assert.equal(await street.getByLabel('Block').count(), 0);
+        await button('Street').click();
+        await street.getByText('Find file', { exact: true }).click();
+        await street.getByLabel('Project file path').fill(twin);
+        await button('Walk to file').click();
+        await street.getByRole('status').getByText(twin, { exact: true }).waitFor();
+        await button('Enter building').click();
+        await ready('file');
+        await room.locator('header').getByText(twin, { exact: true }).waitFor();
+        assert.equal(await button(/^measure tally/).count(), 0);
+        await button(/^opposite twins/).click();
+        await button('return · L1').click();
+        assert.equal(await operationCode.innerText(), 'return -amount;');
+        await button('Back').click();
+        await rm(join(root, twin));
+        await button('Refresh file').click();
+        await room.getByRole('alert').filter({ hasText: /could not be verified/ }).waitFor();
+        assert.equal(places.at(-1).value.state, 'unavailable');
+        assert.equal(await room.getAttribute('data-interior'), null);
+        assert.equal(await room.getByRole('region', { name: 'Indexed symbols' }).count(), 0);
+        await page.close();
+        await Promise.all(reads);
+        checkModels('streets', 'workshop');
+        assert.deepEqual(errors, []);
+      } catch (error) {
+        if (!page.isClosed()) console.error(await page.locator('body').innerText(), errors,
+          places.map(({ input, value }) => [input, value.state]));
+        throw error;
+      }
+    });
+  }));
+});

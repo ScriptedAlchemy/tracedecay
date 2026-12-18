@@ -1,15 +1,14 @@
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type JsonBodyType } from 'msw';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveFixture } from '../../../stories/fixtures/data.ts';
 import { fixtureServer } from '../../../stories/fixtures/handlers.ts';
 import { useScope } from '../../data/scope/store.ts';
-import { AgentsPage } from '../agents/AgentsPage.tsx';
-import { LoomPage } from '../loom/LoomPage.tsx';
-import { SessionsPage } from './SessionsPage.tsx';
+import { RouteChunkBoundary } from '../../app/RouteChunkBoundary.tsx';
+import { WORKSPACES } from '../../app/workspaceCatalog.ts';
 
 const server = fixtureServer();
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
@@ -20,7 +19,7 @@ beforeEach(() => {
     ),
   );
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-  useScope.getState().selectProject('proj-1', 'Project one', 'active');
+  useScope.getState().selectProject('tracedecay', 'Project one', 'active');
 });
 afterEach(() => {
   cleanup();
@@ -44,9 +43,9 @@ function renderJourney(entry: string) {
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
-          <Route path="/sessions" element={<SessionsPage />} />
-          <Route path="/agents" element={<AgentsPage />} />
-          <Route path="/loom" element={<LoomPage />} />
+          {WORKSPACES.map(({ path, load }) => (
+            <Route key={path} path={path} element={<RouteChunkBoundary load={load} />} />
+          ))}
         </Routes>
         <LocationProbe />
       </MemoryRouter>
@@ -56,7 +55,7 @@ function renderJourney(entry: string) {
 
 function expectScoped() {
   const params = new URLSearchParams(address.search);
-  expect(params.get('scope')).toBe('proj-1');
+  expect(params.get('scope')).toBe('tracedecay');
   expect(params.get('scopeLabel')).toBe('Project one');
 }
 
@@ -64,23 +63,23 @@ const pivots = () => screen.getByRole('navigation', { name: 'Open this session i
 
 describe('session investigation journey', () => {
   it('follows one session from Sessions to Agents to Loom and back, in scope', async () => {
-    renderJourney('/sessions?scope=proj-1&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
+    renderJourney('/sessions?scope=tracedecay&scopeLabel=Project+one&sessionId=session.codex.child&sessionProvider=codex');
+    await act(() => vi.dynamicImportSettled());
     const sessionsInspector = await screen.findByRole('complementary', { name: 'Inspector' });
     expect(within(sessionsInspector).getByText('session.codex.child')).toBeTruthy();
 
     await userEvent.click(within(pivots()).getByRole('link', { name: /Open in Agents/ }));
+    await act(() => vi.dynamicImportSettled());
     expect(address.pathname).toBe('/agents');
     expectScoped();
-    await waitFor(() =>
-      expect(
-        document.querySelector('[data-agent-inspector]')?.getAttribute('data-agent-inspector-id'),
-      ).toBe('codex:session.codex.child'),
-    );
-    expect(document.querySelector('[data-agent-inspector]')?.getAttribute('data-agent-inspector-mode')).toBe(
-      'selected',
-    );
+    const inAgents = await screen.findByRole('region', { name: 'Selected session' });
+    const sessionLink = within(inAgents).getByRole('link', { name: /Open in Sessions/ });
+    const selected = new URL(sessionLink.getAttribute('href')!, 'https://dashboard.test');
+    expect(selected.searchParams.get('sessionId')).toBe('session.codex.child');
+    expect(selected.searchParams.get('sessionProvider')).toBe('codex');
 
     await userEvent.click(within(pivots()).getByRole('link', { name: /Open in Loom/ }));
+    await act(() => vi.dynamicImportSettled());
     expect(address.pathname).toBe('/loom');
     expectScoped();
     const thread = await screen.findByRole('region', { name: 'Loaded execution' });

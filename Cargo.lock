@@ -5640,6 +5640,7 @@ dependencies = [
  "tracedecay-policy",
  "tracedecay-privacy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-project",
  "tracedecay-query",
  "tracedecay-runtime-core",
@@ -5720,17 +5721,21 @@ name = "tracedecay-api"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "cap-fs-ext",
  "flate2",
  "futures-util",
  "http_encoding_headers",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
  "tokio",
  "tower",
  "tracedecay-contracts",
  "tracedecay-domain",
+ "tracedecay-private-fs",
  "tracedecay-rusqlite-runtime",
  "tracedecay-tool-catalog",
  "tracing",
@@ -5757,6 +5762,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracedecay-automation",
+ "tracedecay-capture",
  "tracedecay-code-extraction",
  "tracedecay-code-index",
  "tracedecay-configuration",
@@ -5772,6 +5778,7 @@ dependencies = [
  "tracedecay-policy",
  "tracedecay-privacy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-query",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
@@ -5888,6 +5895,7 @@ dependencies = [
  "tracedecay-api",
  "tracedecay-application",
  "tracedecay-automation-runtime",
+ "tracedecay-capture",
  "tracedecay-code-extraction",
  "tracedecay-code-index",
  "tracedecay-configuration",
@@ -5907,6 +5915,7 @@ dependencies = [
  "tracedecay-maintenance",
  "tracedecay-mcp",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-project",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
@@ -5973,6 +5982,7 @@ dependencies = [
  "tracedecay-domain",
  "tracedecay-graph-db",
  "tracedecay-privacy",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
  "tracedecay-store",
@@ -6030,6 +6040,7 @@ dependencies = [
  "tracedecay-policy",
  "tracedecay-privacy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-query",
  "tracedecay-runtime-core",
  "tracedecay-session-temporal-store",
@@ -6092,6 +6103,7 @@ dependencies = [
  "tracedecay-daemon-protocol",
  "tracedecay-domain",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracing",
  "windows",
@@ -6178,6 +6190,7 @@ dependencies = [
  "tracedecay-maintenance",
  "tracedecay-policy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-project",
  "tracedecay-query",
  "tracedecay-runtime-core",
@@ -6255,6 +6268,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracedecay-engine-node"
+version = "0.1.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde_json",
+ "tracedecay-code-index",
+ "tracedecay-domain",
+ "tracedecay-memory-ranking",
+ "tracedecay-privacy",
+ "tracedecay-process-resources",
+]
+
+[[package]]
 name = "tracedecay-framing"
 version = "0.1.0"
 dependencies = [
@@ -6287,6 +6315,7 @@ dependencies = [
  "tracedecay-lcm",
  "tracedecay-privacy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
  "tracedecay-session-temporal-store",
@@ -6375,6 +6404,7 @@ dependencies = [
  "tracedecay-global-db",
  "tracedecay-privacy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-session-memory",
  "tracedecay-sessions",
@@ -6433,6 +6463,7 @@ dependencies = [
  "tracedecay-contracts",
  "tracedecay-daemon-protocol",
  "tracedecay-domain",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-tool-catalog",
  "tracing",
@@ -6463,6 +6494,7 @@ dependencies = [
  "tracedecay-graph-db",
  "tracedecay-lcm",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-store",
  "tracedecay-store-runtime",
@@ -6513,6 +6545,7 @@ dependencies = [
  "tracedecay-maintenance",
  "tracedecay-mcp-catalog",
  "tracedecay-privacy",
+ "tracedecay-process-resources",
  "tracedecay-project",
  "tracedecay-query",
  "tracedecay-runtime-core",
@@ -6543,6 +6576,16 @@ dependencies = [
  "tracedecay-sessions",
  "tracedecay-tool-catalog",
  "tracing",
+]
+
+[[package]]
+name = "tracedecay-memory-ranking"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "thiserror",
+ "tracedecay-domain",
+ "tracedecay-store",
 ]
 
 [[package]]
@@ -6599,6 +6642,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracedecay-process-resources"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mach2",
+ "sysinfo",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracedecay-domain",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tracedecay-project"
 version = "1.0.0-beta.140"
 dependencies = [
@@ -6611,7 +6669,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracedecay-agent-hosts",
- "tracedecay-api",
  "tracedecay-application",
  "tracedecay-automation-runtime",
  "tracedecay-capture",
@@ -6629,6 +6686,7 @@ dependencies = [
  "tracedecay-hooks",
  "tracedecay-host-admission",
  "tracedecay-lcm",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
  "tracedecay-session-memory",
@@ -6667,6 +6725,7 @@ dependencies = [
  "tracedecay-domain",
  "tracedecay-graph-db",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracing",
  "zeroize",
@@ -6681,7 +6740,6 @@ dependencies = [
  "gix",
  "hex",
  "libc",
- "mach2",
  "reflink-copy",
  "rusqlite",
  "serde",
@@ -6692,10 +6750,10 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
- "tracedecay-capture",
  "tracedecay-domain",
  "tracedecay-graph-db",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-rusqlite-runtime",
  "tracedecay-store",
  "tracing",
@@ -6777,6 +6835,7 @@ dependencies = [
  "tracedecay-contracts",
  "tracedecay-domain",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-query",
  "tracedecay-runtime-core",
  "tracedecay-search-eval",
@@ -6805,6 +6864,7 @@ dependencies = [
  "tracedecay-global-db",
  "tracedecay-graph-db",
  "tracedecay-lcm",
+ "tracedecay-memory-ranking",
  "tracedecay-privacy",
  "tracedecay-private-fs",
  "tracedecay-query",
@@ -6830,6 +6890,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracedecay-application",
+ "tracedecay-capture",
  "tracedecay-code-index",
  "tracedecay-code-index-runtime",
  "tracedecay-configuration",
@@ -6844,6 +6905,7 @@ dependencies = [
  "tracedecay-maintenance",
  "tracedecay-privacy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-query",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
@@ -6912,6 +6974,7 @@ dependencies = [
  "tracedecay-lcm",
  "tracedecay-privacy",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
  "tracedecay-store",
@@ -6986,6 +7049,7 @@ dependencies = [
  "tracedecay-graph-db",
  "tracedecay-hooks",
  "tracedecay-private-fs",
+ "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
  "tracedecay-session-memory",

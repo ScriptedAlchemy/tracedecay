@@ -8,6 +8,14 @@ import json
 from pathlib import Path
 
 
+DASHBOARD_ARCHIVE = "tracedecay-dashboard.tgz"
+DASHBOARD_ASSETS = {
+    DASHBOARD_ARCHIVE,
+    f"{DASHBOARD_ARCHIVE}.sha256",
+    "tracedecay-dashboard.spdx.json",
+}
+
+
 def target_matrix(path: Path) -> list[dict[str, str]]:
     value = json.loads(path.read_text(encoding="utf-8"))
     targets = value.get("include")
@@ -58,6 +66,7 @@ def main() -> int:
     parser.add_argument("--profile", choices=("stable", "beta"), default="stable")
     parser.add_argument("--mcpbs", type=Path)
     parser.add_argument("--inventories", type=Path)
+    parser.add_argument("--dashboard", type=Path, help="dashboard assets for a standalone-package release")
     arguments = parser.parse_args()
     targets = target_matrix(arguments.manifest)
     prefix = "tracedecay-beta" if arguments.profile == "beta" else "tracedecay"
@@ -83,6 +92,8 @@ def main() -> int:
     if arguments.inventories is not None:
         inventories = files(arguments.inventories)
         require_exact("component inventory", inventories, set(inventory_name.values()))
+    if arguments.dashboard is not None:
+        require_exact("dashboard", files(arguments.dashboard), DASHBOARD_ASSETS)
     print("release artifact coverage matches target manifest")
     return 0
 

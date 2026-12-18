@@ -47,6 +47,8 @@ pub struct HostConfigCreationV1 {
     /// JSON pointers of the object members, holding an object or array, the
     /// operation added, sorted.
     pub created_containers: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_claude_plugin_wildcard: bool,
 }
 
 /// Durable aggregate commit marker for a complete host component set. The root

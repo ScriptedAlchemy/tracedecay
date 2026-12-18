@@ -1217,6 +1217,56 @@ fn capture_hook_rows_name_host_event_and_session_whatever_the_payload() {
 }
 
 #[test]
+fn capture_health_pi_distinguishes_an_enrolled_session_from_a_missing_scope() {
+    let home = TempDir::new().unwrap();
+    let project = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    let home_path = canonical_existing_path(home.path());
+    let project_path = canonical_existing_path(project.path());
+    let outside_path = canonical_existing_path(outside.path());
+    let data_root = enroll_native_capture_project(&home_path, &project_path, "proj_pi_capture");
+    let profile_root = home_path.join(".tracedecay");
+    for (cwd, root) in [(&project_path, &data_root), (&outside_path, &profile_root)] {
+        let output = run_native_capture_hook(
+            &home_path,
+            cwd,
+            "hook-pi-event",
+            &json!({
+                "hook_event_name": "session_start",
+                "id": "pi-event",
+                "session_id": "pi-session",
+                "cwd": cwd,
+            }),
+        );
+        assert!(output.status.success(), "{output:?}");
+        let rows = hook_analytics_rows(&root.join("hook_analytics.jsonl"));
+        let completed = rows
+            .iter()
+            .find(|row| row["event"] == "hook_completed")
+            .unwrap();
+        assert_eq!(completed["agent"], "pi");
+        assert_eq!(completed["hook_name"], "session_start");
+        assert_eq!(completed["session_id"], "pi-session");
+        if cwd == &project_path {
+            assert!(
+                completed["daemon_call_count"].as_u64().unwrap() > 0,
+                "{completed}"
+            );
+            assert_eq!(
+                native_capture_pending_records(&data_root, NativeHostIdentityV1::Pi),
+                1
+            );
+        } else {
+            assert_eq!(completed["daemon_call_count"], 0);
+            assert_eq!(
+                completed["disposition"]["reason_code"],
+                "native_capture_scope_unavailable"
+            );
+        }
+    }
+}
+
+#[test]
 fn unenrolled_kimi_and_opencode_hooks_record_their_host_event_and_session() {
     let home = TempDir::new().unwrap();
     let workspace = TempDir::new().unwrap();
@@ -2494,6 +2544,9 @@ fn doctor_renders_the_daemon_canonical_findings_the_dashboard_serves() {
         "{lsp_inventory}"
     );
 
+    crate::dashboard_package::install_dashboard_package(
+        common::isolated_profile_under_home(&home_path).data_dir(),
+    );
     let dashboard = tracedecay_command_with_home(&home_path)
         .args(["dashboard", "--host", "127.0.0.1", "--port", "0"])
         .current_dir(&project_path)

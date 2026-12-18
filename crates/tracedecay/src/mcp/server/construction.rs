@@ -13,8 +13,8 @@ use tracedecay_contracts::{
 use tracedecay_daemon_identity::profile_identity::LocalProfileIdentityAuthorityV1;
 use tracedecay_dashboard_api::project_graph::RetainedProjectGraphRequest;
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_project::project::TraceDecay;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_sessions::serving::{SessionProjectionServingStatusPort, SessionRefreshWorkerPort};
 
@@ -82,7 +82,7 @@ pub(crate) fn dashboard_retained_project_graph_resolver(
         let expected_profile_id = expected_profile_id.clone();
         Box::pin(async move {
             let server = resolver(request).await?;
-            let graph = match server {
+            match server {
                 Some(server) => {
                     let profile_matches = server
                         .profile_identity()
@@ -94,24 +94,23 @@ pub(crate) fn dashboard_retained_project_graph_resolver(
                             "retained dashboard project belongs to another profile",
                         ));
                     }
-                    Some((
-                        server.cg_snapshot().await,
-                        server.owner_profile().cloned(),
-                        server.profile_session_db().cloned(),
+                    let graph = server.cg_snapshot().await;
+                    let context = tracedecay_project::dashboard::dashboard_project_context(
+                        &graph,
+                        server.owner_profile(),
+                        server.profile_session_db(),
+                    )?;
+                    Ok(Some(
+                        tracedecay_dashboard_api::project_graph::RetainedProjectGraph {
+                            context: Arc::new(context),
+                            admission: server.code_graph_read_admission_port.clone(),
+                            projection: server.code_graph_projection_read_port.clone(),
+                            route_live: server.project_route_liveness(),
+                        },
                     ))
                 }
-                None => None,
-            };
-            graph
-                .map(|(graph, profile, profile_sessions)| {
-                    tracedecay_project::dashboard::dashboard_project_context(
-                        &graph,
-                        profile.as_ref(),
-                        profile_sessions.as_ref(),
-                    )
-                    .map(Arc::new)
-                })
-                .transpose()
+                None => Ok(None),
+            }
         })
     })
 }

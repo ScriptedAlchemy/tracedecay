@@ -285,14 +285,15 @@ pub enum Commands {
         /// Useful for profiling index work vs. JSON-RPC / stdio overhead.
         #[arg(long)]
         timings: bool,
-        /// List every tool with its full schema instead of stubbing the tools
+        /// List every selected tool with its full schema instead of stubbing tools
         /// outside the always-loaded set. For hosts that defer tool schemas
         /// themselves, such as Claude Code.
         #[arg(long)]
         full_tool_list: bool,
         /// List only the tools in this catalog profile (`default`, `compact`,
-        /// `administrative`, `host-limited`). Unlisted tools stay callable by
-        /// name and join the list once called.
+        /// `administrative`, `host-limited`). Hosts that allow calls to unlisted
+        /// tools can call them by name to add them to the next list. Keep
+        /// the default profile if the host requires a listed name.
         #[arg(long, value_name = "NAME", value_parser = crate::serve_cmd::parse_catalog_profile)]
         catalog_profile: Option<tracedecay_contracts::catalog_composition::CatalogProfileName>,
     },
@@ -661,6 +662,43 @@ pub enum RemoteAction {
     Failover {
         #[command(flatten)]
         authority: RemoteAuthorityArgs,
+    },
+    /// Read a project's replayed observations from the running daemon without
+    /// the Remote Brain listener, an enrollment credential or a query policy.
+    /// Each observation carries its stored JSON, sanitization receipt, replay
+    /// provenance and the writer fences, read from one committed snapshot.
+    Ledger {
+        /// Registered project id the observations were replayed into
+        #[arg(long, value_name = "PROJECT")]
+        project_id: String,
+        /// Read exactly this canonical observation identity
+        #[arg(long, value_name = "ID", conflicts_with = "after_sequence")]
+        observation_id: Option<String>,
+        /// Page observations committed after this sequence
+        #[arg(long, value_name = "SEQUENCE")]
+        after_sequence: Option<u64>,
+        /// Most observations one page returns
+        #[arg(long, default_value_t = 100)]
+        limit: u16,
+        /// Emit one canonical JSON object and newline
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write every Remote Brain record this daemon holds to a new JSON Lines
+    /// file with profile deletion records, each node store table verbatim and
+    /// each project's observation ledger. Encrypted frames stay encrypted. Drain and
+    /// replay pending frames first. Needs no Remote Brain listener.
+    Export {
+        /// New file to create; an existing file is refused
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+        /// Also export this project's ledger (repeatable). Projects named by a
+        /// published writer or mounted as a replay target are always included.
+        #[arg(long = "project-id", value_name = "PROJECT")]
+        project_ids: Vec<String>,
+        /// Emit the export summary as one canonical JSON object and newline
+        #[arg(long)]
+        json: bool,
     },
     /// Revoke every enrollment and unredeemed grant of a node this daemon
     /// provisioned, such as a lost machine; its enrollment, capture, transfer

@@ -860,8 +860,8 @@ impl StoreAdministration {
 
     pub(super) fn configure_codex_preparation_resources(
         &self,
-        memory: Arc<tracedecay_runtime_core::resident_memory::ProcessResidentMemoryV1>,
-        background_cpu: Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
+        memory: Arc<tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1>,
+        background_cpu: Arc<tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1>,
     ) -> tracedecay_sessions::runtime::source::TranscriptIngestResult<()> {
         self.session_temporal_refresh_schedulers
             .configure_codex_preparation_resources(memory, background_cpu)

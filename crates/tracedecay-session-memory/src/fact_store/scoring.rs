@@ -8,17 +8,12 @@ use crate::memory::encoding::{
     HolographicEncoder, HolographicEncodingError, HolographicQueryVector,
 };
 
-use tracedecay_domain::{FactAssertionId, FactId, FactOwnerV1, UtcMicros};
-use tracedecay_store::{
-    FactStoreError, FactStoreResult, MAX_PROJECT_MEMORY_SEARCH_SCORE_MILLIONTHS,
-    ProjectMemoryFactV1,
+use tracedecay_domain::{FactAssertionId, FactId, FactOwnerV1};
+use tracedecay_memory_ranking::scoring::project_memory_holographic_midpoint;
+pub(super) use tracedecay_memory_ranking::scoring::{
+    project_memory_combined_score, project_memory_score_millionths, project_memory_temporal_decay,
 };
-
-const FTS_SCORE_WEIGHT: f64 = 0.40;
-const JACCARD_SCORE_WEIGHT: f64 = 0.30;
-const HOLOGRAPHIC_SCORE_WEIGHT: f64 = 0.30;
-const RETRIEVAL_REINFORCEMENT_WEIGHT: f64 = 0.02;
-const RETRIEVAL_REINFORCEMENT_CAP: f64 = 0.50;
+use tracedecay_store::{FactStoreError, FactStoreResult, ProjectMemoryFactV1};
 
 /// Tokenize project-memory text for fact-search scoring and FTS queries.
 ///
@@ -204,10 +199,6 @@ pub(super) fn project_memory_holographic_score(
     ))
 }
 
-fn project_memory_holographic_midpoint(similarity: f64) -> f64 {
-    f64::midpoint(similarity, 1.0).clamp(0.0, 1.0)
-}
-
 pub(super) fn project_memory_normalize_fts5_ranks(
     ranked: Vec<(FactId, f64)>,
 ) -> BTreeMap<FactId, f64> {
@@ -236,43 +227,8 @@ pub(super) fn project_memory_fts_component(normalized_bm25: f64, coverage: f64) 
     normalized_bm25.clamp(0.0, 1.0) * (0.5 + 0.5 * coverage.clamp(0.0, 1.0))
 }
 
-pub(super) fn project_memory_combined_score(
-    fts: f64,
-    jaccard: f64,
-    holographic: f64,
-    trust: f64,
-    temporal_decay: f64,
-    retrieval_count: u64,
-) -> f64 {
-    let relevance = fts.mul_add(
-        FTS_SCORE_WEIGHT,
-        jaccard.mul_add(JACCARD_SCORE_WEIGHT, holographic * HOLOGRAPHIC_SCORE_WEIGHT),
-    );
-    let usage_boost = 1.0
-        + (RETRIEVAL_REINFORCEMENT_WEIGHT * (retrieval_count as f64).ln_1p())
-            .min(RETRIEVAL_REINFORCEMENT_CAP);
-    relevance * trust.clamp(0.0, 1.0) * temporal_decay.clamp(0.0, 1.0) * usage_boost
-}
-
 pub(super) fn project_memory_millionths(value: f64) -> u32 {
     (value.clamp(0.0, 1.0) * 1_000_000.0).round() as u32
-}
-
-pub(super) fn project_memory_score_millionths(value: f64) -> u32 {
-    (value.clamp(
-        0.0,
-        f64::from(MAX_PROJECT_MEMORY_SEARCH_SCORE_MILLIONTHS) / 1_000_000.0,
-    ) * 1_000_000.0)
-        .round() as u32
-}
-
-pub(super) fn project_memory_temporal_decay(updated_at: UtcMicros, now: UtcMicros) -> f64 {
-    if updated_at.0 <= 0 {
-        return 1.0;
-    }
-    let age_micros = now.0.saturating_sub(updated_at.0).max(0) as f64;
-    let age_days = age_micros / 86_400_000_000.0;
-    0.5_f64.powf(age_days / 365.0).clamp(0.10, 1.0)
 }
 
 fn project_memory_fts5_rank_relevance(rank: f64) -> f64 {

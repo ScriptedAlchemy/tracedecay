@@ -1,0 +1,320 @@
+.td-agents {
+  container: agents / size;
+  height: 100%;
+  min-width: 0;
+  overflow: auto;
+  background: var(--raw-surface-0);
+  color: var(--raw-text-primary);
+}
+
+.td-agents-deck {
+  min-width: 0;
+  background: var(--raw-surface-1);
+}
+
+.td-agents-deck[data-view='squad'] {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.td-agents-nav,
+.td-agents-nav ol,
+.td-agents-nav button,
+.td-agents-pivots,
+.td-agents-pivots button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+}
+
+.td-agents-nav {
+  justify-content: start;
+  padding: 0 .65rem;
+  background: linear-gradient(var(--raw-surface-2), transparent);
+}
+
+.td-agents-nav h1 {
+  margin-right: .75rem;
+  font: italic 1.3rem Georgia, serif;
+}
+
+.td-agents-nav ol { gap: 0; }
+.td-agents-nav button {
+  min-height: 46px;
+  padding-inline: .9rem;
+  font: 550 .82rem system-ui, sans-serif;
+  color: var(--raw-text-secondary);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+
+.td-agents-nav button[aria-current] {
+  color: var(--raw-accent);
+  border-color: currentColor;
+  background: linear-gradient(transparent, color-mix(in srgb, currentColor 12%, transparent));
+}
+
+.td-agents-nav button:hover,
+.td-agents-pivots button:hover,
+.td-agents summary:hover { color: var(--raw-accent); }
+.td-agents-nav button:active { transform: translateY(1px); }
+
+.td-agents :is(.td-agents-nav button, summary, [data-topology-control], [data-topology-fold], .td-agents-pivots button):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+/* LocalReplay keeps the stored world mounted during an import. Its controls
+   share the view rail until there is a recording or error to describe. */
+.td-agents-deck > section[aria-label='Local Codex replay'] {
+  padding: 0 .5rem;
+  align-content: center;
+  border: 0;
+}
+
+.td-agents-deck > section[aria-label='Local Codex replay'] button {
+  min-height: 44px;
+  padding-inline: .5rem;
+  font: 500 .78rem/1.2 system-ui, sans-serif;
+}
+
+.td-agents-deck > section[aria-label='Local Codex replay']:not(:has(button ~ button)) [role="status"] {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.td-agents-deck[data-view='squad']:has(> .td-local-replay, > [hidden]) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.td-agents-deck > section[aria-label='Local Codex replay']:has(button ~ button) {
+  grid-column: 1 / -1;
+  padding-block: .25rem;
+}
+
+.td-agents-reading,
+.td-agents-deck > .td-local-replay {
+  grid-column: 1 / -1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.td-agents-reading > .td-squad,
+.td-agents-deck > .td-local-replay > .td-squad {
+  flex: 1 0 0;
+  block-size: auto;
+  min-block-size: 18rem;
+}
+
+.td-agents .td-squad-drawer-heading button,
+.td-agents .td-squad-roster button,
+.td-agents .td-town-dock nav button { min-height: 44px; }
+
+.td-agents-pivots,
+.td-agents [data-agents-unresolved] {
+  flex: none;
+  justify-content: start;
+  flex-wrap: wrap;
+  padding-inline: .5rem;
+  overflow-wrap: anywhere;
+}
+
+.td-agents-pivots button { width: 44px; height: 44px; }
+.td-agents-pivots [data-pivot] > span { border: 0; background: transparent; }
+.td-agents [data-pivot] { min-height: 44px; }
+
+.td-agents :is(.td-agents-tree, .td-agents-inspector, .td-agents-analytics, .td-agents-key) {
+  min-width: 0;
+  flex: none;
+  border-top: 1px solid var(--raw-edge-subtle);
+}
+
+.td-agents :is(.td-agents-tree, .td-agents-inspector, .td-agents-analytics, .td-agents-key) > summary {
+  padding-inline: .8rem;
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  font: 500 .8rem/1.5 system-ui, sans-serif;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.td-agents-tree > div {
+  padding: .75rem;
+  max-height: max(12rem, 48cqh);
+  overflow: auto;
+}
+
+.td-agents-tree button { min-height: 44px; }
+.td-agents-delegation { min-width: 0; }
+.td-agents-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding: .25rem .75rem;
+  border-block: 1px solid var(--raw-edge-subtle);
+  font: 500 .75rem system-ui, sans-serif;
+}
+
+.td-agents-inspector summary strong { margin-inline: .6rem; color: var(--raw-accent); }
+.td-agents-inspector summary span { color: var(--raw-text-secondary); }
+.td-agents-inspector [data-agent-inspector] { height: auto; }
+.td-agents [data-agent-authorities] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+
+@container agents (width < 42rem) {
+  .td-agents-nav h1 {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .td-agents-nav { padding: 0; }
+  .td-agents-nav ol { width: 100%; }
+  .td-agents-nav li { flex: 1; }
+  .td-agents-nav button { width: 100%; padding-inline: .25rem; }
+  .td-agents-deck > section[aria-label='Local Codex replay'] { padding: 0; }
+}
+
+@container agents (width < 31rem) {
+  .td-agents-nav button { flex-direction: column; gap: .15rem; font-size: .75rem; }
+  .td-agents-deck > section[aria-label='Local Codex replay']:not(:has(button ~ button)) button {
+    width: 6rem;
+    font-size: .72rem;
+    padding-inline: .2rem;
+  }
+  .td-agents-pivots, .td-agents-pivots nav { gap: 0; padding: 0; }
+  .td-agents-pivots [data-pivot] > span { padding-inline: .25rem; font-size: .73rem; }
+  .td-agents-caption h2 { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+}
+
+@container agents (width < 17rem) {
+  .td-agents-deck[data-view='squad'] { grid-template-rows: auto auto minmax(0, 1fr); }
+  .td-agents-deck > section[aria-label='Local Codex replay'] { grid-column: 1 / -1; }
+  .td-agents-deck > section[aria-label='Local Codex replay']:not(:has(button ~ button)) button { width: 100%; }
+}
+
+.td-agents-plot { position: relative; min-width: 0; }
+.td-agents-field {
+  position: relative;
+  overflow: auto;
+  height: max(16rem, calc(100cqh - 14rem));
+  display: flex;
+  color: var(--raw-graph-text);
+  user-select: none;
+  cursor: grab;
+  scrollbar-color: #537382 transparent;
+  scrollbar-width: thin;
+  box-shadow: inset 0 0 30px #0008;
+}
+
+.td-agents .td-agents-field {
+  background:
+    radial-gradient(ellipse at 28% 10%, #32657952, transparent 65%),
+    repeating-linear-gradient(97deg, #accfee06 0 1px, transparent 1px 4px),
+    linear-gradient(125deg, #091421, #0e2231 36%, #06111b 84%);
+}
+
+.td-agents-field:active { cursor: grabbing; }
+.td-agents-circuit,
+.td-agents-film { position: relative; margin: auto; flex: none; }
+.td-agents-field [data-topology-control] { cursor: pointer; }
+.td-agents-field [data-topology-control],
+.td-agents-field [data-topology-edge],
+.td-agents-field [data-topology-mark] { transition: opacity 150ms ease-out; }
+.td-agents-field [data-topology-lit] { filter: drop-shadow(0 1px 4px #29d6c68c); }
+.td-agents-station,
+.td-agents-fold {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--raw-graph-text);
+}
+
+.td-agents-fold {
+  background: #102e3c;
+  border: 1px solid #8abbb7;
+  font: 600 12px var(--font-mono);
+  box-shadow: 0 3px 5px #020810b3;
+}
+
+.td-agents-name {
+  width: 168px;
+  position: absolute;
+  top: 51px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  color: var(--raw-graph-text);
+  font: 500 11px/1.25 system-ui, sans-serif;
+  text-shadow: 0 1px 3px #000, 0 1px 2px #000;
+  transition: transform 160ms ease;
+}
+
+.td-agents-name strong {
+  font-size: 13px;
+  color: var(--raw-graph-ice);
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #071726ef;
+  box-shadow: inset 0 1px #8db5bd66, 0 2px 5px #0006;
+}
+
+.td-agents-name > *,
+.td-agents-field [data-usage-total] {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.td-agents-field [data-usage-state] { min-width: 0; max-width: 100%; font-size: 10px; }
+.td-agents-field [data-usage-partial] { flex: none; }
+.td-agents-station:is(:hover, :focus-visible, [aria-pressed='true']) strong {
+  color: var(--raw-graph-accent);
+  box-shadow: inset 0 0 0 1px currentColor, 0 3px 9px #0009;
+}
+.td-agents-station:active .td-agents-name { transform: translate(-50%, 2px); }
+.td-agents-film button:is(:hover, :focus-visible, [aria-pressed='true']) {
+  background: linear-gradient(90deg, #40d8da30, #49d9e30a);
+  box-shadow: inset 3px 0 var(--raw-graph-accent);
+}
+.td-agents-film button:active { background-color: #6cd4d01f; }
+.td-agents-key > div { padding: .5rem .75rem 1rem; font-size: .75rem; }
+.td-agents [data-topology-fold] { min-height: 44px; }
+
+@container agents (width < 36rem) {
+  .td-agents-plot [data-topology-hovercard] { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .td-agents-field *, .td-agents-nav * { transition: none; }
+  .td-agents-nav button:active { transform: none; }
+  .td-agents-station:active .td-agents-name { transform: translateX(-50%); }
+}
+
+/* Bring the selected session's pivots into the same view as its mark. */
+.td-agents-reading:has(> .td-agents-inspector[open]) .td-agents-field {
+  height: max(15rem, calc(100cqh - 19rem));
+}
+.td-agents-inspector [data-agent-inspector='session'] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: start;
+}
+.td-agents-inspector [data-agent-inspector] > :is(header, nav) { grid-column: 1 / -1; }
+.td-agents-key > summary, .td-agents-inspector > summary { line-height: 1.3; }

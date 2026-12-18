@@ -43,7 +43,7 @@ use tracedecay_domain::{
     canonical_text::encode_lowercase_hex, sha256_hex_suffix,
 };
 use tracedecay_private_fs::{RewriteWitness, open_private_file, validate_private_directory};
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
     ResidentMemoryReservationV1, ResidentOwnersV1, log_resident_owner_release_v1,
     release_process_allocator_memory_v1,

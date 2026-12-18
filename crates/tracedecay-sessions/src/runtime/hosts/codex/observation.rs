@@ -40,7 +40,7 @@ use crate::runtime::source::{
     run_blocking_transcript_section,
 };
 use tracedecay_privacy::{ObservationRecordParseErrorV1, normalize_prepared_observation_record_v1};
-use tracedecay_runtime_core::resident_memory::ProcessSharedMemoryReservationV1;
+use tracedecay_process_resources::resident_memory::ProcessSharedMemoryReservationV1;
 
 #[cfg(test)]
 mod meta_cache_tests;

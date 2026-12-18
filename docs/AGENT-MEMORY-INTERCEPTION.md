@@ -215,8 +215,10 @@ marketplace entry (`install_codex_marketplace_entry`) and
 - **`hooks/hooks.json`** (`codex_plugin_hooks`, `crates/tracedecay-agent-hosts/src/agents/codex.rs:582`),
   `SessionStart`, `UserPromptSubmit`, `SubagentStart`,
   `PostToolUse` (matcher `Bash|apply_patch`), `PostCompact`
-  (matcher `auto|manual`), and `Stop`. Hooks require one-time `/hooks` trust
-  (`print_hook_trust_guidance`); trusted hashes live in `[hooks.state]`.
+  (matcher `auto|manual`), and `Stop`. TraceDecay records the managed command
+  hashes in `[hooks.state]`. Codex checks the plugin fingerprint separately,
+  so [review the hooks after an update](USER-GUIDE.md#checking-codex-hooks-after-an-update)
+  even if the commands stayed the same.
 - **`skills/`**, shared skills from `plugin/skills/` plus the
   `agent-managed/` overlay.
 - **No rule surface exists in Codex.** `SessionStart` and `PostToolUse` may

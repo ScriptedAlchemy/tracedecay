@@ -90,12 +90,16 @@ const client = createClient({
 });
 
 const history = await client.operations.application_workflows(
-  { limit: 25 },
+  { session_id: "session.example", limit: 25 },
   {
     deadlineMicros: 1_800_000_000_000_000,
   },
 );
 ```
+
+Workflow history requires one selector. Choose a session ID, a run ID or a Git
+filter using `branch`, `worktree` or `commit`. Pass the successful response’s
+`request_id` to `streamOperation` to retrieve the completed read’s receipt.
 
 The Rust contracts define the wire format. The generator uses them to produce
 request and result types, decoders, and operation methods. Each operation
@@ -103,6 +107,35 @@ descriptor retains its deadline metadata. The client forwards invocation
 deadlines to the daemon for admission. `UNAVAILABLE_OPERATIONS` lists cataloged
 operations that lack a canonical schema or SDK transport. The generator does not
 create callable methods for them. Malformed or unavailable contracts fail closed.
+
+## Reading after a save
+
+An ordinary code query can return the last verified index before the daemon
+has observed a save. If the next query must include an external edit, use
+the same project's MCP adapter to request a fresh index first. The adapter's
+`callTool` returns the decoded tool payload (`structuredContent` for the
+CLI JSON response). The status operation requires this adapter even when
+code queries use HTTP.
+
+```ts
+import { createClient, type ClientOptions, type McpToolAdapter } from "@tracedecay/sdk";
+
+export async function findAfterSave(options: ClientOptions, mcp: McpToolAdapter, name: string) {
+  const client = createClient({ ...options, mcp });
+  const status = await client.operations.status({
+    wait_for: { state: "fresh", timeout_ms: 10_000 },
+  });
+  if (!("wait" in status) || status.wait?.outcome !== "reached") {
+    throw new Error("The saved source could not be verified");
+  }
+  return client.operations.find_exact_symbol({ name });
+}
+```
+
+Use `ready` when the next operation also needs a warmed graph. A plain
+status request or `graph_ready` alone can describe an older generation.
+A wait verifies the source as of that request. Check the returned source
+or generation again if another writer can edit the checkout concurrently.
 
 ## HTTP cancellation and failures
 
@@ -146,9 +179,9 @@ release platform package in `optionalDependencies` at the exact SDK version.
 The development manifest is unlinked and fails this check; publish the
 conformance-tested tarball staged by the release workflow. The hook also
 requires `pnpm run test:installed`,
-a check that requires `TRACEDECAY_TEST_BIN` to contain the absolute path of
-a prebuilt production `tracedecay` executable staged from the exact Bazel CLI
-output; the check does not build or locate a default binary. It starts that
+a check that requires a prebuilt production `tracedecay` executable at
+`target/debug/tracedecay`, or at the absolute path supplied through
+`TRACEDECAY_TEST_BIN`; the check does not build the daemon. It starts that
 binary with an isolated profile, packs the SDK, installs it into an isolated
 consumer project, and exercises it as an installed dependency. Do not treat
 the fast unit suite alone as publish-ready conformance. `prepublishOnly` is a

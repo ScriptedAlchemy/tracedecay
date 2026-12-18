@@ -1128,6 +1128,13 @@ impl DaemonSessionRuntimeRegistryV1 {
             let recovery = database.remote_recovery_authority(effects)?;
             let recovery = Arc::new(recovery);
             let mut recovery_authorities = self.remote_recovery_authorities.lock().await;
+            // A mount admitted before shutdown can finish opening after the
+            // terminal drain. Do not retain its database leases again.
+            self.remote_credential_authority
+                .ensure_accepting()
+                .map_err(|error| {
+                    session_registry_error("retain remote recovery authority", error.to_string())
+                })?;
             if let Some(existing) = recovery_authorities.get(&node_id) {
                 Arc::clone(existing)
             } else {
@@ -1274,6 +1281,15 @@ impl DaemonSessionRuntimeRegistryV1 {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take(),
         );
+        // The listener and registry both retain remote stores. Stop new
+        // admissions before dropping the recovery effects and node owners
+        // so the idle-store scan can checkpoint their WALs as well.
+        self.remote_credential_authority.cancel();
+        self.remote_recovery_authorities.lock().await.clear();
+        self.remote_nodes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         drop(self.profile_pin.lock().await.take());
         if let Err(failure) = self.registry.close_idle_for_shutdown(deadline).await
             && first_error.is_none()

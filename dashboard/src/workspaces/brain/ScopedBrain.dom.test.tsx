@@ -1,6 +1,6 @@
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScopedBrain } from './ScopedBrain.tsx';
 import { useScope } from '../../data/scope/store.ts';
@@ -159,10 +159,12 @@ describe('ScopedBrain', () => {
 
     // Every scoped read went through `/api/projects/{id}/…`; nothing asked the
     // daemon for the active project's state and labelled it as this one's.
+    await waitFor(() => expect(fetchMock.mock.calls.map(([input]) => String(input)))
+      .toContain('/api/projects/proj_x/plugins/graph/strata'));
     const scoped = fetchMock.mock.calls
       .map(([input]) => String(input))
       .filter((url) => url.includes('/plugins/'));
-    expect(scoped.length).toBe(4);
+    expect(scoped.length).toBe(5);
     expect(scoped.every((url) => url.startsWith('/api/projects/proj_x/plugins/'))).toBe(
       true,
     );
@@ -172,6 +174,56 @@ describe('ScopedBrain', () => {
     expect(screen.getByText('12.9')).toBeTruthy();
     expect(screen.getByText('173')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'registered paths' })).toBeTruthy();
+  });
+
+  it('carries the pinned symbol and its project to Code, independent of later preview', async () => {
+    vi.stubGlobal('fetch', serve({
+      '/api/projects/proj_x/plugins/graph/subgraph': { status: 200, body: SUBGRAPH_ENVELOPE },
+      '/api/projects/proj_x': { status: 200, body: CONTEXT },
+    }));
+    renderScoped();
+    const symbols = await screen.findByRole('region', { name: 'Returned symbols' });
+    const [first, second] = within(symbols).getAllByRole('button');
+    fireEvent.click(first!);
+    fireEvent.focus(second!);
+    const link = screen.getByRole('link', { name: /Open symbol in Code/ });
+    const url = new URL(link.getAttribute('href')!, 'https://localhost');
+    expect(url.pathname).toBe('/code');
+    expect(url.searchParams.get('scope')).toBe('proj_x');
+    expect(url.searchParams.get('symbol')).toBe(SUBGRAPH.nodes[0]!['id']);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear symbol focus' }));
+    expect(screen.getByRole('link', { name: /Open Code/ }).getAttribute('href')).not.toContain('symbol=');
+  });
+
+  it('uses the same editor line in the symbol list and the pin, including row zero', async () => {
+    const node = { ...SUBGRAPH.nodes[0], file_path: 'mod.rs', start_line: 0 };
+    vi.stubGlobal('fetch', serve({
+      '/api/projects/proj_x/plugins/graph/subgraph': {
+        status: 200, body: withEnvelopePayload({ ...SUBGRAPH, nodes: [node], edges: [] }),
+      },
+      '/api/projects/proj_x': { status: 200, body: CONTEXT },
+    }));
+    renderScoped();
+    const symbols = await screen.findByRole('region', { name: 'Returned symbols' });
+    fireEvent.click(within(symbols).getByRole('button'));
+    expect(screen.getAllByText('mod.rs · L1')).toHaveLength(2);
+  });
+
+  it('withholds the field and Code pivot for a stale graph even with a ready payload', async () => {
+    vi.stubGlobal('fetch', serve({
+      '/api/projects/proj_x/plugins/graph/subgraph': {
+        status: 200, body: {
+          ...SUBGRAPH_ENVELOPE,
+          freshness: { state: 'stale', observed_at_micros: null, watermark: null },
+        },
+      },
+      '/api/projects/proj_x': { status: 200, body: CONTEXT },
+    }));
+    renderScoped();
+    expect(await screen.findByText('The symbol slice is stale')).toBeTruthy();
+    expect(screen.queryByTestId('scoped-field')).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Returned symbols' })).toBeNull();
+    expect(screen.getByRole('link', { name: /Open Code/ }).getAttribute('href')).not.toContain('symbol=');
   });
 
   it('shows every schema convergence state for the selected project', async () => {

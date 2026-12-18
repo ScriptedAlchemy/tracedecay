@@ -396,6 +396,8 @@ pub struct AdminCliGainDayV1 {
     /// Start-of-day epoch seconds (UTC).
     pub day: i64,
     pub saved_tokens: u64,
+    /// Estimated returned content in settled ledger rows, not host injection or provider usage.
+    pub response_tokens: u64,
     pub calls: u64,
 }
 
@@ -403,6 +405,8 @@ pub struct AdminCliGainDayV1 {
 #[serde(deny_unknown_fields)]
 pub struct AdminCliGainTotalV1 {
     pub saved_tokens: u64,
+    /// Estimated returned content in settled ledger rows, not host injection or provider usage.
+    pub response_tokens: u64,
     pub calls: u64,
 }
 
@@ -494,9 +498,12 @@ mod tests {
             ),
             (
                 "gain_history",
-                json!({"history": [{"day": 0, "saved_tokens": 1, "calls": 2}]}),
+                json!({"history": [{"day": 0, "saved_tokens": 1, "response_tokens": 3, "calls": 2}]}),
             ),
-            ("gain_total", json!({"saved_tokens": 1, "calls": 2})),
+            (
+                "gain_total",
+                json!({"saved_tokens": 1, "response_tokens": 3, "calls": 2}),
+            ),
             (
                 "analytics_diagnostics",
                 json!({"available": false, "source": "x"}),

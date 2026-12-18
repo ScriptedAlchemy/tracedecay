@@ -330,7 +330,7 @@ dispatch with the same 55-minute native-step and 60-minute job bounds.
 [manifest]: ../../crates/tracedecay-code-index/src/production/partitioned_codec.rs
 [pack-pass]: ../../crates/tracedecay-code-index-runtime/src/code_index_scheduler/publication_store/pack_read_pass.rs
 [graph-pass]: ../../crates/tracedecay-store-runtime/src/session_registry/code_graph_manifest.rs
-[memory-sampler]: ../../crates/tracedecay-runtime-core/src/resident_memory/linux.rs
+[memory-sampler]: ../../crates/tracedecay-process-resources/src/resident_memory/linux.rs
 [retention-tests]: ../../crates/tracedecay-code-index-retention/src/code_index_generations/tests.rs
 [scope-roots]: ../../crates/tracedecay-code-index-retention/src/code_index_generations/scope_roots.rs
 [locking]: ../../crates/tracedecay-code-index-retention/src/code_index_generations/locking.rs

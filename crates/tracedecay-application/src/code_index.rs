@@ -12,7 +12,7 @@ use tracedecay_code_index::{
     chunks::CodeIndexImportEvidenceV1,
     production::{CodeIndexExecutionControlV1, CodeIndexPresealWorkV1},
 };
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::{
     ResidentMemoryPressureStateV1, ResidentMemoryPressureV1,
 };
 
@@ -241,7 +241,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use tracedecay_code_index::production::CodeIndexExecutionControlV1;
-    use tracedecay_runtime_core::resident_memory::{
+    use tracedecay_process_resources::resident_memory::{
         ProcessResidentSampleV1, RESIDENT_MEMORY_CHECKPOINT_SAMPLE_INTERVAL_V1,
         ResidentMemoryPressureV1,
     };

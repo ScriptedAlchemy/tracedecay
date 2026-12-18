@@ -144,11 +144,16 @@ export function RingGlyph({
       data-topology-ring={kind}
       data-topology-core={core}
     >
+      <ellipse cx={at.x} cy={at.y + 6} rx={radius + 9} ry={radius + 6} fill="#02070c" opacity=".68" />
+      <circle cx={at.x} cy={at.y + 2} r={radius + 6} fill="#111e27" stroke="#020711" strokeWidth={2} />
+      <circle cx={at.x} cy={at.y} r={radius + 6} fill={`url(#${hatchId}-rim)`} />
+      <circle cx={at.x} cy={at.y} r={radius + 4} fill="#061321" stroke="#192e3c" />
+      <circle cx={at.x} cy={at.y} r={radius + 2} fill={`url(#${hatchId}-glass)`} />
       {selected ? (
-        <circle cx={at.x} cy={at.y} r={radius + 5} fill="none" stroke="var(--raw-graph-accent)" strokeWidth={2} data-topology-selected="true" />
+        <circle cx={at.x} cy={at.y} r={radius + 10} fill="none" stroke="var(--raw-graph-accent)" strokeWidth={2} data-topology-selected="true" />
       ) : null}
       {lifted ? (
-        <circle cx={at.x} cy={at.y} r={radius + 3.5} fill="none" stroke="var(--raw-graph-accent)" strokeOpacity={0.35} strokeWidth={1} data-topology-halo="true" />
+        <circle cx={at.x} cy={at.y} r={radius + 8} fill="none" stroke="var(--raw-graph-accent)" strokeOpacity={0.35} strokeWidth={1} data-topology-halo="true" />
       ) : null}
       <circle
         cx={at.x}
@@ -161,6 +166,7 @@ export function RingGlyph({
       {kind === 'bundle' ? (
         <circle cx={at.x} cy={at.y} r={radius + 2.5} fill="none" stroke={tone.stroke} strokeOpacity={0.5} strokeWidth={0.8} strokeDasharray={tone.dash} />
       ) : null}
+      <circle cx={at.x} cy={at.y} r={radius * .5} fill="#061625" fillOpacity=".8" />
       <KindGlyph kind={kind} x={at.x} y={at.y} stroke={tone.stroke} />
       {mark.kind === 'session' && mark.foldedDescendants > 0 ? (
         <g data-topology-folded={mark.foldedDescendants}>
@@ -182,7 +188,7 @@ export function ringCountLine(mark: TopologyMark): string {
 }
 
 /** Hover inspects: the exact counts behind the ring, beside the mark. */
-export function RingHoverCard({ mark, at, radius }: { mark: TopologyMark; at: { x: number; y: number }; radius: number }) {
+export function RingHoverCard({ mark }: { mark: TopologyMark }) {
   const rows: [string, ReactNode][] =
     mark.kind === 'bundle'
       ? [
@@ -205,7 +211,7 @@ export function RingHoverCard({ mark, at, radius }: { mark: TopologyMark; at: { 
     <div
       aria-hidden
       className="pointer-events-none absolute z-10 flex min-w-56 flex-col gap-0.5 border border-edge-strong bg-surface-2 px-2 py-1.5 shadow-lg rounded-[var(--radius-panel)]"
-      style={{ left: at.x + radius + 10, top: at.y + radius + 6 }}
+      style={{ right: 8, top: 8 }}
       data-topology-hovercard={mark.id}
     >
       {rows.map(([label, value]) => (

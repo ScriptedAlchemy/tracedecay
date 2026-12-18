@@ -8,8 +8,8 @@ use tracedecay_domain::canonical_text::encode_lowercase_hex;
 use tracedecay_domain::errors::Result;
 use tracedecay_domain::{ProviderId, SessionId, UtcMicros};
 use tracedecay_global_db::RegisteredGlobalDb;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_project::project::TraceDecay;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::logging::log_daemon_event;
 
 use super::context_scout::{
@@ -249,10 +249,7 @@ pub enum HookV2AdmissionLedgerUnavailable {
     Ledger(#[from] tracedecay_hooks::HookAdmissionLedgerError),
 }
 
-/// Stage one admission identity, with the producer work it owes. `None`
-/// means the ledger itself is unavailable, the caller must not claim an
-/// admission it cannot deduplicate. Nothing may be acknowledged before the
-/// returned commit is awaited.
+/// The caller must wait for the commit before acknowledging an admission.
 fn stage_hook_v2_admission(
     data_root: &Path,
     envelope: &tracedecay_hooks::HookEventEnvelopeV2,
@@ -260,19 +257,14 @@ fn stage_hook_v2_admission(
     lifecycle: Option<&tracedecay_hooks::NativeContextScoutLifecycleV1>,
     minimum_order: Option<u64>,
     now: UtcMicros,
-) -> Option<tracedecay_hooks::HookAdmissionStagedV1> {
-    with_hook_v2_admission_ledger(
+) -> std::result::Result<tracedecay_hooks::HookAdmissionStagedV1, HookV2AdmissionLedgerUnavailable>
+{
+    Ok(with_hook_v2_admission_ledger(
         hook_v2_admission_ledger_root(data_root, envelope.producer),
         envelope.producer,
         now,
-        |ledger| {
-            ledger
-                .stage_admission(envelope, work, lifecycle, minimum_order, now)
-                .ok()
-        },
-    )
-    .ok()
-    .flatten()
+        |ledger| ledger.stage_admission(envelope, work, lifecycle, minimum_order, now),
+    )??)
 }
 
 fn with_hook_v2_admission_ledger<T>(
@@ -361,13 +353,27 @@ fn open_ledger(
                 now,
             );
             match opened {
-                Ok((ledger, _report)) => unopened.insert(ledger),
+                Ok((ledger, report)) => {
+                    if report.truncated_tail_bytes > 0 {
+                        tracing::warn!(
+                            event = "hook_v2_admission_ledger_tail_truncated",
+                            host = host.hook_key(),
+                            ledger = %unopened.key().display(),
+                            truncated_tail_bytes = report.truncated_tail_bytes,
+                            "hook V2 admission ledger cut an unverifiable final frame; \
+                             its bytes are kept beside the log as admissions.v2.log.torn-tail.*"
+                        );
+                    }
+                    unopened.insert(ledger)
+                }
                 Err(error) => {
                     tracing::warn!(
                         event = "hook_v2_admission_ledger_unavailable",
                         host = host.hook_key(),
+                        ledger = %unopened.key().display(),
+                        persistent = error.is_persistent(),
                         error = %error,
-                        "hook V2 admission ledger could not be opened"
+                        "hook V2 admission ledger could not be opened. Admission refused."
                     );
                     return Err(error.into());
                 }
@@ -790,15 +796,19 @@ async fn admit_hook_v2_envelope_with_lifecycle_inner(
     } else {
         Some(0)
     };
-    let Some(staged) = stage_hook_v2_admission(
+    let staged = match stage_hook_v2_admission(
         data_root,
         envelope,
         requires_producer_work.then_some(provider_envelope),
         incoming_lifecycle.as_ref(),
         minimum_order,
         now,
-    ) else {
-        return HookV2AdmissionOutcomeV1::Backpressured;
+    ) {
+        Ok(staged) => staged,
+        Err(HookV2AdmissionLedgerUnavailable::Ledger(error)) if error.is_persistent() => {
+            return HookV2AdmissionOutcomeV1::Unavailable;
+        }
+        Err(_) => return HookV2AdmissionOutcomeV1::Backpressured,
     };
     let receipt = staged.receipt;
     let native_lifecycle = staged.native_lifecycle;

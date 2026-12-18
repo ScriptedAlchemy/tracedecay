@@ -9,11 +9,12 @@
  * independent and the feed reading is the only thing standing between a reader
  * and a dashboard that looks current while knowingly being behind.
  */
-import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { act, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SseReducerStats } from '../../data/sse/types.ts';
 import { projectionSyncFrom, type ProjectionSync } from '../../data/sse/useEvents.tsx';
-import { StatusStrip } from './StatusStrip.tsx';
+import { SourceProvenance, StatusStrip } from './StatusStrip.tsx';
 
 const sync = vi.hoisted(() => ({ value: { kind: 'synced' } as ProjectionSync }));
 
@@ -170,4 +171,57 @@ describe('the StatusStrip feed announcement', () => {
 
     expect(feedRegion().textContent).toBe('synced');
   });
+});
+
+it('only reports a captured read while its view is mounted and a live link is behind', async () => {
+  const client = new QueryClient();
+  function ObservedRead() {
+    useQuery({ queryKey: ['observed'], queryFn: async () => ({ outcome: 'ok', data: [] }) });
+    return null;
+  }
+  function view(mounted: boolean) {
+    return (
+      <QueryClientProvider client={client}>
+        {mounted && <ObservedRead />}
+        <SourceProvenance />
+      </QueryClientProvider>
+    );
+  }
+
+  sync.value = { kind: 'stale', reason: 'overflow' };
+  const { rerender } = render(view(true));
+  expect(await screen.findByText('captured')).toBeTruthy();
+  rerender(view(false));
+  expect(await screen.findByText('no source')).toBeTruthy();
+  sync.value = { kind: 'synced' };
+  rerender(view(false));
+  expect(screen.getByText('no source')).toBeTruthy();
+});
+
+it('qualifies live as the stream and downgrades when any mounted read ages or reports stale data', async () => {
+  sync.value = { kind: 'synced' };
+  const client = new QueryClient();
+  function ObservedReads() {
+    useQuery({ queryKey: ['first'], queryFn: async () => ({ outcome: 'ok' }), staleTime: Infinity });
+    useQuery({ queryKey: ['second'], queryFn: async () => ({ outcome: 'ok' }), staleTime: 60_000 });
+    return <SourceProvenance />;
+  }
+  vi.useFakeTimers();
+  try {
+    render(<QueryClientProvider client={client}><ObservedReads /></QueryClientProvider>);
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(screen.getByText('stream live')).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(screen.getByText('captured')).toBeTruthy();
+    act(() => {
+      client.setQueryData(['second'], { outcome: 'envelope', envelope: { freshness: { state: 'stale' } } });
+    });
+    expect(screen.getByText('captured')).toBeTruthy();
+    act(() => { client.setQueryData(['second'], { outcome: 'ok' }); });
+    expect(screen.getByText('stream live')).toBeTruthy();
+    act(() => { client.setQueryData(['second'], { outcome: 'transport', state: 'offline' }); });
+    expect(screen.getByText('captured')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });

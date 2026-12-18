@@ -17,6 +17,7 @@ pub mod session_retrieval;
 pub mod session_sync;
 pub mod session_temporal_refresh_scheduler;
 mod store_owner;
+mod time_filter;
 
 #[cfg(feature = "test-helpers")]
 #[doc(hidden)]

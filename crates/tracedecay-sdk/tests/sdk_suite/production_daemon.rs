@@ -43,8 +43,17 @@ use tracedecay_domain::{
 use tracedecay_sdk::client::{
     CancellationStatus, Client, ClientError, ConnectionMode, StreamOptions, StreamResume,
 };
-use tracedecay_sdk::operations::{ApplicationWorkflows, TypedOperation};
+use tracedecay_sdk::operations::ApplicationWorkflows;
 use tracedecay_sdk::remote_client::{EnrolledRemoteClient, RemoteClientError};
+
+// A workflow list requires one selector, even when probing a newly mounted project.
+pub(super) fn workflow_probe() -> tracedecay_contracts::retained_surfaces::WorkflowsRequestV1 {
+    tracedecay_contracts::retained_surfaces::WorkflowsRequestV1 {
+        session_id: Some("session.sdk-mount-probe".to_owned()),
+        limit: Some(1),
+        ..Default::default()
+    }
+}
 
 pub(super) const REMOTE_TLS_CERTIFICATE: &[u8] =
     include_bytes!("../../../../tests/fixtures/remote_tls/localhost.crt.pem");
@@ -151,9 +160,7 @@ fn installed_rust_client_reads_session_workflow_history_and_exact_lifecycle_capa
         )
         .build()
         .unwrap();
-    let request =
-        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
-            .unwrap();
+    let request = workflow_probe();
     let request_id = client
         .execute::<ApplicationWorkflows>(&request)
         .expect("session workflow history must be readable")
@@ -316,9 +323,7 @@ fn enrolled_remote_client_rejects_an_untrusted_private_authority_and_isolates_en
     let local_client = Client::builder(ConnectionMode::local(&local_base, project_id, local_token))
         .build()
         .unwrap();
-    let list_request =
-        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
-            .unwrap();
+    let list_request = workflow_probe();
     local_client
         .execute::<ApplicationWorkflows>(&list_request)
         .expect("the exact local project route must be mounted and admitted");
@@ -674,10 +679,7 @@ fn enrolled_node_fails_over_after_the_operator_publishes_the_first_writer() {
     Client::builder(ConnectionMode::local(&local_base, project_id, local_token))
         .build()
         .unwrap()
-        .execute::<ApplicationWorkflows>(
-            &serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
-                .unwrap(),
-        )
+        .execute::<ApplicationWorkflows>(&workflow_probe())
         .expect("the daemon serves the project before its writer is published");
 
     let grant_credential = *b"0123456789abcdef0123456789abcdef";
@@ -1222,6 +1224,30 @@ pub(super) fn spawn_remote_daemon(
         .parse()
         .unwrap();
     (daemon, authority, remote_endpoint)
+}
+
+/// Starts the daemon on an existing profile without the Remote Brain TLS
+/// listener flags, as an operator who retired the listener runs it.
+pub(super) fn spawn_daemon_without_remote_listener(
+    binary: &Path,
+    home: &Path,
+    profile: &Path,
+    project: &Path,
+) -> (Daemon, Value) {
+    let mut command = Command::new(binary);
+    command
+        .args(["daemon", "run", "--socket"])
+        .arg(profile.join("daemon.sock"))
+        .current_dir(project)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    isolated(&mut command, home, profile);
+    let mut daemon = Daemon {
+        child: command.spawn().unwrap(),
+    };
+    let authority = wait_for_authority(&mut daemon.child, &profile.join("daemon-authority.json"));
+    (daemon, authority)
 }
 
 pub(super) fn stop_daemon(daemon: &mut Daemon) {

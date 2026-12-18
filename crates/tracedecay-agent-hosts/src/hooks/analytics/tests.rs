@@ -322,6 +322,125 @@ fn payload_bytes_are_length_only_and_omit_forbidden_content() {
 }
 
 #[test]
+fn profile_hook_records_unavailable_separately_from_rejection_and_acceptance() {
+    crate::hooks::block_on_hook_test_runtime(async {
+        let event = r#"{"hook_event_name":"SessionStart","session_id":"session-123"}"#;
+        for (response, reason) in [
+            (
+                serde_json::json!({"action":"hook_v2_profile_admit","status":"unavailable"}),
+                "hook_v2_profile_admission_unavailable",
+            ),
+            (
+                serde_json::json!({"action":"hook_v2_profile_admit","status":"rejected","disposition":"catchup_required"}),
+                "hook_v2_catchup_required",
+            ),
+            (
+                serde_json::json!({"action":"hook_v2_profile_admit","status":"accepted","disposition":"accepted"}),
+                "hook_v2_accepted",
+            ),
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let runtime =
+                crate::ports::hook_runtime::crate_test_runtime(ProfileRoot::new(profile.path()));
+            let _guard = crate::hooks::TestDaemonHookActionGuard::install([response]);
+            let span = record_hook_invoked(
+                &runtime,
+                None,
+                HostIntegrationIdV1::Codex,
+                "SessionStart",
+                event,
+            );
+            let outcome = crate::hooks::dispatch::dispatch_for_scope(
+                &runtime,
+                NativeHostIdentityV1::Codex,
+                event,
+                None,
+                Some(&span),
+                Instant::now(),
+            )
+            .await;
+            let _ = outcome.into_recorded_guidance(&span);
+            drop(span);
+            let rows = read_analytics_rows(&profile.path().join(HOOK_ANALYTICS_FILENAME));
+            let completed = rows
+                .iter()
+                .find(|row| row["event"] == "hook_completed")
+                .unwrap();
+            assert_eq!(completed["disposition"]["reason_code"], reason);
+            assert_eq!(completed["disposition"]["retryable"], false);
+        }
+    });
+}
+
+#[test]
+fn capture_health_records_native_admission_timeouts_through_the_read_model() {
+    let profile = tempfile::tempdir().unwrap();
+    let runtime = crate::ports::hook_runtime::crate_test_runtime(ProfileRoot::new(profile.path()));
+    let span = crate::hooks::record_native_capture_invoked(
+        &runtime,
+        None,
+        NativeHostIdentityV1::Codex,
+        Some("SessionStart"),
+        r#"{"session_id":"capture-timeout"}"#,
+    );
+    span.note_capture_outcome(
+        &tracedecay_hooks::NativeHookCaptureOutcomeV1::AdmissionTimedOut,
+        None,
+    );
+    drop(span);
+    let rows = read_analytics_rows(&profile.path().join(HOOK_ANALYTICS_FILENAME));
+    let (completed, folded) = rows
+        .iter()
+        .find_map(HookCompletedTelemetry::from_row)
+        .unwrap();
+    assert!(!folded);
+    assert_eq!(completed.timeout.timed_out, Some(true));
+    assert_eq!(completed.disposition.class, HookDispositionClass::Timeout);
+    assert_eq!(
+        completed.disposition.reason_code.as_deref(),
+        Some("native_capture_admission_timed_out")
+    );
+}
+
+#[test]
+fn capture_health_reports_store_refusals_without_persisting_their_details() {
+    let reset = TraceDecayError::reset_required("private authority", "private reason");
+    let detail = tracedecay_contracts::ApplicationProblemDetailV1::from_reset_required(
+        &reset,
+        "private remedy",
+    )
+    .unwrap();
+    let routed = TraceDecayError::project_route_with_detail(detail.code(), false, detail);
+    for (prior, error) in [
+        (HookTransportDispositionV1::Accepted, reset),
+        (HookTransportDispositionV1::CatchupRequired, routed),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let runtime =
+            crate::ports::hook_runtime::crate_test_runtime(ProfileRoot::new(profile.path()));
+        let span = record_hook_invoked(
+            &runtime,
+            None,
+            HostIntegrationIdV1::Codex,
+            "SessionStart",
+            "{}",
+        );
+        span.note_native_dispatch_disposition(prior);
+        span.note_daemon_result(&Err(error));
+        span.note_native_dispatch_disposition(HookTransportDispositionV1::CatchupRequired);
+        drop(span);
+        let rows = read_analytics_rows(&profile.path().join(HOOK_ANALYTICS_FILENAME));
+        let row = rows
+            .iter()
+            .find(|row| row["event"] == "hook_completed")
+            .unwrap();
+        assert_eq!(row["disposition"]["reason_code"], "store_reset_required");
+        assert_eq!(row["disposition"]["retryable"], false);
+        assert!(!row.to_string().contains("private"));
+    }
+}
+
+#[test]
 fn daemon_hook_action_records_completed_rtt_and_wire_length() {
     crate::hooks::block_on_hook_test_runtime(async {
         let project = tempfile::tempdir().unwrap();
@@ -461,6 +580,7 @@ fn hook_disposition_aggregation_preserves_failures_and_sticky_timeout() {
             "backpressureThenSuccess",
             "{}",
         );
+        span.note_native_dispatch_disposition(HookTransportDispositionV1::Accepted);
         span.note_completed_daemon_call(None, 1, &backpressure);
         span.note_completed_daemon_call(None, 1, &success);
     }

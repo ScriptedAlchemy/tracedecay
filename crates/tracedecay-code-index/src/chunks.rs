@@ -1925,6 +1925,18 @@ impl DeterministicCodeChunker {
     }
 }
 
+/// Chunks can repeat a symbol across retrieval grains. Borrow each ID so
+/// callers can deduplicate before taking ownership, if they need to.
+pub(crate) fn published_symbol_occurrences<'a>(
+    chunks: &'a [Arc<CodeSearchChunkV1>],
+    symbols: &'a [Arc<LineageSymbolRecordV1>],
+) -> impl Iterator<Item = &'a SymbolOccurrenceId> {
+    chunks
+        .iter()
+        .filter_map(|chunk| chunk.anchor.symbol_occurrence_id.as_ref())
+        .chain(symbols.iter().map(|symbol| &symbol.occurrence))
+}
+
 /// Canonical source span recorded for each published symbol.
 ///
 /// Retrieval grains may expand to absorb adjacent whitespace, so both symbol
@@ -2213,6 +2225,17 @@ fn reference_evidence_span(
     let rust_call = matches!(reference.reference_kind, EdgeKind::Calls | EdgeKind::TypeOf)
         && reference.file_path.ends_with(".rs");
     let source_at_site = raw_source_at_site;
+    if reference.file_path.ends_with(".py")
+        && reference.reference_kind == EdgeKind::Calls
+        && let Some((_, member)) = reference.reference_name.rsplit_once("::")
+        && !member.is_empty()
+        && source_at_site.starts_with(member)
+    {
+        return Some(SourceSpan {
+            start_byte: site_start as u64,
+            end_byte: site_start.checked_add(member.len())? as u64,
+        });
+    }
     if rust_call {
         let token = if source_at_site.starts_with(&reference.reference_name) {
             reference.reference_name.as_str()
@@ -3051,7 +3074,7 @@ mod tests {
         SanitizedCodeSnapshotV1, SanitizerRevision, SensitivityDecision, SensitivityLevelV1,
         SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1,
     };
-    use tracedecay_runtime_core::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1;
+    use tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1;
 
     use crate::extract::{
         ExtractionCancellation, LanguageExtractor as CanonicalLanguageExtractor, NeverCancelled,

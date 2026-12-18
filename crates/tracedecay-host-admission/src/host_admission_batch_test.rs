@@ -18,11 +18,11 @@ use tracedecay_domain::{
 };
 use tracedecay_global_db::tests::harness::{HostAdmissionTestRuntimeV1, writer_telemetry};
 use tracedecay_privacy::{ObservationRecordParseErrorV1, parse_normalized_observation_record_v1};
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::db::engine::params;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::resident_memory::{
     DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
 };
+use tracedecay_runtime_core::db::engine::params;
 use tracedecay_sessions::admission::{HostAdmission, HostAdmissionScope};
 use tracedecay_sessions::runtime::hosts::codex::{
     CodexDiscoveryHub, codex_observation_source_v2,

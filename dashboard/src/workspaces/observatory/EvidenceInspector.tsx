@@ -9,7 +9,8 @@ import { formatMicrosUtc } from '../../ui/format.ts';
 import { doctorEvidencePresentation, doctorFamilyLabel } from './doctorModel.ts';
 import { EVIDENCE_INSPECTOR_ID, EvidenceChip } from './EvidencePanel.tsx';
 import {
-  coveragePercent,
+  coverageLabel,
+  scopeCoverage,
   coverageSentence,
   type EvidenceSourceId,
   type EvidenceSummary,
@@ -164,7 +165,7 @@ function InspectorBody({
   onRefresh: () => void;
   onClearFinding: () => void;
 }) {
-  const percent = coveragePercent(summary.coverage);
+  const percent = scopeCoverage(summary);
   const links = crossLinks(summary.id);
   return (
     <div className="flex flex-col gap-3">
@@ -192,10 +193,10 @@ function InspectorBody({
           <span className="flex items-center gap-2">
             <Meter fraction={percent == null ? null : percent / 100} height="row" className="w-16 shrink-0" />
             <span className="td-value text-sm" data-cell="numeric">
-              {percent == null ? '—' : `${percent}%`}
+              {percent == null ? '—' : coverageLabel(percent)}
             </span>
           </span>
-          {coverageSentence(summary.coverage)}
+          {percent == null && summary.coverage ? 'Reported counts · ' : null}{coverageSentence(summary.coverage)}
         </Fact>
         <Fact label="Freshness" attrs={{ 'data-inspector-fact': 'freshness' }}>
           {summary.freshness

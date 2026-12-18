@@ -55,12 +55,13 @@ export function DeliveryPage() {
     (patch: DeliveryLocationPatch) => setParams(writeDeliveryLocation(params, patch)),
     [params, setParams],
   );
-  const payload = inbox.data?.outcome === 'envelope' ? inbox.data.envelope.payload : null;
+  const read = inboxReadState(inbox.isPending, inbox.data);
+  const payload = read.kind === 'ready' ? read.value : null;
   const selectedRow =
     payload?.pull_requests.find((row) => row.id === location.pullRequest) ?? null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
       <WorkspaceHeader
         path="delivery"
         title="Delivery"
@@ -75,7 +76,7 @@ export function DeliveryPage() {
       <ReadSection
         title="Delivery inbox"
         chrome="centered"
-        state={inboxReadState(inbox.isPending, inbox.data)}
+        state={read}
       >
         {(value) => (
           <DeliveryBody
@@ -97,9 +98,7 @@ function headerNote(
 ): string {
   switch (location.mode) {
     case 'inbox':
-      return location.project === null
-        ? 'all registered projects · indexed PR heads · explicit attention evidence'
-        : `project ${location.project} · local-first · correlated PRs qualified by basis`;
+      return '';
     case 'umbrella':
       return 'correlation projection · every edge names its basis and grade';
     case 'journey':
@@ -139,7 +138,7 @@ function ModeTabs({
             disabled={requiresSelection}
             title={requiresSelection ? 'Select a pull request in the inbox first' : undefined}
             className={cn(
-              'td-hit relative px-3 text-2xs uppercase tracking-[0.14em] transition-colors',
+              'td-hit relative px-2 text-2xs uppercase tracking-[0.08em] transition-colors sm:px-3',
               active ? 'text-text-primary' : 'text-text-muted hover:text-text-secondary',
               requiresSelection && 'cursor-not-allowed opacity-50',
             )}
@@ -278,9 +277,11 @@ function InboxMode({
   const localFirst = scopedProject !== null && !providerServes(scopedProject.provider_state);
   const overview = useProjectOverview(localFirst ? scopedProject.project_id : null);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {localFirst ? <LocalFirstWing project={scopedProject} overview={overview} /> : null}
-      <InboxWorkspace context={context} rows={rows} selectedRow={selectedRow} />
-    </div>
+    <InboxWorkspace
+      context={context}
+      rows={rows}
+      selectedRow={selectedRow}
+      localEvidence={localFirst ? <LocalFirstWing project={scopedProject} overview={overview} /> : null}
+    />
   );
 }

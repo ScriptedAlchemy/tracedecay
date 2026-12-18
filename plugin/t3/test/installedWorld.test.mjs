@@ -1,0 +1,313 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import * as Layer from 'effect/Layer';
+import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
+import { identity as expectedIdentity } from '../src/schema.ts';
+import { serverImports } from './fixtureHost.mjs';
+import { installedHostCode, symbol } from './hostCodeFixture.mjs';
+import { openPanel } from './openPanel.mjs';
+
+async function configureHost({ web, require }) {
+  const { pluginReact } = await import(require.resolve('@rsbuild/plugin-react'));
+  const { pluginQueryImports } = await import(join(web, 'rsbuild/assets.ts'));
+  const fixture = join(import.meta.dirname, 'projectNavigationWeb.mjs');
+  const services = new Set([
+    '~/connection/runtime', '~/state/entities', '~/state/server', '~/state/threads', '~/state/session',
+    '@t3tools/client-runtime/state/runtime',
+  ]);
+  return {
+    plugins: [pluginReact(), pluginQueryImports()],
+    resolve: { alias: { '~': join(web, 'src') }, dedupe: ['react', 'react-dom'] },
+    source: { preEntry: [fixture] },
+    performance: { printFileSize: false },
+    tools: {
+      rspack(config, { rspack }) {
+        config.resolve.modules = ['node_modules', join(web, 'node_modules')];
+        config.plugins.push(new rspack.NormalModuleReplacementPlugin(/^(~|@t3tools)\//, resource => {
+          if (resource.context === join(web, 'src/components/plugins') && services.has(resource.request))
+            resource.request = fixture;
+        }));
+      },
+    },
+  };
+}
+
+// The installed remote and T3 services share one store. Project travel uses the
+// real host hook/router; source/request callbacks bridge the existing host fixture.
+test('the installed world travels between projects and preserves owning approval, source and decision navigation', {
+  timeout: 90_000,
+  skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&
+    'Requires an installed TraceDecay distribution and T3_ROOT.',
+}, async t => {
+  const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+  const selection = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { release } = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS).plugins.find(
+    row => row.enabled && row.release.pluginId === expectedIdentity.pluginId);
+  const { pluginId, releaseId, hostApiVersion } = release;
+  const remote = dirname(join(store, '..', 'public', release.artifacts.web.entry));
+  const { host, scope: root, projectId, workspaceRoot: base, git, scratch } = await installedHostCode(t);
+  const otherProject = 'other-host-code';
+  const otherCheckout = join(scratch, 'other-project');
+  const path = symbol.filePath;
+  const otherBytes = 'export function greet() { return "other project"; }\n';
+  await mkdir(join(otherCheckout, dirname(path)), { recursive: true });
+  await writeFile(join(otherCheckout, path), otherBytes);
+  await writeFile(join(otherCheckout, 'README.md'), 'A different registered project.\n');
+  git(otherCheckout, 'init', '-qb', 'main');
+  git(otherCheckout, 'add', '.');
+  git(otherCheckout, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
+  await host.run(host.createProjectAt(otherProject, otherCheckout), host.infrastructure);
+  const checkout = join(scratch, 'child');
+  git(base, 'worktree', 'add', '-qb', 'child', checkout);
+  const childBytes = 'export function greet() { return "child bytes"; }\n';
+  await writeFile(join(checkout, path), childBytes);
+  const child = { ...root, threadId: 'world-child' };
+  const childEvent = host.threadCreated(child, { title: 'World Child', branch: 'child',
+    worktreePath: checkout,
+    lineage: { parentThreadId: root.threadId, relationshipToParent: 'subagent', rootThreadId: root.threadId } });
+  const at = childEvent.occurredAt;
+  const runId = 'world-run';
+  const nodeId = 'world-node';
+  const event = (id, type, payload) => ({ id, type, payload, threadId: child.threadId, runId, occurredAt: at });
+  const item = (id, ordinal, fields) => event('event-' + id, 'turn-item.updated', {
+    id, ordinal, threadId: child.threadId, runId, nodeId, providerThreadId: null,
+    providerTurnId: null, nativeItemRef: null, parentItemId: null, title: null,
+    startedAt: at, completedAt: at, updatedAt: at, status: 'completed', ...fields,
+  });
+  const requests = ['decoy-approval', 'precise-approval'].flatMap((id, index) => [
+    event('event-' + id, 'runtime-request.updated', {
+      id, nodeId, providerTurnId: null, nativeRequestRef: null, kind: 'command', status: 'pending',
+      responseCapability: { type: 'not_resumable', reason: 'Fixture provider stopped' }, createdAt: at, resolvedAt: null,
+    }),
+    item('item-' + id, index + 2, { type: 'approval_request', requestKind: 'command', requestId: id,
+      prompt: id, reason: id, status: 'waiting', completedAt: null }),
+  ]);
+  await host.run(Effect.gen(function* () {
+    const sink = yield* host.Sink.EventSinkV2;
+    yield* sink.write({ events: [childEvent,
+      event('run-create', 'run.created', {
+        id: runId, threadId: child.threadId, ordinal: 1, providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'default' },
+        providerThreadId: null, userMessageId: 'world-user', rootNodeId: nodeId, activeAttemptId: null,
+        status: 'running', requestedAt: at, startedAt: at, completedAt: null, checkpointId: null, contextHandoffId: null,
+      }),
+      event('node-create', 'node.updated', { id: nodeId, kind: 'root_turn', parentNodeId: null, rootNodeId: nodeId, runId,
+        threadId: child.threadId, status: 'running', countsForRun: true, providerThreadId: null, providerTurnId: null,
+        nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null, startedAt: at, completedAt: null }),
+      event('tool-create', 'node.updated', { id: 'edit-tool', kind: 'tool_call', parentNodeId: nodeId, rootNodeId: nodeId, runId,
+        threadId: child.threadId, status: 'completed', countsForRun: false, providerThreadId: null, providerTurnId: null,
+        nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null, startedAt: at, completedAt: at }),
+      item('child-edit', 1, { type: 'file_change', nodeId: 'edit-tool', fileName: path, changes: [{ operation: 'update', path }] }),
+      ...requests,
+    ] });
+  }), host.infrastructure);
+
+  const page = await openPanel(t, { remote, configureHost });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const { load } = serverImports();
+  const [files, paths, workspaces, entries, config, projects] = await Promise.all([
+    load('workspace/WorkspaceFileSystem'), load('workspace/WorkspacePaths'),
+    load('workspace/KnownWorkspaces'), load('workspace/WorkspaceEntries'), load('config'), load('orchestration-v2/ProjectStore'),
+  ]);
+  const fileSystem = files.layer.pipe(Layer.provide(Layer.mergeAll(
+    paths.layer, Layer.mock(entries.WorkspaceEntries)({}),
+    Layer.mock(workspaces.KnownWorkspaces)({ assertContains: cwd => Effect.sync(() => assert.equal(cwd, checkout)) }),
+    config.ServerConfig.layerTest(base, join(dirname(base), 'source-home')),
+  )));
+
+  await host.run(Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const projection = yield* host.Projection.ProjectionStoreV2;
+    const projectStore = yield* projects.ProjectStoreV2;
+    const commands = yield* host.Domain.DomainCommit;
+    const fs = yield* files.WorkspaceFileSystem;
+    const initial = yield* fs.readFile({ cwd: checkout, relativePath: path, includeSourceIdentity: true });
+    assert.ok(initial.sourceIdentity, 'The selected T3 host must return source identity for the child checkout.');
+    const [active] = runtime.catalog;
+    assert.equal(active.available, true);
+    assert.equal(active.releaseId, releaseId);
+    const identity = { pluginId, releaseId, hostApiVersion };
+    const binding = { ...identity, generation: active.generation };
+    const destinations = (yield* projectStore.listShells()).map(project => ({
+      ...project, environmentId: host.environmentId, isScratch: false,
+    }));
+    assert.deepEqual(destinations.map(project => project.id).sort(), [projectId, otherProject].sort());
+    const execute = Effect.runPromiseWith(yield* Effect.context());
+    let serial = 0;
+    const requestId = () => 'world-' + ++serial;
+    const invoke = (scope, operationId, operationVersion, input, deadlineMs) => execute(runtime.invoke({
+      ...binding, scope, operationId, operationVersion, input, requestId: requestId(),
+      ...(deadlineMs === undefined ? {} : { deadlineMs }),
+    }, host.principal).pipe(
+      Effect.map(({ value }) => ({ ok: true, value })),
+      Effect.catch(error => Effect.succeed({ ok: false, code: error.code, retryable: error.retryable })),
+    ));
+    const approvals = [];
+    const opened = [];
+    const reads = [];
+    yield* Effect.promise(async () => {
+      await page.exposeFunction('invokeWorld', (plugin, scope, op, version, input, deadlineMs) => {
+        assert.deepEqual(plugin, identity);
+        reads.push({ scope, op });
+        return invoke(scope, op, version, input, deadlineMs);
+      });
+      await page.exposeFunction('openExactApproval', (owner, currentRoute) => execute(Effect.gen(function* () {
+        assert.deepEqual(currentRoute, { environmentId: host.environmentId, projectId });
+        assert.deepEqual(owner, { ...child, kind: 'runtime-request', requestId: 'precise-approval' });
+        assert.equal(yield* projection.getRuntimeRequest(root.threadId, owner.requestId), undefined);
+        assert.equal((yield* projection.getRuntimeRequest(child.threadId, owner.requestId))?.status, 'pending');
+        const approval = yield* projection.getTurnItem({ threadId: child.threadId, itemId: 'item-' + owner.requestId });
+        assert.equal(approval.requestId, owner.requestId);
+        approvals.push(owner);
+        return { status: 'completed' };
+      })));
+      await page.exposeFunction('openOwningFile', (location, currentRoute) => execute(Effect.gen(function* () {
+        assert.deepEqual(currentRoute, { environmentId: host.environmentId, projectId });
+        assert.equal(location.threadId, child.threadId);
+        assert.equal(location.projectId, projectId);
+        assert.equal(location.environmentId, child.environmentId);
+        const owner = yield* projection.getThread(child.threadId);
+        const file = yield* fs.readFile({ cwd: owner.worktreePath, relativePath: location.path, includeSourceIdentity: true });
+        assert.deepEqual(file.sourceIdentity, initial.sourceIdentity);
+        assert.equal(file.sourceIdentity.checkoutDigest, location.checkoutDigest);
+        assert.equal(file.contents, childBytes);
+        opened.push({ location, digest: file.sourceIdentity.sha256 });
+        return { status: 'completed' };
+      })));
+      const projectScope = { environmentId: host.environmentId, projectId };
+      await page.evaluate(async ({ projectScope, child, release, catalog, destinations, grants }) => {
+        const client = {
+          availability: () => ({ available: true }),
+          commandAvailability: () => ({ available: false }),
+          invoke: (identity, operation, input, options) => window.invokeWorld(identity,
+            options.scope, operation.localId, operation.version, input, options.deadlineMs),
+        };
+        await window.startProjectNavigation({ client, scope: projectScope, child, release, catalog, destinations, grants });
+      }, { projectScope, child, release, catalog: runtime.catalog, destinations, grants: host.principal.scopes });
+      const button = name => page.getByRole('button', { name, exact: true });
+      const travel = page.getByRole('combobox', { name: 'Project', exact: true });
+      await travel.waitFor();
+      await travel.getByRole('option', { name: `Fixture · ${otherProject}`, exact: true }).waitFor({ state: 'attached' });
+      await page.locator('.td-project-world > .td-squad').waitFor();
+      for (const viewport of [{ width: 1280, height: 840 }, { width: 390, height: 844 }]) {
+        await page.setViewportSize(viewport);
+        for (const capable of [false, true]) {
+          await page.evaluate(value => window.projectNavigationCapability(value), capable);
+          await page.waitForFunction(capable => !!document.querySelector('.td-project-navigation-controls') === capable, capable);
+          const bounds = await page.locator('.td-project-world').boundingBox();
+          assert.ok(bounds && bounds.height > 200 && bounds.width > 200);
+          assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
+          assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height + 1);
+          if (capable) {
+            const controls = await page.locator('.td-project-navigation-controls').boundingBox();
+            assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
+            assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
+          }
+          if (process.env.TD_MAP_SHOTS) await page.screenshot({
+            path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'absent'}.png`),
+          });
+        }
+      }
+      await travel.selectOption(otherProject);
+      await button('Visit project').click();
+      await page.waitForFunction(id => document.querySelector('.td-project-navigation-controls select')?.value === id, otherProject);
+      await page.locator('.td-project-world > .td-squad').waitFor();
+      const destination = await page.evaluate(() => window.projectRoute());
+      assert.deepEqual(destination, { environmentId: host.environmentId, projectId: otherProject });
+      assert.doesNotMatch(await page.locator('body').innerText(), /World Child|precise-approval|decoy-approval/);
+      assert.ok(reads.some(read => read.op === 'squad' && read.scope.projectId === otherProject && read.scope.type === 'project'));
+      // The same path and symbol exist in both projects and in the child worktree.
+      const scope = { type: 'project', ...destination };
+      const map = await invoke(scope, 'project-map', '1', { directory: 'src', offset: 0, branches: false }, 20_000);
+      assert.equal(map.ok, true);
+      assert.ok(map.value.entries.some(entry => entry.path === path));
+      const { checkoutId, head } = map.value;
+      const search = await invoke(scope, 'project-places', '2', { checkoutId, head, search: symbol.name }, 20_000);
+      assert.equal(search.ok, true);
+      assert.equal(search.value.state, 'search');
+      const hit = search.value.hits.find(row => row.path === path && row.name === symbol.name);
+      assert.equal(hit?.digest, createHash('sha256').update(otherBytes).digest('hex'));
+      assert.notEqual(hit.digest, initial.sourceIdentity.sha256);
+      assert.equal(typeof hit.id, 'string');
+      assert.equal(typeof hit.owner, 'string');
+      await travel.selectOption(projectId);
+      await button('Visit project').click();
+      await page.waitForFunction(id => document.querySelector('.td-project-navigation-controls select')?.value === id, projectId);
+      await page.locator('.td-project-world > .td-squad').waitFor();
+      assert.deepEqual(await page.evaluate(() => window.projectRoute()), projectScope);
+      assert.deepEqual(approvals, []);
+      assert.deepEqual(opened, []);
+      // Current-project tools must still work when the host withdraws project travel.
+      await page.evaluate(() => window.projectNavigationCapability(false));
+      await travel.waitFor({ state: 'detached' });
+      const attention = page.getByRole('region', { name: 'Attention' });
+      const selected = page.getByRole('region', { name: 'Selected agent' });
+      const showAttention = async () => {
+        await button('Requests').or(attention).first().waitFor();
+        if (!await attention.isVisible()) await button('Requests').click();
+        await attention.waitFor();
+      };
+      // Header utilities and observation details must leave the walking controls reachable.
+      for (const width of [1280, 1024, 600, 546, 320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await button('Loom').click({ trial: true });
+        await button('Requests').click({ trial: true });
+      }
+      await showAttention();
+      const target = attention.getByRole('listitem').filter({ hasText: 'precise-approval' });
+      await target.getByRole('button', { name: 'World Child', exact: true }).click();
+      await selected.getByText('World Child', { exact: true }).waitFor();
+      const exact = target.getByRole('button', { name: 'Open request' });
+      await exact.focus();
+      await page.keyboard.press('Enter');
+      await exact.waitFor();
+      await t.waitFor(() => assert.deepEqual(approvals, [{ ...child, kind: 'runtime-request', requestId: 'precise-approval' }]));
+      await page.evaluate(() => window.unmount());
+      await attention.waitFor({ state: 'detached' });
+      await page.evaluate(() => window.showWorld());
+      await page.waitForFunction(() => document.activeElement?.textContent === 'Open request' &&
+        document.activeElement.closest('li')?.textContent.includes('precise-approval'));
+      await selected.getByText('World Child', { exact: true }).waitFor();
+
+      const inspect = button('Inspect current file');
+      if (await attention.isVisible()) {
+        const requestDrawer = page.getByRole('complementary', { name: 'Requests', exact: true });
+        await requestDrawer.getByRole('button', { name: 'Close details', exact: true }).click();
+      }
+      await inspect.click();
+      await inspect.waitFor();
+      await t.waitFor(() => assert.equal(opened.length, 1));
+      assert.equal(opened[0].location.path, path);
+      const impact = await invoke(child, 'impact', '1', { path, symbol: 'greet' }, 30_000);
+      assert.equal(impact.ok, true);
+      const { analysis, projectRevision } = impact.value;
+      assert.equal(analysis.state, 'ready');
+      assert.equal(analysis.digest, opened[0].digest);
+      const code = await invoke(child, 'code-query', '1', { operation: 'tests', symbol: { name: 'greet', filePath: path } }, 30_000);
+      assert.equal(code.ok, true);
+      assert.ok(code.value.nodes.some(node => node.name === 'reaches'));
+      const remember = release.domains.find(domain => domain.localId === 'knowledge').commands.find(command => command.localId === 'remember');
+      const note = 'Keep the child-owned greeting compatible';
+      const saved = await execute(commands.execute({ ...binding, scope: child, domainId: 'knowledge',
+        commandName: remember.localId, commandVersion: remember.version, commandId: 'world-remember', requestId: requestId(),
+        input: { path, note, digest: analysis.digest, worktree: analysis.worktree, projectRevision },
+      }, host.principal));
+      const { decisionRevision } = saved.value;
+      await page.evaluate(key => window.showSavedDecision(key), decisionResultKey(path, decisionRevision));
+      const decision = page.getByRole('region', { name: 'Saved decision' });
+      await decision.getByText(note, { exact: true }).waitFor();
+      await page.evaluate(() => window.showWorld());
+      await button('Agent details').click();
+      await selected.getByText('World Child', { exact: true }).waitFor();
+      assert.deepEqual(errors, []);
+      await page.evaluate(() => window.disposeProjectNavigation());
+    });
+    for (const id of ['precise-approval', 'decoy-approval']) {
+      assert.equal((yield* projection.getRuntimeRequest(child.threadId, id))?.status, 'pending');
+    }
+  }).pipe(Effect.provide(fileSystem)));
+});

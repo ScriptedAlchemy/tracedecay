@@ -347,7 +347,7 @@ MCP registration or native plugin tools, with permissions where available.
 - Devin registers the `tracedecay serve` stdio MCP server in
   `~/.config/devin/mcp_config.json`, preserving other Devin MCP entries and
   leaving Devin's permission policy unchanged.
-- Codex uses Codex's plugin source, marketplace, and installed-cache flow: TraceDecay stages the source bundle and marketplace entry, then drives `codex plugin add tracedecay@personal` to install Codex's cache from that source. The plugin owns MCP, hooks, and skills. TraceDecay does not write `~/.codex/AGENTS.md`, `~/.codex/hooks.json`, or `[hooks.state]` trust hashes. Codex still asks you to trust new command hooks via `/hooks`.
+- Codex loads MCP, hooks, and skills from its installed plugin cache. TraceDecay records command hashes for its managed hooks in `[hooks.state]` in `~/.codex/config.toml`. Codex checks plugin content separately. [Review the hooks after an update](#checking-codex-hooks-after-an-update).
 - Kimi Code CLI stages its plugin source at `~/.tracedecay/host-bundle-stage/kimi/tracedecay`; for the first install, run the printed `/plugins install <staged-path>` command in Kimi Code (it asks you to trust the plugin), then rerun TraceDecay so it can record the staged source. Later installs and updates refresh that plugin without a Kimi step: TraceDecay briefly starts `kimi web` on a loopback port and asks Kimi's own installer to reinstall it. Kimi owns `~/.kimi-code/plugins/installed.json` and its managed/cache paths.
 - ChatGPT stages its portable plugin bundle at `~/.tracedecay/host-bundle-stage/chatgpt/tracedecay`. Successful staging exits 0; registration inside ChatGPT is reported as unverifiable with installation guidance. `uninstall --agent chatgpt` removes the receipt-owned staged bytes. The bundle declares only the `graph` MCP server.
 
@@ -411,21 +411,12 @@ stages the plugin source bundle and marketplace entry, then drives
 `~/.codex/plugins/cache/personal/tracedecay/<version>` and records
 `[plugins."tracedecay@personal"] enabled = true`. First install writes
 `~/.codex/plugins/tracedecay/` and `~/.agents/plugins/marketplace.json`.
-`tracedecay update-plugin --agent codex` is owned by the receipt-backed
-component-set transaction, which restages the source and drives `plugin add`
-again.
 
-Skill visibility follows Codex's plugin model. `codex plugin list` and
-`codex plugin add` inspect the marketplace source bundle. Active Codex sessions
-load skills, MCP config, and bundled hooks from the installed cache, not directly
-from `~/plugins/tracedecay`; start a new Codex session after adding the plugin or
-recopying it. Codex also skips new or changed command hooks until you trust them,
-so run `/hooks` inside Codex after install or recopy.
-
-Current Codex limitations: TraceDecay drives `codex plugin add` / `remove` but
-cannot reload an active Codex session or trust plugin command hooks for you
-(use `/hooks` after install or recopy). Uninstall drives `codex plugin remove
-tracedecay@personal` and then removes the staged source.
+`codex plugin list` shows the marketplace source. Codex sessions load
+skills, MCP configuration, and hooks from the installed cache.
+Run `tracedecay update-plugin --agent codex` to refresh the installed
+plugin. Uninstall runs `codex plugin remove tracedecay@personal` and
+removes the staged source.
 
 Kimi's first global install is also two-step: TraceDecay stages source, then
 Kimi Code's `/plugins install <staged-path>` registers it after Kimi's trust
@@ -453,6 +444,24 @@ checks the staged bytes and fails incomplete or damaged staging.
 removal is performed inside ChatGPT.
 
 The generated MCP entries use the resolved absolute path to the current `tracedecay` executable.
+
+#### Checking Codex hooks after an update
+
+An update can change the plugin fingerprint even when every hook command
+stays the same. Codex can then skip all six hooks while the plugin remains
+enabled. TraceDecay preserves disabled hooks and leaves content approval to
+Codex.
+
+1. Start Codex again so it loads the updated plugin from its installed cache.
+2. Open `/hooks`. Review any TraceDecay hooks marked `modified`. Approve only
+   the changes you trust and leave deliberately disabled hooks off.
+3. Start a new session in the registered project so `SessionStart` can run.
+   Submit a prompt to exercise `UserPromptSubmit`.
+
+Run `tracedecay doctor --json` from that project to check the installation
+and daemon. If you see `Codex admission is unverified`, check `/hooks` even
+if Doctor exited successfully. Matching command hashes alone cannot tell
+Doctor whether Codex will run the hooks.
 
 #### Config edits
 
@@ -1324,6 +1333,16 @@ call. Token savings, costs, and usage stay local: `tracedecay current-counter`,
 `tracedecay reset-counter`, `tracedecay gain`, `tracedecay cost`, and the
 dashboard.
 
+`tracedecay gain` and `tracedecay gain --history` show estimated returned
+tokens alongside estimated savings. JSON output exposes the returned estimate
+as `response_tokens`. Both values use the same settled savings-ledger rows,
+including responses with no recorded saving. Returned content does not prove
+that a host injected it or that a provider billed for it. Savings already sum
+each call's baseline minus its response estimate, floored at zero; do not
+subtract the returned total a second time. The USD column applies the bundled
+Sonnet input rate to that savings estimate. Use `tracedecay cost` for the
+separate provider-usage view.
+
 ### Version check
 
 TraceDecay checks GitHub release endpoints to show an upgrade notice. GitHub
@@ -1470,11 +1489,23 @@ until remediation completes or the daemon explicitly recreates the final store.
 
 #### Scoped resets: `tracedecay wipe --stale --yes`
 
-`tracedecay doctor` lists each store the daemon holds in its reset-required
-state as a pending operator action with the command that resets it. When that
-command is `tracedecay wipe --stale --yes`, the reset deletes exactly the
-stores the daemon reports and nothing else; the daemon recreates each one
-empty. Nothing is migrated or backed up. The stores it resets on their own:
+Run `tracedecay doctor` before a reset. Check every store and its reason.
+One `tracedecay wipe --stale --yes` applies to **all** stores the daemon
+reports as requiring reset.
+
+For retired Work or Workflow tables, the command drops those tables in
+place. It can also clear retired topology settings that match the generated
+defaults, including after an earlier reset removed only the Work tables.
+The next open creates current defaults. This keeps the project registry,
+usage accounting, sessions, facts and remote-deletion records.
+
+Custom settings or unverifiable retired topology data stop the reset before
+it changes any stores. Keep the profile intact. Run `tracedecay doctor` and
+report the store name, refusal reason and versions involved. A full wipe
+would discard history.
+
+For other supported reset reasons the command deletes the affected stores.
+The daemon recreates them empty. There is no backup or migration.
 
 | Store | Files deleted | What is lost |
 |---|---|---|
@@ -1495,8 +1526,7 @@ still exists; each project's store records its own root and identity, so
 git checkout also registers itself again the first time a command runs in it.
 At startup the daemon inspects every project sessions store whose project
 root still exists, without opening the project, so a profile written by an
-earlier release lists each refused store at once and one `wipe --stale --yes`
-resets them all. A store this release's schema already admitted records that
+earlier release can list the affected stores together. A store this release's schema already admitted records that
 in its `store_manifest.json` and is not opened again until the schema changes. While the profile authority is reset-required, project commands
 refuse with this reset instead of serving: project routing resolves
 enrollment, linked worktrees, and remote-deletion records through the

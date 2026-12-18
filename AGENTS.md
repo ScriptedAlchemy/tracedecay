@@ -2,7 +2,7 @@
 
 TraceDecay is a code-intelligence tool (Rust workspace + TypeScript dashboard)
 that builds a semantic knowledge graph from many languages and serves it to
-agent hosts through MCP, hooks, LSP, and an embedded dashboard.
+agent hosts through MCP, hooks, LSP, and an optional npm dashboard package.
 
 ## Overall Objective
 
@@ -49,6 +49,20 @@ unauthorized external action after completing independent, authorized work.
   staging when it finishes; it must not leave a recoverable old copy behind.
   Never delete the sole active durable copy under the guise of this cleanup.
 
+## Bramblewick
+
+Never assign visual work to a Seed model, including Doubao Seed. This covers
+design, layout, rendering code, animation, Blender assets, image capture and
+visual review. Check the resolved model before delegating, including aliases
+and fallbacks. Pass this rule to every subagent. Split mixed tasks first.
+Seed models may handle only the clearly nonvisual part.
+
+Read [the world geometry and navigation rules](dashboard/src/workspaces/agents/squad/AGENTS.md)
+before changing the world, graph projection, repository survey, assets or T3
+integration. One connected world uses the same addresses and geometry for
+overview and play. Ownership anchors each place. Keep verified code links,
+pedestrian routes, recorded execution and agent activity distinct.
+
 ## Layout
 
 - The repository root is a **virtual workspace**. It has no package of its
@@ -64,7 +78,10 @@ unauthorized external action after completing independent, authorized work.
 - `crates/`, the remaining workspace member crates (`tracedecay-api`,
   `-application`, `-contracts`, `-domain`, `-store`, `-hooks`, `-policy`,
   `-tool-catalog`, rusqlite parity/runtime crates).
-- `dashboard/`, the single embedded dashboard (React + rsbuild + vitest).
+- `dashboard/`, the single dashboard source (React + rsbuild + vitest). It is
+  not embedded in the native binary: Bazel packs it as the optional npm package
+  `@tracedecay/dashboard` (`//dashboard:npm_package`), and a profile opts in by
+  installing it under `<data_dir>/dashboard`. See `docs/dashboard.md`.
   `dashboard/src/contracts/` (from Rust schemas via schemars), and the
   TypeScript SDK sources in `sdks/typescript/src/` plus the Rust descriptors in
   `crates/tracedecay-sdk/src/operations.rs` (from the canonical operation
@@ -113,11 +130,12 @@ unauthorized external action after completing independent, authorized work.
   `.githooks` for staged formatting. Set it up with `scripts/install-git-hooks.sh`
   if needed. Run `bazel build //:rustfmt_check` and
   `bazel build --config=clippy //crates/<crate>/...` for each affected crate.
-- The CLI build script is the sole dashboard embedder and stages an immutable
-  bundle under its `OUT_DIR`; ordinary builds need no environment. When using
-  prebuilt `dashboard/app-dist`, set `TRACEDECAY_SKIP_DASHBOARD_BUILD=1` and the
-  digest from `scripts/check-dashboard-bundle.py` in
-  `TRACEDECAY_DASHBOARD_BUNDLE_SHA256`; missing or stale digests fail closed.
+- The native CLI builds without the dashboard and needs no dashboard
+  environment. Local dashboard tests copy `//dashboard:workspace_package`
+  into a disposable serving profile. Only distribution and install checks
+  need the `//dashboard:npm_package` tarball. Both targets use the same
+  validated production assets and digest. Never point a test at the
+  operator's profile or fetch a package from a registry.
 - Existing linked worktrees may be cleaned up only through
   `scripts/worktree-gc.py` (install its hourly user timer with
   `scripts/install-worktree-gc-timer.sh`), or by unlocking and removing the

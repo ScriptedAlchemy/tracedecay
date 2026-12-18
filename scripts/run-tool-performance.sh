@@ -47,6 +47,16 @@ case "$BIN" in
     /*) ;;
     *) BIN=$PWD/$BIN ;;
 esac
+dashboard_package=${TRACEDECAY_DASHBOARD_PACKAGE_DIR:-$REPO_ROOT/bazel-bin/dashboard/workspace-package}
+case "$dashboard_package" in
+    /*) ;;
+    *) dashboard_package=$PWD/$dashboard_package ;;
+esac
+[ -f "$dashboard_package/package.json" ] || {
+    echo "Build //dashboard:workspace_package or set TRACEDECAY_DASHBOARD_PACKAGE_DIR to the workspace package directory: $dashboard_package" >&2
+    exit 2
+}
+export TRACEDECAY_DASHBOARD_PACKAGE_DIR="$dashboard_package"
 cd -- "$REPO_ROOT"
 RUSTUP_HOME=$(rustup show home)
 BENCH_RUSTUP_TOOLCHAIN=$(rustup show active-toolchain)

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tracedecay_lsp::list_typescript_program_files;
-use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
+use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 
 use super::installed_compiler_tests::{InstalledCompilerProject, PinnedTypeScript};
 use super::{

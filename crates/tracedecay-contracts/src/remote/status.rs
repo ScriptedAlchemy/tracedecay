@@ -56,24 +56,8 @@ impl RemoteOperationalStatusV1 {
         recovery_required: bool,
         observed_at: UtcMicros,
     ) -> Result<Self, ApplicationProblem> {
-        let ready = enrollment_configured
-            && matches!(authority, CurrentRemoteAuthorityStateV1::Available(_))
-            && spool.quarantined_count == 0
-            && !spool.has_sequence_gap
-            && replay_coverage_complete
-            && !failover_in_progress
-            && !recovery_required;
-        let readiness = if recovery_required {
-            RemoteOperationalReadinessV1::RecoveryRequired
-        } else if ready {
-            RemoteOperationalReadinessV1::Ready
-        } else if !enrollment_configured {
-            RemoteOperationalReadinessV1::Unconfigured
-        } else {
-            RemoteOperationalReadinessV1::Partial
-        };
-        let status = Self {
-            readiness,
+        let mut status = Self {
+            readiness: RemoteOperationalReadinessV1::Partial,
             enrollment_configured,
             authority,
             spool,
@@ -82,23 +66,31 @@ impl RemoteOperationalStatusV1 {
             recovery_required,
             observed_at,
         };
-        status.validate()?;
+        status.readiness = status.derived_readiness()?;
         Ok(status)
     }
 
-    pub fn validate(&self) -> Result<(), ApplicationProblem> {
+    fn derived_readiness(&self) -> Result<RemoteOperationalReadinessV1, ApplicationProblem> {
         self.authority.validate().map_err(|_| invalid_status())?;
-        let ready = self.enrollment_configured
-            && matches!(self.authority, CurrentRemoteAuthorityStateV1::Available(_))
+        if self.recovery_required {
+            return Ok(RemoteOperationalReadinessV1::RecoveryRequired);
+        }
+        if !self.enrollment_configured {
+            return Ok(RemoteOperationalReadinessV1::Unconfigured);
+        }
+        if matches!(self.authority, CurrentRemoteAuthorityStateV1::Available(_))
             && self.spool.quarantined_count == 0
             && !self.spool.has_sequence_gap
             && self.replay_coverage_complete
             && !self.failover_in_progress
-            && !self.recovery_required;
-        if (self.readiness == RemoteOperationalReadinessV1::Ready) != ready
-            || (self.readiness == RemoteOperationalReadinessV1::RecoveryRequired)
-                != self.recovery_required
         {
+            return Ok(RemoteOperationalReadinessV1::Ready);
+        }
+        Ok(RemoteOperationalReadinessV1::Partial)
+    }
+
+    pub fn validate(&self) -> Result<(), ApplicationProblem> {
+        if self.readiness != self.derived_readiness()? {
             return Err(invalid_status());
         }
         Ok(())
@@ -181,6 +173,7 @@ mod tests {
         CurrentRemoteAuthorityStateV1, RemoteAuthorityUnavailableReasonV1, UtcMicros,
     };
 
+    use super::RemoteOperationalReadinessV1::{Partial, Unconfigured};
     use super::*;
 
     fn available_authority() -> CurrentRemoteAuthorityStateV1 {
@@ -240,23 +233,28 @@ mod tests {
             RemoteOperationalReadinessV1::RecoveryRequired
         );
 
-        let unconfigured = RemoteOperationalStatusV1::compose(
-            false,
-            CurrentRemoteAuthorityStateV1::Unavailable {
-                reason: RemoteAuthorityUnavailableReasonV1::RegistryUnavailable,
-                observed_at: UtcMicros(10),
-            },
-            clean_spool,
-            true,
-            false,
-            false,
-            UtcMicros(10),
-        )
-        .unwrap();
-        assert_eq!(
-            unconfigured.readiness,
-            RemoteOperationalReadinessV1::Unconfigured
-        );
+        for (enrolled, expected, inconsistent) in [
+            (false, Unconfigured, Partial),
+            (true, Partial, Unconfigured),
+        ] {
+            let mut status = RemoteOperationalStatusV1::compose(
+                enrolled,
+                CurrentRemoteAuthorityStateV1::Unavailable {
+                    reason: RemoteAuthorityUnavailableReasonV1::RegistryUnavailable,
+                    observed_at: UtcMicros(10),
+                },
+                clean_spool.clone(),
+                true,
+                false,
+                false,
+                UtcMicros(10),
+            )
+            .unwrap();
+            assert_eq!(status.readiness, expected);
+            status.validate().unwrap();
+            status.readiness = inconsistent;
+            assert!(status.validate().is_err());
+        }
     }
 
     #[test]

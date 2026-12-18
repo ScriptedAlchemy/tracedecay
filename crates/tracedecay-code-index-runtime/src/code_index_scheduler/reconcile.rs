@@ -39,8 +39,8 @@ use tracedecay_domain::{
 use tracedecay_graph_db::GraphConflictContextV1;
 use tracedecay_privacy::CODE_SOURCE_SANITIZER_VERSION_V1;
 #[cfg(any(test, feature = "test-helpers"))]
-use tracedecay_runtime_core::resident_memory::ResidentMemoryPressureV1;
-use tracedecay_runtime_core::resident_memory::{
+use tracedecay_process_resources::resident_memory::ResidentMemoryPressureV1;
+use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1,
     RESIDENT_OWNER_IDLE_WINDOW_V1, ResidentMemoryAdmissionFailureV1, ResidentMemoryComponentIdV1,
     ResidentMemoryKeyV1, ResidentMemoryReconstructionDemandV1, ResidentMemoryReservationV1,

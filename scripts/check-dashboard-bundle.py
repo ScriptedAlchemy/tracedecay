@@ -87,13 +87,15 @@ def validate_bundle(bundle: Path) -> None:
             f"(largest referenced file is {max(javascript_sizes)} bytes)"
         )
     if (bundle / "asset-manifest.json").exists():
-        read_dashboard_manifest(bundle)
+        assets, compressed_paths = read_dashboard_manifest(bundle)
+        # Match the daemon's reserved suffix before publishing a package.
+        payloads = set(compressed_paths.values())
+        for path in assets:
+            if path.suffix == ".gz" and path not in payloads:
+                raise ValueError(f"dashboard bundle: unmapped gzip payload {path}")
 
 
-# Version prefix of the skip-mode bundle digest contract shared with the
-# tracedecay-cli build script: TRACEDECAY_SKIP_DASHBOARD_BUILD requires
-# TRACEDECAY_DASHBOARD_BUNDLE_SHA256 to carry this digest of the prebuilt
-# bundle. Both implementations must hash exactly the same byte stream.
+# The package validator in tracedecay-api hashes this same byte stream.
 BUNDLE_DIGEST_PREFIX = b"tracedecay-dashboard-bundle-v1\0"
 # Only encoded bundles append this section, so identity-only digests keep
 # their shipped byte contract. Pair entries use the file entry encoding with
@@ -214,10 +216,7 @@ def main() -> None:
     parser.add_argument(
         "--print-digest",
         action="store_true",
-        help=(
-            "after validating, print the skip-mode bundle digest expected in "
-            "TRACEDECAY_DASHBOARD_BUNDLE_SHA256"
-        ),
+        help="after validating, print the canonical package bundle digest",
     )
     args = parser.parse_args()
 

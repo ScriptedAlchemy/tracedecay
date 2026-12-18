@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -10,8 +9,7 @@ use crate::admission::HostAdmission;
 use crate::observation::ObservationCancellation;
 use crate::runtime::shared::TranscriptIngestStats;
 use crate::runtime::source::{
-    HostCoverageReason, HostProviderCoverage, persist_host_provider_coverage,
-    read_host_provider_coverage,
+    HostProviderCoverage, persist_host_provider_coverage, read_host_provider_coverage,
 };
 use crate::runtime::store_port::TranscriptIngestStore;
 use crate::runtime::{
@@ -20,10 +18,11 @@ use crate::runtime::{
 };
 
 use super::failure::{
-    ProviderRunOutcome, TranscriptCatchUpFailure, cancelled_claude_provider_outcome,
-    cancelled_provider_outcome, classify_transcript_ingest_failure, claude_catch_up_failure,
-    failed_observation_run, warn_transcript_catch_up_failure,
+    ProviderRunOutcome, cancelled_claude_provider_outcome, cancelled_provider_outcome,
+    classify_transcript_ingest_failure, claude_catch_up_failure, failed_observation_run,
+    warn_transcript_catch_up_failure,
 };
+use super::provider::{CoveredCapture, ProviderRunResult};
 use super::quarantine::SourceSweep;
 use super::scheduler::{read_codex_discovery_frontier, write_codex_discovery_frontier};
 use super::user::{
@@ -99,27 +98,6 @@ fn codex_profile_coverage_update(
     })
 }
 
-pub(super) struct UserProviderRunResult {
-    pub(super) outcome: ProviderRunOutcome,
-    pub(super) claude_projected_session_ids: BTreeSet<String>,
-}
-
-impl UserProviderRunResult {
-    fn provider(outcome: ProviderRunOutcome) -> Self {
-        Self {
-            outcome,
-            claude_projected_session_ids: BTreeSet::new(),
-        }
-    }
-
-    fn claude(outcome: ProviderRunOutcome, claude_projected_session_ids: BTreeSet<String>) -> Self {
-        Self {
-            outcome,
-            claude_projected_session_ids,
-        }
-    }
-}
-
 pub(super) struct UserProviderUnit<'a, S> {
     pub(super) store: &'a S,
     pub(super) profile_root: &'a Path,
@@ -133,49 +111,27 @@ pub(super) struct UserProviderUnit<'a, S> {
 }
 
 impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
-    pub(super) fn run(self) -> Pin<Box<dyn Future<Output = UserProviderRunResult> + Send + 'a>> {
+    pub(super) fn run(self) -> Pin<Box<dyn Future<Output = ProviderRunResult> + Send + 'a>> {
         Box::pin(async move {
             if self.cancellation.is_cancelled() {
-                return UserProviderRunResult::provider(ProviderRunOutcome::skipped());
+                return ProviderRunResult::provider(ProviderRunOutcome::skipped());
             }
-            match self.candidate {
-                SessionProvider::Codex => {
-                    let ran = erase_send!(self.run_codex(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
-                SessionProvider::Cursor => {
-                    let ran = erase_send!(self.run_cursor(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
+            let run = match self.candidate {
                 SessionProvider::Claude => {
-                    let ran = erase_send!(self.run_claude(), UserProviderRunResult);
-                    ran.await
+                    return erase_send!(self.run_claude(), ProviderRunResult).await;
                 }
-                SessionProvider::Kiro => {
-                    let ran = erase_send!(self.run_kiro(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
-                SessionProvider::Kimi => {
-                    let ran = erase_send!(self.run_kimi(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
-                SessionProvider::OpenCode => {
-                    let ran = erase_send!(self.run_opencode(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
+                SessionProvider::Codex => erase_send!(self.run_codex(), ProviderRunOutcome),
+                SessionProvider::Cursor => erase_send!(self.run_cursor(), ProviderRunOutcome),
+                SessionProvider::Kiro => erase_send!(self.run_kiro(), ProviderRunOutcome),
+                SessionProvider::Kimi => erase_send!(self.run_kimi(), ProviderRunOutcome),
+                SessionProvider::OpenCode => erase_send!(self.run_opencode(), ProviderRunOutcome),
                 SessionProvider::Cline | SessionProvider::RooCode | SessionProvider::Kilo => {
-                    let ran = erase_send!(self.run_cline_like(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
+                    erase_send!(self.run_cline_like(), ProviderRunOutcome)
                 }
-                SessionProvider::Vibe => {
-                    let ran = erase_send!(self.run_vibe(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
-                SessionProvider::Pi => {
-                    let ran = erase_send!(self.run_pi(), ProviderRunOutcome);
-                    UserProviderRunResult::provider(ran.await)
-                }
-            }
+                SessionProvider::Vibe => erase_send!(self.run_vibe(), ProviderRunOutcome),
+                SessionProvider::Pi => erase_send!(self.run_pi(), ProviderRunOutcome),
+            };
+            ProviderRunResult::provider(run.await)
         })
     }
 
@@ -331,7 +287,7 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
     }
 
     #[tracing::instrument(name = "sessions.ingest.user.claude", level = "trace", skip_all)]
-    async fn run_claude(self) -> UserProviderRunResult {
+    async fn run_claude(self) -> ProviderRunResult {
         let mut sweep = SourceSweep::new("claude", self.codex_discovery);
         let mut run = match claude_observation::ingest_user_sessions_with_sweep(
             self.profile_root,
@@ -344,18 +300,18 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
         )
         .await
         {
-            Ok(observation_stats) => UserProviderRunResult::claude(
+            Ok(observation_stats) => ProviderRunResult::claude(
                 claude_provider_run_outcome(&observation_stats, None, self.max_new_bytes),
                 observation_stats.projected_session_ids().clone(),
             ),
             Err(error) => {
                 if let Some(stats) = error.accumulated_stats() {
-                    UserProviderRunResult::claude(
+                    ProviderRunResult::claude(
                         claude_provider_run_outcome(stats, Some(&error), self.max_new_bytes),
                         stats.projected_session_ids().clone(),
                     )
                 } else if let Some(cancelled) = cancelled_claude_provider_outcome(&error) {
-                    UserProviderRunResult::provider(cancelled)
+                    ProviderRunResult::provider(cancelled)
                 } else {
                     let failure = claude_catch_up_failure("observation", &error);
                     tracing::warn!(
@@ -363,7 +319,7 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
                         retryable = failure.retryable,
                         "Claude observation catch-up failed"
                     );
-                    UserProviderRunResult::provider(ProviderRunOutcome::failed(
+                    ProviderRunResult::provider(ProviderRunOutcome::failed(
                         failure,
                         self.max_new_bytes,
                     ))
@@ -408,71 +364,24 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
         run
     }
 
+    fn covered_capture(&self) -> CoveredCapture<'_> {
+        CoveredCapture {
+            facade: self.facade,
+            root: self.profile_root,
+            scope: &ObservationScopeV1::Profile,
+            max_new_bytes: self.max_new_bytes,
+            cancellation: self.cancellation,
+            discovery: self.codex_discovery,
+        }
+    }
+
     #[tracing::instrument(name = "sessions.ingest.user.kimi", level = "trace", skip_all)]
     async fn run_kimi(self) -> ProviderRunOutcome {
         let Some(source) = kimi::KimiSource::new() else {
             return ProviderRunOutcome::bounded(TranscriptIngestStats::default(), 0, false);
         };
         let source = source.for_user_scope(self.roots.to_vec());
-        let mut sweep = SourceSweep::new("kimi", self.codex_discovery);
-        let mut run = match kimi::capture_kimi_sweep(
-            self.facade,
-            &source,
-            self.profile_root,
-            ObservationScopeV1::Profile,
-            Some(self.max_new_bytes),
-            self.cancellation,
-            &mut sweep,
-        )
-        .await
-        {
-            Ok(outcome) => {
-                let mut run = ProviderRunOutcome::bounded(
-                    TranscriptIngestStats::default(),
-                    outcome.bytes_consumed,
-                    outcome.deferred,
-                );
-                if outcome.discovery_failures > 0 {
-                    run.add_failure(TranscriptCatchUpFailure::source_discovery_partial("kimi"));
-                }
-                run
-            }
-            Err(error) => {
-                if let Some(mut cancelled) = cancelled_provider_outcome(&error) {
-                    sweep.report_into(&mut cancelled);
-                    return cancelled;
-                }
-                let mut run = ProviderRunOutcome::failed(
-                    warn_transcript_catch_up_failure(
-                        "kimi",
-                        "observation",
-                        &error,
-                        "user Kimi observation catch-up failed",
-                    ),
-                    self.max_new_bytes,
-                );
-                if let Err(coverage_error) = persist_host_provider_coverage(
-                    self.facade,
-                    &ObservationScopeV1::Profile,
-                    "kimi",
-                    HostProviderCoverage::Unavailable,
-                    1,
-                    None,
-                )
-                .await
-                {
-                    run.add_failure(warn_transcript_catch_up_failure(
-                        "kimi",
-                        "coverage",
-                        &coverage_error,
-                        "user Kimi coverage persistence failed",
-                    ));
-                }
-                run
-            }
-        };
-        sweep.report_into(&mut run);
-        run
+        self.covered_capture().kimi(&source).await
     }
 
     #[tracing::instrument(name = "sessions.ingest.user.pi", level = "trace", skip_all)]
@@ -481,65 +390,7 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
             return ProviderRunOutcome::bounded(TranscriptIngestStats::default(), 0, false);
         };
         let source = source.for_user_scope(self.roots.to_vec());
-        let mut sweep = SourceSweep::new("pi", self.codex_discovery);
-        let mut run = match pi::capture_pi_sweep(
-            self.facade,
-            &source,
-            self.profile_root,
-            ObservationScopeV1::Profile,
-            Some(self.max_new_bytes),
-            self.cancellation,
-            &mut sweep,
-        )
-        .await
-        {
-            Ok(outcome) => {
-                let mut run = ProviderRunOutcome::bounded(
-                    TranscriptIngestStats::default(),
-                    outcome.bytes_consumed,
-                    outcome.deferred,
-                );
-                if outcome.discovery_failures > 0 {
-                    run.add_failure(TranscriptCatchUpFailure::source_discovery_partial("pi"));
-                }
-                run
-            }
-            Err(error) => {
-                if let Some(mut cancelled) = cancelled_provider_outcome(&error) {
-                    sweep.report_into(&mut cancelled);
-                    return cancelled;
-                }
-                let mut run = ProviderRunOutcome::failed(
-                    warn_transcript_catch_up_failure(
-                        "pi",
-                        "observation",
-                        &error,
-                        "user Pi observation catch-up failed",
-                    ),
-                    self.max_new_bytes,
-                );
-                if let Err(coverage_error) = persist_host_provider_coverage(
-                    self.facade,
-                    &ObservationScopeV1::Profile,
-                    "pi",
-                    HostProviderCoverage::Unavailable,
-                    1,
-                    None,
-                )
-                .await
-                {
-                    run.add_failure(warn_transcript_catch_up_failure(
-                        "pi",
-                        "coverage",
-                        &coverage_error,
-                        "user Pi coverage persistence failed",
-                    ));
-                }
-                run
-            }
-        };
-        sweep.report_into(&mut run);
-        run
+        self.covered_capture().pi(&source).await
     }
 
     #[tracing::instrument(name = "sessions.ingest.user.opencode", level = "trace", skip_all)]
@@ -547,68 +398,7 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
         let Some(source) = opencode::OpenCodeSource::new_for_user(self.roots.to_vec()) else {
             return ProviderRunOutcome::bounded(TranscriptIngestStats::default(), 0, false);
         };
-        let mut sweep = SourceSweep::new("opencode", self.codex_discovery);
-        let captured = opencode::capture_opencode_observations_with_sweep(
-            self.facade,
-            &source,
-            ObservationScopeV1::Profile,
-            Some(self.max_new_bytes),
-            self.cancellation,
-            &mut sweep,
-        )
-        .await;
-        let mut run = match captured {
-            Ok(outcome) => {
-                let mut run = ProviderRunOutcome::bounded(
-                    outcome.stats,
-                    outcome.bytes_consumed,
-                    outcome.deferred_by_byte_cap
-                        || outcome.scan_cancelled
-                        || outcome.scan_input_bound_reached,
-                );
-                if outcome.scan_non_durable_units > 0 || outcome.scan_unavailable_units > 0 {
-                    run.add_failure(TranscriptCatchUpFailure::source_scan_partial(
-                        "opencode",
-                        outcome.scan_unavailable_units > 0,
-                    ));
-                }
-                run
-            }
-            Err(error) => match cancelled_provider_outcome(&error) {
-                Some(cancelled) => cancelled,
-                None => {
-                    let mut run = ProviderRunOutcome::failed(
-                        warn_transcript_catch_up_failure(
-                            "opencode",
-                            "observation",
-                            &error,
-                            "user OpenCode observation catch-up failed",
-                        ),
-                        self.max_new_bytes,
-                    );
-                    if let Err(coverage_error) = persist_host_provider_coverage(
-                        self.facade,
-                        &ObservationScopeV1::Profile,
-                        "opencode",
-                        HostProviderCoverage::Unavailable,
-                        1,
-                        Some(HostCoverageReason::DatabaseUnreadable),
-                    )
-                    .await
-                    {
-                        run.add_failure(warn_transcript_catch_up_failure(
-                            "opencode",
-                            "coverage",
-                            &coverage_error,
-                            "user OpenCode coverage persistence failed",
-                        ));
-                    }
-                    run
-                }
-            },
-        };
-        sweep.report_into(&mut run);
-        run
+        self.covered_capture().opencode(&source).await
     }
 
     #[tracing::instrument(name = "sessions.ingest.user.cline_like", level = "trace", skip_all)]

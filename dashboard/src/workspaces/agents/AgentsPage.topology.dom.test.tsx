@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -23,7 +24,7 @@ function LocationProbe() {
   return null;
 }
 
-function renderAgents(entry = '/agents') {
+function renderAgents(entry = '/agents?view=topology') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -53,6 +54,34 @@ async function settled() {
 }
 
 describe('AgentsPage delegation topology', () => {
+  it.each(['topology', 'timeline'])('follows the %s hierarchy without selecting and returns from inspection', async view => {
+    const user = userEvent.setup();
+    renderAgents(`/agents?view=${view}`);
+    await settled();
+    const root = mark('codex:session.codex.root');
+    const child = mark('codex:session.codex.child');
+    root.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toBe(child);
+    expect(address.search).toBe(`?view=${view}`);
+    await user.keyboard('{ArrowLeft}');
+    expect(document.activeElement).toBe(root);
+    await user.keyboard('{ArrowRight}{Enter}');
+    const details = inspector().closest('details')!;
+    expect(details.open).toBe(true);
+    const clear = screen.getByRole('button', { name: 'Clear selection' });
+    clear.focus();
+    await user.keyboard('{Escape}');
+    expect(details.open).toBe(false);
+    expect(document.activeElement).toBe(child);
+    expect(child.getAttribute('aria-pressed')).toBe('true');
+    await user.keyboard('{ArrowLeft}{Enter}');
+    expect(details.open).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(document.activeElement).toBe(root);
+    expect(address.search).toBe(`?view=${view}`);
+  });
+
   it('draws the reading by generation and inspects the newest root by default', async () => {
     renderAgents();
     await settled();
@@ -252,7 +281,7 @@ describe('AgentsPage delegation topology', () => {
   });
 
   it('says a linked session is not in the tree and keeps the newest root as the subject', async () => {
-    renderAgents('/agents?sessionId=session.gone&sessionProvider=codex');
+    renderAgents('/agents?view=topology&sessionId=session.gone&sessionProvider=codex');
     await settled();
     expect(screen.getByText(/Linked session session\.gone is not in the delegation tree/)).toBeTruthy();
     const unresolved = document.querySelector<HTMLElement>('[data-agents-unresolved="absent"]')!;
@@ -268,9 +297,9 @@ describe('AgentsPage delegation topology', () => {
 
   it('says a linked session cannot be placed while the tree is unavailable', async () => {
     server.use(faultHandler('*/api/plugins/analytics/subagent-tree', 'server_error'));
-    renderAgents('/agents?sessionId=session.codex.child&sessionProvider=codex');
+    renderAgents('/agents?view=topology&sessionId=session.codex.child&sessionProvider=codex');
     expect(
-      await screen.findByText(/Linked session session\.codex\.child cannot be placed: the delegation tree is unavailable/),
+      await screen.findByText(/Linked session session\.codex\.child cannot be placed because the delegation tree is unavailable/),
     ).toBeTruthy();
     const unresolved = document.querySelector<HTMLElement>('[data-agents-unresolved="unavailable"]')!;
     expect(within(unresolved).getByRole('link', { name: /Open in Sessions/ })).toBeTruthy();

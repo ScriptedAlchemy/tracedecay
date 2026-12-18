@@ -129,6 +129,37 @@ describe("SSE reducer, revision gap => refetch once", () => {
   });
 });
 
+describe("SSE reducer, sparse streams", () => {
+  it("accepts skipped revisions on a sparse stream without a refetch", () => {
+    const r = createSseReducer<Body>({ sparseStreams: new Set(["lane"]) });
+    for (const rev of [2, 3, 4, 6, 8, 40]) {
+      expect(r.ingest(ev({ stream_id: "lane", event_revision: rev, event_id: `e${rev}` }))).toBe(true);
+    }
+    const batch = r.takeBatch();
+    expect(batch.refetch).toBe(false);
+    expect(batch.events.map((e) => e.revision.event_revision)).toEqual([2, 3, 4, 6, 8, 40]);
+    expect(r.stats().canonicalRefreshOutstanding).toBe(false);
+  });
+
+  it("still orders and dedupes a sparse stream", () => {
+    const r = createSseReducer<Body>({ sparseStreams: new Set(["lane"]) });
+    r.ingest(ev({ stream_id: "lane", event_revision: 10, event_id: "e10" }));
+    expect(r.ingest(ev({ stream_id: "lane", event_revision: 10, event_id: "e10" }))).toBe(false);
+    expect(r.ingest(ev({ stream_id: "lane", event_revision: 7, event_id: "e7" }))).toBe(false);
+    expect(r.takeBatch().events.map((e) => e.revision.event_revision)).toEqual([10]);
+  });
+
+  it("keeps gap detection for every stream not declared sparse", () => {
+    const r = createSseReducer<Body>({ sparseStreams: new Set(["lane"]) });
+    r.ingest(ev({ stream_id: "lane", event_revision: 1, event_id: "a1" }));
+    r.ingest(ev({ stream_id: "lane", event_revision: 9, event_id: "a9" }));
+    r.ingest(ev({ stream_id: "poll", event_revision: 1, event_id: "p1" }));
+    r.ingest(ev({ stream_id: "poll", event_revision: 3, event_id: "p3" }));
+    expect(r.takeBatch().refetch).toBe(true);
+    expect(r.stats().refetchReason).toBe("revision_gap");
+  });
+});
+
 describe("SSE reducer, overflow => stale + single invalidation", () => {
   it("marks stale and emits one invalidation on event-count overflow", () => {
     const r = createSseReducer<Body>({ maxEvents: 3, sizeOf: () => 1 });

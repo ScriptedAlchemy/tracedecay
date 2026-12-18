@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectRegistryEntry, ProjectRepoGroup } from '../../contracts/generated.ts';
 import type { LiveActivityPulse } from '../../data/sse/connect.ts';
+import { arrangeAtlas, frameSeats, orderedBodies } from './opticalLayout';
 import { composeRegistryField } from './field.ts';
 import { buildGraphScene, buildRegistryScene, strikeFor, traversalOrder } from './registryScene.ts';
 
@@ -160,4 +161,46 @@ describe('buildGraphScene', () => {
     expect(built.paths).toEqual([{ source: 'a', target: 'b', relation: 'calls', grade: 'EXACT' }]);
     expect(built.columns).toBeNull();
   });
+});
+
+describe('Optical checkout placement', () => {
+  it('frames a lone project at a readable size on narrow and wide surfaces', () => {
+    const groups = GROUPS.slice(1);
+    const built = buildRegistryScene(composeRegistryField(groups, NOW), groups, NOW);
+    for (const [width, height] of [[320, 449], [1366, 680]] as const) {
+      const atlas = arrangeAtlas(built, orderedBodies(built), width, height);
+      const seat = atlas.seats.get('notes')!;
+      expect(seat.x).toBe(atlas.opening.x);
+      expect(seat.y).toBe(atlas.opening.y);
+      expect(seat.radius * atlas.opening.scale).toBeGreaterThan(Math.min(width, height) / 3);
+    }
+  });
+
+  it('focuses the evidenced pair without repacking or admitting unrelated projects', () => {
+    const built = scene();
+    const atlas = arrangeAtlas(built, orderedBodies(built), 1200, 600);
+    const socket = 'repo:/repos/core/.git';
+    const members = new Set(built.neighbors.get(socket));
+    const focus = frameSeats(atlas, members, 1200, 600);
+    expect(atlas.seats.get(socket)?.body.role).toBe('hub');
+    expect(focus.scale).toBeGreaterThan(atlas.fit);
+    expect(Math.abs(atlas.seats.get('notes')!.x - focus.x) * focus.scale).toBeGreaterThan(600);
+    expect(frameSeats(atlas, null, 1200, 600)).toEqual(atlas.opening);
+  });
+});
+
+it('frames every returned symbol with a distinct target and a stable centre', () => {
+  const nodes = Array.from({ length: 80 }, (_, i) => ({
+    id: String(i), label: 'same', x: 0, y: 0, kind: 'function', degree: i === 0 ? 79 : 1,
+  }));
+  const scene = buildGraphScene(nodes, nodes.slice(1).map(({ id }) => ({ source: '0', target: id })));
+  for (const [width, height] of [[320, 408], [1366, 664]] as const) {
+    const { seats, opening } = arrangeAtlas(scene, orderedBodies(scene), width, height);
+    expect(seats.get('0')).toMatchObject({ x: opening.x, y: opening.y });
+    expect(new Set([...seats.values()].map(p => [p.x, p.y].join(','))).size).toBe(nodes.length);
+    for (const p of seats.values()) {
+      expect((Math.abs(p.x - opening.x) + p.radius) * opening.scale).toBeLessThan(width / 2);
+      expect((Math.abs(p.y - opening.y) + p.radius) * opening.scale).toBeLessThan(height / 2);
+    }
+  }
 });

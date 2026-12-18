@@ -682,7 +682,7 @@ async fn an_open_lsp_session_reports_its_unsaved_documents_as_a_session_owner() 
     )
     .expect("registered root");
     let session_rows = || {
-        tracedecay_runtime_core::resident_memory::process_resident_owners_v1()
+        tracedecay_process_resources::resident_memory::process_resident_owners_v1()
             .report(std::time::Instant::now())
             .owners
             .into_iter()

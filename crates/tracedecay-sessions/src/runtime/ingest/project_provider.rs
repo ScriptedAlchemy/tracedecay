@@ -10,9 +10,9 @@ use crate::admission::HostAdmission;
 use crate::observation::ObservationCancellation;
 use crate::runtime::shared::{ProjectMembership, TranscriptIngestStats};
 use crate::runtime::source::{
-    HostCoverageReason, HostProviderCoverage, TranscriptDiscoveryBounds,
-    persist_codex_history_frontier, persist_host_provider_coverage, read_codex_history_frontier,
-    read_host_provider_coverage, run_blocking_transcript_section,
+    HostProviderCoverage, TranscriptDiscoveryBounds, persist_codex_history_frontier,
+    persist_host_provider_coverage, read_codex_history_frontier, read_host_provider_coverage,
+    run_blocking_transcript_section,
 };
 use crate::runtime::{
     SessionProvider, hosts::claude, hosts::claude_observation, hosts::cline_like, hosts::codex,
@@ -21,10 +21,11 @@ use crate::runtime::{
 };
 
 use super::failure::{
-    ProviderRunOutcome, TranscriptCatchUpFailure, cancelled_claude_provider_outcome,
-    cancelled_provider_outcome, classify_transcript_ingest_failure, claude_catch_up_failure,
-    failed_observation_run, warn_transcript_catch_up_failure,
+    ProviderRunOutcome, cancelled_claude_provider_outcome, cancelled_provider_outcome,
+    classify_transcript_ingest_failure, claude_catch_up_failure, failed_observation_run,
+    warn_transcript_catch_up_failure,
 };
+use super::provider::{CoveredCapture, ProviderRunResult};
 use super::quarantine::SourceSweep;
 
 pub(super) const PROJECT_CATCH_UP_PROVIDERS: &[SessionProvider] = &[
@@ -126,55 +127,29 @@ pub(in crate::runtime) struct ProjectProviderRun<'a> {
     pub(in crate::runtime) codex_discovery: Option<(&'a codex::CodexDiscoveryHub, &'a str)>,
 }
 
-pub(super) struct ProjectProviderRunResult {
-    pub(super) outcome: ProviderRunOutcome,
-    pub(super) claude_projected_session_ids: BTreeSet<String>,
-}
-
-impl ProjectProviderRunResult {
-    fn provider(outcome: ProviderRunOutcome) -> Self {
-        Self {
-            outcome,
-            claude_projected_session_ids: BTreeSet::new(),
-        }
-    }
-
-    fn claude(outcome: ProviderRunOutcome, claude_projected_session_ids: BTreeSet<String>) -> Self {
-        Self {
-            outcome,
-            claude_projected_session_ids,
-        }
-    }
-}
-
 impl<'a> ProjectProviderRun<'a> {
     /// Provider-run chokepoint: boxes the whole per-provider ingest future so
     /// the project catch-up loop inherits a bounded debug poll frame and no
     /// longer pins each `run()` at the call site.
-    pub(super) fn run(self) -> Pin<Box<dyn Future<Output = ProjectProviderRunResult> + Send + 'a>> {
+    pub(super) fn run(self) -> Pin<Box<dyn Future<Output = ProviderRunResult> + Send + 'a>> {
         Box::pin(async move {
             if self.cancellation.is_cancelled() {
-                return ProjectProviderRunResult::provider(ProviderRunOutcome::skipped());
+                return ProviderRunResult::provider(ProviderRunOutcome::skipped());
             }
-            match self.candidate {
-                SessionProvider::Codex => {
-                    ProjectProviderRunResult::provider(self.run_codex().await)
-                }
-                SessionProvider::Kiro => ProjectProviderRunResult::provider(self.run_kiro().await),
-                SessionProvider::Kimi => ProjectProviderRunResult::provider(self.run_kimi().await),
-                SessionProvider::OpenCode => {
-                    ProjectProviderRunResult::provider(self.run_opencode().await)
-                }
+            let outcome = match self.candidate {
+                SessionProvider::Claude => return self.run_claude().await,
+                SessionProvider::Codex => self.run_codex().await,
+                SessionProvider::Cursor => self.run_cursor().await,
+                SessionProvider::Kiro => self.run_kiro().await,
+                SessionProvider::Kimi => self.run_kimi().await,
+                SessionProvider::OpenCode => self.run_opencode().await,
                 SessionProvider::Cline | SessionProvider::RooCode | SessionProvider::Kilo => {
-                    ProjectProviderRunResult::provider(self.run_cline_like().await)
+                    self.run_cline_like().await
                 }
-                SessionProvider::Claude => self.run_claude().await,
-                SessionProvider::Cursor => {
-                    ProjectProviderRunResult::provider(self.run_cursor().await)
-                }
-                SessionProvider::Vibe => ProjectProviderRunResult::provider(self.run_vibe().await),
-                SessionProvider::Pi => ProjectProviderRunResult::provider(self.run_pi().await),
-            }
+                SessionProvider::Vibe => self.run_vibe().await,
+                SessionProvider::Pi => self.run_pi().await,
+            };
+            ProviderRunResult::provider(outcome)
         })
     }
 
@@ -510,70 +485,23 @@ impl<'a> ProjectProviderRun<'a> {
         run
     }
 
+    fn covered_capture(&self) -> CoveredCapture<'_> {
+        CoveredCapture {
+            facade: self.facade,
+            root: self.project_root,
+            scope: self.scope,
+            max_new_bytes: self.max_new_bytes,
+            cancellation: self.cancellation,
+            discovery: self.codex_discovery,
+        }
+    }
+
     #[tracing::instrument(name = "sessions.ingest.project.kimi", level = "trace", skip_all)]
     async fn run_kimi(self) -> ProviderRunOutcome {
         let Some(source) = kimi::KimiSource::new() else {
             return ProviderRunOutcome::skipped();
         };
-        let mut sweep = SourceSweep::new("kimi", self.codex_discovery);
-        let mut run = match kimi::capture_kimi_sweep(
-            self.facade,
-            &source,
-            self.project_root,
-            self.scope.clone(),
-            Some(self.max_new_bytes),
-            self.cancellation,
-            &mut sweep,
-        )
-        .await
-        {
-            Ok(outcome) => {
-                let mut run = ProviderRunOutcome::bounded(
-                    TranscriptIngestStats::default(),
-                    outcome.bytes_consumed,
-                    outcome.deferred,
-                );
-                if outcome.discovery_failures > 0 {
-                    run.add_failure(TranscriptCatchUpFailure::source_discovery_partial("kimi"));
-                }
-                run
-            }
-            Err(error) => {
-                if let Some(mut cancelled) = cancelled_provider_outcome(&error) {
-                    sweep.report_into(&mut cancelled);
-                    return cancelled;
-                }
-                let mut run = ProviderRunOutcome::failed(
-                    warn_transcript_catch_up_failure(
-                        "kimi",
-                        "observation",
-                        &error,
-                        "project Kimi observation catch-up failed",
-                    ),
-                    0,
-                );
-                if let Err(coverage_error) = persist_host_provider_coverage(
-                    self.facade,
-                    self.scope,
-                    "kimi",
-                    HostProviderCoverage::Unavailable,
-                    1,
-                    None,
-                )
-                .await
-                {
-                    run.add_failure(warn_transcript_catch_up_failure(
-                        "kimi",
-                        "coverage",
-                        &coverage_error,
-                        "project Kimi coverage persistence failed",
-                    ));
-                }
-                run
-            }
-        };
-        sweep.report_into(&mut run);
-        run
+        self.covered_capture().kimi(&source).await
     }
 
     #[tracing::instrument(name = "sessions.ingest.project.pi", level = "trace", skip_all)]
@@ -581,65 +509,7 @@ impl<'a> ProjectProviderRun<'a> {
         let Some(source) = pi::PiSource::new() else {
             return ProviderRunOutcome::skipped();
         };
-        let mut sweep = SourceSweep::new("pi", self.codex_discovery);
-        let mut run = match pi::capture_pi_sweep(
-            self.facade,
-            &source,
-            self.project_root,
-            self.scope.clone(),
-            Some(self.max_new_bytes),
-            self.cancellation,
-            &mut sweep,
-        )
-        .await
-        {
-            Ok(outcome) => {
-                let mut run = ProviderRunOutcome::bounded(
-                    TranscriptIngestStats::default(),
-                    outcome.bytes_consumed,
-                    outcome.deferred,
-                );
-                if outcome.discovery_failures > 0 {
-                    run.add_failure(TranscriptCatchUpFailure::source_discovery_partial("pi"));
-                }
-                run
-            }
-            Err(error) => {
-                if let Some(mut cancelled) = cancelled_provider_outcome(&error) {
-                    sweep.report_into(&mut cancelled);
-                    return cancelled;
-                }
-                let mut run = ProviderRunOutcome::failed(
-                    warn_transcript_catch_up_failure(
-                        "pi",
-                        "observation",
-                        &error,
-                        "project Pi observation catch-up failed",
-                    ),
-                    0,
-                );
-                if let Err(coverage_error) = persist_host_provider_coverage(
-                    self.facade,
-                    self.scope,
-                    "pi",
-                    HostProviderCoverage::Unavailable,
-                    1,
-                    None,
-                )
-                .await
-                {
-                    run.add_failure(warn_transcript_catch_up_failure(
-                        "pi",
-                        "coverage",
-                        &coverage_error,
-                        "project Pi coverage persistence failed",
-                    ));
-                }
-                run
-            }
-        };
-        sweep.report_into(&mut run);
-        run
+        self.covered_capture().pi(&source).await
     }
 
     #[tracing::instrument(name = "sessions.ingest.project.opencode", level = "trace", skip_all)]
@@ -647,68 +517,7 @@ impl<'a> ProjectProviderRun<'a> {
         let Some(source) = opencode::OpenCodeSource::new_for_project(self.project_root) else {
             return ProviderRunOutcome::skipped();
         };
-        let mut sweep = SourceSweep::new("opencode", self.codex_discovery);
-        let captured = opencode::capture_opencode_observations_with_sweep(
-            self.facade,
-            &source,
-            self.scope.clone(),
-            Some(self.max_new_bytes),
-            self.cancellation,
-            &mut sweep,
-        )
-        .await;
-        let mut run = match captured {
-            Ok(outcome) => {
-                let mut run = ProviderRunOutcome::bounded(
-                    outcome.stats,
-                    outcome.bytes_consumed,
-                    outcome.deferred_by_byte_cap
-                        || outcome.scan_cancelled
-                        || outcome.scan_input_bound_reached,
-                );
-                if outcome.scan_non_durable_units > 0 || outcome.scan_unavailable_units > 0 {
-                    run.add_failure(TranscriptCatchUpFailure::source_scan_partial(
-                        "opencode",
-                        outcome.scan_unavailable_units > 0,
-                    ));
-                }
-                run
-            }
-            Err(error) => match cancelled_provider_outcome(&error) {
-                Some(cancelled) => cancelled,
-                None => {
-                    let mut run = ProviderRunOutcome::failed(
-                        warn_transcript_catch_up_failure(
-                            "opencode",
-                            "observation",
-                            &error,
-                            "project OpenCode observation catch-up failed",
-                        ),
-                        0,
-                    );
-                    if let Err(coverage_error) = persist_host_provider_coverage(
-                        self.facade,
-                        self.scope,
-                        "opencode",
-                        HostProviderCoverage::Unavailable,
-                        1,
-                        Some(HostCoverageReason::DatabaseUnreadable),
-                    )
-                    .await
-                    {
-                        run.add_failure(warn_transcript_catch_up_failure(
-                            "opencode",
-                            "coverage",
-                            &coverage_error,
-                            "project OpenCode coverage persistence failed",
-                        ));
-                    }
-                    run
-                }
-            },
-        };
-        sweep.report_into(&mut run);
-        run
+        self.covered_capture().opencode(&source).await
     }
 
     #[tracing::instrument(name = "sessions.ingest.project.cline_like", level = "trace", skip_all)]
@@ -795,7 +604,7 @@ impl<'a> ProjectProviderRun<'a> {
     }
 
     #[tracing::instrument(name = "sessions.ingest.project.claude", level = "trace", skip_all)]
-    async fn run_claude(self) -> ProjectProviderRunResult {
+    async fn run_claude(self) -> ProviderRunResult {
         let mut sweep = SourceSweep::new("claude", self.codex_discovery);
         let mut run = match ingest_project_claude_observations(
             self.project_root,
@@ -830,16 +639,16 @@ impl<'a> ProjectProviderRun<'a> {
                         "project Claude coverage persistence failed",
                     ));
                 }
-                ProjectProviderRunResult::claude(outcome, stats.projected_session_ids().clone())
+                ProviderRunResult::claude(outcome, stats.projected_session_ids().clone())
             }
             Err(error) => {
                 if let Some(stats) = error.accumulated_stats() {
-                    ProjectProviderRunResult::claude(
+                    ProviderRunResult::claude(
                         claude_provider_run_outcome(stats, Some(&error), self.max_new_bytes),
                         stats.projected_session_ids().clone(),
                     )
                 } else if let Some(cancelled) = cancelled_claude_provider_outcome(&error) {
-                    ProjectProviderRunResult::provider(cancelled)
+                    ProviderRunResult::provider(cancelled)
                 } else {
                     let failure = claude_catch_up_failure("observation", &error);
                     tracing::warn!(
@@ -847,7 +656,7 @@ impl<'a> ProjectProviderRun<'a> {
                         retryable = failure.retryable,
                         "project Claude observation catch-up failed"
                     );
-                    ProjectProviderRunResult::provider(ProviderRunOutcome::failed(failure, 0))
+                    ProviderRunResult::provider(ProviderRunOutcome::failed(failure, 0))
                 }
             }
         };

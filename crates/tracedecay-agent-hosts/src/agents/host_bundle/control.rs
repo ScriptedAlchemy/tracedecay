@@ -406,3 +406,45 @@ pub(super) fn component_slug(component: HostComponentV1) -> &'static str {
         HostComponentV1::ContextMcp => "context-mcp",
     }
 }
+
+/// Persist the install receipt an earlier release would have recorded for
+/// `artifacts` (relative path, deployed bytes) where lifecycle commands read
+/// it, so tests can model upgrades from a bundle with different contents.
+#[cfg(test)]
+pub(crate) fn write_install_receipt_for_test(
+    lifecycle_root: &Path,
+    host: HostKindV1,
+    component: HostComponentV1,
+    artifacts: &[(&str, &[u8])],
+) {
+    use sha2::{Digest, Sha256};
+
+    let receipt = HostBundleInstallReceiptV1 {
+        schema_version: HOST_BUNDLE_RECEIPT_SCHEMA_VERSION,
+        operation_id: [9; 16],
+        host,
+        component,
+        operation: HostBundleLifecycleOpV1::Install,
+        manifest_digest: [7; 32],
+        artifacts: artifacts
+            .iter()
+            .map(|(relative_path, bytes)| {
+                tracedecay_host_integration::HostBundleReceiptArtifactV1 {
+                    relative_path: (*relative_path).to_owned(),
+                    artifact_digest: Sha256::digest(bytes).into(),
+                    ownership_marker: expected_ownership_marker(host, component),
+                }
+            })
+            .collect(),
+        created_directories: Vec::new(),
+        created_config: Vec::new(),
+    };
+    validate_receipt(&receipt).expect("test receipt is valid");
+    let control = lifecycle_root.join(HOST_BUNDLE_CONTROL_DIR);
+    fs::create_dir_all(&control).expect("create receipt control directory");
+    fs::write(
+        control.join(receipt_file(host, component)),
+        serde_json::to_vec(&receipt).expect("serialize test receipt"),
+    )
+    .expect("write test receipt");
+}

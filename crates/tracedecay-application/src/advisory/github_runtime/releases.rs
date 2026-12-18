@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tracedecay_capture::parse_rfc3339_timestamp;
 use tracedecay_domain::feedback::GitHubReviewRateLimitCheckpointV1;
 use tracedecay_domain::{ManifestDigest, ProjectId, RepositoryId, UserProfileId, UtcMicros};
 use url::Url;
@@ -765,7 +766,7 @@ fn encoded_provider_path(segments: &[&str]) -> Option<String> {
 }
 
 fn parse_provider_time(value: &str) -> Option<UtcMicros> {
-    let seconds = tracedecay_runtime_core::timeutil::parse_rfc3339_timestamp(value)?;
+    let seconds = parse_rfc3339_timestamp(value)?;
     Some(UtcMicros(seconds.checked_mul(1_000_000)?))
 }
 

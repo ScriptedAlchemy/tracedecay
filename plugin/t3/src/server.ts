@@ -1,0 +1,552 @@
+import { summaryReader } from './summaryRead.ts';
+import { memoryPlanner } from './memoryPlan.ts';
+import { backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation } from './backgroundConsumer.ts';
+import { summaryPlanner } from './summaryPlan.ts';
+import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
+import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import {
+  FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
+  type FeatureProjectStorageCommit, type FeatureProjectStoragePage,
+} from '@t3tools/plugin-api/feature-project-storage';
+import {
+  FeatureProjectWorker, FeatureProjectWorkerError,
+} from '@t3tools/plugin-api/feature-project-workers';
+import {
+  FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
+} from '@t3tools/plugin-api/feature-server';
+import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Effect from 'effect/Effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+
+import { codeQuery, codeRepositories } from './codeQuery.ts';
+import { codeLineage } from './lineage/host.ts';
+import { delegationDiscovery } from './delegation/discover.ts';
+import { expandDelegation } from './delegation/expand.ts';
+import { decisionContext } from './context.ts';
+import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
+import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
+import { decisionSearch } from './decisionSearch.ts';
+import { readThread } from './evidence.ts';
+import { ProviderChoice } from './generationModel.ts';
+import { Decision, decisions } from './impact.ts';
+import { issueWork } from './threadWork.ts';
+import { impact, inspectBoat, knowledge } from './impactHost.ts';
+import { fileOrder, toolOrder } from './projection.ts';
+import { collection, worker } from './release.ts';
+import { adoptedDecisions, adoptedSummaries } from './adoption/read.ts';
+import { adoptionCollection } from './adoption/store.ts';
+import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
+import { hostedSummaryHistory } from './lcm/history.ts';
+import { peerActivity, threadActivity } from './peerActivity.ts';
+import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+
+const PREFIX = 'thread/';
+const CHECKPOINT_KEY = 'checkpoint';
+type Change = FeatureProjectStorageCommit['changes'][number];
+const decodeCheckpoint = Schema.decodeUnknownEffect(Checkpoint);
+const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
+const encodeThread = Schema.encodeSync(ThreadSummary);
+const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+const threadDisplayBudget = 48000;
+const maxMembershipReads = 64;
+const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
+
+const isEvidenceError = Schema.is(FeatureEvidenceError);
+const isWorkerError = Schema.is(FeatureProjectWorkerError);
+const isStorageError = Schema.is(FeatureProjectStorageError);
+const rejectedCursor = (error: FeatureEvidenceError) =>
+  error.reason === 'stale' || error.reason === 'invalid-input';
+const transient = (error: unknown) =>
+  (isEvidenceError(error) && ['stale', 'unavailable', 'internal'].includes(error.reason)) ||
+  (isWorkerError(error) && ['unavailable', 'storage'].includes(error.reason)) ||
+  (isStorageError(error) && ['unavailable', 'storage', 'conflict', 'stale'].includes(error.reason));
+
+type Progress = { state: 'updating' | 'retrying' | 'ready'; delay: number };
+const workers = new Map<string, Progress>();
+const projectKey = (scope: { environmentId: string; projectId: string }) =>
+  JSON.stringify([scope.environmentId, scope.projectId]);
+
+function bounded(thread: ThreadSummary) {
+  const actors = [...thread.actors];
+  const operations = [...thread.operations];
+  const requests = [...thread.requests];
+  const gaps = [...thread.gaps];
+  const value = { ...thread, actors, operations, requests, gaps };
+  if (value.deliveries?.length && byteLength(value) > threadDisplayBudget) {
+    delete value.deliveries;
+    gaps.push('Message receipts exceeded the thread display budget.');
+  }
+  if (byteLength(value) > threadDisplayBudget) {
+    gaps.push('Some records exceeded the thread display budget.');
+    const history = actors.flatMap(({ id, files, tools }) => [
+      ...(files ?? []).map(event => ({ id, event })), ...(tools ?? []).map(event => ({ id, event })),
+    ]);
+    const previouslyIncomplete = new Set(actors.filter(actor => actor.historyIncomplete).map(actor => actor.id));
+    const recordedActors = new Set(history.map(row => row.id));
+    const fileCount = history.filter(({ event }) => 'path' in event).length;
+    const toolCount = history.length - fileCount;
+    const fileGap = 'Some file history exceeded the thread display budget.';
+    const toolGap = 'Some tool history exceeded the thread display budget.';
+    if (fileCount) gaps.push(fileGap);
+    if (toolCount) gaps.push(toolGap);
+    if (history.length) actors.splice(0, actors.length, ...actors.map(({ files: _files, tools: _tools, ...actor }) => ({
+      ...actor, ...(recordedActors.has(actor.id) && { historyIncomplete: true as const }),
+    })));
+    const root = actors[0];
+    const work = [...(root?.work ?? [])];
+    if (root?.work) actors[0] = { ...root, work };
+    const priority = new Set([
+      actors[0]?.id, ...requests.map(request => request.implicated?.actorId),
+      ...operations.map(operation => operation.actorId),
+    ]);
+    const keep = (actor: ThreadSummary['actors'][number]) =>
+      priority.has(actor.id) || ['running', 'waiting', 'pending'].includes(actor.status ?? '');
+    const essential = actors.filter(keep);
+    actors.splice(0, actors.length, ...essential, ...actors.filter(actor => !keep(actor)));
+    for (const [list, minimum] of [
+      [actors, essential.length], [work, 0], [operations, 0], [actors, 1], [requests, 0],
+    ] as const) {
+      if (list === work && work.length > 0 && byteLength(value) > threadDisplayBudget)
+        gaps.push('Some linked work exceeded the thread display budget.');
+      while (list.length > minimum && byteLength(value) > threadDisplayBudget)
+        list.length = Math.max(minimum, Math.floor(list.length * 0.8));
+    }
+    if (history.length) {
+      const byActor = new Map(actors.map((actor, index) => [actor.id, index]));
+      const filesByActor = new Map<number, FileObservation[]>();
+      const toolsByActor = new Map<number, ToolObservation[]>();
+      let remaining = threadDisplayBudget - byteLength(value);
+      let filesRetained = 0;
+      let toolsRetained = 0;
+      history.sort(({ event: a }, { event: b }) => 'path' in a && 'path' in b ? fileOrder(b, a) : toolOrder(b, a));
+      const latestFile = history.find(({ id, event }) => byActor.has(id) && 'path' in event);
+      const latestTool = history.find(({ id, event }) => byActor.has(id) && !('path' in event));
+      const first = [latestFile, latestTool].filter(entry => entry !== undefined);
+      for (const { id, event } of [...first, ...history.filter(entry => entry !== latestFile && entry !== latestTool)]) {
+        const index = byActor.get(id);
+        if (index === undefined) continue;
+        if ('path' in event) {
+          const files = filesByActor.get(index);
+          const bytes = files ? 1 + byteLength(event) : byteLength({ files: [event] }) - 1;
+          if (bytes > remaining) continue;
+          remaining -= bytes;
+          filesRetained++;
+          if (files) files.push(event);
+          else filesByActor.set(index, [event]);
+        } else {
+          const tools = toolsByActor.get(index);
+          const bytes = tools ? 1 + byteLength(event) : byteLength({ tools: [event] }) - 1;
+          if (bytes > remaining) continue;
+          remaining -= bytes;
+          toolsRetained++;
+          if (tools) tools.push(event);
+          else toolsByActor.set(index, [event]);
+        }
+      }
+      for (const [index, files] of filesByActor) actors[index] = { ...actors[index]!, files: files.reverse() };
+      for (const [index, tools] of toolsByActor) actors[index] = { ...actors[index]!, tools: tools.reverse() };
+      for (const [index, actor] of actors.entries()) {
+        if (previouslyIncomplete.has(actor.id)) continue;
+        const held = [...(actor.files ?? []).filter(file => file.kind === 'file_change'), ...(actor.tools ?? [])];
+        const key = (event: FileObservation | ToolObservation) => JSON.stringify([event.id, 'path' in event ? event.path : null]);
+        const keys = new Set(held.map(key));
+        const times = held.map(event => Date.parse(event.at));
+        const first = Math.min(...times), last = Math.max(...times);
+        const hole = history.some(({ id, event }) => id === actor.id &&
+          (!('path' in event) || event.kind === 'file_change') && !keys.has(key(event)) &&
+          Date.parse(event.at) >= first && Date.parse(event.at) <= last);
+        // A clean retained prefix/suffix still supports adjacent journeys. A
+        // skipped event inside that window makes their ordering unknown.
+        if (!hole) {
+          const { historyIncomplete: _incomplete, ...complete } = actor;
+          actors[index] = complete;
+        }
+      }
+      if (fileCount && filesRetained === fileCount) gaps.splice(gaps.indexOf(fileGap), 1);
+      if (toolCount && toolsRetained === toolCount) gaps.splice(gaps.indexOf(toolGap), 1);
+    }
+  }
+  return encodeThread(value);
+}
+
+const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
+  const context = yield* FeatureProjectWorker;
+  const evidence = yield* FeatureProjectEvidence;
+  const storage = yield* FeatureProjectStorage;
+  const writer = yield* FeatureProjectStorageWriter;
+  const initial = yield* storage.read(collection.localId, CHECKPOINT_KEY);
+  const checkpoint = initial.record && (yield* decodeCheckpoint(initial.record.value));
+  const cache = context.cache.revision;
+  const saved = checkpoint?.cache === cache ? checkpoint : undefined;
+  let cursor = saved?.cursor ?? null;
+  let watermark = saved?.watermark;
+  let lastReplayGap = saved?.lastReplayGap;
+  let revision = initial.revision;
+  const publish = Effect.fn('TraceDecay.publish')(function* (
+    checkpoint: Change, updates: Change[], reset: boolean,
+  ) {
+    const committed = yield* writer.commit(collection.localId, {
+      mutationId: `${context.generation}.${revision}`, expectedRevision: revision,
+      changes: reset ? [{ type: 'clear' }, checkpoint, ...updates] : [checkpoint, ...updates],
+    });
+    revision = committed.revision;
+  });
+  const checkpointChange = (cursor: string | null) => ({
+    type: 'put', key: CHECKPOINT_KEY, value: {
+      type: 'checkpoint', cache, cursor,
+      ...(watermark !== undefined && { watermark }),
+      ...(lastReplayGap && { lastReplayGap }),
+    },
+  }) as const;
+  const readWindow = Effect.fn('TraceDecay.readWindow')(function* (start: string | null) {
+    const members = new Map<ThreadId, 'present' | 'removed'>();
+    const visited = new Set<string>();
+    let next = start;
+    while (true) {
+      const page = yield* evidence.readChanges({ limit: 100, ...(next ? { cursor: next } : {}) });
+      for (const change of page.items) {
+        if (change.threadId !== null) members.set(change.threadId, change.membership);
+      }
+      if (members.size || page.completeness === 'resync-required') progress.state = 'updating';
+      if (page.completeness !== 'more') return { page, members };
+      if (!page.cursor || page.cursor === start || visited.has(page.cursor))
+        return yield* new FeatureEvidenceError({ reason: 'stale' });
+      visited.add(page.cursor);
+      next = page.cursor;
+    }
+  });
+
+  while (true) {
+    const { page, members } = yield* readWindow(cursor).pipe(
+      Effect.catchIf(error => cursor !== null && rejectedCursor(error), () => readWindow(null)),
+    );
+    const rebuild = page.completeness === 'resync-required';
+    if (rebuild) {
+      members.clear();
+      let batch = yield* context.worktrees({ limit: 64 });
+      while (true) {
+        for (const row of batch.items) if (!row.archived) members.set(row.threadId, 'present');
+        if (batch.complete) break;
+        batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
+      }
+    }
+    // An empty window can advance past other projects' events. Persist that
+    // progress so a restart does not replay the window or hit a pruned cursor.
+    if (rebuild || members.size > 0 || cursor !== page.cursor) {
+      let changes: Change[] = [];
+      let reset = rebuild;
+      let bytes = 0;
+      for (const [id, membership] of members) {
+        const key = PREFIX + id;
+        let change: Change = { type: 'delete', key };
+        if (membership === 'present') {
+          const source = yield* evidence.thread(id).pipe(
+            Effect.flatMap((thread) => readThread(thread, id, context.project)),
+            Effect.result,
+          );
+          if (Result.isSuccess(source)) {
+            change = { type: 'put', key, value: bounded(source.success) };
+          } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
+            return yield* source.failure;
+          }
+        }
+        const size = byteLength(change);
+        if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
+          yield* publish(checkpointChange(null), changes, reset);
+          reset = false;
+          changes = [];
+          bytes = 0;
+        }
+        changes.push(change);
+        bytes += size;
+      }
+      // Incomplete batches retain the last published boundary. A snapshot
+      // recovers current membership but cannot replay the intervening events.
+      if (watermark !== undefined) {
+        if (page.watermark < watermark) lastReplayGap = undefined;
+        else if (rebuild && page.watermark > watermark)
+          lastReplayGap = { afterSequence: watermark, throughSequence: page.watermark };
+      }
+      watermark = page.watermark;
+      yield* publish(checkpointChange(page.cursor), changes, reset);
+    }
+    cursor = page.cursor;
+    progress.state = 'ready';
+    const woke = yield* evidence.awaitChange(cursor).pipe(Effect.result);
+    if (Result.isFailure(woke)) {
+      if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
+      cursor = null;
+      progress.state = 'retrying';
+      yield* Effect.sleep('100 millis');
+    } else {
+      progress.delay = 100;
+    }
+  }
+});
+
+// A durable checkpoint can be behind on restart. Only the current worker can attest to catch-up.
+export const synchronize = Effect.gen(function* () {
+  const key = projectKey((yield* FeatureProjectWorker).project);
+  const progress: Progress = { state: 'updating', delay: 100 };
+  const run = Effect.gen(function* () {
+    while (true) {
+      const result = yield* follow(progress).pipe(Effect.result);
+      if (Result.isSuccess(result)) return;
+      if (!transient(result.failure)) return yield* Effect.fail(result.failure);
+      progress.state = 'retrying';
+      yield* Effect.sleep(progress.delay);
+      progress.delay = Math.min(5000, progress.delay * 2);
+    }
+  });
+  workers.set(key, progress);
+  yield* run.pipe(Effect.ensuring(Effect.sync(() => {
+    if (workers.get(key) === progress) workers.delete(key);
+  })));
+});
+
+const countProjectActors = Effect.fn('TraceDecay.countProjectActors')(function* (revision: number) {
+  const storage = yield* FeatureProjectStorage;
+  const ids = new Set<string>();
+  let cursor: FeatureProjectStoragePage['nextCursor'];
+  let remaining = 4 * 1024 * 1024;
+  for (let pages = 0; pages < 64; pages++) {
+    const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
+      prefix: PREFIX, limit: 32, ...(cursor && { cursor }),
+    });
+    if (page.revision !== revision) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+    for (const entry of page.records) {
+      remaining -= byteLength(entry.value);
+      if (remaining < 0) return undefined;
+      const thread = yield* decodeThread(entry.value).pipe(
+        Effect.mapError(() => new FeatureProjectStorageError({ reason: 'invalid-record' })));
+      if (entry.key !== PREFIX + thread.threadId || thread.gaps.some(gap => !gap.startsWith('Message receipts')))
+        return undefined;
+      // Each thread-backed delegate is counted by its own project row.
+      for (const actor of thread.actors) if (actor.childThreadId === undefined) ids.add(actor.id);
+    }
+    if (page.complete) return ids.size;
+    if (!page.nextCursor || page.nextCursor.afterKey === cursor?.afterKey) return undefined;
+    cursor = page.nextCursor;
+  }
+  return undefined;
+});
+
+const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* (input) {
+  const storage = yield* FeatureProjectStorage;
+  const { scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'project') return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
+  const key = projectKey(scope);
+  const progress = workers.get(key);
+  const { revision, record } = yield* storage.read(collection.localId, CHECKPOINT_KEY);
+  const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
+  const checkpoint = record && (yield* decodeCheckpoint(record.value).pipe(Effect.mapError(invalid)));
+  if (progress?.state === 'retrying' || (checkpoint && !checkpoint.cursor))
+    return { revision, state: 'retrying' as const, threads: [], next: null };
+  if (checkpoint && !progress) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
+  if (!progress || workers.get(key) !== progress || progress.state !== 'ready' || !checkpoint?.cursor)
+    return { revision, state: 'updating' as const, threads: [], next: null };
+  if (input.knownRevision === revision && !input.cursor)
+    return { revision, state: 'unchanged' as const, threads: [], next: null };
+  const page = yield* storage.list(collection.localId, {
+    prefix: PREFIX, limit: 32, ...(input.cursor ? { cursor: input.cursor } : {}),
+  });
+  if (workers.get(key) !== progress || progress.state !== 'ready' || revision !== page.revision)
+    return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+  const threads: ThreadSummary[] = [];
+  let references = new Set<string>();
+  let next = page.nextCursor ?? null;
+  let bytes = 0;
+  for (const entry of page.records) {
+    bytes += byteLength(entry.value);
+    const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
+    if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
+    const candidates = new Set(references);
+    // Check live operations before historical actors if one row exceeds the read budget.
+    for (const row of [...thread.operations, ...thread.actors]) {
+      if (row.childThreadId !== undefined) candidates.add(row.childThreadId);
+    }
+    for (const { senderThreadId, recipientThreadId } of thread.deliveries ?? []) {
+      if (recipientThreadId === thread.threadId && senderThreadId !== thread.threadId)
+        candidates.add(senderThreadId);
+    }
+    if (bytes > 56000 || (threads.length > 0 && candidates.size > maxMembershipReads)) {
+      const last = threads.at(-1);
+      if (!last) return yield* invalid();
+      const afterKey = PREFIX + last.threadId;
+      next = { pluginId: identity.pluginId, collectionId: collection.localId, environmentId: scope.environmentId,
+        projectId: scope.projectId, revision, afterKey, prefix: PREFIX };
+      break;
+    }
+    references = candidates;
+    threads.push(thread);
+  }
+  const actorCount = input.countActors && next ? yield* countProjectActors(revision) : undefined;
+  const members = new Set(threads.map(thread => thread.threadId));
+  const absent = new Set<string>();
+  let remaining = maxMembershipReads;
+  for (const id of references) {
+    if (members.has(id) || !id || !isStorageKey(PREFIX + id)) continue;
+    if (remaining-- === 0) break;
+    const member = yield* storage.read(collection.localId, PREFIX + id);
+    if (member.revision !== revision)
+      return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+    if (!member.record) {
+      absent.add(id);
+      continue;
+    }
+    const owner = yield* decodeThread(member.record.value).pipe(Effect.mapError(invalid));
+    if (owner.threadId !== id) return yield* invalid();
+    members.add(id);
+  }
+  if (workers.get(key) !== progress || progress.state !== 'ready')
+    return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+  const visible = threads.map(thread => {
+    // A child may have left the project or exceeded the display budget.
+    // Keep the request's owning thread even when its actor is no longer visible.
+    const gaps = [...thread.gaps];
+    const present = (row: { childThreadId?: string }) =>
+      row.childThreadId === undefined || members.has(row.childThreadId);
+    const actors = thread.actors.filter(present);
+    const actorIds = new Set(actors.map(actor => actor.id));
+    const operations = thread.operations.filter(op => present(op) && (op.actorId === null || actorIds.has(op.actorId)));
+    if ([...thread.actors, ...thread.operations].some(row =>
+      row.childThreadId !== undefined && !present(row) && !absent.has(row.childThreadId)))
+      gaps.push('Delegations without verified project membership were omitted.');
+    const requests = thread.requests.map(row => row.implicated && !actorIds.has(row.implicated.actorId)
+      ? { ...row, implicated: null } : row);
+    const deliveries = thread.deliveries?.filter(row => row.recipientThreadId === thread.threadId &&
+      row.senderThreadId !== thread.threadId && members.has(row.senderThreadId));
+    if (deliveries?.length !== thread.deliveries?.length)
+      gaps.push('Message receipts outside the project were omitted.');
+    return { ...thread, actors, operations, requests, gaps, ...(deliveries && { deliveries }) };
+  });
+  return {
+    revision, state: 'ready' as const, threads: visible, next,
+    ...(checkpoint.lastReplayGap && { lastReplayGap: checkpoint.lastReplayGap }),
+    ...(actorCount !== undefined && { actorCount }),
+  };
+}));
+
+const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orchard')(function* () {
+  const { readOpenIssues } = yield* FeatureServiceInvocation;
+  if (!readOpenIssues) return yield* new FeatureEvidenceError({ reason: 'unavailable' });
+  const page = yield* readOpenIssues.pipe(Effect.mapError(() => new FeatureEvidenceError({ reason: 'unavailable' })));
+  return {
+    observedAt: page.observedAt, partial: page.partial,
+    issues: page.issues.map(issue => ({ ...issueWork(issue), stateName: issue.stateName })),
+  };
+}));
+
+const decodeSurvey = Schema.decodeUnknownEffect(Survey);
+const unavailableMap = () => new FeatureProjectStorageError({ reason: 'unavailable' });
+type ProjectInvocation = typeof FeatureServiceInvocation.Service & {
+  readonly readProjectRepositories?: Effect.Effect<typeof projectRepositories.output.Type.repositories, FeatureServiceError>;
+  readonly queryProjectRepository?: (
+    workerId: string, resourceId: string, input: typeof PluginOperationJson.Type, repositoryId: string,
+  ) => Effect.Effect<typeof PluginOperationJson.Type, FeatureServiceError>;
+};
+
+function projectSelection({ scope, readProjectRepositories, queryProjectRepository }: ProjectInvocation) {
+  if (scope.type === 'project' && Effect.isEffect(readProjectRepositories) && typeof queryProjectRepository === 'function')
+    return { readProjectRepositories, queryProjectRepository };
+}
+
+const listProjectRepositories = implementFeatureOperation(projectRepositories, Effect.fn('TraceDecay.projectRepositories')(function* () {
+  const selection = projectSelection(yield* FeatureServiceInvocation);
+  if (!selection) return yield* unavailableMap();
+  const rows = yield* selection.readProjectRepositories.pipe(Effect.mapError(unavailableMap));
+  return {
+    repositories: rows.map(({ id, name }) => ({
+      id, name: /[/\\]/.test(name) ? 'Repository' : name.slice(0, 96).replace(/[\u0000-\u001f\ud800-\udfff]/gu, ' '),
+    })),
+  };
+}));
+
+function queryProjectEngine(invocation: ProjectInvocation, repository: string | undefined, input: typeof PluginOperationJson.Type) {
+  if (invocation.scope.type !== 'project') return Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
+  const query = repository === undefined
+    ? invocation.queryProjectRoot?.('project', 'engine', input)
+    : projectSelection(invocation)?.queryProjectRepository('project', 'engine', input, repository);
+  return query ?? Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
+}
+
+const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDecay.projectMap')(function* ({ repository, ...input }) {
+  const invocation = yield* FeatureServiceInvocation;
+  return yield* queryProjectEngine(invocation, repository, { survey: { ...input, environmentId: invocation.scope.environmentId } })
+    .pipe(Effect.flatMap(decodeSurvey), Effect.filterOrFail(survey => repository === undefined || !survey.source),
+      Effect.mapError(unavailableMap));
+}));
+// T3 resolves a repository ID it registered for this thread and rechecks it when the worker
+// returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.
+const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* ({ repository, ...input }) {
+  const { queryProjectWorker, scope } = yield* FeatureInvocation;
+  if (!queryProjectWorker) return yield* unavailableMap();
+  return yield* queryProjectWorker('project', 'engine', { survey: { ...input, environmentId: scope.environmentId } }, repository)
+    .pipe(Effect.flatMap(decodeSurvey),
+      // A registered repository has Git history. A folder page means the checkout is gone.
+      Effect.filterOrFail(survey => repository === undefined || !survey.source),
+      Effect.mapError(unavailableMap));
+}));
+
+const decodeGraph = Schema.decodeUnknownEffect(RepositoryGraph);
+function unavailableGraph(input: { readonly checkoutId: string; readonly head: string | null }): typeof RepositoryGraph.Type {
+  return { checkoutId: input.checkoutId, head: input.head, generation: null, observedAt: Date.now(),
+    state: 'unavailable', nodes: [], edges: [], coverage: {
+      filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: false,
+      limitations: ['TraceDecay graph evidence is unavailable for this checkout.'],
+    } };
+}
+const projectWorldGraph = implementFeatureOperation(projectGraph, Effect.fn('TraceDecay.projectWorldGraph')(function* ({ repository, ...input }) {
+  const invocation = yield* FeatureServiceInvocation;
+  return yield* queryProjectEngine(invocation, repository, { worldGraph: { ...input, environmentId: invocation.scope.environmentId } })
+    .pipe(Effect.flatMap(decodeGraph), Effect.map(graph => graph.checkoutId === input.checkoutId && graph.head === input.head
+      ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
+}));
+const checkoutWorldGraph = implementFeatureOperation(threadGraph, Effect.fn('TraceDecay.checkoutWorldGraph')(function* ({ repository, ...input }) {
+  const { queryProjectWorker, scope } = yield* FeatureInvocation;
+  if (!queryProjectWorker) return unavailableGraph(input);
+  return yield* queryProjectWorker('project', 'engine', { worldGraph: { ...input, environmentId: scope.environmentId } }, repository)
+    .pipe(Effect.flatMap(decodeGraph), Effect.map(graph => graph.checkoutId === input.checkoutId && graph.head === input.head
+      ? graph : unavailableGraph(input)), Effect.orElseSucceed(() => unavailableGraph(input)));
+}));
+
+const decodePlaces = Schema.decodeUnknownEffect(Places);
+const unavailablePlaces = () => ({ state: 'unavailable' } as const);
+function scopedPlaces(input: { checkoutId: string; head: string | null }) {
+  return (result: typeof Places.Type) => 'checkoutId' in result &&
+    (result.checkoutId !== input.checkoutId || result.head !== input.head) ? unavailablePlaces() : result;
+}
+const projectDirectory = implementFeatureOperation(projectPlaces, Effect.fn('TraceDecay.projectPlaces')(function* ({ repository, ...input }) {
+  const invocation = yield* FeatureServiceInvocation;
+  return yield* queryProjectEngine(invocation, repository, { worldPlaces: { ...input, environmentId: invocation.scope.environmentId } })
+    .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
+}));
+const checkoutDirectory = implementFeatureOperation(threadPlaces, Effect.fn('TraceDecay.checkoutPlaces')(function* ({ repository, ...input }) {
+  const { queryProjectWorker, scope } = yield* FeatureInvocation;
+  if (!queryProjectWorker) return unavailablePlaces();
+  return yield* queryProjectWorker('project', 'engine', { worldPlaces: { ...input, environmentId: scope.environmentId } }, repository)
+    .pipe(Effect.flatMap(decodePlaces), Effect.map(scopedPlaces(input)), Effect.orElseSucceed(unavailablePlaces));
+}));
+
+const modelChoices = implementFeatureOperation(generationModels, Effect.fn('TraceDecay.modelChoices')(function* () {
+  const { generationModels } = yield* FeatureInvocation;
+  // One unsupported model ID must not hide other usable choices.
+  return generationModels ? (yield* generationModels).filter(Schema.is(ProviderChoice)) : [];
+}));
+
+export const featurePlugin = {
+  ...identity, target: 'node',
+  providedServices: [summaryPlanner, summaryReader, memoryPlanner, backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation],
+  domains: [knowledge, hostedSummary, decisionCuration, decisionReview], contexts: [decisionContext],
+  projectStorage: [
+    { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
+    { declaration: decisions, schema: Decision, migrations: [] },
+    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage,
+  ],
+  projectWorkers: [{ declaration: worker, run: synchronize }],
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
+    codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
+    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
+} satisfies ServerFeaturePlugin;

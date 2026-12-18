@@ -1,0 +1,181 @@
+import { Group, Scene } from 'three';
+import { expect, it } from 'vitest';
+import { coastalResidents } from './coastalResidents.ts';
+import { journeys } from './journeys.ts';
+import { dispose, group, v } from './models.ts';
+import type { Resident } from './residents.ts';
+import { walkCharacters } from './walkCharacters.ts';
+import { springTraveller } from './springCast.ts';
+import { residentStatus, walkPeople } from './walkPeople.ts';
+
+function row(id: string, threadId?: string, requests = 0): Resident {
+  return {
+    actor: {
+      id, ...(threadId && { threadId }), name: id, provider: 'test', link: 'root', parentId: null,
+      status: null, startedAt: null, endedAt: null,
+    },
+    place: 0, active: [], requests,
+  };
+}
+
+it('leaves every position empty without an owning thread, even for active or waiting nodes', () => {
+  const missing = row('detached', undefined, 1);
+  expect(walkPeople(undefined, [], [])).toEqual([]);
+  expect(walkPeople(missing, [missing], [missing])).toEqual([]);
+});
+
+it('assigns one role per thread and keeps the workshop tied to its own evidence', () => {
+  const lead = row('lead', 't-1');
+  const a = row('anne', 't-2');
+  const b = row('bee', 't-3');
+  const request = row('review', 't-4', 2);
+  const roster = walkPeople(lead, [b, lead, a], [a, b, lead, row('other', 't-5'), request]);
+  expect(roster.map(({ role, threadId }) => [role, threadId])).toEqual([
+    ['traveller', 't-1'], ['fox', 't-2'], ['rabbit', 't-3'], ['gate', 't-4'],
+  ]);
+  expect(walkPeople(lead, [a, b], [request])).toEqual(roster);
+  expect(walkPeople(lead, [row('alias', 't-1')], [lead])).toHaveLength(1);
+  expect(walkPeople(undefined, [], [b]).map(p => p.role)).toEqual(['gate']);
+});
+
+it('prioritizes live evidence at the gate and leaves missing status unknown', () => {
+  const base = row('friend', 't');
+  const withStatus = (status: string) => ({ ...base, actor: { ...base.actor, id: status, threadId: status, status } });
+  const running = withStatus('running');
+  const failed = withStatus('failed');
+  const waiting = withStatus('waiting');
+  const pending = { ...failed, requests: 1 };
+  expect([base, running, failed, waiting, withStatus('completed'), withStatus('idle'), pending].map(residentStatus))
+    .toEqual(['unknown', 'active', 'failed', 'waiting', 'complete', 'idle', 'request']);
+  expect(walkPeople(undefined, [failed, running], [running, failed]).map(p => [p.actorId, p.role]))
+    .toEqual([['running', 'fox'], ['failed', 'gate']]);
+  expect(walkPeople(undefined, [running, pending], [pending]).filter(p => p.actorId === 'failed'))
+    .toEqual([expect.objectContaining({ role: 'gate', status: 'request' })]);
+});
+
+it('moves the same resident from the market to a verified gate, replacing stale props in place', () => {
+  const scene = new Scene();
+  const stall = group(scene);
+  const cast = walkCharacters(scene, springTraveller(group(scene)), .32, stall);
+  const helper = row('helper', 'thread');
+  const active = { ...helper, actor: { ...helper.actor, status: 'running' } };
+  const failed = { ...helper, actor: { ...helper.actor, status: 'failed' } };
+  cast.update(walkPeople(undefined, [helper], []));
+  const figure = stall.children[0]!;
+  const visible = (name: string) => figure.getObjectByName(name)!.visible;
+  expect(visible('task')).toBe(false);
+  cast.update(walkPeople(undefined, [active], [active]));
+  expect(stall.children).toHaveLength(0);
+  expect(cast.gate).toBe(figure);
+  expect(visible('task')).toBe(true);
+  cast.update(walkPeople(undefined, [], [failed]));
+  expect(visible('task')).toBe(false);
+  expect(visible('failed')).toBe(true);
+  cast.update(walkPeople(undefined, [], [{ ...failed, requests: 2 }]));
+  expect(cast.gate).toBe(figure);
+  expect(visible('failed')).toBe(false);
+  expect(visible('signal')).toBe(true);
+  cast.showLive(false);
+  expect(cast.positions.size).toBe(0);
+  expect(figure.visible).toBe(false);
+  cast.showLive(true);
+  expect([...cast.positions.keys()]).toEqual(['helper']);
+  cast.update([]);
+  expect(figure.parent).toBeNull();
+  dispose(scene);
+});
+
+it('shares bodies between the map and street without merging identical thread names across checkouts', () => {
+  const parent = new Group();
+  const residents = coastalResidents(parent);
+  const lead = row('lead', 'same');
+  const alias = row('alias', 'same', 1);
+  const other = { ...lead, actor: { ...lead.actor, id: 'other', checkout: { id: 'worktree', branch: 'main', name: 'Other' } } };
+  const missing = row('unowned', undefined, 2);
+  const rows = [lead, alias, other, missing];
+  const positions = new Map(rows.map(({ actor }, i) => [actor.id, v(i * 10, 0, 0)]));
+  const gates = new Map([...positions].map(([id, at]) => [id, { at, facing: 0 }]));
+  const bodies = () => {
+    const ids: string[] = [];
+    parent.traverse(part => { if (part.userData.threadId) ids.push(part.userData.actorId); });
+    return ids;
+  };
+  expect(walkPeople(lead, [other, alias], []).map(p => p.actorId)).toEqual(['lead', 'other']);
+  residents.update(rows, positions, null, false, true);
+  residents.draw(rows, gates, new Map(), null, new Set(), 0, true);
+  expect(bodies()).toEqual(['alias', 'other']);
+  expect(parent.getObjectByName('signal')?.visible).toBe(true);
+  // The lead is walking and outside the streamed crop. Its aliased home
+  // must still suppress its body while the other worktree keeps its own.
+  residents.draw([alias, other], gates, new Map([['lead', v()]]), null, new Set(), 0, true);
+  expect(bodies()).toEqual(['other']);
+  residents.update([], new Map(), null, false, true);
+  residents.draw([], new Map(), new Map(), null, new Set(), 0, true);
+  expect(bodies()).toEqual([]);
+  dispose(parent);
+});
+
+it('removes character meshes when evidence disappears and changes the owner on replacement', () => {
+  const scene = new Scene();
+  const stall = new Group();
+  scene.add(stall);
+  const player = springTraveller(group(scene));
+  const cast = walkCharacters(scene, player, 1, stall);
+  const a = row('a', 't-a');
+  const b = row('b', 't-b');
+  const c = row('c', 't-c');
+  cast.update(walkPeople(a, [b], [c]));
+  expect(player.actor.userData.threadId).toBe('t-a');
+  expect(stall.children.map(o => o.userData.threadId)).toEqual(['t-b']);
+  expect(cast.gate?.userData.threadId).toBe('t-c');
+  cast.update(walkPeople(undefined, [c], []));
+  expect(stall.children.map(o => o.userData.threadId)).toEqual(['t-c']);
+  expect(scene.children).toEqual([stall, player.actor.parent]);
+  expect(player.actor.userData).toEqual({});
+  cast.update([]);
+  expect(stall.children).toHaveLength(0);
+  dispose(scene);
+});
+
+it('keeps one operator rig through activity changes and clears its identity when its thread leaves', () => {
+  const scene = new Scene();
+  const visitor = springTraveller(group(scene));
+  const cast = walkCharacters(scene, visitor, 0.55);
+  const lead = row('lead', 'a');
+  cast.update(walkPeople(lead, [lead], [lead], 'focused'));
+  const player = visitor.actor;
+  expect(player.getObjectByName('operator')).toBeDefined();
+  expect(player.userData.threadId).toBe('a');
+  expect(cast.update(walkPeople(lead, [], [], 'repository'))).toBe(true);
+  expect(scene.getObjectByName('actor')).toBe(player);
+  expect(player.getObjectByName('foldout-map')?.visible).toBe(true);
+  expect(cast.update(walkPeople(lead, [], [], 'repository'))).toBe(false);
+  expect(scene.children).toEqual([player.parent]);
+  cast.update(walkPeople(undefined, [], [], 'focused'));
+  expect(scene.getObjectByName('actor')).toBe(player);
+  expect(player.userData).toEqual({});
+  expect(player.getObjectByName('foldout-map')!.visible).toBe(false);
+  dispose(scene);
+});
+
+it('renders an ordinary flower when an issue loses its sole verified gardener', () => {
+  const scene = new Scene();
+  const port = journeys(scene);
+  const item = { kind: 'issue' as const, id: 'issue', key: '#1', scope: 'project', title: 'Garden' };
+  const gardener = row('a', 'thread-a').actor;
+  function garden(residents: typeof gardener[]) {
+    const work = new Map([[item.id, { item, residents }]]);
+    const homes = new Map(residents.map(actor => [actor.id, v()]));
+    return port.update(work, null, null, homes, [v()], 0, true).get(item.id)!.root;
+  }
+  const linked = garden([gardener]);
+  expect(linked.getObjectByName('garden-spirit')).toBeDefined();
+  expect(linked.userData.threadId).toBe('thread-a');
+  for (const owners of [[row('a').actor], [gardener, row('b', 'thread-b').actor], []]) {
+    const flower = garden(owners);
+    expect(flower.getObjectByName('blossom')).toBeDefined();
+    expect(flower.getObjectByName('garden-spirit')).toBeUndefined();
+    expect(flower.userData.threadId).toBeUndefined();
+  }
+  dispose(scene);
+});

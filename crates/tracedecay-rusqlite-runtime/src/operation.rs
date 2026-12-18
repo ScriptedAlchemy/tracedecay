@@ -90,6 +90,7 @@ pub enum StorageOperationError {
         actual: Box<Option<ObservationSourceCursorV1>>,
     },
     ObservationCursorAdvanceCollision,
+    SanitizationReceiptCollision,
     CursorAdvanceLedgerDisagreement {
         disagreement: Box<CursorAdvanceLedgerDisagreementV1>,
     },
@@ -106,6 +107,8 @@ impl fmt::Display for StorageOperationError {
             ),
             Self::ObservationCursorAdvanceCollision => formatter
                 .write_str("observation cursor advance receipt collided with different contents"),
+            Self::SanitizationReceiptCollision => formatter
+                .write_str("sanitization receipt identifier collided with different contents"),
             Self::CursorAdvanceLedgerDisagreement { .. } => formatter
                 .write_str("observation cursor-advance ledger disagrees with immutable coverage"),
         }
@@ -119,6 +122,7 @@ impl Error for StorageOperationError {
             Self::Native(error) => Some(error),
             Self::ObservationSourceCursorConflict { .. }
             | Self::ObservationCursorAdvanceCollision
+            | Self::SanitizationReceiptCollision
             | Self::CursorAdvanceLedgerDisagreement { .. } => None,
         }
     }

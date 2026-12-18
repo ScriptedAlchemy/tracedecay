@@ -9,6 +9,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 usage() {
   cat >&2 <<'EOF'
 Usage: scripts/tool-sweep.sh [--bin PATH] [--out DIR]
+                             [--dashboard-package PATH]
                              [--whole-run-deadline-ms MILLIS]
 
 Exercises every tool, resource, and prompt negotiated from the supplied
@@ -17,10 +18,14 @@ one cancellable deadline and always writes consolidated JSON/JUnit artifacts.
 Available mutations run only in fresh, hermetic fixtures through a registered
 real producer/consumer/rollback journey. A mutation without such a journey is
 reported as failed rather than skipped.
+
+The dashboard journey copies the workspace dashboard package into its isolated
+profile. Defaults to bazel-bin/dashboard/workspace-package.
 EOF
 }
 
 BIN="${TRACEDECAY_BIN:-$REPO_ROOT/bazel-bin/crates/tracedecay-cli/tracedecay}"
+DASHBOARD_PACKAGE="$REPO_ROOT/bazel-bin/dashboard/workspace-package"
 OUT=""
 WHOLE_RUN_DEADLINE_MS="${TRACEDECAY_SWEEP_WHOLE_RUN_DEADLINE_MS:-1800000}"
 
@@ -34,6 +39,11 @@ while (($# > 0)); do
     --out)
       (($# >= 2)) || { usage; exit 2; }
       OUT="$2"
+      shift 2
+      ;;
+    --dashboard-package)
+      (($# >= 2)) || { usage; exit 2; }
+      DASHBOARD_PACKAGE="$2"
       shift 2
       ;;
     --whole-run-deadline-ms)
@@ -74,6 +84,7 @@ set +e
 python3 "$REPO_ROOT/tests/tool_sweep_suite/orchestrator.py" \
   --repo "$REPO_ROOT" \
   --bin "$BIN" \
+  --dashboard-package "$DASHBOARD_PACKAGE" \
   --out "$OUT" \
   --whole-run-deadline-ms "$WHOLE_RUN_DEADLINE_MS" \
   > >(tee "$OUT/sweep.stdout.log") \

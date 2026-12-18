@@ -44,6 +44,7 @@ mod process_allocator;
 mod product_runtime;
 mod project_cmd;
 mod remote_command;
+mod remote_export;
 mod serve_cmd;
 mod sessions_cmd;
 mod status_cmd;

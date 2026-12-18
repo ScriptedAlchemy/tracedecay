@@ -33,7 +33,7 @@ use tracedecay_contracts::{
 use tracedecay_tool_catalog::BindingId;
 
 pub use assets::{
-    StaticAssetEncoding, StaticDashboardAsset, StaticDashboardAssets, static_dashboard_router,
+    DASHBOARD_PACKAGE_NAME, DashboardAssets, DashboardPackageError, static_dashboard_router,
 };
 pub use http::{
     HttpApplicationControls, HttpApplicationInvocationFuture, HttpApplicationOwnerKind,

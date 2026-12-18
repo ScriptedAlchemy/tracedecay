@@ -24,6 +24,7 @@ use tracedecay_domain::{HostIntegrationIdV1, NativeHostIdentityV1};
 pub(crate) const HOOK_ANALYTICS_FILENAME: &str = "hook_analytics.jsonl";
 
 const HOST_HOOK_TELEMETRY_SCHEMA_VERSION: u32 = 1;
+const STORE_RESET_REQUIRED: &str = "store_reset_required";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -173,15 +174,10 @@ impl HookTimingSpan {
     }
 
     pub(crate) fn note_timed_out(&self, timed_out: bool) {
-        let mut state = self.state();
         if timed_out {
-            state.timed_out = Some(true);
-            merge_disposition(
-                &mut state.disposition,
-                HookDispositionTelemetry::timeout("hook_timeout"),
-            );
-        } else if state.timed_out.is_none() {
-            state.timed_out = Some(false);
+            self.note_disposition(HookDispositionTelemetry::timeout("hook_timeout"));
+        } else {
+            self.state().timed_out.get_or_insert(false);
         }
     }
 
@@ -215,7 +211,11 @@ impl HookTimingSpan {
     }
 
     pub(crate) fn note_disposition(&self, disposition: HookDispositionTelemetry) {
-        merge_disposition(&mut self.state().disposition, disposition);
+        let mut state = self.state();
+        if disposition.class == HookDispositionClass::Timeout {
+            state.timed_out = Some(true);
+        }
+        merge_disposition(&mut state.disposition, disposition);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, HookTimingState> {
@@ -344,20 +344,26 @@ fn merge_disposition(
 
 fn disposition_severity(disposition: &HookDispositionTelemetry) -> u8 {
     match disposition.class {
-        HookDispositionClass::Timeout => 5,
-        HookDispositionClass::Cancellation => 4,
-        HookDispositionClass::Transport => 3,
+        HookDispositionClass::Timeout => 7,
+        HookDispositionClass::Cancellation => 6,
+        HookDispositionClass::Transport => 5,
         HookDispositionClass::Application
-            if disposition.reason_code.is_some()
-                || matches!(
-                    disposition.status,
-                    HostAdmissionStatus::Degraded
-                        | HostAdmissionStatus::Unavailable
-                        | HostAdmissionStatus::Backpressured
-                ) =>
+            if disposition.reason_code.as_deref() == Some(STORE_RESET_REQUIRED) =>
         {
-            2
+            4
         }
+        HookDispositionClass::Application
+            if matches!(
+                disposition.status,
+                HostAdmissionStatus::Degraded
+                    | HostAdmissionStatus::Unavailable
+                    | HostAdmissionStatus::Backpressured
+            ) =>
+        {
+            3
+        }
+        // Native success also carries a reason. A later refusal still wins.
+        HookDispositionClass::Application if disposition.reason_code.is_some() => 2,
         // Typed success outranks provisional Unknown so later Supported wins.
         HookDispositionClass::Application => 1,
         HookDispositionClass::Unknown => 0,
@@ -494,6 +500,21 @@ fn disposition_from_daemon_output(output: &Value) -> Option<HookDispositionTelem
 }
 
 fn disposition_from_daemon_error(error: &TraceDecayError) -> HookDispositionTelemetry {
+    if error.is_store_reset_required()
+        || matches!(
+            error.project_route_typed_detail(),
+            Some(tracedecay_contracts::ApplicationProblemDetailV1::ResetRequired { .. })
+        )
+    {
+        tracing::warn!(
+            "A store refused hook capture. Run `tracedecay doctor` to inspect the required reset."
+        );
+        return HookDispositionTelemetry::from_parts(
+            HostAdmissionStatus::Degraded,
+            Some(false),
+            Some(STORE_RESET_REQUIRED.to_owned()),
+        );
+    }
     if let Some((reason_code, retryable, _)) = error.hook_runtime_context() {
         return HookDispositionTelemetry::from_hook_runtime_error(reason_code, retryable);
     }

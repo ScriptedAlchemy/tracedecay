@@ -460,6 +460,35 @@ impl CatalogHostComponentRegistrationAuthority {
     }
 }
 
+pub(super) fn partition_receipt_owned(
+    profile_root: &Path,
+    home: &Path,
+    host: super::host_bundle::HostKindV1,
+    components: &[super::host_bundle::HostComponentV1],
+    unexpected: Vec<PathBuf>,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), super::host_bundle::HostBundleError> {
+    if unexpected.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let root = super::host_bundle::resolved_host_bundle_lifecycle_root(profile_root);
+    let mut owned = BTreeSet::new();
+    for &component in components {
+        let paths = super::host_bundle::host_component_owned_paths_at(&root, host, component)?;
+        owned.extend(paths.into_iter().map(|relative| home.join(relative)));
+    }
+    Ok(unexpected
+        .into_iter()
+        .partition(|path| owned.contains(path)))
+}
+
+pub(super) fn display_paths(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn current_tracedecay_binary() -> tracedecay_domain::errors::Result<String> {
     std::env::current_exe()
         .map_err(|error| tracedecay_domain::errors::TraceDecayError::Config {
@@ -589,17 +618,32 @@ impl crate::agents::host_bundle::HostComponentSetRegistrationV1
                     self.context.profile.data_dir(),
                 )
                 .map_err(|error| Self::registration_error(component_set.host, error))?;
+            let (retired, foreign) = partition_receipt_owned(
+                self.context.profile.data_dir(),
+                &self.context.home,
+                component_set.host,
+                &components,
+                foreign,
+            )?;
             if !foreign.is_empty() {
-                let paths = foreign
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ");
                 return Err(
                     crate::agents::host_bundle::HostBundleError::OwnershipConflict(format!(
-                        "{paths}: not shipped by any TraceDecay release, but the host would load \
+                        "{}: not shipped by any TraceDecay release, but the host would load \
                          it as part of the TraceDecay plugin; move it out of the plugin \
-                         directory and retry"
+                         directory and retry",
+                        display_paths(&foreign)
+                    )),
+                );
+            }
+            // Only update and repair check the old digest and remove retired files.
+            if !retired.is_empty()
+                && self.operation == crate::agents::host_bundle::HostBundleLifecycleOpV1::Install
+            {
+                return Err(
+                    crate::agents::host_bundle::HostBundleError::OwnershipConflict(format!(
+                        "{}: shipped by an earlier TraceDecay release and no longer part of \
+                         the plugin; run `tracedecay update-plugin` to retire it",
+                        display_paths(&retired)
                     )),
                 );
             }

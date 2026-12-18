@@ -196,6 +196,11 @@ pub fn raw_file_tokens(project_root: &Path, touched_files: &[String]) -> u64 {
 /// Accounts a rendered result's tokens, records the figures on the result, and
 /// appends the footer when the touched files cost anything to read raw.
 pub fn account_tool_result(project_root: Option<&Path>, result: &mut ToolResult) {
+    // Exact-source renderers already qualified the baseline. Restatting the
+    // live checkout would replace that evidence and append a second footer.
+    if result.token_accounting().is_some() {
+        return;
+    }
     let accounting = ToolTokenAccounting {
         raw_file_tokens: project_root
             .map_or(0, |root| raw_file_tokens(root, &result.touched_files)),

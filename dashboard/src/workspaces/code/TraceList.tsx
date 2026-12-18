@@ -104,7 +104,7 @@ function TraceRow({
           title={node.filePath}
         >
           {elideStart(node.filePath, 40)}
-          {node.startLine == null ? '' : `:${node.startLine}`}
+          {node.startLine == null ? '' : `:${node.startLine + 1}`}
         </span>
       ) : null}
     </>
