@@ -107,3 +107,20 @@ test('abandoned claims return to pending unless they were dispatched', async t =
     return yield* queue.observe({ provider: 'codex', sessionId: 'x' }, 0);
   }))), 'invalid-input');
 });
+
+test('queued summaries list by keyset and park only at the expected generation', async t => {
+  const file = scratch(t);
+  await run(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(file);
+    for (const sessionId of ['a', 'b', 'c']) yield* queue.observe({ provider: 'codex', sessionId }, 1);
+    const first = yield* queue.listQueued(0, 2);
+    assert.deepEqual(first.map(item => item.entry.sessionId), ['a', 'b']);
+    const rest = yield* queue.listQueued(first.at(-1).queueId, 2);
+    assert.deepEqual(rest.map(item => item.entry.sessionId), ['c']);
+    const b = first[1].entry;
+    assert.equal((yield* Effect.flip(queue.park(b, b.generation + 1, 'opted-out'))).reason, 'stale');
+    const parked = yield* queue.park(b, b.generation, 'opted-out');
+    assert.deepEqual([parked.state, parked.failureCode], ['unavailable', 'opted-out']);
+    assert.deepEqual((yield* queue.claimDue(0, 8)).map(claim => claim.sessionId), ['a', 'c']);
+  }));
+});

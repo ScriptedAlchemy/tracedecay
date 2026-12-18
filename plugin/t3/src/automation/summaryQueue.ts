@@ -25,6 +25,11 @@ export interface SummaryQueueShape {
   /** Releases an abandoned claim: undispatched work returns to `pending`, dispatched work becomes `uncertain`. */
   readonly releaseAbandoned: (key: SummaryKey, claimId: string) => Effect.Effect<SummaryEntry, AutomationError>;
   readonly nextRetryAtMs: () => Effect.Effect<number | null, AutomationError>;
+  /** `pending` and `retryable` entries after `afterQueueId`, in queue order, with their keyset cursor. */
+  readonly listQueued: (afterQueueId: number, limit: number) => Effect.Effect<
+    readonly { readonly queueId: number; readonly entry: SummaryEntry }[], AutomationError>;
+  /** Parks queued work as `unavailable` with `code` when its generation still matches. */
+  readonly park: (key: SummaryKey, expectedGeneration: number, code: string) => Effect.Effect<SummaryEntry, AutomationError>;
 }
 
 export class SummaryQueue extends Context.Service<SummaryQueue, SummaryQueueShape>()('tracedecay/automation/SummaryQueue') {}
@@ -182,6 +187,19 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     })),
     nextRetryAtMs: () => sql(() => db.prepare(`SELECT MIN(nextAttemptAtMs) AS next FROM summary_queue WHERE state='retryable'`).get())
       .pipe(Effect.map(row => (row?.next as number | null | undefined) ?? null)),
+    listQueued: (afterQueueId, limit) => sql(() => db.prepare(`SELECT queueId, ${columns} FROM summary_queue
+      WHERE state IN ('pending','retryable') AND queueId > ? ORDER BY queueId LIMIT ?`)
+      .all(afterQueueId, Math.max(1, Math.min(limit, 64))))
+      .pipe(Effect.flatMap(rows => Effect.forEach(rows, ({ queueId, ...row }) =>
+        entry(row).pipe(Effect.map(value => ({ queueId: queueId as number, entry: value })))))),
+    park: (key, expectedGeneration, code) => transaction(Effect.gen(function* () {
+      const current = yield* required(key);
+      if (current.generation !== expectedGeneration || (current.state !== 'pending' && current.state !== 'retryable'))
+        return yield* fail('stale');
+      yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', failureCode=?, nextAttemptAtMs=0,
+        generation=generation+1 WHERE provider=? AND sessionId=?`).run(code, key.provider, key.sessionId));
+      return yield* required(key);
+    })),
   };
   return queue;
 });

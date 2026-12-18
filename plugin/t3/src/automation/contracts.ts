@@ -1,4 +1,6 @@
+import * as Context from 'effect/Context';
 import * as Data from 'effect/Data';
+import type * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
 /**
@@ -132,3 +134,64 @@ export type SummaryOutcome =
   | { readonly state: 'retryable'; readonly billing: Billing; readonly code: string; readonly nextAttemptAtMs: number }
   | { readonly state: 'unavailable' | 'permanent'; readonly billing: Billing; readonly code: string }
   | { readonly state: 'uncertain'; readonly code: string };
+
+/** A generation attempt that did not produce content. `sent` records whether the paid provider may have accepted it. */
+export class GenerationFailure extends Data.TaggedError('GenerationFailure')<{
+  readonly code: string;
+  readonly sent: 'no' | 'yes' | 'unknown';
+  readonly retryable: boolean;
+}> {}
+
+/** `unknown` means the target may already hold the new content. */
+export class FileWriteFailure extends Data.TaggedError('FileWriteFailure')<{
+  readonly code: string;
+  readonly phase: 'not-started' | 'unknown';
+}> {}
+
+/** Current operator configuration, read again at every effect boundary. */
+export class AutomationConfig extends Context.Service<AutomationConfig, {
+  readonly settings: Effect.Effect<AutomationSettings, AutomationError>;
+  readonly job: (id: string) => Effect.Effect<FileJob | null, AutomationError>;
+  /** Whether the session's owner still consents to summarization. */
+  readonly summaryConsent: (key: SummaryKey) => Effect.Effect<boolean, AutomationError>;
+}>()('tracedecay/automation/AutomationConfig') {}
+
+/** Produces a file job's content. Generation is billed when `job.paid`. */
+export class ContentGenerator extends Context.Service<ContentGenerator, {
+  readonly generate: (job: FileJob, runId: string) => Effect.Effect<{ readonly text: string; readonly billing: Billing }, GenerationFailure>;
+}>()('tracedecay/automation/ContentGenerator') {}
+
+/** Generates and publishes one claimed summary. Summary generation is always a paid request. */
+export class SummaryGenerator extends Context.Service<SummaryGenerator, {
+  readonly generate: (claim: SummaryClaim) => Effect.Effect<{ readonly billing: Billing }, GenerationFailure>;
+}>()('tracedecay/automation/SummaryGenerator') {}
+
+/** Writes job output confined beneath the automation output directory. */
+export class FileSink extends Context.Service<FileSink, {
+  readonly write: (relative: string, text: string) => Effect.Effect<
+    { readonly targetDigest: string; readonly contentDigest: string }, FileWriteFailure>;
+}>()('tracedecay/automation/FileSink') {}
+
+/** Re-admission of a reserved run immediately before its effect. */
+export type QueuedGateDecision =
+  | { readonly action: 'deliver' }
+  | { readonly action: 'skip'; readonly reason: 'automation-disabled' | 'backend-changed' | 'job-removed' | 'job-disabled' | 'destination-changed' | 'paid-refused' };
+
+export type RetryRequest =
+  | {
+    readonly kind: 'summary'; readonly entry: SummaryEntry | null; readonly expectedGeneration: number;
+    readonly acknowledgeUncertainBilling: boolean; readonly settings: AutomationSettings; readonly consent: boolean;
+  }
+  | {
+    readonly kind: 'job'; readonly job: FileJob | null; readonly records: readonly RunRecord[]; readonly expectedRunId: string | null;
+    readonly acknowledgeUncertainBilling: boolean; readonly settings: AutomationSettings;
+  };
+
+export type RetryRefusal =
+  | 'not-found' | 'in-flight' | 'stale' | 'already-current' | 'automation-disabled' | 'backend-unconfigured'
+  | 'paid-refused' | 'consent-withdrawn' | 'uncertain-unacknowledged' | 'not-retryable';
+
+/** `acknowledge` asks the caller to record acceptance of an uncertain paid outcome before retrying. */
+export type RetryDecision =
+  | { readonly action: 'allow'; readonly acknowledge: boolean }
+  | { readonly action: 'refuse'; readonly reason: RetryRefusal };
