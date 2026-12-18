@@ -7,6 +7,9 @@ import { createRequire } from 'node:module';
 import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import * as Tuple from 'effect/Tuple';
+import { graphInput, maxProgramBytes, placesInput, placeSliceBytes } from './src/core/survey.ts';
 import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { ownCodeEngines, retainedCheckouts } from './src/core/codeEngines.mjs';
 import { runGit } from './src/core/git.mjs';
@@ -1334,28 +1337,11 @@ async function serve() {
   }
 }
 
-function validWorldCheckout(query) {
-  return query !== null && typeof query === 'object' &&
-    typeof query.environmentId === 'string' && query.environmentId.length > 0 && query.environmentId.length <= 2048 &&
-    typeof query.checkoutId === 'string' && /^[a-f0-9]{64}$/.test(query.checkoutId) &&
-    (query.head === null || (typeof query.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(query.head)));
-}
-
+const withEnvironment = Schema.fieldsAssign({ environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) });
+const validWorldGraph = Schema.is(withEnvironment(graphInput));
+const validWorldPlaces = Schema.is(placesInput.mapMembers(Tuple.map(withEnvironment)));
 const stalePlaces = Object.freeze({ state: 'stale' });
-const placeSliceBytes = 42_000;
-const maxProgramBytes = 8 * maxFile;
 const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
-
-function validWorldPlaces(query) {
-  if (!validWorldCheckout(query)) return false;
-  const { offset = 0, search, path, generation, digest } = query;
-  const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-  if (!Number.isSafeInteger(offset) || offset < 0) return false;
-  if (search !== undefined) return typeof search === 'string' && search.length > 0 && search.length <= 128 &&
-    search.trim() === search && !/[\0\r\n]/.test(search) && path === undefined && digest === undefined && generation === undefined;
-  return logicalPath(path) && (digest === undefined || hash(digest)) && offset < maxProgramBytes &&
-    (offset ? hash(generation) && offset % placeSliceBytes === 0 : generation === undefined);
-}
 
 // Compare only the captured bytes to HEAD. Git status/diff against the working
 // tree could execute a checkout's configured clean filters.
@@ -1526,11 +1512,6 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes - 16) result.hits.pop();
   if (offset + result.hits.length < matches.length) result.next = offset + result.hits.length;
   return result;
-}
-
-function validWorldGraph(query) {
-  return validWorldCheckout(query) && (query.reviewUnused === undefined || typeof query.reviewUnused === 'boolean') &&
-    Array.isArray(query.paths) && query.paths.length > 0 && query.paths.length <= 12 && query.paths.every(logicalPath);
 }
 
 function unavailableGraph(query, state = 'unavailable', filesListed = 0) {

@@ -16,13 +16,14 @@ const repositoryEntry = Schema.Struct({
   path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
 });
 const checkoutId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+const head = Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)));
 export const Survey = Schema.Struct({
   source: Schema.optionalKey(Schema.Literal('workspace')),
   directoryRevision: Schema.optionalKey(checkoutId),
-  checkoutId: Schema.String, branch: nullable, head: nullable, baseline: nullable, shallow: Schema.Boolean,
+  checkoutId, branch: nullable, head, baseline: nullable, shallow: Schema.Boolean,
   count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
-    name: nullable, checkoutId: nullable, worktree: nullable, current: Schema.Boolean, prunable: Schema.Boolean,
+    name: nullable, checkoutId: Schema.NullOr(checkoutId), worktree: nullable, current: Schema.Boolean, prunable: Schema.Boolean,
     at: Schema.NullOr(Schema.Int), primary: Schema.Boolean,
     ahead: Schema.NullOr(nonnegative), behind: Schema.NullOr(nonnegative),
   })),
@@ -33,7 +34,6 @@ export const Survey = Schema.Struct({
   })),
 });
 
-const head = Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)));
 export const graphInput = Schema.Struct({
   paths: Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(12)), checkoutId, head,
   reviewUnused: Schema.optionalKey(Schema.Boolean),
@@ -86,10 +86,17 @@ export const RepositoryGraph = Schema.Struct({
 
 const address = { checkoutId, head };
 const offset = Schema.optionalKey(nonnegative);
+export const placeSliceBytes = 42_000;
+export const maxProgramBytes = 8 * 1024 * 1024;
+const absent = Schema.optionalKey(Schema.Never);
+const search = Schema.NonEmptyString.check(Schema.isMaxLength(128), Schema.isTrimmed(), Schema.isPattern(/^[^\0\r\n]+$/));
+const page = { ...address, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent };
+const continuation = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThan(maxProgramBytes),
+  Schema.isMultipleOf(placeSliceBytes));
 export const placesInput = Schema.Union([
-  Schema.Struct({ ...address, path: codePath, digest: Schema.optionalKey(checkoutId),
-    generation: Schema.optionalKey(checkoutId), offset }),
-  Schema.Struct({ ...address, search: Schema.NonEmptyString.check(Schema.isMaxLength(128)), offset }),
+  Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
+  Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
+  Schema.Struct({ ...address, search, offset, path: absent, generation: absent, digest: absent }),
 ]);
 export const Places = Schema.Union([
   Schema.Struct({ state: Schema.Literals(['stale', 'unavailable']) }),

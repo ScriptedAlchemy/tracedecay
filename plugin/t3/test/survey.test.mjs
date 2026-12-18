@@ -131,6 +131,10 @@ test('searching a replacement keeps the original address on the earlier rename',
   git('add', '.');
   git('commit', '-qm', 'seed');
   const initial = await read();
+  assert.equal(initial.baseline, 'main');
+  assert.equal(Schema.is(Survey)({ ...initial, checkoutId: 'not-a-digest' }), false);
+  assert.equal(Schema.is(Survey)({ ...initial, head: 'main' }), false);
+  assert.equal(Schema.is(Survey)({ ...initial, tips: [{ ...initial.tips[0], checkoutId: 'main' }] }), false);
   git('mv', 'z', 'old');
   git('rm', '-q', 'zz');
   git('commit', '-qm', 'move original');

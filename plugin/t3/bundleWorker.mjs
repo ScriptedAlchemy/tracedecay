@@ -18,7 +18,14 @@ export async function bundleWorker({ externalEffect = false } = {}) {
         devtool: false,
         ...(externalEffect && { externalsType: "module", externals: ["effect", /^effect\//] }),
         experiments: { outputModule: true },
-        module: { parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } } },
+        module: {
+          parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } },
+          rules: [{
+            test: /\.ts$/,
+            loader: "builtin:swc-loader",
+            options: { jsc: { parser: { syntax: "typescript" }, target: "es2024" } },
+          }],
+        },
         output: { path: output, filename: "engine.mjs", module: true, library: { type: "module" } },
       }, (error, stats) => {
         if (error) fail(error);
