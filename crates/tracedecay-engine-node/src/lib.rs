@@ -63,12 +63,19 @@ impl Control {
         Ok(())
     }
 
+    fn run<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let result = self.checkpoint().and_then(|()| work());
+        // N-API keeps the job alive while settling the promise. Mark failures
+        // terminal here too, so cancel() can only win before the outcome is set.
+        self.finish()?;
+        result
+    }
+
     fn finish(&self) -> Result<()> {
-        self.checkpoint()?;
         self.state
             .compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| cancelled())?;
-        Ok(())
+        self.checkpoint()
     }
 }
 
@@ -114,52 +121,44 @@ struct Scope {
     worktree: WorktreeId,
 }
 
-#[derive(Default)]
 struct EngineState {
+    scope: Scope,
     runtime: Option<CodeIndexWorkerRuntimeV1>,
     generation: Option<Generation>,
 }
 
 impl EngineState {
-    fn index(
+    fn build(
         &mut self,
-        scope: &Scope,
         files: Vec<SourceFile>,
         commit: Option<CommitId>,
         control: &Control,
-    ) -> Result<Indexed> {
-        control.checkpoint()?;
+    ) -> Result<(Generation, Indexed)> {
         let memory = RESIDENT_MEMORY.get_or_init(|| {
             Arc::new(ProcessResidentMemoryV1::new(
                 detected_process_resident_memory_limit_v1(),
             ))
         });
-        if self.runtime.is_none() {
-            self.runtime = Some(
+        let runtime = match &mut self.runtime {
+            Some(runtime) => runtime,
+            slot @ None => slot.insert(
                 CodeIndexWorkerRuntimeV1::build(
                     CodeIndexWorkerSelectionV1::Exact { workers: 1 },
                     1,
                     memory.limit_bytes(),
                 )
                 .map_err(native_error)?,
-            );
-        }
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| native_error("code index worker runtime unavailable"))?;
+            ),
+        };
         let _entered = runtime.enter();
-        let (next, indexed) = build_generation(
-            scope,
+        build_generation(
+            &self.scope,
             files,
             commit,
             self.generation.as_ref(),
             memory,
             control,
-        )?;
-        control.finish()?;
-        self.generation = Some(next);
-        Ok(indexed)
+        )
     }
 }
 
@@ -170,15 +169,14 @@ struct Job {
 
 impl Job {
     fn read<T>(&self, query: impl FnOnce(&Generation, &Control) -> Result<T>) -> Result<T> {
-        self.control.checkpoint()?;
-        let engine = self.engine.lock().map_err(native_error)?;
-        let generation = engine
-            .generation
-            .as_ref()
-            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-        let result = query(generation, &self.control)?;
-        self.control.finish()?;
-        Ok(result)
+        self.control.run(|| {
+            let engine = self.engine.lock().map_err(native_error)?;
+            let generation = engine
+                .generation
+                .as_ref()
+                .ok_or_else(|| native_error("code engine has no indexed generation"))?;
+            query(generation, &self.control)
+        })
     }
 }
 
@@ -198,7 +196,6 @@ impl Lifecycle {
 
 #[napi]
 pub struct CodeEngine {
-    scope: Arc<Scope>,
     lifecycle: Mutex<Lifecycle>,
 }
 
@@ -211,14 +208,18 @@ impl CodeEngine {
         let worktree =
             WorktreeId::new(owned_string(worktree_id, MAX_PATH_BYTES)?).map_err(invalid_input)?;
         let repository = canonical_sha256(&("node.project.v1", &project)).map_err(native_error)?;
-        Ok(Self {
-            scope: Arc::new(Scope {
+        let engine = EngineState {
+            scope: Scope {
                 repository: RepositoryId::new(repository.as_str()).map_err(native_error)?,
                 project,
                 worktree,
-            }),
+            },
+            runtime: None,
+            generation: None,
+        };
+        Ok(Self {
             lifecycle: Mutex::new(Lifecycle {
-                engine: Some(Arc::new(Mutex::new(EngineState::default()))),
+                engine: Some(Arc::new(Mutex::new(engine))),
                 active: Weak::new(),
             }),
         })
@@ -348,7 +349,6 @@ impl CodeEngine {
             .transpose()?;
         Ok(AsyncTask::new(IndexJob {
             job,
-            scope: Arc::clone(&self.scope),
             files: source_files(files, retained)?,
             commit,
         }))
@@ -381,7 +381,6 @@ impl Drop for CodeEngine {
 
 pub struct IndexJob {
     job: Job,
-    scope: Arc<Scope>,
     files: Vec<SourceFile>,
     commit: Option<CommitId>,
 }
@@ -391,12 +390,18 @@ impl Task for IndexJob {
     type JsValue = Indexed;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        self.job.engine.lock().map_err(native_error)?.index(
-            &self.scope,
-            std::mem::take(&mut self.files),
-            self.commit.take(),
-            &self.job.control,
-        )
+        let job = &self.job;
+        let (mut engine, next, indexed) = job.control.run(|| {
+            let mut engine = job.engine.lock().map_err(native_error)?;
+            let (next, indexed) = engine.build(
+                std::mem::take(&mut self.files),
+                self.commit.take(),
+                &job.control,
+            )?;
+            Ok((engine, next, indexed))
+        })?;
+        engine.generation = Some(next);
+        Ok(indexed)
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

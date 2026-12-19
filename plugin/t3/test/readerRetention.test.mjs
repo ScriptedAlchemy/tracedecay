@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import fs, { mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -30,6 +30,9 @@ async function fixture(t) {
   const adapter = join(directory, 'addon.cjs');
   await writeFile(adapter, `
     exports.owners = [];
+    exports.catalog = () => ({ revision: 'fixture', languages: [
+      { name: 'typescript', extensions: ['ts'] }, { name: 'rust', extensions: ['rs'] },
+    ] });
     exports.CodeEngine = class {
       constructor() {
         this.indexed = 0;
@@ -163,4 +166,29 @@ test('reader close cancels active indexing and releases every retained owner', a
   await assert.rejects(pending, { name: 'AbortError' });
   assert.ok(api.owners.every(owner => owner.closed === 1 && owner.cancelled === 1));
   await assert.rejects(reader.query(null, input), { name: 'AbortError' });
+});
+
+test('closing during the last source read prevents a temporary places index', async t => {
+  const { root, api, reader } = await fixture(t);
+  const environmentId = 'fixture';
+  const { checkoutId, head } = await reader.query(null, {
+    survey: { environmentId, directory: '', offset: 0, branches: false },
+  });
+  const original = fs.open;
+  const file = await fs.realpath(join(root, input.path));
+  const open = t.mock.method(fs, 'open', async (path, ...args) => {
+    const handle = await original(path, ...args);
+    if (path === file) reader.close();
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(reader.query(null, {
+      worldPlaces: { environmentId, checkoutId, head, path: input.path },
+    }), { name: 'AbortError' });
+    assert.equal(api.owners.length, 0);
+  } finally {
+    open.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
