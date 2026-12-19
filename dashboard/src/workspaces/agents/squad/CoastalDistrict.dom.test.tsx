@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Group } from 'three';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Group, type WebGLRenderer } from 'three';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import {
   SourceVerificationError, type Actor, type GraphQuery, type MapQuery, type ProjectWork, type PullRequest, type RepositoryEntry,
@@ -11,6 +11,7 @@ import { coastalHarbor } from './village/coastalHarbor.ts';
 import { dispose } from './village/models.ts';
 import { districtPlaces, districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
+import { streetKit } from './village/streetKit.ts';
 import { crossing, roadPosition } from './village/threadTravel.ts';
 import { mountWorld, type WorldView } from './village/world.ts';
 import './village/CoastalWalk.tsx';
@@ -1095,14 +1096,19 @@ it('finishes a retained page crossing at the verified sidestep, facing and camer
   departure = roadPosition({ path: 'hall', distance: .4, side: 0, facing: 1 });
   // Only a parked page canvas carries a departure into the next street.
   const pageBridge = crossing();
-  pageBridge.park({ renderLists: { dispose() {} }, domElement: document.createElement('canvas'),
-    getContext: () => ({ isContextLost: () => false }) } as never, {} as never);
+  const canvas = document.createElement('canvas');
+  const renderer = { domElement: canvas, renderLists: { dispose() {} }, dispose() {}, forceContextLoss() {},
+    getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
+  pageBridge.park(renderer, streetKit());
+  // The mocked world never takes ownership of the parked graphics.
+  onTestFinished(pageBridge.release);
   const { container } = render(squad({ readMap: async () => page, startOnFoot: true, returnGate: () => gate,
     pageBridge, rememberGate }));
   await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
   await act(() => vi.dynamicImportSettled());
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  expect(vi.mocked(mountWorld).mock.lastCall?.[0]).toBe(canvas);
   expect(walk.dataset.road).toBe('hall');
   expect(rememberGate).not.toHaveBeenCalled();
   runFrames(2);
