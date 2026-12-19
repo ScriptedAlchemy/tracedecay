@@ -27,6 +27,7 @@ py_test(
         "dev",
         "prepare-fabric",
         "remote-brain-retirement-check.py",
+        "require-fabric-dev.py",
         "test-remote-brain-retirement-check.py",
     ],
 )

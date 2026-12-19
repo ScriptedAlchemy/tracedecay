@@ -97,7 +97,8 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Build & test
 
-- Run development commands through `scripts/dev COMMAND [ARG ...]` from the
+- Heavy commands (Bazel, Rust, tests, checks, builds) go through `scripts/dev`,
+  never this machine's shell. Run `scripts/dev COMMAND [ARG ...]` from the
   repository root. This applies to Rust, Bazel, tests, checks, scripts, code
   generation and dashboard work. Keep editing, Git operations, Fabric control,
   guest provisioning and host installation on the submitting machine.
@@ -277,6 +278,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 | --- | --- |
 | Committed generated outputs (embedded host bundles, Bazel BUILD files) match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Dashboard and Repository gates checks fail a PR that commits stale ones. |
 | A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
+| Heavy commands go through `scripts/dev`, never this machine's shell. | `scripts/require-fabric-dev.py`, a PreToolUse hook in `.claude/settings.json` and `.codex/hooks.json`, refuses cargo, Bazel and pnpm builds, tests and checks run outside it when `fabric` is installed. `//scripts:fabric_check_test` covers what it refuses. |
 
 ## Learned Workspace Facts
 

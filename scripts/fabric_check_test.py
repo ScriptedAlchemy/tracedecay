@@ -143,5 +143,15 @@ class FabricCheckTest(unittest.TestCase):
             self.assertEqual(result["provider_job"], "job")
 
 
+    def test_hook_routes_heavy_commands_through_dev(self):
+        guard = runpy.run_path(str(Path(__file__).with_name("require-fabric-dev.py")))["heavy_command"]
+        for command in ["cargo test -p tracedecay-cli", "cd crates && bazel build //...",
+                        "RUST_LOG=1 timeout 60 bazel test //x:y 2>&1 | tail",
+                        "pnpm --dir dashboard run typecheck", "npx vitest run"]:
+            self.assertIsNotNone(guard(command), command)
+        for command in ["scripts/dev bazel test //scripts:fabric_check_test", "git commit -m 'cargo test'",
+                        "python3 scripts/fabric_check.py", "ssh worker cargo build", "pnpm install", "rustfmt x.rs"]:
+            self.assertIsNone(guard(command), command)
+
 if __name__ == "__main__":
     unittest.main()
