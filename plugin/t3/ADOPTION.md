@@ -142,8 +142,10 @@ approved previous source revision.
 
 ## Run adoption on a disposable host
 
-Use a T3 source checkout with installed dependencies and the matching
-TraceDecay plugin dependencies prepared. Use a disposable T3 base directory
+Use a T3 checkout that admits format 29 feature releases with evidence v3,
+thread reads, domains, tasks and project storage. Prepare the TraceDecay
+plugin dependencies against that same checkout. Setting `T3_ROOT` alone
+does not change existing SDK links. Use a disposable T3 base directory
 with the intended environment ID, a registered target project, and an existing
 thread in that project. To verify lineage, use the thread that owns the cited
 messages. Keep external networking and provider credentials out of the host.
@@ -191,15 +193,23 @@ node "$T3_ROOT/apps/server/src/bin.ts" auth session issue --base-dir "$adoption_
   node plugin/t3/src/adoption/operatorCommand.ts run http://127.0.0.1:17692
 ```
 
-The authenticated command submits only the invocation ID to the admitted
-thread. T3 schedules the maintenance task and supplies its invocation and
-project storage. Wait for the completed receipt. An applied receipt reports
-the collection revision and whether storage replayed the approved artifact.
-Task refusals return a bounded reason and a nonzero exit code. After an
-interruption, restart with a new invocation ID and the same separately
-approved input. Replaying a completed import returns the current collection
-revision while the approved snapshot remains stored. After handoff it returns
-revision 2.
+The client obtains an RPC ticket on loopback and checks the
+maintenance release, generation, command and status operation in T3’s catalog.
+The command payload contains only the invocation ID. T3’s queued receipt
+confirms admission. The client then reads `adoption-status` in the same
+thread, checking the invocation and command IDs against that activation.
+It polls only while the outcome is pending. The status contains metadata
+and excludes the artifact, message text and model selection.
+
+Wait for the final outcome. An applied result reports the collection revision
+and whether storage replayed the approved artifact. A refusal returns a bounded
+reason and a nonzero exit code. A disconnect or the 45-second RPC timeout
+leaves the outcome uncertain. The client never resubmits automatically.
+Stop the old host, inspect the collection with a fresh invocation ID, and
+compare the stored digest and revision with the approval before deciding
+whether to run again. Use a fresh invocation ID for each activation.
+Replaying a completed import returns the current collection revision while
+the approved snapshot remains stored. After handoff it returns revision 2.
 
 For metadata inspection, start with `TD_ADOPTION_ACTION=inspect` and a fresh
 invocation ID. To verify an imported summary against that thread's canonical
@@ -209,9 +219,14 @@ type, source revision, digest, and collection revision. Lineage verification
 reports a digest, source revision, and count of verified references. It verifies
 supported finalized messages and finalized command items whose canonical text
 matches the fork digest. A missing, modified, scrubbed, partial, rolled-back or
-unsupported source refuses the complete lineage request. Other tool item
-references remain in the reviewed snapshot for reconciliation. Omit the artifact
-path and approval variables for both actions. Stop the maintenance host and
+unsupported source refuses the complete lineage request. T3 retains some
+undelivered user input in its projections. A queued run or a cancellation
+before the run started cannot establish a delivered user message. Workflow
+scripts, idle compaction messages, guest messages whose attribution is
+absent from the historical digest, and commands marked as unexecuted or
+deferred also fail verification. Other tool item references remain in the
+reviewed snapshot for reconciliation. Omit the artifact path and approval
+variables for both actions. Stop the maintenance host and
 artifact server when the operation is complete.
 
 Run `node plugin/t3/src/adoption/operatorCommand.ts review <file>` to produce the
@@ -272,11 +287,14 @@ and receipt flow is the same as for apply. A completed handoff reports
 `handed-off` at collection revision 2. Replaying it returns revision 2. A second,
 different handoff or a competing snapshot refuses as `conflict`. Inspection then
 also reports `handoffDigest`. A handoff task interrupted before it commits leaves
-nothing visible. Restart with a new invocation ID.
+nothing visible. If completion is uncertain, inspect the stored binding
+before retrying with a new invocation ID.
 
-Then restart the host with the ordinary release selected and the maintenance
-release removed. Both releases use the plugin ID `tracedecay/workspace`, so only
-one of them can be selected at a time. The ordinary release exposes two
+Then stop the maintenance host and unset `T3CODE_FEATURE_PLUGINS` and the
+`TD_ADOPTION_*` variables before restarting with the installed ordinary
+release. A configured selection takes precedence over installed artifacts.
+Both releases use the plugin ID `tracedecay/workspace`, so only one of them
+can be selected at a time. The ordinary release exposes two
 thread-scoped client read operations.
 [Adopted readers](src/adoption/read.ts)
 
@@ -297,8 +315,11 @@ verification against the reviewed snapshot digest.
 
 Pages hold at most 64 entries and about 48 KB. To continue, pass `offset` from
 `next` and the page's `adoption.digest`. A changed snapshot reads `stale`. Before
-a handoff, in another project, and for unauthorized principals both operations
-return `unavailable`. After a reviewed retraction they return `retracted` with
+a handoff or in a project without its own reviewed snapshot, both operations
+return `unavailable`. T3 can reject an invalid scope, missing read grant or
+stale release generation before the operation runs. Losing access or the
+active release during verification hides the listed snapshot. After a
+reviewed retraction both operations return `retracted` with
 its source revision, collection revision, and digest. A missing, moved,
 changed, or redacted canonical source refuses verification as
 `evidence-unavailable` without hiding the record.
@@ -309,7 +330,10 @@ In the thread that owns every cited message, send
 `tracedecay recall-adopted <factId>` as a direct web or mobile user message.
 The adopted-history panel shows this command for saved, current records with
 message references in the selected thread. The command uses the ordinary T3
-context delivery and receipt path; it does not write another copy of the fact.
+context delivery and receipt path. It leaves the project collection unchanged.
+A recall sent from a selected context record must also match the reviewed
+snapshot and handoff digests, collection revision and fact revision. A fresh
+read verifies its citations at the current thread revision.
 
 Delivery requires the reviewed handoff, a saved fact without a successor, and
 current canonical message digests. The reader checks run state and source
@@ -319,7 +343,8 @@ Retractions, tombstones, changed sources, other-thread sources, and commands
 authored by agents or automation contribute no context. Facts without message
 evidence and facts too large to fit with their complete provenance remain
 available in the inspection panel. The context labels the fact as imported
-historical data; verification establishes its citations, not its correctness.
+historical data. Verification establishes the citations. The operator still
+needs to assess correctness.
 
 Existing path-based recall, search ranking and automatic context do not consume
 adopted facts. Their exports do not contain the file citations, timestamps and
@@ -357,24 +382,19 @@ the cited summaries against the canonical thread. If you applied a retraction,
 expect only its metadata from both operations. A plugin rollback cannot undo
 that retraction.
 
-Check the host migration history separately. A T3 build whose migration ledger
-ends at 152 and rejects unknown migrations refuses a database that records
-`153_FeatureProviderDispatches`. The same limit applies to a build ending at
-153 after the host records `154_RefreshLinkLabelSearchText`. Use the build
-that wrote the database or a compatible successor. Never edit the ledger to
-make an older host start.
+Check the host migration history separately. Compare migration names as
+well as numbers against the target T3 build. The current host records
+`134_SupersededRunAttemptIndex`, `153_CleanMessageSearchIndex`,
+`154_WorkflowRunResultPreviews` and `158_RefreshLinkLabelSearchText`.
+Older federation builds used `134_FeaturePluginState`,
+`153_FeatureProviderDispatches` and `154_RefreshLinkLabelSearchText`.
+These receipts describe different operations at the same IDs.
 
-Check the migration names as well as the numbers. The historical fork records
-`153_CleanMessageSearchIndex`. The stack records `153_FeatureProviderDispatches`.
-Each host refuses the other receipt. The fork's automatic remapping of
-recognized earlier histories does not apply to a stack database.
-
-Check migration 134 by name before you move a project. A database with
-`134_RefreshLinkLabelSearchText` lacks the stack's `134_FeaturePluginState`
-receipt. Running the search refresh at 154 on the stack preserves its existing
-history. It cannot reconcile the conflicting receipt at 134. For a divergent
-history, export on the matching host and review the export for a separate
-clean destination.
+Only T3 can reconcile a recognized history. If it rejects the database, use
+the build that wrote it or a compatible successor. For a divergent history,
+export on the matching host and review the export for a separate clean
+destination. Never edit migration receipts or point a clean host at the
+original user database to test compatibility.
 
 ## Run the clean host tests
 
@@ -382,17 +402,34 @@ Run the source-level tests from `plugin/t3` with Node 26 and the clean T3 checko
 installed dependencies.
 
 ```sh
-TMPDIR=/tmp T3_ROOT=/path/to/clean/t3code node --test test/cleanAdoption.test.mjs test/adoption*.test.mjs
+export T3_ROOT=/path/to/clean/t3code
+node --test --test-concurrency=1 test/cleanAdoption.test.mjs test/adoption*.test.mjs test/adopted*.test.mjs
 ```
 
 The tests use synthetic exports and temporary SQLite databases. They cover
 reopen, task revocation, concurrent publication, and stale host receipt replay.
 The maintenance tests exercise T3’s feature runtime, command admission,
-outbox, task worker, storage, subscriptions, and canonical evidence services.
+outbox, task worker, storage, scoped status reads and canonical evidence services.
 They reopen the same temporary SQLite database between runs. The handoff tests
 then select the ordinary read operations by themselves on that database and cover
 mapping refusal, interruption, replay, collision, scope, redaction, and
 retraction. [Shared host fixture](test/adoptionHost.mjs)
+
+For the installed reader test, use a matching packaged distribution and the
+trusted SHA-256 of its companion manifest. Leave `T3CODE_FEATURE_PLUGINS`
+unset. Run from the same prepared checkout and an isolated temporary home.
+
+```sh
+export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=/path/to/distribution/plugin-artifacts
+export TD_QUALIFY_SHA256='<trusted companion manifest SHA-256>'
+node --test --test-concurrency=1 --test-name-pattern='the installed release' test/adoptionHandoff.test.mjs
+```
+
+The [installed reader](test/adoptionInstalled.mjs) starts a fresh host for each
+phase and reopens the maintenance fixture’s database before handoff, after
+handoff and after retraction. This exercises the installed ordinary remote
+against synthetic data. Keep the original store authoritative until a separate
+existing-user rehearsal verifies the source export, destination and callers.
 
 The [conversion tests](test/adoptionConversion.test.mjs) cover the prior host's
 multi-revision history and both summary ID forms. They check the refusal of

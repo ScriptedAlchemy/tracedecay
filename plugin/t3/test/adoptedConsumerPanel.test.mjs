@@ -144,6 +144,15 @@ test('adopted panel shows a reviewed snapshot read-only and closes on unavailabl
     assert.match(text(), /could not be read, so nothing from it is shown/);
     assert.doesNotMatch(text(), /Old decision text|recall-adopted|Summaries for this thread/);
 
+    // A release or generation change during verification withdraws the entire listing.
+    replies['adopted-decisions'].push(f.decisionsPage([f.saved('f1', 'Old decision text')]));
+    replies['adopted-summaries'].push(f.summariesPage([f.summary('s1')]), { ok: false, code: 'incompatible', retryable: false });
+    await click('Refresh adopted history');
+    assert.match(text(), /Old decision text/);
+    await click('Verify sources');
+    assert.match(text(), /No reviewed adoption is available here/);
+    assert.doesNotMatch(text(), /Old decision text|recall-adopted|Summaries for this thread/);
+
     // A storage fault is shown as such, never as an empty adoption.
     replies['adopted-decisions'].push({ ok: false, code: 'plugin-error', retryable: false,
       pluginError: { _tag: 'FeatureProjectStorageError', reason: 'invalid-record' } });
