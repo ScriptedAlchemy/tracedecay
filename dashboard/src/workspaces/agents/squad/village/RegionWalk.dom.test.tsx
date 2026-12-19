@@ -247,3 +247,40 @@ it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legac
     expect(result.current.notice).toBe('');
   },
 );
+
+it('walks into a nested folder of one project, travels to another with the same file names and returns to the same raised door', async () => {
+  const home = { id: 'home', label: 'Home', group: 'Projects' };
+  // Both projects contain src/app/main.ts; each census gives it the same parcel.
+  const page = (directory: string) => {
+    const paths = directory ? ['src/app/main.ts', 'src/app/view.ts'] : ['README.md', 'src'];
+    const entries = paths.map((path, i) => ({ path, parcel: (directory ? 24 : 0) + i, folder: path === 'src',
+      files: 1, changed: 0, extension: path === 'src' ? '' : '.ts' }));
+    return { ...survey([]), entries, count: entries.length, total: entries.length };
+  };
+  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (_id, { directory }) => page(directory));
+  const travel: ProjectTravel = { title: 'Projects', picker: null, currentId: home.id, places: [home, away, other], readRegion };
+  const { result } = renderHook(() => useRegionWalk('scope', travel));
+  await act(() => result.current.enter(away));
+  await act(() => result.current.enter(away, 'src/app'));
+  const door = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src/app/main.ts')!;
+  expect(result.current.course?.to).toBe(door.key);
+  // Directory nesting raised the folder's terrace above its project's root.
+  const root = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src')!;
+  expect(door.y).toBeGreaterThan(root.y);
+  const kept = { ...door };
+
+  await act(() => result.current.enter(other));
+  await act(() => result.current.enter(other, 'src/app'));
+  const twin = result.current.sites.find(site => site.region?.project.id === other.id && site.region.entry.path === 'src/app/main.ts')!;
+  expect(twin.key).not.toBe(door.key);
+  expect([twin.x, twin.z]).not.toEqual([door.x, door.z]);
+  expect(twin.y).toBe(door.y);
+
+  // Returning addresses the very same door, terrace height and lane.
+  act(() => result.current.go(door.key));
+  expect(result.current.course?.to).toBe(door.key);
+  expect(result.current.sites.find(site => site.key === door.key)).toEqual(kept);
+  // Re-reading the first project after its streets were dropped restores the same coordinates.
+  await act(() => result.current.enter(away, 'src/app'));
+  expect(result.current.sites.find(site => site.key === door.key)).toEqual(kept);
+});
