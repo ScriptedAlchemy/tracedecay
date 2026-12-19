@@ -2,9 +2,36 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{Connection, types::Type};
+use rusqlite::{Connection, Transaction, types::Type};
 
 use super::TableSizeTelemetrySample;
+
+/// One completed census per read-only worker. SQLite's data_version changes
+/// on commits by other connections. This connection cannot commit writes.
+/// Read the version inside the same snapshot as dbstat so a racing commit
+/// can never label the old payloads with the next snapshot's version.
+#[derive(Default)]
+pub(super) struct ReaderCensus {
+    last: Option<(i64, Vec<TableSizeTelemetrySample>)>,
+}
+
+impl ReaderCensus {
+    pub(super) fn sample(
+        &mut self,
+        snapshot: &Transaction<'_>,
+    ) -> rusqlite::Result<Vec<TableSizeTelemetrySample>> {
+        let version =
+            snapshot.query_row("PRAGMA main.data_version", [], |row| row.get::<_, i64>(0))?;
+        if let Some((prior, samples)) = &self.last
+            && *prior == version
+        {
+            return Ok(samples.clone());
+        }
+        let samples = read(snapshot)?;
+        self.last = Some((version, samples.clone()));
+        Ok(samples)
+    }
+}
 
 /// Initialize every user table (including empty and rootless tables) from
 /// schema, then visit the dbstat pages exactly once. The prior correlated SUM
@@ -127,6 +154,58 @@ mod tests {
         connection
             .pragma_query_value(None, "page_count", |row| row.get(0))
             .unwrap()
+    }
+
+    #[test]
+    fn unchanged_wal_snapshots_reuse_only_their_own_completed_census() {
+        let (directory, writer) = fixture();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; INSERT INTO empty_table VALUES(zeroblob(12));",
+            )
+            .unwrap();
+        let mut reader = Connection::open_with_flags(
+            directory.path().join("growth.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let mut census = ReaderCensus::default();
+        let initial = reader.transaction().unwrap();
+        let (before, cold_steps) = measure_vm(&initial, || census.sample(&initial).unwrap());
+        assert_eq!(before, reference(&writer));
+        initial.rollback().unwrap();
+
+        let retained = reader.transaction().unwrap();
+        let (idle, warm_steps) = measure_vm(&retained, || census.sample(&retained).unwrap());
+        assert_eq!(idle, before);
+        assert!(
+            warm_steps > 0 && warm_steps < cold_steps / 10,
+            "cold={cold_steps} idle={warm_steps}"
+        );
+        let pages = page_count(&writer);
+        writer
+            .execute("UPDATE empty_table SET body = zeroblob(120)", [])
+            .unwrap();
+        assert_eq!(page_count(&writer), pages);
+        assert_eq!(census.sample(&retained).unwrap(), before);
+        retained.rollback().unwrap();
+
+        let fresh = reader.transaction().unwrap();
+        fresh.progress_handler(100, Some(|| true)).unwrap();
+        let interrupted = census.sample(&fresh);
+        fresh.progress_handler(0, None::<fn() -> bool>).unwrap();
+        assert!(matches!(
+            interrupted,
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::OperationInterrupted
+        ));
+        let (after, changed_steps) = measure_vm(&fresh, || census.sample(&fresh).unwrap());
+        assert_ne!(before, after);
+        assert_eq!(after, reference(&writer));
+        assert!(changed_steps > warm_steps * 10);
+        println!(
+            "table census pages={pages} cold_vm={cold_steps} idle_vm={warm_steps} changed_vm={changed_steps}"
+        );
     }
 
     #[test]
