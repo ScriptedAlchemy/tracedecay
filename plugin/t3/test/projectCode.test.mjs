@@ -378,6 +378,12 @@ test('search finds a tracked file under an ignored directory alongside literal u
   await writeFile(join(root, 'z[1].ts'), 'export function mixedSourceNew() {}\n');
   const search = await run({ operation: 'search', text: 'MixedSource' });
   assert.deepEqual(names(search).sort(), ['mixedSourceNew', 'mixedSourceTracked']);
+
+  // The untracked path list no longer fits in a single Git invocation.
+  await Promise.all(Array.from({ length: 160 }, (_, i) =>
+    writeFile(join(root, 'x'.repeat(100) + i + '.ts'), 'export const filler' + i + ' = 0;\n')));
+  const crowded = await run({ operation: 'search', text: 'MixedSource' });
+  assert.deepEqual(names(crowded).sort(), ['mixedSourceNew', 'mixedSourceTracked']);
 });
 
 test('name-only search reads and ranks the implementation before tests and larger mentions', async t => {

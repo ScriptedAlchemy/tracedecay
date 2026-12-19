@@ -192,9 +192,10 @@ async function captureHints(root, signal, prefix, terms, untracked, count) {
   // of the budget on discovery without extending the invocation deadline.
   const search = terms?.search;
   if (search) signal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+  const paths = sourcePatterns(prefix, terms?.suffixes);
   const scope = {
-    paths: sourcePatterns(prefix, terms?.suffixes),
-    untracked: search ? literalPaths(untracked) : undefined,
+    paths,
+    untracked: search ? literalPaths(untracked) ?? paths : undefined,
     search,
     threads: search && count > sample.discoveryFiles ? 8 : 4,
     timeout: terms?.suffixes ? 10000 : 5000,
