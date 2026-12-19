@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema';
+import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { ImpactQuery } from './impact.ts';
 import { ProjectCodeQuery } from './projectCode.ts';
@@ -61,7 +62,7 @@ export const operations: readonly Operation[] = [
   },
   {
     name: 'conversation', flag: '--conversation', usage: '<checkout> --history <file> --conversation < request.json',
-    input: null, inputFrom: 'stdin',
+    input: standaloneHistoryRequest, inputFrom: 'stdin',
     summary: 'Record, plan, publish, redact, expand or recall a conversation that the caller submits as one JSON ' +
       'request on standard input. Stores only what the caller submits.',
     replaces: [],

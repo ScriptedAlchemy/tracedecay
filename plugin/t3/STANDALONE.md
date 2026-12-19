@@ -151,6 +151,11 @@ have separate conversations. The following operations take a `runId`.
   `consentRevision` and `cursor`. Supply 1–24 unique message
   IDs with role `user` or `assistant`. Each text can have up to 24,000 UTF-16 units
   and must fit one 32,000-byte leaf including 128 bytes of framing.
+- `capture-gap` records missing evidence under the same consent and cursor
+  checks as `record`. Pass `runId`, `revision`, `consentRevision`, `cursor` and
+  a `gap` of `source-unavailable`, `source-truncated` or `source-withheld`.
+  Its `evidence-gap` receipt identifies the run, revision and reason. Planning
+  and expansion surface this gap. Recall and handoff list gaps beside results.
 - `plan` returns the current revision, ordered citations, publication status and
   half-open leaf ranges for the completed exchange. Use it to recover a revision.
 - `publish` requires a current revision and a `summary` of up to 4,800 UTF-16 units.

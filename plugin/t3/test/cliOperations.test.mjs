@@ -5,6 +5,7 @@ import { deadlineMs } from '../src/core/deadline.ts';
 import { ImpactQuery } from '../src/core/impact.ts';
 import { ProjectCodeQuery } from '../src/core/projectCode.ts';
 import { surveyInput } from '../src/core/survey.ts';
+import { standaloneHistoryRequest } from '../src/standaloneHistory.ts';
 
 const retired = ['tracedecay_impact', 'tracedecay_test_map', 'tracedecay_source_body', 'tracedecay_find_exact_symbol'];
 const byName = Object.fromEntries(operations.map(operation => [operation.name, operation]));
@@ -19,7 +20,8 @@ test('the registry names every standalone operation once with its input', () => 
   assert.equal(byName.survey.input, surveyInput);
   assert.notEqual(byName.source.input, null);
   assert.equal(byName.conversation.inputFrom, 'stdin');
-  for (const name of ['conversation', 'adopt-history', 'mcp']) assert.equal(byName[name].input, null);
+  assert.equal(byName.conversation.input, standaloneHistoryRequest);
+  for (const name of ['adopt-history', 'mcp']) assert.equal(byName[name].input, null);
   for (const operation of operations.filter(({ flag }) => flag !== null))
     assert.equal(operation.flag, `--${operation.name}`);
 

@@ -312,11 +312,31 @@ test('linked worktrees share decisions without claiming each other’s files, ev
     db.prepare('UPDATE tracedecay_decisions SET path=?, record=? WHERE project=? AND revision=2')
       .run(query.path, JSON.stringify({ ...old, revision: 2, note: 'Second note' }), old.worktree);
     const valid = existing.all();
-    db.exec(`CREATE TRIGGER interrupt_move BEFORE UPDATE ON tracedecay_decisions WHEN old.revision=2
-      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
-    await assert.rejects(adopt(), { reason: 'unavailable' });
+    const trigger = `TRIGGER interrupt_move BEFORE UPDATE ON tracedecay_decisions WHEN old.revision=2
+      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`;
+    db.exec('CREATE ' + trigger);
+    await assert.rejects(adopt(), error =>
+      error.reason === 'incompatible' && error.diagnostic?.format === 'foreign-schema');
     db.exec('DROP TRIGGER interrupt_move');
     assert.deepEqual(existing.all(), valid);
+    // A persistent trigger makes this a foreign store. Inject the SQLite
+    // failure on the adopting connection after the schema check instead.
+    const exec = DatabaseSync.prototype.exec;
+    let armed = false;
+    const fault = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      exec.call(this, sql);
+      if (sql === 'BEGIN IMMEDIATE') {
+        exec.call(this, 'CREATE TEMP ' + trigger);
+        armed = true;
+      }
+    });
+    try {
+      await assert.rejects(adopt(), { reason: 'unavailable' });
+      assert.equal(armed, true);
+      assert.deepEqual(existing.all(), valid);
+    } finally {
+      fault.mock.restore();
+    }
     assert.deepEqual(await adopt(), { moved: 2, projectRevision: 4 });
     assert.deepEqual(await adopt(), { moved: 0, projectRevision: 4 });
     const fromTopic = await standalone({ ...query, root: linked });
