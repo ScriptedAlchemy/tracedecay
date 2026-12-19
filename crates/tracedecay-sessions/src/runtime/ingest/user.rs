@@ -14,14 +14,12 @@ use tracedecay_runtime_core::storage::USER_SESSIONS_DB_FILENAME;
 use tracedecay_store::StoreShardScopeV1;
 
 use super::failure::{
-    IngestPassBounds, IngestPassCoverage, IngestPassOutcome, ProviderRunFold,
-    TranscriptCatchUpFailure, allocate_pass_byte_budgets, observation_catch_up_failure,
-    provider_rotation_advances, warn_transcript_catch_up_failure,
+    IngestPassBounds, IngestPassOutcome, TranscriptCatchUpFailure, warn_transcript_catch_up_failure,
 };
 use super::quarantine::SourceSweep;
 use super::scheduler::{
-    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, finish_user_provider_coverage,
-    plan_provider_rotation_admission, read_ingest_frontier, write_ingest_frontier,
+    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, plan_provider_rotation_admission,
+    read_ingest_frontier, run_provider_pass,
 };
 use super::user_provider::UserProviderUnit;
 
@@ -479,188 +477,44 @@ pub async fn ingest_user_global_sources_for_provider_with_roots_bounded<
         return IngestPassOutcome::failed(TranscriptCatchUpFailure::pass_frontier_unavailable());
     };
     let plan = plan_provider_rotation_admission(selected.len(), frontier, bounds);
-    let mut coverage = plan.coverage;
 
-    let mut provider_runs = ProviderRunFold::default();
-    let mut attempted = 0usize;
-    let mut cancelled = false;
-    let budget_slots = plan
-        .admitted_indices
-        .len()
-        .saturating_mul(bounds.retries.saturating_add(1));
-    let initial_budgets = allocate_pass_byte_budgets(budget_slots, bounds);
-    let mut remaining_bytes = initial_budgets
-        .iter()
-        .copied()
-        .fold(0_u64, u64::saturating_add);
     let facade = registered.admission(IngestAdmissionBinding::Profile {
         brain_id,
         profile_id,
     });
     let facade = facade.as_ref();
-    let mut claude_projected_session_ids = BTreeSet::new();
-
-    'providers: for &index in &plan.admitted_indices {
-        if cancellation.is_cancelled() {
-            cancelled = true;
-            provider_runs
-                .failures
-                .push(TranscriptCatchUpFailure::pass_cancelled());
-            break;
-        }
-        let Some(candidate) = selected.get(index).copied() else {
-            continue;
-        };
-        if remaining_bytes == 0 || bounds.bytes_per_unit == 0 {
-            break;
-        }
-        attempted = attempted.saturating_add(1);
-        let mut retries = 0usize;
-        loop {
-            let grant = remaining_bytes.min(bounds.bytes_per_unit);
-            if grant == 0 {
-                break 'providers;
-            }
-            let provider_run = UserProviderUnit {
+    let mut pass = run_provider_pass(
+        &selected,
+        &plan,
+        bounds,
+        cancellation,
+        |candidate, max_new_bytes| {
+            UserProviderUnit {
                 store: &transcript_store,
                 profile_root,
                 roots: &roots,
                 facade,
                 candidate,
-                max_new_bytes: grant,
+                max_new_bytes,
                 cancellation,
                 codex_discovery,
             }
             .run()
-            .await;
-            claude_projected_session_ids.extend(provider_run.claude_projected_session_ids);
-            let mut unit_result = provider_run.outcome;
-            let within_byte_grant = unit_result.bytes_consumed <= grant;
-            unit_result.byte_bounds_enforced &= within_byte_grant;
-            remaining_bytes = remaining_bytes.saturating_sub(unit_result.bytes_consumed.min(grant));
-            if unit_result.succeeded() {
-                provider_runs.record(candidate.id(), unit_result);
-                break;
-            }
-            if unit_result.retryable()
-                && retries < bounds.retries
-                && remaining_bytes > 0
-                && !cancellation.is_cancelled()
-            {
-                provider_runs.record_retry(&unit_result);
-                retries = retries.saturating_add(1);
-                continue;
-            }
-            provider_runs.record(candidate.id(), unit_result);
-            break;
-        }
-        if cancellation.is_cancelled() {
-            cancelled = true;
-            provider_runs
-                .failures
-                .push(TranscriptCatchUpFailure::pass_cancelled());
-            break;
-        }
-    }
+        },
+    )
+    .await;
 
-    for &index in plan.admitted_indices.iter().skip(attempted) {
-        if let Some(candidate) = selected.get(index) {
-            provider_runs.park(candidate.id());
-        }
-    }
-    if !cancelled {
-        match claude_observation::drain_projection_queue(
-            facade,
-            &ObservationScopeV1::Profile,
-            cancellation,
-        )
-        .await
-        {
-            Ok(projection_stats) => {
-                let drained = projection_stats
-                    .deduplicated_transcript_stats(&mut claude_projected_session_ids);
-                provider_runs.stats = provider_runs.stats.merge(drained);
-                provider_runs.deferred_units = provider_runs
-                    .deferred_units
-                    .saturating_add(projection_stats.deferred_sources);
-            }
-            Err(error) => {
-                let failure = observation_catch_up_failure("observation", "projection", &error);
-                tracing::warn!(
-                    reason_code = failure.reason_code,
-                    retryable = failure.retryable,
-                    "user observation projection drain failed"
-                );
-                provider_runs.failures.push(failure);
-            }
-        }
-    }
-    if cancelled {
-        let deferred = u64::try_from(selected.len().saturating_sub(attempted))
-            .unwrap_or(u64::MAX)
-            .max(1);
-        coverage = match coverage {
-            IngestPassCoverage::Backpressured { rejected_units, .. } => {
-                IngestPassCoverage::Backpressured {
-                    admitted_units: u64::try_from(attempted).unwrap_or(u64::MAX),
-                    rejected_units: rejected_units.max(deferred),
-                }
-            }
-            IngestPassCoverage::Complete | IngestPassCoverage::Partial { .. } => {
-                IngestPassCoverage::Partial {
-                    deferred_units: deferred,
-                }
-            }
-        };
-    } else {
-        coverage = finish_user_provider_coverage(
-            coverage,
-            selected.len(),
-            attempted,
-            usize::try_from(provider_runs.deferred_units).unwrap_or(usize::MAX),
-        );
-    }
-    if matches!(coverage, IngestPassCoverage::Backpressured { .. })
-        && !provider_runs
-            .failures
-            .iter()
-            .any(|failure| failure.reason_code == "ingest_pass_backpressured")
-    {
-        provider_runs
-            .failures
-            .push(TranscriptCatchUpFailure::pass_backpressured());
-    }
-
-    let write = provider_rotation_advances(selected.len(), attempted, cancelled);
-    let scheduling_state_written = if write {
-        write_ingest_frontier(
-            &transcript_store,
-            USER_INGEST_PROVIDER_FRONTIER_KEY,
-            frontier,
-            attempted,
-        )
-        .await
-    } else {
-        false
-    };
-    if write && !scheduling_state_written {
-        provider_runs
-            .failures
-            .push(TranscriptCatchUpFailure::pass_frontier_unavailable());
-    }
-
-    IngestPassOutcome {
-        stats: provider_runs.stats,
-        failures: provider_runs.failures,
-        coverage,
-        scheduling_state_written,
-        units_admitted: u64::try_from(attempted).unwrap_or(u64::MAX),
-        units_completed: provider_runs.units_completed,
-        units_failed: provider_runs.units_failed,
-        byte_bounds_enforced: provider_runs.byte_bounds_enforced,
-        coverage_advanced: provider_runs.coverage_advanced || scheduling_state_written,
-        provider_units: provider_runs.provider_units,
-    }
+    pass.drain_projection(facade, &ObservationScopeV1::Profile, cancellation)
+        .await;
+    pass.finish(
+        &transcript_store,
+        &ObservationScopeV1::Profile,
+        Some(frontier),
+        selected.len(),
+        &plan,
+        cancellation,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::task::{Context, Waker};
+use tokio::sync::Notify;
 
 use tracedecay_domain::{
     ObservationOrderingDomainV1, ObservationScopeV1, ObservationSourceGenerationV1,
@@ -20,14 +23,15 @@ use crate::runtime::shared::TranscriptIngestStats;
 use crate::runtime::{SessionProvider, hosts::claude_observation, hosts::codex, source};
 
 use super::failure::{
-    IngestPassBounds, IngestPassCoverage, allocate_pass_byte_budgets,
+    IngestPassBounds, IngestPassCoverage, ProviderRunOutcome, TranscriptCatchUpFailure,
     classify_claude_observation_failure, classify_transcript_ingest_failure,
     plan_round_robin_admission, provider_rotation_advances,
 };
 use super::project::{home_dir, with_transcript_source_profile};
+use super::provider::ProviderRunResult;
 use super::scheduler::{
     finish_user_provider_coverage, merge_project_provider_backpressure,
-    plan_provider_rotation_admission,
+    plan_provider_rotation_admission, run_provider_pass,
 };
 use super::startup::{StartupUserIngestClaim, StartupUserIngestGuard, TranscriptIngestOutcome};
 use super::user::provider_selected;
@@ -529,23 +533,222 @@ fn provider_rotation_advances_only_when_the_next_pass_starts_in_a_different_slot
     assert!(!provider_rotation_advances(3, 3, false));
 }
 
-#[test]
-fn pass_byte_allocations_never_exceed_aggregate_cap() {
+fn captured(bytes: u64, deferred: bool) -> ProviderRunResult {
+    ProviderRunResult::provider(ProviderRunOutcome::bounded(
+        TranscriptIngestStats::default(),
+        bytes,
+        deferred,
+    ))
+}
+
+#[tokio::test]
+async fn pass_byte_allocations_never_exceed_aggregate_cap() {
     let bounds = IngestPassBounds {
         bytes_per_unit: 4,
         bytes_per_pass: 10,
         ..TEST_INGEST_BOUNDS
     };
-    let budgets = allocate_pass_byte_budgets(4, bounds);
-    assert_eq!(budgets, vec![4, 4, 2]);
-    assert_eq!(budgets.iter().copied().sum::<u64>(), 10);
+    let selected = [
+        SessionProvider::Kiro,
+        SessionProvider::Kimi,
+        SessionProvider::Pi,
+        SessionProvider::Vibe,
+    ];
+    let plan = plan_provider_rotation_admission(selected.len(), 0, bounds);
+    let mut grants = Vec::new();
+    let cancel = ObservationCancellation::default();
+    let pass = run_provider_pass(&selected, &plan, bounds, &cancel, |_, grant| {
+        grants.push(grant);
+        std::future::ready(captured(grant, false))
+    })
+    .await;
+    assert_eq!(grants, vec![4, 4, 2]);
+    assert_eq!(grants.iter().copied().sum::<u64>(), 10);
+    assert_eq!(pass.runs.provider_units["vibe"].units_parked, 1);
+    assert_eq!(pass.advance, 3);
 
     let zero = IngestPassBounds {
-        bytes_per_unit: 4,
         bytes_per_pass: 0,
+        ..bounds
+    };
+    let pass = run_provider_pass(&selected, &plan, zero, &cancel, |_, _| async {
+        panic!("no grant may be dispatched")
+    })
+    .await;
+    assert_eq!(pass.attempted, 0);
+    assert_eq!(pass.advance, 0);
+}
+
+#[tokio::test]
+async fn retries_charge_consumed_bytes_and_preserve_the_remaining_grant() {
+    let bounds = IngestPassBounds {
+        bytes_per_unit: 4,
+        bytes_per_pass: 7,
+        retries: 1,
         ..TEST_INGEST_BOUNDS
     };
-    assert!(allocate_pass_byte_budgets(4, zero).is_empty());
+    let selected = [SessionProvider::Kimi, SessionProvider::Pi];
+    let plan = plan_provider_rotation_admission(selected.len(), 0, bounds);
+    let mut grants = Vec::new();
+    let cancel = ObservationCancellation::default();
+    let pass = run_provider_pass(&selected, &plan, bounds, &cancel, |provider, grant| {
+        grants.push((provider, grant));
+        std::future::ready(if grants.len() == 1 {
+            ProviderRunResult::provider(ProviderRunOutcome::failed(
+                TranscriptCatchUpFailure::new("kimi", "observation", "read_failed", true),
+                2,
+            ))
+        } else {
+            captured(grant, false)
+        })
+    })
+    .await;
+    assert_eq!(
+        grants,
+        [
+            (SessionProvider::Kimi, 4),
+            (SessionProvider::Kimi, 4),
+            (SessionProvider::Pi, 1)
+        ]
+    );
+    assert_eq!(pass.runs.units_completed, 2);
+    assert!(pass.runs.byte_bounds_enforced);
+    assert!(pass.runs.failures.is_empty());
+}
+
+#[tokio::test]
+async fn a_short_grant_cannot_starve_the_last_provider_of_a_full_sweep() {
+    let bounds = IngestPassBounds {
+        bytes_per_unit: 4,
+        bytes_per_pass: 6,
+        ..TEST_INGEST_BOUNDS
+    };
+    let selected = [SessionProvider::Kimi, SessionProvider::Pi];
+    let cancel = ObservationCancellation::default();
+    let mut grants = Vec::new();
+    let mut frontier = 0;
+    for _ in 0..2 {
+        let plan = plan_provider_rotation_admission(selected.len(), frontier, bounds);
+        let pass = run_provider_pass(&selected, &plan, bounds, &cancel, |provider, grant| {
+            grants.push((provider, grant));
+            std::future::ready(captured(if grant == 4 { 4 } else { 0 }, grant < 4))
+        })
+        .await;
+        assert_eq!(pass.attempted, 2);
+        assert!(provider_rotation_advances(
+            selected.len(),
+            pass.advance,
+            cancel.is_cancelled()
+        ));
+        frontier += pass.advance as u64;
+    }
+    assert_eq!(
+        grants,
+        [
+            (SessionProvider::Kimi, 4),
+            (SessionProvider::Pi, 2),
+            (SessionProvider::Pi, 4),
+            (SessionProvider::Kimi, 2)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn slow_capture_does_not_hold_unused_grants_or_overlap_projection_drains() {
+    install_test_shared_jsonl_preparation_authority();
+    let selected = [
+        SessionProvider::Kiro,
+        SessionProvider::Pi,
+        SessionProvider::Vibe,
+        SessionProvider::Cursor,
+    ];
+    let bounds = IngestPassBounds {
+        bytes_per_unit: 4,
+        bytes_per_pass: 8,
+        ..TEST_INGEST_BOUNDS
+    };
+    let plan = plan_provider_rotation_admission(selected.len(), 0, bounds);
+    let cancel = ObservationCancellation::default();
+    let release = Notify::new();
+    let finished = RefCell::new(Vec::new());
+    let run = |provider, grant| {
+        let release = &release;
+        let finished = &finished;
+        async move {
+            if provider == SessionProvider::Kiro {
+                release.notified().await;
+            }
+            finished.borrow_mut().push((provider, grant));
+            captured(
+                if provider == SessionProvider::Vibe {
+                    4
+                } else {
+                    0
+                },
+                false,
+            )
+        }
+    };
+    let mut pending = Box::pin(run_provider_pass(&selected, &plan, bounds, &cancel, run));
+    assert!(
+        pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(
+        finished.borrow().as_slice(),
+        [(SessionProvider::Pi, 4), (SessionProvider::Vibe, 4)]
+    );
+    release.notify_one();
+    let pass = pending.await;
+    assert_eq!(pass.runs.units_completed, 4);
+    assert_eq!(
+        finished.into_inner(),
+        [
+            (SessionProvider::Pi, 4),
+            (SessionProvider::Vibe, 4),
+            (SessionProvider::Kiro, 4),
+            (SessionProvider::Cursor, 4)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn cancellation_settles_in_flight_work_and_parks_the_remaining_slots() {
+    install_test_shared_jsonl_preparation_authority();
+    let selected = [
+        SessionProvider::Kiro,
+        SessionProvider::Pi,
+        SessionProvider::Vibe,
+    ];
+    let bounds = IngestPassBounds {
+        bytes_per_unit: 4,
+        bytes_per_pass: 8,
+        ..TEST_INGEST_BOUNDS
+    };
+    let plan = plan_provider_rotation_admission(selected.len(), 0, bounds);
+    let cancel = ObservationCancellation::default();
+    let pass = run_provider_pass(&selected, &plan, bounds, &cancel, |provider, grant| {
+        let cancel = &cancel;
+        async move {
+            if provider == SessionProvider::Pi {
+                cancel.cancel();
+            }
+            tokio::task::yield_now().await;
+            captured(grant, false)
+        }
+    })
+    .await;
+    assert!(cancel.is_cancelled());
+    assert_eq!(pass.attempted, 2);
+    assert_eq!(pass.runs.units_completed, 2);
+    assert_eq!(pass.runs.provider_units["vibe"].units_parked, 1);
+    assert!(!provider_rotation_advances(
+        selected.len(),
+        pass.advance,
+        cancel.is_cancelled()
+    ));
 }
 
 #[test]

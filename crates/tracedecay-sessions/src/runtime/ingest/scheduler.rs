@@ -1,17 +1,28 @@
+use std::collections::BTreeSet;
+use std::future::Future;
 use std::path::Path;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
+
+use tracedecay_domain::ObservationScopeV1;
 use tracedecay_store::ParseOffset;
 
-use crate::admission::DEFAULT_MAX_RECORDS;
+use crate::admission::{DEFAULT_MAX_RECORDS, HostAdmission};
+use crate::observation::ObservationCancellation;
 use crate::runtime::SessionProvider;
+use crate::runtime::hosts::claude_observation;
 use crate::runtime::hosts::codex::CodexDiscoveryFrontier;
+use crate::runtime::jsonl_observation_admission::shared_jsonl_preparation_capacity;
 use crate::runtime::snapshot_observation::MAX_SNAPSHOT_CAPTURE_UNIT_BYTES;
 use crate::runtime::source::{MAX_JSONL_RECORD_BYTES, TranscriptIngestResult};
 use crate::runtime::store_port::TranscriptIngestStore;
 
 use super::failure::{
-    IngestPassBounds, IngestPassCoverage, RoundRobinAdmission, plan_round_robin_admission,
+    IngestPassBounds, IngestPassCoverage, IngestPassOutcome, ProviderRunFold, RoundRobinAdmission,
+    TranscriptCatchUpFailure, observation_catch_up_failure, plan_round_robin_admission,
+    provider_rotation_advances,
 };
+use super::provider::ProviderRunResult;
 
 /// Durable fair-rotation cursor for profile-wide provider catch-up passes.
 pub const USER_INGEST_PROVIDER_FRONTIER_KEY: &str =
@@ -104,6 +115,247 @@ pub(super) fn plan_provider_rotation_admission(
         .min(bounds.units_per_pass)
         .min(bounds.queue_depth);
     plan_round_robin_admission(selected_count, frontier, admitted_limit)
+}
+
+pub(super) struct ProviderPass {
+    pub(super) runs: ProviderRunFold,
+    claude_projected_session_ids: BTreeSet<String>,
+    pub(super) attempted: usize,
+    /// Slots to skip on the next lap, excluding any underfunded tail.
+    pub(super) advance: usize,
+}
+
+/// Poll independent provider futures in the caller's transcript profile.
+/// A grant stays reserved until the whole attempt settles. In particular,
+/// a slow reader cannot consume bytes returned by a faster sibling twice.
+/// Providers that drain the shared projection queue run alone. The final
+/// scope drain remains after all provider work, including on a partial pass.
+pub(super) async fn run_provider_pass<F, Fut>(
+    selected: &[SessionProvider],
+    plan: &RoundRobinAdmission,
+    bounds: IngestPassBounds,
+    cancellation: &ObservationCancellation,
+    mut run: F,
+) -> ProviderPass
+where
+    F: FnMut(SessionProvider, u64) -> Fut,
+    Fut: Future<Output = ProviderRunResult>,
+{
+    let mut runs = ProviderRunFold::default();
+    let mut claude_projected_session_ids = BTreeSet::new();
+    let mut remaining = bounds.bytes_per_pass;
+    let mut attempted = 0;
+    let mut first_short = None;
+    let mut active = FuturesUnordered::new();
+    let mut completed = Vec::with_capacity(plan.admitted_indices.len());
+    let unit = bounds.bytes_per_unit.min(bounds.bytes_per_pass);
+    let mut exclusive_active = false;
+    loop {
+        let capacity = shared_jsonl_preparation_capacity();
+        while !cancellation.is_cancelled()
+            && !exclusive_active
+            && active.len() < capacity
+            && remaining > 0
+            && unit > 0
+            && let Some(&index) = plan.admitted_indices.get(attempted)
+        {
+            let candidate = selected[index];
+            let exclusive = matches!(
+                candidate,
+                SessionProvider::Codex | SessionProvider::Claude | SessionProvider::Cursor
+            ) || bounds.retries != 0;
+            // Wait for unused reservations before issuing a short grant.
+            if !active.is_empty() && (exclusive || remaining < unit) {
+                break;
+            }
+            let grant = remaining.min(unit);
+            remaining -= grant;
+            let future = run(candidate, grant);
+            let slot = attempted;
+            active.push(async move { (slot, candidate, grant, future.await) });
+            attempted += 1;
+            exclusive_active = exclusive;
+        }
+        let Some((slot, candidate, mut grant, mut result)) = active.next().await else {
+            break;
+        };
+        exclusive_active = false;
+        let mut retries = 0;
+        loop {
+            claude_projected_session_ids.extend(result.claude_projected_session_ids);
+            let mut outcome = result.outcome;
+            outcome.byte_bounds_enforced &= outcome.bytes_consumed <= grant;
+            remaining += grant.saturating_sub(outcome.bytes_consumed);
+            if retries < bounds.retries
+                && outcome.retryable()
+                && remaining > 0
+                && !cancellation.is_cancelled()
+            {
+                runs.record_retry(&outcome);
+                retries += 1;
+                grant = remaining.min(unit);
+                remaining -= grant;
+                result = run(candidate, grant).await;
+                continue;
+            }
+            // A trailing grant may be too small for even one atomic record.
+            // Give that provider a full grant before another lap spends it.
+            if grant < unit && slot > 0 && outcome.deferred_units > 0 {
+                first_short.get_or_insert(slot);
+            }
+            completed.push((slot, candidate, outcome));
+            break;
+        }
+    }
+    completed.sort_unstable_by_key(|(slot, _, _)| *slot);
+    for (_, provider, outcome) in completed {
+        runs.record(provider.id(), outcome);
+    }
+    for &index in &plan.admitted_indices[attempted..] {
+        runs.park(selected[index].id());
+    }
+    ProviderPass {
+        runs,
+        claude_projected_session_ids,
+        attempted,
+        advance: first_short.unwrap_or(attempted),
+    }
+}
+
+impl ProviderPass {
+    pub(super) async fn drain_projection(
+        &mut self,
+        facade: &dyn HostAdmission,
+        scope: &ObservationScopeV1,
+        cancellation: &ObservationCancellation,
+    ) {
+        if cancellation.is_cancelled() {
+            return;
+        }
+        match claude_observation::drain_projection_queue(facade, scope, cancellation).await {
+            Ok(stats) => {
+                let drained =
+                    stats.deduplicated_transcript_stats(&mut self.claude_projected_session_ids);
+                self.runs.stats = self.runs.stats.merge(drained);
+                self.runs.deferred_units = self
+                    .runs
+                    .deferred_units
+                    .saturating_add(stats.deferred_sources);
+            }
+            Err(error) if error.is_typed_cancellation() && cancellation.is_cancelled() => {}
+            Err(error) => {
+                let provider = match scope {
+                    ObservationScopeV1::Profile => "observation",
+                    ObservationScopeV1::Project { .. } => "claude",
+                };
+                let failure = observation_catch_up_failure(provider, "projection", &error);
+                tracing::warn!(
+                    reason_code = failure.reason_code,
+                    retryable = failure.retryable,
+                    "observation projection drain failed"
+                );
+                self.runs.failures.push(failure);
+            }
+        }
+    }
+
+    pub(super) async fn finish<S: TranscriptIngestStore>(
+        self,
+        store: &S,
+        scope: &ObservationScopeV1,
+        frontier: Option<u64>,
+        selected: usize,
+        plan: &RoundRobinAdmission,
+        cancellation: &ObservationCancellation,
+    ) -> IngestPassOutcome {
+        let Self {
+            mut runs,
+            attempted,
+            advance,
+            ..
+        } = self;
+        // Projection and workflow ingestion may have yielded after capture.
+        // Don't commit a rotation on behalf of a cancelled pass.
+        let cancelled = cancellation.is_cancelled();
+        if cancelled {
+            runs.failures
+                .push(TranscriptCatchUpFailure::pass_cancelled());
+        }
+        let (key, coverage) = match scope {
+            ObservationScopeV1::Profile => {
+                let coverage = if cancelled {
+                    let deferred = u64::try_from(selected.saturating_sub(attempted))
+                        .unwrap_or(u64::MAX)
+                        .max(1);
+                    match plan.coverage {
+                        IngestPassCoverage::Backpressured { rejected_units, .. } => {
+                            IngestPassCoverage::Backpressured {
+                                admitted_units: u64::try_from(attempted).unwrap_or(u64::MAX),
+                                rejected_units: rejected_units.max(deferred),
+                            }
+                        }
+                        _ => IngestPassCoverage::Partial {
+                            deferred_units: deferred,
+                        },
+                    }
+                } else {
+                    finish_user_provider_coverage(
+                        plan.coverage,
+                        selected,
+                        attempted,
+                        usize::try_from(runs.deferred_units).unwrap_or(usize::MAX),
+                    )
+                };
+                (USER_INGEST_PROVIDER_FRONTIER_KEY, coverage)
+            }
+            ObservationScopeV1::Project { .. } => {
+                let parked = u64::try_from(plan.admitted_indices.len().saturating_sub(attempted))
+                    .unwrap_or(u64::MAX);
+                let deferred = runs
+                    .deferred_units
+                    .saturating_add(parked.max(u64::from(cancelled)));
+                (
+                    PROJECT_INGEST_PROVIDER_FRONTIER_KEY,
+                    merge_project_provider_backpressure(
+                        plan.coverage,
+                        0,
+                        runs.units_admitted,
+                        deferred,
+                    ),
+                )
+            }
+        };
+        if matches!(coverage, IngestPassCoverage::Backpressured { .. })
+            && !runs
+                .failures
+                .contains(&TranscriptCatchUpFailure::pass_backpressured())
+        {
+            runs.failures
+                .push(TranscriptCatchUpFailure::pass_backpressured());
+        }
+        let mut scheduling_state_written = false;
+        if let Some(previous) = frontier
+            && provider_rotation_advances(selected, advance, cancelled)
+        {
+            scheduling_state_written = write_ingest_frontier(store, key, previous, advance).await;
+            if !scheduling_state_written {
+                runs.failures
+                    .push(TranscriptCatchUpFailure::pass_frontier_unavailable());
+            }
+        }
+        IngestPassOutcome {
+            stats: runs.stats,
+            failures: runs.failures,
+            coverage,
+            scheduling_state_written,
+            units_admitted: u64::try_from(attempted).unwrap_or(u64::MAX),
+            units_completed: runs.units_completed,
+            units_failed: runs.units_failed,
+            byte_bounds_enforced: runs.byte_bounds_enforced,
+            coverage_advanced: runs.coverage_advanced || scheduling_state_written,
+            provider_units: runs.provider_units,
+        }
+    }
 }
 
 pub(super) fn finish_user_provider_coverage(
@@ -215,9 +467,15 @@ mod tests {
         TranscriptWriteBatch,
     };
 
+    use super::{default_ingest_pass_bounds, plan_provider_rotation_admission, run_provider_pass};
+    use crate::observation::ObservationCancellation;
+    use crate::runtime::SessionProvider;
     use crate::runtime::hosts::codex;
+    use crate::runtime::ingest::failure::{ProviderRunOutcome, TranscriptCatchUpFailure};
+    use crate::runtime::ingest::provider::ProviderRunResult;
     use crate::runtime::source::{TranscriptDiscoveryBounds, spin_until_jsonl_change_settled};
     use crate::runtime::store_port::TranscriptIngestStore;
+    use tracedecay_domain::ObservationScopeV1;
 
     use super::{read_codex_discovery_frontier, write_codex_discovery_frontier};
 
@@ -299,6 +557,51 @@ mod tests {
                 Ok(())
             };
             std::future::ready(result)
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_capture_preserves_the_previous_rotation() {
+        let store = RestartableStore::default();
+        let selected = [SessionProvider::Kimi, SessionProvider::Pi];
+        let mut bounds = default_ingest_pass_bounds();
+        bounds.units_per_pass = 1;
+        let plan = plan_provider_rotation_admission(selected.len(), 0, bounds);
+        for cancelled in [true, false] {
+            let cancellation = ObservationCancellation::default();
+            let pass = run_provider_pass(&selected, &plan, bounds, &cancellation, |_, _| async {
+                ProviderRunResult::provider(ProviderRunOutcome::bounded(
+                    Default::default(),
+                    1,
+                    false,
+                ))
+            })
+            .await;
+            if cancelled {
+                cancellation.cancel();
+            }
+            let outcome = pass
+                .finish(
+                    &store,
+                    &ObservationScopeV1::Profile,
+                    Some(0),
+                    selected.len(),
+                    &plan,
+                    &cancellation,
+                )
+                .await;
+            assert_eq!(outcome.scheduling_state_written, !cancelled);
+            assert_eq!(
+                outcome
+                    .failures
+                    .contains(&TranscriptCatchUpFailure::pass_cancelled()),
+                cancelled
+            );
+            assert_eq!(outcome.units_completed, 1);
+            assert_eq!(
+                store.writes.load(Ordering::Relaxed),
+                usize::from(!cancelled)
+            );
         }
     }
 

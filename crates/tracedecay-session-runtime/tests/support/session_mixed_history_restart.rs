@@ -412,9 +412,10 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let database = &stores.database;
         let registry = &stores.registry;
         let store = profile_root.join("user-sessions.db");
-        let cpu = Arc::new(ProcessBackgroundCpuV1::new(
-            std::num::NonZeroUsize::new(4).unwrap(),
-        ));
+        // The probe can be run under CPU affinity. The preparation authority
+        // must see the same limit as each fresh process it measures.
+        let width = std::thread::available_parallelism().unwrap();
+        let cpu = Arc::new(ProcessBackgroundCpuV1::new(width));
         let hub = mounted_hub(&cpu);
         if phase == "partial" {
             register_project_root(registry, &root.join("registered-project")).await;
@@ -504,7 +505,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let records = counts.records.lock().unwrap().clone();
         let passes = counts.passes.lock().unwrap().clone();
         eprintln!(
-            "mixed phase={phase} elapsed_ms={} passes={passes:?} records={records:?} writer={work:?}",
+            "mixed phase={phase} cpus={width} elapsed_ms={} passes={passes:?} records={records:?} writer={work:?}",
             started.elapsed().as_millis()
         );
         assert_eq!(work.rolled_back, 0);
