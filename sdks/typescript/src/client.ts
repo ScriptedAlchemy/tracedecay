@@ -171,11 +171,11 @@ const MAX_PAGE_SIZE = 1_000;
 const MAX_OPAQUE_CURSOR_BYTES = 4_096;
 const MAX_RESUME_TOKEN_BYTES = 4_096;
 const MAX_REQUEST_ID_BYTES = 512;
+const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 // Match the Rust SDK's raw-line and retained event/id/data policy. Accepted
 // identifiers (512 bytes), test names (1 KiB), frontiers and terminal receipts
 // fit comfortably within 64 KiB, including JSON escaping. Raw line endings
 // count too; one additional byte detects overflow without retaining it.
-const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_SSE_FRAME_BYTES = 64 * 1024;
 const MAX_U64 = 18_446_744_073_709_551_615n;
 const UTF8_ENCODER = new TextEncoder();
