@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use tracedecay_runtime_core::erase_send;
@@ -6,22 +5,20 @@ use tracedecay_runtime_core::erase_send;
 use super::authority::{IngestAdmissionBinding, SessionIngestAuthority};
 use crate::observation::ObservationCancellation;
 use crate::repository_provenance::RepositoryProvenanceAdmissionContext;
+use crate::runtime::SessionProvider;
 use crate::runtime::shared::TranscriptIngestStats;
-use crate::runtime::{SessionProvider, hosts::claude_observation};
 use tracedecay_domain::{BrainId, ObservationScopeV1, ProjectId, UserProfileId};
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_store::StoreShardScopeV1;
 
 use super::failure::{
-    IngestPassBounds, IngestPassOutcome, ProviderRunFold, RoundRobinAdmission,
-    TranscriptCatchUpFailure, allocate_pass_byte_budgets, claude_catch_up_failure,
-    plan_round_robin_admission, provider_rotation_advances, warn_transcript_catch_up_failure,
+    IngestPassBounds, IngestPassOutcome, RoundRobinAdmission, TranscriptCatchUpFailure,
+    plan_round_robin_admission, warn_transcript_catch_up_failure,
 };
 use super::project_provider::{PROJECT_CATCH_UP_PROVIDERS, ProjectProviderRun};
 use super::scheduler::{
-    PROJECT_INGEST_PROVIDER_FRONTIER_KEY, default_ingest_pass_bounds,
-    merge_project_provider_backpressure, plan_provider_rotation_admission, read_ingest_frontier,
-    write_ingest_frontier,
+    PROJECT_INGEST_PROVIDER_FRONTIER_KEY, default_ingest_pass_bounds, plan_provider_pass,
+    run_provider_pass,
 };
 use super::startup::TranscriptIngestOutcome;
 use super::user::provider_selected;
@@ -154,40 +151,6 @@ async fn ingest_project_sources_for_provider_inner<A: SessionIngestAuthority>(
     .await
 }
 
-/// Plans which providers one bounded pass may attempt.
-///
-/// The full catch-up sweep (`provider == None`) rotates through the provider
-/// ring from the durable frontier so consecutive passes, including passes
-/// separated by a daemon restart, cover every provider without restarting at
-/// the first one. Single-provider calls are hook-driven and run directly.
-#[tracing::instrument(
-    name = "sessions.ingest.project.rotation_plan",
-    level = "trace",
-    skip_all
-)]
-async fn plan_project_provider_rotation<S: crate::runtime::store_port::TranscriptIngestStore>(
-    transcript_store: &S,
-    provider: Option<SessionProvider>,
-    selected_count: usize,
-    bounds: IngestPassBounds,
-) -> Result<(Option<u64>, RoundRobinAdmission), TranscriptCatchUpFailure> {
-    if provider.is_some() {
-        return Ok((
-            None,
-            plan_round_robin_admission(selected_count, 0, selected_count.max(1)),
-        ));
-    }
-    let Some(frontier) =
-        read_ingest_frontier(transcript_store, PROJECT_INGEST_PROVIDER_FRONTIER_KEY).await
-    else {
-        return Err(TranscriptCatchUpFailure::pass_frontier_unavailable());
-    };
-    Ok((
-        Some(frontier),
-        plan_provider_rotation_admission(selected_count, frontier, bounds),
-    ))
-}
-
 async fn ingest_project_sources_for_provider_bounded_inner<A: SessionIngestAuthority>(
     registered: (&BrainId, &UserProfileId, &A),
     project_root: &Path,
@@ -249,188 +212,71 @@ async fn ingest_project_sources_for_provider_bounded_inner<A: SessionIngestAutho
         repository_provenance,
     });
     let facade = facade.as_ref();
-    let mut provider_runs = ProviderRunFold::default();
     let selected: Vec<SessionProvider> = PROJECT_CATCH_UP_PROVIDERS
         .iter()
         .copied()
         .filter(|candidate| provider_selected(provider, *candidate))
         .collect();
     let transcript_store = registered.transcript_store();
-    let planned = erase_send!(
-        plan_project_provider_rotation(&transcript_store, provider, selected.len(), bounds),
-        Result<(Option<u64>, RoundRobinAdmission), TranscriptCatchUpFailure>
-    );
-    let (rotation_frontier, plan) = match planned.await {
-        Ok(planned) => planned,
-        Err(failure) => return IngestPassOutcome::failed(failure).into_transcript_outcome(),
-    };
-    // File-transcript multi-source scheduling is retired: every catch-up
-    // provider is observation/port driven. Start at the rotation plan's
-    // coverage and fold provider-run backpressure onto that baseline.
-    let mut source_outcome = IngestPassOutcome {
-        stats: TranscriptIngestStats::default(),
-        failures: Vec::new(),
-        coverage: plan.coverage,
-        scheduling_state_written: false,
-        units_admitted: 0,
-        units_completed: 0,
-        units_failed: 0,
-        byte_bounds_enforced: true,
-        coverage_advanced: false,
-        provider_units: std::collections::BTreeMap::new(),
-    };
-    let initial_budgets = allocate_pass_byte_budgets(plan.admitted_indices.len(), bounds);
-    let mut remaining_bytes = initial_budgets
-        .iter()
-        .copied()
-        .fold(0_u64, u64::saturating_add);
-    let mut attempted = 0usize;
-    let mut cancelled = false;
-    let mut claude_projected_session_ids = BTreeSet::new();
-    for &index in &plan.admitted_indices {
-        if cancellation.is_cancelled() {
-            cancelled = true;
-            provider_runs
-                .failures
-                .push(TranscriptCatchUpFailure::pass_cancelled());
-            break;
-        }
-        let Some(candidate) = selected.get(index).copied() else {
-            continue;
-        };
-        // Pass byte budget exhausted: the remaining admitted providers defer
-        // to the next pass, whose rotation resumes right after `attempted`.
-        let grant = remaining_bytes.min(bounds.bytes_per_unit);
-        if grant == 0 {
-            break;
-        }
-        attempted = attempted.saturating_add(1);
-        let provider_run = ProjectProviderRun {
-            project_root,
-            project_id: &canonical_project_id,
-            facade,
-            scope: &scope,
-            candidate,
-            max_new_bytes: grant,
-            cancellation,
-            codex_discovery,
-        }
-        .run()
-        .await;
-        claude_projected_session_ids.extend(provider_run.claude_projected_session_ids);
-        let mut unit_result = provider_run.outcome;
-        unit_result.byte_bounds_enforced &= unit_result.bytes_consumed <= grant;
-        remaining_bytes = remaining_bytes.saturating_sub(unit_result.bytes_consumed.min(grant));
-        provider_runs.record(candidate.id(), unit_result);
-        if cancellation.is_cancelled() {
-            cancelled = true;
-            provider_runs
-                .failures
-                .push(TranscriptCatchUpFailure::pass_cancelled());
-            break;
-        }
-    }
-
-    if !cancelled {
-        let drained = erase_send!(
-            claude_observation::drain_projection_queue(facade, &scope, cancellation),
-            Result<
-                claude_observation::ClaudeObservationIngestStats,
-                claude_observation::ClaudeObservationIngestError,
-            >
-        );
-        match drained.await {
-            Ok(projection_stats) => {
-                provider_runs.deferred_units = provider_runs
-                    .deferred_units
-                    .saturating_add(projection_stats.deferred_sources);
-                let drained = projection_stats
-                    .deduplicated_transcript_stats(&mut claude_projected_session_ids);
-                provider_runs.stats = provider_runs.stats.merge(drained);
-            }
-            Err(error) => {
-                let failure = claude_catch_up_failure("projection", &error);
-                tracing::warn!(
-                    reason_code = failure.reason_code,
-                    retryable = failure.retryable,
-                    "project observation projection drain failed"
-                );
-                provider_runs.failures.push(failure);
-            }
-        }
-    }
-    let admitted_planned = plan.admitted_indices.len();
-    for &index in plan.admitted_indices.iter().skip(attempted) {
-        if let Some(candidate) = selected.get(index) {
-            provider_runs.park(candidate.id());
-        }
-    }
-    if cancelled {
-        provider_runs.deferred_units = provider_runs.deferred_units.saturating_add(
-            u64::try_from(admitted_planned.saturating_sub(attempted))
-                .unwrap_or(u64::MAX)
-                .max(1),
-        );
+    // Targeted hooks have no place in the background rotation.
+    let (rotation_frontier, plan) = if provider.is_some() {
+        (
+            None,
+            plan_round_robin_admission(selected.len(), 0, selected.len().max(1)),
+        )
     } else {
-        // Admitted by rotation but never attempted: the pass byte budget ran
-        // out first. They stay deferred so the next pass resumes with them.
-        provider_runs.deferred_units = provider_runs.deferred_units.saturating_add(
-            u64::try_from(admitted_planned.saturating_sub(attempted)).unwrap_or(u64::MAX),
-        );
-    }
-    source_outcome.coverage = merge_project_provider_backpressure(
-        source_outcome.coverage,
-        source_outcome.units_admitted,
-        provider_runs.units_admitted,
-        provider_runs.deferred_units,
-    );
-    if provider_runs.deferred_units > 0
-        && !provider_runs
-            .failures
-            .iter()
-            .any(|failure| failure.reason_code == "ingest_pass_backpressured")
-    {
-        provider_runs
-            .failures
-            .push(TranscriptCatchUpFailure::pass_backpressured());
-    }
-    if !cancelled
+        match erase_send!(
+            plan_provider_pass(&transcript_store, PROJECT_INGEST_PROVIDER_FRONTIER_KEY, selected.len(), bounds),
+            Result<(u64, RoundRobinAdmission), IngestPassOutcome>
+        ).await {
+            Ok((frontier, plan)) => (Some(frontier), plan),
+            Err(failed) => return failed.into_transcript_outcome(),
+        }
+    };
+    let mut pass = run_provider_pass(
+        &selected,
+        &plan,
+        bounds,
+        cancellation,
+        |candidate, max_new_bytes| {
+            ProjectProviderRun {
+                project_root,
+                project_id: &canonical_project_id,
+                facade,
+                scope: &scope,
+                candidate,
+                max_new_bytes,
+                cancellation,
+                codex_discovery,
+            }
+            .run()
+        },
+    )
+    .await;
+
+    pass.drain_projection(facade, &scope, cancellation).await;
+    if !cancellation.is_cancelled()
         && let Some(failure) = erase_send!(
             ingest_project_workflow_runs(registered, &canonical_project_id, project_root),
             Option<TranscriptCatchUpFailure>
         )
         .await
     {
-        provider_runs.failures.push(failure);
+        pass.runs.failures.push(failure);
     }
-    // A bounded partial pass persists the rotation cursor so the next pass,
-    // in this process or after a daemon restart, resumes at the provider
-    // after the last one attempted instead of restarting the sweep.
-    if let Some(frontier) = rotation_frontier
-        && provider_rotation_advances(selected.len(), attempted, cancelled)
-    {
-        source_outcome.scheduling_state_written = erase_send!(
-            write_ingest_frontier(
-                &transcript_store,
-                PROJECT_INGEST_PROVIDER_FRONTIER_KEY,
-                frontier,
-                attempted,
-            ),
-            bool
-        )
-        .await;
-        if !source_outcome.scheduling_state_written {
-            provider_runs
-                .failures
-                .push(TranscriptCatchUpFailure::pass_frontier_unavailable());
-        }
-    }
-    source_outcome.coverage_advanced =
-        provider_runs.coverage_advanced || source_outcome.scheduling_state_written;
-    source_outcome.stats = source_outcome.stats.merge(provider_runs.stats);
-    source_outcome.failures.extend(provider_runs.failures);
-    source_outcome.provider_units = provider_runs.provider_units;
-    source_outcome.into_transcript_outcome()
+    erase_send!(
+        pass.finish(
+            &transcript_store,
+            &scope,
+            rotation_frontier,
+            selected.len(),
+            &plan,
+            cancellation
+        ),
+        IngestPassOutcome
+    )
+    .await
+    .into_transcript_outcome()
 }
 
 async fn ingest_project_workflow_runs<A: SessionIngestAuthority>(

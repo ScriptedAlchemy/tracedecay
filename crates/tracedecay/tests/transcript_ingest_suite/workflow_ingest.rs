@@ -5,10 +5,12 @@ use tracedecay_domain::ProjectId;
 use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
 
 use tracedecay_global_db::GlobalDbWorkflowStore;
+use tracedecay_sessions::runtime::source::TranscriptIngestError;
 use tracedecay_sessions::runtime::workflow_index::{
     INGEST_WATERMARK_KEY, RegisteredWorkflowIndexSnapshot, WorkflowStatus, read_ingest_watermark,
 };
 use tracedecay_sessions::runtime::workflow_ingest::WorkflowIngestStats;
+use tracedecay_store::TranscriptStoreError;
 use tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1;
 
 static WORKFLOW_TEST_NONCE: AtomicU64 = AtomicU64::new(1);
@@ -224,6 +226,87 @@ async fn sweep_ingests_runs_scoped_to_project_and_is_incremental() {
 }
 
 #[tokio::test]
+async fn watermark_write_failure_is_visible_and_retry_recovers() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let project_root = project.path().canonicalize().unwrap();
+    let projects = write_fixture(home.path(), "sess-retry", &project_root);
+    let store = workflow_test_store(&project_root).await;
+    let writer = store.database.writer_connection().unwrap();
+    writer
+        .execute_batch(
+            "CREATE TRIGGER reject_workflow_watermark BEFORE INSERT ON workflow_index_meta
+             WHEN NEW.key = 'ingest_watermark_mtime'
+             BEGIN SELECT RAISE(ABORT, 'watermark write rejected'); END;",
+        )
+        .await
+        .unwrap();
+
+    let error = store
+        .workflow_store()
+        .ingest_workflow_runs_from(&store.project_id, &project_root, &projects)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        TranscriptIngestError::Store(TranscriptStoreError::Storage {
+            operation: "advance workflow ingest watermark",
+            ..
+        })
+    ));
+    let reader = store.index_reader().await;
+    let runs = reader.runs_for_session("sess-retry", 10).await.unwrap();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().any(|run| run.run_id == "wf_d0bf6fa4-48f"));
+    assert!(runs.iter().any(|run| run.run_id == "wf_orphan"));
+    drop(reader);
+    let snapshot = store.database.read_snapshot().await.unwrap();
+    assert_eq!(
+        read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY)
+            .await
+            .unwrap(),
+        0
+    );
+    drop(snapshot);
+
+    writer
+        .execute_batch("DROP TRIGGER reject_workflow_watermark;")
+        .await
+        .unwrap();
+    let retry = store
+        .workflow_store()
+        .ingest_workflow_runs_from(&store.project_id, &project_root, &projects)
+        .await
+        .unwrap();
+    assert_eq!(retry.runs_ingested, 2);
+    assert_eq!(retry.agents_ingested, 3);
+    let snapshot = store.database.read_snapshot().await.unwrap();
+    assert!(
+        read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY)
+            .await
+            .unwrap()
+            > 0
+    );
+    drop(snapshot);
+    let reader = store.index_reader().await;
+    assert_eq!(
+        reader
+            .runs_for_session("sess-retry", 10)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    drop(reader);
+    let again = store
+        .workflow_store()
+        .ingest_workflow_runs_from(&store.project_id, &project_root, &projects)
+        .await
+        .unwrap();
+    assert_eq!(again, WorkflowIngestStats::default());
+}
+
+#[tokio::test]
 async fn sweep_skips_runs_owned_by_a_different_project() {
     let home = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
@@ -294,7 +377,9 @@ async fn other_project_run_does_not_advance_watermark() {
     );
 
     let snapshot = store.database.read_snapshot().await.unwrap();
-    let watermark = read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY).await;
+    let watermark = read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY)
+        .await
+        .unwrap();
     assert!(
         watermark > 0 && watermark < i64::try_from(FUTURE).unwrap(),
         "out-of-project run advanced the watermark to {watermark} (>= {FUTURE})"

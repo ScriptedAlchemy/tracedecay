@@ -90,12 +90,6 @@ pub struct TelemetryConfig {
     pub timings: bool,
 }
 
-impl Default for TelemetryConfig {
-    fn default() -> Self {
-        Self { timings: true }
-    }
-}
-
 /// Auto-sync / index-freshness knobs.
 ///
 /// Runtime consumers receive these values only from a pinned resolved

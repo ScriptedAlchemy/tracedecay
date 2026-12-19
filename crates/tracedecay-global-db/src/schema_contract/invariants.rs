@@ -3,9 +3,6 @@ use std::pin::Pin;
 
 use futures_util::future::BoxFuture;
 
-/// Checkpoint, provenance, disposition, and alias counts, then completion.
-type ProjectionPage = (AuditCheckpoint, i64, i64, i64, bool);
-
 use tracedecay_store::SESSION_MESSAGE_PROJECTOR_VERSION;
 
 use super::super::global_db_operation_error;
@@ -27,8 +24,8 @@ mod triggers;
 pub(crate) use triggers::SOURCE_CURSOR_ADVANCE_DELETE_GUARD_SQL;
 
 use audit::{
-    AuditCheckpoint, AuditProgress, audit_checkpoint_is_plausible, ensure_audit_checkpoint_schema,
-    read_audit_checkpoint, validate_projection_authority_chunk,
+    AuditCheckpoint, AuditProgress, ProjectionPage, audit_checkpoint_is_plausible,
+    ensure_audit_checkpoint_schema, read_audit_checkpoint, validate_projection_authority_chunk,
     validate_projection_authority_suffix, write_audit_checkpoint,
 };
 use projection_repair::ProjectionRepairLedger;
@@ -506,9 +503,8 @@ async fn converge_authority_invariants(
     };
     let (checkpoint, provenance_audited, dispositions_audited, aliases_audited) = if exhaustive {
         let mut progress = projection_start;
-        let mut audited_counts = None;
         loop {
-            let (next, provenance, dispositions, aliases, complete) = authority_invariant_step(
+            let page = authority_invariant_step(
                 provider,
                 "audit observation projection authority page",
                 async |conn| {
@@ -519,29 +515,34 @@ async fn converge_authority_invariants(
                     > = Box::pin(validate_projection_authority_chunk(
                         conn, progress, &released,
                     ));
-                    let result = projected.await?;
+                    let page = projected.await?;
                     released.converge(conn).await?;
+                    let (checkpoint, provenance_audited, dispositions_audited, aliases_audited) =
+                        match page {
+                            ProjectionPage::More(next) => (next, 0, 0, 0),
+                            ProjectionPage::Complete(next, p, d, a) => (next, p, d, a),
+                        };
                     write_audit_checkpoint(
                         conn,
                         AuditProgress {
-                            checkpoint: result.0,
+                            checkpoint,
                             receipts_audited,
                             observations_audited,
-                            provenance_audited: if result.4 { result.1 } else { 0 },
-                            dispositions_audited: if result.4 { result.2 } else { 0 },
-                            aliases_audited: if result.4 { result.3 } else { 0 },
+                            provenance_audited,
+                            dispositions_audited,
+                            aliases_audited,
                         },
                     )
                     .await?;
-                    Ok(result)
+                    Ok(page)
                 },
             )
             .await?;
-            audited_counts.get_or_insert((provenance, dispositions, aliases));
-            progress = next;
-            if complete {
-                let (provenance, dispositions, aliases) = audited_counts.unwrap_or((0, 0, 0));
-                break (progress, provenance, dispositions, aliases);
+            match page {
+                ProjectionPage::More(next) => progress = next,
+                ProjectionPage::Complete(next, provenance, dispositions, aliases) => {
+                    break (next, provenance, dispositions, aliases);
+                }
             }
         }
     } else {

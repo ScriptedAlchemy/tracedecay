@@ -159,7 +159,7 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
         })),
         nextCursor: more ? String(offset + limit) : null,
       };
-      return Effect.succeed(options.queryPage?.({ kind, turnItemFilter, cursor }, page) ?? page);
+      return Effect.succeed(options.queryPage?.({ kind, activeOnly, turnItemFilter, cursor }, page) ?? page);
     },
     readChanges({ afterSequence, throughSequence, limit }) {
       if (options.changesError) return Effect.fail(new FeatureEvidenceError({ reason: options.changesError }));
@@ -1419,6 +1419,73 @@ test('a busy lead keeps all 30 live delegates when 200 older delegations fill th
   assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
   assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
   assert.ok(summary.operations.every(o => o.actorId === summary.actors[0].id));
+});
+
+test('overlapping live and truncated history headers hydrate each delegate once', async () => {
+  const reads = [];
+  const subagent = Array.from({ length: 210 }, (_, i) =>
+    subagentRecord(i, i < 2 || i >= 200 ? 'running' : 'completed', null));
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)], subagent,
+  }, false, false, { reads }), 'lead'));
+  const ids = reads.filter(read => read.kind === 'subagent').map(read => read.id);
+  assert.equal(ids.length, 210);
+  assert.equal(new Set(ids).size, 210);
+  assert.equal(summary.actors.filter(actor => actor.status === 'running').length, 12);
+  assert.match(summary.gaps.join(' '), /additional records beyond the display limit/);
+});
+
+test('conflicting headers for a delegate in one revision fail as stale', async () => {
+  const subagent = Array.from({ length: 201 }, (_, i) =>
+    subagentRecord(i, i === 0 ? 'running' : 'completed', null));
+  for (const field of ['runId', 'characters']) {
+    const source = sourceFor('lead', { thread: [appThread('lead')], subagent }, false, false, {
+      queryPage: ({ kind, activeOnly }, page) => kind === 'subagent' && activeOnly ? {
+        ...page, items: page.items.map(item => ({ ...item,
+          [field]: field === 'runId' ? 'another-run' : item.characters + 1 })),
+      } : page,
+    });
+    await assert.rejects(Effect.runPromise(readThread(source, 'lead')),
+      error => error._tag === 'FeatureEvidenceError' && error.reason === 'stale', field);
+  }
+});
+
+test('a delegate body that disagrees with its header is withheld', async () => {
+  const subagent = [subagentRecord(0, 'running', null)];
+  const source = sourceFor('lead', { thread: [appThread('lead')], subagent }, false, false, {
+    replaceRecord: (kind, record) => kind === 'subagent'
+      ? { ...record, title: record.title + ' updated' } : record,
+  });
+  const summary = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(summary.actors.length, 1);
+  assert.match(summary.gaps.join(' '), /source identity/);
+});
+
+test('delegate records are read again for a new revision', async () => {
+  const reads = [];
+  const subagent = Array.from({ length: 201 }, (_, i) =>
+    subagentRecord(i, i === 0 ? 'running' : 'completed', null));
+  const fixture = sourceFor('lead', { thread: [appThread('lead')], subagent }, false, false, { reads });
+  let revision = 'first';
+  const source = {
+    ...fixture,
+    readWorkspace: Effect.map(fixture.readWorkspace, workspace => ({ ...workspace, revision })),
+    query: request => {
+      assert.equal(request.revision, revision);
+      return Effect.map(fixture.query({ ...request, revision: 'opaque' }), page => ({ ...page, revision }));
+    },
+    readRecord: request => {
+      assert.equal(request.revision, revision);
+      return Effect.map(fixture.readRecord({ ...request, revision: 'opaque' }), record => ({ ...record, revision }));
+    },
+  };
+  const first = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(first.actors.find(actor => actor.name === subagent[0].title)?.status, 'running');
+  subagent[0] = { ...subagent[0], title: 'Updated delegate' };
+  revision = 'second';
+  const second = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(second.actors.find(actor => actor.name === 'Updated delegate')?.status, 'running');
+  assert.equal(reads.filter(read => read.kind === 'subagent' && read.id === 'child-0').length, 2);
 });
 
 test('file history yields the thread budget to active delegates and pending requests', async () => {

@@ -87,14 +87,6 @@ impl TraceDecay {
         adoption: &MovedStoreAdoption,
     ) -> Result<StoreLayout> {
         let profile_root = open_options.resolved_profile_root()?;
-        // Every profile reads the same `.git/` marker. One naming a shard this
-        // profile does not hold yields to the registry, and only names the
-        // project when nothing else does.
-        let (mut selected, unheld_marker_layout) =
-            match storage::resolve_persisted_layout(project_root, &profile_root)? {
-                Some(layout) if layout.data_root.is_dir() => (Some(layout), None),
-                unheld => (None, unheld),
-            };
         // Every linked worktree resolves through its repository, attached or
         // not; suppressing this for detached worktrees dropped them onto the
         // path-hashed identity fallback and minted a duplicate store.
@@ -110,18 +102,28 @@ impl TraceDecay {
                 ));
             }
         };
-        if selected.is_none()
-            && let Some(registry_database) = registry_database
-            && let Some(resolution) = registry_database
-                .resolve_project_store_by_identity(project_root, git_common_dir.as_deref())
-                .await?
-        {
-            selected = Some(storage::profile_sharded_layout(
-                project_root,
-                &profile_root,
-                &resolution.project.project_id,
-            )?);
-        }
+        let registered = match registry_database {
+            Some(registry_database) => {
+                registry_database
+                    .resolve_project_store_by_identity(project_root, git_common_dir.as_deref())
+                    .await?
+            }
+            None => None,
+        };
+        let (selected, unheld_marker_layout) = match registered {
+            Some(resolution) => (
+                Some(storage::profile_sharded_layout(
+                    project_root,
+                    &profile_root,
+                    &resolution.project.project_id,
+                )?),
+                None,
+            ),
+            None => match storage::resolve_persisted_layout(project_root, &profile_root)? {
+                Some(layout) if layout.data_root.is_dir() => (Some(layout), None),
+                unheld => (None, unheld),
+            },
+        };
 
         if allow_default_identity
             && let MovedStoreAdoption::AdoptNamed(requested) = adoption
@@ -180,8 +182,8 @@ impl TraceDecay {
         }
     }
 
-    /// Whether a hook may treat `project_root` as a `TraceDecay` project of
-    /// `profile`: its store exists there, or its repository names an identity.
+    /// Whether discovery can route to an existing store or repository identity.
+    /// A repository marker alone does not establish that this profile has a graph.
     pub fn is_initialized_in_profile(
         profile: &tracedecay_runtime_core::config::ProfileRoot,
         project_root: &Path,
@@ -196,17 +198,13 @@ impl TraceDecay {
         project_root: &Path,
         open_options: &TraceDecayOpenOptions,
     ) -> bool {
-        let option_resolved_store_exists = open_options
-            .resolved_profile_root()
-            .and_then(|profile_root| {
-                tracedecay_runtime_core::storage::resolve_layout(project_root, &profile_root)
-            })
-            .is_ok_and(|layout| layout.graph_db_path.exists());
-        if open_options.profile_root.is_some() || open_options.global_db_path.is_some() {
-            return option_resolved_store_exists;
+        if open_options.profile_root.is_none() && open_options.global_db_path.is_none() {
+            return storage::has_repository_identity_marker(project_root);
         }
-        option_resolved_store_exists
-            || tracedecay_runtime_core::storage::has_repository_identity_marker(project_root)
+        open_options
+            .resolved_profile_root()
+            .and_then(|profile_root| storage::resolve_layout(project_root, &profile_root))
+            .is_ok_and(|layout| layout.graph_db_path.exists())
     }
 
     pub async fn has_initialized_store_with_options(
@@ -268,6 +266,72 @@ impl TraceDecay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn registered_claim_outranks_a_foreign_marker_with_a_shard_directory() {
+        let profile_dir = tempfile::TempDir::new().unwrap();
+        let profile_root = profile_dir.path().canonicalize().unwrap().join("profile");
+        let registry =
+            crate::test_support::host_admission::HostAdmissionTestRuntimeV1::profile(&profile_root)
+                .await
+                .unwrap();
+        let project_dir = tempfile::TempDir::new().unwrap();
+        let project_root = project_dir.path().canonicalize().unwrap();
+        let status = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&project_root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git init failed");
+        let git_common_dir = tracedecay_runtime_core::worktree::git_common_dir(&project_root);
+        registry
+            .upsert_code_project(
+                "proj_registered",
+                &project_root,
+                git_common_dir.as_deref(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        registry
+            .upsert_store_instance(tracedecay_global_db::StoreInstanceUpsert {
+                store_id: "store_registered".to_string(),
+                project_id: "proj_registered".to_string(),
+                store_kind: "code_project".to_string(),
+                storage_mode: "profile_sharded".to_string(),
+                store_relpath: "projects/proj_registered".to_string(),
+                manifest_relpath: None,
+                last_verified_at: None,
+                last_write_at: None,
+            })
+            .await
+            .unwrap();
+        storage::write_repository_identity_marker(&project_root, "proj_foreign").unwrap();
+        std::fs::create_dir_all(storage::profile_sharded_data_root(
+            &profile_root,
+            "proj_foreign",
+        ))
+        .unwrap();
+        let options = TraceDecayOpenOptions {
+            profile_root: Some(profile_root.clone()),
+            global_db_path: None,
+        };
+
+        let layout = TraceDecay::resolve_registered_configuration_layout(
+            &project_root,
+            &options,
+            registry.profile_database_for_test(),
+        )
+        .await
+        .expect("the registered project resolves");
+
+        assert_eq!(
+            layout.identity.project_id.as_deref(),
+            Some("proj_registered")
+        );
+    }
 
     /// First touch of a root under the OS temp directory against a durable
     /// profile is refused before any layout, and therefore any shard
@@ -361,5 +425,28 @@ mod tests {
                     .expect("canonical hermetic profile")
             )
         );
+    }
+
+    #[test]
+    fn only_default_options_accept_a_repository_marker_without_a_store() {
+        let root = tempfile::tempdir().expect("project root");
+        let profile = tempfile::tempdir().expect("profile root");
+        let initialized = |options| TraceDecay::is_initialized_with_options(root.path(), options);
+        let defaults = TraceDecayOpenOptions::default();
+        assert!(!initialized(&defaults));
+        storage::pin_fixture_repository_identity(root.path(), "proj_marker")
+            .expect("pin repository identity");
+        assert!(initialized(&defaults));
+
+        let profile_only = TraceDecayOpenOptions {
+            profile_root: Some(profile.path().to_path_buf()),
+            global_db_path: None,
+        };
+        let global_only = TraceDecayOpenOptions {
+            profile_root: None,
+            global_db_path: Some(profile.path().join("global.db")),
+        };
+        assert!(!initialized(&profile_only));
+        assert!(!initialized(&global_only));
     }
 }

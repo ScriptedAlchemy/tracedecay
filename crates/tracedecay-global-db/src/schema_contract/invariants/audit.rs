@@ -17,18 +17,16 @@ use super::projection_repair::{
     AdmittedRendering, ProjectionRepairLedger, admit_provenance_row, disagreement,
 };
 use super::rows::{audit_read_error, authority_violation, decode_authority_observation};
-use super::{AUDIT_PAGE_ROWS, INCOMPLETE_EXHAUSTIVE_PASS, projection_checkpoint};
+use super::{AUDIT_PAGE_ROWS, OBSERVATION_AUDIT_PAGE_ROWS, projection_checkpoint};
 const AUDIT_NAME: &str = "observation-authority";
 
 // Storage locations were added without changing immutable output digests.
 const AUDIT_VERSION: i64 = 3;
 pub(super) const MAX_BOUNDED_AUDIT_PASSES: i64 = 64;
 const DETAILED_AUDIT_CONCURRENCY: usize = 32;
-// Amortize the page query across several bounded validation chunks.
-const DETAILED_AUDIT_CHUNKS_PER_PAGE: usize = 3;
-const MAX_DETAILED_OBSERVATIONS_PER_PAGE: usize =
-    DETAILED_AUDIT_CONCURRENCY * DETAILED_AUDIT_CHUNKS_PER_PAGE;
-const PROJECTION_PROGRESS_PAGE_INTERVAL: i64 = 1;
+const OBSERVATION_READS_PER_PROJECTION_PAGE: i64 = 2;
+const PROJECTION_PAGE_ROWS: i64 =
+    OBSERVATION_READS_PER_PROJECTION_PAGE * OBSERVATION_AUDIT_PAGE_ROWS;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct AuditCheckpoint {
@@ -681,45 +679,44 @@ async fn validate_message_projection_row(
     resolved
         .ownership(&message.provider, &message.message_id)
         .validate()?;
-    // Creating an output does not make this observation its current owner: a
-    // later generation from the same source supersedes the row while the
-    // historical creator keeps `message_created = 1`. Resolve the canonical
-    // owner for every observation so a superseded creator is audited against
-    // the projection that actually owns the row.
     let authority = resolved.authority(&message.provider, &message.message_id)?;
-    let owner_projection = crate::observation_projection::resolve_output_projection(
-        conn,
-        authority,
-        Some((observation_id, effect)),
-        projection,
-    )
-    .await
-    .map_err(|error| {
-        authority_violation(format!(
-            "projection output rows disagree with deterministic output: {error}"
-        ))
-    })?;
-    let Some(owner_provenance) = resolved.provenance_row(
-        &authority.canonical_observation_id,
-        i64::from(owner_projection.output_ordinal()),
-    ) else {
-        return Ok(false);
+    let observation_owns_output = authority.canonical_observation_id == observation_id;
+    let other_owner;
+    let (owner_projection, owner_provenance, owner_rendering) = if observation_owns_output {
+        (projection, provenance, own_rendering)
+    } else {
+        if own_rendering == AdmittedRendering::Prior {
+            return Err(disagreement("output_digest", provenance, projection));
+        }
+        other_owner = crate::observation_projection::resolve_output_projection(
+            conn,
+            authority,
+            Some((observation_id, effect)),
+            projection,
+        )
+        .await
+        .map_err(|error| {
+            authority_violation(format!(
+                "projection output rows disagree with deterministic output: {error}"
+            ))
+        })?;
+        let Some(owner) = resolved.provenance_row(
+            &authority.canonical_observation_id,
+            i64::from(other_owner.output_ordinal()),
+        ) else {
+            return Ok(false);
+        };
+        let output = other_owner.message();
+        let rendering = admit_provenance_row(
+            owner,
+            &other_owner,
+            resolved
+                .projection_rows
+                .message(&output.provider, &output.message_id),
+        )?;
+        (&other_owner, owner, rendering)
     };
     let owner_message = owner_projection.message();
-    let owner_rendering = admit_provenance_row(
-        owner_provenance,
-        &owner_projection,
-        resolved
-            .projection_rows
-            .message(&owner_message.provider, &owner_message.message_id),
-    )?;
-    // The stored row is the owner's rendering, so a superseded creator's
-    // digest pairing with it is not a rendering this audit can re-derive.
-    if own_rendering == AdmittedRendering::Prior
-        && authority.canonical_observation_id != observation_id
-    {
-        return Err(disagreement("output_digest", provenance, projection));
-    }
     if owner_rendering == AdmittedRendering::Prior {
         // The owner's rows and digest are one prior binary's rendering. The
         // write step re-renders both from the durable observation, or retires
@@ -733,7 +730,7 @@ async fn validate_message_projection_row(
             output_message_id = owner_message.message_id.as_str(),
             "projection output holds a prior rendering; converging it to this binary's"
         );
-        resolved.released.record(&owner_projection);
+        resolved.released.record(owner_projection);
         return Ok(true);
     }
     // Convergence supersedes an existing output row, and reinserts a
@@ -745,7 +742,7 @@ async fn validate_message_projection_row(
         .projection_rows
         .message(&owner_message.provider, &owner_message.message_id)
         .is_some();
-    match verify_owner_output_rows(conn, resolved, &owner_projection).await {
+    match verify_owner_output_rows(conn, resolved, owner_projection).await {
         Ok(()) => {
             // Message equality is not the whole output. The row's hash and
             // storage kind are not compared by the message record, so a
@@ -780,12 +777,12 @@ async fn validate_message_projection_row(
             {
                 resolved
                     .released
-                    .record_location(&owner_projection, location);
+                    .record_location(owner_projection, location);
             }
             if stored_matches
-                && owned_storage_columns_need_rewrite(&owner_projection, &resolved.projection_rows)?
+                && owned_storage_columns_need_rewrite(owner_projection, &resolved.projection_rows)?
             {
-                resolved.released.record(&owner_projection);
+                resolved.released.record(owner_projection);
             }
         }
         Err(ProjectionStoreError::OutputCollision {
@@ -801,7 +798,7 @@ async fn validate_message_projection_row(
             // Provenance still says this observation created the row, and
             // the row is gone. That is an interrupted write, not a retired
             // output. Restore it from the immutable projection.
-            resolved.released.record(&owner_projection);
+            resolved.released.record(owner_projection);
         }
         Err(ProjectionStoreError::SessionOutputCollision {
             provider,
@@ -818,7 +815,7 @@ async fn validate_message_projection_row(
             // message row is gone therefore looks like a missing session
             // even when the session row is still there. Restore both from
             // the immutable projection.
-            resolved.released.record(&owner_projection);
+            resolved.released.record(owner_projection);
         }
         Err(ProjectionStoreError::SessionOutputCollision {
             provider,
@@ -832,7 +829,7 @@ async fn validate_message_projection_row(
             // immutable owner projection is the exact insert authority;
             // defer it to the write transaction's convergence ledger.
             // Conflicting session fields remain hard errors.
-            resolved.released.record(&owner_projection);
+            resolved.released.record(owner_projection);
         }
         Err(error) => {
             return Err(authority_violation(format!(
@@ -926,13 +923,13 @@ fn owned_storage_columns_need_rewrite(
 #[allow(clippy::too_many_arguments)]
 async fn validate_message_projection(
     conn: &impl crate::observation_projection::SendProjectionDerive,
-    observation_id: &str,
     state: ProjectionAuthorityState,
-    unaliased: &ObservationProjection,
+    observation: &DurableObservationV1,
     effect: &ObservationProjection,
     resolved: &ResolvedOutputAuthority<'_>,
     projection: &SessionMessageProjection,
 ) -> tracedecay_domain::errors::Result<()> {
+    let observation_id = observation.observation_id().as_str();
     if state.alias_rows > 1 {
         return Err(authority_violation(
             "projection authority must contain exactly one message outcome",
@@ -940,7 +937,11 @@ async fn validate_message_projection(
     }
     if state.alias_rows == 1 {
         let alias = ProjectionAliasRow::load(conn, observation_id).await?;
-        validate_alias_binding(&alias, unaliased, projection)?;
+        validate_alias_binding(
+            &alias,
+            &derive_unaliased_projection(observation)?,
+            projection,
+        )?;
     }
     if state.is_pending_message() {
         return Ok(());
@@ -993,9 +994,8 @@ fn validate_skipped_projection_row(
 #[allow(clippy::too_many_arguments)]
 async fn validate_composite_projection(
     conn: &impl crate::observation_projection::SendProjectionDerive,
-    observation_id: &str,
     state: ProjectionAuthorityState,
-    unaliased: &ObservationProjection,
+    observation: &DurableObservationV1,
     effect: &ObservationProjection,
     resolved: &ResolvedOutputAuthority<'_>,
     message: Option<&SessionMessageProjection>,
@@ -1006,6 +1006,7 @@ async fn validate_composite_projection(
             "composite projection has no additional output",
         ));
     }
+    let observation_id = observation.observation_id().as_str();
     if state.alias_rows > 1 || (message.is_none() && state.alias_rows != 0) {
         return Err(authority_violation(
             "composite projection has invalid alias authority",
@@ -1016,7 +1017,11 @@ async fn validate_composite_projection(
             authority_violation("projection alias is ineligible without a message output")
         })?;
         let alias = ProjectionAliasRow::load(conn, observation_id).await?;
-        validate_alias_binding(&alias, unaliased, projection)?;
+        validate_alias_binding(
+            &alias,
+            &derive_unaliased_projection(observation)?,
+            projection,
+        )?;
     }
     let expected_message_rows = i64::from(message.is_some());
     if state.queued {
@@ -1083,45 +1088,10 @@ async fn derive_projection_effect(
         .map_err(|error| authority_violation(format!("invalid projection authority: {error}")))
 }
 
-/// Every `(output_provider, output_message_id)` a chunk's derivations name.
-///
-/// Pending outputs are included: an observation that is still queued costs one
-/// extra key in the batched statement and no extra round trip, which is
-/// cheaper than deciding per row whether its authority will be consulted.
-fn requested_outputs(effects: &[ObservationProjection]) -> BTreeSet<(String, String)> {
-    let mut outputs = BTreeSet::new();
-    for projection in effects.iter().filter_map(ObservationProjection::message) {
-        let message = projection.message();
-        outputs.insert((message.provider.clone(), message.message_id.clone()));
-    }
-    outputs
-}
-
-/// Derives a whole page's projection effects in bounded concurrent groups.
-///
-/// Derivation concurrency stays exactly what it was; only its result is now
-/// retained so the page's stored authority can be read once for all of it.
-#[tracing::instrument(
-    name = "global_db.observation_audit.batch.derive",
-    level = "trace",
-    skip_all
-)]
-async fn derive_page_effects(
-    conn: &impl crate::observation_projection::SendProjectionDerive,
-    observations: &[&DurableObservationV1],
-) -> tracedecay_domain::errors::Result<Vec<ObservationProjection>> {
-    let mut effects = Vec::with_capacity(observations.len());
-    for group in observations.chunks(DETAILED_AUDIT_CONCURRENCY) {
-        effects.extend(
-            try_join_all(
-                group
-                    .iter()
-                    .map(|observation| derive_projection_effect(conn, observation)),
-            )
-            .await?,
-        );
-    }
-    Ok(effects)
+struct ProjectionCheck {
+    observation: DurableObservationV1,
+    state: ProjectionAuthorityState,
+    effect: ObservationProjection,
 }
 
 /// Reads the stored authority for every output a page's derivations name, in
@@ -1133,11 +1103,17 @@ async fn derive_page_effects(
 )]
 async fn resolve_output_authority<'a>(
     conn: &impl QueryExecutor,
-    observations: &[&DurableObservationV1],
-    effects: &[ObservationProjection],
+    checks: &[ProjectionCheck],
     released: &'a ProjectionRepairLedger,
 ) -> tracedecay_domain::errors::Result<ResolvedOutputAuthority<'a>> {
-    let outputs = requested_outputs(effects);
+    let outputs = checks
+        .iter()
+        .filter_map(|item| item.effect.message())
+        .map(|projection| {
+            let message = projection.message();
+            (message.provider.clone(), message.message_id.clone())
+        })
+        .collect::<BTreeSet<_>>();
     let authorities = crate::observation_projection::read_output_authorities(conn, &outputs)
         .await
         .map_err(|error| {
@@ -1145,9 +1121,9 @@ async fn resolve_output_authority<'a>(
                 "projection output rows disagree with deterministic output: {error}"
             ))
         })?;
-    let mut observation_ids = observations
+    let mut observation_ids = checks
         .iter()
-        .map(|observation| observation.observation_id().as_str().to_owned())
+        .map(|item| item.observation.observation_id().as_str().to_owned())
         .collect::<BTreeSet<_>>();
     observation_ids.extend(
         authorities
@@ -1169,25 +1145,21 @@ async fn resolve_output_authority<'a>(
     })
 }
 
-/// Validates one bounded set of audited observations: derive, resolve the
-/// stored authority once, then validate each derivation against it. Every
-/// per-row invariant is unchanged; only the number of round trips spent
-/// re-reading the same stored authority is.
 async fn validate_projection_effects(
     conn: &impl crate::observation_projection::SendProjectionDerive,
-    observations: &[&DurableObservationV1],
+    checks: &[ProjectionCheck],
     released: &ProjectionRepairLedger,
 ) -> tracedecay_domain::errors::Result<()> {
-    let effects = derive_page_effects(conn, observations).await?;
-    let resolved = resolve_output_authority(conn, observations, &effects, released).await?;
-    for group in observations
-        .chunks(DETAILED_AUDIT_CONCURRENCY)
-        .zip(effects.chunks(DETAILED_AUDIT_CONCURRENCY))
-        .map(|(observations, effects)| observations.iter().zip(effects))
-    {
-        try_join_all(group.map(|(observation, effect)| {
-            validate_projection_effect(conn, observation, effect, &resolved)
-        }))
+    if checks.is_empty() {
+        return Ok(());
+    }
+    let resolved = resolve_output_authority(conn, checks, released).await?;
+    for group in checks.chunks(DETAILED_AUDIT_CONCURRENCY) {
+        try_join_all(
+            group
+                .iter()
+                .map(|check| validate_projection_effect(conn, check, &resolved)),
+        )
         .await?;
     }
     Ok(())
@@ -1195,14 +1167,15 @@ async fn validate_projection_effects(
 
 async fn validate_projection_effect(
     conn: &impl crate::observation_projection::SendProjectionDerive,
-    observation: &DurableObservationV1,
-    effect: &ObservationProjection,
+    check: &ProjectionCheck,
     resolved: &ResolvedOutputAuthority<'_>,
 ) -> tracedecay_domain::errors::Result<()> {
-    // The unaliased projection is only needed to validate alias bindings, so it
-    // is derived lazily inside the arms that consume it.
-    let observation_id = observation.observation_id().as_str();
-    let state = ProjectionAuthorityState::load(conn, observation_id).await?;
+    let ProjectionCheck {
+        observation,
+        state,
+        effect,
+    } = check;
+    let state = *state;
     match effect {
         ObservationProjection::Message(projection) => {
             if state.workflow_rows != 0 {
@@ -1210,28 +1183,17 @@ async fn validate_projection_effect(
                     "message projection contains unexpected workflow output",
                 ));
             }
-            let unaliased = derive_unaliased_projection(observation)?;
-            validate_message_projection(
-                conn,
-                observation_id,
-                state,
-                &unaliased,
-                effect,
-                resolved,
-                projection,
-            )
-            .await
+            validate_message_projection(conn, state, observation, effect, resolved, projection)
+                .await
         }
         ObservationProjection::Composite {
             message,
             workflow_facts,
         } => {
-            let unaliased = derive_unaliased_projection(observation)?;
             validate_composite_projection(
                 conn,
-                observation_id,
                 state,
-                &unaliased,
+                observation,
                 effect,
                 resolved,
                 message.as_deref(),
@@ -1350,48 +1312,15 @@ async fn collect_projection_suffix_ids(
     }
 }
 
-fn historical_projection_delta_required(checkpoint: AuditCheckpoint) -> bool {
-    checkpoint.bounded_passes_since_exhaustive != INCOMPLETE_EXHAUSTIVE_PASS
-}
-
-async fn validate_projection_authority_suffix_pages(
+async fn audit_projection_page(
     conn: &impl crate::observation_projection::SendProjectionDerive,
-    mut checkpoint: AuditCheckpoint,
-    page_limit: Option<i64>,
+    mut scan_cursor: i64,
+    through: i64,
     released: &ProjectionRepairLedger,
-) -> tracedecay_domain::errors::Result<(AuditCheckpoint, i64, i64, i64, bool)> {
-    let (provenance_rowid, provenance_audited) = count_suffix_rows(
-        conn,
-        "observation_projection_provenance",
-        checkpoint.provenance_rowid,
-    )
-    .await?;
-    let (disposition_rowid, dispositions_audited) = count_suffix_rows(
-        conn,
-        "observation_projection_dispositions",
-        checkpoint.disposition_rowid,
-    )
-    .await?;
-    let (alias_rowid, aliases_audited) = count_suffix_rows(
-        conn,
-        "observation_projection_aliases",
-        checkpoint.alias_rowid,
-    )
-    .await?;
-    let current_projection_checkpoint = projection_checkpoint(conn).await?;
-    let coverage_start = if current_projection_checkpoint < checkpoint.projection_checkpoint {
-        0
-    } else {
-        checkpoint.projection_checkpoint
-    };
-    // Audit the frontier suffix page-wise. Most historical observations are
-    // durable skips; loading their observation, state and disposition with
-    // separate SQL-channel requests made the exhaustive pass issue five
-    // round-trips per row. The page query carries that state together so a
-    // common skip is validated without any per-row database request.
-    let mut scan_cursor = coverage_start;
-    let mut pages_audited = 0_i64;
-    loop {
+) -> tracedecay_domain::errors::Result<i64> {
+    let mut checks = Vec::new();
+    let mut remaining = PROJECTION_PAGE_ROWS;
+    while scan_cursor < through && remaining > 0 {
         let mut rows = conn
             .query(
                 "SELECT observation.sequence, observation.observation_json,
@@ -1422,17 +1351,15 @@ async fn validate_projection_authority_suffix_pages(
                 params![
                     SESSION_MESSAGE_PROJECTOR_VERSION,
                     scan_cursor,
-                    current_projection_checkpoint,
-                    AUDIT_PAGE_ROWS
+                    through,
+                    OBSERVATION_AUDIT_PAGE_ROWS
                 ],
             )
             .await
             .map_err(audit_read_error)?;
-        let mut page_rows = 0_i64;
-        let mut detailed_observations = Vec::<(i64, DurableObservationV1)>::new();
-        let mut detailed_limit_reached = false;
+        let mut read = 0;
         while let Some(row) = rows.next().await.map_err(audit_read_error)? {
-            page_rows += 1;
+            read += 1;
             scan_cursor = row.get::<i64>(0).map_err(audit_read_error)?;
             let observation_receipt_id = row.get::<String>(2).map_err(audit_read_error)?;
             let state = ProjectionAuthorityState {
@@ -1464,6 +1391,7 @@ async fn validate_projection_authority_suffix_pages(
                         reason,
                         ProjectionSkipReason::OutputCollision
                             | ProjectionSkipReason::InvalidContract
+                            | ProjectionSkipReason::SanitizationRefused
                             | ProjectionSkipReason::SourceRecordRetired
                     )
                 });
@@ -1488,14 +1416,8 @@ async fn validate_projection_authority_suffix_pages(
                 &row.get::<String>(1).map_err(audit_read_error)?,
             )
             .await?;
-            let skip_reason = match crate::observation_projection::derive_projection(&observation)
-                .map_err(|error| {
-                authority_violation(format!("invalid projection authority: {error}"))
-            })? {
-                ObservationProjection::Skipped(reason) => Some(reason),
-                ObservationProjection::Message(_) | ObservationProjection::Composite { .. } => None,
-            };
-            if let Some(reason) = skip_reason {
+            let effect = derive_unaliased_projection(&observation)?;
+            if let ObservationProjection::Skipped(reason) = effect {
                 if !state.is_skip() {
                     return Err(authority_violation(
                         "projection authority must contain exactly one skip outcome without an alias",
@@ -1505,134 +1427,200 @@ async fn validate_projection_authority_suffix_pages(
                     .as_ref()
                     .ok_or_else(|| authority_violation("projection disposition disappeared"))?;
                 validate_skipped_projection_row(&observation, disposition, reason)?;
-            } else {
-                detailed_observations.push((scan_cursor, observation));
-                if detailed_observations.len() >= MAX_DETAILED_OBSERVATIONS_PER_PAGE {
-                    detailed_limit_reached = true;
-                    break;
-                }
+                continue;
             }
+            let can_reuse_unaliased_message = state.alias_rows == 0
+                && state.disposition_rows == 0
+                && matches!(effect, ObservationProjection::Message(_));
+            let effect = if can_reuse_unaliased_message {
+                effect
+            } else {
+                derive_projection_effect(conn, &observation).await?
+            };
+            checks.push(ProjectionCheck {
+                observation,
+                state,
+                effect,
+            });
         }
-        drop(rows);
-        // Derivation and the page's stored authority are read once for the
-        // whole page.
-        let page_observations = detailed_observations
-            .iter()
-            .map(|(_, observation)| observation)
-            .collect::<Vec<_>>();
-        let page_effects = derive_page_effects(conn, &page_observations).await?;
-        let resolved =
-            resolve_output_authority(conn, &page_observations, &page_effects, released).await?;
-        for (chunk, chunk_effects) in detailed_observations
-            .chunks(DETAILED_AUDIT_CONCURRENCY)
-            .zip(page_effects.chunks(DETAILED_AUDIT_CONCURRENCY))
-        {
-            try_join_all(
-                chunk
-                    .iter()
-                    .zip(chunk_effects)
-                    .map(|((_, observation), effect)| {
-                        validate_projection_effect(conn, observation, effect, &resolved)
-                    }),
-            )
-            .await?;
-        }
-        pages_audited += 1;
-        if page_rows < AUDIT_PAGE_ROWS && !detailed_limit_reached {
+        if read < OBSERVATION_AUDIT_PAGE_ROWS {
+            scan_cursor = through;
             break;
         }
-        if page_limit.is_some_and(|limit| pages_audited >= limit) {
-            // The projection rowid checkpoints stay where this pass started:
-            // rows appended since then for observations at or below
-            // `projection_checkpoint` are the historical delta the next pass
-            // still has to validate.
-            checkpoint.projection_checkpoint = scan_cursor;
-            return Ok((
-                checkpoint,
-                provenance_audited,
-                dispositions_audited,
-                aliases_audited,
-                false,
-            ));
-        }
+        remaining -= read;
     }
-    // Projection rows added for an already-audited observation have rowids
-    // beyond the table checkpoints even though their observation sequence is
-    // at or below `coverage_start`. Validate only that historical delta; the
-    // frontier suffix above already covered every newer observation.
-    if historical_projection_delta_required(checkpoint) {
-        let mut observation_ids = BTreeSet::new();
-        collect_projection_suffix_ids(
-            conn,
-            "observation_projection_provenance",
-            checkpoint.provenance_rowid,
-            coverage_start,
-            &mut observation_ids,
-        )
-        .await?;
-        collect_projection_suffix_ids(
-            conn,
-            "observation_projection_dispositions",
-            checkpoint.disposition_rowid,
-            coverage_start,
-            &mut observation_ids,
-        )
-        .await?;
-        collect_projection_suffix_ids(
-            conn,
-            "observation_projection_aliases",
-            checkpoint.alias_rowid,
-            coverage_start,
-            &mut observation_ids,
-        )
-        .await?;
-        let mut historical_observations = Vec::with_capacity(observation_ids.len());
-        for observation_id in observation_ids {
-            let observation = observation_by_id(conn, &observation_id).await?;
-            historical_observations.push(observation);
-        }
-        for chunk in historical_observations.chunks(DETAILED_AUDIT_CONCURRENCY) {
-            let chunk_observations = chunk.iter().collect::<Vec<_>>();
-            validate_projection_effects(conn, &chunk_observations, released).await?;
-        }
-    }
+    validate_projection_effects(conn, &checks, released).await?;
+    Ok(scan_cursor)
+}
+
+async fn finish_projection_audit(
+    conn: &impl QueryExecutor,
+    checkpoint: AuditCheckpoint,
+) -> tracedecay_domain::errors::Result<(AuditCheckpoint, i64, i64, i64)> {
+    let (provenance_rowid, provenance_audited) = count_suffix_rows(
+        conn,
+        "observation_projection_provenance",
+        checkpoint.provenance_rowid,
+    )
+    .await?;
+    let (disposition_rowid, dispositions_audited) = count_suffix_rows(
+        conn,
+        "observation_projection_dispositions",
+        checkpoint.disposition_rowid,
+    )
+    .await?;
+    let (alias_rowid, aliases_audited) = count_suffix_rows(
+        conn,
+        "observation_projection_aliases",
+        checkpoint.alias_rowid,
+    )
+    .await?;
     Ok((
         AuditCheckpoint {
             provenance_rowid,
             disposition_rowid,
             alias_rowid,
-            projection_checkpoint: current_projection_checkpoint,
             ..checkpoint
         },
         provenance_audited,
         dispositions_audited,
         aliases_audited,
-        true,
     ))
+}
+
+async fn audit_appends_behind_projection_cursor(
+    conn: &impl crate::observation_projection::SendProjectionDerive,
+    checkpoint: AuditCheckpoint,
+    coverage_start: i64,
+    released: &ProjectionRepairLedger,
+) -> tracedecay_domain::errors::Result<()> {
+    let mut observation_ids = BTreeSet::new();
+    collect_projection_suffix_ids(
+        conn,
+        "observation_projection_provenance",
+        checkpoint.provenance_rowid,
+        coverage_start,
+        &mut observation_ids,
+    )
+    .await?;
+    collect_projection_suffix_ids(
+        conn,
+        "observation_projection_dispositions",
+        checkpoint.disposition_rowid,
+        coverage_start,
+        &mut observation_ids,
+    )
+    .await?;
+    collect_projection_suffix_ids(
+        conn,
+        "observation_projection_aliases",
+        checkpoint.alias_rowid,
+        coverage_start,
+        &mut observation_ids,
+    )
+    .await?;
+    let mut checks = Vec::new();
+    for id in observation_ids {
+        let observation = observation_by_id(conn, &id).await?;
+        let state = ProjectionAuthorityState::load(conn, &id).await?;
+        let effect = derive_projection_effect(conn, &observation).await?;
+        checks.push(ProjectionCheck {
+            observation,
+            state,
+            effect,
+        });
+        if checks.len() == DETAILED_AUDIT_CONCURRENCY {
+            validate_projection_effects(conn, &checks, released).await?;
+            checks.clear();
+        }
+    }
+    validate_projection_effects(conn, &checks, released).await
 }
 
 pub(super) async fn validate_projection_authority_suffix(
     conn: &impl crate::observation_projection::SendProjectionDerive,
-    checkpoint: AuditCheckpoint,
+    mut checkpoint: AuditCheckpoint,
     released: &ProjectionRepairLedger,
 ) -> tracedecay_domain::errors::Result<(AuditCheckpoint, i64, i64, i64)> {
-    let (checkpoint, provenance, dispositions, aliases, _) =
-        validate_projection_authority_suffix_pages(conn, checkpoint, None, released).await?;
-    Ok((checkpoint, provenance, dispositions, aliases))
+    let through = projection_checkpoint(conn).await?;
+    let start = checkpoint.resume_sequence_or_origin(through);
+    let mut cursor = start;
+    while cursor < through {
+        cursor = audit_projection_page(conn, cursor, through, released).await?;
+    }
+    if start > 0 {
+        audit_appends_behind_projection_cursor(conn, checkpoint, start, released).await?;
+    }
+    checkpoint.projection_checkpoint = through;
+    finish_projection_audit(conn, checkpoint).await
+}
+
+impl AuditCheckpoint {
+    fn resume_sequence_or_origin(self, through: i64) -> i64 {
+        if self.projection_checkpoint > through {
+            0
+        } else {
+            self.projection_checkpoint
+        }
+    }
+}
+
+pub(super) enum ProjectionPage {
+    More(AuditCheckpoint),
+    Complete(AuditCheckpoint, i64, i64, i64),
 }
 
 pub(super) async fn validate_projection_authority_chunk(
     conn: &impl crate::observation_projection::SendProjectionDerive,
-    checkpoint: AuditCheckpoint,
+    mut checkpoint: AuditCheckpoint,
     released: &ProjectionRepairLedger,
-) -> tracedecay_domain::errors::Result<(AuditCheckpoint, i64, i64, i64, bool)> {
-    validate_projection_authority_suffix_pages(
-        conn,
+) -> tracedecay_domain::errors::Result<ProjectionPage> {
+    let through = projection_checkpoint(conn).await?;
+    let start = checkpoint.resume_sequence_or_origin(through);
+    checkpoint.projection_checkpoint =
+        audit_projection_page(conn, start, through, released).await?;
+    if checkpoint.projection_checkpoint < through {
+        if start == 0 {
+            let mut rows = conn
+                .query(
+                    "SELECT
+                    COALESCE((SELECT MAX(rowid) FROM observation_projection_provenance), 0),
+                    COALESCE((SELECT MAX(rowid) FROM observation_projection_dispositions), 0),
+                    COALESCE((SELECT MAX(rowid) FROM observation_projection_aliases), 0)",
+                    (),
+                )
+                .await
+                .map_err(audit_read_error)?;
+            let projection_rowid_snapshot = rows
+                .next()
+                .await
+                .map_err(audit_read_error)?
+                .ok_or_else(|| authority_violation("projection audit frontier returned no row"))?;
+            checkpoint.provenance_rowid =
+                projection_rowid_snapshot.get(0).map_err(audit_read_error)?;
+            checkpoint.disposition_rowid =
+                projection_rowid_snapshot.get(1).map_err(audit_read_error)?;
+            checkpoint.alias_rowid = projection_rowid_snapshot.get(2).map_err(audit_read_error)?;
+        }
+        return Ok(ProjectionPage::More(checkpoint));
+    }
+    if start > 0 {
+        audit_appends_behind_projection_cursor(conn, checkpoint, start, released).await?;
+    }
+    let whole_projection = AuditCheckpoint {
+        provenance_rowid: 0,
+        disposition_rowid: 0,
+        alias_rowid: 0,
+        ..checkpoint
+    };
+    let (checkpoint, provenance, dispositions, aliases) =
+        finish_projection_audit(conn, whole_projection).await?;
+    Ok(ProjectionPage::Complete(
         checkpoint,
-        Some(PROJECTION_PROGRESS_PAGE_INTERVAL),
-        released,
-    )
-    .await
+        provenance,
+        dispositions,
+        aliases,
+    ))
 }
 
 pub(super) async fn write_audit_checkpoint(
@@ -2828,6 +2816,338 @@ mod tests {
             0,
             "an unaliased retained message must not re-query its alias"
         );
+    }
+
+    fn writer_vm_steps(database: &crate::RegisteredGlobalDb) -> u64 {
+        writer_telemetry(database).sqlite_vm.vm_steps
+    }
+
+    fn exhaustive_audit_start() -> AuditCheckpoint {
+        AuditCheckpoint {
+            bounded_passes_since_exhaustive: super::super::INCOMPLETE_EXHAUSTIVE_PASS,
+            ..AuditCheckpoint::default()
+        }
+    }
+
+    /// Runs one exhaustive audit page in its own bulk write transaction, as the
+    /// production audit does, and returns the SQLite VM steps it executed.
+    async fn exhaustive_page_with_vm_steps(
+        database: &crate::RegisteredGlobalDb,
+        checkpoint: AuditCheckpoint,
+    ) -> (super::ProjectionPage, u64) {
+        let before = writer_vm_steps(database);
+        let transaction = database
+            .runtime_database()
+            .begin_bulk_write_transaction("measure exhaustive projection audit")
+            .await
+            .unwrap();
+        let page = super::validate_projection_authority_chunk(
+            &transaction,
+            checkpoint,
+            &ProjectionRepairLedger::default(),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        (page, writer_vm_steps(database) - before)
+    }
+
+    /// Runs the incremental suffix audit from `checkpoint` and returns the
+    /// checkpoint it publishes, the suffix counts it reports, and its VM steps.
+    async fn incremental_check_with_vm_steps(
+        database: &crate::RegisteredGlobalDb,
+        checkpoint: AuditCheckpoint,
+    ) -> (AuditCheckpoint, [i64; 3], u64) {
+        let before = writer_vm_steps(database);
+        let transaction = database
+            .runtime_database()
+            .begin_bulk_write_transaction("measure incremental projection audit")
+            .await
+            .unwrap();
+        let (checkpoint, provenance, dispositions, aliases) = validate_projection_authority_suffix(
+            &transaction,
+            checkpoint,
+            &ProjectionRepairLedger::default(),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        (
+            checkpoint,
+            [provenance, dispositions, aliases],
+            writer_vm_steps(database) - before,
+        )
+    }
+
+    #[tokio::test]
+    async fn exhaustive_projection_page_work_is_independent_of_remaining_history() {
+        async fn first_page_steps(database: &crate::RegisteredGlobalDb) -> u64 {
+            let (page, steps) =
+                exhaustive_page_with_vm_steps(database, exhaustive_audit_start()).await;
+            let super::ProjectionPage::More(partial) = page else {
+                panic!("expected another page")
+            };
+            assert_eq!(partial.projection_checkpoint, super::PROJECTION_PAGE_ROWS);
+            assert!(partial.provenance_rowid > partial.projection_checkpoint);
+            assert_eq!(partial.bounded_passes_since_exhaustive, -1);
+            steps
+        }
+
+        let directory = TempDir::new().unwrap();
+        let runtime = crate::tests::harness::HostAdmissionTestRuntimeV1::profile(directory.path())
+            .await
+            .unwrap();
+        let database = runtime
+            .registered_database(crate::tests::harness::HostAdmissionScope::Profile)
+            .unwrap();
+        seed_projected_messages(&runtime, 0..192).await;
+        let base = first_page_steps(database).await;
+        for batch in 1..8 {
+            seed_projected_messages(&runtime, batch * 192..(batch + 1) * 192).await;
+        }
+        let grown = first_page_steps(database).await;
+        eprintln!("exhaustive projection first page VM steps: base={base} grown={grown}");
+        assert!(
+            base > 0 && grown * 100 <= base * 102,
+            "the same page must not re-scan the rest of an 8x larger store: base={base} grown={grown}"
+        );
+    }
+
+    /// One exhaustive audit and the incremental check that follows it.
+    struct ExhaustiveAuditWork {
+        first_page: u64,
+        /// The final page publishes whole-table totals, so it is the one page
+        /// whose work may follow the store rather than the page.
+        final_page: u64,
+        totals: [i64; 3],
+        trusted: AuditCheckpoint,
+        /// The next check starts at the trusted frontier; with nothing
+        /// appended its work and its suffix counts must not follow the store.
+        unchanged_check: u64,
+        unchanged_suffix: [i64; 3],
+    }
+
+    async fn measure_exhaustive_audit(database: &crate::RegisteredGlobalDb) -> ExhaustiveAuditWork {
+        let mut checkpoint = exhaustive_audit_start();
+        let mut first_page = None;
+        let (trusted, totals, final_page) = loop {
+            let (page, steps) = exhaustive_page_with_vm_steps(database, checkpoint).await;
+            match page {
+                super::ProjectionPage::More(next) => {
+                    first_page.get_or_insert(steps);
+                    checkpoint = next;
+                }
+                super::ProjectionPage::Complete(next, provenance, dispositions, aliases) => {
+                    break (next, [provenance, dispositions, aliases], steps);
+                }
+            }
+        };
+        let (_, unchanged_suffix, unchanged_check) =
+            incremental_check_with_vm_steps(database, trusted).await;
+        ExhaustiveAuditWork {
+            first_page: first_page.expect("the store spans more than one audit page"),
+            final_page,
+            totals,
+            trusted,
+            unchanged_check,
+            unchanged_suffix,
+        }
+    }
+
+    /// The first page is flat on a larger store; the final page and the next
+    /// unchanged incremental check are measured apart so a regression in either
+    /// is not hidden by it. The final page reports whole-table totals and the
+    /// incremental check reports only the rows past its checkpoint.
+    #[tokio::test]
+    async fn exhaustive_projection_final_page_and_next_incremental_check_are_measured_apart() {
+        const PAGE: usize = 192;
+        const GROWTH: usize = 8;
+        const LATE: usize = 4;
+
+        let directory = TempDir::new().unwrap();
+        let runtime = crate::tests::harness::HostAdmissionTestRuntimeV1::profile(directory.path())
+            .await
+            .unwrap();
+        let database = runtime
+            .registered_database(crate::tests::harness::HostAdmissionScope::Profile)
+            .unwrap();
+        seed_projected_messages(&runtime, 0..PAGE).await;
+        let base = measure_exhaustive_audit(database).await;
+        for batch in 1..GROWTH {
+            seed_projected_messages(&runtime, batch * PAGE..(batch + 1) * PAGE).await;
+        }
+        let grown = measure_exhaustive_audit(database).await;
+        eprintln!(
+            "exhaustive projection audit VM steps: \
+             base(first={} final={} unchanged_check={} totals={:?} unchanged_suffix={:?}) \
+             grown(first={} final={} unchanged_check={} totals={:?} unchanged_suffix={:?})",
+            base.first_page,
+            base.final_page,
+            base.unchanged_check,
+            base.totals,
+            base.unchanged_suffix,
+            grown.first_page,
+            grown.final_page,
+            grown.unchanged_check,
+            grown.totals,
+            grown.unchanged_suffix,
+        );
+
+        let stored = |rows: usize| [i64::try_from(rows).unwrap(), 0, 0];
+        assert_eq!(base.totals, stored(PAGE), "the final page counts the store");
+        assert_eq!(
+            grown.totals,
+            stored(GROWTH * PAGE),
+            "the final page counts the store"
+        );
+        assert_eq!(
+            [base.unchanged_suffix, grown.unchanged_suffix],
+            [[0; 3]; 2],
+            "an unchanged store has no rows past the trusted frontier"
+        );
+        assert!(
+            base.unchanged_check > 0 && grown.unchanged_check * 100 <= base.unchanged_check * 102,
+            "an unchanged incremental check must not walk the store it already trusted: \
+             base={} grown={}",
+            base.unchanged_check,
+            grown.unchanged_check
+        );
+        let growth = u64::try_from(GROWTH).unwrap();
+        assert!(
+            base.final_page > 0 && grown.final_page <= base.final_page * growth,
+            "publishing totals may walk the store once but no more: base={} grown={}",
+            base.final_page,
+            grown.final_page
+        );
+
+        // A checkpoint ahead of the observations rewinds to the origin and
+        // re-audits them instead of trusting a frontier that no longer exists.
+        let (rewound, _, _) = incremental_check_with_vm_steps(
+            database,
+            AuditCheckpoint {
+                projection_checkpoint: grown.trusted.projection_checkpoint + 1_000,
+                ..grown.trusted
+            },
+        )
+        .await;
+        assert_eq!(
+            rewound.projection_checkpoint,
+            grown.trusted.projection_checkpoint
+        );
+
+        // Rows committed after the trusted frontier are the suffix; the totals
+        // already published do not count again.
+        seed_projected_messages(&runtime, GROWTH * PAGE..GROWTH * PAGE + LATE).await;
+        let (late, late_suffix, _) = incremental_check_with_vm_steps(database, grown.trusted).await;
+        assert_eq!(late_suffix, stored(LATE));
+        assert!(late.projection_checkpoint > grown.trusted.projection_checkpoint);
+        assert!(late.provenance_rowid > grown.trusted.provenance_rowid);
+    }
+
+    #[tokio::test]
+    async fn exhaustive_projection_resume_checks_late_rows_and_publishes_final_totals() {
+        let directory = TempDir::new().unwrap();
+        let runtime = crate::tests::harness::HostAdmissionTestRuntimeV1::profile(directory.path())
+            .await
+            .unwrap();
+        let database = runtime
+            .registered_database(crate::tests::harness::HostAdmissionScope::Profile)
+            .unwrap();
+        let seeded = seed_projected_messages(&runtime, 0..120).await;
+        let first = database.begin_write_transaction().await.unwrap();
+        let initial = AuditCheckpoint {
+            bounded_passes_since_exhaustive: super::super::INCOMPLETE_EXHAUSTIVE_PASS,
+            ..AuditCheckpoint::default()
+        };
+        let super::ProjectionPage::More(partial) = super::validate_projection_authority_chunk(
+            &first,
+            initial,
+            &ProjectionRepairLedger::default(),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a partial audit")
+        };
+        super::write_audit_checkpoint(
+            &first,
+            super::AuditProgress {
+                checkpoint: partial,
+                receipts_audited: 0,
+                observations_audited: 0,
+                provenance_audited: 0,
+                dispositions_audited: 0,
+                aliases_audited: 0,
+            },
+        )
+        .await
+        .unwrap();
+        first.commit().await.unwrap();
+
+        seed_projected_messages(&runtime, 120..125).await;
+        let concurrent = database.begin_write_transaction().await.unwrap();
+        let resume = super::read_audit_checkpoint(&concurrent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resume.projection_checkpoint, super::PROJECTION_PAGE_ROWS);
+        assert_eq!(resume.bounded_passes_since_exhaustive, -1);
+        concurrent
+            .execute(
+                "INSERT INTO observation_projection_dispositions (
+                projector_version, observation_id, receipt_id, reason
+             ) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    SESSION_MESSAGE_PROJECTOR_VERSION,
+                    seeded[0].0.observation_id().as_str(),
+                    seeded[0].0.receipt().receipt().receipt_id().as_str(),
+                    ProjectionSkipReason::OutputCollision.as_str()
+                ],
+            )
+            .await
+            .unwrap();
+        let error = super::validate_projection_authority_chunk(
+            &concurrent,
+            resume,
+            &ProjectionRepairLedger::default(),
+        )
+        .await
+        .err()
+        .expect("an overlapping message and skip must fail");
+        assert!(
+            error.to_string().contains("exactly one skip outcome"),
+            "{error}"
+        );
+        concurrent.rollback().await.unwrap();
+
+        super::super::ensure_authority_invariants(database.runtime_database(), false, false)
+            .await
+            .unwrap();
+        let final_read = database.begin_write_transaction().await.unwrap();
+        let trusted = super::read_audit_checkpoint(&final_read)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(trusted.projection_checkpoint, 125);
+        assert_eq!(trusted.provenance_rowid, 125);
+        assert_eq!(trusted.bounded_passes_since_exhaustive, 0);
+        let mut rows = final_read
+            .query(
+                "SELECT last_provenance_audited, last_dispositions_audited, last_aliases_audited
+             FROM authority_audit_checkpoints WHERE audit_name = ?1",
+                params![super::AUDIT_NAME],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(
+            [
+                row.get::<i64>(0).unwrap(),
+                row.get(1).unwrap(),
+                row.get(2).unwrap()
+            ],
+            [125, 0, 0]
+        );
+        final_read.commit().await.unwrap();
     }
 
     /// Runs the resumed (non-exhaustive) authority audit and returns the

@@ -591,10 +591,13 @@ async fn run<E: ReaderQueryExecutor>(
     executor: &mut E,
     admission: Arc<ReaderAdmissionRecorder>,
 ) {
+    // SQLite data versions can only be compared on this exact connection.
+    let mut census = table_sizes::ReaderCensus::default();
     while let Some(command) = next_command(&receiver).await {
         match command {
             WorkerCommand::Shutdown => break,
             WorkerCommand::ReleaseMemory { reply } => {
+                census = table_sizes::ReaderCensus::default();
                 let _ = reply.send(shrink_connection_memory(&connection));
             }
             WorkerCommand::Begin { lifetime, reply } => {
@@ -634,6 +637,7 @@ async fn run<E: ReaderQueryExecutor>(
                             executor,
                             &admission,
                             &mut end,
+                            &mut census,
                         )
                         .await
                         {
@@ -676,6 +680,7 @@ async fn run_snapshot<E: ReaderQueryExecutor>(
     executor: &mut E,
     admission: &ReaderAdmissionRecorder,
     end: &mut SnapshotEnd<'_>,
+    census: &mut table_sizes::ReaderCensus,
 ) -> bool {
     let mut active = Some(transaction);
     loop {
@@ -782,7 +787,7 @@ async fn run_snapshot<E: ReaderQueryExecutor>(
                 let _ = reply.send(result);
             }
             SnapshotCommand::TableSizes { reply } => {
-                let result = table_sizes::read(transaction).map_err(|error| {
+                let result = census.sample(transaction).map_err(|error| {
                     ReaderWorkerError::Storage(StorageRuntimeErrorV1::Infrastructure {
                         operation: format!("read table size telemetry: {error}"),
                     })
@@ -790,6 +795,7 @@ async fn run_snapshot<E: ReaderQueryExecutor>(
                 let _ = reply.send(result);
             }
             SnapshotCommand::ReleaseMemory { reply } => {
+                *census = table_sizes::ReaderCensus::default();
                 let _ = reply.send(shrink_connection_memory(transaction));
             }
             SnapshotCommand::End { .. } | SnapshotCommand::Shutdown => {}
