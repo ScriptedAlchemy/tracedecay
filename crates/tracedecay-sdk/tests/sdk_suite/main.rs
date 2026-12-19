@@ -16,9 +16,12 @@ mod isolated_profile;
 mod client;
 mod facade;
 mod production_daemon;
+#[cfg(feature = "remote-brain")]
 mod remote_journey;
+#[cfg(feature = "remote-brain")]
 mod remote_redirect;
 mod semantic_replay;
+#[cfg(feature = "remote-brain")]
 mod tls_fixture;
 
 #[cfg(unix)]

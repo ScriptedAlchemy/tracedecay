@@ -7,10 +7,10 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, TypedDict, cast
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-server = FastMCP("bramblewick-blender")
+server = MCPServer("bramblewick-blender")
 DEFAULT_JOBS_DIR = Path.home() / ".local/share/bramblewick-blender/jobs"
 JOB_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 JobId = Annotated[str, Field(pattern=JOB_ID_PATTERN)]

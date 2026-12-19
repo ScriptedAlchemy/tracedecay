@@ -155,7 +155,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
 
       - uses: ./.github/actions/setup-bazel
         if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
@@ -293,7 +293,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.inventory_only != true && needs.validate-release.outputs.native_sdk == 'true'
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
 
       - name: Package and verify native archive and MCPB
         if: matrix.inventory_only != true
@@ -802,7 +802,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
 
       - name: Install reviewed npm
         run: npm install -g npm@12.2.0
@@ -933,7 +933,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
 
       # Prerelease SDK versions mirror the beta release convention: they take
       # the beta dist-tag and never take latest. Recovery re-runs are

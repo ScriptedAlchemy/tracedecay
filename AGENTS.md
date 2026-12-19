@@ -97,7 +97,8 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Build & test
 
-- Run development commands through `scripts/dev COMMAND [ARG ...]` from the
+- Heavy commands (Bazel, Rust, tests, checks, builds) go through `scripts/dev`,
+  never this machine's shell. Run `scripts/dev COMMAND [ARG ...]` from the
   repository root. This applies to Rust, Bazel, tests, checks, scripts, code
   generation and dashboard work. Keep editing, Git operations, Fabric control,
   guest provisioning and host installation on the submitting machine.

@@ -1,35 +1,38 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+#[cfg(feature = "remote-brain")]
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    os::unix::fs::PermissionsExt,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+#[cfg(feature = "remote-brain")]
 use rustls::pki_types::pem::PemObject;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tracedecay_contracts::remote::auth::RemoteEnrollmentAdmissionEvidenceV1;
-use tracedecay_contracts::remote::capture::RemoteCaptureSequenceV1;
-use tracedecay_contracts::remote::capture_protocol::RemoteCaptureRequestV1;
-use tracedecay_contracts::remote::protocol::{
-    CurrentAuthorityRequestV1, EnrollmentRequestV1, RemoteProtocolRequestV1,
-};
-use tracedecay_contracts::remote::query::{
-    RemoteQueryAuthorizationDecisionV1, RemoteQueryPolicyRecordV1,
-};
-use tracedecay_contracts::remote::recovery::PromotionConfirmationV1;
-use tracedecay_contracts::remote::replay::{
-    RemoteReplayPolicyDecisionV1, RemoteReplayPolicyEvidenceV1,
-};
+#[cfg(feature = "remote-brain")]
 use tracedecay_contracts::{
     AuthorityReceipt, CapabilityGrantId, Deadline, DisclosureClass, LegalAction, PolicyDecisionRef,
     RequestId, ResolvedScope, RetryDirective,
+    remote::{
+        auth::RemoteEnrollmentAdmissionEvidenceV1,
+        capture::RemoteCaptureSequenceV1,
+        capture_protocol::RemoteCaptureRequestV1,
+        protocol::{CurrentAuthorityRequestV1, EnrollmentRequestV1, RemoteProtocolRequestV1},
+        query::{RemoteQueryAuthorizationDecisionV1, RemoteQueryPolicyRecordV1},
+        recovery::PromotionConfirmationV1,
+        replay::{RemoteReplayPolicyDecisionV1, RemoteReplayPolicyEvidenceV1},
+    },
 };
+#[cfg(feature = "remote-brain")]
 use tracedecay_domain::{
     ActorId, BrainId, BrainNodeId, ComponentVersion, DurableObservationV1, EnrollmentGrantV1,
     EntityId, ManifestDigest, ObservationId, ObservationIdentityMaterialV1,
@@ -44,6 +47,7 @@ use tracedecay_sdk::client::{
     CancellationStatus, Client, ClientError, ConnectionMode, StreamOptions, StreamResume,
 };
 use tracedecay_sdk::operations::ApplicationWorkflows;
+#[cfg(feature = "remote-brain")]
 use tracedecay_sdk::remote_client::{EnrolledRemoteClient, RemoteClientError};
 
 // A workflow list requires one selector, even when probing a newly mounted project.
@@ -55,16 +59,22 @@ pub(super) fn workflow_probe() -> tracedecay_contracts::retained_surfaces::Workf
     }
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) const REMOTE_TLS_CERTIFICATE: &[u8] =
     include_bytes!("../../../../tests/fixtures/remote_tls/localhost.crt.pem");
+#[cfg(feature = "remote-brain")]
 pub(super) const REMOTE_TLS_PRIVATE_KEY: &[u8] =
     include_bytes!("../../../../tests/fixtures/remote_tls/localhost.key.pem");
+#[cfg(feature = "remote-brain")]
 pub(super) const REMOTE_TLS_ROOT_CERTIFICATE: &[u8] =
     include_bytes!("../../../../tests/fixtures/remote_tls/localhost-root.crt.pem");
+#[cfg(feature = "remote-brain")]
 pub(super) const REMOTE_TLS_ALTERNATE_CERTIFICATE: &[u8] =
     include_bytes!("../../../../tests/fixtures/remote_tls/alternate.crt.pem");
+#[cfg(feature = "remote-brain")]
 pub(super) const REMOTE_TLS_ALTERNATE_PRIVATE_KEY: &[u8] =
     include_bytes!("../../../../tests/fixtures/remote_tls/alternate.key.pem");
+#[cfg(feature = "remote-brain")]
 const REMOTE_TLS_ALTERNATE_ROOT_CERTIFICATE: &[u8] =
     include_bytes!("../../../../tests/fixtures/remote_tls/alternate-root.crt.pem");
 
@@ -239,6 +249,7 @@ fn installed_rust_client_reads_session_workflow_history_and_exact_lifecycle_capa
     }
 }
 
+#[cfg(feature = "remote-brain")]
 #[test]
 #[ignore = "requires a prebuilt production tracedecay daemon"]
 fn enrolled_remote_client_rejects_an_untrusted_private_authority_and_isolates_enrollment() {
@@ -461,6 +472,7 @@ fn enrolled_remote_client_rejects_an_untrusted_private_authority_and_isolates_en
     stop_daemon(&mut second);
 }
 
+#[cfg(feature = "remote-brain")]
 #[test]
 #[ignore = "requires a prebuilt production tracedecay daemon"]
 fn enrolled_remote_failover_without_a_published_writer_is_a_typed_refusal() {
@@ -621,6 +633,7 @@ fn enrolled_remote_failover_without_a_published_writer_is_a_typed_refusal() {
     stop_daemon(&mut daemon);
 }
 
+#[cfg(feature = "remote-brain")]
 #[test]
 #[ignore = "requires a prebuilt production tracedecay daemon"]
 fn enrolled_node_fails_over_after_the_operator_publishes_the_first_writer() {
@@ -844,6 +857,7 @@ fn enrolled_node_fails_over_after_the_operator_publishes_the_first_writer() {
     stop_daemon(&mut daemon);
 }
 
+#[cfg(feature = "remote-brain")]
 #[test]
 #[ignore = "requires a prebuilt production tracedecay daemon"]
 fn a_laptop_profile_joins_a_desktop_brain_and_holds_its_exact_enrollment() {
@@ -1155,6 +1169,7 @@ fn a_laptop_profile_joins_a_desktop_brain_and_holds_its_exact_enrollment() {
     stop_daemon(&mut desktop);
 }
 
+#[cfg(feature = "remote-brain")]
 fn join_observation(project_id: &str) -> DurableObservationV1 {
     let payload = json!({"kind": "assistant_message", "body": "remote join fixture"});
     DurableObservationV1::new(
@@ -1190,6 +1205,7 @@ fn join_observation(project_id: &str) -> DurableObservationV1 {
     .unwrap()
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn spawn_remote_daemon(
     binary: &Path,
     home: &Path,
@@ -1228,6 +1244,7 @@ pub(super) fn spawn_remote_daemon(
 
 /// Starts the daemon on an existing profile without the Remote Brain TLS
 /// listener flags, as an operator who retired the listener runs it.
+#[cfg(feature = "remote-brain")]
 pub(super) fn spawn_daemon_without_remote_listener(
     binary: &Path,
     home: &Path,
@@ -1250,6 +1267,7 @@ pub(super) fn spawn_daemon_without_remote_listener(
     (daemon, authority)
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn stop_daemon(daemon: &mut Daemon) {
     if let Some(status) = daemon.child.try_wait().unwrap() {
         assert!(status.success(), "production daemon exited with {status}");
@@ -1279,11 +1297,13 @@ pub(super) fn stop_daemon(daemon: &mut Daemon) {
     panic!("production Remote Brain daemon did not complete shutdown after SIGINT");
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn now_micros() -> UtcMicros {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     UtcMicros(i64::try_from(elapsed.as_micros()).unwrap())
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn remote_grant(
     brain_id: BrainId,
     node_id: BrainNodeId,
@@ -1311,6 +1331,7 @@ pub(super) fn remote_grant(
     }
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn remote_admission(grant: &EnrollmentGrantV1) -> RemoteEnrollmentAdmissionEvidenceV1 {
     let now = now_micros();
     let scope = ResolvedScope::new(
@@ -1348,6 +1369,7 @@ pub(super) fn remote_admission(grant: &EnrollmentGrantV1) -> RemoteEnrollmentAdm
     .unwrap()
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn replay_policy(scope: &RemoteRepositoryScopeV1) -> RemoteReplayPolicyEvidenceV1 {
     let digest = ManifestDigest::new(format!("sha256:{}", "d".repeat(64))).unwrap();
     RemoteReplayPolicyEvidenceV1 {
@@ -1375,6 +1397,7 @@ pub(super) fn replay_policy(scope: &RemoteRepositoryScopeV1) -> RemoteReplayPoli
     }
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn query_policy(scope: &RemoteRepositoryScopeV1) -> RemoteQueryPolicyRecordV1 {
     let resolved = ResolvedScope::new(
         scope.project_id.clone(),
@@ -1409,6 +1432,7 @@ pub(super) fn query_policy(scope: &RemoteRepositoryScopeV1) -> RemoteQueryPolicy
     }
 }
 
+#[cfg(feature = "remote-brain")]
 pub(super) fn enrollment_request(
     grant: &EnrollmentGrantV1,
 ) -> RemoteProtocolRequestV1<EnrollmentRequestV1> {
@@ -1432,6 +1456,7 @@ pub(super) fn enrollment_request(
     .unwrap()
 }
 
+#[cfg(feature = "remote-brain")]
 fn tls_http11_request(endpoint: SocketAddr, certificate_pem: &[u8], request: &str) -> String {
     let certificate = rustls::pki_types::CertificateDer::from_pem_slice(certificate_pem).unwrap();
     let mut roots = rustls::RootCertStore::empty();
@@ -1471,6 +1496,7 @@ fn wait_for_authority(child: &mut Child, path: &Path) -> Value {
     wait_for_authority_record(child, path, false)
 }
 
+#[cfg(feature = "remote-brain")]
 fn wait_for_remote_authority(child: &mut Child, path: &Path) -> Value {
     wait_for_authority_record(child, path, true)
 }
