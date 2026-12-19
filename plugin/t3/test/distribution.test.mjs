@@ -9,7 +9,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, publish, releaseSnapshot, selectVariant, stagingPrefix, supportedTarget, targetKey } from '../distribution.mjs';
+  nativeTarget, pinnedVariants, publish, releaseSnapshot, selectVariant, stagingPrefix, supportedTarget, targetKey } from '../distribution.mjs';
 import { packageRelease } from '../package.mjs';
 import { identity } from '../src/schema.ts';
 import { traceDecayRelease } from '../src/release.ts';
@@ -189,6 +189,26 @@ test('native target identity comes from the addon bytes', async () => {
     assert.deepEqual(nativeTarget(gunzipSync(packed)), host);
     assert.deepEqual([host.platform, host.architecture], [addon.platforms[0], addon.architectures[0]]);
   }
+});
+
+test('companion inspection checks SDK versions without activating the release', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'td-companion-versions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const release = traceDecayRelease('http://127.0.0.1:1/unavailable/mf-manifest.json',
+    '/unavailable/mf-manifest.json', realResources);
+  const [{ platforms: [platform], architectures: [architecture] }] = realResources;
+  const inspect = async patch => {
+    const manifest = companionManifest([{
+      platform, architecture, ...(platform === 'linux' && { libc: 'glibc' }),
+      minNapi: 8, release: { ...release, ...patch }, inventorySha256: 'a'.repeat(64),
+    }]);
+    const bytes = Buffer.from(canonicalArtifactJson(manifest));
+    await writeFile(join(directory, companionName), bytes);
+    return pinnedVariants({ directory, pin: sha256(bytes) });
+  };
+  assert.deepEqual((await inspect({}))[0].release, release);
+  await assert.rejects(inspect({ hostApiVersion: 'wrong' }), /different feature API version/);
+  await assert.rejects(inspect({ effectVersion: '9.5.4' }), /different Effect version/);
 });
 
 test('a companion holds one release with distinct, explicit targets', () => {
