@@ -278,7 +278,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 | --- | --- |
 | Committed generated outputs (embedded host bundles, Bazel BUILD files) match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Dashboard and Repository gates checks fail a PR that commits stale ones. |
 | A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
-| Heavy commands go through `scripts/dev`, never this machine's shell. | `scripts/require-fabric-dev.py`, a PreToolUse hook in `.claude/settings.json` and `.codex/hooks.json`, refuses cargo, Bazel and pnpm builds, tests and checks run outside it when `fabric` is installed, including inside `sh -c` strings, `eval`, subshells, command substitutions and behind wrappers such as `env`, `nice`, `xargs` and `sudo`. `//scripts:fabric_check_test` covers what it refuses and allows. |
+| Heavy commands go through `scripts/dev`, never this machine's shell. | `scripts/require-fabric-dev.py`, a Claude Code PreToolUse hook in `.claude/settings.json`, refuses cargo, Bazel and pnpm builds, tests and checks run outside it when `fabric` is installed, including inside `sh -c` strings, `eval`, subshells, command substitutions and behind wrappers such as `env`, `nice`, `xargs` and `sudo`. `//scripts:fabric_check_test` covers what it refuses and allows. |
 
 ## Learned Workspace Facts
 

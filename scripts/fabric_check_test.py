@@ -182,18 +182,5 @@ class FabricCheckTest(unittest.TestCase):
             with self.subTest(allowed=command):
                 self.assertIsNone(guard(command))
 
-    def test_hook_refuses_a_codex_argument_vector(self):
-        main = runpy.run_path(str(Path(__file__).with_name("require-fabric-dev.py")))["main"]
-        for command, refused in [(["bash", "-lc", "cargo test"], True), (["bash", "-lc", "git status"], False)]:
-            payload = io.StringIO(json.dumps({"tool_input": {"command": command}}))
-            with self.subTest(command=command), patch("sys.stdin", payload), \
-                    patch("shutil.which", return_value="/usr/bin/fabric"), patch("sys.stderr", io.StringIO()):
-                if refused:
-                    with self.assertRaises(SystemExit) as exit:
-                        main()
-                    self.assertEqual(exit.exception.code, 2)
-                else:
-                    main()
-
 if __name__ == "__main__":
     unittest.main()

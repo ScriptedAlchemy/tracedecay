@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse hook: refuse heavy development commands outside scripts/dev.
 
-Registered in .claude/settings.json and .codex/hooks.json. Exits 2 with a
+Registered in .claude/settings.json. Exits 2 with a
 message when an agent starts cargo, Bazel or a pnpm build, test or type check
 in the submitting machine's shell. Inactive on machines without `fabric`.
 
@@ -219,8 +219,6 @@ def heavy_command(command, depth=0):
 def main():
     payload = json.load(sys.stdin)
     command = payload.get("tool_input", {}).get("command", "")
-    if isinstance(command, list):
-        command = shlex.join(str(word) for word in command)
     heavy = heavy_command(command) if isinstance(command, str) else None
     if heavy and shutil.which("fabric"):
         rerun = "scripts/dev bazel ... (Rust builds go through Bazel)" if heavy.startswith("cargo") \
