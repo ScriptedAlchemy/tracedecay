@@ -18,8 +18,8 @@ use super::failure::{
 };
 use super::quarantine::SourceSweep;
 use super::scheduler::{
-    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, plan_provider_rotation_admission,
-    read_ingest_frontier, run_provider_pass,
+    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, plan_provider_pass,
+    run_provider_pass,
 };
 use super::user_provider::UserProviderUnit;
 
@@ -479,12 +479,17 @@ pub async fn ingest_user_global_sources_for_provider_with_roots_bounded<
         .filter(|candidate| provider_selected(provider, *candidate))
         .collect();
     let transcript_store = registered.transcript_store();
-    let Some(frontier) =
-        read_ingest_frontier(&transcript_store, USER_INGEST_PROVIDER_FRONTIER_KEY).await
-    else {
-        return IngestPassOutcome::failed(TranscriptCatchUpFailure::pass_frontier_unavailable());
+    let (frontier, plan) = match plan_provider_pass(
+        &transcript_store,
+        USER_INGEST_PROVIDER_FRONTIER_KEY,
+        selected.len(),
+        bounds,
+    )
+    .await
+    {
+        Ok(planned) => planned,
+        Err(failed) => return failed,
     };
-    let plan = plan_provider_rotation_admission(selected.len(), frontier, bounds);
 
     let facade = registered.admission(IngestAdmissionBinding::Profile {
         brain_id,

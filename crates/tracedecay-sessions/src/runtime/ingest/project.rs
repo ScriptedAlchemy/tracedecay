@@ -17,8 +17,8 @@ use super::failure::{
 };
 use super::project_provider::{PROJECT_CATCH_UP_PROVIDERS, ProjectProviderRun};
 use super::scheduler::{
-    PROJECT_INGEST_PROVIDER_FRONTIER_KEY, default_ingest_pass_bounds,
-    plan_provider_rotation_admission, read_ingest_frontier, run_provider_pass,
+    PROJECT_INGEST_PROVIDER_FRONTIER_KEY, default_ingest_pass_bounds, plan_provider_pass,
+    run_provider_pass,
 };
 use super::startup::TranscriptIngestOutcome;
 use super::user::provider_selected;
@@ -151,40 +151,6 @@ async fn ingest_project_sources_for_provider_inner<A: SessionIngestAuthority>(
     .await
 }
 
-/// Plans which providers one bounded pass may attempt.
-///
-/// The full catch-up sweep (`provider == None`) rotates through the provider
-/// ring from the durable frontier so consecutive passes, including passes
-/// separated by a daemon restart, cover every provider without restarting at
-/// the first one. Single-provider calls are hook-driven and run directly.
-#[tracing::instrument(
-    name = "sessions.ingest.project.rotation_plan",
-    level = "trace",
-    skip_all
-)]
-async fn plan_project_provider_rotation<S: crate::runtime::store_port::TranscriptIngestStore>(
-    transcript_store: &S,
-    provider: Option<SessionProvider>,
-    selected_count: usize,
-    bounds: IngestPassBounds,
-) -> Result<(Option<u64>, RoundRobinAdmission), TranscriptCatchUpFailure> {
-    if provider.is_some() {
-        return Ok((
-            None,
-            plan_round_robin_admission(selected_count, 0, selected_count.max(1)),
-        ));
-    }
-    let Some(frontier) =
-        read_ingest_frontier(transcript_store, PROJECT_INGEST_PROVIDER_FRONTIER_KEY).await
-    else {
-        return Err(TranscriptCatchUpFailure::pass_frontier_unavailable());
-    };
-    Ok((
-        Some(frontier),
-        plan_provider_rotation_admission(selected_count, frontier, bounds),
-    ))
-}
-
 async fn ingest_project_sources_for_provider_bounded_inner<A: SessionIngestAuthority>(
     registered: (&BrainId, &UserProfileId, &A),
     project_root: &Path,
@@ -252,13 +218,20 @@ async fn ingest_project_sources_for_provider_bounded_inner<A: SessionIngestAutho
         .filter(|candidate| provider_selected(provider, *candidate))
         .collect();
     let transcript_store = registered.transcript_store();
-    let planned = erase_send!(
-        plan_project_provider_rotation(&transcript_store, provider, selected.len(), bounds),
-        Result<(Option<u64>, RoundRobinAdmission), TranscriptCatchUpFailure>
-    );
-    let (rotation_frontier, plan) = match planned.await {
-        Ok(planned) => planned,
-        Err(failure) => return IngestPassOutcome::failed(failure).into_transcript_outcome(),
+    // Targeted hooks have no place in the background rotation.
+    let (rotation_frontier, plan) = if provider.is_some() {
+        (
+            None,
+            plan_round_robin_admission(selected.len(), 0, selected.len().max(1)),
+        )
+    } else {
+        match erase_send!(
+            plan_provider_pass(&transcript_store, PROJECT_INGEST_PROVIDER_FRONTIER_KEY, selected.len(), bounds),
+            Result<(u64, RoundRobinAdmission), IngestPassOutcome>
+        ).await {
+            Ok((frontier, plan)) => (Some(frontier), plan),
+            Err(failed) => return failed.into_transcript_outcome(),
+        }
     };
     let mut pass = run_provider_pass(
         &selected,

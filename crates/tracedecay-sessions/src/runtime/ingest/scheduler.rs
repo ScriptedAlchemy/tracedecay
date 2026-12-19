@@ -105,6 +105,29 @@ pub(super) const USER_CATCH_UP_PROVIDERS: &[SessionProvider] = &[
     SessionProvider::Vibe,
 ];
 
+/// No provider has been admitted if the durable rotation cannot be read.
+/// Preserve that distinction from a completed pass with a failed save.
+#[tracing::instrument(name = "sessions.ingest.rotation_plan", level = "trace", skip_all)]
+pub(super) async fn plan_provider_pass<S: TranscriptIngestStore>(
+    store: &S,
+    key: &str,
+    selected: usize,
+    bounds: IngestPassBounds,
+) -> Result<(u64, RoundRobinAdmission), IngestPassOutcome> {
+    let Some(frontier) = read_ingest_frontier(store, key).await else {
+        return Err(IngestPassOutcome {
+            coverage: IngestPassCoverage::Partial {
+                deferred_units: u64::try_from(selected).unwrap_or(u64::MAX),
+            },
+            ..IngestPassOutcome::failed(TranscriptCatchUpFailure::pass_frontier_unavailable())
+        });
+    };
+    Ok((
+        frontier,
+        plan_provider_rotation_admission(selected, frontier, bounds),
+    ))
+}
+
 pub(super) fn plan_provider_rotation_admission(
     selected_count: usize,
     frontier: u64,
@@ -377,10 +400,7 @@ pub(super) fn finish_user_provider_coverage(
     }
 }
 
-pub(super) async fn read_ingest_frontier<S: TranscriptIngestStore>(
-    store: &S,
-    key: &str,
-) -> Option<u64> {
+async fn read_ingest_frontier<S: TranscriptIngestStore>(store: &S, key: &str) -> Option<u64> {
     match store.get_parse_offset(Path::new(key)).await {
         Ok(offset) => Some(offset.byte_offset),
         Err(_) => None,
@@ -461,8 +481,8 @@ mod tests {
 
     use super::{
         PROJECT_INGEST_PROVIDER_FRONTIER_KEY, USER_INGEST_PROVIDER_FRONTIER_KEY,
-        default_ingest_pass_bounds, plan_provider_rotation_admission, read_ingest_frontier,
-        run_provider_pass,
+        default_ingest_pass_bounds, plan_provider_pass, plan_provider_rotation_admission,
+        read_ingest_frontier, run_provider_pass,
     };
     use crate::observation::ObservationCancellation;
     use crate::runtime::SessionProvider;
@@ -644,10 +664,11 @@ mod tests {
     ) -> (IngestPassOutcome, Vec<SessionProvider>) {
         let mut bounds = default_ingest_pass_bounds();
         bounds.units_per_pass = 1;
-        let frontier = read_ingest_frontier(store, key)
-            .await
-            .expect("rotation is readable");
-        let plan = plan_provider_rotation_admission(ROTATION_PROVIDERS.len(), frontier, bounds);
+        let (frontier, plan) =
+            match plan_provider_pass(store, key, ROTATION_PROVIDERS.len(), bounds).await {
+                Ok(planned) => planned,
+                Err(failed) => return (failed, Vec::new()),
+            };
         let cancellation = ObservationCancellation::default();
         if matches!(cancel, Cancel::BeforeCapture) {
             cancellation.cancel();
@@ -684,6 +705,32 @@ mod tests {
             )
             .await;
         (outcome, ran)
+    }
+
+    #[tokio::test]
+    async fn unreadable_rotation_defers_every_selected_provider_until_recovery() {
+        for (scope, key) in rotation_scopes() {
+            let store = RestartableStore::default();
+            store.fail_reads.store(true, Ordering::Relaxed);
+            let (failed, ran) = rotation_pass(&store, &scope, key, Cancel::Never).await;
+            assert!(ran.is_empty());
+            assert_eq!(failed.units_admitted, 0);
+            assert_eq!(
+                failed.failures,
+                [TranscriptCatchUpFailure::pass_frontier_unavailable()]
+            );
+            assert_eq!(
+                failed.coverage,
+                IngestPassCoverage::Partial { deferred_units: 2 }
+            );
+            assert!(failed.into_transcript_outcome().has_deferred_work());
+            assert_eq!(store.writes.load(Ordering::Relaxed), 0);
+
+            store.fail_reads.store(false, Ordering::Relaxed);
+            let (recovered, ran) = rotation_pass(&store, &scope, key, Cancel::Never).await;
+            assert_eq!(ran, [SessionProvider::Kimi]);
+            assert!(recovered.scheduling_state_written);
+        }
     }
 
     #[tokio::test]
