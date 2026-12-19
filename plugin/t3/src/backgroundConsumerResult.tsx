@@ -2,7 +2,7 @@ import { useFeatureClient, type FeatureScope } from '@t3tools/plugin-api/feature
 import { useEffect, useState } from 'react';
 import { readAdoptedDecisions } from './adoption/readDefinition.ts';
 import { adoptedDecisionKey, readDecisionResultKey } from './backgroundConsumerSearch.ts';
-import { readDecisions } from './decisionSearch.ts';
+import { readDecisions } from './decisionSearchDefinition.ts';
 import { identity } from './schema.ts';
 
 type Hit = Extract<typeof readDecisions.output.Type, { state: 'ready' }>['decisions'][number];
