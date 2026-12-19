@@ -17,6 +17,7 @@ import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src
 import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
+import { standaloneAutomationCli } from './src/standaloneAutomation.ts';
 import { makeSourceLookup, readCheckoutFile } from './src/core/codeSource.ts';
 import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
@@ -357,8 +358,15 @@ async function main() {
   for (const option of options) {
     if (values[option.name] === undefined || option.appliesTo === 'all' || option.appliesTo.includes(operation.name)) continue;
     if (option.name === 'deadline-ms')
-      return usage('--deadline-ms applies to --project-code, --source, --source-range and --survey, or per call with --mcp');
+      return usage('--deadline-ms applies to ' + option.appliesTo.map(name => '--' + name).join(', '));
     return usage('tracedecay ' + operation.usage);
+  }
+  if (operation.name === 'automation') {
+    const store = values['automation-store'];
+    const config = values['automation-config'];
+    const output = values['automation-output'];
+    if (positionals.length || !store || !config || !output) return usage('tracedecay ' + operation.usage);
+    return runCli(standaloneAutomationCli({ store, config, output, request: values.automation, deadlineMs: budget }), streams);
   }
   if (operation.name === 'file-impact') {
     if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))

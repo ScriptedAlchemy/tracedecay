@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { isHistoryBusy } from '../historyFile.ts';
 import {
   AutomationError, type Billing, type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
 } from './contracts.ts';
+import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 export interface SummaryQueueShape {
   /**
@@ -58,35 +57,8 @@ export interface SummaryQueueShape {
 export class SummaryQueue extends Context.Service<SummaryQueue, SummaryQueueShape>()('tracedecay/automation/SummaryQueue') {}
 
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
-const sql = <A>(work: () => A) => Effect.try({
-  try: work,
-  catch: error => new AutomationError({ reason: isHistoryBusy(error) ? 'busy' : 'unavailable' }),
-});
-
 const states: readonly SummaryState[] = ['pending', 'claimed', 'retryable', 'current', 'unavailable', 'permanent', 'uncertain'];
 const billings: readonly Billing[] = ['none', 'charged', 'uncertain'];
-
-const schema = `CREATE TABLE IF NOT EXISTS summary_queue (
-  queueId INTEGER PRIMARY KEY,
-  provider TEXT NOT NULL,
-  sessionId TEXT NOT NULL,
-  state TEXT NOT NULL CHECK(state IN ('pending','claimed','retryable','current','unavailable','permanent','uncertain')),
-  newestSourceId INTEGER NOT NULL,
-  attemptedSourceId INTEGER NOT NULL DEFAULT 0,
-  revision INTEGER NOT NULL DEFAULT 1,
-  generation INTEGER NOT NULL DEFAULT 1,
-  claimId TEXT,
-  dispatchedAtMs INTEGER,
-  failureCode TEXT,
-  failureCount INTEGER NOT NULL DEFAULT 0,
-  nextAttemptAtMs INTEGER NOT NULL DEFAULT 0,
-  billing TEXT NOT NULL DEFAULT 'none' CHECK(billing IN ('none','charged','uncertain')),
-  acknowledgedAtMs INTEGER,
-  invalidatedFromSourceId INTEGER,
-  UNIQUE(provider, sessionId),
-  CHECK((state = 'claimed') = (claimId IS NOT NULL))
-) STRICT;
-CREATE INDEX IF NOT EXISTS summary_queue_due ON summary_queue(nextAttemptAtMs, queueId) WHERE state IN ('pending','retryable')`;
 
 const columns = `provider, sessionId, state, newestSourceId, attemptedSourceId, revision, generation, claimId,
   dispatchedAtMs, failureCode, failureCount, nextAttemptAtMs, billing, acknowledgedAtMs`;
@@ -119,20 +91,12 @@ const claimOf = (value: SummaryEntry): SummaryClaim => ({
 
 /** Opens the durable summary convergence queue. */
 export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (file: string) {
-  const db = yield* Effect.acquireRelease(
-    sql(() => new DatabaseSync(file, { timeout: 0 })), db => Effect.sync(() => db.close()),
-  );
-  yield* sql(() => db.exec(schema));
+  const db = yield* openAutomationStore(file);
 
   const readKey = (key: SummaryKey) => sql(() => db.prepare(`SELECT ${columns} FROM summary_queue WHERE provider=? AND sessionId=?`)
     .get(key.provider, key.sessionId)).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null) : entry(row)));
   const required = (key: SummaryKey) => readKey(key).pipe(Effect.flatMap(row => row ? Effect.succeed(row) : fail('denied')));
-  const transaction = <A>(work: Effect.Effect<A, AutomationError>) => Effect.uninterruptible(Effect.gen(function* () {
-    yield* sql(() => db.exec('BEGIN IMMEDIATE'));
-    const exit = yield* Effect.exit(work);
-    yield* sql(() => db.exec(exit._tag === 'Success' ? 'COMMIT' : 'ROLLBACK'));
-    return yield* exit;
-  }));
+  const transaction = transactions(db);
   // The claim id alone identifies the attempt; observing new source during the attempt must not orphan it.
   const claimed = (claim: SummaryClaim) => Effect.gen(function* () {
     const current = yield* required(claim);

@@ -15,13 +15,37 @@ async function fixture(t) {
   const history = join(dir, 'private.sqlite');
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir,
     NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  const run = (...args) => {
-    const result = spawnSync(process.execPath, [cli, dir, ...args], { env, input: '', encoding: 'utf8', timeout: 30000 });
+  const invoke = (...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { env, input: '', encoding: 'utf8', timeout: 30000 });
     assert.ifError(result.error);
     return result;
   };
-  return { dir, env, history, run };
+  return { dir, env, history, invoke, run: (...args) => invoke(dir, ...args) };
 }
+
+test('automation needs no checkout and distinguishes usage, malformed input and disabled scheduling', async t => {
+  const { invoke, dir, history } = await fixture(t);
+  const paths = ['--automation-store', history, '--automation-config', join(dir, 'config.json'),
+    '--automation-output', join(dir, 'out'), '--deadline-ms', '5000'];
+  const status = ['--automation', '{"operation":"status"}'];
+  for (const args of [status, [dir, ...status, ...paths], ['--history', history, ...status, ...paths],
+    [dir, 'file.ts', '--automation-store', history]]) {
+    const result = invoke(...args);
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^Usage: /);
+  }
+  const bad = invoke('--automation', '{', ...paths);
+  assert.equal(bad.status, 1, bad.stderr);
+  assert.deepEqual(JSON.parse(bad.stdout), { state: 'invalid-input' });
+  assert.equal(existsSync(history), false);
+  const read = invoke(...status, ...paths);
+  assert.equal(read.status, 0, read.stderr);
+  assert.equal(JSON.parse(read.stdout).settings.enabled, false);
+  const tick = invoke('--automation', '{"operation":"tick"}', ...paths);
+  assert.equal(tick.status, 0, tick.stderr);
+  assert.equal(JSON.parse(tick.stdout).ran, 0);
+});
 
 test('invalid command combinations exit 2 before opening a history or starting MCP', async t => {
   const { history, run } = await fixture(t);

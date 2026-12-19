@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import {
   AutomationConfig, AutomationError, AutomationSettings, ContentGenerator, FileJob, jobTaskKey, SummaryGenerator,
@@ -10,8 +9,8 @@ import {
 } from './contracts.ts';
 import { runFileJob } from './fileJob.ts';
 import { fileSinkLayer } from './fileWrite.ts';
+import { acquireAutomationLease, type AutomationLeaseOptions } from './lease.ts';
 import { decideQueued } from './queuedGate.ts';
-import { recoverAutomation } from './recovery.ts';
 import { retryFileJob, retrySummary } from './retry.ts';
 import { authorizeRetry } from './retryPolicy.ts';
 import { RunLedger, runLedgerLayer } from './runLedger.ts';
@@ -21,18 +20,13 @@ import { SummaryQueue, summaryQueueLayer } from './summaryQueue.ts';
 import { convergeOnce } from './summaryWorker.ts';
 
 export { restoreSummaryConsent, withdrawSummaryConsent } from './summaryOptOut.ts';
+export type { AutomationLeaseOptions } from './lease.ts';
 
 export type AutomationStoreOptions = {
   /** One SQLite file holds the run ledger, the scheduling lease and the summary queue. */
   readonly file: string;
   /** Job output directory; every job writes beneath it. */
   readonly outputRoot: string;
-};
-
-export type AutomationLeaseOptions = {
-  /** Unique per process instance. */
-  readonly owner: string;
-  readonly leaseTtlMs: number;
 };
 
 /** Durable automation services for one store. Callers provide AutomationConfig and the generators. */
@@ -44,24 +38,11 @@ export const automationStoreLayer = (options: AutomationStoreOptions) => Layer.m
  * Runs `work` as the store's single automation authority. The lease is taken
  * first (`busy` while another live process holds it), the previous holder's
  * open work is recovered, and the lease is renewed beside `work` and released
- * after it. Losing the lease interrupts `work` and fails with `stale`.
+ * after it settles. Losing the lease interrupts `work` and fails with `stale`.
  */
 export const withAutomationLease = <A, E, R>(options: AutomationLeaseOptions, work: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    if (!Number.isSafeInteger(options.leaseTtlMs) || options.leaseTtlMs < 3)
-      return yield* new AutomationError({ reason: 'invalid-input' });
-    const ledger = yield* RunLedger;
-    const renew = Clock.currentTimeMillis.pipe(Effect.flatMap(now => ledger.renewLease(options.owner, now, options.leaseTtlMs)));
-    const keepAlive = renew.pipe(Effect.repeat(Schedule.spaced(Math.floor(options.leaseTtlMs / 3))), Effect.andThen(Effect.never));
-    return yield* Effect.scoped(Effect.gen(function* () {
-      yield* Effect.acquireRelease(
-        Clock.currentTimeMillis.pipe(Effect.flatMap(now => ledger.acquireLease(options.owner, now, options.leaseTtlMs))),
-        () => ledger.releaseLease(options.owner).pipe(Effect.ignore),
-      );
-      yield* recoverAutomation({ nowMs: yield* Clock.currentTimeMillis });
-      return yield* Effect.raceFirst(work, keepAlive);
-    }));
-  }).pipe(Effect.withSpan('TraceDecay.withAutomationLease'));
+  Effect.scoped(acquireAutomationLease(options).pipe(Effect.flatMap(lease => lease.guard(work))))
+    .pipe(Effect.withSpan('TraceDecay.withAutomationLease'));
 
 const runJob = (job: FileJob, runId: string, trigger: 'scheduler' | 'explicit') => Clock.currentTimeMillis.pipe(
   Effect.flatMap(nowMs => runFileJob({ job, runId, trigger, nowMs, gate: decideQueued })),

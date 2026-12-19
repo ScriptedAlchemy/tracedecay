@@ -66,7 +66,13 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   const release = JSON.parse(await readFile(new URL('../../../.release-please-manifest.json', import.meta.url), 'utf8'));
   const workspaceManifest = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
-  const effectManifest = createRequire(manifestPath)('effect/package.json');
+  const consumerRequire = createRequire(manifestPath);
+  const effectManifest = consumerRequire('effect/package.json');
+  const effectRoot = dirname(consumerRequire.resolve('effect/package.json'));
+  for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/Runtime.js'])
+    assert.ok((await readFile(join(effectRoot, file))).length > 0, file);
+  for (const file of ['src/Runtime.ts', 'dist/Runtime.js.map', 'dist/Runtime.d.ts'])
+    await assert.rejects(readFile(join(effectRoot, file)), { code: 'ENOENT' });
   assert.equal(manifest.version, release['.']);
   assert.equal(effectManifest.version, workspaceManifest.devDependencies.effect);
   assert.deepEqual(manifest.dependencies, { effect: workspaceManifest.devDependencies.effect });
@@ -91,6 +97,15 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   } else {
     assert.equal(await realpath(npmBin), cli);
   }
+
+  const automation = ['--automation-store', join(home, 'automation.sqlite'),
+    '--automation-config', join(home, 'config.json'), '--automation-output', join(home, 'out')];
+  await assert.rejects(run(process.execPath, [cli, '--automation', '{}'], workspace),
+    error => error.code === 2 && error.stdout === '' && /^Usage: /.test(error.stderr));
+  await assert.rejects(run(process.execPath, [cli, '--automation', '{}', ...automation], workspace),
+    error => error.code === 1 && JSON.parse(error.stdout).state === 'invalid-input');
+  const status = await run(process.execPath, [cli, '--automation', '{"operation":"status"}', ...automation], workspace);
+  assert.equal(JSON.parse(status.stdout).settings.enabled, false);
 
   const source = 'pub fn target() {}\npub fn caller() { target(); }\n';
   await writeFile(join(repository, 'lib.rs'), source);

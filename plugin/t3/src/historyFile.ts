@@ -66,7 +66,7 @@ const leaf = (file: string) => Effect.try({
   try: () => {
     const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (stat === undefined) return null;
-    if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n))
+    if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== 'win32' && ((stat.mode & 0o077n) !== 0n || stat.uid !== BigInt(process.getuid!()))))
       return false;
     return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
   },
@@ -90,7 +90,7 @@ const createPrivate = (file: string) => Effect.try({
 const historyPath = (file: unknown): file is string =>
   typeof file === 'string' && file.length > 0 && file !== ':memory:' && !file.includes('\0');
 
-export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function* (
+export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
   file: string, options: { readonly create: boolean; readonly write: boolean },
 ) {
   const { create, write } = options;
@@ -125,9 +125,17 @@ export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function*
   // SQLite follows symlinks. Opening runs no statement, so a swapped leaf is
   // refused here before anything reads or writes through the connection.
   yield* verifyIdentity;
-  yield* requireStandaloneHistory(db, file);
-  if (write) yield* historySql(() => db.exec('PRAGMA secure_delete = ON; PRAGMA synchronous = EXTRA'));
   return { db, identity: opened, verifyIdentity } satisfies HistoryFile;
+});
+
+export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function* (
+  file: string, options: { readonly create: boolean; readonly write: boolean },
+) {
+  const store = yield* openPrivateSqlite(file, options);
+  const { db } = store;
+  yield* requireStandaloneHistory(db, file);
+  if (options.write) yield* historySql(() => db.exec('PRAGMA secure_delete = ON; PRAGMA synchronous = EXTRA'));
+  return store;
 });
 
 export const readDecisionHistoryFile = Effect.fn('TraceDecay.readDecisionHistoryFile')(function* (file: string) {

@@ -1,10 +1,9 @@
-import { DatabaseSync } from 'node:sqlite';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
-import { isHistoryBusy } from '../historyFile.ts';
 import { AutomationError, RunRecord, type RunOutcome, type RunTrigger } from './contracts.ts';
+import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 const maxRecords = 64;
 
@@ -49,32 +48,9 @@ const decodeRecord = Schema.decodeUnknownEffect(RunRecord);
 
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
 
-const sql = <A>(work: () => A) => Effect.try({
-  try: work,
-  catch: error => new AutomationError({ reason: isHistoryBusy(error) ? 'busy' : 'unavailable' }),
-});
-
-const schema = `CREATE TABLE IF NOT EXISTS automation_runs (
-  sequence INTEGER PRIMARY KEY,
-  runId TEXT NOT NULL UNIQUE,
-  taskKey TEXT NOT NULL,
-  record TEXT NOT NULL,
-  inFlight INTEGER NOT NULL CHECK(inFlight IN (0, 1))
-) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS automation_runs_one_in_flight ON automation_runs(taskKey) WHERE inFlight = 1;
-CREATE INDEX IF NOT EXISTS automation_runs_task ON automation_runs(taskKey, sequence);
-CREATE TABLE IF NOT EXISTS automation_lease (
-  name TEXT PRIMARY KEY CHECK(name = 'scheduler'),
-  owner TEXT NOT NULL,
-  expiresAtMs INTEGER NOT NULL
-) STRICT`;
-
 /** Opens the durable run ledger. The file is created on first use with owner-only access. */
 export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(function* (file: string) {
-  const db = yield* Effect.acquireRelease(
-    sql(() => new DatabaseSync(file, { timeout: 0 })), db => Effect.sync(() => db.close()),
-  );
-  yield* sql(() => db.exec(schema));
+  const db = yield* openAutomationStore(file);
 
   const row = (value: unknown) => {
     const text = (value as { record?: unknown } | undefined)?.record;
@@ -85,12 +61,7 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
   const readOne = (runId: string) => sql(() => db.prepare('SELECT record FROM automation_runs WHERE runId=?').get(runId))
     .pipe(Effect.flatMap(value => value === undefined ? Effect.succeed(null) : row(value)));
   // Every write runs in its own immediate transaction so concurrent processes serialize on the file.
-  const transaction = <A>(work: Effect.Effect<A, AutomationError>) => Effect.uninterruptible(Effect.gen(function* () {
-    yield* sql(() => db.exec('BEGIN IMMEDIATE'));
-    const exit = yield* Effect.exit(work);
-    yield* sql(() => db.exec(exit._tag === 'Success' ? 'COMMIT' : 'ROLLBACK'));
-    return yield* exit;
-  }));
+  const transaction = transactions(db);
   const write = (record: RunRecord, inFlight: boolean, expectInFlight: boolean) => sql(() =>
     db.prepare('UPDATE automation_runs SET record=?, inFlight=? WHERE runId=? AND inFlight=?')
       .run(JSON.stringify(record), inFlight ? 1 : 0, record.runId, expectInFlight ? 1 : 0).changes);

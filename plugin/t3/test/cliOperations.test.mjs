@@ -6,13 +6,17 @@ import { ImpactQuery } from '../src/core/impact.ts';
 import { ProjectCodeQuery } from '../src/core/projectCode.ts';
 import { surveyInput } from '../src/core/survey.ts';
 import { standaloneHistoryRequest } from '../src/standaloneHistory.ts';
+import { AutomationRequest } from '../src/automation/control.ts';
 
 const retired = ['tracedecay_impact', 'tracedecay_test_map', 'tracedecay_source_body', 'tracedecay_find_exact_symbol'];
 const byName = Object.fromEntries(operations.map(operation => [operation.name, operation]));
 
 test('the registry names every standalone operation once with its input', () => {
   assert.deepEqual(operations.map(({ name }) => name),
-    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'conversation', 'adopt-history', 'mcp']);
+    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'conversation', 'adopt-history', 'automation', 'mcp']);
+  assert.equal(byName.automation.input, AutomationRequest);
+  for (const flag of ['automation-store', 'automation-output', 'automation-config'])
+    assert.deepEqual(options.find(option => option.name === flag).appliesTo, ['automation']);
   assert.equal(byName['file-impact'].flag, null);
   assert.equal(byName['file-impact'].inputFrom, 'positional');
   assert.equal(byName['file-impact'].input, ImpactQuery);
@@ -28,7 +32,7 @@ test('the registry names every standalone operation once with its input', () => 
   const deadline = options.find(({ name }) => name === 'deadline-ms');
   assert.equal(deadline.flag, '--deadline-ms');
   assert.equal(deadline.value, deadlineMs);
-  assert.deepEqual(deadline.appliesTo, ['project-code', 'source', 'source-range', 'survey', 'mcp']);
+  assert.deepEqual(deadline.appliesTo, ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp']);
   for (const option of options.filter(({ appliesTo }) => appliesTo !== 'all'))
     for (const name of option.appliesTo) assert.ok(byName[name], `${option.flag} applies to unknown ${name}`);
 });

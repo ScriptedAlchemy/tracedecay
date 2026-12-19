@@ -94,7 +94,7 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
         onSome: error => error.reason,
       });
       yield* ledger.settle(runId, stoppedOutcome(attempt, code), completedAtMs);
-      return yield* exit;
+      return yield* Effect.failCause(exit.cause);
     }
     const record = yield* ledger.settle(runId, exit.value, completedAtMs);
     return { kind: 'settled', record } as const;

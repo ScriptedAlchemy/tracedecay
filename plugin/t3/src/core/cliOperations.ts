@@ -1,4 +1,5 @@
 import * as Schema from 'effect/Schema';
+import { AutomationRequest } from '../automation/control.ts';
 import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { ImpactQuery } from './impact.ts';
@@ -74,6 +75,13 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
+    name: 'automation', flag: '--automation',
+    usage: '--automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
+    input: AutomationRequest, inputFrom: 'argument',
+    summary: 'Inspect jobs and summaries or run one scheduling command. No background process or provider is started.',
+    replaces: [],
+  },
+  {
     name: 'mcp', flag: '--mcp', usage: '<checkout> --mcp', input: null, inputFrom: 'none',
     summary: 'Serve source, project-code, file-impact and survey as MCP tools for this checkout over standard ' +
       'input and output. Notifications are never answered; each tool call has its own deadline.',
@@ -83,9 +91,21 @@ export const operations: readonly Operation[] = [
 
 export const options: readonly Option[] = [
   {
-    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['project-code', 'source', 'source-range', 'survey', 'mcp'], value: deadlineMs,
+    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp'], value: deadlineMs,
     summary: 'Cancel the whole invocation, including opening and indexing, after this many milliseconds ' +
       `(1 to 600000, default ${defaultDeadlineMs}).`,
+  },
+  {
+    name: 'automation-store', flag: '--automation-store', appliesTo: ['automation'], value: Schema.NonEmptyString,
+    summary: 'Private SQLite file for the automation lease, job ledger and summary queue.',
+  },
+  {
+    name: 'automation-config', flag: '--automation-config', appliesTo: ['automation'], value: Schema.NonEmptyString,
+    summary: 'Operator JSON configuration. A missing file disables automation.',
+  },
+  {
+    name: 'automation-output', flag: '--automation-output', appliesTo: ['automation'], value: Schema.NonEmptyString,
+    summary: 'Directory for generated job files.',
   },
   {
     name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'adopt-history'],
@@ -121,6 +141,7 @@ export const describeOperations = () => ({
 
 export const usageText = () => [
   'Usage: tracedecay <checkout> <operation> [options]',
+  '       tracedecay --automation <json> [options]',
   '       tracedecay --help | --list-operations',
   '',
   'Operations:',

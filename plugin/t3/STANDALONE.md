@@ -250,7 +250,33 @@ export function readCheckout(root, signal) {
 Interrupting an active read closes the reader. Later queries in that scope fail
 with reason `unavailable`. Open a new scope to query again.
 
+## Automation
+
+Automation takes a separate private SQLite file and needs no checkout. The
+parent directory must already exist. To inspect a configuration, run
+
+```sh
+tracedecay --automation '{"operation":"status"}' \
+  --automation-store "$HOME/automation.sqlite" \
+  --automation-config "$HOME/automation.json" \
+  --automation-output "$HOME/automation-output"
+```
+
+A missing config file disables automation. Its JSON schema has version 1,
+`settings`, `jobs` and `summaryConsent`. Use `--list-operations` for the
+request schema. Change `status` to `tick` for one scheduling pass. Commands
+take a lease and report `busy` if another process owns it. No scheduler
+continues after exit. The CLI has no generation backend bound. A job that
+requires one records `generation-unavailable` with no charge. Embedders can
+bind generators through `standaloneAutomation`. An uncertain dispatch
+requires explicit acknowledgment before retry.
+
 ## Errors
+
+Single-command invocations return 0 on success, 1 for a reported failure,
+2 for usage errors and 70 for an internal defect. Usage errors go to stderr.
+On cancellation the CLI reports 130 for SIGINT or 143 for SIGTERM. A second
+signal stops waiting for cleanup. MCP has its own stdio shutdown protocol.
 
 For storage and code query errors, match `_tag: 'FeatureProjectStorageError'`
 and `reason` across both compositions. Standalone defines its own error class.
@@ -263,5 +289,5 @@ and `reason` across both compositions. Standalone defines its own error class.
 | `incompatible` | Checkout-local history that has not been adopted |
 | `conflict` | Another writer holds the history lock or advanced the project revision during a save |
 
-An impact path that fails the shared schema throws a `SchemaError`. Saving without
-`--history`, or while the source is not indexed, fails with a plain `Error`.
+The CLI rejects `--remember` without `--history` as a usage error. A malformed
+impact path returns `invalid-input`.

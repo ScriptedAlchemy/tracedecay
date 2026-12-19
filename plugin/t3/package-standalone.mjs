@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { bundleWorker } from './bundleWorker.mjs';
+import { stageEffectRuntime } from './stageEffectRuntime.mjs';
 
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
@@ -96,7 +97,7 @@ try {
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
   await mkdir(join(output, 'node_modules'));
-  await cp(dirname(effectManifest), join(output, 'node_modules/effect'), { recursive: true });
+  await stageEffectRuntime(effectManifest, join(output, 'node_modules/effect'));
   await writeFile(join(output, 'package.json'), JSON.stringify({
     name: '@tracedecay/standalone',
     version,

@@ -1,0 +1,116 @@
+import type { DatabaseSync } from 'node:sqlite';
+import * as Data from 'effect/Data';
+import * as Effect from 'effect/Effect';
+import * as Schedule from 'effect/Schedule';
+import * as Semaphore from 'effect/Semaphore';
+import { isHistoryBusy, openPrivateSqlite } from '../historyFile.ts';
+import { AutomationError } from './contracts.ts';
+
+export const sql = <A>(work: () => A) => Effect.try({
+  try: work,
+  catch: error => new AutomationError({ reason: isHistoryBusy(error) ? 'busy' : 'unavailable' }),
+});
+
+/** Another connection held the file lock when the transaction began or committed. */
+class FileLocked extends Data.TaggedError('FileLocked')<{}> {}
+
+const boundary = (db: DatabaseSync, statement: string) => Effect.try({
+  try: () => db.exec(statement),
+  catch: error => isHistoryBusy(error) ? new FileLocked() : new AutomationError({ reason: 'unavailable' }),
+});
+
+/**
+ * Runs `work` in one immediate transaction on `db`. Fibers sharing the
+ * connection take turns, so one never begins inside another's transaction.
+ * Connections open with no busy timeout, because a synchronous wait would stall
+ * every fiber in the process. A file lock held by another connection at BEGIN
+ * or COMMIT is retried with an asynchronous backoff of about half a second
+ * before it fails `busy`. A refused COMMIT is rolled back, so the work either
+ * committed whole or left nothing. A failure of `work` itself is never retried.
+ */
+export function transactions(db: DatabaseSync) {
+  const lock = Semaphore.makeUnsafe(1);
+  return <A>(work: Effect.Effect<A, AutomationError>) => {
+    const attempt = Effect.gen(function* () {
+      yield* boundary(db, 'BEGIN IMMEDIATE');
+      const exit = yield* Effect.exit(work);
+      if (exit._tag === 'Failure') {
+        yield* sql(() => db.exec('ROLLBACK'));
+        return yield* Effect.failCause(exit.cause);
+      }
+      const committed = yield* Effect.exit(boundary(db, 'COMMIT'));
+      if (committed._tag === 'Failure') {
+        if (db.isTransaction) yield* sql(() => db.exec('ROLLBACK'));
+        return yield* Effect.failCause(committed.cause);
+      }
+      return exit.value;
+    });
+    return Effect.uninterruptible(lock.withPermit(attempt.pipe(
+      Effect.retry({ while: error => error._tag === 'FileLocked', times: 20, schedule: Schedule.spaced(25) }),
+      Effect.catchTag('FileLocked', () => Effect.fail(new AutomationError({ reason: 'busy' }))),
+    )));
+  };
+}
+
+const runLedgerSchema = `CREATE TABLE IF NOT EXISTS automation_runs (
+  sequence INTEGER PRIMARY KEY,
+  runId TEXT NOT NULL UNIQUE,
+  taskKey TEXT NOT NULL,
+  record TEXT NOT NULL,
+  inFlight INTEGER NOT NULL CHECK(inFlight IN (0, 1))
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS automation_runs_one_in_flight ON automation_runs(taskKey) WHERE inFlight = 1;
+CREATE INDEX IF NOT EXISTS automation_runs_task ON automation_runs(taskKey, sequence);
+CREATE TABLE IF NOT EXISTS automation_lease (
+  name TEXT PRIMARY KEY CHECK(name = 'scheduler'),
+  owner TEXT NOT NULL,
+  expiresAtMs INTEGER NOT NULL
+) STRICT`;
+
+const summaryQueueSchema = `CREATE TABLE IF NOT EXISTS summary_queue (
+  queueId INTEGER PRIMARY KEY,
+  provider TEXT NOT NULL,
+  sessionId TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','claimed','retryable','current','unavailable','permanent','uncertain')),
+  newestSourceId INTEGER NOT NULL,
+  attemptedSourceId INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 1,
+  generation INTEGER NOT NULL DEFAULT 1,
+  claimId TEXT,
+  dispatchedAtMs INTEGER,
+  failureCode TEXT,
+  failureCount INTEGER NOT NULL DEFAULT 0,
+  nextAttemptAtMs INTEGER NOT NULL DEFAULT 0,
+  billing TEXT NOT NULL DEFAULT 'none' CHECK(billing IN ('none','charged','uncertain')),
+  acknowledgedAtMs INTEGER,
+  invalidatedFromSourceId INTEGER,
+  UNIQUE(provider, sessionId),
+  CHECK((state = 'claimed') = (claimId IS NOT NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS summary_queue_due ON summary_queue(nextAttemptAtMs, queueId) WHERE state IN ('pending','retryable')`;
+
+const schema = runLedgerSchema + ';\n' + summaryQueueSchema;
+// SQLite removes IF NOT EXISTS and statement separators from sqlite_schema.sql.
+// Only this store's exact declarations are eligible for initialization or repair.
+const owned = new Set(schema.split(';').map(statement => statement.trim().replace('IF NOT EXISTS ', '')));
+
+export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(function* (file: string) {
+  const { db } = yield* openPrivateSqlite(file, { create: true, write: true }).pipe(
+    Effect.mapError(error => new AutomationError({
+      reason: error.reason === 'conflict' ? 'busy' : error.reason === 'unavailable' ? 'unavailable' : 'denied',
+    })),
+  );
+  const inspect = sql(() => {
+    if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') return undefined;
+    const entries = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL').all();
+    if (entries.every(row => typeof row.sql === 'string' && owned.has(row.sql))) return entries.length;
+    return undefined;
+  }).pipe(Effect.filterOrFail((n): n is number => n !== undefined, () => new AutomationError({ reason: 'invalid-record' })));
+  // A read of an initialized store never takes a writer lock. Recheck under
+  // the write lock before adding tables to a new or interrupted installation.
+  const count = yield* inspect;
+  if (count !== owned.size) {
+    yield* transactions(db)(inspect.pipe(Effect.andThen(sql(() => db.exec(schema)))));
+  }
+  return db;
+});
