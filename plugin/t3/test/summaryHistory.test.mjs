@@ -129,6 +129,7 @@ function fixture() {
       Effect.provideService(FeatureEvidence, evidence),
       Effect.provideService(FeatureProjectStorageWriter, { commit: (_collection, input) => commit(input) }),
       Effect.provideService(FeatureGeneration, {
+        withDispatchAdmission: (check, work) => check.pipe(Effect.andThen(work)),
         capabilities: () => Effect.succeed({
           tools: ['none'], history: ['isolated'], workspace: ['none'], userInstructions: ['none'],
           maxPromptBytes: 65_536, maxOutputTokens: 4096, maxTimeoutMs: 30_000,

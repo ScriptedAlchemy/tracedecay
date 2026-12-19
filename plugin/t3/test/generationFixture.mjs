@@ -1,5 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import { MinimumLogLevel } from 'effect/References';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import * as Option from 'effect/Option';
 import { serverImports } from './fixtureHost.mjs';
 
 // Only replace the provider. Dispatch, evidence, task fencing and publication use T3's real stores.
@@ -7,7 +14,8 @@ export async function generationWorker(instanceId, generate) {
   const { load } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const generators = Layer.succeed(TextGenerators, {
-    runner: id => Effect.succeed(id === instanceId ? generate : undefined),
+    featureRunner: (id, beforeDispatch) => Effect.succeed(id === instanceId
+      ? request => beforeDispatch.pipe(Effect.andThen(Effect.suspend(() => generate(request)))) : undefined),
   });
   return drainGeneration(generators);
 }
@@ -16,12 +24,24 @@ export async function drainGeneration(generators) {
   const { load } = serverImports();
   const Worker = await load('orchestration-v2/EffectWorker');
   const Generation = await load('plugins/GenerationPort');
+  const { FeatureProviders } = await load('textGeneration/FeatureProviders');
+  const { DomainCommit } = await load('plugins/DomainCommit');
+  const { FinalizationContributions } = await load('plugins/FinalizationContributions');
   return Effect.gen(function* () {
+    const commits = yield* DomainCommit;
+    const finalizations = yield* FinalizationContributions;
+    const providers = yield* Effect.serviceOption(FeatureProviders);
     const dependencies = Layer.mergeAll(Layer.succeedContext(yield* Effect.context()), generators,
+      Option.isSome(providers) ? Layer.empty : Layer.mock(FeatureProviders)({
+        models: () => Effect.succeed([]),
+        generate: () => Effect.die('Unexpected provider dispatch'),
+      }),
       Layer.mock(Worker.OrchestrationEffectExecutorV2)({}));
     const services = Generation.layer.pipe(Layer.provideMerge(dependencies));
+    const worker = Layer.unwrap(Effect.map(Generation.GenerationPort, generation =>
+      Worker.layerWithTaskCommits({}, commits, { generation, admitFinalization: finalizations.admit })));
     return yield* Worker.OrchestrationEffectWorkerV2.pipe(
-      Effect.flatMap(worker => worker.drain(4)), Effect.provide(Worker.layerWithFeatures.pipe(Layer.provide(services))));
+      Effect.flatMap(service => service.drain(4)), Effect.provide(worker.pipe(Layer.provide(services))));
   });
 }
 
@@ -47,7 +67,7 @@ export async function providerLayer(stores, selection, generate, otherModels = [
     textGeneration: { generateFeature: generate },
   };
   return Layer.merge(
-    Layer.succeed(TextGenerators, { runner: () => Effect.die('Unexpected HTTP generator lookup') }),
+    Layer.succeed(TextGenerators, { featureRunner: () => Effect.die('Unexpected HTTP generator lookup') }),
     providers.layer.pipe(Layer.provide(Layer.mergeAll(
       crypto.layer,
       config.layerTest(process.cwd(), { prefix: 'tracedecay-feature-providers-' }),
@@ -58,4 +78,49 @@ export async function providerLayer(stores, selection, generate, otherModels = [
       }),
     ).pipe(Layer.provideMerge(platform.layer)))),
   ).pipe(Layer.provideMerge(stores));
+}
+
+// Exercise the actual host's migrations and reader floors across fresh
+// storage layers, independent of a configured provider or a built release.
+export async function generationStorage(t, pluginId, scope, enabledAt) {
+  const directory = mkdtempSync(join(tmpdir(), 'generation-reader-floor-'));
+  const file = join(directory, 'host.sqlite');
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { load, require } = serverImports();
+  const [Sqlite, Projects, Projection, Storage, NodeServices, NodeCrypto] = await Promise.all([
+    load('persistence/Sqlite'), load('orchestration-v2/ProjectStore'), load('orchestration-v2/ProjectionStore'),
+    load('plugins/FeatureProjectStorageStore'), import(require.resolve('@effect/platform-node/NodeServices')),
+    import(require.resolve('@effect/platform-node/NodeCrypto')),
+  ]);
+  const stores = Layer.merge(Projects.layer, Projection.layer).pipe(
+    Layer.provideMerge(Sqlite.layerFromPath(file)),
+  );
+  const services = Storage.layer.pipe(Layer.provideMerge(stores));
+  const runHost = program => Effect.runPromise(program.pipe(
+    Effect.provideService(FeatureServiceInvocation, {
+      pluginId, consumerPluginId: pluginId,
+      scope: { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId },
+      principal: { taskId: 'generation-storage-test', commandId: 'generation-storage-test' },
+    }),
+    Effect.provideService(Storage.ProjectStorageTask, {
+      taskId: 'generation-storage-test', commandId: 'generation-storage-test', projectId: scope.projectId,
+      isCurrent: Effect.succeed(true),
+    }),
+    Effect.provide(Layer.fresh(services)),
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto)),
+    Effect.provideService(MinimumLogLevel, 'None'),
+    Effect.scoped,
+  ));
+  const bind = (store, collection) => store.bind({
+    pluginId, environmentId: scope.environmentId, isCurrent: () => true, collections: [collection],
+  });
+  await runHost(Effect.gen(function* () {
+    yield* (yield* Projects.ProjectStoreV2).apply({
+      sequence: 1, eventId: 'generation-project-created', aggregateKind: 'project', aggregateId: scope.projectId,
+      occurredAt: enabledAt, commandId: null, causationEventId: null, correlationId: null, metadata: {},
+      type: 'project.created', payload: { projectId: scope.projectId, title: 'Generation fixture', workspaceRoot: directory,
+        defaultModelSelection: null, scripts: [], createdAt: enabledAt, updatedAt: enabledAt },
+    });
+  }));
+  return { file, bind, runHost, Storage };
 }

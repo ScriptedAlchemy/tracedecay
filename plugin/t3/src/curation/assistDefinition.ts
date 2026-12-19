@@ -24,20 +24,29 @@ export const ReviewBinding = exact(binding);
 const confirmation = { confirmUncertainAttempt: Schema.optionalKey(FeatureDomainIdentifier) };
 const ReviewRequest = exact({ ...binding, ...confirmation, modelSelection: Model });
 
-export const ReviewReceipt = Schema.Struct({
-  attempt: FeatureDomainIdentifier,
-  outcome: Schema.Literals(['dispatched', 'completed', 'not-dispatched']),
-});
-export const decisionReviewReceiptCollection = {
-  localId: 'decision-review-receipts', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
-} as const satisfies FeatureProjectCollectionDeclaration;
-
 const recommendation = {
   recommendation: Schema.Literals(['keep', 'revise', 'retire']),
   explanation: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(360)),
 };
 export const ReviewRecommendation = exact(recommendation);
 export const ReviewProviderOutput = Schema.Struct(recommendation);
+export const ReviewReceipt = Schema.Union([
+  Schema.Struct({
+    attempt: FeatureDomainIdentifier, outcome: Schema.Literals(['dispatched', 'not-dispatched']),
+    checkpoint: Schema.optionalKey(Schema.Never),
+  }),
+  Schema.Struct({
+    attempt: FeatureDomainIdentifier, outcome: Schema.Literal('completed'),
+    checkpoint: Schema.optionalKey(Schema.Struct({ binding: digest, output: ReviewRecommendation })),
+  }),
+]);
+const reviewCheckpoints = {
+  id: 'review-checkpoints', fromVersion: 1, toVersion: 2,
+  checksum: '359e2cfaa1b1f94ed928fa1d14024ab7ae078e8dcbce16b2b18ec61838d90459',
+} as const;
+export const decisionReviewReceiptCollection = {
+  localId: 'decision-review-receipts', schemaVersion: 2, minimumReaderVersion: 2, migrations: [reviewCheckpoints],
+} as const satisfies FeatureProjectCollectionDeclaration;
 export const ReviewJob = exact({ key: FeatureDomainIdentifier });
 const settled = Schema.Literals(['cancelled', 'stale', 'unavailable']);
 const pending = {
@@ -69,8 +78,8 @@ export const cancelReview = defineFeatureCommand({
 });
 
 export const decisionReviewTask = {
-  localId: 'review-decision', version: 1, lane: 'maintenance', resourceClass: 'generation',
-  cancellation: 'thread', recovery: 'process-bound', maxAttempts: 1, timeoutMs: 30_000, retryDelayMs: 0,
+  localId: 'review-decision', version: 2, lane: 'maintenance', resourceClass: 'generation',
+  cancellation: 'thread', recovery: 'replay-safe', maxAttempts: 3, timeoutMs: 30_000, retryDelayMs: 0,
 } as const satisfies FeatureTaskDeclaration;
 
 export const decisionReviewDomain = {

@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
-import { promisify } from 'node:util';
+import { generationTest } from './generationRestart.mjs';
 import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/contracts';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -18,12 +15,14 @@ import { drainGeneration, generationWorker, providerLayer } from './generationFi
 import { note, path, prepareCitation, reviewFixture } from './reviewFixture.mjs';
 import { exchange } from './summaryExchange.mjs';
 
+const test = generationTest(import.meta.filename);
+
 test('assisted review sends one selected note through T3 and honors replay, withdrawal and cancellation',
-  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+  { skip: !process.env.T3_ROOT, timeout: 60000, phases: 4 }, async (t, { root, phase, previous: binding }) => {
     const projectId = 'model-review';
-    const host = await currentFixtureHost(t, projectId);
+    const host = await currentFixtureHost(t, projectId, root);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
-    await prepareCitation(host);
+    if (phase === 0) await prepareCitation(host);
     const modelSelection = { instanceId: 'review-fixture', model: 'simulated' };
     const calls = [];
     const output = { recommendation: 'revise', explanation: 'Name the storage owner.' };
@@ -32,7 +31,7 @@ test('assisted review sends one selected note through T3 and honors replay, with
       return output;
     }));
     const { client, seed } = reviewFixture(host, scope);
-    const binding = await host.run(Effect.gen(function* () {
+    if (phase === 0) return host.run(Effect.gen(function* () {
       const binding = yield* seed;
       const { read, write } = yield* client;
       assert.equal(yield* drain, 0);
@@ -53,156 +52,162 @@ test('assisted review sends one selected note through T3 and honors replay, with
       assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
       return binding;
     }));
-    let lost = true;
-    const lostDrain = await generationWorker(modelSelection.instanceId, request => Effect.gen(function* () {
-      calls.push(request);
-      if (lost) return yield* new TextGenerationError({ operation: 'generateFeature', detail: 'Fixture lost the response after dispatch' });
-      return output;
-    }));
-    const enteredBeforeShutdown = Deferred.makeUnsafe();
-    const shutdownDrain = await generationWorker(modelSelection.instanceId, request => Effect.gen(function* () {
-      calls.push(request);
-      yield* Deferred.succeed(enteredBeforeShutdown, undefined);
-      return yield* Effect.never;
-    }));
-    const providerCalls = [];
-    const started = Deferred.makeUnsafe();
-    const interrupted = Deferred.makeUnsafe();
-    const providers = await providerLayer(host.infrastructure, modelSelection, input => Effect.gen(function* () {
-      providerCalls.push(input);
-      if (providerCalls.length === 2) {
-        yield* Deferred.succeed(started, undefined);
-        return yield* Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)));
-      }
-      return output;
-    }));
-    const providerDrain = await drainGeneration(Layer.empty);
-    const http = await reviewEndpoint(t, output);
-    await host.run(Effect.gen(function* () {
-      const { read, write } = yield* client;
-      const send = id => write(id, 'decision-review', 'request-review', { ...binding, modelSelection });
-      assert.equal((yield* send('ask')).replayed, true);
-      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
-      assert.equal(yield* drain, 0);
-      yield* send('second');
-      yield* write('cancel', 'decision-review', 'cancel-review', binding);
-      assert.equal(yield* drain, 0);
-      assert.deepEqual(yield* read('model-review', binding), { state: 'cancelled', beforeDispatch: true });
-      const requestReview = (id, instanceId) => write(id, 'decision-review', 'request-review',
-        { ...binding, modelSelection: { instanceId, model: 'fixture' } });
-      yield* requestReview('missing-generator', 'not-configured');
-      assert.equal(yield* http.drain, 1);
-      assert.deepEqual(yield* read('model-review', binding), { state: 'unavailable' });
-      assert.equal(http.requests.length, 0);
-
-      for (const [instance, route, budget] of [
-        ['local-openai', '/v1/chat/completions', 'max_completion_tokens'],
-        ['local-anthropic', '/v1/messages', 'max_tokens'],
-      ]) {
-        yield* requestReview('review-' + instance, instance);
-        assert.equal(yield* http.drain, 1);
-        const { url, body } = http.requests.at(-1);
-        assert.equal(url, route);
-        const content = body.messages[0].content;
-        assert.deepEqual(body, { model: 'fixture', [budget]: 512, messages: [{ role: 'user', content }] });
-        assert.deepEqual(JSON.parse(content.split('\n')[1]), { decision: note });
-        assert.match(content, /Return only JSON matching this schema/);
-        assert.doesNotMatch(content, /privateValue|cited\.ts|private generator instructions/);
+    if (phase === 1) {
+      const providerCalls = [];
+      const started = Deferred.makeUnsafe();
+      const interrupted = Deferred.makeUnsafe();
+      const providers = await providerLayer(host.infrastructure, modelSelection, input => Effect.gen(function* () {
+        yield* input.beforeDispatch;
+        providerCalls.push(input);
+        if (providerCalls.length === 2) {
+          yield* Deferred.succeed(started, undefined);
+          return yield* Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)));
+        }
+        return output;
+      }));
+      const providerDrain = await drainGeneration(Layer.empty);
+      const http = await reviewEndpoint(t, output);
+      await host.run(Effect.gen(function* () {
+        const { read, write } = yield* client;
+        const send = id => write(id, 'decision-review', 'request-review', { ...binding, modelSelection });
+        assert.equal((yield* send('ask')).replayed, true);
         assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
-      }
+        assert.equal(yield* drain, 0);
+        yield* send('second');
+        yield* write('cancel', 'decision-review', 'cancel-review', binding);
+        assert.equal(yield* drain, 0);
+        assert.deepEqual(yield* read('model-review', binding), { state: 'cancelled', beforeDispatch: true });
+        const requestReview = (id, instanceId) => write(id, 'decision-review', 'request-review',
+          { ...binding, modelSelection: { instanceId, model: 'fixture' } });
+        yield* requestReview('missing-generator', 'not-configured');
+        assert.equal(yield* http.drain, 1);
+        assert.deepEqual(yield* read('model-review', binding), { state: 'unavailable' });
+        assert.equal(http.requests.length, 0);
 
-      const [listed] = yield* read('generation-models', {});
-      yield* write('expired-selection', 'decision-review', 'request-review', {
-        ...binding, modelSelection: { ...listed, source: 'provider', revision: 'prior-account' },
-      });
-      assert.equal(yield* providerDrain, 1);
-      assert.equal(providerCalls.length, 0);
-      assert.deepEqual(yield* read('model-review', binding), { state: 'selection-unavailable' });
+        for (const [instance, route, budget] of [
+          ['local-openai', '/v1/chat/completions', 'max_completion_tokens'],
+          ['local-anthropic', '/v1/messages', 'max_tokens'],
+        ]) {
+          yield* requestReview('review-' + instance, instance);
+          assert.equal(yield* http.drain, 1);
+          const { url, body } = http.requests.at(-1);
+          assert.equal(url, route);
+          const content = body.messages[0].content;
+          assert.deepEqual(body, { model: 'fixture', [budget]: 512, messages: [{ role: 'user', content }] });
+          assert.deepEqual(JSON.parse(content.split('\n')[1]), { decision: note });
+          assert.match(content, /Return only JSON matching this schema/);
+          assert.doesNotMatch(content, /privateValue|cited\.ts|private generator instructions/);
+          assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+        }
 
-      yield* requestReview('in-flight', 'local-openai');
-      const running = yield* Effect.forkChild(http.drain);
-      yield* Effect.promise(() => http.started).pipe(Effect.timeout('8 seconds'));
-      yield* write('stop-in-flight', 'decision-review', 'cancel-review', binding);
-      yield* Fiber.join(running).pipe(Effect.timeout('8 seconds'));
-      yield* Effect.promise(() => http.closed).pipe(Effect.timeout('4 seconds'));
-      const uncertainty = yield* read('model-review', binding);
-      assert.equal(uncertainty.state, 'uncertain');
-      assert.equal((yield* requestReview('in-flight', 'local-openai')).replayed, true);
-      assert.equal(yield* http.drain, 0);
-      assert.equal(http.requests.length, 3);
-      assert.equal((yield* send('unconfirmed-after-stop').pipe(Effect.flip)).code, 'conflict');
-      const askProvider = (id, selection = {}) => write(id, 'decision-review', 'request-review', {
-        ...binding, modelSelection: { ...modelSelection, source: 'provider', ...selection },
-        ...(id === 'old-host' && { confirmUncertainAttempt: uncertainty.attempt }),
-      });
-      yield* askProvider('old-host');
-      assert.equal(yield* drain, 1);
-      assert.deepEqual(yield* read('model-review', binding), uncertainty);
-      assert.equal(calls.length, 1, 'a host missing the provider capability cannot charge the same-ID generator');
-      const [selected] = yield* read('generation-models', {});
-      yield* write('wrong-model', 'decision-review', 'request-review', {
-        ...binding, modelSelection: { ...selected, source: 'provider', model: 'missing' },
-        confirmUncertainAttempt: uncertainty.attempt,
-      });
-      assert.equal(yield* providerDrain, 1);
-      assert.deepEqual(yield* read('model-review', binding), uncertainty);
-      assert.equal(providerCalls.length, 0);
-      const consented = id => write(id, 'decision-review', 'request-review', {
-        ...binding, modelSelection: { ...selected, source: 'provider' }, confirmUncertainAttempt: uncertainty.attempt,
-      });
-      yield* consented('provider');
-      assert.equal(yield* providerDrain, 1);
-      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
-      assert.equal((yield* consented('provider')).replayed, true);
-      assert.equal(yield* providerDrain, 0);
-      assert.equal(providerCalls.length, 1);
-      assert.deepEqual(providerCalls[0].modelSelection, modelSelection);
-      assert.match(providerCalls[0].cwd, /t3-feature-/);
-      assert.doesNotMatch(providerCalls[0].prompt, /privateValue|cited\.ts/);
-      assert.deepEqual(JSON.parse(providerCalls[0].prompt.split('\n')[1]), { decision: note });
+        const [listed] = yield* read('generation-models', {});
+        yield* write('expired-selection', 'decision-review', 'request-review', {
+          ...binding, modelSelection: { ...listed, source: 'provider', revision: 'prior-account' },
+        });
+        assert.equal(yield* providerDrain, 1);
+        assert.equal(providerCalls.length, 0);
+        assert.deepEqual(yield* read('model-review', binding), { state: 'selection-unavailable' });
 
-      yield* askProvider('stop-provider', selected);
-      const stopping = yield* Effect.forkChild(providerDrain);
-      yield* Deferred.await(started).pipe(Effect.timeout('8 seconds'));
-      yield* write('stop-provider-cancel', 'decision-review', 'cancel-review', binding);
-      yield* Fiber.join(stopping).pipe(Effect.timeout('8 seconds'));
-      yield* Deferred.await(interrupted).pipe(Effect.timeout('4 seconds'));
-      const stopped = yield* read('model-review', binding);
-      assert.equal(stopped.state, 'uncertain');
-      assert.equal((yield* askProvider('stop-provider', selected)).replayed, true);
-      assert.equal(yield* providerDrain, 0);
-      assert.equal(providerCalls.length, 2, 'cancelling an in-flight review cannot dispatch a second call');
+        yield* requestReview('in-flight', 'local-openai');
+        const running = yield* Effect.forkChild(http.drain);
+        yield* Effect.promise(() => http.started).pipe(Effect.timeout('8 seconds'));
+        yield* write('stop-in-flight', 'decision-review', 'cancel-review', binding);
+        yield* Fiber.join(running).pipe(Effect.timeout('8 seconds'));
+        yield* Effect.promise(() => http.closed).pipe(Effect.timeout('4 seconds'));
+        const uncertainty = yield* read('model-review', binding);
+        assert.equal(uncertainty.state, 'uncertain');
+        assert.equal((yield* requestReview('in-flight', 'local-openai')).replayed, true);
+        assert.equal(yield* http.drain, 0);
+        assert.equal(http.requests.length, 3);
+        assert.equal((yield* send('unconfirmed-after-stop').pipe(Effect.flip)).code, 'conflict');
+        const askProvider = (id, selection = {}) => write(id, 'decision-review', 'request-review', {
+          ...binding, modelSelection: { ...modelSelection, source: 'provider', ...selection },
+          ...(id === 'old-host' && { confirmUncertainAttempt: uncertainty.attempt }),
+        });
+        yield* askProvider('old-host');
+        assert.equal(yield* drain, 1);
+        assert.deepEqual(yield* read('model-review', binding), uncertainty);
+        assert.equal(calls.length, 0, 'a host missing the provider capability cannot charge the same-ID generator');
+        const [selected] = yield* read('generation-models', {});
+        yield* write('wrong-model', 'decision-review', 'request-review', {
+          ...binding, modelSelection: { ...selected, source: 'provider', model: 'missing' },
+          confirmUncertainAttempt: uncertainty.attempt,
+        });
+        assert.equal(yield* providerDrain, 1);
+        assert.deepEqual(yield* read('model-review', binding), uncertainty);
+        assert.equal(providerCalls.length, 0);
+        const consented = id => write(id, 'decision-review', 'request-review', {
+          ...binding, modelSelection: { ...selected, source: 'provider' }, confirmUncertainAttempt: uncertainty.attempt,
+        });
+        yield* consented('provider');
+        assert.equal(yield* providerDrain, 1);
+        assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+        assert.equal((yield* consented('provider')).replayed, true);
+        assert.equal(yield* providerDrain, 0);
+        assert.equal(providerCalls.length, 1);
+        assert.deepEqual(providerCalls[0].modelSelection, modelSelection);
+        assert.match(providerCalls[0].cwd, /t3-feature-/);
+        assert.doesNotMatch(providerCalls[0].prompt, /privateValue|cited\.ts/);
+        assert.deepEqual(JSON.parse(providerCalls[0].prompt.split('\n')[1]), { decision: note });
 
-    }), host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers)));
+        yield* askProvider('stop-provider', selected);
+        const stopping = yield* Effect.forkChild(providerDrain);
+        yield* Deferred.await(started).pipe(Effect.timeout('8 seconds'));
+        yield* write('stop-provider-cancel', 'decision-review', 'cancel-review', binding);
+        yield* Fiber.join(stopping).pipe(Effect.timeout('8 seconds'));
+        yield* Deferred.await(interrupted).pipe(Effect.timeout('4 seconds'));
+        const stopped = yield* read('model-review', binding);
+        assert.equal(stopped.state, 'uncertain');
+        assert.equal((yield* askProvider('stop-provider', selected)).replayed, true);
+        assert.equal(yield* providerDrain, 0);
+        assert.equal(providerCalls.length, 2, 'cancelling an in-flight review cannot dispatch a second call');
 
-    await host.run(Effect.gen(function* () {
-      const { read, write } = yield* client;
-      const interrupted = yield* read('model-review', binding);
-      assert.equal(interrupted.state, 'uncertain');
-      const ask = (id, confirmed) => write(id, 'decision-review', 'request-review', {
-        ...binding, modelSelection, ...(confirmed && { confirmUncertainAttempt: confirmed }),
-      });
-      assert.equal((yield* ask('restart-unconfirmed').pipe(Effect.flip)).code, 'conflict');
-      assert.equal(yield* lostDrain, 0);
-      yield* ask('response-lost', interrupted.attempt);
-      assert.equal(yield* lostDrain, 1);
-      const missing = yield* read('model-review', binding);
-      assert.equal(missing.state, 'uncertain');
-      assert.notEqual(missing.attempt, interrupted.attempt);
-      assert.equal((yield* ask('response-lost', interrupted.attempt)).replayed, true);
-      assert.equal((yield* ask('confirmation-from-prior-attempt', interrupted.attempt).pipe(Effect.flip)).code, 'conflict');
-      assert.equal(yield* lostDrain, 0);
-      lost = false;
-      yield* ask('confirmed-after-loss', missing.attempt);
-      assert.equal(yield* lostDrain, 1);
-      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
-      assert.equal(calls.length, 3);
-      yield* ask('shutdown-after-dispatch');
-      yield* Effect.forkChild(shutdownDrain);
-      yield* Deferred.await(enteredBeforeShutdown).pipe(Effect.timeout('8 seconds'));
-      assert.deepEqual(yield* read('model-review', binding), { state: 'pending' });
-    }));
-
+      }), host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers)));
+      return binding;
+    }
+    if (phase === 2) {
+      let lost = true;
+      const lostDrain = await generationWorker(modelSelection.instanceId, request => Effect.gen(function* () {
+        calls.push(request);
+        if (lost) return yield* new TextGenerationError({ operation: 'generateFeature', detail: 'Fixture lost the response after dispatch' });
+        return output;
+      }));
+      const enteredBeforeShutdown = Deferred.makeUnsafe();
+      const shutdownDrain = await generationWorker(modelSelection.instanceId, request => Effect.gen(function* () {
+        calls.push(request);
+        yield* Deferred.succeed(enteredBeforeShutdown, undefined);
+        return yield* Effect.never;
+      }));
+      await host.run(Effect.gen(function* () {
+        const { read, write } = yield* client;
+        const interrupted = yield* read('model-review', binding);
+        assert.equal(interrupted.state, 'uncertain');
+        const ask = (id, confirmed) => write(id, 'decision-review', 'request-review', {
+          ...binding, modelSelection, ...(confirmed && { confirmUncertainAttempt: confirmed }),
+        });
+        assert.equal((yield* ask('restart-unconfirmed').pipe(Effect.flip)).code, 'conflict');
+        assert.equal(yield* lostDrain, 0);
+        yield* ask('response-lost', interrupted.attempt);
+        assert.equal(yield* lostDrain, 1);
+        const missing = yield* read('model-review', binding);
+        assert.equal(missing.state, 'uncertain');
+        assert.notEqual(missing.attempt, interrupted.attempt);
+        assert.equal((yield* ask('response-lost', interrupted.attempt)).replayed, true);
+        assert.equal((yield* ask('confirmation-from-prior-attempt', interrupted.attempt).pipe(Effect.flip)).code, 'conflict');
+        assert.equal(yield* lostDrain, 0);
+        lost = false;
+        yield* ask('confirmed-after-loss', missing.attempt);
+        assert.equal(yield* lostDrain, 1);
+        assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+        assert.equal(calls.length, 2);
+        yield* ask('shutdown-after-dispatch');
+        yield* Effect.forkChild(shutdownDrain);
+        yield* Deferred.await(enteredBeforeShutdown).pipe(Effect.timeout('8 seconds'));
+        assert.deepEqual(yield* read('model-review', binding), { state: 'pending' });
+        assert.equal(calls.length, 3);
+      }));
+      return binding;
+    }
     const { EffectOutboxV2 } = await serverImports().load('orchestration-v2/EffectOutbox');
     await host.run(Effect.gen(function* () {
       yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
@@ -214,12 +219,16 @@ test('assisted review sends one selected note through T3 and honors replay, with
       });
       assert.equal((yield* send('shutdown-after-dispatch')).replayed, true);
       assert.equal((yield* send('new-after-shutdown').pipe(Effect.flip)).code, 'conflict');
-      assert.equal(yield* drain, 0);
+      // Recovery replays the task to settle its receipt. A dispatch marker
+      // without an answer still needs a new, explicitly confirmed request.
+      assert.equal(yield* drain, 1);
+      assert.equal(calls.length, 0);
+      assert.deepEqual(yield* read('model-review', binding), recovering);
       yield* send('confirmed-after-shutdown', recovering.attempt);
       yield* write('protect', 'decision-curation', 'decision-feedback', { ...binding, verdict: 'helpful' });
       assert.equal(yield* drain, 1);
       assert.deepEqual(yield* read('model-review', binding), { state: 'stale' });
-      assert.equal(calls.length, 4);
+      assert.equal(calls.length, 0);
       const report = yield* read('impact', { path });
       assert.equal(report.projectRevision, 1);
       assert.equal(report.decisions[0].note, note);
@@ -266,11 +275,8 @@ async function reviewEndpoint(t, output) {
 
 const priorStore = process.env.TRACEDECAY_TEST_PRIOR_SUMMARY_STORE;
 test('pending review can be cancelled across ' + (priorStore ? 'installed downgrade' : 'host restart'), {
-  skip: !process.env.T3_ROOT, timeout: 60000,
-}, async t => {
-  const child = JSON.parse(process.env.TRACEDECAY_TEST_PENDING_REVIEW ?? 'null');
-  const root = child?.root ?? await mkdtemp(join(tmpdir(), 'pending-review-'));
-  if (!child) t.after(() => rm(root, { recursive: true, force: true }));
+  skip: !process.env.T3_ROOT, timeout: 60000, phases: 3, priorStore,
+}, async (t, { root, phase, previous }) => {
   const projectId = 'pending-review';
   const cancelled = { state: 'cancelled', beforeDispatch: true };
   const scope = host => ({ environmentId: host.environmentId, projectId, threadId: 'author' });
@@ -287,21 +293,22 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
     assert.deepEqual(yield* read('model-review', binding), cancelled);
     yield* noDispatch;
   }));
-  if (child) {
+  if (phase === 1 && priorStore) {
     const { environment } = JSON.parse(await readFile(join(priorStore, 'selection.json'), 'utf8'));
     const { plugins } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS);
     const prior = plugins.find(entry => entry.enabled && entry.release.pluginId === 'tracedecay/workspace');
-    assert.notEqual(prior.release.releaseId, child.current);
-    return stop(await fixtureHost(t, projectId, prior.release, root), child.binding);
+    assert.notEqual(prior.release.releaseId, previous.current);
+    await stop(await fixtureHost(t, projectId, prior.release, root), previous.binding);
+    return previous;
   }
   const host = await currentFixtureHost(t, projectId, root);
-  await prepareCitation(host);
+  if (phase === 0) await prepareCitation(host);
   const { client, seed } = reviewFixture(host, scope(host));
   const providers = await providerLayer(host.infrastructure, { instanceId: 'connected', model: 'fixture' },
     () => Effect.die('Unexpected dispatch of a cancelled review'));
   const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers));
   const drain = await drainGeneration(Layer.empty);
-  const { binding, input, current } = await host.run(Effect.gen(function* () {
+  if (phase === 0) return host.run(Effect.gen(function* () {
     const binding = yield* seed;
     const runtime = yield* host.Runtime.FeatureRuntime;
     const { read, write } = yield* client;
@@ -311,16 +318,11 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
     yield* noDispatch;
     return { binding, input, current: runtime.catalog[0].releaseId };
   }), services);
-  if (priorStore) {
-    const { NODE_TEST_CONTEXT: _runner, ...env } = process.env;
-    const result = await promisify(execFile)(process.execPath, [
-      '--test', '--test-reporter=tap', '--test-name-pattern=pending review can be cancelled', import.meta.filename,
-    ], { signal: t.signal, env: {
-      ...env, T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: priorStore,
-      TRACEDECAY_TEST_PENDING_REVIEW: JSON.stringify({ root, binding, current }),
-    } }).catch(error => assert.fail(error.stdout + error.stderr));
-    assert.match(result.stdout, /^# pass 1$/m);
-  } else await stop(host, binding);
+  const { binding, input } = previous;
+  if (phase === 1) {
+    await stop(host, binding);
+    return previous;
+  }
   const { EffectOutboxV2 } = await load('orchestration-v2/EffectOutbox');
   await host.run(Effect.gen(function* () {
     yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
@@ -334,7 +336,9 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
 
 test('an agent cannot use a read tool or a claimed author to change a vote, save a note or authorize generation',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const { toolName } = await serverImports().load('plugins/featureToolNames');
+    const { stableId } = await serverImports().load('plugins/DomainPlanner');
+    const toolName = (pluginId, localId) =>
+      `t3_plugin_${stableId(pluginId, localId).slice('feature-'.length, 'feature-'.length + 16)}_${localId}`;
     const projectId = 'review-authority';
     const host = await currentFixtureHost(t, projectId);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
@@ -351,6 +355,7 @@ test('an agent cannot use a read tool or a claimed author to change a vote, save
       const turn = exchange(scope.threadId, 1, host.threadCreated(scope).occurredAt);
       const sink = yield* host.Sink.EventSinkV2;
       const impact = runtime.tools.find(tool => tool.declaration.localId === 'impact');
+      assert.equal(impact.name, toolName(impact.pluginId, impact.declaration.localId));
       const protectedDomains = ['knowledge', 'decision-curation', 'decision-review', 'summary'];
       assert.deepEqual(runtime.tools.filter(tool => tool.pluginId === impact.pluginId &&
         tool.declaration.access === 'command' && protectedDomains.includes(tool.declaration.domainId)), []);
