@@ -40,13 +40,13 @@ async fn unknown_node_ids_are_answered_while_the_released_catalog_cannot_rewarm(
         &harness
             .call_tool(
                 &project,
-                "tracedecay_find_exact_symbol",
-                json!({"name": "anchor", "format": "json"}),
+                "tracedecay_by_qualified_name",
+                json!({"qualified_name": "lib.rs::anchor", "format": "json"}),
             )
             .await
             .unwrap(),
     );
-    let known = lookup["matches"][0]["id"].as_str().unwrap().to_owned();
+    let known = lookup[0]["node_id"].as_str().unwrap().to_owned();
     let project_id = ProjectId::new(harness.project_id(&project).await.unwrap()).unwrap();
     let scope =
         tracedecay_code_index_runtime::resolved_scope_for_project(&project, &project_id).unwrap();
@@ -99,23 +99,11 @@ async fn unknown_node_ids_are_answered_while_the_released_catalog_cannot_rewarm(
             json!({"from_node_id": UNKNOWN, "to_node_id": known, "format": "json"}),
         ),
         (
-            "tracedecay_impact",
-            json!({"node_id": UNKNOWN, "format": "json"}),
-        ),
-        (
             "tracedecay_node",
             json!({"node_id": UNKNOWN, "format": "json"}),
         ),
         (
             "tracedecay_type_hierarchy",
-            json!({"node_id": UNKNOWN, "format": "json"}),
-        ),
-        (
-            "tracedecay_source_body",
-            json!({"node_id": UNKNOWN, "format": "json"}),
-        ),
-        (
-            "tracedecay_test_map",
             json!({"node_id": UNKNOWN, "format": "json"}),
         ),
     ];
@@ -149,16 +137,11 @@ async fn unknown_node_ids_are_answered_while_the_released_catalog_cannot_rewarm(
             response.error
         );
         let (refused, payload) = tool_answer(&response);
-        if tool == "tracedecay_test_map" {
-            assert!(!refused, "{payload}");
-            assert_eq!(payload["covered_symbols"], 0, "{payload}");
-            assert_eq!(payload["uncovered_symbols"], 0, "{payload}");
-        } else {
-            assert!(refused, "{tool} must refuse an unknown node: {payload}");
-            assert!(
-                names_absent_node(&payload),
-                "{tool} must answer an unknown node as not found: {payload}"
-            );
-        }
+
+        assert!(refused, "{tool} must refuse an unknown node: {payload}");
+        assert!(
+            names_absent_node(&payload),
+            "{tool} must answer an unknown node as not found: {payload}"
+        );
     }
 }

@@ -547,7 +547,7 @@ fn add_quality_and_next_steps(brief: &mut PrContextBriefV1) {
     if !brief.hosted.required_checks_known {
         brief.quality.push(PrContextQualityV1 { signal: "merge_readiness_unknown".to_owned(), observation: "Retained CI observations do not enumerate all required checks; merge readiness is unknown.".to_owned() });
     }
-    brief.next_steps.push("Read the ranked entry_points and their before/after excerpts first. Expand missing code with source_lines using the recorded full revision, file, start_line, and end_line; use source_body for an attached node_id.".to_owned());
+    brief.next_steps.push("Read the ranked entry_points and their before/after excerpts first. Expand missing code with source_lines using the recorded full revision, file, start_line, and end_line.".to_owned());
     if !brief.hosted.discussions.is_empty() {
         brief.next_steps.push("Open supplied discussion URLs for provider context. body_anchor records retained provenance; feedback_expand requires a server-minted finding expansion handle.".to_owned());
     }

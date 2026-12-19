@@ -178,7 +178,7 @@ fn assert_admission_round(round: &AdmissionRound, session_elapsed: Duration, ses
     assert_under_budget("lexical admission", *lexical_elapsed, ADMISSION_BUDGET);
     assert_admitted_with_results("tracedecay_grep", lexical, "results");
     assert_under_budget("graph admission", *graph_elapsed, ADMISSION_BUDGET);
-    assert_admitted_with_results("tracedecay_find_exact_symbol", graph, "matches");
+    assert_admitted_with_results("tracedecay_search", graph, "results");
     assert_under_budget(
         "ordinary session admission",
         session_elapsed,
@@ -644,8 +644,8 @@ async fn preserved_profile_lcm_discovery_converges_without_blocking_retrieval() 
                 timed_raw(
                     &harness,
                     &project,
-                    "tracedecay_find_exact_symbol",
-                    json!({"name": PROBE_SYMBOL, "format": "json"}),
+                    "tracedecay_search",
+                    json!({"query": PROBE_SYMBOL, "prefer_symbol": true, "format": "json"}),
                 ),
                 // This round proves admission, so one evidence result keeps
                 // response-handle storage outside the concurrency assertion.

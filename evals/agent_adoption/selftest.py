@@ -947,11 +947,13 @@ def test_claude_permissions():
         allowed = set(result.stdout.strip().split(","))
         check(f"permissions: {condition} retains identical native editing capabilities",
               result.returncode == 0 and allowed.intersection(native) == native, result.stderr)
-        check(f"permissions: {condition} controls product capabilities only",
-              allowed == native if condition == "native" else
-              allowed == native | {"mcp__tracedecay__*", "mcp__plugin_tracedecay_graph__*",
-                                    "Bash(tracedecay tool *)", "Bash(/tmp/eval binary tool *)"},
-              str(allowed))
+        expected = set(native)
+        if condition != "native":
+            expected |= {"mcp__tracedecay__*", "mcp__plugin_tracedecay_graph__*",
+                         "Bash(tracedecay tool *)", "Bash(/tmp/eval binary tool *)"}
+            if condition != "cli-only":
+                expected.add("mcp__tracedecay_code__*")
+        check(f"permissions: {condition} controls product capabilities only", allowed == expected, str(allowed))
 
 
 LEARNED_SKILL = "pricing-change-review"
@@ -1133,7 +1135,7 @@ def call(name: str, inp: dict, call_id: str, ok: bool = True) -> list[str]:
     ]
 
 
-TEST_MAP = "mcp__plugin_tracedecay_graph__tracedecay_test_map"
+PROJECT_CODE = "mcp__tracedecay__tracedecay_project_code"
 
 
 def test_outcome_vs_adoption():
@@ -1144,9 +1146,9 @@ def test_outcome_vs_adoption():
     native = grade.score_scenario(scn, transcript(
         call("Bash", {"command": "rg pricing_test"}, "a") + [claude_result("Run pricing_test.")]), {}, {})
     failed = grade.score_scenario(scn, transcript(
-        call(TEST_MAP, {}, "b", ok=False) + [claude_result("I have no idea.")]), {}, {})
+        call(PROJECT_CODE, {}, "b", ok=False) + [claude_result("I have no idea.")]), {}, {})
     opposite = grade.score_scenario(scn, transcript(
-        call(TEST_MAP, {}, "c") + [claude_result("Do not run pricing_test. It is irrelevant.")]), {}, {})
+        call(PROJECT_CODE, {}, "c") + [claude_result("Do not run pricing_test. It is irrelevant.")]), {}, {})
 
     check("outcome: correct native-tool completion is a successful task",
           native["correctness"]["status"] == "pass" and correct(native) == 1.0)

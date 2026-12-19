@@ -438,21 +438,7 @@ fn payload_preview(
     let Some(payload) = payload else {
         return Ok(HumanFieldValue::Block("none".to_owned()));
     };
-    let (rendered, markdown) = if operation == "source_body"
-        && let Value::Object(fields) = payload
-        && let (Some(file), Some(start_line), Some(end_line), Some(body)) = (
-            fields.get("file").and_then(Value::as_str),
-            fields.get("start_line").and_then(Value::as_u64),
-            fields.get("end_line").and_then(Value::as_u64),
-            fields.get("body").and_then(Value::as_str),
-        ) {
-        let mut rendered = Md::new();
-        rendered
-            .code("text", &format!("{file}:{start_line}-{end_line}"))
-            .blank()
-            .code("text", body);
-        (rendered.render(), true)
-    } else if let Some(rendered) = code_graph_page_preview(operation, payload) {
+    let (rendered, markdown) = if let Some(rendered) = code_graph_page_preview(operation, payload) {
         (rendered, operation == "code_implementations")
     } else if let Some(rendered) = feedback_list_preview(operation, payload) {
         (rendered, false)
@@ -694,7 +680,6 @@ mod tests {
         Deadline, EvidenceCoverage, EvidenceDomain, OperationBudgetUsage, OperationReceipt,
         OperationTermination,
     };
-    use tracedecay_daemon_protocol::RequestedOutputFormat;
     use tracedecay_domain::UtcMicros;
 
     use super::{
@@ -817,121 +802,6 @@ mod tests {
             ]
             .map(|termination| evidence_status(termination).unwrap()),
             ["success", "partial", "failed", "unavailable"]
-        );
-    }
-
-    #[test]
-    fn source_body_preview_leads_with_location_and_bounded_source() {
-        let preview = visible_payload(
-            "source_body",
-            Some(&json!({
-                "node_id": "symbol.example",
-                "file": "src/lib.rs",
-                "start_line": 7,
-                "end_line": 9,
-                "body": "pub fn answer() {\n    42\n}",
-            })),
-        );
-
-        assert_eq!(
-            preview,
-            "## source\\_body\n\n### Payload\n\n\
-             ```text\nsrc/lib.rs:7-9\n```\n\n\
-             ```text\npub fn answer() {\n    42\n}\n```\n"
-        );
-    }
-
-    #[test]
-    fn source_body_preview_omits_an_oversized_body_whole() {
-        let body = format!("fn oversized() {{\n{}\n}}", "    do_work();\n".repeat(600));
-        let preview = visible_payload(
-            "source_body",
-            Some(&json!({
-                "node_id": "symbol.oversized",
-                "file": "src/lib.rs",
-                "start_line": 7,
-                "end_line": 608,
-                "body": body,
-            })),
-        );
-
-        assert_eq!(
-            preview,
-            "## source\\_body\n\n### Payload\n\n\
-             ```text\nsrc/lib.rs:7-608\n```\n\n\n\
-             … payload truncated after 30 characters; request format json (`--json` on the CLI, `\"format\": \"json\"` over MCP) for the complete typed result\n"
-        );
-    }
-
-    #[test]
-    fn source_body_preview_keeps_embedded_fences_inside_the_whole_body() {
-        let body = "fn markdown() {\n    let text = r#\"\n```rust\nfn example() {}\n```\n\"#;\n}";
-        let preview = visible_payload(
-            "source_body",
-            Some(&json!({
-                "file": "src/lib.rs",
-                "start_line": 1,
-                "end_line": 8,
-                "body": body,
-            })),
-        );
-
-        assert_eq!(
-            preview,
-            "## source\\_body\n\n### Payload\n\n\
-             ```text\nsrc/lib.rs:1-8\n```\n\n\
-             ````text\nfn markdown() {\n    let text = r#\"\n```rust\nfn example() {}\n```\n\"#;\n}\n````\n"
-        );
-    }
-
-    #[test]
-    fn final_response_omits_a_large_unicode_body_and_preserves_the_typed_result() {
-        let body = format!("fn unicode() {{\n    \"{}\";\n}}", "💻".repeat(4_000));
-        let payload = json!({
-            "node_id": "symbol.unicode",
-            "file": "src/lib.rs",
-            "start_line": 1,
-            "end_line": 3,
-            "body": body,
-        });
-        let envelope = serde_json::from_value(json!({
-            "contract": {
-                "schema_id": "schema.application.primitive.source-body.result",
-                "schema_revision": 1,
-            },
-            "request_id": "request.cli.source_body.0",
-            "scope": {
-                "project_id": "proj_a5b3d7e3ebe14ca7",
-                "reference": "refs/heads/master",
-                "repository_id": "repository.daemon.source",
-                "scope_digest": format!("sha256:{}", "8".repeat(64)),
-                "worktree_id": "worktree.daemon.source",
-            },
-            "outcome": {"outcome": "result", "value": payload},
-        }))
-        .unwrap();
-        let result = super::super::tool_result::render_application_result(
-            None,
-            "source_body",
-            &BindingId::new("binding.cli.source_body.v1").unwrap(),
-            &Ok(envelope),
-            RequestedOutputFormat::Markdown,
-        )
-        .unwrap();
-        let text = result.value["content"][0]["text"].as_str().unwrap();
-
-        assert!(
-            text.contains("## source\\_body\n\n### Payload\n\n```text\nsrc/lib.rs:1-3\n```"),
-            "{text}"
-        );
-        assert!(
-            !text.contains("fn unicode()") && !text.contains('💻'),
-            "a partial Unicode body was shown: {text}"
-        );
-        assert!(text.len() <= tracedecay_mcp_catalog::MAX_RESPONSE_CHARS);
-        assert_eq!(
-            result.structured_result().unwrap()["outcome"]["value"],
-            payload
         );
     }
 

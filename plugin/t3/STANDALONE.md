@@ -1,4 +1,4 @@
-# Standalone impact, decisions, conversations and code queries
+# Standalone impact, decisions, conversations, automation, code queries and MCP
 
 `standalone.mjs` runs TraceDecay's impact read without T3. It composes the
 shared core in `src/core/impact.ts` with a local SQLite decision history and the
@@ -206,15 +206,51 @@ node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
   '{"operation":"symbols","filePath":"src/nested/defs.ts"}'
 node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
   '{"operation":"callers","symbol":{"name":"greet","filePath":"src/nested/defs.ts"}}'
+node plugin/t3/standalone.mjs "$CHECKOUT" --source \
+  '{"symbol":{"name":"greet","filePath":"src/nested/defs.ts"}}'
+node plugin/t3/standalone.mjs "$CHECKOUT" --source-range \
+  '{"path":"src/nested/defs.ts","startLine":1,"endLine":40}'
 node plugin/t3/standalone.mjs "$CHECKOUT" --survey \
   '{"directory":"src","offset":0,"branches":false,"filesOnly":true}'
 ```
 
+`CHECKOUT` must be the root of a Git working tree. A path inside a checkout, a
+plain directory or a bare repository is refused with `invalid-input` and a
+`diagnostic` naming the searched path, the problem, the enclosing root when there
+is one and the command to rerun. The reader never searches another checkout. A
+path or symbol the bound checkout cannot answer returns `unavailable` with the
+checkout path, the request and a recovery step.
+
 Each command accepts one JSON request of up to 65,536 bytes and prints one JSON
-result. Use a checkout-relative path in a code query. In a map request, set
+line. Use a checkout-relative path in a code query. In a map request, set
 `directory` to `""` for the root. With `filesOnly: true`, a directory page includes
 files in nested directories. Use `offset` to read the next page. Survey entries
 count changed files. The `changes` list tracks recent renames and deletions.
+
+- `--project-code` operation `impact` walks incoming dependencies of one symbol,
+  including imports, to `depth` 1–4 (default 3). Operation `tests` lists tests
+  that reach the symbol through static call chains of up to three hops. This is
+  not the positional file impact above, which reads one file's symbols, direct
+  callers, reaching tests and saved decisions.
+- Before a project-code answer is printed, every cited file is hashed again. A
+  file saved or deleted after indexing withholds the answer as
+  `{"state":"stale","changed":[...],"unverified":[...]}`.
+- `--source` resolves one declaration by name, optionally narrowed by `filePath`
+  and a `line` inside its span, and returns its text up to `maxBytes`
+  (default 16,384). A name declared in several places returns `ambiguous` with the
+  candidates. Text is returned only while the whole file still matches the
+  digest the index verified. A mismatch returns `stale`.
+- `--source-range` reads an inclusive line window of a tracked or untracked file
+  within `maxBytes` (default 32,768) and gives `nextLine` for the next page. It
+  refuses ignored files, Git internals, nested repositories and paths that
+  escape the checkout, naming the `policy` that applied, and refuses binary or
+  non-UTF-8 files.
+- `--deadline-ms <n>` (1–600,000, default 120,000) bounds opening, indexing and
+  answering together. On expiry the reader is cancelled and closed, and the
+  result is `{"state":"deadline-exceeded","stage":...,"budgetMs":...,"elapsedMs":...}`.
+
+`--list-operations` prints every operation with its input JSON Schema, and
+`--help` prints usage. See [Errors](#errors) for exit codes.
 
 Each CLI invocation starts a fresh in-memory index. A CLI `freshness` request
 reports an unindexed checkout. To inspect changes against a prior graph query,
@@ -222,8 +258,38 @@ reuse one reader through the API. The hosted project worker retains its reader
 across requests and can report a stale generation before the next graph read.
 Graph coverage describes a bounded sample in both environments. Survey checkout
 IDs are scoped to the environment. Native generation and graph symbol IDs are
-scoped to the project. Compare graph evidence across environments by source
-path and span.
+scoped to the physical checkout. Compare graph evidence across environments by
+source path and span.
+
+### Retired Rust routes
+
+| Retired route | Use instead |
+| --- | --- |
+| `tracedecay_find_exact_symbol` and `tracedecay_source_body` | `--source`, or the MCP tool `tracedecay_code_source` |
+| `tracedecay_impact` | `--project-code` operation `impact`, or `tracedecay_project_code` |
+| `tracedecay_test_map` | `--project-code` operation `tests`, or `tracedecay_project_code` |
+
+The old names have no aliases.
+
+## MCP over standard input and output
+
+```sh
+node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--deadline-ms 120000]
+```
+
+The server binds one checkout and offers four read-only tools named
+`tracedecay_code_source`, `tracedecay_project_code`, `tracedecay_file_impact` and
+`tracedecay_survey`. Each tool call opens, indexes and answers within its own
+deadline and closes its reader afterwards. File impact uses an in-memory decision
+history, so the server never writes decisions.
+
+The server never replies to a JSON-RPC notification, including
+`notifications/roots/list_changed`, unknown notifications and notifications sent
+while the bound path is not a checkout. Each request gets exactly one reply. A
+tool error is a result with `isError: true` whose content names the checkout,
+the failed input, the reason and a recovery step. For an invalid checkout,
+restart the server in the intended checkout. The server exits when standard
+input closes.
 
 ### Read within an Effect scope
 
@@ -275,8 +341,9 @@ requires explicit acknowledgment before retry.
 
 Single-command invocations return 0 on success, 1 for a reported failure,
 2 for usage errors and 70 for an internal defect. Usage errors go to stderr.
-On cancellation the CLI reports 130 for SIGINT or 143 for SIGTERM. A second
-signal stops waiting for cleanup. MCP has its own stdio shutdown protocol.
+On cancellation the CLI prints `{"state":"cancelled"}` after cleanup and
+reports 130 for SIGINT or 143 for SIGTERM. A second signal stops waiting
+for cleanup. MCP has its own stdio shutdown protocol.
 
 For storage and code query errors, match `_tag: 'FeatureProjectStorageError'`
 and `reason` across both compositions. Standalone defines its own error class.
@@ -285,6 +352,9 @@ and `reason` across both compositions. Standalone defines its own error class.
 | --- | --- |
 | `invalid-input` | A malformed request or path, a checkout missing from its repository's worktree list, or adoption from the main checkout |
 | `unavailable` | A missing checkout, a closed reader, or evidence the reader cannot supply |
+| `stale` | A cited or selected file changed after indexing |
+| `out-of-range` | A source range starts past the end of the file |
+| `binary` | A source range file is binary or not UTF-8 |
 | `invalid-record` | A stored decision that fails validation or belongs to another path or revision |
 | `incompatible` | Checkout-local history that has not been adopted |
 | `conflict` | Another writer holds the history lock or advanced the project revision during a save |

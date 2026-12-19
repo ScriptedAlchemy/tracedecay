@@ -146,7 +146,7 @@ const STANDARD_PARAGRAPHS: &[&str] = &[
     "Use TraceDecay when its graph, durable memory, or session evidence answers the task. \
      For unfamiliar code structure or concepts, start with `tracedecay_context`; use \
      `tracedecay_search` for symbols, `tracedecay_grep` for literal or regex text, and \
-     `tracedecay_callers`, `tracedecay_callees`, or `tracedecay_impact` for relationships. \
+     `tracedecay_callers` or `tracedecay_callees` for relationships. \
      Known-file reads, ordinary local edits, and non-indexed material can use the host's \
      native workflow directly.",
     "For project/storage identity questions, use `tracedecay_active_project` \

@@ -42,18 +42,22 @@ async fn resolve_node_id_over_mcp(fixture: &ProductionCompositionFixture, name: 
     wait_for_current_graph(&server).await;
     let result = call_tool(
         fixture,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20, "format": "json"}),
+        "tracedecay_search",
+        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
     )
     .await;
     let payload = extract_json(&result.value);
-    payload["matches"]
+    payload["results"]
         .as_array()
-        .and_then(|matches| matches.iter().find(|result| result["name"] == name))
-        .and_then(|result| result["id"].as_str())
+        .and_then(|matches| {
+            matches
+                .iter()
+                .find(|result| result["display"]["name"] == name)
+        })
+        .and_then(|result| result["node_id"].as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| {
-            panic!("node '{name}' missing from production exact-symbol response: {payload}")
+            panic!("node '{name}' missing from production symbol search response: {payload}")
         })
 }
 

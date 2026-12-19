@@ -36,13 +36,6 @@ fn short_oid(value: &str) -> &str {
     }
 }
 
-fn source_read(node_id: &str) -> String {
-    literal_code(&format!(
-        "tracedecay_source_body {}",
-        serde_json::json!({ "node_id": node_id })
-    ))
-}
-
 fn revision_source_read(revision: &str, location: &PrContextLocationV1) -> String {
     literal_code(&format!(
         "tracedecay_source_lines {}",
@@ -276,10 +269,7 @@ pub(crate) fn render_pr_context_brief(brief: &PrContextBriefV1) -> String {
                         && excerpt.location.end_line >= entry.location.end_line
                 });
             if !complete_excerpt {
-                let selector = entry.node_id.as_deref().map_or_else(
-                    || revision_source_read(&entry.revision, &entry.location),
-                    source_read,
-                );
+                let selector = revision_source_read(&entry.revision, &entry.location);
                 lines.push(format!("{indent}Read: {selector}."));
             }
             if let Some(value) = &entry.before_excerpt {
@@ -355,8 +345,9 @@ pub(crate) fn render_pr_context_brief(brief: &PrContextBriefV1) -> String {
                     "unchanged"
                 }
             ));
-            if let Some(node_id) = &impact.node_id {
-                lines.push(format!("  Read: {}.", source_read(node_id)));
+            if impact.node_id.is_some() {
+                let selector = revision_source_read(&brief.head_oid, &impact.location);
+                lines.push(format!("  Read: {selector}."));
             }
         }
     }

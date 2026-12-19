@@ -156,7 +156,7 @@ export const FAMILY_NOTES: Readonly<Record<string, FamilyNote>> = {
     detects: 'Read, cat, sed',
   },
   code_search: {
-    covers: 'tracedecay_search · _grep · find_exact_symbol',
+    covers: 'tracedecay_search · _grep',
     detects: 'grep, rg, glob, shell search',
   },
   call_graph: {
@@ -164,7 +164,7 @@ export const FAMILY_NOTES: Readonly<Record<string, FamilyNote>> = {
     detects: null,
   },
   impact_analysis: {
-    covers: 'tracedecay_impact · _affected',
+    covers: 'tracedecay_affected',
     detects: null,
   },
 };

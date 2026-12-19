@@ -1883,8 +1883,6 @@ def materialize_tool_arguments(definition: dict[str, Any], fixture: dict[str, An
         return {"node_id": fixture["node_id"], "format": "json"}
     if name == "tracedecay_signature_search":
         return {"is_async": False, "format": "json"}
-    if name == "tracedecay_test_map":
-        return {"file": fixture["file"], "format": "json"}
     if name == "tracedecay_sessions_for":
         return {"git_ref": "worktree", "value": fixture["root"], "limit": 10, "format": "json"}
     if name == "tracedecay_configuration_get":

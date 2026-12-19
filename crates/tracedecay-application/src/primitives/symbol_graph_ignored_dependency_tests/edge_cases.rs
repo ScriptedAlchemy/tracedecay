@@ -15,9 +15,8 @@ use super::{
     CodeGraphReadError, CodeGraphReadFuture, CodeGraphReadRequest,
     CodeIndexIgnoredDependencyAdmissionPortV1, RecordingIgnoredDependencyAdmission, ResolvedScope,
     SymbolGraphCursorFuture, SymbolGraphCursorPort, SymbolGraphPageClaim, VerifiedCodeGraphRead,
-    adapter, assert_completed_names, assert_failure, current_generation, exact_request, fixture,
-    next_generation, port_context, projection_fixture, projection_manifest, search_request,
-    store_for_manifest,
+    adapter, assert_completed_names, assert_failure, current_generation, fixture, next_generation,
+    port_context, projection_fixture, projection_manifest, search_request, store_for_manifest,
 };
 
 struct CancelledNow;
@@ -66,13 +65,13 @@ async fn zero_symbol_and_import_candidates_complete_empty_without_a_scheduler() 
     let fixture = fixture();
     let absent_adapter = adapter(&fixture, None);
 
-    let exact = absent_adapter
-        .exact_symbol(
+    let without_scheduler = absent_adapter
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("MissingCandidate", true, Some("src/client")),
+            &search_request("MissingCandidate", true, Some("src/client")),
         )
         .await;
-    assert_completed_names(exact, &[]);
+    assert_completed_names(without_scheduler, &[]);
 
     let scheduler = Arc::new(RecordingIgnoredDependencyAdmission::new(Ok(
         next_generation(),
@@ -95,9 +94,9 @@ async fn same_generation_scheduler_success_is_typed_not_advanced() {
     let adapter = adapter(&fixture, Some(scheduler.clone()));
 
     let outcome = adapter
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("ExternalWidget", true, Some("src/client")),
+            &search_request("ExternalWidget", true, Some("src/client")),
         )
         .await;
 
@@ -145,9 +144,9 @@ async fn multiple_candidates_submit_only_the_first_canonical_scoped_row() {
         next_generation(),
     )));
     let outcome = adapter(&fixture, Some(scheduler.clone()))
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("ExternalWidget", true, Some("src/client")),
+            &search_request("ExternalWidget", true, Some("src/client")),
         )
         .await;
 
@@ -302,9 +301,9 @@ async fn mismatched_claim_and_reader_generation_fails_stale_before_query_or_admi
         CanonicalSymbolGraphAdapter::new(graph, PathBuf::new(), cursor, Some(scheduler_port));
 
     let outcome = adapter
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("ExternalWidget", true, Some("src/client")),
+            &search_request("ExternalWidget", true, Some("src/client")),
         )
         .await;
 
@@ -385,9 +384,9 @@ async fn stale_claim_finish_prevents_lazy_scheduler_mutation() {
     );
 
     let outcome = adapter
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("ExternalWidget", true, Some("src/client")),
+            &search_request("ExternalWidget", true, Some("src/client")),
         )
         .await;
 

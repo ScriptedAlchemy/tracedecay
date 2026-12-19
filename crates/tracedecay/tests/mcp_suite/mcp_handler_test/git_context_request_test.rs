@@ -266,13 +266,12 @@ async fn pr_context_default_brief_orients_from_exact_commits_through_mcp() {
         }),
         "{brief}"
     );
-    let node_id = entries[0]["node_id"]
-        .as_str()
-        .expect("exact-head source handle");
+    assert!(entries[0]["node_id"].is_string(), "{brief}");
+    let location = &entries[0]["location"];
     let body = call_json(
         &fixture,
-        "tracedecay_source_body",
-        json!({"node_id": node_id, "format": "json"}),
+        "tracedecay_source_lines",
+        json!({"revision": head_oid, "file": location["file"], "start_line": location["line"], "end_line": location["end_line"], "format": "json"}),
     )
     .await;
     let body: Value = serde_json::from_str(&body).unwrap();

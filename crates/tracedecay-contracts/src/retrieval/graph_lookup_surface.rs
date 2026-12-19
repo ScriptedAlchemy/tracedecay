@@ -15,45 +15,6 @@ use crate::retrieval::{
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct FindExactSymbolSurfaceRequestV1 {
-    /// Exact bare symbol name (no `::`, no glob).
-    pub name: String,
-    /// Maximum matches to return (default: 20, max: 200).
-    pub limit: Option<u32>,
-    /// Opt in to bounded indexing of ignored dependency entry files when an
-    /// import hint matches (default: false).
-    pub lazy_index_ignored_dependencies: Option<bool>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct FindExactSymbolMatchV1 {
-    pub id: String,
-    pub name: String,
-    pub qualified_name: String,
-    pub kind: String,
-    pub file: String,
-    pub line: u32,
-    pub signature: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct FindExactSymbolResultV1 {
-    pub name: String,
-    pub count: u64,
-    pub matches: Vec<FindExactSymbolMatchV1>,
-    /// Nearest indexed bare names when `count` is 0. Empty when the query
-    /// matched, or when it is not itself a bare identifier.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub suggestions: Vec<String>,
-    /// The worktree verdict a served graph read opens with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub freshness: Option<PrimitiveSearchFreshnessV1>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ByQualifiedNameSurfaceRequestV1 {
     /// The exact qualified name to look up.
     pub qualified_name: String,
@@ -73,7 +34,7 @@ pub struct SymbolSelectorSurfaceRequestV1 {
     /// Look up a single node by its ID instead of qualified_name.
     pub node_id: Option<String>,
     /// The exact, case-sensitive qualified name to look up. A bare short name
-    /// does not match; resolve it with find_exact_symbol first.
+    /// does not match; resolve it with code_symbol_search first.
     pub qualified_name: Option<String>,
 }
 

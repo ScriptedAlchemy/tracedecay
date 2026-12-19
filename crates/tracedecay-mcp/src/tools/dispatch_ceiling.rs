@@ -120,7 +120,7 @@ mod tests {
         "tracedecay_dead_code",
         "tracedecay_complexity",
         "tracedecay_health",
-        "tracedecay_test_map",
+        "tracedecay_test_risk",
         "tracedecay_pr_context",
         "tracedecay_affected",
         "tracedecay_analytics",

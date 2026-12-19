@@ -203,10 +203,10 @@ test('native CLI discovery keeps first calls and hides internal routes from list
 
   const listing = runSync(binary, ['tool'], { env: daemonEnv });
   assert.equal(listing.status, 0, listing.stderr);
-  for (const name of ['search', 'callers', 'impact', 'context', 'grep', 'test_map', 'find_exact_symbol', 'source_body']) {
+  for (const name of ['search', 'callers', 'context', 'grep']) {
     assert.match(listing.stdout, new RegExp(`^\\s+${name}\\s`, 'm'), name);
   }
-  for (const name of ['admin_sync', 'admin_cli', 'admin_project', 'hook_runtime']) {
+  for (const name of ['admin_sync', 'admin_cli', 'admin_project', 'hook_runtime', 'impact', 'test_map', 'find_exact_symbol', 'source_body']) {
     assert.doesNotMatch(listing.stdout, new RegExp(`^\\s+${name}\\s`, 'm'), name);
   }
 
@@ -234,8 +234,7 @@ test('MCP default discovery exposes first calls and binds every internal route',
     const listed = await client.listTools();
     const names = listed.tools.map(tool => tool.name);
     for (const name of [
-      'tracedecay_search', 'tracedecay_callers', 'tracedecay_impact', 'tracedecay_context',
-      'tracedecay_grep', 'tracedecay_test_map', 'tracedecay_find_exact_symbol', 'tracedecay_source_body',
+      'tracedecay_search', 'tracedecay_callers', 'tracedecay_context', 'tracedecay_grep',
     ]) assert.ok(names.includes(name), name);
     for (const name of [
       'tracedecay_admin_sync', 'tracedecay_admin_cli', 'tracedecay_admin_project', 'tracedecay_hook_runtime',
@@ -359,7 +358,21 @@ test('a fresh wait observes an unannounced save before the next exact symbol rea
     assert.equal(reply.isError, false, result.stdout);
     return reply.structuredContent;
   };
-  const exact = name => tool('find_exact_symbol', { name }).matches.map(row => [row.file, row.name, row.line]);
+  const exact = name => {
+    const search = tool('search', { query: name, limit: 10, format: 'json' });
+    assert.equal(search.freshness.state, 'fresh');
+    const hits = search.results.filter(row => row.display?.name === name);
+    const declarations = tool('grep', {
+      pattern: `pub fn ${name}(`, fixed_strings: true, case_sensitive: true, format: 'json',
+    }).results;
+    assert.equal(declarations.length, hits.length);
+    return hits.map(({ node_id, display }) => {
+      assert.ok(node_id);
+      const declaration = declarations.find(row => row.node_id === node_id);
+      assert.equal(declaration?.file, display.path);
+      return [display.path, display.name, declaration.line];
+    });
+  };
   const wait = () => {
     const { wait } = tool('status', { wait_for: { state: 'fresh', timeout_ms: 15_000 } });
     assert.equal(wait?.outcome, 'reached', JSON.stringify(wait));

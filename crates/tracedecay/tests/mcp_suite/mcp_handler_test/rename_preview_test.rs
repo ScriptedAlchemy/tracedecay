@@ -156,17 +156,17 @@ fn tool_json(response: &Value) -> Value {
 async fn symbol_id(server: &McpServer, name: &str) -> String {
     let response = handle_real_server_tool_call_raw(
         server,
-        "tracedecay_find_exact_symbol",
-        json!({ "name": name, "limit": 20, "format": "json" }),
+        "tracedecay_search",
+        json!({ "query": name, "prefer_symbol": true, "limit": 5, "format": "json" }),
     )
     .await;
     let payload = tool_json(&response);
-    payload["matches"]
+    payload["results"]
         .as_array()
         .and_then(|matches| {
             matches.iter().find_map(|item| {
-                (item["name"] == name)
-                    .then(|| item["id"].as_str().map(str::to_owned))
+                (item["display"]["name"] == name)
+                    .then(|| item["node_id"].as_str().map(str::to_owned))
                     .flatten()
             })
         })

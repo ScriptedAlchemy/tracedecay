@@ -3,7 +3,7 @@
 //! The fixture is one indexed project. Assertions name the functions, files,
 //! and lines the tool returns, not the graph walk that produced them.
 //! Occurrence ids are not literals: they are content hashes. Each returned
-//! id must be the id `tracedecay_find_exact_symbol` gives for that same
+//! id must be the id `tracedecay_code_symbol_search` gives for that same
 //! name, file, and line, which is how an agent chains the two tools.
 
 #![cfg(feature = "test-transport")]
@@ -147,18 +147,17 @@ async fn call_json(server: &McpServer, tool_name: &str, arguments: Value) -> Val
 async fn symbol_id(server: &McpServer, name: &str, file: &str, line: u64) -> String {
     let payload = call_json(
         server,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        json!({"query": name, "scope": {"path_prefix": file}, "lazy_index_ignored_dependencies": false, "meta": {"projection": "evidence", "order": "relevance"}, "format": "json"}),
     )
     .await;
-    payload["matches"]
-        .as_array()
-        .and_then(|matches| {
-            matches
-                .iter()
-                .find(|item| item["name"] == name && item["file"] == file && item["line"] == line)
-        })
-        .and_then(|item| item["id"].as_str())
+    payload
+        .pointer("/outcome/value/payload/items")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("symbol search must return a page: {payload}"))
+        .iter()
+        .find(|item| item["name"] == name && item["file"] == file && item["line"] == line)
+        .and_then(|item| item["node_id"].as_str())
         .unwrap_or_else(|| panic!("exact symbol {name} at {file}:{line} missing: {payload}"))
         .to_owned()
 }

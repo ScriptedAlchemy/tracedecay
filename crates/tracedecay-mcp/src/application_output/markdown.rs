@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn per_call_lines_are_only_the_per_call_fields() {
         let rendered = render(CanonicalHumanView {
-            heading: "source_body".to_owned(),
+            heading: "code_implementations".to_owned(),
             fields: vec![
                 HumanField {
                     label: "Payload",

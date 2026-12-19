@@ -654,7 +654,7 @@ scope their results to that subdirectory while retaining the project/worktree
 identity resolved by the daemon. This is useful in monorepos or large projects
 where you want to focus on one area.
 
-Graph traversal tools (`tracedecay_callers`, `tracedecay_callees`, `tracedecay_impact`, etc.) remain unscoped so you can still follow connections across directory boundaries.
+Graph traversal tools (`tracedecay_callers`, `tracedecay_callees`, `tracedecay_affected`, etc.) remain unscoped so you can still follow connections across directory boundaries.
 
 You can always override the automatic scope by passing an explicit `path` parameter to any tool. `tracedecay_status` shows the active scope prefix when one is in effect.
 
@@ -918,8 +918,9 @@ This performs a breadth-first search from the changed files through import/depen
 The result is a structural candidate selection, ranked by file-dependency
 distance within the requested depth. It does not run tests or establish runtime
 coverage. `tracedecay_affected_tests` is a different read: it projects a completed
-feedback cycle's selection using that cycle's `request_handle`. Use
-`tracedecay_test_map` with `node_id` when the question concerns one known symbol.
+feedback cycle's selection using that cycle's `request_handle`. When the question
+concerns one known symbol, run the standalone `--project-code` operation `tests`
+(see [plugin/t3/STANDALONE.md](../plugin/t3/STANDALONE.md)).
 
 ### Piping from git
 
@@ -962,7 +963,6 @@ When running as an MCP server, tracedecay exposes typed operations that AI agent
 | `tracedecay_search` | Find symbols by name. Supports filtering by kind (function, class, method, etc.). |
 | `tracedecay_node` | Read one symbol's metadata, location, available complexity metrics, estimated expansion cost, and recorded unresolved-call evidence. |
 | `tracedecay_signature` | Read a known symbol's signature and documentation without its body. |
-| `tracedecay_source_body` | Read the current indexed source body using a returned `node_id`. |
 | `tracedecay_files` | List indexed files, optionally filtered by directory or glob pattern. |
 | `tracedecay_status` | Index statistics: file counts, symbol counts, language distribution, and tokens saved. |
 
@@ -1029,7 +1029,6 @@ Inspect `call_path.outcome.state` before interpreting the result:
 |------|-------------|
 | `tracedecay_callers` | Find what calls a given function or method. Configurable traversal depth. |
 | `tracedecay_callees` | Find what a function or method calls. |
-| `tracedecay_impact` | Trace indexed dependents of one node within `max_depth` (default 3, at most 10) and graph limits. Inspect completeness and freshness before interpreting the result. |
 | `tracedecay_affected` | Select candidate test files for a supplied file manifest, ranked by dependency distance. |
 | `tracedecay_similar` | Find token-verified exact or rename-normalized shared implementations for a symbol or source range. |
 | `tracedecay_rename_preview` | Preview all references to a symbol before renaming it. |
@@ -1075,7 +1074,7 @@ result as complete.
 | `tracedecay_gini` | Gini inequality coefficient for any metric (complexity, lines, fan-in, fan-out, members). Finds god files and uneven distributions. |
 | `tracedecay_dependency_depth` | Longest file-level dependency chains, the critical paths where upstream changes ripple through the most layers. |
 | `tracedecay_dsm` | Design Structure Matrix showing file dependencies as clusters, density stats, or an NxN grid. Reveals hidden coupling patterns. |
-| `tracedecay_test_risk` | Risk-weighted test gaps combining complexity, coupling, git churn, and test coverage. Answers "where should the next test go?" Reports a **static attribution lower bound** (not line/branch coverage): each function is attributed via a direct test edge (`direct_unit`) or a depth-3 transitive path (`closure`), with the weaker `closure` method keeping a higher residual risk. See [Reading the test_risk / test_map coverage signal](./TEST-MAP-INTERPRETATION.md) for how to interpret the signal honestly on integration-heavy repos. |
+| `tracedecay_test_risk` | Risk-weighted test gaps combining complexity, coupling, git churn, and test coverage. Answers "where should the next test go?" Reports a **static attribution lower bound** (not line/branch coverage): each function is attributed via a direct test edge (`direct_unit`) or a depth-3 transitive path (`closure`), with the weaker `closure` method keeping a higher residual risk. See [Interpreting static test attribution](./TEST-MAP-INTERPRETATION.md) for how to interpret the signal honestly on integration-heavy repos. |
 
 ### Test coverage conventions
 
@@ -1088,7 +1087,7 @@ Mark functions that are untestable in unit tests (e.g. infrastructure-dependent,
 pub async fn produce(&mut self, topic: &str, batch: Bytes) -> io::Result<i64> { ... }
 ```
 
-Marked functions are excluded from `tracedecay_test_risk` attribution calculations, giving you an accurate picture of testable-code attribution (the `skipped` count appears in the summary). Note this is a **static attribution** signal, not executed coverage, see [Reading the test_risk / test_map coverage signal](./TEST-MAP-INTERPRETATION.md).
+Marked functions are excluded from `tracedecay_test_risk` attribution calculations, giving you an accurate picture of testable-code attribution (the `skipped` count appears in the summary). Note this is a **static attribution** signal, not executed coverage, see [Interpreting static test attribution](./TEST-MAP-INTERPRETATION.md).
 
 **Health penalty:** The `coverage_discipline` dimension (visible in `tracedecay_health` and `tracedecay_health_delta`) penalises overuse. Each skipped function lowers the score proportionally, a few genuine exclusions have negligible impact, but marking 50%+ of your codebase as untestable will visibly reduce your quality signal. This encourages using the annotation for its intended purpose rather than as a way to game coverage numbers.
 
@@ -1114,7 +1113,6 @@ Marked functions are excluded from `tracedecay_test_risk` attribution calculatio
 | `tracedecay_pr_context` | Compact PR briefing: description, status, discussion, retained CI, changed areas, code entry points, nearby consumers, and quality evidence. Reads retained hosted evidence by default; `refresh_github: true` explicitly refreshes a configured matching GitHub PR. `view: "symbols"` returns the paginated symbol report. |
 | `tracedecay_git_diff` | Read bounded structured file and hunk metadata for working-tree, staged, or exact commit-range changes. Hunk bodies are not returned. |
 | `tracedecay_branch_diff` | Compare indexed snapshots of two exact local branch tips. This compares the tips directly; PR context uses their merge base. |
-| `tracedecay_test_map` | Source-to-test mapping at the symbol level, with uncovered symbol detection. Finds test callers up to depth 3, so a listed test may be a direct caller or a transitive one, see [Reading the test_risk / test_map coverage signal](./TEST-MAP-INTERPRETATION.md) for the direct-vs-closure distinction. |
 
 For raw patch text, use shell `git diff -- path/to/file` for index-to-worktree changes
 or `git diff --cached -- path/to/file` for staged changes. For a direct commit
@@ -1147,8 +1145,10 @@ PRs match the head. This selects from the checkout's PR evidence after any
 configured refresh; it does not fetch an arbitrary PR by number.
 
 Read the ranked `entry_points` using each entry's revision and source span.
-When an exact-head resident graph match supplies a `node_id`, pass it directly
-to `source_body`, `impact`, or `test_map` without repeating symbol discovery.
+When the resident graph matches the head revision and supplies a `node_id`,
+pass it directly to `callers` or `callees`. For current checkout source and
+impact, pass a symbol name and file path to the
+[standalone CLI](../plugin/t3/STANDALONE.md#code-queries-and-repository-maps).
 Optional graph enrichment does not warm a missing graph. Read deleted or
 non-head code through the historical `source_lines` selector below. Discussion
 locations and CI annotations can prioritize these reads.
@@ -1206,7 +1206,7 @@ Replace `revision` with the actual full lowercase commit OID (SHA-1 or SHA-256).
 line is inclusive. This selector reads the committed Git blob, so dirty
 worktree contents do not replace historical source. The existing indexed
 `source_lines` selector continues to use a canonical file occurrence and source
-span; `source_body` reads a known indexed `node_id`.
+span.
 
 The result identifies the exact revision, blob, and returned lines. If it
 returns `next_line`, continue at that line with the same revision, file, and

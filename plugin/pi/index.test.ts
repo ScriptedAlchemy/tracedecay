@@ -14,8 +14,8 @@ import {
 } from "./index"
 
 const readOnly: CatalogToolSchema = {
-  name: "tracedecay_find_exact_symbol",
-  description: "Exact-name symbol lookup",
+  name: "tracedecay_similar",
+  description: "Find symbols similar to a named symbol",
   parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
   read_only: true,
 }

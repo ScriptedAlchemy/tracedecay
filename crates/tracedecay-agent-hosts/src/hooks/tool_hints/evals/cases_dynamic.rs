@@ -22,11 +22,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 ..ToolHintInput::default()
             },
             Some(ContextScoutIntentKindV1::ExploreSubagent),
-            &[
-                "tracedecay_context",
-                "tracedecay_search",
-                "tracedecay_impact",
-            ],
+            &["tracedecay_context", "tracedecay_search"],
         ),
         input_eval(
             "semantic-search-tool-action",
@@ -127,7 +123,7 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 ..ToolHintInput::default()
             },
             Some(ContextScoutIntentKindV1::FileRead),
-            &["tracedecay_source_outline", "tracedecay_source_body"],
+            &["tracedecay_source_outline"],
         ),
         input_eval(
             "shell-cat-config-read",
@@ -148,17 +144,17 @@ pub(super) fn dynamic_action_context_cases() -> Vec<HintEval> {
                 ..ToolHintInput::default()
             },
             Some(ContextScoutIntentKindV1::FileRead),
-            &["tracedecay_source_outline", "tracedecay_source_body"],
+            &["tracedecay_source_outline"],
         ),
         input_eval(
             "windows-tool-descriptor-read",
             ToolHintInput {
                 tool_name: Some("Read".to_string()),
-                file_path: Some("C:\\tmp\\plugin\\tools\\tracedecay_impact.json".to_string()),
+                file_path: Some("C:\\tmp\\plugin\\tools\\tracedecay_callers.json".to_string()),
                 ..ToolHintInput::default()
             },
             Some(ContextScoutIntentKindV1::ToolDescriptorRead),
-            &["tracedecay_find_exact_symbol", "tracedecay_callers"],
+            &["tracedecay_search", "tracedecay_callers"],
         ),
         input_eval(
             "harness-memory-edit-action",

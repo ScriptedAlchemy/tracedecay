@@ -6,8 +6,8 @@ native computation and storage that the Effect application cannot do itself.
 
 This direction breaks existing consumers of the Rust daemon, CLI, MCP server,
 LSP bridge, hooks, HTTP API and SDKs. Existing standalone users switch to the
-[Effect v4 standalone entry point](STANDALONE.md), which covers three
-workflows today. A Rust path is not kept for
+[Effect v4 standalone entry point](STANDALONE.md), which covers the
+[workflows listed below](#what-runs-today). A Rust path is not kept for
 API compatibility or for output parity with its replacement. User data,
 consent and erasure are kept. See
 [user data, consent and erasure](#user-data-consent-and-erasure).
@@ -45,15 +45,19 @@ partial. The [hosted client](src/client.tsx) imports the shared Squad view from
 the TraceDecay workspace.
 
 The Effect standalone entry point runs without T3 packages or a daemon. It
-serves these workflows only:
+supports the following workflows.
 
 - impact, with decisions saved in a local SQLite history
 - local conversations that the caller explicitly submits, with cited summaries
-- project code queries and repository maps through the native engine
+- project code queries, node-depth impact, test reachability, source lookup,
+  bounded source ranges and repository maps through the native engine
+- an MCP server over standard input and output for those code reads
+- one scheduling pass for jobs and summaries through `--automation`, with no
+  generation provider bound in the CLI
 
 Every other standalone workflow runs only in Rust. The Effect standalone entry
-point has no MCP server, tool discovery, hooks, LSP bridge, dashboard, shared
-fact store, automation, profile configuration, provider capture or Remote
+point has no hooks, LSP bridge, dashboard, shared
+fact store, profile configuration, provider capture or Remote
 Brain client. It does not read records in an existing Rust profile. The
 [standalone dashboard](../../docs/dashboard.md) uses the daemon's HTTP listener.
 
@@ -64,12 +68,12 @@ does not mean that a workflow has moved.
 
 | Workflow | Today | Target | Not implemented |
 | --- | --- | --- | --- |
-| Impact and saved decisions | [Effect services](src/core/impact.ts) compose code analysis and decision history. The hosted adapter uses host scope and storage. The standalone entry point uses Git and a local SQLite history. The Rust CLI and MCP server also serve impact and test-map reads. | Both compositions keep the Effect services. The Rust impact and test-map routes are deleted. | The Rust routes still exist. |
+| Impact and saved decisions | [Effect services](src/core/impact.ts) compose code analysis and decision history. The hosted adapter uses host scope and storage. The standalone entry point uses Git and a local SQLite history. The Rust impact and test-map routes are deleted. | Both compositions keep the Effect services. | Nothing for these reads. |
 | Source reads, symbols, graph traversal and ranking | [Project code](src/core/projectCode.ts) and the [worker](engine.mjs) call the Node-API engine. The standalone daemon also serves them through `code-index-runtime`, `graph-query` and index scheduling. | The engine serves both compositions. The daemon scheduler and its CLI and MCP readers are deleted. Daemon-only crates such as `code-index-runtime` and `graph-query` are deleted once no engine operation needs them. | Each standalone CLI invocation builds a fresh in-memory index. A retained standalone index across processes, with one active indexer per checkout, does not exist. |
-| Admission, evidence and capture | T3 owns thread and run identity, evidence access, worker lifetime, consent and delivery. Standalone `agent-hosts`, `hooks`, `capture`, `host-admission` and `session-runtime` receive provider observations through installed [hook manifests](HOSTED-EVIDENCE.md). | Not decided. Standalone capture either moves to the Effect application or is dropped. Hook payload compatibility is not required either way. A replacement never reconstructs a missing provider event from timing. | The Effect application has no provider capture and no consent read for capture. |
+| Admission, evidence and capture | T3 owns thread and run identity, evidence access, worker lifetime, consent and delivery. Standalone `agent-hosts`, `hooks`, `capture`, `host-admission` and `session-runtime` receive provider observations through installed [hook manifests](HOSTED-EVIDENCE.md). | Not decided. Standalone capture either moves to the Effect application or is dropped. Hook payload compatibility is not required either way. A replacement never reconstructs a missing provider event from timing. | The Effect application has no provider hooks. Explicit conversation capture requires a session grant and cursor. |
 | Memory, receipts and history | T3 owns hosted collections. [Adoption](ADOPTION.md) exposes reviewed facts and summary lineage separately from recall. The standalone entry point binds the [summary reader](src/lcm/standalone.ts) to a revision of the local conversation history. Rust `session-memory`, `global-db`, `sessions` and `lcm` own profile facts, sessions, summaries and tombstones. | Effect services own memory and history in both compositions. Existing profile records stay on disk and stay readable, exportable or erasable as described below. | The Effect application has no shared fact store and cannot read, export or erase Rust profile records. |
 | Generation and automation | The remote plans eligible work and uses host execution for opted-in generation. Scout and recall need no model. Standalone `--automation` inspects jobs and runs individual Effect scheduling passes. Native automation still runs provider workflows. | Effect services schedule the jobs that remain. | The standalone CLI has no bound generator or persistent scheduler. Extraction, reflection, skill review and rollups still need migration. |
-| RPC, MCP and UI | The host authorizes RPC and MCP requests. The plugin exposes [code queries](src/codeQuery.ts). The [adopted history panel](src/AdoptedPanel.tsx) reads reviewed decisions and summaries through [scoped operations](src/adoption/readDefinition.ts). Rust `cli`, `mcp`, `mcp-catalog`, `tool-catalog`, `lsp` and `dashboard-api` serve standalone clients. See the [caller matrix](CALLER-MATRIX.md). | Standalone clients use Effect entry points. Rust routes are deleted with their workflow. | No Effect MCP server, LSP bridge or standalone dashboard exists. |
+| RPC, MCP and UI | The host authorizes RPC and MCP requests. The plugin exposes [code queries](src/codeQuery.ts). The [adopted history panel](src/AdoptedPanel.tsx) reads reviewed decisions and summaries through [scoped operations](src/adoption/readDefinition.ts). The [standalone MCP server](STANDALONE.md#mcp-over-standard-input-and-output) serves code reads. Rust `cli`, `mcp`, `mcp-catalog`, `tool-catalog`, `lsp` and `dashboard-api` serve the other standalone clients. See the [caller matrix](CALLER-MATRIX.md). | Standalone clients use Effect entry points. Rust routes are deleted with their workflow. | No Effect LSP bridge or standalone dashboard exists, and the Effect MCP server covers only code reads. |
 | Process and transport | The hosted worker loads `engine-node` directly. `daemon-control`, `daemon-service`, `daemon-protocol`, `sdk`, `sdk-node` and profile configuration support standalone clients, including [CLI indexing](../../crates/tracedecay-cli/src/commands/index.rs) and [storage maintenance](../../crates/tracedecay-cli/src/commands/storage.rs). | Shared Effect services own I/O, deadlines, configuration, retries and backpressure. The daemon, its protocol and the SDKs are deleted. | The standalone entry point has no profile configuration and no storage maintenance. |
 | Linked activity and Remote Brain | T3 serves bounded linked thread activity. Standalone capture, drain, replay and exact observation queries use Remote Brain. | T3 paired environments serve cross-machine activity. Remote Brain capture, drain, replay and query are deleted after joined spools are drained. Its stored records follow the data rules below. | The Effect application cannot read replayed observations. Without the listener, `tracedecay remote ledger` reads them and `tracedecay remote export` exports them. |
 

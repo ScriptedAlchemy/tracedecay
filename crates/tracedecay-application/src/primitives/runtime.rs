@@ -23,8 +23,7 @@ use tracedecay_contracts::retrieval::{
     SessionRetrievalStructuralRefusalV1, SourceLinesRequest, SourceReadPortContext,
     SourceReadPortOutcome, SourceReadPrimitivePort, SourceRetrievalPort, SymbolGraphItem,
     SymbolGraphPage, SymbolGraphPortContext, SymbolGraphPortOutcome, SymbolGraphPrimitivePort,
-    TemporalRetrievalPort, TestMapPrimitiveResultV1, TestPrimitivePort, TestPrimitivePortContext,
-    TestPrimitivePortOutcome,
+    TemporalRetrievalPort, TestPrimitivePort, TestPrimitivePortContext, TestPrimitivePortOutcome,
 };
 use tracedecay_contracts::{
     ApplicationContractError, ApplicationEnvelope, ApplicationOperation, ApplicationOutcome,
@@ -243,9 +242,8 @@ pub use tracedecay_contracts::retrieval::{
     DiagnosticsPrimitiveRequest, DiagnosticsPrimitiveResult, DiagnosticsPrimitiveScope,
     FileDependentsPrimitiveRequest, FileDependentsPrimitiveResult, ModuleApiPrimitiveRequest,
     ModuleApiPrimitiveResult, QualifiedNamePrimitiveRequest, QualifiedNamePrimitiveResult,
-    SourceBodyPrimitiveRequest, SourceBodyPrimitiveResult, SourceOutlinePrimitiveRequest,
-    SourceOutlinePrimitiveResult, StorageStatusHistoryPointV1, StorageStatusPrimitiveRequest,
-    StorageStatusPrimitiveResult,
+    SourceOutlinePrimitiveRequest, SourceOutlinePrimitiveResult, StorageStatusHistoryPointV1,
+    StorageStatusPrimitiveRequest, StorageStatusPrimitiveResult,
 };
 
 /// Typed extension over existing query/source/system services. Every method is
@@ -269,12 +267,6 @@ pub trait ExtendedPrimitivePort: Send + Sync {
         context: RetrievalPortContext<'a>,
         request: &'a FileDependentsPrimitiveRequest,
     ) -> ExtendedPrimitiveFuture<'a, FileDependentsPrimitiveResult>;
-
-    fn source_body<'a>(
-        &'a self,
-        context: RetrievalPortContext<'a>,
-        request: &'a SourceBodyPrimitiveRequest,
-    ) -> ExtendedPrimitiveFuture<'a, SourceBodyPrimitiveResult>;
 
     fn source_outline<'a>(
         &'a self,
@@ -562,7 +554,6 @@ impl OwnedPrimitiveRuntime {
 const fn reads_code_index(request: &PrimitiveRequest) -> bool {
     match request {
         PrimitiveRequest::SymbolSearch(_)
-        | PrimitiveRequest::ExactSymbol(_)
         | PrimitiveRequest::SignatureSearch(_)
         | PrimitiveRequest::Implementations(_)
         | PrimitiveRequest::TypeHierarchy(_)
@@ -570,12 +561,10 @@ const fn reads_code_index(request: &PrimitiveRequest) -> bool {
         | PrimitiveRequest::Callees(_)
         | PrimitiveRequest::Impact(_)
         | PrimitiveRequest::SourceRead(_)
-        | PrimitiveRequest::TestMap(_)
         | PrimitiveRequest::AffectedFileTests(_)
         | PrimitiveRequest::QualifiedName(_)
         | PrimitiveRequest::CallChain(_)
         | PrimitiveRequest::FileDependents(_)
-        | PrimitiveRequest::SourceBody(_)
         | PrimitiveRequest::SourceOutline(_)
         | PrimitiveRequest::ModuleApi(_)
         | PrimitiveRequest::HealthDelta(_) => true,
@@ -760,15 +749,6 @@ async fn dispatch_admitted(
             symbol_search,
             EvidenceDomain::Symbol
         ),
-        PrimitiveRequest::ExactSymbol(request) => dispatch_symbol!(
-            runtime,
-            &context,
-            &operation,
-            observed_at,
-            request,
-            exact_symbol,
-            EvidenceDomain::Symbol
-        ),
         PrimitiveRequest::SignatureSearch(request) => dispatch_symbol!(
             runtime,
             &context,
@@ -837,14 +817,6 @@ async fn dispatch_admitted(
                 )
                 .await;
             source_outcome(&runtime.access, &context, &operation, outcome)
-        }
-        PrimitiveRequest::TestMap(request) => {
-            let outcome = runtime
-                .project_runtime
-                .tests
-                .test_map(test_context(&context, &operation, observed_at), &request)
-                .await;
-            test_map_outcome(&runtime.access, &context, &operation, outcome)
         }
         PrimitiveRequest::AffectedFileTests(request) => {
             let outcome = runtime
@@ -928,14 +900,6 @@ async fn dispatch_admitted(
                 .await;
             retrieval_outcome(&runtime.access, &context, &operation, outcome, observed_at)
         }
-        PrimitiveRequest::SourceBody(request) => dispatch_extended!(
-            runtime,
-            &context,
-            &operation,
-            observed_at,
-            request,
-            source_body
-        ),
         PrimitiveRequest::SourceOutline(request) => dispatch_extended!(
             runtime,
             &context,
@@ -1116,7 +1080,6 @@ const fn session_budget_diagnostic_code(stage: SessionRetrievalBudgetStageV1) ->
 fn valid_owned_primitive_request(request: &PrimitiveRequest) -> bool {
     match request {
         PrimitiveRequest::SymbolSearch(request) => request.validate().is_ok(),
-        PrimitiveRequest::ExactSymbol(request) => request.validate().is_ok(),
         PrimitiveRequest::SignatureSearch(request) => request.validate().is_ok(),
         PrimitiveRequest::Implementations(request) => request.validate().is_ok(),
         PrimitiveRequest::TypeHierarchy(request) => request.validate().is_ok(),
@@ -1124,7 +1087,6 @@ fn valid_owned_primitive_request(request: &PrimitiveRequest) -> bool {
             request.validate().is_ok()
         }
         PrimitiveRequest::Impact(request) => request.validate().is_ok(),
-        PrimitiveRequest::TestMap(request) => request.validate(),
         PrimitiveRequest::AffectedFileTests(request) => request.validate(),
         PrimitiveRequest::SourceLines(request) => request.validate().is_ok(),
         _ => true,
@@ -1415,21 +1377,6 @@ fn source_outcome(
         }
         SourceReadPortOutcome::Failed { .. } => unavailable(context, operation),
     }
-}
-
-fn test_map_outcome(
-    access: &ProjectSourceAccessSnapshot,
-    context: &RequestContext,
-    operation: &ApplicationOperation,
-    outcome: TestPrimitivePortOutcome<TestMapPrimitiveResultV1>,
-) -> Result<ApplicationResult<Value>, ApplicationContractError> {
-    test_outcome(access, context, operation, outcome, |result| {
-        (
-            (result.coverage.len() + result.uncovered.len()) as u64,
-            result.total,
-            result.next_cursor.clone(),
-        )
-    })
 }
 
 fn affected_file_tests_outcome(

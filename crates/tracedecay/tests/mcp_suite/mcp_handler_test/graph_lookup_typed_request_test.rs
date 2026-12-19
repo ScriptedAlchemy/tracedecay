@@ -9,10 +9,15 @@
 use std::fs;
 
 use serde_json::{Value, json};
+use tracedecay_mcp::project_catalog_discovery_scope;
+use tracedecay_mcp::tools::catalog_discovery::{
+    catalog_discovery_tools_list_payload, default_catalog_discovery_authority,
+};
+use tracedecay_tool_catalog::ProfileId;
 
 use crate::support::{
-    ProductionCompositionFixture, extract_json, production_composition_fixture_with_sources,
-    refusal_problem, warm_code_index_search,
+    ProductionCompositionFixture, dispatch_mcp_tool_call, extract_json,
+    production_composition_fixture_with_sources, refusal_problem, warm_code_index_search,
 };
 
 const SOURCE: &str = "#[derive(Debug, Clone)]\npub struct TypedWidget {\n    pub id: u32,\n}\n\npub fn fetch_typed_widget() -> u32 {\n    TYPED_REQUEST_MARKER\n}\n";
@@ -123,27 +128,6 @@ async fn graph_lookup_tools_refuse_arguments_outside_their_typed_request() {
             &json!("Debug"),
         )
     );
-    let exact = call_json(
-        &fixture,
-        "tracedecay_find_exact_symbol",
-        json!({"name": "fetch_typed_widget", "format": "json"}),
-    )
-    .await;
-    assert_eq!(
-        (
-            &exact["count"],
-            &exact["matches"][0]["qualified_name"],
-            &exact["matches"][0]["line"],
-            &exact["matches"][0]["signature"],
-        ),
-        (
-            &json!(1),
-            &json!("src/lib.rs::fetch_typed_widget"),
-            &json!(6),
-            &json!("pub fn fetch_typed_widget() -> u32"),
-        )
-    );
-
     assert_refused(
         &fixture,
         "tracedecay_grep",
@@ -156,13 +140,6 @@ async fn graph_lookup_tools_refuse_arguments_outside_their_typed_request() {
         "tracedecay_derives",
         json!({"qualified_name": "src/lib.rs::TypedWidget", "include_generated": true}),
         "invalid arguments for tracedecay_derives: unknown field `include_generated`, expected `node_id` or `qualified_name`",
-    )
-    .await;
-    assert_refused(
-        &fixture,
-        "tracedecay_find_exact_symbol",
-        json!({"name": "fetch_typed_widget", "limit": "3"}),
-        "invalid arguments for tracedecay_find_exact_symbol: invalid type: string \"3\", expected u32",
     )
     .await;
 
@@ -185,18 +162,18 @@ async fn node_selectors_answer_node_id_and_refuse_the_id_spelling() {
 
     let widget = call_json(
         &fixture,
-        "tracedecay_find_exact_symbol",
-        json!({"name": "TypedWidget", "format": "json"}),
+        "tracedecay_by_qualified_name",
+        json!({"qualified_name": "src/lib.rs::TypedWidget", "format": "json"}),
     )
     .await;
-    let widget_id = widget["matches"][0]["id"].clone();
+    let widget_id = widget[0]["node_id"].clone();
     let fetch = call_json(
         &fixture,
-        "tracedecay_find_exact_symbol",
-        json!({"name": "fetch_typed_widget", "format": "json"}),
+        "tracedecay_by_qualified_name",
+        json!({"qualified_name": "src/lib.rs::fetch_typed_widget", "format": "json"}),
     )
     .await;
-    let fetch_id = fetch["matches"][0]["id"].clone();
+    let fetch_id = fetch[0]["node_id"].clone();
 
     let derives = call_json(
         &fixture,
@@ -225,27 +202,6 @@ async fn node_selectors_answer_node_id_and_refuse_the_id_spelling() {
             &json!("pub fn fetch_typed_widget() -> u32")
         )
     );
-    let test_map = call_json(
-        &fixture,
-        "tracedecay_test_map",
-        json!({"node_id": fetch_id, "format": "json"}),
-    )
-    .await;
-    assert_eq!(
-        (
-            &test_map["covered_symbols"],
-            &test_map["uncovered_symbols"],
-            &test_map["uncovered"][0]["name"],
-            &test_map["uncovered"][0]["line"],
-        ),
-        (
-            &json!(0),
-            &json!(1),
-            &json!("fetch_typed_widget"),
-            &json!(6)
-        )
-    );
-
     for (tool_name, id, expected) in [
         (
             "tracedecay_derives",
@@ -257,7 +213,6 @@ async fn node_selectors_answer_node_id_and_refuse_the_id_spelling() {
             &fetch_id,
             "`node_id` or `qualified_name`",
         ),
-        ("tracedecay_test_map", &fetch_id, "`file` or `node_id`"),
     ] {
         assert_refused(
             &fixture,
@@ -268,5 +223,49 @@ async fn node_selectors_answer_node_id_and_refuse_the_id_spelling() {
         .await;
     }
 
+    fixture.harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn retired_graph_tools_are_absent_from_discovery_and_dispatch() {
+    let retired = ["impact", "test_map", "source_body", "find_exact_symbol"]
+        .map(|operation| format!("tracedecay_{operation}"));
+    let authorized = default_catalog_discovery_authority().expect("catalog discovery authority");
+    let scope = project_catalog_discovery_scope();
+    for profile in ["default", "compact", "administrative", "host-limited"] {
+        let profile_id = ProfileId::new(format!("profile.{profile}")).expect("profile id");
+        let discovery = catalog_discovery_tools_list_payload(&profile_id, &authorized, &scope)
+            .unwrap_or_else(|error| panic!("{profile} tools/list failed: {error}"));
+        let tools = discovery["tools"].as_array().expect("tools/list array");
+        assert!(!tools.is_empty(), "{profile} must advertise tools");
+        for name in &retired {
+            assert!(
+                tools.iter().all(|tool| tool["name"] != name.as_str()),
+                "{profile} still advertises {name}"
+            );
+        }
+    }
+
+    let fixture = production_composition_fixture_with_sources(|project| {
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("src/lib.rs"), SOURCE).unwrap();
+    })
+    .await;
+    let server = fixture
+        .harness
+        .server(&fixture.project_root)
+        .expect("production graph server");
+    for name in retired {
+        let response = dispatch_mcp_tool_call(&server, &name, json!({})).await;
+        let diagnostic = response
+            .pointer("/result/structuredContent/problem/diagnostic/code")
+            .or_else(|| response.pointer("/error/data/reason_code"));
+        assert_eq!(
+            diagnostic,
+            Some(&json!("unknown_tool")),
+            "{name}: {response}"
+        );
+    }
+    drop(server);
     fixture.harness.shutdown().await;
 }

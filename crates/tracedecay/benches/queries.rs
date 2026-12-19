@@ -663,19 +663,6 @@ pub fn build_queries(ctx: &QueryContext) -> Vec<ToolGroup> {
     });
 
     groups.push(ToolGroup {
-        tool: "tracedecay_impact",
-        queries: five(|i| {
-            Query::prepared_read(
-                "by_id",
-                "tracedecay_impact",
-                json!({ "node_id": "{{live_node}}", "max_depth": 2 }),
-                i,
-                prime_function,
-            )
-        }),
-    });
-
-    groups.push(ToolGroup {
         tool: "tracedecay_files",
         queries: five(|i| {
             Query::json_read(

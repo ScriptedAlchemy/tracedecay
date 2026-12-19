@@ -49,8 +49,9 @@ repository's `src/` and `crates/` trees (no `.git`, no `target`):
 ## Method
 
 Isolation used only the repo's own harness primitives, exactly as
-`benchmark_data/runtime/run.py` composes them (`restore_driver.py` in this
-directory is the generation script):
+`benchmark_data/runtime/run.py` composes them. The historical driver is in
+`ab0e58fdf206b0577fc5b71b8bc0dd1602fb1cc9` at this directory's
+`restore_driver.py` path. The current driver uses anchored symbol search.
 
 1. `benchmark_data/runtime/fixtures.py::prepare_fixture_snapshot(fixture_root=...)`
    prepared an isolated snapshot (isolated `HOME`, `TRACEDECAY_DATA_DIR`,
@@ -64,7 +65,7 @@ directory is the generation script):
    fresh daemon process over the same pre-indexed profile
    (`daemon run --socket <snapshot>/run/tracedecay.sock`), readiness by
    socket probe (`admission_ns`), then the deterministic query
-   `tool tracedecay_find_exact_symbol --args {"name":"active_data_dir_name","limit":20,"format":"json"}`
+   for an exact lookup of `active_data_dir_name` with a 20-result limit and JSON output,
    retried while the daemon reported the project as "warming in the
    background" until first success (`query_wall_ns`, `query_attempts`).
    Anti-vacuity: every sample verified the response contains the expected

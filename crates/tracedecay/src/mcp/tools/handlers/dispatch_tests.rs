@@ -1401,7 +1401,7 @@ async fn pr_context_returns_git_evidence_while_verified_graph_is_unavailable() {
 }
 
 #[tokio::test]
-async fn graph_tools_reject_blank_node_ids_and_zero_depth_with_typed_errors() {
+async fn node_details_reject_blank_node_ids_with_typed_errors() {
     let dir = TempDir::new().unwrap();
     let (cg, _runtime) = registered_lib_fixture(
         dir.path(),
@@ -1410,45 +1410,20 @@ async fn graph_tools_reject_blank_node_ids_and_zero_depth_with_typed_errors() {
         "project.blank-node-id",
     )
     .await;
-    for (tool_name, operation) in [
-        ("tracedecay_impact", ApplicationSurfaceOperation::Impact),
-        ("tracedecay_node", ApplicationSurfaceOperation::Node),
-    ] {
-        for blank in ["", "   "] {
-            let error = super::compute_graph_tool_for_owner(
-                &cg,
-                operation,
-                json!({"node_id": blank}),
-                None,
-                verified_graph_options(&cg, ToolCallRegistryOptions::default()),
-            )
-            .await
-            .expect_err(&format!("{tool_name} must reject a blank node_id"));
-            assert!(
-                matches!(&error, TraceDecayError::Config { message }
-                    if message.contains("node_id must not be empty")),
-                "{tool_name} returned the wrong error for a blank node_id: {error}",
-            );
-        }
-    }
-
-    // Handlers clamp depth with `min(max)`, which leaves an explicit zero
-    // intact, so a valid node id still reaches the guard from this side.
-    let node_id = "symbol.blank-probe";
-    for (tool_name, operation) in [("tracedecay_impact", ApplicationSurfaceOperation::Impact)] {
+    for blank in ["", "   "] {
         let error = super::compute_graph_tool_for_owner(
             &cg,
-            operation,
-            json!({"node_id": node_id, "max_depth": 0}),
+            ApplicationSurfaceOperation::Node,
+            json!({"node_id": blank}),
             None,
             verified_graph_options(&cg, ToolCallRegistryOptions::default()),
         )
         .await
-        .expect_err(&format!("{tool_name} must reject max_depth 0"));
+        .expect_err("node details must reject a blank node_id");
         assert!(
             matches!(&error, TraceDecayError::Config { message }
-                if message.contains("at least 1")),
-            "{tool_name} returned the wrong error for max_depth 0: {error}",
+                    if message.contains("node_id must not be empty")),
+            "node details returned the wrong error for a blank node_id: {error}",
         );
     }
 }

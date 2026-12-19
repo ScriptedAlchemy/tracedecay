@@ -150,19 +150,16 @@ application_surface_operations! {
     CallChain => "call_chain";
     FileDependents => "file_dependents";
     SourceLines => "source_lines";
-    SourceBody => "source_body";
     SourceOutline => "source_outline";
     ModuleApi => "module_api";
     Context => "context";
     Node => "node";
-    Impact => "impact";
     Similar => "similar";
     Redundancy => "redundancy";
     RenamePreview => "rename_preview";
     PortStatus => "port_status";
     PortOrder => "port_order";
     Todos => "todos";
-    TestMap => "test_map";
     TestRisk => "test_risk";
     Gini => "gini";
     DependencyDepth => "dependency_depth";
@@ -185,7 +182,6 @@ application_surface_operations! {
     UnsafePatterns => "unsafe_patterns";
     Constructors => "constructors";
     FieldSites => "field_sites";
-    FindExactSymbol => "find_exact_symbol";
     ByQualifiedName => "by_qualified_name";
     Signature => "signature";
     Derives => "derives";
@@ -293,14 +289,12 @@ impl ApplicationSurfaceOperation {
     pub const GRAPH_TOOL_OPERATIONS: &[Self] = &[
         Self::Context,
         Self::Node,
-        Self::Impact,
         Self::Similar,
         Self::Redundancy,
         Self::RenamePreview,
         Self::PortStatus,
         Self::PortOrder,
         Self::Todos,
-        Self::TestMap,
         Self::TestRisk,
         Self::Gini,
         Self::DependencyDepth,
@@ -323,7 +317,6 @@ impl ApplicationSurfaceOperation {
         Self::UnsafePatterns,
         Self::Constructors,
         Self::FieldSites,
-        Self::FindExactSymbol,
         Self::ByQualifiedName,
         Self::Signature,
         Self::Derives,

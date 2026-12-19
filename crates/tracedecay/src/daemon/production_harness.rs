@@ -1962,9 +1962,6 @@ mod lcm_preserved_profile_journey_test;
 mod idle_history_reads_journey_test;
 
 #[cfg(test)]
-mod source_body_readiness_journey_test;
-
-#[cfg(test)]
 mod unknown_node_id_readiness_journey_test;
 
 #[cfg(test)]

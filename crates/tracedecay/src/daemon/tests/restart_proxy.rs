@@ -1539,7 +1539,7 @@ async fn repeated_stub_calls_are_also_tracked_and_hinted() {
                 "jsonrpc": "2.0",
                 "id": request["id"],
                 "result": {"tools": [
-                    {"name": "tracedecay_impact", "description": "Blast radius of a change. More.",
+                    {"name": "tracedecay_signature", "description": "Read a symbol signature. More.",
                      "inputSchema": {"type": "object", "properties": {"node_id": {"type": "string"}}}},
                 ]}
             })
@@ -1555,11 +1555,11 @@ async fn repeated_stub_calls_are_also_tracked_and_hinted() {
         // The first stub call hydrates the tool and announces
         // notifications/tools/list_changed after its result.
         (
-            tool_call_request(2, "tracedecay_impact", json!({"node_id": "session"})),
+            tool_call_request(2, "tracedecay_signature", json!({"node_id": "session"})),
             2,
         ),
         (
-            tool_call_request(3, "tracedecay_impact", json!({"node_id": "session"})),
+            tool_call_request(3, "tracedecay_signature", json!({"node_id": "session"})),
             1,
         ),
     ];
@@ -1578,7 +1578,7 @@ async fn repeated_stub_calls_are_also_tracked_and_hinted() {
         .and_then(|block| block["text"].as_str())
         .unwrap_or_default();
     assert!(
-        hint.starts_with("tracedecay_repeated_query: this tracedecay_impact call shares 100%"),
+        hint.starts_with("tracedecay_repeated_query: this tracedecay_signature call shares 100%"),
         "{hint}"
     );
 }

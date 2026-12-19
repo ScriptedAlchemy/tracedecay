@@ -33,9 +33,9 @@ SEARCH_PAGE = "".join(
         "  anchor_id: `code-symbol:anchored`\n",
         "- **weak_a** (function, exact_message), rank 5 · utility 1000000 · via query\n",
         "  anchor_id: `code-symbol:weak_a`\n",
-        "  Read source: `tracedecay_source_body` with `node_id: symbol.weak_a`\n",
+        "  Inspect symbol: `tracedecay_node` with `node_id: symbol.weak_a`\n",
         "- **code-symbol:weak_b** (approximate), rank 6 · utility 1000000\n",
-        "  Read source: `tracedecay_source_body` with `node_id: symbol.weak_b`\n",
+        "  Inspect symbol: `tracedecay_node` with `node_id: symbol.weak_b`\n",
         "\n",
         "next_cursor: none\n",
     ]

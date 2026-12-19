@@ -21,7 +21,7 @@ const TERMINAL_EVENTS: &[&str] = &[
 fn test_hint() -> ToolHint {
     ToolHint {
         category: ContextScoutIntentKindV1::Impact,
-        message: "use tracedecay_impact".to_string(),
+        message: "use tracedecay_affected".to_string(),
         context: "context".to_string(),
         nonblocking: true,
     }

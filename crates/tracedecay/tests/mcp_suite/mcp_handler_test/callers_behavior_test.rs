@@ -129,22 +129,23 @@ fn assert_invalid_request(response: &Value, context: &str) {
 async fn function_id(server: &McpServer, name: &str) -> String {
     let response = handle_real_server_tool_call_raw(
         server,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20}),
+        "tracedecay_code_symbol_search",
+        json!({"query": name, "scope": {"path_prefix": null}, "lazy_index_ignored_dependencies": false, "meta": {"projection": "summary", "order": "relevance"}}),
     )
     .await;
     let text = response["result"]["content"][0]["text"]
         .as_str()
-        .unwrap_or_else(|| panic!("exact-symbol response has no text: {response}"));
+        .unwrap_or_else(|| panic!("symbol search response has no text: {response}"));
     let payload: Value = serde_json::from_str(text)
-        .unwrap_or_else(|error| panic!("exact-symbol response is not JSON: {error}: {text}"));
-    let matches = payload["matches"]
-        .as_array()
-        .unwrap_or_else(|| panic!("exact-symbol response has no matches: {payload}"));
+        .unwrap_or_else(|error| panic!("symbol search response is not JSON: {error}: {text}"));
+    let matches = payload
+        .pointer("/outcome/value/payload/items")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("symbol search response has no matches: {payload}"));
     let ids = matches
         .iter()
         .filter(|item| item["name"] == name && item["kind"] == "function")
-        .filter_map(|item| item["id"].as_str())
+        .filter_map(|item| item["node_id"].as_str())
         .collect::<Vec<_>>();
     assert_eq!(
         ids.len(),

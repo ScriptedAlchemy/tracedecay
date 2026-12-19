@@ -10,9 +10,9 @@ use tracedecay_code_index::graph_projection::{
 };
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_contracts::retrieval::{
-    ExactSymbolRequest, PrimitiveFailureKind, ResultProjection, RetrievalOrder,
-    RetrievalRequestMeta, SymbolGraphPortContext, SymbolGraphPortOutcome, SymbolGraphPrimitivePort,
-    SymbolGraphScope, SymbolSearchPrimitiveRequest,
+    PrimitiveFailureKind, ResultProjection, RetrievalOrder, RetrievalRequestMeta,
+    SymbolGraphPortContext, SymbolGraphPortOutcome, SymbolGraphPrimitivePort, SymbolGraphScope,
+    SymbolSearchPrimitiveRequest,
 };
 use tracedecay_contracts::{
     ApplicationOperation, CancellationContext, CapabilityGrantId, CapabilityGrantSnapshot,
@@ -191,7 +191,7 @@ impl CodeIndexIgnoredDependencyAdmissionPortV1 for RecordingIgnoredDependencyAdm
 }
 
 #[tokio::test]
-async fn exact_symbol_generation_advance_returns_stale_retry_without_same_call_symbol() {
+async fn symbol_search_generation_advance_returns_stale_retry_without_same_call_symbol() {
     let fixture = fixture();
     let scheduler = Arc::new(RecordingIgnoredDependencyAdmission::new(Ok(
         next_generation(),
@@ -199,9 +199,9 @@ async fn exact_symbol_generation_advance_returns_stale_retry_without_same_call_s
     let adapter = adapter(&fixture, Some(scheduler.clone()));
 
     let outcome = adapter
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("ExternalWidget", true, Some("src/client")),
+            &search_request("ExternalWidget", true, Some("src/client")),
         )
         .await;
 
@@ -218,14 +218,14 @@ async fn exact_symbol_generation_advance_returns_stale_retry_without_same_call_s
 }
 
 #[tokio::test]
-async fn exact_symbol_absent_scheduler_fails_closed_without_legacy_support_gap() {
+async fn symbol_search_absent_scheduler_fails_closed_without_legacy_support_gap() {
     let fixture = fixture();
     let adapter = adapter(&fixture, None);
 
     let outcome = adapter
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("ExternalWidget", true, Some("src/client")),
+            &search_request("ExternalWidget", true, Some("src/client")),
         )
         .await;
 
@@ -237,14 +237,14 @@ async fn exact_symbol_absent_scheduler_fails_closed_without_legacy_support_gap()
 }
 
 #[tokio::test]
-async fn exact_symbol_scheduler_failures_remain_typed_and_never_become_support_gaps() {
+async fn symbol_search_scheduler_failures_remain_typed_and_never_become_support_gaps() {
     for (error, expected_kind, expected_code) in scheduler_error_cases() {
         let fixture = fixture();
         let scheduler = Arc::new(RecordingIgnoredDependencyAdmission::new(Err(error)));
         let outcome = adapter(&fixture, Some(scheduler.clone()))
-            .exact_symbol(
+            .symbol_search(
                 port_context(&fixture),
-                &exact_request("ExternalWidget", true, Some("src/client")),
+                &search_request("ExternalWidget", true, Some("src/client")),
             )
             .await;
 
@@ -254,7 +254,7 @@ async fn exact_symbol_scheduler_failures_remain_typed_and_never_become_support_g
 }
 
 #[tokio::test]
-async fn exact_symbol_never_schedules_without_opt_in_or_after_a_positive_exact_match() {
+async fn symbol_search_never_schedules_without_opt_in_or_after_a_positive_match() {
     let fixture = fixture();
     let scheduler = Arc::new(RecordingIgnoredDependencyAdmission::new(Ok(
         next_generation(),
@@ -262,17 +262,17 @@ async fn exact_symbol_never_schedules_without_opt_in_or_after_a_positive_exact_m
     let adapter = adapter(&fixture, Some(scheduler.clone()));
 
     let empty = adapter
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("ExternalWidget", false, Some("src/client")),
+            &search_request("ExternalWidget", false, Some("src/client")),
         )
         .await;
     assert_completed_names(empty, &[]);
 
     let positive = adapter
-        .exact_symbol(
+        .symbol_search(
             port_context(&fixture),
-            &exact_request("Widget", true, Some("src/client")),
+            &search_request("Widget", true, Some("src/client")),
         )
         .await;
     assert_completed_names(positive, &["Widget"]);
@@ -338,17 +338,6 @@ fn port_context(fixture: &Fixture) -> SymbolGraphPortContext<'_> {
         request: &fixture.context,
         operation: &fixture.operation,
         observed_at: NOW,
-    }
-}
-
-fn exact_request(name: &str, lazy: bool, path_prefix: Option<&str>) -> ExactSymbolRequest {
-    ExactSymbolRequest {
-        name: name.to_owned(),
-        scope: SymbolGraphScope {
-            path_prefix: path_prefix.map(str::to_owned),
-        },
-        lazy_index_ignored_dependencies: lazy,
-        meta: request_meta(),
     }
 }
 

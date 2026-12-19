@@ -33,11 +33,10 @@ use super::super::runtime::{
     DiagnosticsPrimitiveRequest, DiagnosticsPrimitiveResult, ExtendedPrimitiveFuture,
     ExtendedPrimitivePort, FileDependentsPrimitiveRequest, FileDependentsPrimitiveResult,
     ModuleApiPrimitiveRequest, ModuleApiPrimitiveResult, QualifiedNamePrimitiveRequest,
-    QualifiedNamePrimitiveResult, SourceBodyPrimitiveRequest, SourceBodyPrimitiveResult,
-    SourceOutlinePrimitiveRequest, SourceOutlinePrimitiveResult, StorageStatusHistoryPointV1,
-    StorageStatusPrimitiveRequest, StorageStatusPrimitiveResult,
+    QualifiedNamePrimitiveResult, SourceOutlinePrimitiveRequest, SourceOutlinePrimitiveResult,
+    StorageStatusHistoryPointV1, StorageStatusPrimitiveRequest, StorageStatusPrimitiveResult,
 };
-use super::super::symbol_graph::{read_symbol_source_body, symbol_record};
+use super::super::symbol_graph::symbol_record;
 use super::{
     AuthenticatedDiagnosticCursorAuthorityV1, DIAGNOSTIC_CURSOR_LANE_WORKSPACE,
     all_code_graph_symbols, completed, completed_unsupported, diagnostics_result,
@@ -607,105 +606,6 @@ impl ExtendedPrimitivePort for TraceDecayExtendedPrimitivePortV1 {
                 outcome.with_cost(cost.receipt())
             },
             tracing::trace_span!("usecases.primitives.file_dependents"),
-        ))
-    }
-
-    fn source_body<'a>(
-        &'a self,
-        context: RetrievalPortContext<'a>,
-        request: &'a SourceBodyPrimitiveRequest,
-    ) -> ExtendedPrimitiveFuture<'a, SourceBodyPrimitiveResult> {
-        Box::pin(tracing::Instrument::instrument(
-            async move {
-                let cancellation = request_graph_cancellation(context.request);
-                let opened = self
-                    .code_graph
-                    .open(
-                        CodeGraphReadRequest::new(
-                            context.request,
-                            now_observed(),
-                            Arc::clone(&cancellation),
-                        )
-                        .with_readiness(CodeGraphReadinessRequirement::Engine),
-                    )
-                    .await;
-                let reader = match opened.and_then(|graph| {
-                    graph.reader_with_cancellation(
-                        context.request,
-                        now_observed(),
-                        Arc::clone(&cancellation),
-                    )
-                }) {
-                    Ok(reader) => reader,
-                    Err(error) => {
-                        return graph_read_outcome(&error, EvidenceDomain::Source, now_observed());
-                    }
-                };
-                let Ok(occurrence) =
-                    tracedecay_domain::SymbolOccurrenceId::new(request.node_id.clone())
-                else {
-                    return refused(
-                        PrimitiveFailureKind::InvalidRequest,
-                        "application.source-body.node-id-invalid",
-                        "node_id is not a symbol occurrence id",
-                        EvidenceDomain::Source,
-                        now_observed(),
-                    );
-                };
-                let node = match reader.symbol_summary(&occurrence, cancellation) {
-                    Ok(Some(node)) => node,
-                    Ok(None) => {
-                        return refused(
-                            PrimitiveFailureKind::NotFoundOrNotAuthorized,
-                            "application.source-body.node-not-found",
-                            "node_id is not in the admitted graph",
-                            EvidenceDomain::Source,
-                            now_observed(),
-                        );
-                    }
-                    Err(error) => {
-                        return graph_read_outcome(
-                            &map_projection_error(error),
-                            EvidenceDomain::Source,
-                            now_observed(),
-                        );
-                    }
-                };
-                let Some(metadata) = node.metadata else {
-                    return failed(EvidenceDomain::Source, now_observed());
-                };
-                let Some(file) = node.binding.and_then(|binding| binding.logical_path) else {
-                    return failed(EvidenceDomain::Source, now_observed());
-                };
-                let Some(line_span) = metadata.line_span.checked_sub(1) else {
-                    return failed(EvidenceDomain::Source, now_observed());
-                };
-                let Some(end_line) = metadata.start_line.checked_add(line_span) else {
-                    return failed(EvidenceDomain::Source, now_observed());
-                };
-                let Ok(body) = read_symbol_source_body(
-                    self.source_runtime.project_root(),
-                    &file,
-                    metadata.start_line,
-                    end_line,
-                )
-                .await
-                else {
-                    return failed(EvidenceDomain::Source, now_observed());
-                };
-                completed(
-                    SourceBodyPrimitiveResult {
-                        node_id: occurrence.as_str().to_owned(),
-                        file,
-                        start_line: metadata.start_line.saturating_add(1),
-                        end_line: end_line.saturating_add(1),
-                        body,
-                    },
-                    EvidenceDomain::Source,
-                    now_observed(),
-                )
-            },
-            tracing::trace_span!("usecases.primitives.source_body"),
         ))
     }
 

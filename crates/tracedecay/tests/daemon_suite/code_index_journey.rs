@@ -414,26 +414,6 @@ async fn resolve_truncated_tool_payload(
     })
 }
 
-pub async fn exact_symbol(
-    socket: &Path,
-    handshake: &DaemonHandshake,
-    name: &str,
-    lazy_index: bool,
-) -> Value {
-    tool(
-        socket,
-        handshake,
-        "tracedecay_find_exact_symbol",
-        json!({
-            "name": name,
-            "limit": 5,
-            "lazy_index_ignored_dependencies": lazy_index,
-            "format": "json",
-        }),
-    )
-    .await
-}
-
 pub fn result_paths(search: &Value) -> Vec<&str> {
     search["results"]
         .as_array()

@@ -847,14 +847,6 @@ typed_operation!(
     Files, files, "operation.application.files", OperationTransport::McpTool { tool_name: "tracedecay_files" }, "binding.mcp.files.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 120000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.files.result", 1
 );
 
-pub mod find_exact_symbol {
-    pub type Request = tracedecay_contracts::retrieval::FindExactSymbolSurfaceRequestV1;
-    pub type Result = tracedecay_contracts::retrieval::FindExactSymbolResultV1;
-}
-typed_operation!(
-    FindExactSymbol, find_exact_symbol, "operation.application.find_exact_symbol", OperationTransport::McpTool { tool_name: "tracedecay_find_exact_symbol" }, "binding.mcp.find_exact_symbol.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 120000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.find-exact-symbol.result", 1
-);
-
 pub mod gini {
     pub type Request = tracedecay_contracts::retrieval::GiniSurfaceRequestV1;
     pub type Result = tracedecay_contracts::retrieval::GiniResultV1;
@@ -981,14 +973,6 @@ pub mod hotspots {
 }
 typed_operation!(
     Hotspots, hotspots, "operation.application.hotspots", OperationTransport::McpTool { tool_name: "tracedecay_hotspots" }, "binding.mcp.hotspots.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 120000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.hotspots.result", 1
-);
-
-pub mod impact {
-    pub type Request = tracedecay_contracts::retrieval::NodeDepthSurfaceRequestV1;
-    pub type Result = tracedecay_contracts::retrieval::ImpactResultV1;
-}
-typed_operation!(
-    Impact, impact, "operation.application.impact", OperationTransport::McpTool { tool_name: "tracedecay_impact" }, "binding.mcp.impact.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 10000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.impact.result", 1
 );
 
 pub mod inheritance_depth {
@@ -1367,14 +1351,6 @@ typed_operation!(
     SkillView, skill_view, "operation.application.skill_view", OperationTransport::McpTool { tool_name: "tracedecay_skill_view" }, "binding.mcp.skill_view.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 120000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.skill-view.result", 1
 );
 
-pub mod application_source_body {
-    pub type Request = tracedecay_contracts::retrieval::SourceBodyPrimitiveRequest;
-    pub type Result = tracedecay_contracts::retrieval::SourceBodyPrimitiveResult;
-}
-typed_operation!(
-    ApplicationSourceBody, application_source_body, "operation.application.source_body", OperationTransport::Http { route: "/application/primitives/source_body" }, "binding.http.source_body.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 10000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.source-body.result", 1
-);
-
 pub mod source_edit_reconcile {
     pub type Request = tracedecay_contracts::source_edit::SourceEditReconcileSurfaceRequestV1;
     pub type Result = tracedecay_contracts::source_edit::SourceEditSurfaceResultV1;
@@ -1429,14 +1405,6 @@ pub mod str_replace {
 }
 typed_operation!(
     StrReplace, str_replace, "operation.application.str_replace", OperationTransport::McpTool { tool_name: "tracedecay_str_replace" }, "binding.mcp.str_replace.v1", EffectClass::SourceEdit, IdempotencyContract::Required, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeEffect, CancellationPoint::EffectInFlight, CancellationPoint::AfterCommit], 30000, DeadlineBehavior::ReturnEffectReceipt, ReconciliationContract::Required, ReceiptContract::DurableEffect, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::EffectUnknown, TerminalState::Partial], "schema.application.source-edit.str-replace.result", 1
-);
-
-pub mod test_map {
-    pub type Request = tracedecay_contracts::retrieval::TestMapSurfaceRequestV1;
-    pub type Result = tracedecay_contracts::retrieval::TestMapResultV1;
-}
-typed_operation!(
-    TestMap, test_map, "operation.application.test_map", OperationTransport::McpTool { tool_name: "tracedecay_test_map" }, "binding.mcp.test_map.v1", EffectClass::Read, IdempotencyContract::NotRequired, SdkRequestIdControlV1::ServerMinted, SdkResultSemanticsV1::SchemaOnly, true, &[CancellationPoint::BeforeAdmission, CancellationPoint::BeforeRead, CancellationPoint::DuringRead], 120000, DeadlineBehavior::ReturnOperationReceipt, ReconciliationContract::NotRequired, ReceiptContract::Operation, &[TerminalState::Completed, TerminalState::Cancelled, TerminalState::TimedOut, TerminalState::Failed, TerminalState::Unavailable, TerminalState::Partial], "schema.application.primitive.test-map.result", 1
 );
 
 pub mod application_test_results {
@@ -1651,7 +1619,6 @@ pub const OPERATION_CONTRACTS: &[crate::protocol::OperationContract] = &[
     crate::protocol::OperationContract::of::<FieldSites>(),
     crate::protocol::OperationContract::of::<ApplicationFileDependents>(),
     crate::protocol::OperationContract::of::<Files>(),
-    crate::protocol::OperationContract::of::<FindExactSymbol>(),
     crate::protocol::OperationContract::of::<Gini>(),
     crate::protocol::OperationContract::of::<GitApply>(),
     crate::protocol::OperationContract::of::<ApplicationGitBlame>(),
@@ -1668,7 +1635,6 @@ pub const OPERATION_CONTRACTS: &[crate::protocol::OperationContract] = &[
     crate::protocol::OperationContract::of::<ApplicationHealthRead>(),
     crate::protocol::OperationContract::of::<HookRuntime>(),
     crate::protocol::OperationContract::of::<Hotspots>(),
-    crate::protocol::OperationContract::of::<Impact>(),
     crate::protocol::OperationContract::of::<InheritanceDepth>(),
     crate::protocol::OperationContract::of::<InsertAt>(),
     crate::protocol::OperationContract::of::<InsertAtSymbol>(),
@@ -1716,7 +1682,6 @@ pub const OPERATION_CONTRACTS: &[crate::protocol::OperationContract] = &[
     crate::protocol::OperationContract::of::<Similar>(),
     crate::protocol::OperationContract::of::<SkillList>(),
     crate::protocol::OperationContract::of::<SkillView>(),
-    crate::protocol::OperationContract::of::<ApplicationSourceBody>(),
     crate::protocol::OperationContract::of::<SourceEditReconcile>(),
     crate::protocol::OperationContract::of::<ApplicationSourceLines>(),
     crate::protocol::OperationContract::of::<ApplicationSourceOutline>(),
@@ -1724,7 +1689,6 @@ pub const OPERATION_CONTRACTS: &[crate::protocol::OperationContract] = &[
     crate::protocol::OperationContract::of::<Status>(),
     crate::protocol::OperationContract::of::<ApplicationStorageStatus>(),
     crate::protocol::OperationContract::of::<StrReplace>(),
-    crate::protocol::OperationContract::of::<TestMap>(),
     crate::protocol::OperationContract::of::<ApplicationTestResults>(),
     crate::protocol::OperationContract::of::<TestRisk>(),
     crate::protocol::OperationContract::of::<Todos>(),

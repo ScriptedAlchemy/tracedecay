@@ -230,7 +230,7 @@ Domain symbol nodes are returned by `tracedecay_search`, `tracedecay_context`, a
 
 The DB schema stores edge `kind` as `TEXT`. The `EdgeKind` Rust enum covers built-in kinds, but custom domain edges (e.g. `"registers"`, `"dispatches"`, `"aliases_to"`) are stored as plain strings and round-tripped through the existing `EdgeKind::from_str` fallback. No schema migration is required.
 
-Graph traversal tools (`tracedecay_callers`, `tracedecay_impact`, `tracedecay_affected`) follow domain edges by default, making domain symbols fully reachable in impact analysis.
+Graph traversal tools (`tracedecay_callers`, `tracedecay_affected`) follow domain edges by default, making domain symbols fully reachable in impact analysis.
 
 ### Stable node IDs for cross-file resolution
 

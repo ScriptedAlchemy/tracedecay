@@ -110,7 +110,7 @@ pub(super) fn expanded_transcript_host_evals() -> Vec<HintEval> {
             "prompt-impact-blast-radius",
             "what is the blast radius of changing src/hooks/tool_hints.rs?",
             Some(ContextScoutIntentKindV1::Impact),
-            &["tracedecay_impact"],
+            &["tracedecay_affected"],
         ),
         prompt_eval(
             "prompt-review-diff",

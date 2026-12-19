@@ -408,8 +408,8 @@ async fn preview_node(fixture: &ProductionSourceEditFixture, symbol: &str) -> Va
     let search = loop {
         match tools_call(
             fixture,
-            "tracedecay_find_exact_symbol",
-            json!({ "name": symbol, "limit": 20 }),
+            "tracedecay_search",
+            json!({ "query": symbol, "prefer_symbol": true, "limit": 5, "format": "json" }),
         )
         .await
         {
@@ -428,12 +428,12 @@ async fn preview_node(fixture: &ProductionSourceEditFixture, symbol: &str) -> Va
             Err(error) => panic!("exact symbol lookup failed: {error}"),
         }
     };
-    let node_id = search["matches"]
+    let node_id = search["results"]
         .as_array()
         .and_then(|matches| {
             matches.iter().find_map(|result| {
-                (result["name"].as_str() == Some(symbol))
-                    .then(|| result["id"].as_str())
+                (result["display"]["name"].as_str() == Some(symbol))
+                    .then(|| result["node_id"].as_str())
                     .flatten()
             })
         })

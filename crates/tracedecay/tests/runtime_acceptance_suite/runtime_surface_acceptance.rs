@@ -1980,41 +1980,6 @@ async fn production_primitive_code_routes_have_cli_mcp_http_parity() {
     assert!(references_only.get("file").is_none());
     assert!(references_only.get("body").is_none());
     assert_eq!(references_only["references"][0]["span"], occurrence["span"]);
-
-    let source_body_arguments = serde_json::json!({ "node_id": authenticate_id });
-    let source_body = assert_application_transport_parity(
-        &fixture,
-        "source-body",
-        ApplicationSurfaceOperation::SourceBody,
-        source_body_arguments.clone(),
-        OperationTermination::Completed,
-    )
-    .await;
-    assert_eq!(source_body["file"], "src/auth/login.rs");
-    assert!(
-        source_body["body"]
-            .as_str()
-            .expect("authenticate source body")
-            .contains("create_session(username)")
-    );
-    let source_body_markdown = run_application_tool_markdown(
-        fixture.home(),
-        &fixture.project,
-        ApplicationSurfaceOperation::SourceBody,
-        &source_body_arguments,
-    );
-    assert_command_success("CLI source_body Markdown", &source_body_markdown);
-    let source_body_markdown =
-        String::from_utf8(source_body_markdown.stdout).expect("CLI source_body Markdown is UTF-8");
-    assert!(
-        source_body_markdown
-            .starts_with("## source\\_body\n\n### Payload\n\n```text\nsrc/auth/login.rs:"),
-        "source payload must be the first rendered field: {source_body_markdown}"
-    );
-    assert!(
-        source_body_markdown.contains("\n    Ok(create_session(username))\n"),
-        "source payload must contain the retrieved body: {source_body_markdown}"
-    );
 }
 
 #[cfg(all(unix, feature = "test-transport"))]

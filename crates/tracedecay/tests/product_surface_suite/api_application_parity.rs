@@ -245,7 +245,6 @@ fn extended_primitive_reads_bind_cli_mcp_and_http() {
         ApplicationSurfaceOperation::CallChain,
         ApplicationSurfaceOperation::FileDependents,
         ApplicationSurfaceOperation::SourceLines,
-        ApplicationSurfaceOperation::SourceBody,
         ApplicationSurfaceOperation::SourceOutline,
         ApplicationSurfaceOperation::ModuleApi,
         ApplicationSurfaceOperation::HealthRead,

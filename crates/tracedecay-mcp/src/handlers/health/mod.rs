@@ -3,12 +3,12 @@
 mod dsm;
 mod reports;
 mod runtime;
-mod test_map;
+mod test_risk;
 
 pub use dsm::{compute_dsm, render_dsm_md};
 pub use reports::{compute_dependency_depth, compute_gini, compute_health};
 pub use runtime::{collect_database_snapshot, compute_runtime};
-pub use test_map::{compute_test_map, compute_test_risk, test_map_reads_one_node};
+pub use test_risk::compute_test_risk;
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,14 +20,12 @@ use tracedecay_contracts::retrieval::{
     GiniOutlierV1, GiniResultV1, GiniScopeV1, GiniSurfaceRequestV1, HealthAcyclicityV1,
     HealthCoverageDisciplineV1, HealthDepthV1, HealthDimensionsV1, HealthEqualityV1,
     HealthModularityV1, HealthRedundancyV1, HealthResultV1, HealthSurfaceRequestV1,
-    HealthWeightsV1, TestMapResultV1, TestMapSourceCoverageV1, TestMapSurfaceRequestV1,
-    TestMapTestV1, TestMapUncoveredV1, TestRiskSurfaceRequestV1,
+    HealthWeightsV1,
 };
 
 use crate::handlers::graph::graph_tool_completion;
 use crate::handlers::support::decode_primitive_request;
 use crate::tools::render::{self, Md};
-use crate::unique_file_paths;
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_graph_query::VerifiedGraphQuery;
 use tracedecay_graph_query::health::{

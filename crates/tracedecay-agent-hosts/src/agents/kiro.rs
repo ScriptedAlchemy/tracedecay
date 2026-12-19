@@ -554,8 +554,7 @@ when the task is about code structure, callers, impact, or where something lives
 Kiro's native file reads and edits for known files, ordinary local edits, and \
 non-indexed material.\n\n\
 Use `tracedecay_context` for concepts, `tracedecay_search` for symbols, `tracedecay_grep` \
-for literal or regex text, and `tracedecay_callers`, `tracedecay_callees`, or \
-`tracedecay_impact` for relationships. Use `tracedecay_active_project` or \
+for literal or regex text, and `tracedecay_callers` or `tracedecay_callees` for relationships. Use `tracedecay_active_project` or \
 `tracedecay_storage_status` for identity and `tracedecay_message_search` when prior \
 conversation context matters.\n\n\
 Read the freshness and coverage line that opens each result; an empty result does not \

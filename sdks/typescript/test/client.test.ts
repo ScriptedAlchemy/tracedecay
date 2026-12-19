@@ -480,6 +480,13 @@ describe("canonical JSON Schema decoding", () => {
 });
 
 describe("TraceDecayClient generated operation bindings", () => {
+  it("omits the graph reads that moved to the standalone CLI", () => {
+    const operations = OPERATIONS.map(({ operation }) => operation);
+    for (const retired of ["impact", "test_map", "source_body", "find_exact_symbol"]) {
+      expect(operations).not.toContain(retired);
+    }
+  });
+
   it("decodes the worktree freshness verdict a graph read opens with", async () => {
     const possiblyStale = {
       state: "possibly_stale",
@@ -521,14 +528,7 @@ describe("TraceDecayClient generated operation bindings", () => {
       message: "Node not found: occurrence.sdk.missing",
       freshness: { state: "fresh" },
     };
-    const impact = {
-      node_count: 0,
-      complete: true,
-      unavailable_fields: ["edge_count"],
-      nodes: [],
-      freshness: { state: "fresh" },
-    };
-    const responses: unknown[] = [details, notFound, impact];
+    const responses: unknown[] = [details, notFound];
     const client = createClient({
       baseUrl: "http://127.0.0.1:43123",
       projectId: "project.sdk",
@@ -538,7 +538,6 @@ describe("TraceDecayClient generated operation bindings", () => {
 
     await expect(client.operations.node({ node_id: details.id })).resolves.toEqual(details);
     await expect(client.operations.node({ node_id: notFound.node_id })).resolves.toEqual(notFound);
-    await expect(client.operations.impact({ node_id: details.id, max_depth: 2 })).resolves.toEqual(impact);
 
     const injectedReads: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
       [
@@ -597,10 +596,6 @@ describe("TraceDecayClient generated operation bindings", () => {
       ],
       ["port_order", { source_dir: "x", total_symbols: 0, returned: 0, levels: [], cycles: [] }],
       ["todos", { match_count: 0, by_kind: {}, markers: [] }],
-      [
-        "test_map",
-        { covered_symbols: 0, uncovered_symbols: 0, test_files: [], coverage: [], uncovered: [] },
-      ],
       [
         "test_risk",
         {
@@ -722,7 +717,6 @@ describe("TraceDecayClient generated operation bindings", () => {
         },
       ],
       ["field_sites", { field: "x", qualifier_applied: false, write_count: 0, write_sites: [] }],
-      ["find_exact_symbol", { name: "x", count: 0, matches: [] }],
       [
         "grep",
         {

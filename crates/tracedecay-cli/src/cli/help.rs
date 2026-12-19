@@ -139,7 +139,7 @@ Examples:
   tracedecay tool search --help                      One tool's parameters
   tracedecay tool search \"parse config\" --limit 5    Quick scalar call via flags
   tracedecay tool context \"how does auth work\" --json
-  tracedecay tool find_exact_symbol --name handle_tool_call
+  tracedecay tool search --query handle_tool_call
   tracedecay tool str_replace --path src/lib.rs --old-str @old.txt --new-str @new.txt
   tracedecay tool multi_str_replace --args - <<'JSON'   Whole MCP arguments object
   {\"path\":\"src/lib.rs\",\"replacements\":[[\"old\",\"new\"]]}

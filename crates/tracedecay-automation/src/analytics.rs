@@ -270,14 +270,14 @@ fn record_tool_family(families: &mut BTreeMap<String, FamilyCounts>, tool: &str,
     }
     if tool.contains("tracedecay_search")
         || tool.contains("tracedecay_grep")
-        || tool.contains("find_exact_symbol")
+        || tool.contains("tracedecay_code_symbol_search")
     {
         increment_family_usage(families, "code_search");
     }
     if tool.contains("tracedecay_call") || tool.contains("tracedecay_graph") {
         increment_family_usage(families, "call_graph");
     }
-    if tool.contains("tracedecay_impact") || tool.contains("tracedecay_affected") {
+    if tool.contains("tracedecay_diff_context") || tool.contains("tracedecay_affected") {
         increment_family_usage(families, "impact_analysis");
     }
 

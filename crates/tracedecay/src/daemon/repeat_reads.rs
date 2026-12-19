@@ -38,7 +38,6 @@ pub(super) const REPEAT_READ_POINTERS_ENV: &str = "TRACEDECAY_MCP_REPEAT_READ_PO
 const REPEATABLE_READS: &[&str] = &[
     "tracedecay_context",
     "tracedecay_files",
-    "tracedecay_source_body",
     "tracedecay_source_lines",
     "tracedecay_source_outline",
 ];
@@ -225,8 +224,8 @@ mod tests {
     /// `id`, then a cost trailer block that differs on every call.
     fn answer(id: i64, payload: &str) -> Vec<String> {
         let body = format!(
-            "## source\\_body\n\n### Payload\n\n    {payload}\n\n- Status: `success`\n\
-             - Provenance: `binding=binding.mcp.source_body.v1; request=request.mcp.{id:032x}; \
+            "## source\\_lines\n\n### Payload\n\n    {payload}\n\n- Status: `success`\n\
+             - Provenance: `binding=binding.mcp.source_lines.v1; request=request.mcp.{id:032x}; \
              elapsed_us={}`",
             id * 977
         );
@@ -285,7 +284,7 @@ mod tests {
     fn three_identical_reads_are_full_pointer_full() {
         let mut reads = RepeatReads::default();
         let args = json!({"node_id": "n"});
-        let tool = "tracedecay_source_body";
+        let tool = "tracedecay_source_lines";
         let first = served(&mut reads, &call(1, tool, &args), answer(1, &big('x')));
         let second = served(&mut reads, &call(2, tool, &args), answer(2, &big('x')));
         let third = served(&mut reads, &call(3, tool, &args), answer(3, &big('x')));
@@ -442,7 +441,7 @@ mod tests {
     fn a_differently_rendered_answer_is_served_in_full() {
         let mut reads = RepeatReads::default();
         let args = json!({"node_id": "n"});
-        let tool = "tracedecay_source_body";
+        let tool = "tracedecay_source_lines";
         let trimmed = format!("{}\n    … trimmed", big('x'));
         let full = format!("{}\n    {}", big('x'), big('z'));
         served(&mut reads, &call(1, tool, &args), answer(1, &trimmed));
@@ -519,7 +518,7 @@ mod tests {
     fn failures_pass_through_and_leave_the_ledger_unchanged() {
         let mut reads = RepeatReads::default();
         let args = json!({"node_id": "n"});
-        let tool = "tracedecay_source_body";
+        let tool = "tracedecay_source_lines";
         served(&mut reads, &call(1, tool, &args), answer(1, &big('x')));
 
         let mut is_error = answer(2, &big('x'));
@@ -564,8 +563,12 @@ mod tests {
             answer(2, &big('x')),
         );
         assert!(!is_pointer(&other_args), "{other_args}");
-        let body = "tracedecay_source_body";
-        let other_tool = served(&mut reads, &call(3, body, &ordered), answer(3, &big('x')));
+        let source_lines = "tracedecay_source_lines";
+        let other_tool = served(
+            &mut reads,
+            &call(3, source_lines, &ordered),
+            answer(3, &big('x')),
+        );
         assert!(!is_pointer(&other_tool), "{other_tool}");
         let same = served(
             &mut reads,

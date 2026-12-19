@@ -73,9 +73,7 @@ pub(crate) fn verify_fixture_read(
                 Err("retained test results omitted the exact passed fixture test".to_owned())
             },
         ),
-        "tracedecay_find_exact_symbol" | "tracedecay_code_symbol_search"
-            if crate::repos::small_fixture_enabled() =>
-        {
+        "tracedecay_code_symbol_search" if crate::repos::small_fixture_enabled() => {
             let name = args
                 .get("name")
                 .or_else(|| args.get("query"))
@@ -166,28 +164,6 @@ pub(crate) fn verify_fixture_read(
                 Ok(())
             } else {
                 Err("file_dependents omitted src/main.py for src/catalog.py".to_owned())
-            },
-        ),
-        "tracedecay_test_map" if expected_file == Some("src/lib.rs") => Some(
-            if payload
-                .get("coverage")
-                .and_then(Value::as_array)
-                .is_some_and(|coverage| {
-                    coverage.iter().any(|row| {
-                        row.get("tests")
-                            .and_then(Value::as_array)
-                            .is_some_and(|tests| {
-                                tests.iter().any(|test| {
-                                    test.get("test_name").and_then(Value::as_str)
-                                        == Some("fixture_catalog_has_stable_total")
-                                })
-                            })
-                    })
-                })
-            {
-                Ok(())
-            } else {
-                Err("test_map omitted fixture_catalog_has_stable_total".to_owned())
             },
         ),
         "tracedecay_by_qualified_name"
@@ -882,16 +858,6 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
         }),
     });
     out.push(ToolGroup {
-        tool: "tracedecay_test_map",
-        queries: five(|i| {
-            rq(
-                "tracedecay_test_map",
-                "test_map",
-                json!({"file": file_at(ctx, i)["path"]}),
-            )
-        }),
-    });
-    out.push(ToolGroup {
         tool: "tracedecay_affected",
         queries: five(|i| {
             rq(
@@ -995,18 +961,6 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
                 "tracedecay_source_outline",
                 "source_outline",
                 json!({"file": file_at(ctx, i)["path"]}),
-            )
-        }),
-    });
-    out.push(ToolGroup {
-        tool: "tracedecay_source_body",
-        queries: five(|i| {
-            Query::prepared_read(
-                "source_body",
-                "tracedecay_source_body",
-                json!({"node_id": "{{live_node}}"}),
-                i,
-                prime_function,
             )
         }),
     });

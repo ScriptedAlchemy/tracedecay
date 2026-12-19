@@ -125,11 +125,13 @@ export async function findAfterSave(options: ClientOptions, mcp: McpToolAdapter,
   if (!("wait" in status) || status.wait?.outcome !== "reached") {
     throw new Error("The saved source could not be verified");
   }
-  return client.operations.find_exact_symbol({ name });
+  return client.operations.search({ query: name, limit: 10 });
 }
 ```
 
-Use `ready` when the next operation also needs a warmed graph. A plain
+Search returns ranked candidates. Check each candidate's `display.name` and
+`display.path` before using its node ID. Use `ready` when the next operation
+also needs a warmed graph. A plain
 status request or `graph_ready` alone can describe an older generation.
 A wait verifies the source as of that request. Check the returned source
 or generation again if another writer can edit the checkout concurrently.

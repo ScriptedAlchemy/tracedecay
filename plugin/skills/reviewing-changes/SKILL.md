@@ -43,8 +43,10 @@ If a read is unavailable, report the limitation; an authorized shell
 Staged blob IDs are provenance, not historical commit selectors; use
 `git diff --cached` for their patch text.
 
-When an exact-head graph match supplies a `node_id`, pass it directly to
-`source_body`, `impact`, or `test_map`. Graph links cannot prove unindexed or
+When an exact-head graph match names a symbol, read its source with the
+standalone CLI's `--source` request and its node-depth consumers or reaching
+tests with `--project-code` operation `impact` or `tests`, passing the name, file
+and line. Graph links cannot prove unindexed or
 external consumers safe. Use `view: "symbols"` only when exact symbol
 pagination helps the task. The brief's token budget is approximate; inspect
 omission counts and `over_budget` before assuming its sections are exhaustive.

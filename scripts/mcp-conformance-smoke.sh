@@ -37,7 +37,7 @@ run_smoke() {
   local work_dir="$1"
   local fixture="$2"
   local tools_a tools_b call_out res_out unknown_out
-  local diagnostics_out affected_out test_map_out test_map_err symbol_json impact_out impact_err node_id
+  local diagnostics_out affected_out
   local failures=0
 
   inspect() {
@@ -71,39 +71,6 @@ run_smoke() {
     ' "$1" "$2"
   }
 
-  retryable_graph_warming_error() {
-    node - "$1" <<'NODE'
-const fs = require("fs");
-const error = fs.readFileSync(process.argv[2], "utf8");
-const retryable = /tool project route failed: reason_code=code-graph-(?:unavailable|stale) retryable=true:/.test(error);
-process.exit(retryable ? 0 : 1);
-NODE
-  }
-
-  call_tool_until_graph_ready() {
-    local output="$1"
-    local error="$2"
-    shift 2
-    local deadline=$((SECONDS + CALL_TIMEOUT_SECS))
-    local remaining
-
-    while ((SECONDS < deadline)); do
-      remaining=$((deadline - SECONDS))
-      if inspect_with_timeout "$remaining" "$@" >"$output" 2>"$error" &&
-        json_assert "$output" 'Array.isArray(j.content) && j.content.some(c => c.type === "text" && c.text.length > 0)'; then
-        return 0
-      fi
-      if ! retryable_graph_warming_error "$error"; then
-        return 1
-      fi
-      if ((SECONDS + 1 >= deadline)); then
-        break
-      fi
-      sleep 1
-    done
-    return 1
-  }
-
   fail() {
     echo "FAIL $1" >&2
     failures=$((failures + 1))
@@ -135,7 +102,7 @@ NODE
     else
       fail "tools/list has tools with object inputSchemas"
     fi
-    if json_assert "$tools_a" '["tracedecay_search", "tracedecay_diagnostics", "tracedecay_impact", "tracedecay_affected", "tracedecay_test_map"].every(name => j.tools.some(t => t.name === name))'; then
+    if json_assert "$tools_a" '["tracedecay_search", "tracedecay_diagnostics", "tracedecay_affected"].every(name => j.tools.some(t => t.name === name))'; then
       ok "tools/list includes required search and analysis tools"
     else
       fail "tools/list includes required search and analysis tools"
@@ -152,41 +119,6 @@ NODE
   else
     fail "tools/list is deterministic across runs"
   fi
-
-  symbol_json="$work_dir/find-exact-symbol.json"
-  impact_out="$work_dir/impact.json"
-  impact_err="$work_dir/impact.err"
-  extract_exact_symbol_id() {
-    node - "$1" <<'NODE'
-const fs = require("fs");
-const response = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-for (const content of response.content || []) {
-  if (content.type !== "text") continue;
-  try {
-    const parsed = JSON.parse(content.text);
-    const match = Array.isArray(parsed.matches) ? parsed.matches[0] : null;
-    if (match && typeof match.id === "string" && match.id) {
-      process.stdout.write(match.id);
-      process.exit(0);
-    }
-  } catch {}
-}
-process.exit(1);
-NODE
-  }
-  # Keep the production generation_rebuilding response typed and truthful.
-  # The smoke waits outside the product until the verified graph admits the
-  # fixture, then reuses the occurrence id for the impact assertion below.
-  node_id=""
-  for _ in $(seq 1 30); do
-    if inspect --method tools/call --tool-name tracedecay_find_exact_symbol --tool-arg name=main --tool-arg format=json >"$symbol_json" 2>/dev/null; then
-      node_id=$(extract_exact_symbol_id "$symbol_json") || true
-      if [[ -n ${node_id:-} ]]; then
-        break
-      fi
-    fi
-    sleep 1
-  done
 
   # 3. tools/call round-trip against the indexed fixture.
   call_out="$work_dir/call.json"
@@ -215,43 +147,6 @@ NODE
     ok "tools/call tracedecay_affected returns typed evidence"
   else
     fail "tools/call tracedecay_affected returns typed evidence"
-  fi
-
-  test_map_out="$work_dir/test-map.json"
-  test_map_err="$work_dir/test-map.err"
-  if call_tool_until_graph_ready "$test_map_out" "$test_map_err" \
-    --method tools/call --tool-name tracedecay_test_map --tool-arg file=src/main.rs; then
-    ok "tools/call tracedecay_test_map returns typed evidence"
-  else
-    if [[ -s "$test_map_out" ]]; then
-      echo "----- tracedecay_test_map -----" >&2
-      cat "$test_map_out" >&2 || true
-    fi
-    if [[ -s "$test_map_err" ]]; then
-      echo "----- tracedecay_test_map stderr -----" >&2
-      cat "$test_map_err" >&2 || true
-    fi
-    fail "tools/call tracedecay_test_map returns typed evidence"
-  fi
-
-  if [[ -n ${node_id:-} ]] && call_tool_until_graph_ready "$impact_out" "$impact_err" \
-    --method tools/call --tool-name tracedecay_impact --tool-arg "node_id=$node_id"; then
-    ok "tools/call tracedecay_impact returns typed evidence"
-  else
-    echo "mcp-conformance-smoke: impact node_id='${node_id:-}'" >&2
-    if [[ -s "$symbol_json" ]]; then
-      echo "----- tracedecay_find_exact_symbol format=json -----" >&2
-      cat "$symbol_json" >&2 || true
-    fi
-    if [[ -s "$impact_out" ]]; then
-      echo "----- tracedecay_impact -----" >&2
-      cat "$impact_out" >&2 || true
-    fi
-    if [[ -s "$impact_err" ]]; then
-      echo "----- tracedecay_impact stderr -----" >&2
-      cat "$impact_err" >&2 || true
-    fi
-    fail "tools/call tracedecay_impact returns typed evidence"
   fi
 
   # 5. resources/list exposes the status resource.

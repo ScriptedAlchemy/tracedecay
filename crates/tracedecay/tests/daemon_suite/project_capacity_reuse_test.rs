@@ -9,7 +9,7 @@
 use std::fs;
 
 use crate::code_index_journey::{
-    RECEIPT_TIMEOUT, commit_all, exact_symbol, git, initialize_tracedecay, stop_daemon_gracefully,
+    RECEIPT_TIMEOUT, commit_all, git, initialize_tracedecay, search, stop_daemon_gracefully,
     wait_for_readiness,
 };
 use crate::common::{IsolatedHome, daemon_socket_path, spawn_tracedecay_daemon_logged};
@@ -55,8 +55,13 @@ async fn projects_past_the_server_cache_open_and_serve() {
     .expect("production daemon handshake");
     wait_for_readiness(&socket, &handshake, "ready", RECEIPT_TIMEOUT).await;
     let probe = format!("capacity_probe_{}", PROJECTS - 1);
-    let found = exact_symbol(&socket, &handshake, &probe, false).await;
-    assert_eq!(found["count"], 1, "the last project must serve: {found}");
+    let found = search(&socket, &handshake, &probe).await;
+    assert!(
+        found["results"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["display"]["name"] == probe)),
+        "the last project must serve: {found}"
+    );
 
     stop_daemon_gracefully(&mut daemon);
 }

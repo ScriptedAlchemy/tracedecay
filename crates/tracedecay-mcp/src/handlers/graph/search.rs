@@ -509,7 +509,7 @@ fn ranked_search_row(it: &Value) -> RankedRow {
     }
     if let Some(node_id) = it.get("node_id").and_then(Value::as_str) {
         md.line(&format!(
-            "  Read source: `tracedecay_source_body` with `node_id: {node_id}`"
+            "  Inspect symbol: `tracedecay_node` with `node_id: {node_id}`"
         ));
     }
     RankedRow {
@@ -646,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn search_renders_symbol_id_for_source_body_without_graph_enrichment() {
+    fn search_renders_symbol_id_for_node_without_graph_enrichment() {
         let node_id =
             "symbol.v1.sha256:4ddd636456fccc2962006c7803bd94b2d7d732c6830993a429535e0b0ff0b688";
         let anchor = format!("{CODE_SYMBOL_EVIDENCE_PREFIX}{node_id}");
@@ -664,7 +664,7 @@ mod tests {
             }
             let rendered = render_search_md(None, "", &json!({"results": [result]}));
             assert!(rendered.contains(&format!(
-                "Read source: `tracedecay_source_body` with `node_id: {node_id}`"
+                "Inspect symbol: `tracedecay_node` with `node_id: {node_id}`"
             )));
             assert!(!rendered.contains("node_id: code-symbol:"));
         }
@@ -675,7 +675,7 @@ mod tests {
                 "candidate": {"anchor_id": "code-chunk:chunk.fixture"}
             }]}),
         );
-        assert!(!chunk.contains("tracedecay_source_body"));
+        assert!(!chunk.contains("tracedecay_node"));
     }
 
     #[test]

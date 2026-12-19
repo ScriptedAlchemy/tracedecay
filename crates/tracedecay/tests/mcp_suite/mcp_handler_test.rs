@@ -69,7 +69,6 @@ mod feedback_get_test;
 mod feedback_list_test;
 #[cfg(feature = "test-transport")]
 mod files_behavior_test;
-mod find_exact_symbol_test;
 mod git_context_request_test;
 mod god_class_test;
 mod graph_analysis_test;
@@ -79,7 +78,6 @@ mod grep_behavior_test;
 mod health_behavior_test;
 #[cfg(feature = "test-transport")]
 mod hook_runtime_request_test;
-mod impact_behavior_test;
 mod implementations_test;
 #[cfg(feature = "test-transport")]
 mod index_path_settings_test;
@@ -161,8 +159,6 @@ mod status_runtime_test;
 mod str_replace_behavior_test;
 #[cfg(feature = "test-transport")]
 mod test_classification_behavior_test;
-#[cfg(feature = "test-transport")]
-mod test_map_test;
 #[cfg(feature = "test-transport")]
 mod test_risk_behavior_test;
 mod todos_test;

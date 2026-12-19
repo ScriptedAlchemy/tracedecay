@@ -94,7 +94,7 @@ fn application_surface_branch_sensitivity(
         NativeIntegrationPreflight, NativeIntegrationStackSnapshot, NativeIntegrationStatus,
         NativeIntegrationWorktreeConfirm, NativeIntegrationWorktreeInspect,
         NativeIntegrationWorktreeInventory, NativeIntegrationWorktreeReconcile,
-        NativeIntegrationWorktreeRemove, ObservatoryRead, QualifiedName, SessionLookup, SourceBody,
+        NativeIntegrationWorktreeRemove, ObservatoryRead, QualifiedName, SessionLookup,
         SourceLines, SourceOutline, StorageStatus, TestResults,
     };
     use ApplicationSurfaceOperation::{
@@ -214,19 +214,16 @@ fn application_surface_branch_sensitivity(
         | CallChain
         | FileDependents
         | SourceLines
-        | SourceBody
         | SourceOutline
         | ModuleApi
         | ApplicationSurfaceOperation::Context
         | ApplicationSurfaceOperation::Node
-        | ApplicationSurfaceOperation::Impact
         | ApplicationSurfaceOperation::Similar
         | ApplicationSurfaceOperation::Redundancy
         | ApplicationSurfaceOperation::RenamePreview
         | ApplicationSurfaceOperation::PortStatus
         | ApplicationSurfaceOperation::PortOrder
         | ApplicationSurfaceOperation::Todos
-        | ApplicationSurfaceOperation::TestMap
         | ApplicationSurfaceOperation::TestRisk
         | ApplicationSurfaceOperation::Gini
         | ApplicationSurfaceOperation::DependencyDepth
@@ -249,7 +246,6 @@ fn application_surface_branch_sensitivity(
         | ApplicationSurfaceOperation::UnsafePatterns
         | ApplicationSurfaceOperation::Constructors
         | ApplicationSurfaceOperation::FieldSites
-        | ApplicationSurfaceOperation::FindExactSymbol
         | ApplicationSurfaceOperation::ByQualifiedName
         | ApplicationSurfaceOperation::Signature
         | ApplicationSurfaceOperation::Derives

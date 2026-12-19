@@ -75,7 +75,7 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
     read(
         "tracedecay_grep",
         "Grep Content",
-        "grep, ripgrep, rg, text search, find string. Literal/regex content search over UTF-8 text sources in the project working tree (respects .gitignore; binary and non-UTF-8 files are outside the search scope), graph-enriched: each hit resolves the enclosing symbol so the natural next call is tracedecay_source_body with its node_id. Bounded file or line omissions and unavailable source candidates are reported as partial coverage. Routing: use this for literal/regex content search (string literals, config keys, error messages); for symbol names use tracedecay_search; for concepts use tracedecay_context. Defaults to the active project; pass project_selector.project_id only when intentionally searching another registered project.",
+        "grep, ripgrep, rg, text search, find string. Literal/regex content search over UTF-8 text sources in the project working tree (respects .gitignore; binary and non-UTF-8 files are outside the search scope), graph-enriched: hits can identify the enclosing symbol and its node ID. Bounded file or line omissions and unavailable source candidates are reported as partial coverage. Routing: use this for literal/regex content search (string literals, config keys, error messages); for symbol names use tracedecay_search; for concepts use tracedecay_context. Defaults to the active project; pass project_selector.project_id only when intentionally searching another registered project.",
     ),
     read(
         "tracedecay_ast_grep_search",
@@ -84,8 +84,7 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
          syntax-tree patterns that a text regex cannot express. Uses ast-grep's SGPattern \
          syntax (metavariables: `$X` one node, `$$$` many). Runs IN-PROCESS over the project \
          working tree using the bundled tree-sitter grammars, no external ast-grep binary, no \
-         gating. Each hit resolves its enclosing symbol, so the natural next call is \
-         tracedecay_source_body with that symbol's node_id. Routing: use this when the pattern is structural (e.g. `foo($$$)`, \
+         gating. Hits can identify the enclosing symbol and its node ID. Routing: use this when the pattern is structural (e.g. `foo($$$)`, \
          `if ($C) { $$$ }`); for a literal/regex string use tracedecay_grep; for a symbol name \
          use tracedecay_search. To rewrite a structural match, pair with tracedecay_ast_grep_rewrite.",
     ),
@@ -98,11 +97,6 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
         "tracedecay_context",
         "Task Context",
         CONTEXT_DESCRIPTION,
-    ),
-    read(
-        "tracedecay_impact",
-        "Impact Radius",
-        "Trace indexed dependents of one node, bounded by max_depth (default 3, at most 10) and graph limits. Start shallow and expand only when needed. Read complete and freshness with the result; neither proves coverage of external or unindexed consumers.",
     ),
     read(
         "tracedecay_node",
@@ -165,7 +159,7 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
     read(
         "tracedecay_affected",
         "Affected Tests",
-        "Select candidate test files for the supplied changed-file manifest through bounded file-dependency traversal, ranked by dependency distance. This does not execute tests. Use test_map for a specific symbol, run_affected_tests for an authorized run, or affected_tests to read an existing feedback cycle's selection by request_handle.",
+        "Select candidate test files for the supplied changed-file manifest through bounded file-dependency traversal, ranked by dependency distance. This does not execute tests. Use run_affected_tests for an authorized run, or affected_tests to read an existing feedback cycle's selection by request_handle.",
     ),
     read(
         "tracedecay_dead_code",
@@ -322,11 +316,6 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
         "Orient on a PR before reading its full diff: description, status, discussion, retained CI, changed areas, prioritized code entry points, nearby consumers, and quality evidence with exact commit and source coverage. Uses retained hosted evidence by default; refresh_github: true requests a new observation of the configured matching PR under the request deadline. Exact revision source_lines selectors expand omitted code. Does not fetch arbitrary PRs or establish merge readiness. Defaults to a compact briefing; view: symbols returns the paginated changed-symbol inventory.",
     ),
     read(
-        "tracedecay_test_map",
-        "Test Map",
-        "Which tests cover this, run tests for a symbol, test coverage. Map source symbols to their test functions by walking the call graph up to depth 3. A listed test may be a direct caller or a transitive caller reached through up to two intermediate functions; coverage here is static attribution (the symbol is reachable from a test), not executed line/branch coverage. Pair with tracedecay_test_risk to see the direct-vs-closure attribution_method distinction per symbol. Pass `file` or `node_id`.",
-    ),
-    read(
         "tracedecay_branch_search",
         "Cross-Branch Search",
         "Search the immutable code-index generation sealed for a local branch's exact current commit.",
@@ -406,7 +395,7 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
         "tracedecay_by_qualified_name",
         "Lookup by qualified name",
         "List the locations of up to 1000 symbols whose qualified name equals the input exactly and case-sensitively, covering overloads, generics, and separate impl blocks. \
-         Use find_exact_symbol for a bare name, qualified_name for full symbol records, or signature for the matches' signatures. \
+         Use tracedecay_search for a bare name, qualified_name for full symbol records, or signature for the matches' signatures. \
          Useful for cross-run lookups where the content-hash node ID has changed.",
     ),
     read(
@@ -416,7 +405,7 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
          Each row carries visibility, the signature string (generics, params, return type, \
          where clauses), docstring, async flag, kind, and location. Use this \
          instead of reading source files when you only need the public-API \
-         surface of a function, method, or type; use find_exact_symbol first when you only know a bare name.",
+         surface of a function, method, or type; use tracedecay_search first when you only know a bare name.",
     ),
     read(
         "tracedecay_diagnose",
@@ -440,7 +429,7 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
         "Run Affected Tests",
         "Run `cargo test` for tests that cover the symbols in the explicit \
          `changed_paths` manifest. Closes the loop opened by \
-         `tracedecay_test_map` / `tracedecay_test_risk`, emits pass/fail per \
+         `tracedecay_affected` and emits pass/fail per \
          test alongside the source nodes each test covers. Output is the \
          libtest summary parsed into JSON.",
     ),
@@ -739,11 +728,4 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
         "ADMIN: inspect or conclude one retained source-edit EffectUnknown without changing source files. Use disposition=inspect to obtain candidate paths and observed_state. Use a fresh attempt_idempotency_key for a fresh inspection; exact retries replay the prior observation. After inspecting the files, pass confirm=true with confirm_committed, confirm_unchanged, or acknowledge_partial and its observed_state. This never retries the edit.",
     )
     .schema(edit::source_edit_reconcile_schema),
-    read(
-        "tracedecay_find_exact_symbol",
-        "Exact Symbol Lookup",
-        "Find indexed symbols whose bare name equals `name` (case-insensitive, unranked, default 20 and at most 200), with near-miss name suggestions when none match. \
-         Use by_qualified_name when you have the full qualified path, or \
-         `tracedecay_search` for relevance-ranked discovery.",
-    ),
 ];

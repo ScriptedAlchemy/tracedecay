@@ -233,22 +233,22 @@ fn refused(detail: &str) -> String {
 async fn symbol_id(fixture: &ProductionCompositionFixture, name: &str, file: &str) -> String {
     let result = call_tool(
         fixture,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20, "format": "json"}),
+        "tracedecay_search",
+        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
     )
     .await;
-    let payload = parse_tool_json("tracedecay_find_exact_symbol", &result);
-    payload["matches"]
+    let payload = parse_tool_json("tracedecay_search", &result);
+    payload["results"]
         .as_array()
         .and_then(|matches| {
             matches.iter().find(|item| {
-                item["name"] == name
-                    && item["qualified_name"]
+                item["display"]["name"] == name
+                    && item["display"]["qualified_name"]
                         .as_str()
                         .is_some_and(|qualified| qualified.starts_with(file))
             })
         })
-        .and_then(|item| item["id"].as_str())
+        .and_then(|item| item["node_id"].as_str())
         .unwrap_or_else(|| panic!("{file} symbol `{name}` missing from exact lookup: {payload}"))
         .to_owned()
 }

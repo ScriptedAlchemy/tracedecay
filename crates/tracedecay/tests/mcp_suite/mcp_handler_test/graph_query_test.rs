@@ -154,20 +154,20 @@ async fn call_production_tool(
 async fn graph_node_id(fixture: &GraphQueryFixture, name: &str) -> String {
     let result = call_production_tool(
         fixture,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20, "format": "json"}),
+        "tracedecay_search",
+        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
         None,
         None,
     )
     .await
-    .expect("exact-symbol MCP lookup");
+    .expect("symbol search MCP lookup");
     let payload: Value =
-        serde_json::from_str(extract_text(&result.value)).expect("exact-symbol response JSON");
-    payload["matches"]
+        serde_json::from_str(extract_text(&result.value)).expect("symbol search response JSON");
+    payload["results"]
         .as_array()
-        .and_then(|matches| matches.iter().find(|item| item["name"] == name))
-        .and_then(|item| item["id"].as_str())
-        .unwrap_or_else(|| panic!("exact-symbol response did not contain {name}: {payload}"))
+        .and_then(|matches| matches.iter().find(|item| item["display"]["name"] == name))
+        .and_then(|item| item["node_id"].as_str())
+        .unwrap_or_else(|| panic!("symbol search response did not contain {name}: {payload}"))
         .to_owned()
 }
 
@@ -339,11 +339,11 @@ async fn test_grep_literal_hit_is_enriched_with_symbol() {
         .unwrap_or_else(|| panic!("expected a hit in src/utils.rs: {payload}"));
     assert!(hit["text"].as_str().unwrap().contains("Hello, {}!"));
     // Graph enrichment: the hit resolves to its enclosing symbol + node id so
-    // the natural next call is `tracedecay_source_body`.
+    // it can be passed to graph navigation tools.
     assert_eq!(hit["symbol"].as_str(), Some("format_greeting"));
     assert!(
         hit["node_id"].as_str().is_some_and(|id| !id.is_empty()),
-        "hit should carry a node_id for tracedecay_source_body: {payload}"
+        "hit should carry a node_id for graph navigation: {payload}"
     );
     assert!(
         result.value["content"]
@@ -2047,79 +2047,6 @@ async fn test_files_public_path_filters() {
     assert!(text.contains("main.rs"), "should include src/main.rs");
 }
 
-/// Name-to-body is an exact symbol lookup followed by `tracedecay_source_body`
-/// on the returned node ID.
-#[cfg(feature = "test-transport")]
-#[tokio::test(flavor = "multi_thread")]
-async fn source_body_returns_full_function_source_for_exact_lookup() {
-    let fixture = production_composition_fixture().await;
-    let server = fixture
-        .harness
-        .server(&fixture.project_root)
-        .expect("production project server");
-    wait_for_current_graph(&server).await;
-    let lookup = handle_real_server_tool_call(
-        &server,
-        "tracedecay_find_exact_symbol",
-        json!({"name": "format_greeting"}),
-    )
-    .await;
-    let lookup: Value = serde_json::from_str(extract_real_server_text(&lookup)).unwrap();
-    let node_id = lookup["matches"][0]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("exact lookup must return a node id: {lookup}"));
-    let result = handle_real_server_tool_call(
-        &server,
-        "tracedecay_source_body",
-        json!({"node_id": node_id}),
-    )
-    .await;
-    let payload: Value = serde_json::from_str(extract_real_server_text(&result)).unwrap();
-    assert_eq!(
-        payload["outcome"]["outcome"],
-        json!("evidence"),
-        "{payload}"
-    );
-    let m = &payload["outcome"]["value"]["payload"];
-    let body = m["body"].as_str().unwrap();
-    assert!(
-        body.contains("fn format_greeting"),
-        "body should contain the function signature, got: {body}"
-    );
-    assert!(
-        body.contains("Hello"),
-        "body should contain the function body, got: {body}"
-    );
-    // The function's outer closing brace must be included so the body is
-    // byte-exact usable as an Edit `old_string`.
-    assert!(
-        body.trim_end().ends_with('}'),
-        "body should end with the function's closing brace, got: {body:?}"
-    );
-    // Line numbers are surfaced 1-based so they match what the user sees in
-    // their editor and what Edit-style tools expect.
-    let start_line = m["start_line"].as_u64().unwrap() as usize;
-    let end_line = m["end_line"].as_u64().unwrap() as usize;
-    assert!(start_line >= 1, "start_line should be 1-based");
-    assert!(
-        end_line >= start_line,
-        "end_line should not precede start_line"
-    );
-    let file_rel = m["file"].as_str().unwrap();
-    let file_abs = fixture.project_root.join(file_rel);
-    let source = std::fs::read_to_string(&file_abs).unwrap();
-    let lines: Vec<&str> = source.lines().collect();
-    let end_line_text = lines
-        .get(end_line - 1)
-        .copied()
-        .unwrap_or_else(|| panic!("end_line {end_line} out of bounds in {file_rel}"));
-    assert!(
-        end_line_text.trim_end().ends_with('}'),
-        "end_line ({end_line}) should point at the closing brace; line text: {end_line_text:?}"
-    );
-    fixture.harness.shutdown().await;
-}
-
 /// Inputs that can never succeed answer a typed, non-retryable refusal: an
 /// agent that reads a retryable `unavailable` here would retry forever.
 #[cfg(feature = "test-transport")]
@@ -2145,19 +2072,6 @@ async fn unknown_and_malformed_inputs_are_typed_refusals_not_outages() {
         json!("not_found_or_not_authorized"),
         json!(false),
     );
-
-    for node_id in [
-        "nope",
-        "symbol.v1.sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    ] {
-        let body = handle_real_server_tool_call_raw(
-            &server,
-            "tracedecay_source_body",
-            json!({"node_id": node_id, "format": "json"}),
-        )
-        .await;
-        assert_eq!(refusal(&body), not_found, "source_body {node_id}: {body}");
-    }
 
     let history = handle_real_server_tool_call_raw(
         &server,
