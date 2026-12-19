@@ -7,6 +7,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
+import { maximumLift, nestingRise, rampRun } from './worldPlan.ts';
 
 function distantSite(page: number) {
   const offset = page * surveySize + surveySize - 1;
@@ -423,6 +424,39 @@ it('streams distant map terrain alongside the retained walk without filling the 
     streets.focus(at, '');
     expect(down(avenueX(site.lane), site.lane)).toBeUndefined();
     expect(down(avenueX(firstLane), firstLane)?.object).toBe(shore);
+  } finally {
+    close();
+  }
+});
+
+it('raises each terrace by its directory nesting and carries the walker up one continuous ramp', () => {
+  const { scene, streets, focus, down, paving, close } = walk(0);
+  try {
+    const entries = ['index.ts', 'src/a/b/deep.ts', 'src/a/b/c/d/e/f/deeper.ts'].map((path, parcel) => ({
+      path, parcel: parcel * surveySize, folder: false, files: 1, extension: '.ts', changed: 0,
+    }));
+    const sites = districtPlaces([], { checkoutId: 'local', entries, total: entries.length, largest: [] });
+    const lift = sites.map(site => site.y - streetHeight(site.lane));
+    expect(lift[0]).toBe(0);
+    expect(lift[1]).toBeCloseTo(3 * nestingRise, 9);
+    expect(lift[2]).toBeCloseTo(maximumLift, 9);
+    streets.update(sites, []);
+    for (const site of sites) {
+      const route = districtRoute(site);
+      let previous: T.Vector3 | undefined;
+      for (let d = avenueDistance(site.lane) - 1; d <= route.length * 16; d += .1) {
+        const { at } = route.position({ path: site.key, side: 0, distance: d / 16, facing: 1 });
+        focus(at.z);
+        const hit = down(at.x, at.z);
+        expect(hit?.point.y, site.label + ' ' + at.toArray().join(', ')).toBeCloseTo(at.y, 3);
+        expect((hit?.object as T.Mesh).material).toBe(paving);
+        // A raised terrace has no step: each tenth of a metre climbs at most the ramp's grade.
+        if (previous) expect(Math.abs(at.y - previous.y)).toBeLessThan(.1 * (maximumLift / rampRun) + .02);
+        previous = at;
+      }
+      expect(previous!.y).toBeCloseTo(site.y, 9);
+    }
+    scene.updateMatrixWorld(true);
   } finally {
     close();
   }

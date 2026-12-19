@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { avenue, type DistrictSite, laneBend, parcelSpacing, streetClearance } from './coastalDistrict.ts';
+import { avenue, type DistrictSite, laneBend, laneFloor, laneLift, parcelSpacing, rampCreases, streetClearance } from './coastalDistrict.ts';
 import { avenueHeight, avenueOffset, firstLane, laneSpacing, quay } from './avenue.ts';
 import { batch, dispose, group, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
@@ -7,7 +7,7 @@ import { region } from './region.ts';
 import { glowPost } from './springRiver.ts';
 import { river } from './springRoutes.ts';
 import { flowerFields, streetEnd, streetOrchard } from './streetOrchard.ts';
-import { type Front, streetRoad } from './streetRoad.ts';
+import { type Front, frontLift, streetRoad } from './streetRoad.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
 import { foliage } from './town.ts';
@@ -81,6 +81,7 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
   const meadow = meadowTint(seed);
   for (const [lane, left] of lanes) {
     const y = avenueHeight(lane);
+    const lift = frontLift(fronts.get(lane) ?? []);
     const junction = westEdge + avenueOffset(lane);
     // Shared world columns make the seam between differently sized terraces
     // agree. Bend only the east rim to meet the swept avenue at every sample.
@@ -90,12 +91,18 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     const points = base.getAttribute('position'), uv = base.getAttribute('uv');
     const colors: number[] = [], earth = new T.Color('#8e8058');
     const grass = new T.Color('#78a445'), light = new T.Color(region(seed).grass[2]!);
+    // On a raised terrace the column nearest each crease of the ramp moves
+    // onto it, so the soil never rises through the paving between columns.
+    const creases = lift > 0 ? rampCreases(lane) : [];
+    const column = (x: number) => creases.find(crease => Math.abs(crease - x) < .5) ?? x;
     for (let i = 0; i < points.count; i++) {
       const dz = points.getZ(i);
       const rim = points.getX(i) === width / 2;
-      const px = rim ? westEdge + avenueOffset(lane + dz) : leftEdge + width / 2 + points.getX(i);
+      const px = rim ? westEdge + avenueOffset(lane + dz) : column(leftEdge + width / 2 + points.getX(i));
       const pz = rim ? dz : dz + terraceBend(px, lane, dz);
-      points.setXYZ(i, px, points.getY(i), pz);
+      // The soil follows the ramp up to a terrace raised by nesting.
+      const top = points.getY(i) > 0 ? laneFloor(px, lane, lift) - y : 0;
+      points.setXYZ(i, px, points.getY(i) + top, pz);
       if (base.getAttribute('normal').getY(i) > 0) {
         earth.lerpColors(grass, light, .4 + .35 * Math.cos(px * .87 + pz * 1.2 + lane));
         const inside = Math.min(px - leftEdge, laneSpacing / 2 - Math.abs(dz));
@@ -109,14 +116,15 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start).layers.enable(walkableLayer);
     streetRoad(parent, seed, paving, start, lane, left, junction, fronts.get(lane) ?? []);
     for (let at = left + parcelSpacing / 2; at < junction - .7; at += parcelSpacing) {
-      for (const side of [-1, 1]) glowPost(parent, at, y, lane - start + laneBend(at, lane) + side * 1.94, 1.14);
+      for (const side of [-1, 1]) glowPost(parent, at, laneFloor(at, lane, lift), lane - start + laneBend(at, lane) + side * 1.94, 1.14);
     }
   }
 }
 
 // Keep the soil below the entire flat foundation, even on the uphill side.
 // Outside the reserved street corridor the same contour rises in grassy steps.
-function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: number, start: number, nearby: (lane: number) => boolean) {
+function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: number, start: number, nearby: (lane: number) => boolean,
+  lift: (lane: number) => number) {
   const land = region(seed);
   const positions: number[] = [], colors: number[] = [], uv: number[] = [], faces: number[] = [];
   const tint = meadowTint(seed);
@@ -211,7 +219,7 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       const fields = !orchard && lane >= mouth + laneSpacing;
       if (fields) flowerFields(orchards, seed, lane, start);
       if (orchard) streetOrchard(orchards, seed, lane, start, left !== undefined);
-      if (left !== undefined) streetEnd(orchards, seed, lane, start, foundationEdge(left));
+      if (left !== undefined) streetEnd(orchards, seed, lane, start, foundationEdge(left), lift(lane));
       for (const side of [-1, 1]) {
         if (side > 0 && lane < mouth + 6) continue;
         const edge = side < 0 && left !== undefined ? Math.floor((foundationEdge(left) - eastEdge - avenueOffset(lane)) / 2) : 0;
@@ -299,9 +307,11 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       const previous = streets;
       const oldFronts = fronts;
       fronts = new Map();
-      for (const { lane, x, side, home } of sites) {
+      for (const site of sites) {
+        const { lane, x, side, home } = site;
         const row = fronts.get(lane) ?? [];
-        row.push({ x, side, ...(home && { workbench: true }) });
+        const lift = laneLift(site);
+        row.push({ x, side, ...(home && { workbench: true }), ...(lift > 0 && { lift }) });
         fronts.set(lane, row);
       }
       for (const row of fronts.values()) row.sort((a, b) => a.x - b.x || a.side - b.side);
@@ -363,7 +373,8 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const lanes = streets.get(i) ?? new Map<number, number>();
         terraces(ground, lanes, fronts, seed, paving, start, Math.min(last, start + span));
         batch(ground);
-        const plant = hillside(ground, lanes, seed, start, lane => streets.get(section(lane))?.has(lane) ?? false);
+        const plant = hillside(ground, lanes, seed, start, lane => streets.get(section(lane))?.has(lane) ?? false,
+          lane => frontLift(fronts.get(lane) ?? []));
         if (fast && !lanes.size) unplanted.set(i, plant);
         else plant();
         mounted.set(i, ground);

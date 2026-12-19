@@ -90,7 +90,9 @@ export function bandOf(table: RegionTable, z: number) {
 // from the coast uphill. Every door on one row therefore shares the depth of
 // the directory that owns it.
 export const nestingDepth = (path: string) => path.split('/').length - 1;
-/** Height gained by a terrace for each directory level, capped for walkable stairs. */
+/** Height gained by a terrace for each directory level, capped for a walkable ramp. */
 export const nestingRise = 0.3;
-export const maximumLift = 1.5;
+export const maximumLift = 1.2;
+/** Run of the cobbled ramp from the avenue's lip up to a raised terrace. */
+export const rampRun = 3.5;
 export const terraceLift = (depth: number) => Math.min(maximumLift, Math.max(0, depth) * nestingRise);
