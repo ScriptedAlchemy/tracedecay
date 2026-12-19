@@ -15,6 +15,11 @@ import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src
 import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
 import { deadlineMs, deadlineState, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
+import { makeSourceLookup, readCheckoutFile } from './src/core/codeSource.ts';
+import { makeReadPolicy } from './src/core/readPolicy.ts';
+import { readSourceRange } from './src/core/sourceRange.ts';
+import { describeOperations, usageText } from './src/core/cliOperations.ts';
+import { makeMcpSurface, serveMcpStdio } from './src/core/mcpSurface.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile } from './src/historyFile.ts';
 import { conversationHistory, conversationFrameBytes } from './src/standaloneHistory.ts';
@@ -87,13 +92,26 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     recovery: `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
       'or run standalone.mjs with the checkout that contains it.',
   } });
+  // The native answer before its citations are checked. Source lookup checks
+  // its own file against the same generation.
+  const nativeCode = input => Effect.gen(function* () {
+    const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
+    const result = yield* decodeCodeResult(yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode))))
+      .pipe(Effect.mapError(() => unanswered(projectCode)));
+    if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
+      return yield* unanswered(projectCode);
+    return result;
+  });
+  const sources = makeSourceLookup({
+    checkoutPath: workspaceRoot, projectCode: nativeCode, readFile: readCheckoutFile(workspaceRoot),
+  });
   return {
+    source: sources.lookup,
+    // Caller-supplied paths pass the read policy: tracked or untracked files
+    // only, never ignored files, Git internals or paths outside the checkout.
+    sourceRange: input => Effect.flatMap(makeReadPolicy(workspaceRoot), policy => readSourceRange(input, policy.readAllowed)),
     projectCode: input => Effect.gen(function* () {
-      const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
-      const result = yield* decodeCodeResult(yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode))))
-        .pipe(Effect.mapError(() => unanswered(projectCode)));
-      if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
-        return yield* unanswered(projectCode);
+      const result = yield* nativeCode(input);
       const checked = yield* evidence(result);
       if (checked.state === 'current') return result;
       const { operation, changed, unverified } = checked;
@@ -321,26 +339,67 @@ if (import.meta.main) {
       history: { type: 'string' }, remember: { type: 'string' }, 'adopt-history': { type: 'boolean' },
       conversation: { type: 'boolean' },
       'project-code': { type: 'string', multiple: true }, survey: { type: 'string', multiple: true },
-      'deadline-ms': { type: 'string' },
+      source: { type: 'string', multiple: true }, 'source-range': { type: 'string', multiple: true },
+      'deadline-ms': { type: 'string' }, help: { type: 'boolean' }, 'list-operations': { type: 'boolean' },
+      mcp: { type: 'boolean' },
     },
   });
+  if (values.help || values['list-operations']) {
+    process.stdout.write(values.help ? usageText() : JSON.stringify(describeOperations()) + '\n');
+    process.exit(0);
+  }
+  // Each code operation flag and the reader method that serves it.
+  const codeFlags = { 'project-code': 'projectCode', survey: 'survey', source: 'source', 'source-range': 'sourceRange' };
+  const codeFlag = Object.keys(codeFlags).find(flag => values[flag]);
   const adopt = values['adopt-history'];
   const [root, path, symbol] = positionals;
+  if (values.mcp) {
+    const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
+    const others = Object.entries(values).filter(([name, value]) => value !== undefined && !['mcp', 'deadline-ms'].includes(name));
+    if (positionals.length !== 1 || others.length)
+      throw new Error('Usage: standalone.mjs <checkout> --mcp [--deadline-ms n]');
+    if (!/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget))
+      throw new Error('Usage: --deadline-ms takes an integer from 1 to 600000');
+    // Each tool call opens, indexes and answers within its own scope and
+    // deadline, so a cancelled call never leaves a closed reader behind.
+    const bounded = (stage, effect) => Effect.gen(function* () {
+      const deadline = yield* InvocationDeadline;
+      return yield* deadline.within(stage, Effect.scoped(effect));
+    }).pipe(Effect.provide(layerInvocationDeadline(budget)));
+    const read = (stage, method) => input =>
+      bounded(stage, Effect.flatMap(openStandaloneQueries({ root }), reader => reader[method](input)));
+    const surface = makeMcpSurface({ checkoutPath: resolve(root), queries: {
+      source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),
+      survey: read('survey', 'survey'),
+      // File impact reads with an in-memory decision history; MCP never writes decisions.
+      fileImpact: input => bounded('file-impact', Effect.tryPromise({
+        try: signal => standalone({ root, path: input.path, symbol: input.symbol, signal }), catch: error => error,
+      })),
+    } });
+    const controller = new AbortController();
+    process.once('SIGINT', () => controller.abort());
+    process.once('SIGTERM', () => controller.abort());
+    await Effect.runPromise(serveMcpStdio(surface, { input: process.stdin, output: process.stdout }),
+      { signal: controller.signal }).catch(error => {
+      if (!controller.signal.aborted) throw error;
+    });
+    process.exit(0);
+  }
   const controller = new AbortController();
   const options = { root, history: values.history, signal: controller.signal };
   let result;
-  if (values['deadline-ms'] !== undefined && !values['project-code'] && !values.survey)
-    throw new Error('Usage: --deadline-ms applies to --project-code and --survey');
-  if (!values['project-code'] && !values.survey) process.once('SIGINT', () => controller.abort());
-  if (values['project-code'] || values.survey) {
+  if (values['deadline-ms'] !== undefined && !codeFlag)
+    throw new Error('Usage: --deadline-ms applies to --project-code, --source, --source-range and --survey');
+  if (!codeFlag) process.once('SIGINT', () => controller.abort());
+  if (codeFlag) {
     // Code queries run under runCli: one JSON line, exit 0 or 1, 2 for usage,
     // 130/143 after a signal once the reader is closed.
-    const inputs = [...(values['project-code'] ?? []), ...(values.survey ?? [])];
-    const method = values.survey ? 'survey' : 'projectCode';
+    const inputs = Object.keys(codeFlags).flatMap(flag => values[flag] ?? []);
+    const method = codeFlags[codeFlag];
     const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
     const usage = positionals.length !== 1 || inputs.length !== 1 || adopt || values.conversation ||
         values.history !== undefined || values.remember !== undefined
-      ? 'Usage: standalone.mjs <checkout> (--project-code JSON | --survey JSON) [--deadline-ms n]'
+      ? 'Usage: standalone.mjs <checkout> (--project-code | --source | --source-range | --survey) JSON [--deadline-ms n]'
       : !/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget)
         ? 'Usage: --deadline-ms takes an integer from 1 to 600000' : undefined;
     // One budget covers opening, indexing and answering. On expiry the reader
@@ -350,8 +409,8 @@ if (import.meta.main) {
       const input = yield* Effect.try({ try: () => JSON.parse(inputs[0]), catch: invalidInput });
       const reader = yield* openStandaloneQueries({ root });
       const answer = yield* reader[method](input);
-      // A stale answer is a typed failure on the CLI, carrying its citations.
-      if (answer.state === 'stale') {
+      // A stale or unavailable answer is a typed failure on the CLI, carrying its evidence.
+      if (answer.state === 'stale' || answer.state === 'unavailable') {
         const { state, ...citations } = answer;
         return yield* Effect.fail({ reason: state, ...citations });
       }
@@ -359,7 +418,7 @@ if (import.meta.main) {
     });
     const program = usage ? Effect.fail(new UsageError({ message: usage })) : Effect.gen(function* () {
       const deadline = yield* InvocationDeadline;
-      return yield* deadline.within(values.survey ? 'survey' : 'project-code', Effect.scoped(read));
+      return yield* deadline.within(codeFlag, Effect.scoped(read));
     }).pipe(Effect.provide(layerInvocationDeadline(budget)));
     process.exit(await runCli(program, { stdout: process.stdout, stderr: process.stderr }));
   }

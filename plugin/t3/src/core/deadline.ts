@@ -1,10 +1,8 @@
-import * as Cause from 'effect/Cause';
 import * as Clock from 'effect/Clock';
 import * as Context from 'effect/Context';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import * as Random from 'effect/Random';
 import * as Schema from 'effect/Schema';
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
@@ -49,46 +47,6 @@ export const layerInvocationDeadline = (budgetMs: number) => Layer.effect(
     });
   }),
 );
-
-export function retryWithinDeadline<A, E, R>(
-  stage: string,
-  effect: Effect.Effect<A, E, R>,
-  { retryable, times = 3, base = 25 }: {
-    readonly retryable: (error: E) => boolean;
-    readonly times?: number;
-    readonly base?: Duration.Input;
-  },
-): Effect.Effect<A, E | DeadlineExceeded, R | InvocationDeadline> {
-  return Effect.gen(function* () {
-    const deadline = yield* InvocationDeadline;
-    const attempt = deadline.within(stage, Effect.exit(effect));
-    let delayMs = Duration.toMillis(base);
-    for (let retries = 0; ; retries++) {
-      const result = yield* attempt;
-      if (result._tag === 'Success') return result.value;
-      const { reasons } = result.cause;
-      if (retries >= times || !reasons.length || !reasons.every(Cause.isFailReason) ||
-          reasons.some(({ error }) => error instanceof DeadlineExceeded) ||
-          !reasons.every(({ error }) => retryable(error))) {
-        return yield* result;
-      }
-
-      const jitter = yield* Random.nextBetween(0.8, 1.2);
-      const delay = Duration.millis(delayMs * jitter);
-      const remaining = yield* deadline.remaining;
-      if (!Duration.isZero(remaining) && Duration.isGreaterThan(delay, remaining)) {
-        const elapsed = Duration.subtract(Duration.millis(deadline.budgetMs), remaining);
-        return yield* new DeadlineExceeded({
-          stage,
-          budgetMs: deadline.budgetMs,
-          elapsedMs: Math.floor(Duration.toMillis(elapsed)),
-        });
-      }
-      yield* deadline.within(stage, Effect.sleep(delay));
-      delayMs *= 2;
-    }
-  });
-}
 
 export function deadlineState(error: unknown) {
   if (!(error instanceof DeadlineExceeded)) return undefined;
