@@ -27,9 +27,11 @@ const identity = file => {
   const stat = lstatSync(file, { bigint: true });
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 };
+const decisionFixture = `CREATE TABLE tracedecay_decisions (project TEXT, revision INTEGER, path TEXT, record TEXT);
+  INSERT INTO tracedecay_decisions(revision) VALUES (1)`;
 const seed = file => {
   const db = new DatabaseSync(file);
-  db.exec('CREATE TABLE tracedecay_decisions(x); INSERT INTO tracedecay_decisions VALUES (1)');
+  db.exec(decisionFixture);
   db.close();
   chmodSync(file, 0o600);
 };
@@ -38,14 +40,14 @@ test('explicit creation adds a private file and returns a writable connection', 
   const file = join(scratch(t), 'history.sqlite');
   const opened = await run(Effect.gen(function* () {
     const { db, identity, verifyIdentity } = yield* openHistoryFile(file, { create: true, write: true });
-    db.exec('CREATE TABLE tracedecay_decisions(x); INSERT INTO tracedecay_decisions VALUES (1)');
+    db.exec(decisionFixture);
     return { identity, verified: yield* verifyIdentity };
   }));
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(opened.identity, identity(file));
   assert.equal(opened.verified, opened.identity);
   const db = new DatabaseSync(file, { readOnly: true });
-  assert.equal(db.prepare('SELECT x FROM tracedecay_decisions').get().x, 1);
+  assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get().revision, 1);
   db.close();
 });
 
@@ -58,7 +60,7 @@ test('insecure history is refused without modifying the file', { skip: process.p
   assert.equal(statSync(file).mode & 0o777, 0o644);
   assert.equal(identity(file), before);
   const db = new DatabaseSync(file, { readOnly: true });
-  assert.equal(db.prepare('SELECT x FROM tracedecay_decisions').get().x, 1);
+  assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get().revision, 1);
   db.close();
 });
 
@@ -121,9 +123,9 @@ test('a read opens read-only and leaves no side files', async t => {
   const before = statSync(file, { bigint: true });
   const error = await run(openHistoryFile(file, { create: false, write: false }).pipe(
     Effect.map(({ db }) => {
-      assert.equal(db.prepare('SELECT x FROM tracedecay_decisions').get().x, 1);
+      assert.equal(db.prepare('SELECT revision FROM tracedecay_decisions').get().revision, 1);
       try {
-        db.exec('INSERT INTO tracedecay_decisions VALUES (2)');
+        db.exec('INSERT INTO tracedecay_decisions(revision) VALUES (2)');
       } catch (cause) {
         return cause;
       }
@@ -188,7 +190,7 @@ test('the connection closes with its scope and on interruption', async t => {
     const opened = yield* Deferred.make();
     const fiber = yield* Effect.forkChild(Effect.scoped(Effect.gen(function* () {
       const { db } = yield* openHistoryFile(file, { create: false, write: true });
-      db.exec('BEGIN IMMEDIATE; INSERT INTO tracedecay_decisions VALUES (2)');
+      db.exec('BEGIN IMMEDIATE; INSERT INTO tracedecay_decisions(revision) VALUES (2)');
       yield* Deferred.succeed(opened, db);
       return yield* Effect.never;
     })));
@@ -217,4 +219,20 @@ test('busy and locked SQLite results are typed as conflicts', async t => {
   const contender = new DatabaseSync(file, { timeout: 0 });
   t.after(() => contender.close());
   assert.throws(() => contender.exec('BEGIN IMMEDIATE'), error => isHistoryBusy(error));
+});
+
+test('a linked rollback journal is refused before probing or changing either file', async t => {
+  const dir = scratch(t);
+  const file = join(dir, 'history.sqlite');
+  const target = join(dir, 'other.sqlite');
+  seed(file);
+  seed(target);
+  symlinkSync(target, file + '-journal');
+  const before = [identity(file), identity(target), identity(file + '-journal')];
+  for (const write of [false, true]) {
+    const error = await run(Effect.flip(openHistoryFile(file, { create: false, write })));
+    assert.equal(error.reason, 'incompatible');
+    assert.equal(error.diagnostic.format, 'unsupported-journal');
+    assert.deepEqual([identity(file), identity(target), identity(file + '-journal')], before);
+  }
 });

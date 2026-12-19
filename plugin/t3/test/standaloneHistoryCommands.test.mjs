@@ -251,3 +251,183 @@ test("a retained exchange without a consent ledger can still be erased", async (
   );
   assert.equal((await readFile(file)).includes(Buffer.from(marker)), false);
 });
+
+async function paginatedHistory(t, { erased = false } = {}) {
+  const { execute, root } = await fixture(t);
+  const replica = { file: join(root, "replica.sqlite") };
+  const replay = ({ archive }) => execute({ operation: "import", archive }, replica);
+  let grant = await execute({ operation: "capture-grant" });
+  const old = await execute(capture(grant));
+  const obsolete = await execute({ operation: "export" });
+  if (erased) {
+    await execute({ operation: "erase" });
+    grant = await execute({ operation: "capture-grant" });
+  } else grant = { ...grant, cursor: old.cursor };
+  const messages = ["user", "assistant"].map((role) => ({
+    id: role,
+    role,
+    text: '"'.repeat(15_000),
+  }));
+  for (let i = 0; i < 5; i++) {
+    const saved = await execute(capture(grant, { runId: "large-" + i, messages }));
+    grant = { ...grant, cursor: saved.cursor };
+  }
+  const first = await execute({ operation: "export" });
+  const second = await execute({ operation: "export", after: first.nextAfter });
+  const final = await execute({ operation: "export", after: second.nextAfter });
+  assert.ok(first.nextAfter && second.nextAfter);
+  assert.equal(final.nextAfter, null);
+  return { execute, replica, replay, old, obsolete, first, second, final };
+}
+
+test("a continuation must still describe the exported scope and its earlier revisions", async (t) => {
+  const { execute, old, first, second } = await paginatedHistory(t);
+  await execute({ operation: "capture-grant", sessionId: "sibling" });
+  const resume = { operation: "export", after: first.nextAfter };
+  assert.deepEqual(await execute(resume), second);
+  await assert.rejects(execute({ ...resume, sessionId: "sibling" }), { reason: "stale" });
+  await execute({ operation: "redact", runId: old.runId, revision: old.revision });
+  await assert.rejects(execute(resume), { reason: "stale" });
+  await assert.rejects(execute({ operation: "export", after: second.nextAfter }), {
+    reason: "stale",
+  });
+  assert.equal((await execute({ operation: "export" })).archive.entries[0].record, null);
+});
+
+test("ordinary imports reject missing predecessors and retries never skip a page", async (t) => {
+  const { execute, replay, replica, first, second, final } = await paginatedHistory(t);
+  await assert.rejects(replay(second), { reason: "stale" });
+  assert.equal((await replay(first)).inserted, first.archive.entries.length);
+  await assert.rejects(replay(final), { reason: "stale" });
+  assert.equal((await replay(second)).inserted, second.archive.entries.length);
+  assert.equal((await replay(first)).unchanged, first.archive.entries.length);
+  assert.equal((await replay(final)).inserted, final.archive.entries.length);
+  assert.equal((await replay(final)).unchanged, final.archive.entries.length);
+  assert.deepEqual(await execute({ operation: "export" }, replica), first);
+});
+
+test("an interrupted erased-scope rebuild blocks unseen live rows between pages and verifies the exact tail", async (t) => {
+  const { execute, replay, replica, obsolete, first, second, final } = await paginatedHistory(t, {
+    erased: true,
+  });
+  await execute({ operation: "capture-grant" }, replica);
+  await execute(
+    capture(await execute({ operation: "capture-status" }, replica), { runId: "unseen" }),
+    replica,
+  );
+  const delayed = await execute({ operation: "export" }, replica);
+  // A different file holds the pre-erasure archive to be replayed during the rebuild.
+  const rebuilding = { file: replica.file + ".rebuild" };
+  const load = ({ archive }) => execute({ operation: "import", archive }, rebuilding);
+  assert.equal((await load(first)).inserted, first.archive.entries.length);
+  assert.equal((await load(delayed)).suppressed, 1);
+  assert.equal((await load(obsolete)).suppressed, 1);
+  await assert.rejects(load(final), { reason: "stale" });
+  const mixed = { ...second.archive, entries: delayed.archive.entries };
+  await assert.rejects(load({ archive: mixed }), { reason: "stale" });
+  assert.equal((await load(first)).unchanged, first.archive.entries.length);
+  assert.equal((await load(second)).inserted, second.archive.entries.length);
+  const stripped = { ...final.archive };
+  delete stripped.scopeErased;
+  await assert.rejects(load({ archive: stripped }), { reason: "stale" });
+  assert.equal((await load(final)).inserted, final.archive.entries.length);
+  assert.equal((await load(delayed)).suppressed, 1);
+  assert.deepEqual(await execute({ operation: "export" }, rebuilding), first);
+  await replay(first);
+  await execute({ operation: "erase" }, replica);
+  await execute({ operation: "capture-grant" }, replica);
+  assert.equal((await replay(second)).suppressed, second.archive.entries.length);
+  assert.equal((await replay(final)).suppressed, final.archive.entries.length);
+  assert.ok(
+    (await execute({ operation: "export" }, replica)).archive.entries.every(
+      (row) => row.record === null,
+    ),
+  );
+});
+
+test("erasing a decision-only file also protects that scope from its first delayed import", async (t) => {
+  const { execute, root } = await fixture(t);
+  await execute(capture(await execute({ operation: "capture-grant" })));
+  const { archive } = await execute({ operation: "export" });
+  const replica = { file: join(root, "decisions.sqlite") };
+  await writeFile(replica.file, "", { mode: 0o600 });
+  const db = new DatabaseSync(replica.file);
+  try {
+    db.exec(
+      "CREATE TABLE tracedecay_decisions (project TEXT, revision INTEGER, path TEXT, record TEXT)",
+    );
+  } finally {
+    db.close();
+  }
+  assert.deepEqual(await execute({ operation: "erase" }, replica), { erased: 0 });
+  assert.equal((await execute({ operation: "import", archive }, replica)).suppressed, 1);
+  assert.deepEqual((await execute({ operation: "export" }, replica)).archive.entries, []);
+});
+
+test("row-bounded pages carry tombstones and gaps, and reject an edited continuation", async (t) => {
+  const { execute, root } = await fixture(t);
+  const { consentRevision } = await execute({ operation: "capture-grant" });
+  for (let cursor = 0; cursor < 257; cursor++) {
+    await execute({
+      operation: "capture-gap",
+      runId: "missing-" + cursor,
+      revision: null,
+      consentRevision,
+      cursor,
+      gap: "source-withheld",
+    });
+  }
+  assert.equal((await execute({ operation: "erase" })).erased, 257);
+  const fresh = await execute({ operation: "capture-grant" });
+  const saved = await execute(capture(fresh, { runId: "current" }));
+  const first = await execute({ operation: "export" });
+  assert.equal(first.archive.entries.length, 256);
+  assert.ok(first.archive.entries.every((row) => row.record === null));
+  assert.equal(first.archive.scopeErased, true);
+  const resume = (after) => execute({ operation: "export", after });
+  await assert.rejects(resume(first.nextAfter.sequence), { reason: "invalid-input" });
+  await assert.rejects(resume({ ...first.nextAfter, sequence: first.nextAfter.sequence - 1 }), {
+    reason: "stale",
+  });
+  await assert.rejects(resume({ ...first.nextAfter, previousPage: "a".repeat(64) }), {
+    reason: "stale",
+  });
+  const last = await resume(first.nextAfter);
+  assert.equal(last.nextAfter, null);
+  assert.deepEqual(
+    last.archive.entries.map((row) => row.runId),
+    ["missing-256", saved.runId],
+  );
+  const replica = { file: join(root, "rebuilt.sqlite") };
+  const load = (archive) => execute({ operation: "import", archive }, replica);
+  assert.equal((await load(first.archive)).inserted, 256);
+  await assert.rejects(load({ ...last.archive, entries: last.archive.entries.slice(1) }), {
+    reason: "stale",
+  });
+  assert.equal((await load(last.archive)).inserted, 2);
+  assert.deepEqual(
+    (await execute({ operation: "plan", runId: saved.runId }, replica)).sources,
+    saved.sources,
+  );
+  await assert.rejects(execute({ operation: "plan", runId: "missing-256" }, replica), {
+    reason: "stale",
+  });
+});
+
+test("a cursor cannot skip records in a second file whose SQLite sequence differs", async (t) => {
+  const { execute, replica, replay, first, second, final } = await paginatedHistory(t);
+  const sibling = { sessionId: "sibling" };
+  const grant = await execute({ operation: "capture-grant", ...sibling }, replica);
+  await execute(capture(grant, sibling), replica);
+  for (const page of [first, second, final]) await replay(page);
+  const local = await execute({ operation: "export" }, replica);
+  assert.deepEqual(local.archive, first.archive);
+  assert.notEqual(local.nextAfter.sequence, first.nextAfter.sequence);
+  await assert.rejects(execute({ operation: "export", after: first.nextAfter }, replica), {
+    reason: "stale",
+  });
+  assert.deepEqual(
+    (await execute({ operation: "export", after: local.nextAfter }, replica)).archive,
+    second.archive,
+  );
+});

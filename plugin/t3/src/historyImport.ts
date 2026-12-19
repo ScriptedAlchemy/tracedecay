@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { decodeHistoryBody, historyArchive } from './historyArchive.ts';
-import { historySql as sql } from './historyFile.ts';
-import { ConversationError, conversationSession, hash } from './lcm/standaloneConversation.ts';
+import { decodeHistoryBody, historyArchive, pageReceipt, remainingReceipt } from './historyArchive.ts';
+import { erasureTable, historySql as sql, importTable, scopeWasErased } from './historyFile.ts';
+import { ConversationError, conversationDigest, conversationSession, hash } from './lcm/standaloneConversation.ts';
 
 export const importRequest = Schema.Union([
   Schema.Struct({ ...conversationSession, operation: Schema.Literal('import'), archive: historyArchive }),
@@ -37,18 +37,54 @@ type Write =
   | { readonly kind: 'insert'; readonly runId: string; readonly revision: string; readonly record: string | null }
   | { readonly kind: 'tombstone'; readonly runId: string; readonly from: string };
 
+const markScopeErased = (db: DatabaseSync, scope: string) => sql(() => {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_erasures'").get())
+    db.exec(erasureTable);
+  db.prepare('INSERT INTO tracedecay_erasures(scope) VALUES (?) ON CONFLICT DO NOTHING').run(scope);
+});
+
+const checkpoint = Schema.Struct({ receipt: conversationDigest, remaining: Schema.NullOr(conversationDigest) });
+const importTableExists = (db: DatabaseSync) =>
+  db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_history_imports'").get();
+
+const readCheckpoint = (db: DatabaseSync, scope: string) => sql(() => {
+  if (!importTableExists(db)) return null;
+  const row = db.prepare('SELECT receipt, remaining FROM tracedecay_history_imports WHERE scope=?').get(scope);
+  if (!row) return null;
+  if (!Schema.is(checkpoint)(row)) throw fail('invalid-record');
+  return row;
+});
+
+const saveCheckpoint = (db: DatabaseSync, scope: string, receipt: string, remaining?: string) => sql(() => {
+  if (!importTableExists(db)) db.exec(importTable);
+  db.prepare(`INSERT INTO tracedecay_history_imports(scope, receipt, remaining) VALUES (?, ?, ?)
+    ON CONFLICT(scope) DO UPDATE SET receipt=excluded.receipt, remaining=excluded.remaining`)
+    .run(scope, receipt, remaining ?? null);
+});
+
 const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
   db: DatabaseSync, scope: string, input: Extract<ImportRequest, { operation: 'import' }>,
 ) {
   if (input.archive.scope !== scope) return yield* fail('denied');
   const counts = { inserted: 0, tombstoned: 0, unchanged: 0, suppressed: 0 };
   const writes: Write[] = [];
+  const { archive } = input;
+  const erased = yield* scopeWasErased(db, scope);
+  const prior = yield* readCheckpoint(db, scope);
+  // A fresh grant never reopens archive replay. Only the exact remaining
+  // revisions committed by the first page can finish an erased-scope rebuild.
+  if (!erased && prior?.remaining) return yield* fail('invalid-record');
+  const follows = archive.previousPage !== undefined && archive.previousPage === prior?.receipt;
+  const resume = follows && archive.scopeErased && prior?.remaining && remainingReceipt(archive) === prior.remaining;
+  const suppress = erased && !resume;
   // Validate every entry against current rows before the first write.
   for (const { runId, revision, record } of input.archive.entries) {
     const incoming = record === null ? null
       : JSON.stringify(yield* liveBody(scope, runId, revision, record, 'invalid-input'));
     const local = yield* readRow(db, scope, runId);
-    if (!local) {
+    if (!local && suppress && incoming !== null) {
+      counts.suppressed++;
+    } else if (!local) {
       writes.push({ kind: 'insert', runId, revision, record: incoming });
       counts.inserted++;
     } else if (local.record === null) {
@@ -62,6 +98,16 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
       counts.unchanged++;
     }
   }
+  // Retrying any already committed page is harmless and must not rewind a
+  // later checkpoint. A local erase cancels any pending continuation.
+  if (archive.previousPage) {
+    const missingPage = !erased && (!follows || archive.scopeErased);
+    const wrongTail = prior?.remaining && (archive.scopeErased || follows) && !resume;
+    if (missingPage || wrongTail) {
+      if (writes.length || (wrongTail && counts.suppressed)) return yield* fail('stale');
+      return counts;
+    }
+  }
   for (const write of writes) {
     const { changes } = yield* sql(() => write.kind === 'insert'
       ? db.prepare('INSERT INTO tracedecay_exchanges(scope, runId, revision, record) VALUES (?,?,?,?)')
@@ -70,12 +116,19 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
         .run(erasure(scope, write.runId, write.from), scope, write.runId, write.from));
     if (changes !== 1) return yield* fail('stale');
   }
+  if (archive.scopeErased && !erased) yield* markScopeErased(db, scope);
+  const advance = !erased && (writes.length > 0 || archive.scopeErased || !prior || follows);
+  if (resume || advance) yield* saveCheckpoint(db, scope, pageReceipt(archive), archive.remaining);
   return counts;
 });
 
 const eraseScope = Effect.fn('TraceDecay.eraseHistoryScope')(function* (db: DatabaseSync, scope: string) {
   const exists = yield* sql(() => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_exchanges'").get());
   if (!exists) return { erased: 0 };
+  yield* markScopeErased(db, scope);
+  yield* sql(() => {
+    if (importTableExists(db)) db.prepare('DELETE FROM tracedecay_history_imports WHERE scope=?').run(scope);
+  });
   const rows = yield* sql(() => db.prepare(
     'SELECT runId, revision FROM tracedecay_exchanges WHERE scope=? AND record IS NOT NULL ORDER BY sequence',
   ).all(scope));

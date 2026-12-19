@@ -3,7 +3,7 @@ import * as Schema from 'effect/Schema';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
-import { historySql as database, openHistoryFile, requireStandaloneHistory } from './historyFile.ts';
+import { exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory } from './historyFile.ts';
 import { handleHistoryImport, importRequest } from './historyImport.ts';
 import {
   citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
@@ -73,18 +73,19 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     return version;
   };
   if (write) {
+    // Before the first commit SQLite may spill evidence pages while page one
+    // is still empty. A restarted reader cannot distinguish that file from an
+    // unsupported store. Keep this bounded initialization in the pager cache.
+    if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
+      yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
     yield* database(() => db.exec('BEGIN IMMEDIATE'));
     yield* requireStandaloneHistory(db, file);
   }
   const initial = yield* database(dataVersion);
-  if (create && !(yield* database(() =>
+  if ((create || input.operation === 'erase') && !(yield* database(() =>
     db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_exchanges'").get()))) {
     yield* ensureCaptureSchema(db);
-    yield* database(() => db.exec(`CREATE TABLE tracedecay_exchanges (
-        sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, runId TEXT NOT NULL,
-        revision TEXT NOT NULL, record TEXT, UNIQUE(scope, runId)
-      ) STRICT;
-      CREATE INDEX tracedecay_recent ON tracedecay_exchanges(scope, sequence)`));
+    yield* database(() => db.exec(`${exchangeTable}; ${recentIndex}`));
   }
 
   const result = yield* Effect.gen(function* () {
