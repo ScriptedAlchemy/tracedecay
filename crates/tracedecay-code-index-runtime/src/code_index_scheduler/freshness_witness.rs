@@ -1009,7 +1009,7 @@ pub fn read_sealed_source_bytes(
     let Some((root, relative)) = boundaries.resolve(Path::new(logical_path))? else {
         return Ok(None);
     };
-    let raw = read_source_input(open_regular_relative_nofollow(&root, &relative)?, max_bytes)?;
+    let raw = read_source_input(open_regular_relative_nofollow(root, &relative)?, max_bytes)?;
     let (sanitized, _, _) = privacy::sanitize_code_file(language, &raw)?;
     if content_digest(&sanitized) == *sealed {
         check_display_size(sanitized.len(), max_bytes)?;
