@@ -575,7 +575,7 @@ fn scanned_segments(
     skipped: &mut [ClaudeSkippedFrame],
     coverage: ClaudeFrameCoverage,
 ) -> Result<Vec<ScannedSegment>, ClaudeObservationIngestError> {
-    let (mut position, through) = match coverage {
+    let (scan_start, through) = match coverage {
         ClaudeFrameCoverage::Complete {
             start_offset,
             end_offset,
@@ -587,13 +587,16 @@ fn scanned_segments(
         } => (start_offset, covered_through),
     };
     skipped.sort_unstable_by_key(|frame| frame.offset);
-    if let Some(prefix) = skipped.first()
-        && prefix.reason == ClaudeSkippedFrameReason::RetainedPrefix
-        && prefix.offset == 0
-        && prefix.end_offset == position
-    {
-        position = 0;
-    }
+    let starts_with_retained_prefix = skipped.first().is_some_and(|prefix| {
+        prefix.reason == ClaudeSkippedFrameReason::RetainedPrefix
+            && prefix.offset == 0
+            && prefix.end_offset == scan_start
+    });
+    let mut position = if starts_with_retained_prefix {
+        0
+    } else {
+        scan_start
+    };
     let mut segments = Vec::new();
     let (mut retained, mut excluded) = (0, 0);
     while retained < frames.len() || excluded < skipped.len() {
@@ -907,14 +910,15 @@ async fn apply_skipped_run<A: HostAdmission + ?Sized>(
             return Err(error);
         };
         let offset = actual.byte_offset();
-        if actual.generation() != context.generation
-            || actual.file_identity() != Some(context.file_identity)
-            || offset <= start
-            || offset > last.end_offset
-            || !run
+        let cursor_matches_source = actual.generation() == context.generation
+            && actual.file_identity() == Some(context.file_identity);
+        let can_resume_at_cursor = cursor_matches_source
+            && offset > start
+            && offset <= last.end_offset
+            && run
                 .binary_search_by_key(&offset, |frame| frame.end_offset)
-                .is_ok_and(|i| actual.resume_fingerprint() == Some(run[i].resume_fingerprint))
-        {
+                .is_ok_and(|i| actual.resume_fingerprint() == Some(run[i].resume_fingerprint));
+        if !can_resume_at_cursor {
             return Err(error);
         }
         *cursor = Some(actual);

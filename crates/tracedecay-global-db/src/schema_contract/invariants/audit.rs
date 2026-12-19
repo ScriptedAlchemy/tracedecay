@@ -24,7 +24,9 @@ const AUDIT_NAME: &str = "observation-authority";
 const AUDIT_VERSION: i64 = 3;
 pub(super) const MAX_BOUNDED_AUDIT_PASSES: i64 = 64;
 const DETAILED_AUDIT_CONCURRENCY: usize = 32;
-const PROJECTION_PAGE_ROWS: i64 = 2 * OBSERVATION_AUDIT_PAGE_ROWS;
+const OBSERVATION_READS_PER_PROJECTION_PAGE: i64 = 2;
+const PROJECTION_PAGE_ROWS: i64 =
+    OBSERVATION_READS_PER_PROJECTION_PAGE * OBSERVATION_AUDIT_PAGE_ROWS;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct AuditCheckpoint {
@@ -678,42 +680,42 @@ async fn validate_message_projection_row(
         .ownership(&message.provider, &message.message_id)
         .validate()?;
     let authority = resolved.authority(&message.provider, &message.message_id)?;
+    let observation_owns_output = authority.canonical_observation_id == observation_id;
     let other_owner;
-    let (owner_projection, owner_provenance, owner_rendering) =
-        if authority.canonical_observation_id == observation_id {
-            (projection, provenance, own_rendering)
-        } else {
-            if own_rendering == AdmittedRendering::Prior {
-                return Err(disagreement("output_digest", provenance, projection));
-            }
-            other_owner = crate::observation_projection::resolve_output_projection(
-                conn,
-                authority,
-                Some((observation_id, effect)),
-                projection,
-            )
-            .await
-            .map_err(|error| {
-                authority_violation(format!(
-                    "projection output rows disagree with deterministic output: {error}"
-                ))
-            })?;
-            let Some(owner) = resolved.provenance_row(
-                &authority.canonical_observation_id,
-                i64::from(other_owner.output_ordinal()),
-            ) else {
-                return Ok(false);
-            };
-            let output = other_owner.message();
-            let rendering = admit_provenance_row(
-                owner,
-                &other_owner,
-                resolved
-                    .projection_rows
-                    .message(&output.provider, &output.message_id),
-            )?;
-            (&other_owner, owner, rendering)
+    let (owner_projection, owner_provenance, owner_rendering) = if observation_owns_output {
+        (projection, provenance, own_rendering)
+    } else {
+        if own_rendering == AdmittedRendering::Prior {
+            return Err(disagreement("output_digest", provenance, projection));
+        }
+        other_owner = crate::observation_projection::resolve_output_projection(
+            conn,
+            authority,
+            Some((observation_id, effect)),
+            projection,
+        )
+        .await
+        .map_err(|error| {
+            authority_violation(format!(
+                "projection output rows disagree with deterministic output: {error}"
+            ))
+        })?;
+        let Some(owner) = resolved.provenance_row(
+            &authority.canonical_observation_id,
+            i64::from(other_owner.output_ordinal()),
+        ) else {
+            return Ok(false);
         };
+        let output = other_owner.message();
+        let rendering = admit_provenance_row(
+            owner,
+            &other_owner,
+            resolved
+                .projection_rows
+                .message(&output.provider, &output.message_id),
+        )?;
+        (&other_owner, owner, rendering)
+    };
     let owner_message = owner_projection.message();
     if owner_rendering == AdmittedRendering::Prior {
         // The owner's rows and digest are one prior binary's rendering. The
@@ -1427,10 +1429,10 @@ async fn audit_projection_page(
                 validate_skipped_projection_row(&observation, disposition, reason)?;
                 continue;
             }
-            let effect = if state.alias_rows == 0
+            let can_reuse_unaliased_message = state.alias_rows == 0
                 && state.disposition_rows == 0
-                && matches!(effect, ObservationProjection::Message(_))
-            {
+                && matches!(effect, ObservationProjection::Message(_));
+            let effect = if can_reuse_unaliased_message {
                 effect
             } else {
                 derive_projection_effect(conn, &observation).await?
@@ -1486,7 +1488,7 @@ async fn finish_projection_audit(
     ))
 }
 
-async fn audit_historical_changes(
+async fn audit_appends_behind_projection_cursor(
     conn: &impl crate::observation_projection::SendProjectionDerive,
     checkpoint: AuditCheckpoint,
     coverage_start: i64,
@@ -1541,20 +1543,20 @@ pub(super) async fn validate_projection_authority_suffix(
     released: &ProjectionRepairLedger,
 ) -> tracedecay_domain::errors::Result<(AuditCheckpoint, i64, i64, i64)> {
     let through = projection_checkpoint(conn).await?;
-    let start = checkpoint.coverage_start(through);
+    let start = checkpoint.resume_sequence_or_origin(through);
     let mut cursor = start;
     while cursor < through {
         cursor = audit_projection_page(conn, cursor, through, released).await?;
     }
     if start > 0 {
-        audit_historical_changes(conn, checkpoint, start, released).await?;
+        audit_appends_behind_projection_cursor(conn, checkpoint, start, released).await?;
     }
     checkpoint.projection_checkpoint = through;
     finish_projection_audit(conn, checkpoint).await
 }
 
 impl AuditCheckpoint {
-    fn coverage_start(self, through: i64) -> i64 {
+    fn resume_sequence_or_origin(self, through: i64) -> i64 {
         if self.projection_checkpoint > through {
             0
         } else {
@@ -1574,7 +1576,7 @@ pub(super) async fn validate_projection_authority_chunk(
     released: &ProjectionRepairLedger,
 ) -> tracedecay_domain::errors::Result<ProjectionPage> {
     let through = projection_checkpoint(conn).await?;
-    let start = checkpoint.coverage_start(through);
+    let start = checkpoint.resume_sequence_or_origin(through);
     checkpoint.projection_checkpoint =
         audit_projection_page(conn, start, through, released).await?;
     if checkpoint.projection_checkpoint < through {
@@ -1589,30 +1591,30 @@ pub(super) async fn validate_projection_authority_chunk(
                 )
                 .await
                 .map_err(audit_read_error)?;
-            let row = rows
+            let projection_rowid_snapshot = rows
                 .next()
                 .await
                 .map_err(audit_read_error)?
                 .ok_or_else(|| authority_violation("projection audit frontier returned no row"))?;
-            checkpoint.provenance_rowid = row.get(0).map_err(audit_read_error)?;
-            checkpoint.disposition_rowid = row.get(1).map_err(audit_read_error)?;
-            checkpoint.alias_rowid = row.get(2).map_err(audit_read_error)?;
+            checkpoint.provenance_rowid =
+                projection_rowid_snapshot.get(0).map_err(audit_read_error)?;
+            checkpoint.disposition_rowid =
+                projection_rowid_snapshot.get(1).map_err(audit_read_error)?;
+            checkpoint.alias_rowid = projection_rowid_snapshot.get(2).map_err(audit_read_error)?;
         }
         return Ok(ProjectionPage::More(checkpoint));
     }
     if start > 0 {
-        audit_historical_changes(conn, checkpoint, start, released).await?;
+        audit_appends_behind_projection_cursor(conn, checkpoint, start, released).await?;
     }
-    let (checkpoint, provenance, dispositions, aliases) = finish_projection_audit(
-        conn,
-        AuditCheckpoint {
-            provenance_rowid: 0,
-            disposition_rowid: 0,
-            alias_rowid: 0,
-            ..checkpoint
-        },
-    )
-    .await?;
+    let whole_projection = AuditCheckpoint {
+        provenance_rowid: 0,
+        disposition_rowid: 0,
+        alias_rowid: 0,
+        ..checkpoint
+    };
+    let (checkpoint, provenance, dispositions, aliases) =
+        finish_projection_audit(conn, whole_projection).await?;
     Ok(ProjectionPage::Complete(
         checkpoint,
         provenance,

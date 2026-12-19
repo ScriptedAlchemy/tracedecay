@@ -17,20 +17,20 @@ impl CodexDiscoveryPass {
         discovery: Option<(&'a CodexDiscoveryHub, &'a str)>,
     ) -> RolloutClaims<'a> {
         let mut start = 0;
-        let ledger = discovery.and_then(|(hub, consumer)| {
+        let consumer_source_ledger = discovery.and_then(|(hub, consumer)| {
             let mut state = hub.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let registered = state.consumers.get_mut(consumer)?;
             if let Some(page) = &mut registered.awaiting_ack
                 && Arc::ptr_eq(&page.pass, self)
             {
-                start = std::mem::take(&mut page.resume_at);
+                start = std::mem::take(&mut page.consumer_page_resume_hint);
             }
             Some(registered.sources.clone())
         });
         RolloutClaims {
             pass: self,
             discovery,
-            ledger,
+            consumer_source_ledger,
             start,
             next: 0,
             ready: VecDeque::new(),
@@ -41,7 +41,7 @@ impl CodexDiscoveryPass {
 pub(crate) struct RolloutClaims<'a> {
     pass: &'a Arc<CodexDiscoveryPass>,
     discovery: Option<(&'a CodexDiscoveryHub, &'a str)>,
-    ledger: Option<SourceLedger>,
+    consumer_source_ledger: Option<SourceLedger>,
     start: usize,
     next: usize,
     ready: VecDeque<(usize, TranscriptIngestResult<SourceClaim>)>,
@@ -64,7 +64,7 @@ impl<'a> RolloutClaims<'a> {
             && Arc::ptr_eq(&page.pass, self.pass)
             && self.has_more()
         {
-            page.resume_at = self.ready.front().map_or_else(
+            page.consumer_page_resume_hint = self.ready.front().map_or_else(
                 || (self.start + self.next) % self.pass.report.paths.len(),
                 |(index, _)| *index,
             );
@@ -78,7 +78,7 @@ impl<'a> RolloutClaims<'a> {
         if self.ready.is_empty() {
             let start = self.next;
             let first = self.pass.report.paths.get(start)?;
-            let Some(ledger) = self.ledger.clone() else {
+            let Some(ledger) = self.consumer_source_ledger.clone() else {
                 self.next += 1;
                 return SourceClaim::observe_file_blocking(None, first)
                     .map(|claim| claim.map(|claim| (first, claim)))

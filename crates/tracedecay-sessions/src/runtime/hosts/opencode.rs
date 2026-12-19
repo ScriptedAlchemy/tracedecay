@@ -785,7 +785,7 @@ const MESSAGE_REFERENCE_PAGE: &str = "
         ORDER BY m.rowid
         LIMIT ?3
     ),
-    prior AS MATERIALIZED (
+    session_ordinal_base AS MATERIALIZED (
         SELECT sessions.session_id,
                (SELECT COUNT(*) FROM message ordered
                 WHERE ordered.session_id = sessions.session_id
@@ -811,11 +811,11 @@ const MESSAGE_REFERENCE_PAGE: &str = "
            COALESCE(part_sums.part_bytes, 0) AS part_bytes,
            COALESCE(part_sums.max_part_bytes, 0) AS max_part_bytes,
            COALESCE(part_sums.part_count, 0) AS part_count,
-           prior.messages + ROW_NUMBER() OVER (
+           session_ordinal_base.messages + ROW_NUMBER() OVER (
                PARTITION BY page.session_id ORDER BY page.rowid
            ) - 1 AS source_order
     FROM page
-    JOIN prior ON prior.session_id = page.session_id
+    JOIN session_ordinal_base ON session_ordinal_base.session_id = page.session_id
     LEFT JOIN part_sums ON part_sums.message_id = page.id
     ORDER BY page.rowid";
 

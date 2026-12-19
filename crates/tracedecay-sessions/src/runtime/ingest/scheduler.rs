@@ -121,7 +121,7 @@ pub(super) struct ProviderPass {
     pub(super) runs: ProviderRunFold,
     claude_projected_session_ids: BTreeSet<String>,
     pub(super) attempted: usize,
-    pub(super) advance: usize,
+    pub(super) rotation_advance: usize,
 }
 
 pub(super) async fn run_provider_pass<F, Fut>(
@@ -139,7 +139,7 @@ where
     let mut claude_projected_session_ids = BTreeSet::new();
     let mut remaining = bounds.bytes_per_pass;
     let mut attempted = 0;
-    let mut first_short = None;
+    let mut first_underfunded_slot = None;
     let mut active = FuturesUnordered::new();
     let mut completed = Vec::with_capacity(plan.admitted_indices.len());
     let unit = bounds.bytes_per_unit.min(bounds.bytes_per_pass);
@@ -154,11 +154,13 @@ where
             && let Some(&index) = plan.admitted_indices.get(attempted)
         {
             let candidate = selected[index];
-            let exclusive = matches!(
+            let drains_shared_projection = matches!(
                 candidate,
                 SessionProvider::Codex | SessionProvider::Claude | SessionProvider::Cursor
-            ) || bounds.retries != 0;
-            if !active.is_empty() && (exclusive || remaining < unit) {
+            );
+            let requires_exclusive_run = drains_shared_projection || bounds.retries != 0;
+            let wait_for_active_reservations = requires_exclusive_run || remaining < unit;
+            if !active.is_empty() && wait_for_active_reservations {
                 break;
             }
             let grant = remaining.min(unit);
@@ -167,7 +169,7 @@ where
             let slot = attempted;
             active.push(async move { (slot, candidate, grant, future.await) });
             attempted += 1;
-            exclusive_active = exclusive;
+            exclusive_active = requires_exclusive_run;
         }
         let Some((slot, candidate, mut grant, mut result)) = active.next().await else {
             break;
@@ -192,7 +194,7 @@ where
                 continue;
             }
             if grant < unit && slot > 0 && outcome.deferred_units > 0 {
-                first_short.get_or_insert(slot);
+                first_underfunded_slot.get_or_insert(slot);
             }
             completed.push((slot, candidate, outcome));
             break;
@@ -209,7 +211,7 @@ where
         runs,
         claude_projected_session_ids,
         attempted,
-        advance: first_short.unwrap_or(attempted),
+        rotation_advance: first_underfunded_slot.unwrap_or(attempted),
     }
 }
 
@@ -262,7 +264,7 @@ impl ProviderPass {
         let Self {
             mut runs,
             attempted,
-            advance,
+            rotation_advance,
             ..
         } = self;
         let cancelled = cancellation.is_cancelled();
@@ -324,9 +326,10 @@ impl ProviderPass {
         }
         let mut scheduling_state_written = false;
         if let Some(previous) = frontier
-            && provider_rotation_advances(selected, advance, cancelled)
+            && provider_rotation_advances(selected, rotation_advance, cancelled)
         {
-            scheduling_state_written = write_ingest_frontier(store, key, previous, advance).await;
+            scheduling_state_written =
+                write_ingest_frontier(store, key, previous, rotation_advance).await;
             if !scheduling_state_written {
                 runs.failures
                     .push(TranscriptCatchUpFailure::pass_frontier_unavailable());

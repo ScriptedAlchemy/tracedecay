@@ -233,7 +233,7 @@ enum CodexDiscoveryConsumerMode {
 
 #[derive(Clone)]
 struct CodexQueuedDiscoveryPass {
-    resume_at: usize,
+    consumer_page_resume_hint: usize,
     base: CodexDiscoveryFrontier,
     pass: std::sync::Arc<CodexDiscoveryPass>,
     indexed_ack: Option<(u128, Option<CodexIndexedPath>, u128)>,
@@ -662,7 +662,7 @@ impl CodexDiscoveryHub {
                                 *position = None;
                             }
                             state.awaiting_ack = Some(CodexQueuedDiscoveryPass {
-                                resume_at: 0,
+                                consumer_page_resume_hint: 0,
                                 base: frontier,
                                 pass: std::sync::Arc::clone(&pass),
                                 continues_scan: pass.report.is_truncated()
@@ -795,7 +795,7 @@ impl CodexDiscoveryHub {
                 inner.frontier = Some(pass.next_frontier);
                 let pass = std::sync::Arc::new(pass);
                 let queued = CodexQueuedDiscoveryPass {
-                    resume_at: 0,
+                    consumer_page_resume_hint: 0,
                     base,
                     pass: std::sync::Arc::clone(&pass),
                     indexed_ack: None,

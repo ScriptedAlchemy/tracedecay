@@ -565,7 +565,7 @@ async fn pass_byte_allocations_never_exceed_aggregate_cap() {
     assert_eq!(grants, vec![4, 4, 2]);
     assert_eq!(grants.iter().copied().sum::<u64>(), 10);
     assert_eq!(pass.runs.provider_units["vibe"].units_parked, 1);
-    assert_eq!(pass.advance, 3);
+    assert_eq!(pass.rotation_advance, 3);
 
     let zero = IngestPassBounds {
         bytes_per_pass: 0,
@@ -576,7 +576,7 @@ async fn pass_byte_allocations_never_exceed_aggregate_cap() {
     })
     .await;
     assert_eq!(pass.attempted, 0);
-    assert_eq!(pass.advance, 0);
+    assert_eq!(pass.rotation_advance, 0);
 }
 
 #[tokio::test]
@@ -637,10 +637,10 @@ async fn a_short_grant_cannot_starve_the_last_provider_of_a_full_sweep() {
         assert_eq!(pass.attempted, 2);
         assert!(provider_rotation_advances(
             selected.len(),
-            pass.advance,
+            pass.rotation_advance,
             cancel.is_cancelled()
         ));
-        frontier += pass.advance as u64;
+        frontier += pass.rotation_advance as u64;
     }
     assert_eq!(
         grants,
@@ -746,7 +746,7 @@ async fn cancellation_settles_in_flight_work_and_parks_the_remaining_slots() {
     assert_eq!(pass.runs.provider_units["vibe"].units_parked, 1);
     assert!(!provider_rotation_advances(
         selected.len(),
-        pass.advance,
+        pass.rotation_advance,
         cancel.is_cancelled()
     ));
 }
