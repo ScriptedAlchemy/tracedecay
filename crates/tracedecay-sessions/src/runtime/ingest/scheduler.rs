@@ -459,15 +459,21 @@ mod tests {
         TranscriptWriteBatch,
     };
 
-    use super::{default_ingest_pass_bounds, plan_provider_rotation_admission, run_provider_pass};
+    use super::{
+        PROJECT_INGEST_PROVIDER_FRONTIER_KEY, USER_INGEST_PROVIDER_FRONTIER_KEY,
+        default_ingest_pass_bounds, plan_provider_rotation_admission, read_ingest_frontier,
+        run_provider_pass,
+    };
     use crate::observation::ObservationCancellation;
     use crate::runtime::SessionProvider;
     use crate::runtime::hosts::codex;
-    use crate::runtime::ingest::failure::{ProviderRunOutcome, TranscriptCatchUpFailure};
+    use crate::runtime::ingest::failure::{
+        IngestPassCoverage, IngestPassOutcome, ProviderRunOutcome, TranscriptCatchUpFailure,
+    };
     use crate::runtime::ingest::provider::ProviderRunResult;
     use crate::runtime::source::{TranscriptDiscoveryBounds, spin_until_jsonl_change_settled};
     use crate::runtime::store_port::TranscriptIngestStore;
-    use tracedecay_domain::ObservationScopeV1;
+    use tracedecay_domain::{ObservationScopeV1, ProjectId};
 
     use super::{read_codex_discovery_frontier, write_codex_discovery_frontier};
 
@@ -475,6 +481,7 @@ mod tests {
     struct RestartableStore {
         offsets: Mutex<BTreeMap<PathBuf, ParseOffset>>,
         fail_reads: AtomicBool,
+        fail_writes: AtomicBool,
         writes: AtomicUsize,
     }
 
@@ -506,7 +513,12 @@ mod tests {
             let (cursor_path, expected, next) = batch.into_parts();
             let mut offsets = self.offsets.lock().expect("offset lock");
             let actual = *offsets.get(&cursor_path).unwrap_or(&ParseOffset::default());
-            let result = if actual == expected {
+            let result = if self.fail_writes.load(Ordering::Relaxed) {
+                Err(TranscriptStoreError::Storage {
+                    operation: "persist_transcript_batch",
+                    source: Box::new(std::io::Error::other("injected frontier write failure")),
+                })
+            } else if actual == expected {
                 offsets.insert(cursor_path, next);
                 self.writes.fetch_add(1, Ordering::Relaxed);
                 Ok(())
@@ -594,6 +606,184 @@ mod tests {
                 store.writes.load(Ordering::Relaxed),
                 usize::from(!cancelled)
             );
+        }
+    }
+
+    const ROTATION_PROVIDERS: [SessionProvider; 2] = [SessionProvider::Kimi, SessionProvider::Pi];
+
+    #[derive(Clone, Copy)]
+    enum Cancel {
+        Never,
+        BeforeCapture,
+        AfterCapture,
+    }
+
+    fn rotation_scopes() -> [(ObservationScopeV1, &'static str); 2] {
+        [
+            (
+                ObservationScopeV1::Profile,
+                USER_INGEST_PROVIDER_FRONTIER_KEY,
+            ),
+            (
+                ObservationScopeV1::Project {
+                    project_id: ProjectId::new("scheduler-rotation").expect("project id"),
+                },
+                PROJECT_INGEST_PROVIDER_FRONTIER_KEY,
+            ),
+        ]
+    }
+
+    /// One catch-up pass the way a restarted daemon runs it: the rotation is
+    /// read from the store alone, one of two providers is admitted, and the
+    /// capture consumes no bytes, so only a rotation save can claim progress.
+    async fn rotation_pass(
+        store: &RestartableStore,
+        scope: &ObservationScopeV1,
+        key: &str,
+        cancel: Cancel,
+    ) -> (IngestPassOutcome, Vec<SessionProvider>) {
+        let mut bounds = default_ingest_pass_bounds();
+        bounds.units_per_pass = 1;
+        let frontier = read_ingest_frontier(store, key)
+            .await
+            .expect("rotation is readable");
+        let plan = plan_provider_rotation_admission(ROTATION_PROVIDERS.len(), frontier, bounds);
+        let cancellation = ObservationCancellation::default();
+        if matches!(cancel, Cancel::BeforeCapture) {
+            cancellation.cancel();
+        }
+        let mut ran = Vec::new();
+        let pass = run_provider_pass(
+            &ROTATION_PROVIDERS,
+            &plan,
+            bounds,
+            &cancellation,
+            |provider, _| {
+                ran.push(provider);
+                async {
+                    ProviderRunResult::provider(ProviderRunOutcome::bounded(
+                        Default::default(),
+                        0,
+                        false,
+                    ))
+                }
+            },
+        )
+        .await;
+        if matches!(cancel, Cancel::AfterCapture) {
+            cancellation.cancel();
+        }
+        let outcome = pass
+            .finish(
+                store,
+                scope,
+                Some(frontier),
+                ROTATION_PROVIDERS.len(),
+                &plan,
+                &cancellation,
+            )
+            .await;
+        (outcome, ran)
+    }
+
+    #[tokio::test]
+    async fn a_failed_rotation_save_is_typed_claims_no_progress_and_recovers() {
+        for (scope, key) in rotation_scopes() {
+            let store = RestartableStore::default();
+            store.fail_writes.store(true, Ordering::Relaxed);
+
+            for attempt in 0..2 {
+                let (outcome, ran) = rotation_pass(&store, &scope, key, Cancel::Never).await;
+                assert_eq!(ran, [SessionProvider::Kimi], "{key} attempt {attempt}");
+                assert!(
+                    outcome
+                        .failures
+                        .contains(&TranscriptCatchUpFailure::pass_frontier_unavailable()),
+                    "{key} attempt {attempt}: {:?}",
+                    outcome.failures
+                );
+                assert!(!outcome.scheduling_state_written, "{key}");
+                assert!(!outcome.coverage_advanced, "{key}");
+                assert_eq!(
+                    outcome.coverage,
+                    IngestPassCoverage::Partial { deferred_units: 1 },
+                    "{key}"
+                );
+                assert_eq!(store.writes.load(Ordering::Relaxed), 0, "{key}");
+                assert_eq!(read_ingest_frontier(&store, key).await, Some(0), "{key}");
+            }
+
+            store.fail_writes.store(false, Ordering::Relaxed);
+            let (recovered, ran) = rotation_pass(&store, &scope, key, Cancel::Never).await;
+            assert_eq!(
+                ran,
+                [SessionProvider::Kimi],
+                "{key}: the unsaved rotation must not skip the provider after restart"
+            );
+            assert!(
+                recovered.failures.is_empty(),
+                "{key}: {:?}",
+                recovered.failures
+            );
+            assert!(recovered.scheduling_state_written, "{key}");
+            assert!(recovered.coverage_advanced, "{key}");
+            assert_eq!(read_ingest_frontier(&store, key).await, Some(1), "{key}");
+
+            let (next, ran) = rotation_pass(&store, &scope, key, Cancel::Never).await;
+            assert_eq!(ran, [SessionProvider::Pi], "{key}");
+            assert!(next.scheduling_state_written, "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_preserves_the_rotation_across_restart_in_both_scopes() {
+        for (scope, key) in rotation_scopes() {
+            for cancel in [Cancel::BeforeCapture, Cancel::AfterCapture] {
+                let store = RestartableStore::default();
+
+                let (cancelled, ran) = rotation_pass(&store, &scope, key, cancel).await;
+                assert_eq!(
+                    ran.len(),
+                    usize::from(matches!(cancel, Cancel::AfterCapture)),
+                    "{key}"
+                );
+                assert!(
+                    cancelled
+                        .failures
+                        .contains(&TranscriptCatchUpFailure::pass_cancelled()),
+                    "{key}: {:?}",
+                    cancelled.failures
+                );
+                assert!(!cancelled.coverage.is_complete(), "{key}");
+                if matches!(scope, ObservationScopeV1::Project { .. }) {
+                    assert!(
+                        matches!(cancelled.coverage, IngestPassCoverage::Backpressured { .. }),
+                        "{key}: {:?}",
+                        cancelled.coverage
+                    );
+                    assert!(
+                        cancelled
+                            .failures
+                            .contains(&TranscriptCatchUpFailure::pass_backpressured()),
+                        "{key}"
+                    );
+                }
+                assert!(!cancelled.scheduling_state_written, "{key}");
+                assert!(!cancelled.coverage_advanced, "{key}");
+                assert_eq!(store.writes.load(Ordering::Relaxed), 0, "{key}");
+                assert_eq!(read_ingest_frontier(&store, key).await, Some(0), "{key}");
+
+                let (recovered, ran) = rotation_pass(&store, &scope, key, Cancel::Never).await;
+                assert_eq!(ran, [SessionProvider::Kimi], "{key}");
+                assert!(
+                    !recovered
+                        .failures
+                        .contains(&TranscriptCatchUpFailure::pass_cancelled()),
+                    "{key}"
+                );
+                assert!(recovered.scheduling_state_written, "{key}");
+                assert_eq!(read_ingest_frontier(&store, key).await, Some(1), "{key}");
+            }
         }
     }
 
