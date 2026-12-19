@@ -145,9 +145,9 @@ impl CoveredCapture<'_> {
             Ok(run) => run,
             Err(error) if error.is_cancelled() => ProviderRunOutcome::skipped(),
             Err(error) => {
-                let (scope, charged_bytes) = match self.scope {
-                    ObservationScopeV1::Profile => ("user", self.max_new_bytes),
-                    ObservationScopeV1::Project { .. } => ("project", 0),
+                let scope = match self.scope {
+                    ObservationScopeV1::Profile => "user",
+                    ObservationScopeV1::Project { .. } => "project",
                 };
                 let id = provider.id();
                 let mut run = ProviderRunOutcome::failed(
@@ -157,7 +157,7 @@ impl CoveredCapture<'_> {
                         &error,
                         format_args!("{scope} {provider:?} observation catch-up failed"),
                     ),
-                    charged_bytes,
+                    self.max_new_bytes,
                 );
                 let reason = (provider == SessionProvider::OpenCode)
                     .then_some(HostCoverageReason::DatabaseUnreadable);

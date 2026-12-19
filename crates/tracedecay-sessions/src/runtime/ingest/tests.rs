@@ -617,6 +617,78 @@ async fn retries_charge_consumed_bytes_and_preserve_the_remaining_grant() {
 }
 
 #[tokio::test]
+async fn failed_project_admission_cannot_refund_bytes_already_read() {
+    install_test_shared_jsonl_preparation_authority();
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("project");
+    let session = home.path().join(".vibe/logs/session/budget");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(
+        session.join("meta.json"),
+        serde_json::json!({
+            "session_id": "session_280d6113-53d5-460d-b519-9cf819759a28",
+            "environment": { "working_directory": root }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        session.join("messages.jsonl"),
+        "{\"role\":\"assistant\",\"content\":\"count these bytes\"}\n",
+    )
+    .unwrap();
+    let project_id = ProjectId::new("budget-test").unwrap();
+    let scope = ObservationScopeV1::Project {
+        project_id: project_id.clone(),
+    };
+    let admission = MemoryHostAdmission::default();
+    admission.fail_next_capture();
+    let cancel = ObservationCancellation::default();
+    let bounds = IngestPassBounds {
+        bytes_per_pass: TEST_INGEST_BOUNDS.bytes_per_unit,
+        ..TEST_INGEST_BOUNDS
+    };
+    let selected = [SessionProvider::Vibe, SessionProvider::Pi];
+    let plan = plan_provider_rotation_admission(selected.len(), 0, bounds);
+    let run = || {
+        with_transcript_source_profile(
+            ProfileRoot::under_home(home.path()),
+            run_provider_pass(
+                &selected,
+                &plan,
+                bounds,
+                &cancel,
+                |candidate, max_new_bytes| {
+                    ProjectProviderRun {
+                        project_root: &root,
+                        project_id: &project_id,
+                        facade: &admission,
+                        scope: &scope,
+                        candidate,
+                        max_new_bytes,
+                        cancellation: &cancel,
+                        codex_discovery: None,
+                    }
+                    .run()
+                },
+            ),
+        )
+    };
+    let failed = run().await;
+    assert_eq!(failed.runs.provider_units["vibe"].units_refused, 1);
+    assert_eq!(failed.runs.provider_units["pi"].units_parked, 1);
+    assert_eq!(failed.attempted, 1);
+    assert!(!failed.runs.coverage_advanced);
+    assert!(admission.observations().is_empty());
+
+    let recovered = run().await;
+    assert!(recovered.runs.failures.is_empty());
+    assert_eq!(recovered.attempted, 2);
+    assert_eq!(admission.observations().len(), 1);
+}
+
+#[tokio::test]
 async fn a_short_grant_cannot_starve_the_last_provider_of_a_full_sweep() {
     let bounds = IngestPassBounds {
         bytes_per_unit: 4,

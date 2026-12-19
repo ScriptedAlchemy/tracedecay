@@ -22,8 +22,7 @@ use crate::runtime::{
 
 use super::failure::{
     ProviderRunOutcome, cancelled_claude_provider_outcome, cancelled_provider_outcome,
-    classify_transcript_ingest_failure, claude_catch_up_failure, failed_observation_run,
-    warn_transcript_catch_up_failure,
+    claude_catch_up_failure, failed_observation_run, warn_transcript_catch_up_failure,
 };
 use super::provider::{CoveredCapture, ProviderRunResult};
 use super::quarantine::SourceSweep;
@@ -482,7 +481,7 @@ impl<'a> ProjectProviderRun<'a> {
                 "kiro",
                 &error,
                 "project Kiro observation catch-up failed",
-                0,
+                self.max_new_bytes,
             ),
         };
         sweep.report_into(&mut run);
@@ -552,23 +551,12 @@ impl<'a> ProjectProviderRun<'a> {
                 outcome.bytes_consumed,
                 outcome.deferred_by_byte_cap || outcome.bytes_consumed > self.max_new_bytes,
             ),
-            Err(error) => match cancelled_provider_outcome(&error) {
-                Some(cancelled) => cancelled,
-                None => {
-                    let failure = classify_transcript_ingest_failure(
-                        self.candidate.id(),
-                        "observation",
-                        &error,
-                    );
-                    tracing::warn!(
-                        provider = self.candidate.id(),
-                        reason_code = failure.reason_code,
-                        retryable = failure.retryable,
-                        "project snapshot observation catch-up failed"
-                    );
-                    ProviderRunOutcome::failed(failure, 0)
-                }
-            },
+            Err(error) => failed_observation_run(
+                self.candidate.id(),
+                &error,
+                "project snapshot observation catch-up failed",
+                self.max_new_bytes,
+            ),
         };
         sweep.report_into(&mut run);
         run
@@ -600,7 +588,7 @@ impl<'a> ProjectProviderRun<'a> {
                 "vibe",
                 &error,
                 "project Vibe observation catch-up failed",
-                0,
+                self.max_new_bytes,
             ),
         };
         sweep.report_into(&mut run);
@@ -660,7 +648,10 @@ impl<'a> ProjectProviderRun<'a> {
                         retryable = failure.retryable,
                         "project Claude observation catch-up failed"
                     );
-                    ProviderRunResult::provider(ProviderRunOutcome::failed(failure, 0))
+                    ProviderRunResult::provider(ProviderRunOutcome::failed(
+                        failure,
+                        self.max_new_bytes,
+                    ))
                 }
             }
         };
@@ -721,6 +712,7 @@ impl<'a> ProjectProviderRun<'a> {
                     sweep.report_into(&mut outcome);
                     return outcome;
                 }
+                outcome.bytes_consumed = outcome.bytes_consumed.saturating_add(remaining);
                 outcome.add_failure(warn_transcript_catch_up_failure(
                     "cursor",
                     "observation",

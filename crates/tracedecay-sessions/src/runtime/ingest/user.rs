@@ -389,7 +389,7 @@ pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
     } else {
         cursor_composer::CursorComposerSweepOutcome::default()
     };
-    let outcome = BoundedProviderOutcome::from_composer(&composer);
+    let mut outcome = BoundedProviderOutcome::from_composer(&composer);
     if cancellation.is_cancelled() {
         return Ok(outcome);
     }
@@ -411,6 +411,11 @@ pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
     {
         Ok(jsonl) => jsonl,
         Err(error) => {
+            if let Some(grant) = remaining
+                && !error.is_cancelled()
+            {
+                outcome.bytes_consumed = outcome.bytes_consumed.saturating_add(grant);
+            }
             return Err(BoundedProviderFailure { outcome, error });
         }
     };

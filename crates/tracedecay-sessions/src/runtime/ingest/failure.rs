@@ -100,8 +100,8 @@ pub(super) fn cancelled_provider_outcome(
     error.is_cancelled().then(ProviderRunOutcome::skipped)
 }
 
-/// A provider run whose observation capture failed: cancellation skips the
-/// provider, any other failure is warned once and charges `charged_bytes`.
+/// A capture error without progress cannot prove which bytes went unread.
+/// Keep its grant charged so a later provider cannot spend those bytes again.
 pub(super) fn failed_observation_run(
     provider: &'static str,
     error: &source::TranscriptIngestError,
@@ -433,6 +433,7 @@ pub(super) fn warn_transcript_catch_up_failure(
 ) -> TranscriptCatchUpFailure {
     let failure = classify_transcript_ingest_failure(provider, source, error);
     tracing::warn!(
+        provider,
         reason_code = failure.reason_code,
         retryable = failure.retryable,
         "{message}"
