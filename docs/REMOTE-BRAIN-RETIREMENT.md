@@ -82,7 +82,11 @@ Remote Brain listener over any private network.
   [`hostedStartup.test.mjs`](../plugin/t3/test/hostedStartup.test.mjs) starts,
   restarts and re-enables the installed worker with no daemon. A hook refuses
   any listen, connect or non-Git process. It also confirms that the worker
-  creates no profile or memory store.
+  creates no profile or memory store. A second test seeds populated profiles
+  (`global.db`, `user-memory.db`, `user-sessions.db`, a node `remote.db` and a
+  spooled frame) in each default location and in `TRACEDECAY_DATA_DIR`. Hosted
+  restarts, the standalone read and refused attempts to use those stores as
+  standalone history leave every byte, mode and modification time unchanged.
 - **Hosted cross-machine reads use T3.** The paired activity read replaces
   Remote Brain only for thread activity counts. It cannot drain, replay,
   transfer facts or answer exact shared-history queries.
