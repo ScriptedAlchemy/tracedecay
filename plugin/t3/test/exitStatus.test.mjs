@@ -5,6 +5,7 @@ import { test as nodeTest } from 'node:test';
 import * as Cause from 'effect/Cause';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Runtime from 'effect/Runtime';
 import { runCli, UsageError } from '../src/core/exitStatus.ts';
 
 // A run that never settles fails its test instead of stalling the suite.
@@ -47,6 +48,19 @@ test('a typed storage failure exits 1 with its reason as the state', async () =>
   assert.equal(await run.exit, 1);
   assert.equal(run.stdout.text(), '{"state":"conflict"}\n');
   assert.equal(run.stderr.text(), '');
+});
+
+test('Effect error exit codes stay out of the JSON response', async () => {
+  const error = Object.assign(new Error('retry later'), { reason: 'busy', [Runtime.errorExitCode]: 75 });
+  const run = cli(Effect.fail(error));
+  assert.equal(await run.exit, 75);
+  assert.equal(run.stdout.text(), '{"state":"busy"}\n');
+});
+
+test('JSON evidence cannot turn a failure into a successful exit', async () => {
+  const run = cli(Effect.fail({ reason: 'stale', changed: ['a.ts'], [Runtime.errorExitCode]: 0 }));
+  assert.equal(await run.exit, 1);
+  assert.equal(run.stdout.text(), '{"state":"stale","changed":["a.ts"]}\n');
 });
 
 test('a deadline failure exits 1 with its stage and timing, even if it also has a reason', async () => {

@@ -1,13 +1,17 @@
+import { constants } from 'node:os';
 import type { Writable } from 'node:stream';
 import * as Cause from 'effect/Cause';
 import * as Data from 'effect/Data';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
+import * as Runtime from 'effect/Runtime';
 
 // A usage error prints its message on stderr and nothing on stdout, so a caller
 // that parses stdout never mistakes a bad invocation for a result.
-export class UsageError extends Data.TaggedError('UsageError')<{ readonly message: string }> {}
+export class UsageError extends Data.TaggedError('UsageError')<{ readonly message: string }> {
+  readonly [Runtime.errorExitCode] = 2;
+}
 
 type SignalName = 'SIGINT' | 'SIGTERM';
 export type SignalSource = {
@@ -16,34 +20,38 @@ export type SignalSource = {
 };
 export type CliStreams = { stdout: Writable; stderr: Writable; signals?: SignalSource };
 
-const signalCodes: Record<SignalName, number> = { SIGINT: 130, SIGTERM: 143 };
-const internalError = 70;
+const EX_SOFTWARE = 70; // sysexits(3), internal software error
 
 type Outcome = { code: number; stdout?: unknown; stderr?: string };
 
-const cancelled = (signal: SignalName): Outcome => ({ code: signalCodes[signal], stdout: { state: 'cancelled' } });
+const cancelled = (signal: SignalName): Outcome => ({
+  code: 128 + constants.signals[signal],
+  stdout: { state: 'cancelled' },
+});
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined;
 
 function failure(error: unknown, cause: Cause.Cause<unknown>): Outcome {
-  if (error instanceof UsageError) return { code: 2, stderr: `${error.message}\n` };
+  // The marker is a string key. A JSON result must never control the process status.
+  const code = Runtime.getErrorExitCode(error instanceof Error ? error : undefined);
+  if (error instanceof UsageError) return { code, stderr: `${error.message}\n` };
   const fields = record(error);
   if (fields?._tag === 'DeadlineExceeded') {
     const { stage, budgetMs, elapsedMs } = fields;
-    return { code: 1, stdout: { state: 'deadline-exceeded', stage, budgetMs, elapsedMs } };
+    return { code, stdout: { state: 'deadline-exceeded', stage, budgetMs, elapsedMs } };
   }
   // A typed failure keeps its evidence fields (for example a checkout
   // diagnostic or the changed citations of a stale answer) beside its state.
   if (typeof fields?.reason === 'string') {
-    const { _tag, reason, ...evidence } = fields;
-    return { code: 1, stdout: { state: reason, ...evidence } };
+    const { _tag, reason, [Runtime.errorExitCode]: _code, ...evidence } = fields;
+    return { code, stdout: { state: reason, ...evidence } };
   }
   return defect(cause);
 }
 
 function defect(cause: Cause.Cause<unknown>): Outcome {
-  return { code: internalError, stdout: { state: 'internal-error' }, stderr: `${Cause.pretty(cause)}\n` };
+  return { code: EX_SOFTWARE, stdout: { state: 'internal-error' }, stderr: `${Cause.pretty(cause)}\n` };
 }
 
 // A received signal wins over whatever the interrupted program reports, so a
