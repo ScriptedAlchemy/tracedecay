@@ -12,11 +12,13 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracedecay_daemon_service::shutdown::DaemonLifecycle;
 use tracedecay_domain::errors::{Result, TraceDecayError};
+use tracedecay_global_db::ProjectStoreContext;
 use tracedecay_hooks::{
     HookDeliveryReceiptSpoolV1, HookSpoolV1, hook_delivery_receipt_spool_root, hook_v2_spool_root,
 };
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_runtime_core::native_runtime::NativeTask;
+use tracedecay_runtime_core::storage::ProjectStorageStatus;
 
 use super::spool_watch::{SpooledProject, consumer_attached, install_opener, watch_project};
 use crate::daemon::branch_admin::StoreAdministration;
@@ -126,7 +128,7 @@ fn spawn_spool_opener(
     // the project.
     let opener = NativeTask::spawn(async move {
         let work = async {
-            match registered_projects(&store_administration, &profile).await {
+            match stores_to_watch(&store_administration, &profile).await {
                 Ok(projects) => {
                     for project in projects {
                         watch_project(&project, None);
@@ -163,12 +165,12 @@ fn spawn_spool_opener(
         .ok()
 }
 
-async fn registered_projects(
+async fn stores_to_watch(
     store_administration: &StoreAdministration,
     profile: &ProfileRoot,
 ) -> Result<Vec<SpooledProject>> {
     let registry = store_administration.registered_profile_database().await?;
-    let mut roots = Vec::new();
+    let mut contexts = Vec::new();
     let mut after = None::<String>;
     loop {
         let page = registry
@@ -179,9 +181,10 @@ async fn registered_projects(
         };
         after = Some(last.project_id.clone());
         let full_page = page.len() == REGISTRY_PAGE;
-        roots.extend(
-            page.into_iter()
-                .map(|record| PathBuf::from(record.canonical_root)),
+        contexts.extend(
+            registry
+                .project_registry_contexts_for_projects(&page)
+                .await?,
         );
         if !full_page {
             break;
@@ -189,33 +192,34 @@ async fn registered_projects(
     }
     let profile_root = profile.data_dir().to_path_buf();
     tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
-        roots
-            .into_iter()
-            .filter_map(|project_root| {
-                match tracedecay_runtime_core::storage::resolve_persisted_layout(
-                    &project_root,
-                    &profile_root,
-                ) {
-                    Ok(Some(layout)) => Some(SpooledProject {
-                        project_root,
-                        data_root: layout.data_root,
-                    }),
-                    Ok(None) => None,
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            project = %project_root.display(),
-                            "registered project layout could not be resolved for its hook spool"
-                        );
-                        None
+        let mut projects = Vec::new();
+        for context in contexts {
+            let project_root = PathBuf::from(context.project.canonical_root);
+            for ProjectStoreContext { store, .. } in context.stores {
+                match store.classify_storage(&project_root, &profile_root) {
+                    Some(location)
+                        if location.status != ProjectStorageStatus::Stale
+                            || has_spooled_records(&location.data_root) =>
+                    {
+                        projects.push(SpooledProject {
+                            project_root: project_root.clone(),
+                            data_root: location.data_root,
+                        });
                     }
+                    Some(_) => {}
+                    None => tracing::warn!(
+                        store = %store.store_id,
+                        project = %project_root.display(),
+                        "registered store has no profile-sharded location; its hook spool is not watched"
+                    ),
                 }
-            })
-            .collect()
+            }
+        }
+        projects
     })
     .await
     .map_err(|error| TraceDecayError::Config {
-        message: format!("registered project layout resolution failed: {error}"),
+        message: format!("registered store location resolution failed: {error}"),
     })
 }
 
@@ -266,5 +270,116 @@ async fn open_for_spooled_hooks(
             )
             .await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use tracedecay_global_db::StoreInstanceUpsert;
+    use tracedecay_hooks::HOOK_SPOOL_RECORDS_FILE;
+    use tracedecay_runtime_core::config::DB_FILENAME;
+    use tracedecay_runtime_core::storage::{
+        profile_sharded_data_root, write_repository_identity_marker,
+    };
+    use tracedecay_runtime_core::worktree::git_common_dir;
+
+    use super::*;
+    use crate::daemon::tests::test_store_administration_for_profile;
+    use crate::test_support::git::git;
+
+    fn store(project_id: &str, store_relpath: &str) -> StoreInstanceUpsert {
+        StoreInstanceUpsert {
+            store_id: format!("store:{project_id}"),
+            project_id: project_id.to_owned(),
+            store_kind: "code_project".to_owned(),
+            storage_mode: "profile_sharded".to_owned(),
+            store_relpath: store_relpath.to_owned(),
+            manifest_relpath: None,
+            last_verified_at: None,
+            last_write_at: None,
+        }
+    }
+
+    fn materialize_graph(data_root: &Path) {
+        std::fs::create_dir_all(data_root).unwrap();
+        std::fs::write(data_root.join(DB_FILENAME), b"graph").unwrap();
+    }
+
+    #[tokio::test]
+    async fn registered_stores_are_watched_where_the_registry_places_them() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let profile_root = root.join("profile");
+        let administration = test_store_administration_for_profile(&profile_root);
+        let registry = administration.registered_profile_database().await.unwrap();
+
+        let repository = root.join("repository");
+        let relocated = root.join("relocated");
+        let vanished = root.join("vanished");
+        let spooled = root.join("spooled");
+        for checkout in [&repository, &relocated, &vanished, &spooled] {
+            std::fs::create_dir_all(checkout).unwrap();
+        }
+        git(&repository, &["init", "--quiet"]);
+        for (project_id, checkout, store_relpath) in [
+            ("proj_registered", &repository, "projects/proj_registered"),
+            (
+                "proj_relocated",
+                &relocated,
+                "projects/proj_relocated_store",
+            ),
+            ("proj_vanished", &vanished, "projects/proj_vanished"),
+            ("proj_spooled", &spooled, "projects/proj_spooled"),
+        ] {
+            registry
+                .upsert_code_project(
+                    project_id,
+                    checkout,
+                    git_common_dir(checkout).as_deref(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            registry
+                .upsert_store_instance(store(project_id, store_relpath))
+                .await
+                .unwrap();
+        }
+        assert!(write_repository_identity_marker(&repository, "proj_foreign").unwrap());
+        let registered_store = profile_root.join("projects/proj_registered");
+        let relocated_store = profile_root.join("projects/proj_relocated_store");
+        materialize_graph(&registered_store);
+        materialize_graph(&relocated_store);
+        let spooled_store = profile_root.join("projects/proj_spooled");
+        let spool = hook_v2_spool_root(
+            &spooled_store,
+            tracedecay_agent_hosts::hooks::NATIVE_HOOK_HOSTS[0],
+        );
+        std::fs::create_dir_all(&spool).unwrap();
+        std::fs::write(spool.join(HOOK_SPOOL_RECORDS_FILE), b"record").unwrap();
+
+        let watched = stores_to_watch(&administration, &ProfileRoot::new(&profile_root))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|project| (project.data_root, project.project_root))
+            .collect::<BTreeMap<_, _>>();
+
+        assert_eq!(
+            watched,
+            BTreeMap::from([
+                (registered_store, repository),
+                (relocated_store, relocated),
+                (spooled_store, spooled),
+            ]),
+            "a registered store is watched at its registered location when it holds a graph or spooled hooks"
+        );
+        assert!(
+            !profile_sharded_data_root(&profile_root, "proj_foreign").exists(),
+            "listing registered stores must not create a shard for the foreign marker"
+        );
     }
 }
