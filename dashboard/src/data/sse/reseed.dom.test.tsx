@@ -1,12 +1,12 @@
-/**
- * Canonical-refresh mid-flight: signals and events that arrive while
- * `invalidateQueries` is parked. The window is held open by hand so no case
- * depends on a wall clock; the SSE clock is a fake timer, one tick at a time.
- */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resolveFixture } from '../../../stories/fixtures/data.ts';
+import { DashboardEnvelopeV1Schema, ProjectsPayloadV1Schema } from '../../contracts/generated.ts';
+import { codeIndexFreshnessQueryKey } from '../query/codeIndexFreshness.ts';
+import { projectRegistryListKey } from '../query/projectRegistry.ts';
+import { UNSCOPED_CACHE_KEY } from '../scope/store.ts';
 import type { SseConnection } from './connect.ts';
 import { MAX_QUEUED_EVENTS, type SseReducerStats } from './types.ts';
 import { EventsProvider, useEventsConnection } from './useEvents.tsx';
@@ -124,6 +124,16 @@ function newClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
+function setActiveProject(client: QueryClient, projectId: string) {
+  const envelope = DashboardEnvelopeV1Schema(ProjectsPayloadV1Schema).parse(
+    resolveFixture('/api/projects'),
+  );
+  client.setQueryData([...projectRegistryListKey, UNSCOPED_CACHE_KEY], {
+    outcome: 'envelope',
+    envelope: { ...envelope, payload: { ...envelope.payload, active_project_id: projectId } },
+  });
+}
+
 function mount(client: QueryClient) {
   return render(
     <QueryClientProvider client={client}>
@@ -134,10 +144,9 @@ function mount(client: QueryClient) {
   );
 }
 
-/** Emit one tick's worth of frames and let the coalescing clock fire once. */
-async function tick(emit: () => void): Promise<void> {
+async function tick(emit?: () => void): Promise<void> {
   await act(async () => {
-    emit();
+    emit?.();
     vi.advanceTimersByTime(RENDER_TICK_MS);
   });
 }
@@ -173,7 +182,7 @@ describe('SSE canonical refresh, events during the window', () => {
 
     await openRefreshWithGap(source);
     expect(refresh.spy).toHaveBeenCalledTimes(1);
-    expect(refresh.spy).toHaveBeenCalledWith();
+    expect(refresh.spy).toHaveBeenCalledWith(undefined, { throwOnError: true });
 
     await tick(() => {
       source.emit('project_registry', frame('project_registry', 'project_registry_changed', 1));
@@ -181,7 +190,7 @@ describe('SSE canonical refresh, events during the window', () => {
     });
 
     expect(refresh.spy).toHaveBeenCalledTimes(2);
-    expect(refresh.spy).toHaveBeenLastCalledWith({ queryKey: ['projects'] });
+    expect(refresh.spy).toHaveBeenLastCalledWith({ queryKey: ['projects'] }, { throwOnError: true });
   });
 });
 
@@ -204,7 +213,7 @@ describe('SSE canonical refresh, signals during the window', () => {
     // and one follow-up runs.
     await settleRefreshes(() => refresh.resolveAll());
     expect(refresh.spy).toHaveBeenCalledTimes(2);
-    expect(refresh.spy).toHaveBeenLastCalledWith();
+    expect(refresh.spy).toHaveBeenLastCalledWith(undefined, { throwOnError: true });
 
     // One follow-up, not a storm: contiguous traffic keeps the clock ticking
     // through the follow-up's own window without adding a third refresh, and
@@ -224,6 +233,68 @@ describe('SSE canonical refresh, signals during the window', () => {
     }
     expect(refresh.spy).toHaveBeenCalledTimes(2);
     expect(reducerStats().canonicalRefreshOutstanding).toBe(false);
+  });
+
+  it('serves epoch 2 on the same connection after the active project changes', async () => {
+    const client = newClient();
+    setActiveProject(client, 'project.beta');
+    const refresh = controlledInvalidation(client);
+    mount(client);
+    const source = FakeEventSource.instances[0]!;
+    const originalConnection = connection;
+
+    await tick(() => source.emit('control', frame('dashboard_activity', 'resume_gap', 1)));
+    expect(reducerStats().reseed).toEqual({ phase: 'in_flight', epoch: 1 });
+
+    await act(async () => {
+      source.emit('control', frame('dashboard_activity', 'resume_gap', 2));
+      setActiveProject(client, 'project.alpha');
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(connection).toBe(originalConnection);
+    await tick();
+    expect(reducerStats()).toMatchObject({
+      canonicalEpoch: 2,
+      reseed: { phase: 'in_flight', epoch: 1 },
+    });
+    expect(refresh.spy).toHaveBeenCalledTimes(1);
+
+    await settleRefreshes(() => refresh.resolveAll());
+    expect(reducerStats().reseed).toEqual({ phase: 'in_flight', epoch: 2 });
+    expect(refresh.spy).toHaveBeenCalledTimes(2);
+    await settleRefreshes(() => refresh.resolveAll());
+    expect(reducerStats()).toMatchObject({
+      supersededEpoch: 2,
+      reseed: { phase: 'committed', epoch: 2 },
+    });
+
+    await tick(() => {
+      source.emit('code_index_activity', frame('code_index_activity', 'code_index_activity', 1));
+    });
+    expect(refresh.spy).toHaveBeenCalledTimes(4);
+    expect(refresh.spy).toHaveBeenLastCalledWith(
+      { queryKey: codeIndexFreshnessQueryKey({ kind: 'all' }) },
+      { throwOnError: true },
+    );
+  });
+
+  it('does not start an outstanding follow-up after the connection unmounts', async () => {
+    const client = newClient();
+    const refresh = controlledInvalidation(client);
+    const { unmount } = mount(client);
+    const source = FakeEventSource.instances[0]!;
+
+    await tick(() => source.emit('control', frame('dashboard_activity', 'resume_gap', 1)));
+    await tick(() => source.emit('control', frame('dashboard_activity', 'resume_gap', 2)));
+    expect(reducerStats()).toMatchObject({
+      canonicalEpoch: 2,
+      reseed: { phase: 'in_flight', epoch: 1 },
+    });
+    unmount();
+
+    await settleRefreshes(() => refresh.resolveAll());
+    expect(source.readyState).toBe(FakeEventSource.CLOSED);
+    expect(refresh.spy).toHaveBeenCalledTimes(1);
   });
 
   it('does not forgive an overflow raised mid-refresh', async () => {
@@ -258,6 +329,43 @@ describe('SSE canonical refresh, signals during the window', () => {
 });
 
 describe('SSE canonical refresh, failure is not success', () => {
+  it('retains stale data and leaves the epoch unsuperseded when an active query errors', async () => {
+    const client = newClient();
+    const queryKey = ['dashboard-reading'];
+    client.setQueryData(queryKey, 'old data');
+    const observer = new QueryObserver(client, {
+      queryKey,
+      staleTime: Infinity,
+      queryFn: async () => {
+        throw new Error('refetch failed');
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      mount(client);
+      const source = FakeEventSource.instances[0]!;
+      await tick(() => {
+        for (let revision = 1; revision <= MAX_QUEUED_EVENTS + 1; revision += 1) {
+          source.emit('code_index_activity', frame('code_index_activity', NEUTRAL_FAMILY, revision));
+        }
+      });
+
+      expect(client.getQueryState(queryKey)).toMatchObject({
+        status: 'error',
+        data: 'old data',
+        isInvalidated: true,
+      });
+      expect(reducerStats()).toMatchObject({
+        stale: true,
+        canonicalEpoch: 1,
+        supersededEpoch: 0,
+        reseed: { phase: 'failed', epoch: 1, reason: 'refetch failed' },
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('retains stale, the typed failure, and the watermarks when it rejects', async () => {
     const client = newClient();
     const refresh = controlledInvalidation(client);
@@ -296,26 +404,33 @@ describe('SSE canonical refresh, failure is not success', () => {
       source.emit('code_index_activity', frame('code_index_activity', NEUTRAL_FAMILY, 1, RECONNECTED_RUN_ID));
     });
     expect(refresh.spy).toHaveBeenCalledTimes(2);
-    expect(refresh.spy).toHaveBeenLastCalledWith();
+    expect(refresh.spy).toHaveBeenLastCalledWith(undefined, { throwOnError: true });
   });
 
-  it('escalates a rejected targeted invalidation to the canonical path', async () => {
+  it('escalates a failed targeted refetch to the canonical path', async () => {
     const client = newClient();
-    const refresh = controlledInvalidation(client);
-    mount(client);
-    const source = FakeEventSource.instances[0]!;
+    const queryKey = ['storage', 'telemetry'];
+    client.setQueryData(queryKey, 'old data');
+    const queryFn = vi.fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error('targeted refetch failed'))
+      .mockResolvedValueOnce('current data');
+    const observer = new QueryObserver(client, { queryKey, queryFn, staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      mount(client);
+      const source = FakeEventSource.instances[0]!;
+      await tick(() => {
+        source.emit('storage_telemetry', frame('storage_telemetry', 'storage_telemetry_invalidated', 1));
+      });
 
-    await tick(() => {
-      source.emit('project_registry', frame('project_registry', 'project_registry_changed', 1));
-    });
-    expect(refresh.spy).toHaveBeenCalledTimes(1);
-    expect(refresh.spy).toHaveBeenCalledWith({ queryKey: ['projects'] });
-
-    // The targeted refresh failed, so that slice is not fresh. Escalating keeps
-    // the rejection observed instead of orphaning it.
-    await settleRefreshes(() => refresh.rejectAll(new Error('offline')));
-    expect(refresh.spy).toHaveBeenCalledTimes(2);
-    expect(refresh.spy).toHaveBeenLastCalledWith();
-    expect(reducerStats().refetchReason).toBe('invalidation_failed');
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(client.getQueryData(queryKey)).toBe('current data');
+      expect(reducerStats()).toMatchObject({
+        supersededEpoch: 1,
+        reseed: { phase: 'committed', epoch: 1 },
+      });
+    } finally {
+      unsubscribe();
+    }
   });
 });

@@ -257,7 +257,7 @@ describe('SSE overflow, exactly one canonical invalidation', () => {
     });
     // No query key: the canonical whole-projection reseed, issued once.
     expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(invalidate).toHaveBeenCalledWith();
+    expect(invalidate).toHaveBeenCalledWith(undefined, { throwOnError: true });
 
     // The stream does not stop while that refetch is in flight.
     for (let revision = 6_000; revision < 6_010; revision += 1) {
@@ -278,7 +278,7 @@ describe('SSE overflow, exactly one canonical invalidation', () => {
       vi.advanceTimersByTime(RENDER_TICK_MS);
     });
     expect(invalidate).toHaveBeenCalledTimes(2);
-    expect(invalidate).toHaveBeenLastCalledWith({ queryKey: ['projects'] });
+    expect(invalidate).toHaveBeenLastCalledWith({ queryKey: ['projects'] }, { throwOnError: true });
     invalidate.mockRestore();
   });
 });
