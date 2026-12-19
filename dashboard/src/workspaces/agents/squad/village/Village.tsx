@@ -263,10 +263,12 @@ export function Village({
   });
   const [paused, pause] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [links, toggleLinks] = useState(false);
-  const [loaded, setLoaded] = useState<Scene | null>(null);
+  const [mounted, setMounted] = useState<{ scope: string | undefined; scene: Scene }>();
+  const loaded = mounted && mounted.scope === scope ? mounted.scene : null;
   const ready = loaded !== null;
   const onFoot = !overview && !stale && live;
-  const walking = onFoot && ready;
+  // A parked page canvas can supply an anonymous departure position when adopted.
+  const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate;
   useEffect(() => {
     if (stale) { setOuting(null); setOverview(true); }
   }, [stale]);
@@ -294,11 +296,11 @@ export function Village({
     }
   }, [actorsAvailable, currentActor, outing, people.length, streetActor, streetScope]);
   useLayoutEffect(() => {
-    if (!walking && returnToWalk.current) {
+    if (!onFoot && returnToWalk.current) {
       returnToWalk.current = false;
       walkButton.current?.focus({ preventScroll: true });
     }
-  }, [walking]);
+  }, [onFoot]);
   function leaveStreet() {
     returnToWalk.current = true;
     setOverview(true);
@@ -537,6 +539,7 @@ export function Village({
     travelStreet.current = walk;
     unavailable.current = onUnavailable;
   });
+  const unavailableGraphics = useCallback(() => unavailable.current(), []);
   useLayoutEffect(() => {
     if (!loaded || !ready) return;
     loaded.update(
@@ -583,27 +586,36 @@ export function Village({
     }
     media.addEventListener('change', motionChanged);
     let closed = false;
+    let construction: ReturnType<typeof setTimeout> | undefined;
     function fallback() {
       if (!closed) unavailable.current();
     }
     canvas.addEventListener('webglcontextlost', fallback);
-    async function mount() {
-      const { mountWorld } = await import('./world.ts');
+    void import('./world.ts').then(({ mountWorld }) => {
       if (closed) return;
-      graphics.current = mountWorld(
-        canvas,
-        show,
-        (id) => select.current(id),
-        (id) => travel.current(id),
-        (index, fit) => travelStreet.current(index, fit),
-        squadHash(scope ?? 'Bramblewick'),
-        bridge,
-      );
-      setLoaded(graphics.current);
-    }
-    void mount().catch(fallback);
+      // Leave the first controls commit and pending browser input ahead of WebGL setup.
+      construction = setTimeout(() => {
+        if (closed || !canvas.isConnected) return;
+        try {
+          const scene = mountWorld(
+            canvas,
+            show,
+            (id) => select.current(id),
+            (id) => travel.current(id),
+            (index, fit) => travelStreet.current(index, fit),
+            squadHash(scope ?? 'Bramblewick'),
+            bridge,
+          );
+          graphics.current = scene;
+          setMounted({ scope, scene });
+        } catch {
+          fallback();
+        }
+      }, 0);
+    }, fallback);
     return () => {
       closed = true;
+      clearTimeout(construction);
       media.removeEventListener('change', motionChanged);
       canvas.removeEventListener('webglcontextlost', fallback);
       graphics.current?.close();
@@ -630,6 +642,12 @@ export function Village({
     setVisiting(null);
     graphics.current?.reset();
   }
+  const openingStreet = onFoot && <>
+    <div className="td-town-dock">
+      <nav aria-label="Village controls">{controls}{projectTravel?.picker}</nav>
+    </div>
+    <button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>
+  </>;
   return (
     <>
       <div
@@ -640,14 +658,14 @@ export function Village({
         onKeyDown={(e) => {
           if (!onFoot && (e.key === 'm' || e.key === 'M') && !e.altKey && !e.ctrlKey && !e.metaKey &&
               !e.nativeEvent.isComposing && !(e.target as Element).closest('input, textarea, select, [contenteditable]') &&
-              live && ready && !stale && !replay && !drawerOpen) {
+              live && !stale && !replay && !drawerOpen) {
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) enterStreet();
             return;
           }
           if (e.key !== 'Escape') return;
-          if (walking) leaveStreet();
+          if (onFoot) leaveStreet();
           else if (exploring) closeExplore();
           else {
             if (captionHeading.current?.parentElement?.contains(e.target as Node)) resetButton.current?.focus();
@@ -723,10 +741,11 @@ export function Village({
           onWheel={() => navigation.current++}
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
-          {loaded && <Suspense fallback={onFoot && <button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
+          {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
+            {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
+            <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               ownerId={outing ? outing.owner : streetOwner()?.actor.id}
-              outing={outing} returnGate={outing?.gate} overview={!walking}
+              outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} visiting={spot?.item.id} replay={!!replay}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
@@ -742,7 +761,6 @@ export function Village({
               visitBoat={id => { leaveStreet(); visit(id); }} inspect={inspect}
               requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
-          {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
           {!onFoot && <>
           {!ready && (
             <span className="td-town-loading" role="status">
@@ -779,7 +797,7 @@ export function Village({
             </span>}
           </div>
           <div className="td-town-tools">
-            {!replay && live && ready && !stale && <button type="button" ref={walkButton}
+            {!replay && live && !stale && <button type="button" ref={walkButton}
               onClick={() => enterStreet()} aria-label="Walk Bramblewick" title="Walk (M)" aria-keyshortcuts="M">Walk</button>}
             {!replay && (
               <button
@@ -904,7 +922,7 @@ export function Village({
           )}
           </>}
         </div>
-        {!walking && <>
+        {!onFoot && <>
         {!replay && exploring && !drawerOpen && (
           <section id={exploreId} className="td-town-explore" aria-label="Explore">
             <button type="button" onClick={closeExplore}>Close Explore</button>

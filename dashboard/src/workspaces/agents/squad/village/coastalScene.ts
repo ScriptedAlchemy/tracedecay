@@ -7,7 +7,8 @@ import { renderWorld } from './worldGraphics.ts';
 import { footShadow, lamplight } from './streetDetails.ts';
 import { addresses, coastalRoute, coastalCamera, districtOverlook, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
-import { ridges, springGarden, springSky } from './springGarden.ts';
+import { ridges, springGarden } from './springGarden.ts';
+import { coastalPaint } from './coastalPaint.ts';
 import { springHall } from './springHall.ts';
 import { springGlasshouse, springObservatory } from './springLandmarks.ts';
 import { canal, promenade, springBridge, upperSteps } from './springRiver.ts';
@@ -57,9 +58,9 @@ function landmark(parent: T.Group, key: Address, depth: number, offset = 0) {
   return parent;
 }
 
-function landscape(scene: T.Scene, seed: number) {
+function landscape(scene: T.Scene, seed: number, paving: T.Material) {
   const town = group(scene);
-  const paving = promenade(town, seed);
+  promenade(town, seed, paving);
   upperSteps(town, seed, paving);
   springBridge(town, seed);
   springGarden(town, seed);
@@ -80,7 +81,7 @@ function landscape(scene: T.Scene, seed: number) {
   buildHome(landmark(cottage, 'cottage', 1.51), 'cottage', seed, 0, false);
   lamplight(town, undefined, 1);
   batch(town, 12);
-  return { paving, flow, town };
+  return { flow, town };
 }
 
 function district(town: T.Group, front: Frontage, seed: number) {
@@ -115,7 +116,9 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
 
 // Only public geometry and the anonymous player survive an in-page scope change.
 // No project labels, readers, callbacks or survey data belong to this layer.
-function publicCoast(seed: number, singlePass: boolean) {
+function publicCoast(seed: number, singlePass: boolean, wake: () => void) {
+  const paint = coastalPaint(seed, wake);
+  const { sky, paving } = paint;
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
@@ -130,19 +133,20 @@ function publicCoast(seed: number, singlePass: boolean) {
   scene.add(light, light.target, new T.HemisphereLight(0xc2deff, 0xffc2c7, 1.54));
   const haze = new T.Fog(0xd1dfef, 19, 67);
   scene.fog = haze;
-  const sky = springSky();
   scene.background = sky;
   const water = canal(!singlePass);
   scene.add(water);
-  const { flow, paving, town } = landscape(scene, seed);
+  const { flow, town } = landscape(scene, seed, paving);
   const details = singlePass ? staticDetails(town) : undefined;
   const player = springTraveller(group(scene));
   player.actor.traverse(part => (part.castShadow = false));
   footShadow(player.actor, 1);
   return {
-    scene, camera, light, haze, sky, water, flow, paving, player, details,
+    scene, camera, light, haze, water, flow, paving, player, details,
+    get painted() { return paint.ready; },
     origin: undefined as ReturnType<typeof roadPosition> | undefined,
     dispose() {
+      paint.stop();
       water.removeFromParent();
       water.geometry.dispose();
       water.dispose();
@@ -155,11 +159,13 @@ function publicCoast(seed: number, singlePass: boolean) {
 export type PublicCoast = ReturnType<typeof publicCoast>;
 
 export function coastalScene(
-  surface: { map: ReturnType<typeof coastalMap>; renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; readonly neutralFrame: boolean; coast?: PublicCoast | undefined },
+  surface: { map: ReturnType<typeof coastalMap>; renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean;
+    readonly neutralFrame: boolean; coast?: PublicCoast | undefined; wake: () => void; waitForPaint: (ready: () => boolean) => void },
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
 ) {
   const { renderer, seed, kit, singlePass, map } = surface;
-  const coast = surface.coast ?? publicCoast(seed, singlePass);
+  const coast = surface.coast ?? publicCoast(seed, singlePass, surface.wake);
+  if (!coast.painted) surface.waitForPaint(() => coast.painted);
   const { scene, camera, light, haze, water, paving, flow } = coast;
   const town = group(scene);
   let frontage = group(town);
@@ -460,6 +466,7 @@ export function coastalScene(
     },
     // Only public scenery and the anonymous operator remain during admission.
     depart(pose: WalkPose) {
+      if (!coast.painted) return false;
       this.room();
       this.cast([]);
       player.actor.visible = true;

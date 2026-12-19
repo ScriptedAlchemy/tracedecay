@@ -82,95 +82,8 @@ export function glowPost(root: T.Group, x: number, y: number, z: number, size = 
   finishSurface(p, 'metal', mesh => [iron, brass, '#47404a', '#efb551'].includes(mesh.userData.tint));
 }
 
-function paving(seed: number) {
-  const size = 1024, rows = 20;
-  const { c, dab, finish, random: r } = paper(size, size, seed);
-  const tints = ['#dfb69c', '#efd2ae', '#c5aca4', '#ddbdac', '#bdaba7', '#e5c5a9', '#d1b5a1'];
-  const moss: [number, number][] = [];
-  const joint = (row: number, x: number) => {
-    const u = 2 * Math.PI * x / size, v = 2 * Math.PI * row / rows;
-    return row * size / rows + 11 * Math.sin(2 * u + 3 * v) + 5 * Math.sin(4 * u - 5 * v);
-  };
-  c.fillStyle = '#927663';
-  c.fillRect(0, 0, size, size);
-  for (let j = 0; j < rows; j++) {
-    const count = 15 + Math.floor(r() * 5);
-    const step = size / count, offset = -step * r();
-    const tilt = r() * 12 - 6;
-    let left = offset, base = offset + tilt;
-    for (let i = 1; i <= count; i++) {
-      const right = i === count ? offset + size : offset + (i + r() * 0.42 - 0.21) * step;
-      const foot = i === count ? right + tilt : right + r() * 12 - 6;
-      const topLeft = joint(j, left), topRight = joint(j, right);
-      const bottomLeft = joint(j + 1, base), bottomRight = joint(j + 1, foot);
-      const x = (left + right + base + foot) / 4, y = (topLeft + topRight + bottomLeft + bottomRight) / 4;
-      const tint = tints[Math.floor(r() * tints.length)]!;
-      const corners = [[left, topLeft], [right, topRight], [foot, bottomRight], [base, bottomLeft]] as const;
-      const outline = new Path2D();
-      for (let k = 0; k < 4; k++) {
-        const [cx, cy] = corners[k]!;
-        const [px, py] = corners[(k + 3) % 4]!, [nx, ny] = corners[(k + 1) % 4]!;
-        const radius = 0.09 + r() * 0.27;
-        const sx = cx + (px - cx) * radius, sy = cy + (py - cy) * radius;
-        if (k === 0) outline.moveTo(sx, sy);
-        else outline.lineTo(sx, sy);
-        const wear = r() ** 4 * 0.21;
-        outline.quadraticCurveTo(cx + (x - cx) * wear, cy + (y - cy) * wear,
-          cx + (nx - cx) * radius, cy + (ny - cy) * radius);
-      }
-      outline.closePath();
-      const flecks = Math.floor(r() * 2 ** 32);
-      if (r() < 0.29) moss.push([left, topLeft]);
-      const dx = Math.min(left, base) < 0 ? size : Math.max(right, foot) > size ? -size : 0;
-      const dy = Math.min(topLeft, topRight) < 0 ? size : Math.max(bottomLeft, bottomRight) > size ? -size : 0;
-      for (const u of dx ? [0, dx] : [0]) for (const v of dy ? [0, dy] : [0]) {
-        c.save();
-        c.translate(u, v);
-        const speck = brush(flecks);
-        const bevel = c.createLinearGradient(x - 17, y - 17, x + 17, y + 17);
-        bevel.addColorStop(0, '#ffebc3');
-        bevel.addColorStop(0.5, tint);
-        bevel.addColorStop(1, '#987467');
-        c.fillStyle = bevel;
-        c.fill(outline);
-        c.translate(x - speck(), y - speck());
-        c.scale(0.84 + speck() * 0.1, 0.81 + speck() * 0.1);
-        c.translate(-x, -y);
-        c.globalAlpha = 0.72 + speck() * 0.24;
-        c.fillStyle = tint;
-        c.fill(outline);
-        c.clip(outline);
-        for (let s = 0; s < 16; s++) {
-          const w = s < 5 ? 14 : 3;
-          dab(s % 2 ? '#fff7d84c' : '#834c4331',
-            left + speck() * (right - left), topLeft + speck() * (bottomLeft - topLeft),
-            1 + speck() * w, 0.6 + speck() * w * 0.6, speck() - 0.5);
-        }
-        c.restore();
-      }
-      left = right;
-      base = foot;
-    }
-  }
-  for (const [x, y] of moss) {
-    const spread = 5 + r() * 11;
-    for (let i = 0; i < 16; i++) {
-      const t = (r() * 2 - 1) * spread;
-      const px = (size + x + (i % 2 ? t : r() * 5 - 2)) % size;
-      const py = (size + y + (i % 2 ? r() * 4 - 2 : t)) % size;
-      dab(i < 9 ? '#68702c' : '#babc42', px, py, 0.8 + r() * 3, 0.6 + r() * 2, r() * Math.PI);
-    }
-  }
-  const map = finish(21);
-  map.wrapS = map.wrapT = T.RepeatWrapping;
-  map.anisotropy = 8;
-  map.repeat.set(5, 8);
-  return new T.MeshLambertMaterial({ map });
-}
-
-export function promenade(parent: T.Group, seed: number) {
+export function promenade(parent: T.Group, seed: number, paved: T.Material) {
   const r = brush(seed);
-  const paved = paving(seed);
   const walk = new T.PlaneGeometry(20, 32, 1, 128);
   const coords = walk.attributes.position!;
   const uv = walk.attributes.uv!;
@@ -213,7 +126,6 @@ export function promenade(parent: T.Group, seed: number) {
     }
   }
   hallStairs(parent, tint);
-  return paved;
 }
 
 const quayEnd = 6.16;
