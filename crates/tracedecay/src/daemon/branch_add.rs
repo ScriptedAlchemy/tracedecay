@@ -37,7 +37,7 @@ const PROJECT_PATH_UNAVAILABLE: &str = "project_path_unavailable";
 const BRANCH_TRACKING_FAILED: &str = "branch_tracking_failed";
 
 pub(super) struct BranchAddRequest {
-    pub(super) id: serde_json::Value,
+    pub(super) id: Option<serde_json::Value>,
     branch: std::result::Result<String, String>,
 }
 
@@ -63,7 +63,7 @@ pub(super) fn parse_branch_add_request(
         .map(str::to_string)
         .ok_or_else(|| "missing required parameter: branch".to_string());
     Some(BranchAddRequest {
-        id: request.id.clone().unwrap_or(serde_json::Value::Null),
+        id: request.id.clone(),
         branch,
     })
 }
@@ -74,20 +74,17 @@ pub(super) async fn branch_add_response(
     schedulers: Option<&CodeIndexSchedulerRegistryV1>,
     handshake: &DaemonHandshake,
     request: &BranchAddRequest,
+    id: serde_json::Value,
 ) -> JsonRpcResponse {
     let branch = match request.branch.as_deref() {
         Ok(branch) => branch,
         Err(message) => {
-            return JsonRpcResponse::error(
-                request.id.clone(),
-                ErrorCode::InvalidParams,
-                message.clone(),
-            );
+            return JsonRpcResponse::error(id, ErrorCode::InvalidParams, message.clone());
         }
     };
     let Some(schedulers) = schedulers else {
         return typed_project_route_error(
-            request.id.clone(),
+            id,
             CODE_INDEX_SCHEDULER_UNAVAILABLE,
             true,
             "code-index scheduler authority is unavailable for branch activation",
@@ -97,7 +94,7 @@ pub(super) async fn branch_add_response(
     let _ = schedulers;
     let Some(project_root) = handshake.project_path.as_deref() else {
         return typed_project_route_error(
-            request.id.clone(),
+            id,
             PROJECT_PATH_UNAVAILABLE,
             false,
             "branch add requires a project path",
@@ -111,7 +108,7 @@ pub(super) async fn branch_add_response(
         .cloned()
     else {
         return typed_project_route_error(
-            request.id.clone(),
+            id,
             CODE_INDEX_SCHEDULER_UNAVAILABLE,
             true,
             "retained branch-add graph is unavailable",
@@ -129,10 +126,8 @@ pub(super) async fn branch_add_response(
         )
         .await
         {
-            Ok(activation) => {
-                JsonRpcResponse::success(request.id.clone(), branch_add_tool_result(&activation))
-            }
-            Err(error) => typed_tracking_error(request.id.clone(), &error),
+            Ok(activation) => JsonRpcResponse::success(id, branch_add_tool_result(&activation)),
+            Err(error) => typed_tracking_error(id, &error),
         }
     }
 
@@ -140,7 +135,7 @@ pub(super) async fn branch_add_response(
     {
         let _ = (administration, graph, branch);
         typed_project_route_error(
-            request.id.clone(),
+            id,
             CODE_INDEX_SCHEDULER_UNAVAILABLE,
             true,
             "code-index scheduler authority is unavailable for branch activation",

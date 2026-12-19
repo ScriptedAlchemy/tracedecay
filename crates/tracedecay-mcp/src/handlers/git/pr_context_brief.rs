@@ -32,7 +32,7 @@ use super::context::{
 use super::pr_context_hosted::{project_hosted, selected_base};
 use super::pr_context_source::compare_source;
 use super::shell::{default_pr_base_ref, git_pr_head, git_pr_span_controlled};
-use super::{context, git_failure};
+use super::{context, git_failure, with_pr_project_identity};
 
 const DEFAULT_BRIEF_TOKENS: u32 = 4_000;
 const MAX_NAVIGATION_SEEDS: usize = 200;
@@ -81,7 +81,7 @@ where
     controls.checkpoint()?;
     let head_oid = match head_oid {
         Ok(head) => head,
-        Err(message) => return Ok(failed_git(message)),
+        Err(message) => return Ok(failed_git(ctx, &message)),
     };
     let hosted_outcome = match ctx.pr_context_delivery() {
         Some(reader) => Some(
@@ -119,7 +119,7 @@ where
     controls.checkpoint()?;
     let comparison = match comparison {
         Ok(comparison) => comparison,
-        Err(message) => return Ok(failed_git(message)),
+        Err(message) => return Ok(failed_git(ctx, &message)),
     };
 
     let cancel = CancellationToken::new();
@@ -160,7 +160,7 @@ where
     controls.checkpoint()?;
     let source = match source {
         Ok(source) => source,
-        Err(message) => return Ok(failed_git(message)),
+        Err(message) => return Ok(failed_git(ctx, &message)),
     };
     let mut source_read_receipts = source.source_read_receipts;
     let clean_at_head = source.clean_at_head;
@@ -297,11 +297,11 @@ where
     Ok(completion)
 }
 
-fn failed_git(message: String) -> GraphToolCompletionV1 {
+fn failed_git(ctx: &McpToolContext<'_>, message: &str) -> GraphToolCompletionV1 {
     graph_tool_completion(
         GraphToolResultV1::PrContext(PrContextResultV1::GitFailure(git_failure(
             GitToolOperationV1::Diff,
-            message,
+            with_pr_project_identity(ctx, message),
         ))),
         Vec::new(),
     )

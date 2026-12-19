@@ -473,12 +473,21 @@ test('the installed project page restores the resident and zoom when the source 
     assert.equal(page.url(), origin);
     assert.equal(await page.getByRole('dialog').count(), 0);
     await rename(moved, file);
-    const initial = await lead.evaluate(node => node.getBoundingClientRect().y);
+    // The camera can keep its subject centered while the visible span changes.
+    const map = page.locator('.td-town canvas[data-view="map"][data-span]');
+    const initial = Number(await map.getAttribute('data-span'));
+    assert.ok(initial > 0);
     await activate(button('Zoom in'));
-    const zoomed = () => page.waitForFunction(y => {
-      const selected = document.querySelector('.td-town-label[aria-pressed=true]');
-      return selected && Math.abs(selected.getBoundingClientRect().y - y) > 5;
+    await page.waitForFunction(before => {
+      const span = Number(document.querySelector('.td-town canvas[data-view="map"]')?.dataset.span);
+      return span > 0 && span < before;
     }, initial);
+    const span = await map.getAttribute('data-span');
+    assert.ok(Number(span) > 0 && Number(span) < initial);
+    const zoomed = async () => {
+      await map.and(page.locator(`[data-span="${span}"]`)).waitFor();
+      assert.equal(await lead.getAttribute('aria-pressed'), 'true');
+    };
     await zoomed();
     await activate(inspect);
     const dialog = page.getByRole('dialog');
@@ -494,7 +503,6 @@ test('the installed project page restores the resident and zoom when the source 
     await page.waitForURL(origin);
     await inspect.and(page.locator(':focus')).waitFor();
     await zoomed();
-    assert.equal(await lead.getAttribute('aria-pressed'), 'true');
     await page.getByText(/could not open this file .*unavailable/).waitFor();
     assert.equal(await page.getByRole('dialog').count(), 0);
     await activate(button('Replay'));

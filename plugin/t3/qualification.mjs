@@ -1,13 +1,12 @@
-import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { access, chmod, constants, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
+import { devNull, tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { addonNapiLevel, boundedFile, nativeTarget, pinnedVariants, readAddon, selectVariant, targetKey, unpackAddon,
-  workerResources }
+import { windowsGit } from './engine.mjs';
+import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
+  readWorkerResource, selectVariant, sha256, targetKey, unpackAddon, workerResources }
   from './distribution.mjs';
 
 // A target may be advertised only after its exact inventory ran on a matching
@@ -15,10 +14,7 @@ import { addonNapiLevel, boundedFile, nativeTarget, pinnedVariants, readAddon, s
 // merge preserves, so a combined companion can be checked against it.
 export const receiptKind = 'tracedecay-target-qualification';
 export const isolationCheck = 'project-isolation';
-export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query', isolationCheck]);
-const maxMetadataBytes = 8 * 1024 * 1024;
-const maxFileBytes = 64 * 1024 * 1024;
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query', 'worker-search', isolationCheck]);
 const run = promisify(execFile);
 
 // Same rules as hostTarget(), evaluated inside the runtime that will host the worker.
@@ -27,16 +23,19 @@ node:process.versions.node,electron:process.versions.electron};if(process.platfo
 if(p.header.glibcVersionRuntime){r.libc='glibc';r.glibc=p.header.glibcVersionRuntime}
 else if(p.sharedObjects.some(n=>/\\/(ld-musl-|libc\\.musl-)/.test(n)))r.libc='musl'}console.log(JSON.stringify(r))`;
 
-const runtimePath = '/usr/bin:/bin';
+const windows = process.platform === 'win32';
+let resolvedRuntimePath;
+const runtimePath = () => resolvedRuntimePath ??= windows ? dirname(windowsGit()) : '/usr/bin:/bin';
 const runtimeEnvironment = (home, electron) => ({
-  PATH: runtimePath, HOME: home, TMPDIR: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  PATH: runtimePath(), HOME: home, TMPDIR: home, GIT_CONFIG_GLOBAL: windows ? 'NUL' : devNull, GIT_CONFIG_NOSYSTEM: '1',
+  ...(windows && { SystemRoot: process.env.SystemRoot, USERPROFILE: home, TEMP: home, TMP: home }),
   ...(electron && { ELECTRON_RUN_AS_NODE: '1' }),
 });
 
 // True when the restricted PATH itself offers a `node`, so the run cannot show
 // independence from a system Node.
-const systemNode = async () => (await Promise.all(runtimePath.split(':').map(directory =>
-  access(join(directory, 'node'), constants.X_OK).then(() => true, () => false)))).some(Boolean);
+const systemNode = async () => (await Promise.all(runtimePath().split(delimiter).map(directory =>
+  access(join(directory, windows ? 'node.exe' : 'node'), constants.X_OK).then(() => true, () => false)))).some(Boolean);
 
 export async function probeRuntime(runtime, { electron = false, home = tmpdir() } = {}) {
   const { stdout } = await run(runtime, ['-e', probeSource], { env: runtimeEnvironment(home, electron), timeout: 30000 });
@@ -63,30 +62,21 @@ async function syntheticRepository(directory, { path, source }) {
 
 // Drive the shipped helper over query-v1 exactly as a T3 worker host would.
 async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name) {
-  const child = spawn(runtime, [join(resources, 'engine.mjs')], {
-    cwd: resources, env: runtimeEnvironment(home, electron), stdio: ['pipe', 'pipe', 'pipe'],
+  const queries = [{ operation: 'symbols', name }, { operation: 'search', text: name, limit: 20 }];
+  const pending = run(runtime, [join(resources, 'engine.mjs')], {
+    cwd: resources, env: runtimeEnvironment(home, electron), timeout: timeoutMs,
+    killSignal: 'SIGKILL', maxBuffer: 2 * 65_537,
   });
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
-  const exited = new Promise(done => child.once('close', done));
-  const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-  try {
-    child.stdin.write(JSON.stringify({ format: 1, project: { projectId: 'qualification', workspaceRoot: repository } }) + '\n');
-    child.stdin.write(JSON.stringify({ id: 1, worktreePath: null,
-      input: { projectCode: { operation: 'symbols', name } } }) + '\n');
-    const started = performance.now();
-    for await (const line of createInterface({ input: child.stdout })) {
-      const reply = JSON.parse(line);
-      if (reply.id !== 1) continue;
-      return { value: reply.value, ms: Math.round(performance.now() - started) };
-    }
-    throw new Error(`The worker exited without a reply: ${stderr.trim()}`);
-  } finally {
-    clearTimeout(timer);
-    child.stdin.end();
-    child.kill('SIGTERM');
-    await exited;
-  }
+  const frames = [{ format: 1, project: { projectId: 'qualification', workspaceRoot: repository } },
+    ...queries.map((projectCode, index) => ({ id: index + 1, worktreePath: null, input: { projectCode } }))];
+  pending.child.stdin.on('error', () => pending.child.kill());
+  const started = performance.now();
+  pending.child.stdin.end(frames.map(frame => JSON.stringify(frame)).join('\n') + '\n');
+  const { stdout } = await pending;
+  const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  if (replies.length !== queries.length || replies.some((reply, index) => reply.id !== index + 1))
+    throw new Error('The worker did not return one reply per request.');
+  return { value: replies[0].value, search: replies[1].value, ms: Math.round(performance.now() - started) };
 }
 
 export async function qualifyDistribution(directory, pin, { runtime = process.execPath, electron = false, timeoutMs = 60000 } = {}) {
@@ -107,11 +97,11 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const staged = join(work, 'resources');
     await mkdir(staged);
     const declared = {};
-    for (const resource of workerResources(release)) {
+    const resources = workerResources(release);
+    for (const resource of resources) {
       const path = `${inventory.targets.resources}/${resource.path}`;
-      const bytes = await boundedFile(join(installed, 'files', path), maxFileBytes);
-      if (bytes.length !== resource.size || sha256(bytes) !== resource.sha256
-        || inventory.files.find(file => file.path === path)?.sha256 !== resource.sha256)
+      const bytes = await readWorkerResource(join(installed, 'files', path), resource);
+      if (inventory.files.find(file => file.path === path)?.sha256 !== resource.sha256)
         throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
       const addon = resource.localId === 'addon' ? unpackAddon(bytes, resource) : undefined;
       if (addon && targetKey(nativeTarget(addon)) !== targetKey(variant))
@@ -122,20 +112,27 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     }
     // Both workers share the staged files read-only, as two projects share a host
     // stage. Each has its own repository and home for worker state.
-    const stagedFiles = { 'engine.mjs': declared.engine, 'engine.node': workerResources(release)[1].gzip.sha256 };
-    await chmod(staged, 0o500);
-    const replies = await Promise.all(projects.map(async (project, index) => {
+    const stagedFiles = { 'engine.mjs': declared.engine, 'engine.node': resources[1].gzip.sha256 };
+    if (!windows) await chmod(staged, 0o500);
+    const settlements = await Promise.allSettled(projects.map(async (project, index) => {
       const root = join(work, `project-${index}`);
       await mkdir(join(root, 'home'), { recursive: true });
       await syntheticRepository(join(root, 'repository'), project);
       return workerQuery(runtime, electron, staged, join(root, 'repository'), join(root, 'home'), timeoutMs, project.name);
     }));
-    const results = replies.map(({ value, ms }, index) => {
+    const results = settlements.map((settlement, index) => {
+      if (settlement.status === 'rejected') throw settlement.reason;
+      const { value, search, ms } = settlement.value;
       const project = projects[index];
       const node = value?.nodes?.find(entry => entry.name === project.name && entry.path === project.path);
       const digest = value?.sourceDigests?.find(entry => entry.path === project.path);
       if (value?.operation !== 'symbols' || !node || digest?.verified !== true || digest.digest !== project.sourceDigest)
         throw new Error(`The worker query failed: ${JSON.stringify(value ?? null).slice(0, 512)}`);
+      const match = search?.matches?.find(entry => entry.symbol.name === project.name && entry.symbol.path === project.path);
+      const searched = search?.sourceDigests?.find(entry => entry.path === project.path);
+      if (search?.operation !== 'search' || search.checkoutPath !== value.checkoutPath || !match
+        || searched?.verified !== true || searched.digest !== project.sourceDigest)
+        throw new Error(`The worker search failed: ${JSON.stringify(search ?? null).slice(0, 512)}`);
       const foreign = projects.filter(other => other !== project);
       if (value.nodes.some(entry => foreign.some(other => entry.name === other.name || entry.path === other.path)))
         throw new Error('A worker returned symbols from another project.');
@@ -144,21 +141,23 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const names = (await readdir(staged)).sort();
     if (names.join() !== Object.keys(stagedFiles).sort().join())
       throw new Error(`A worker changed the shared stage: ${names.join(', ')}`);
-    for (const [name, digest] of Object.entries(stagedFiles))
-      if (sha256(await (name === 'engine.node' ? readAddon : file => boundedFile(file, maxFileBytes))(join(staged, name))) !== digest)
-        throw new Error(`A worker changed the shared ${name}.`);
+    for (const [name, digest] of Object.entries(stagedFiles)) {
+      const path = join(staged, name);
+      const bytes = name === 'engine.node' ? await readAddon(path) : await boundedFile(path, maxFileBytes);
+      if (sha256(bytes) !== digest) throw new Error(`A worker changed the shared ${name}.`);
+    }
     const [first, peer] = results;
     return {
       format: 1, kind: receiptKind, result: 'pass', pluginId: release.pluginId, releaseId: release.releaseId,
       target: targetKey(variant), minNapi: variant.minNapi, inventorySha256,
       descriptorSha256: sha256(canonicalArtifactJson(release)), companionSha256: pin, resources: declared,
       runtime: { kind: electron ? 'electron' : 'node', ...host }, checks: [...requiredChecks],
-      environment: { path: runtimePath, systemNode: await systemNode() },
+      environment: { path: runtimePath(), systemNode: await systemNode() },
       query: { operation: 'symbols', name: 'checkout', ...first },
       isolation: { projects: projects.length, sharedStage: true, peer: { operation: 'symbols', name: projects[1].name, ...peer } },
     };
   } finally {
-    await chmod(join(work, 'resources'), 0o700).catch(() => {});
+    if (!windows) await chmod(join(work, 'resources'), 0o700).catch(() => {});
     await rm(work, { recursive: true, force: true });
   }
 }

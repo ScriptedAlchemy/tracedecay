@@ -54,8 +54,21 @@ use_repo(zig, "zig_sdk")
 
 RUST_VERSION = "1.100.1"
 
+# Offline guests need checksums to locate the pinned archives in Bazel's repository cache.
+RUST_ARCHIVES = {
+    "cargo-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "c1996df187de68a3b637a211424ad17988c78eed483199067333081f38989ee9",
+    "clippy-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "36a39a923464d01444ec50b61704abbeefff2f226ad1b0b12e3081f6852aad9c",
+    "llvm-tools-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "9d5ffafd47bbdc409ec6e8ae7c8ed12f9b056da495d4af9d1d0ebd9f7e6ca9fa",
+    "rust-analyzer-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "4b2544b54a61c6922679291cdd202db72fb671bbd45c2fc369b8670a8ace2cd7",
+    "rust-src-1.100.1.tar.xz": "7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128",
+    "rust-std-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26",
+    "rustc-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "1c195c642704e29d908f784e4df6b3fd90bc792f8ac8a1b222b1dfa36c8f9e40",
+    "rustfmt-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "c6a64e6b7fd254fb1aa30c64dc41df583f55a3366f42831b1a2d3103701eeea4",
+}
+
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
+    sha256s = RUST_ARCHIVES,
     edition = "2024",
     # Bazel's default fastbuild mirrors the assertion-enabled Cargo perf
     # profile. Generated targets and the .bazelrc block refine its opt-level
@@ -85,7 +98,7 @@ use_repo(
 register_toolchains("@rust_toolchains//:all")
 
 host = use_extension("@rules_rust//rust:extensions.bzl", "rust_host_tools")
-host.host_tools(name = "cargo_host_tools", version = RUST_VERSION)
+host.host_tools(name = "cargo_host_tools", version = RUST_VERSION, sha256s = RUST_ARCHIVES)
 use_repo(host, "cargo_host_tools")
 
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")

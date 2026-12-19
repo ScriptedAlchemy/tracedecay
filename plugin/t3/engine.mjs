@@ -5,7 +5,7 @@ import { constants, lstatSync, realpathSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
@@ -40,10 +40,23 @@ function logicalPath(path) {
     && path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 }
 
+export function windowsGit() {
+  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
+    const directory = entry.replace(/^"(.*)"$/, '$1');
+    if (!isAbsolute(directory)) continue;
+    const executable = join(directory, 'git.exe');
+    if (lstatSync(executable, { throwIfNoEntry: false })?.isFile()) return executable;
+  }
+  throw new Error('Git for Windows must be on the execution host PATH.');
+}
+
+let gitExecutable;
 async function git(cwd, args, signal, patterns, timeout = 5000) {
-  const result = execute('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+  gitExecutable ??= process.platform === 'win32' ? windowsGit() : 'git';
+  const result = execute(gitExecutable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
     cwd, signal, timeout, maxBuffer: 8 * maxFile,
-    env: { SystemRoot: process.env.SystemRoot, GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
+    env: { ...(process.platform === 'win32' && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
+      GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
   });
   if (patterns) {
     result.child.stdin.on('error', () => {}); // A failed or interrupted Git may close stdin early.
@@ -63,7 +76,7 @@ async function repository(path, signal) {
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
   const root = realpathSync.native(path);
   const rootIdentity = directoryIdentity(root);
-  const [top, common] = (await git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], signal)).split('\n');
+  const [top, common] = (await git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], signal)).split(/\r?\n/);
   if (!top || !common || realpathSync.native(top) !== root) return null;
   const commonDirectory = realpathSync.native(common);
   const commonIdentity = directoryIdentity(commonDirectory);

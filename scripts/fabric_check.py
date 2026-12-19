@@ -1,4 +1,4 @@
-"""Run Bazel-declared, standard-library Python suites on isolated Fabric workers."""
+"""Run Bazel-declared, standard-library Python suites on Fabric workers."""
 
 import argparse
 import concurrent.futures
@@ -12,6 +12,7 @@ import tempfile
 import time
 
 IMAGE = "python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+GUEST_MIB = 16 * 1024
 SUITES = (
     "remote-brain-retirement-check",
     "check-sqlite-plan-stability",
@@ -43,25 +44,27 @@ print(json.dumps([hashlib.sha256(payload).hexdigest(), results]))
 """
 
 
-def providers(names):
+def providers(names, network="direct"):
     status = json.loads(subprocess.check_output(["fabric", "status", "--json"]))
     ready = {}
     for host in status["machines"]:
         if (host["state"] == "ready" and "native-vm" in host["backends"]
                 and host["platform"] == "linux" and host["architecture"] == "arm64"
-                and host["freeSlots"] and host["freeCores"] and host["freeMemoryMiB"] >= 512):
+                and (network == "isolated" or host.get("directNetworking"))
+                and not host.get("nativeAdmissionRefusal") and host["freeSlots"] and host["freeCores"]
+                and min(host["freeMemoryMiB"], host["freeGuestBudgetMiB"], host["maxGuestMemoryMiB"]) >= GUEST_MIB):
             if host["name"] in ready:
                 raise ValueError(f"Ambiguous provider {host['name']}")
             ready[host["name"]] = host["id"]
     selected = names or sorted(ready)[:len(SUITES)]
     if not selected or len(selected) > len(SUITES) or set(selected) - ready.keys():
-        raise ValueError(f"Choose 1 to {len(SUITES)} ready Linux ARM64 providers from {sorted(ready)}")
+        raise ValueError(f"Choose 1 to {len(SUITES)} ready Linux ARM64 providers with 16 GiB free from {sorted(ready)}")
     if len({ready[name] for name in selected}) != len(selected):
         raise ValueError("Each worker needs a distinct provider")
     return [(name, ready[name]) for name in selected]
 
 
-def run(provider, suites, root=None):
+def run(provider, suites, root=None, network="direct"):
     name, identity = provider
     files = {}
     for suite in suites:
@@ -71,9 +74,9 @@ def run(provider, suites, root=None):
     start = time.monotonic()
     command = [
         "fabric", "run", "--no-project", "--stdin", "--on", name,
-        *(["--root", root] if root else ["--image", IMAGE]),
-        "--platform", "linux/arm64", "--network", "isolated",
-        "--cpus", "1", "--memory-mib", "512", "--timeout", "3m",
+        *(["--root", root, "--deadline", "15m"] if root else ["--image", IMAGE]),
+        "--platform", "linux/arm64", "--network", network,
+        "--cpus", "1", "--memory-mib", str(GUEST_MIB), "--timeout", "3m",
         "--", "python3", "-I", "-c", GUEST,
     ]
     with tempfile.TemporaryFile(mode="w+") as report:
@@ -106,12 +109,16 @@ def run(provider, suites, root=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--on", action="append", help="pin one provider, repeat to split suites")
+    parser.add_argument("--network", choices=("direct", "isolated"), default="direct")
     parser.add_argument("--root", default=os.environ.get("TRACEDECAY_FABRIC_ROOT"),
                         help="prepared Linux ARM64 root with Python 3 instead of Docker")
     args = parser.parse_args()
-    workers = providers(args.on)
+    default_root = Path.home() / ".local/share/tracedecay/dev.tar"
+    if not args.root and default_root.is_file():
+        args.root = str(default_root.resolve())
+    workers = providers(args.on, args.network)
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(workers)) as pool:
-        jobs = [pool.submit(run, host, SUITES[i::len(workers)], args.root) for i, host in enumerate(workers)]
+        jobs = [pool.submit(run, host, SUITES[i::len(workers)], args.root, args.network) for i, host in enumerate(workers)]
         results = [job.result() for job in jobs]
     print(json.dumps({"members": results, "passed": sum(sum(r["tests"].values()) for r in results)}))
 
