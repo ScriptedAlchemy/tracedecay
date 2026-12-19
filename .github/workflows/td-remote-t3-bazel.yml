@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: 86ffc4cdd46fd5f9f54f6ed9e2f7d5c1775f35e2
+  T3_PIN_SHA: 46cf26180aac1a63419341f028165d9ac915c343
 
 concurrency:
   group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}
@@ -70,7 +70,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.1"
+          node-version: "26.14.0"
           package-manager-cache: false
 
       - uses: ./.github/actions/setup-bazel
@@ -302,7 +302,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.1"
+          node-version: "26.14.0"
           package-manager-cache: false
 
       - uses: ./.github/actions/setup-bazel
