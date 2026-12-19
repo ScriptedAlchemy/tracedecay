@@ -1,13 +1,19 @@
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use tracedecay_capture::claude::{ClaudeSpawnParent, normalize_spawned, stable_record_id};
 use tracedecay_domain::{ObservationOrderingDomainV1, ObservationSourceRangeV1};
 
+use crate::observation::ObservationCancellation;
+use crate::runtime::jsonl_observation_admission::{
+    shared_jsonl_background_cpu, shared_jsonl_preparation_capacity,
+};
 use crate::runtime::shared::StoredCursor;
 use crate::runtime::source::{
     JsonlFrameDeferral, JsonlPrefixRecovery, JsonlResumeState, MAX_JSONL_FRAMES_PER_BATCH,
-    RawJsonlSkippedReason, TranscriptCursorCheckpoint, TranscriptCursorKey, TranscriptIngestError,
-    TranscriptIngestResult, try_stream_new_jsonl_raw_strict_with_resume_and_frame_limit,
+    RawJsonlRecord, RawJsonlSkippedReason, TranscriptCursorCheckpoint, TranscriptCursorKey,
+    TranscriptIngestError, TranscriptIngestResult,
+    try_stream_new_jsonl_raw_strict_with_resume_and_frame_limit,
 };
 use tracedecay_privacy::{
     MAX_OBSERVATION_RECORD_BYTES, ParsedObservationRecordV1,
@@ -137,6 +143,7 @@ pub fn scan_claude_source_frames(
         max_new_bytes,
         None,
         JsonlPrefixRecovery::rescan(),
+        &crate::observation::ObservationCancellation::default(),
     ) {
         Ok(scan) => scan,
         Err(error) => {
@@ -157,8 +164,13 @@ pub fn try_scan_claude_source_frames_with_resume(
     max_new_bytes: Option<u64>,
     resume_state: Option<JsonlResumeState>,
     prefix_recovery: JsonlPrefixRecovery,
+    cancellation: &ObservationCancellation,
 ) -> TranscriptIngestResult<Option<ClaudeSourceFrameScan>> {
-    let mut raw = match try_stream_new_jsonl_raw_strict_with_resume_and_frame_limit(
+    let cancelled = || TranscriptIngestError::Cancelled { provider: PROVIDER };
+    if cancellation.is_cancelled() {
+        return Err(cancelled());
+    }
+    let raw = match try_stream_new_jsonl_raw_strict_with_resume_and_frame_limit(
         &identity.source_path,
         previous,
         max_new_bytes,
@@ -176,10 +188,10 @@ pub fn try_scan_claude_source_frames_with_resume(
         }
         other => other?,
     };
-    let mut frames = Vec::new();
+    let mut frames = Vec::with_capacity(raw.frames.len());
     let mut skipped_frames = raw
         .skipped
-        .drain(..)
+        .into_iter()
         .map(|range| ClaudeSkippedFrame {
             offset: range.offset,
             end_offset: range.end_offset,
@@ -200,12 +212,16 @@ pub fn try_scan_claude_source_frames_with_resume(
             tool_use_id: tool_use_id.as_deref(),
         });
     let transcript_path = identity.source_path.to_string_lossy();
-    for frame in raw.frames.drain(..) {
-        let Ok(range) = ObservationSourceRangeV1::new(frame.offset, frame.end_offset) else {
-            return Ok(None);
-        };
+    // Parsing is independent of the cursor. Indexed collection restores byte
+    // order before scope decisions and the single ordered admission pass.
+    let parse = |frame: RawJsonlRecord| {
+        if cancellation.is_cancelled() {
+            return Err(cancelled());
+        }
+        let range = ObservationSourceRangeV1::new(frame.offset, frame.end_offset)
+            .map_err(|_| TranscriptIngestError::InvalidFrameState { provider: PROVIDER })?;
         let mut cwd = None;
-        let Ok(record) = parse_normalized_observation_record_v1(
+        let parsed = parse_normalized_observation_record_v1(
             &frame.bytes,
             range,
             ObservationOrderingDomainV1::FileBytes,
@@ -222,22 +238,45 @@ pub fn try_scan_claude_source_frames_with_resume(
                     range,
                 )
             },
-        ) else {
-            skipped_frames.push(ClaudeSkippedFrame {
+        );
+        Ok(match parsed {
+            Ok(record) => Ok(ClaudeSourceFrame {
+                offset: frame.offset,
+                end_offset: frame.end_offset,
+                resume_fingerprint: frame.resume_fingerprint,
+                cwd,
+                parsed_record: Some(record),
+            }),
+            Err(_) => Err(ClaudeSkippedFrame {
                 offset: frame.offset,
                 end_offset: frame.end_offset,
                 resume_fingerprint: frame.resume_fingerprint,
                 reason: ClaudeSkippedFrameReason::Malformed,
-            });
-            continue;
-        };
-        frames.push(ClaudeSourceFrame {
-            offset: frame.offset,
-            end_offset: frame.end_offset,
-            resume_fingerprint: frame.resume_fingerprint,
-            cwd,
-            parsed_record: Some(record),
-        });
+            }),
+        })
+    };
+    let workers = shared_jsonl_preparation_capacity().min(raw.frames.len());
+    let mut collect = |parsed| match parsed {
+        Ok(frame) => frames.push(frame),
+        Err(skipped) => skipped_frames.push(skipped),
+    };
+    if workers > 1 {
+        let cpu = shared_jsonl_background_cpu()?;
+        let chunk = raw.frames.len().div_ceil(workers);
+        let ordered = raw
+            .frames
+            .into_par_iter()
+            .with_min_len(chunk.max(1))
+            .map(|frame| {
+                cpu.with_permit_cancellable(|| cancellation.is_cancelled(), || parse(frame))
+                    .ok_or_else(cancelled)?
+            })
+            .collect::<TranscriptIngestResult<Vec<_>>>()?;
+        ordered.into_iter().for_each(collect);
+    } else {
+        for frame in raw.frames {
+            collect(parse(frame)?);
+        }
     }
 
     let coverage = raw.deferred.map_or(
@@ -303,6 +342,7 @@ mod tests {
             None,
             None,
             JsonlPrefixRecovery::rescan(),
+            &crate::observation::ObservationCancellation::default(),
         )
         .unwrap()
         .unwrap();
