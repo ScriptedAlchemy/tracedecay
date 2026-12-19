@@ -12,6 +12,7 @@ import {
   AutomationConfig, ContentGenerator, FileSink, FileWriteFailure, GenerationFailure, jobTaskKey,
 } from '../src/automation/contracts.ts';
 import { runFileJob } from '../src/automation/fileJob.ts';
+import { decideQueued } from '../src/automation/queuedGate.ts';
 import { deliveryReceipt, sha256 } from '../src/automation/receipt.ts';
 import { makeRunLedger, RunLedger } from '../src/automation/runLedger.ts';
 import { decideJob } from '../src/automation/schedule.ts';
@@ -117,7 +118,7 @@ test('a repeated run id generates and writes once, even after the ledger is reop
   assert.deepEqual(reopened.record, first.record);
   assert.equal(world.calls.generate.length, 1);
   assert.equal(world.calls.write.length, 1);
-  assert.equal(world.calls.gate.length, 1);
+  assert.equal(world.calls.gate.length, 2);
 });
 
 test('a successful run records the delivery receipt derived from the sink digests', async t => {
@@ -146,6 +147,22 @@ test('a successful run records the delivery receipt derived from the sink digest
     const done = result.record.completedAtMs;
     assert.equal(decideJob(settings, job, records, done + job.schedule.everyMs - 1).reason, 'interval');
     assert.equal(decideJob(settings, job, records, done + job.schedule.everyMs).action, 'run');
+  }));
+});
+
+test('disabling the job during generation withholds the file and preserves billing', async t => {
+  const file = scratch(t);
+  await run(Effect.gen(function* () {
+    const ledger = yield* makeRunLedger(file);
+    const world = makeWorld(ledger, { generate: () => Effect.sync(() => {
+      world.config.job = () => Effect.succeed({ ...job, enabled: false });
+      return { text: 'withheld report', billing: 'charged' };
+    }) });
+    const { record } = yield* runJob(ledger, world, { runId: 'run-disabled', gate: decideQueued });
+    assert.deepEqual([record.status, record.failure, record.billing], [
+      'failed', { code: 'job-disabled', retryable: false }, 'charged',
+    ]);
+    assert.equal(world.calls.write.length, 0);
   }));
 });
 

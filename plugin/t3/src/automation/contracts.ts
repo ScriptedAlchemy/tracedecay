@@ -137,6 +137,33 @@ export type SummaryOutcome =
   | { readonly state: 'unavailable' | 'permanent'; readonly billing: Billing; readonly code: string }
   | { readonly state: 'uncertain'; readonly code: string };
 
+/** A bounded answer awaiting publication. The receipt binds it to exact consent and evidence. */
+export const SummaryAnswer = Schema.Struct({
+  text: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(4_800)),
+  billing: Billing,
+});
+export type SummaryAnswer = typeof SummaryAnswer.Type;
+
+/** Standalone reports only usage actually supplied by the provider. */
+export const SummaryUsage = Schema.Struct({
+  status: Schema.Literals(['partial', 'complete']),
+  inputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  outputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+}).check(Schema.makeFilter(value => value.inputTokens !== undefined || value.outputTokens !== undefined));
+export type SummaryUsage = typeof SummaryUsage.Type;
+
+export interface PreparedSummary {
+  readonly binding: string;
+  /** Checks the same authority that supplied the evidence and approved the route. */
+  readonly assertCurrent: Effect.Effect<void, GenerationFailure>;
+  readonly dispatch: (context: {
+    readonly beforeDispatch: Effect.Effect<void, GenerationFailure>;
+    readonly reportUsage: (usage: SummaryUsage) => Effect.Effect<void, AutomationError>;
+  }) => Effect.Effect<SummaryAnswer, GenerationFailure>;
+  /** A publication with this identity must be replay-safe if its reply was lost. */
+  readonly publish: (answer: SummaryAnswer) => Effect.Effect<void, AutomationError>;
+}
+
 /**
  * A generation attempt that did not produce content. `sent` records whether
  * the paid provider may have accepted it; an adapter that cannot prove either
@@ -167,13 +194,19 @@ export class AutomationConfig extends Context.Service<AutomationConfig, {
 
 /** Produces a file job's content. Generation is billed when `job.paid`. */
 export class ContentGenerator extends Context.Service<ContentGenerator, {
-  readonly generate: (job: FileJob, runId: string) => Effect.Effect<{ readonly text: string; readonly billing: Billing }, GenerationFailure>;
+  readonly generate: (job: FileJob, runId: string, admission: {
+    readonly backend: string | null;
+    readonly beforeDispatch: Effect.Effect<void, GenerationFailure>;
+  }) => Effect.Effect<{ readonly text: string; readonly billing: Billing }, GenerationFailure>;
 }>()('tracedecay/automation/ContentGenerator') {}
 
-/** Generates and publishes one claimed summary. Summary generation is always a paid request. */
-export class SummaryGenerator extends Context.Service<SummaryGenerator, {
+/** Generation and publication run under the same claim. Summary generation is always a paid request. */
+export type SummaryGeneration =
+  | { readonly prepare: (claim: SummaryClaim, saved: SummaryAnswer | null) => Effect.Effect<PreparedSummary, GenerationFailure> }
+  | {
   readonly generate: (claim: SummaryClaim) => Effect.Effect<{ readonly billing: Billing }, GenerationFailure>;
-}>()('tracedecay/automation/SummaryGenerator') {}
+};
+export class SummaryGenerator extends Context.Service<SummaryGenerator, SummaryGeneration>()('tracedecay/automation/SummaryGenerator') {}
 
 /** Writes job output confined beneath the automation output directory. */
 export class FileSink extends Context.Service<FileSink, {

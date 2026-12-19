@@ -41,7 +41,7 @@ export type SourceRange = {
 // file cannot be read.
 export type SourceRangeFile = (path: string) => Effect.Effect<Uint8Array, unknown>;
 
-const decodeQuery = Schema.decodeUnknownEffect(SourceRangeQuery);
+const decodeQuery = Schema.decodeUnknownEffect(SourceRangeQuery, { onExcessProperty: 'error' });
 const strictText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const text = new TextDecoder('utf-8', { ignoreBOM: true });
 const newline = 0x0a;

@@ -31,8 +31,11 @@ export const recoverAutomation = Effect.fn('TraceDecay.recoverAutomation')(funct
   }
   let claims = 0;
   for (const entry of yield* queue.abandonedClaims()) {
-    yield* ignoreStale(queue.releaseAbandoned(entry, entry.claimId!));
-    claims++;
+    if (entry.claimId === null) continue;
+    const released = yield* queue.releaseAbandoned(entry, entry.claimId).pipe(
+      Effect.catchIf(error => error.reason === 'stale', () => Effect.succeed(null)),
+    );
+    if (released !== null && released.state !== 'claimed') claims++;
   }
   return { runs, claims };
 });

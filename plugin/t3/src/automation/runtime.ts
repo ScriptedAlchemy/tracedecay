@@ -5,7 +5,7 @@ import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import {
   AutomationConfig, AutomationError, AutomationSettings, ContentGenerator, FileJob, jobTaskKey, SummaryGenerator,
-  type Billing, type GenerationFailure, type SummaryClaim, type SummaryKey,
+  type SummaryGeneration, type SummaryKey,
 } from './contracts.ts';
 import { runFileJob } from './fileJob.ts';
 import { fileSinkLayer } from './fileWrite.ts';
@@ -115,13 +115,15 @@ export const invalidateSummarySource = (key: SummaryKey, change: { readonly newe
  * `invalid-record`. A generator failure that cannot prove whether the paid
  * request was sent omits `sent` and is treated as possibly charged.
  */
-export interface AutomationHostAdapter {
+export type AutomationHostAdapter = {
   readonly settings: Effect.Effect<unknown, AutomationError>;
   readonly jobs: Effect.Effect<readonly unknown[], AutomationError>;
   readonly summaryConsent: (key: SummaryKey) => Effect.Effect<boolean, AutomationError>;
-  readonly generateContent: (job: FileJob, runId: string) => Effect.Effect<{ readonly text: string; readonly billing: Billing }, GenerationFailure>;
-  readonly generateSummary: (claim: SummaryClaim) => Effect.Effect<{ readonly billing: Billing }, GenerationFailure>;
-}
+  readonly generateContent: ContentGenerator['Service']['generate'];
+} & (
+  | { readonly summary: SummaryGeneration }
+  | { readonly generateSummary: Extract<SummaryGeneration, { generate: unknown }>['generate'] }
+);
 
 const decodeSettings = Schema.decodeUnknownEffect(AutomationSettings);
 const decodeJobs = Schema.decodeUnknownEffect(Schema.Array(FileJob));
@@ -141,7 +143,7 @@ export const automationHostLayer = (adapter: AutomationHostAdapter) => Layer.mer
     summaryConsent: adapter.summaryConsent,
   }),
   Layer.succeed(ContentGenerator, { generate: adapter.generateContent }),
-  Layer.succeed(SummaryGenerator, { generate: adapter.generateSummary }),
+  Layer.succeed(SummaryGenerator, 'summary' in adapter ? adapter.summary : { generate: adapter.generateSummary }),
 );
 
 /** Ledger state an operator needs before an explicit run or acknowledgement. */

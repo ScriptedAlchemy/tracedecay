@@ -67,6 +67,12 @@ test('--source-range reads tracked lines and refuses ignored files and out-of-ra
   assert.equal(range.value.totalLines, 4);
   assert.equal(range.value.digest, sha256(defs));
 
+  const extra = run(root, '--source-range', JSON.stringify({
+    path: 'src/defs.ts', startLine: 2, endLine: 3, checkoutPath: 'another-checkout',
+  }));
+  assert.equal(extra.status, 1, extra.stderr);
+  assert.deepEqual(extra.value, { state: 'invalid-input' });
+
   const ignored = run(root, '--source-range', JSON.stringify({ path: 'secret.ts', startLine: 1, endLine: 1 }));
   assert.equal(ignored.status, 1, ignored.stderr);
   assert.deepEqual(ignored.value, { state: 'invalid-input', policy: 'ignored' });
@@ -88,7 +94,8 @@ test('--list-operations and --help describe only operations the CLI serves', asy
   assert.equal(help.status, 0, help.stderr);
   for (const { flag } of listed.value.operations.filter(({ flag }) => flag)) assert.ok(help.stdout.includes(flag), flag);
 
-  // Every listed code operation flag is accepted and answers.
+  // Exercise each one-shot code flag. Server and scheduler calls have
+  // separate protocol and store fixtures.
   const samples = {
     '--project-code': { operation: 'status' },
     '--source': { symbol: { name: 'greet', filePath: 'src/other.ts' } },
@@ -97,7 +104,7 @@ test('--list-operations and --help describe only operations the CLI serves', asy
   };
   const codeFlags = listed.value.options.find(({ name }) => name === 'deadline-ms').appliesTo
     .map(name => listed.value.operations.find(operation => operation.name === name).flag);
-  assert.deepEqual(codeFlags.filter(flag => flag !== '--mcp').sort(), Object.keys(samples).sort());
+  assert.deepEqual(codeFlags.sort(), [...Object.keys(samples), '--automation', '--mcp', '--lsp'].sort());
   for (const [flag, input] of Object.entries(samples)) {
     const result = run(root, flag, JSON.stringify(input), '--deadline-ms', '60000');
     assert.equal(result.status, 0, `${flag}: ${result.stdout}${result.stderr}`);

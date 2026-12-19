@@ -173,8 +173,11 @@ type Output = NodeJS.WritableStream & {
 };
 
 // One writer per output. Calls run one at a time in call order; each resolves
-// once its line is flushed and the stream has drained.
-export function writeFrames(output: Output): (message: unknown) => Effect.Effect<void, FrameWriteError> {
+// once its frame is flushed and the stream has drained.
+export function writeFrames(
+  output: Output,
+  frame: (json: string) => string = json => json + '\n',
+): (message: unknown) => Effect.Effect<void, FrameWriteError> {
   let failure: FrameWriteError | undefined;
   // Without a listener an EPIPE from a closed peer would crash the process.
   output.on('error', error => {
@@ -228,7 +231,7 @@ export function writeFrames(output: Output): (message: unknown) => Effect.Effect
   // A message that cannot be encoded is refused before anything is written.
   return message =>
     Effect.try({
-      try: () => `${JSON.stringify(message)}\n`,
+      try: () => frame(JSON.stringify(message)),
       catch: cause => new FrameWriteError({ reason: 'failed', cause }),
     }).pipe(Effect.flatMap(writeLine), lock.withPermits(1));
 }

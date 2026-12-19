@@ -63,5 +63,5 @@ test('a malformed budget or a budget on another command is a usage error', async
   const impact = run('src/defs.ts', '--deadline-ms', '1000');
   assert.notEqual(impact.status, 0);
   assert.equal(impact.stdout, '');
-  assert.match(impact.stderr, /Usage: --deadline-ms applies to --project-code, --source, --source-range, --survey, --automation, --mcp/);
+  assert.match(impact.stderr, /Usage: --deadline-ms applies to --project-code, --source, --source-range, --survey, --automation, --mcp, --lsp/);
 });

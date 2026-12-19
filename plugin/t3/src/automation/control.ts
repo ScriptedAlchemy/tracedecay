@@ -34,6 +34,7 @@ const reads = [
   Schema.Struct({ operation: operation('status') }),
   Schema.Struct({ operation: operation('job'), jobId: JobId }),
   Schema.Struct({ operation: operation('summary'), ...SummaryKey.fields }),
+  Schema.Struct({ operation: operation('summary-receipts'), ...SummaryKey.fields, after: Schema.optionalKey(sourceId) }),
 ] as const;
 
 const commands = [
@@ -58,7 +59,7 @@ export type AutomationCommand = typeof AutomationCommand.Type;
 export const AutomationRequest = Schema.Union([...reads, ...commands]);
 export type AutomationRequest = typeof AutomationRequest.Type;
 
-const readOperations: ReadonlySet<string> = new Set(['status', 'job', 'summary']);
+const readOperations: ReadonlySet<string> = new Set(['status', 'job', 'summary', 'summary-receipts']);
 export const isAutomationRead = (request: AutomationRequest): request is AutomationRead => readOperations.has(request.operation);
 
 const decodeRequest = Schema.decodeUnknownEffect(AutomationRequest);
@@ -80,6 +81,10 @@ export type AutomationResponse =
   | { readonly operation: 'status'; readonly settings: AutomationSettings; readonly jobs: readonly JobStatus[] }
   | { readonly operation: 'job'; readonly job: FileJob | null; readonly records: readonly RunRecord[] }
   | { readonly operation: 'summary'; readonly entry: SummaryEntry | null }
+  | {
+    readonly operation: 'summary-receipts';
+    readonly receipts: Effect.Success<ReturnType<SummaryQueue['Service']['receipts']>>;
+  }
   | ({ readonly operation: 'tick' } & TickReport)
   | { readonly operation: 'run-job'; readonly outcome: 'settled' | 'duplicate'; readonly record: RunRecord }
   | {
@@ -116,6 +121,9 @@ export const readAutomation = Effect.fn('TraceDecay.readAutomation')(function* <
       const entry = yield* SummaryQueue.use(queue => queue.read(request));
       return respond({ operation: 'summary', entry });
     }
+    case 'summary-receipts':
+      return respond({ operation: 'summary-receipts',
+        receipts: yield* SummaryQueue.use(queue => queue.receipts(request, request.after ?? 0)) });
   }
 });
 

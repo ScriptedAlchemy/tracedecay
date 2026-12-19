@@ -1,4 +1,4 @@
-# Standalone impact, decisions, conversations, automation, code queries and MCP
+# Standalone CLI, MCP and language server
 
 `standalone.mjs` runs TraceDecay's impact read without T3. It composes the
 shared core in `src/core/impact.ts` with a local SQLite decision history and the
@@ -103,8 +103,9 @@ const adopted = await adoptHistory({ root: linkedRoot, history });
 ```
 
 Each `standalone` call closes the native reader and SQLite connection on exit.
-Adoption opens only the history. Cancellation before the insert prevents a
-save. Cancellation during the subsequent read leaves the committed decision intact.
+Adoption opens only the history. A save commits after the second read and
+identity checks. If cancellation interrupts those checks, the transaction rolls
+back. After an interrupted call, read the history before retrying.
 
 ## Local conversations and cited summaries
 
@@ -169,15 +170,42 @@ have separate conversations. The following operations take a `runId`.
   `secure_delete`. Copies, previously exported archives, and WAL files can retain
   earlier bytes.
 
-`export` returns an `archive` and `nextAfter`, both scoped to the selected provider
-and session. Pass `nextAfter` as `after` until it is null. Each page reflects the
-database at the time of that request. `import` accepts the page's `archive` in the
-same scope. It rejects conflicting live revisions atomically and preserves
-tombstones. Importing an archive leaves capture grants and cursors unchanged.
-`erase` revokes capture and tombstones all exchanges in the selected scope.
+### Transfer and erase history
+
+Use the same physical checkout, provider and session for each step. For a
+rebuild, choose a fresh private SQLite file for the destination.
+
+1. Submit an `export` request. Keep the complete `archive` from the response.
+   Pass the entire `nextAfter` object unchanged as `after` on the next request.
+   Stop when `nextAfter` is null. A bare sequence number is invalid. A change
+   to the source or a mismatched continuation returns `stale`. Restart the
+   export from the first page.
+2. Submit each page in order as
+   `{"operation":"import","provider":"local","sessionId":"design","archive":…}`.
+   Keep the archive and its page metadata intact. Each request must fit the
+   262,144-byte limit, including the envelope. Each page commits separately.
+   After interruption, retry the last page. A conflicting live revision
+   rejects that page. Import preserves local capture grants, cursors and
+   unrelated runs.
+
+`erase` revokes capture, retains the cursor and tombstones every run in scope,
+including evidence gaps. Even after a new grant, imports suppress previously
+unseen live rows and gaps because an archive cannot prove their freshness.
+Use a new grant and a new run ID for fresh recordings.
+
+The first marked page of an erased scope applies this protection during a
+rebuild. Only the exact remaining pages of that transfer can restore the
+retained rows. Older version 1 archives without the scope marker carry only
+per-run tombstones. Keep the marker and use a reader that understands it.
 
 On POSIX systems, a newly created history has owner-only permissions. An
-existing file with group or other permission bits is refused.
+existing file with group or other permission bits is refused. Native TraceDecay
+profiles, foreign SQLite schemas and unsupported journals return `incompatible`
+with recovery guidance. An unreadable store returns `unavailable` with
+`diagnostic.format` set to `unreadable-store`. Leave the original intact and
+select a separate private history.
+
+### Session reads
 
 For session reads omit `runId`. Both operations consider the latest 24
 non-redacted runs in recording order. `coverage.more` signals an older tail.
@@ -194,8 +222,9 @@ The optional `limit` is 1–5 and defaults to 5.
 Conversation failures print a JSON `state` and exit nonzero. An unknown run in
 the selected scope returns `denied`. Missing storage or no visible runs returns
 `unavailable`. Replaced or redacted evidence returns `stale`. A busy writer
-returns `conflict`. Invalid input, damaged evidence and invalid paging return
-`invalid-input`, `invalid-record` and `invalid-cursor` respectively. Interrupting
+returns `conflict`. Invalid input and damaged evidence return `invalid-input`
+and `invalid-record` respectively. An invalid expansion cursor returns
+`invalid-cursor`. Interrupting
 a pending write rolls it back. After `cancelled`, check the current revision
 before retrying because the commit may already have completed.
 
@@ -206,6 +235,10 @@ node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
   '{"operation":"symbols","filePath":"src/nested/defs.ts"}'
 node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
   '{"operation":"callers","symbol":{"name":"greet","filePath":"src/nested/defs.ts"}}'
+node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
+  '{"operation":"affected","filePath":"src/nested/defs.ts","lineRanges":[{"start":2,"end":4}]}'
+node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
+  '{"operation":"dead-code","filePath":"src/nested/defs.ts"}'
 node plugin/t3/standalone.mjs "$CHECKOUT" --source \
   '{"symbol":{"name":"greet","filePath":"src/nested/defs.ts"}}'
 node plugin/t3/standalone.mjs "$CHECKOUT" --source-range \
@@ -229,9 +262,12 @@ count changed files. The `changes` list tracks recent renames and deletions.
 
 - `--project-code` operation `impact` walks incoming dependencies of one symbol,
   including imports, to `depth` 1–4 (default 3). Operation `tests` lists tests
-  that reach the symbol through static call chains of up to three hops. This is
-  not the positional file impact above, which reads one file's symbols, direct
-  callers, reaching tests and saved decisions.
+  that reach the symbol through static call chains, with three hops by default.
+  Operation `affected` groups callers and reaching tests for declarations
+  overlapping the supplied line ranges. An import alone or an edge marked
+  `heuristic-candidate` cannot establish test reachability. Check `coverage`
+  and unresolved references before acting on a `dead-code` candidate. A
+  partial graph can miss callers.
 - Before a project-code answer is printed, every cited file is hashed again. A
   file saved or deleted after indexing withholds the answer as
   `{"state":"stale","changed":[...],"unverified":[...]}`.
@@ -252,10 +288,10 @@ count changed files. The `changes` list tracks recent renames and deletions.
 `--list-operations` prints every operation with its input JSON Schema, and
 `--help` prints usage. See [Errors](#errors) for exit codes.
 
-Each CLI invocation starts a fresh in-memory index. A CLI `freshness` request
-reports an unindexed checkout. To inspect changes against a prior graph query,
-reuse one reader through the API. The hosted project worker retains its reader
-across requests and can report a stale generation before the next graph read.
+Each single-command invocation starts a fresh in-memory index. A one-shot
+`freshness` request reports an unindexed checkout. To inspect changes against
+a prior graph query, reuse a reader through the API or use one MCP session.
+The hosted project worker also retains its reader across requests.
 Graph coverage describes a bounded sample in both environments. Survey checkout
 IDs are scoped to the environment. Native generation and graph symbol IDs are
 scoped to the physical checkout. Compare graph evidence across environments by
@@ -279,9 +315,9 @@ node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--deadline-ms 120000]
 
 The server binds one checkout and offers four read-only tools named
 `tracedecay_code_source`, `tracedecay_project_code`, `tracedecay_file_impact` and
-`tracedecay_survey`. Each tool call opens, indexes and answers within its own
-deadline and closes its reader afterwards. File impact uses an in-memory decision
-history, so the server never writes decisions.
+`tracedecay_survey`. File impact has no saved decision history. The server
+never writes decisions. To check for saved edits since a graph query, call
+`tracedecay_project_code` with `{"operation":"freshness"}` in the same session.
 
 The server never replies to a JSON-RPC notification, including
 `notifications/roots/list_changed`, unknown notifications and notifications sent
@@ -290,6 +326,36 @@ tool error is a result with `isError: true` whose content names the checkout,
 the failed input, the reason and a recovery step. For an invalid checkout,
 restart the server in the intended checkout. The server exits when standard
 input closes.
+
+## Language Server Protocol over standard input and output
+
+```sh
+node plugin/t3/standalone.mjs "$CHECKOUT" --lsp [--deadline-ms 120000]
+```
+
+Configure the editor to launch one server per Git checkout. Use UTF-8 JSON
+with LSP `Content-Length` framing and zero-based UTF-16 positions. The server
+offers full document synchronization, definition, references with optional
+declaration, hover, document symbols and workspace symbol search. Supply a
+nonempty workspace query. Definition and reference results use static
+relationships in the sampled graph. A name in a comment is insufficient.
+
+Save files before querying. A buffer that differs from disk, a file changed
+during a query or a lost document update can yield `ContentModified` (−32801)
+with `unsaved`, `stale` or `unsynchronized` in `error.data.state`. After a
+ranged change, close and reopen the document with its full text. Restart the
+session after an oversized notification. File reads can return
+`RequestFailed` (−32803) with `policy` set to `ignored`, `outside` or `missing`.
+Use `$/cancelRequest` to interrupt a query. Send `shutdown` followed by
+`exit` for a successful exit. An early `exit` returns status 1.
+
+### Server lifetime
+
+MCP and LSP each retain a reader for one physical checkout. Each query gets
+its own deadline, including time waiting to use the reader. Interrupting an
+active read releases the reader. The next query can open another one for the
+same checkout. Restart the server if the repository at that path is replaced.
+The server closes the reader on exit.
 
 ### Read within an Effect scope
 
@@ -318,7 +384,7 @@ with reason `unavailable`. Open a new scope to query again.
 
 ## Automation
 
-Automation takes a separate private SQLite file and needs no checkout. The
+Automation takes a separate private SQLite file. A status check needs no checkout. The
 parent directory must already exist. To inspect a configuration, run
 
 ```sh
@@ -329,13 +395,45 @@ tracedecay --automation '{"operation":"status"}' \
 ```
 
 A missing config file disables automation. Its JSON schema has version 1,
-`settings`, `jobs` and `summaryConsent`. Use `--list-operations` for the
-request schema. Change `status` to `tick` for one scheduling pass. Commands
-take a lease and report `busy` if another process owns it. No scheduler
-continues after exit. The CLI has no generation backend bound. A job that
-requires one records `generation-unavailable` with no charge. Embedders can
-bind generators through `standaloneAutomation`. An uncertain dispatch
-requires explicit acknowledgment before retry.
+`settings`, `jobs`, `summaryConsent` and optional `summaryTargets`. Use
+`--list-operations` for request schemas. Change `status` to `tick` for one
+scheduling pass. Commands take a lease and report `busy` if another process
+owns it. No scheduler continues after exit.
+
+To resume publication after a history lock or interruption, supply both the
+checkout and the same private conversation history used at capture.
+
+```sh
+tracedecay "$CHECKOUT" --history "$HISTORY" --automation '{"operation":"tick"}' \
+  --automation-store "$HOME/automation.sqlite" \
+  --automation-config "$HOME/automation.json" \
+  --automation-output "$HOME/automation-output"
+```
+
+The CLI can publish a previously saved answer after checking consent, checkout
+and source revision again. A backend name alone cannot start a provider.
+A new attempt without a bound adapter reports `generation-unavailable` with
+no charge. Read `summary-receipts` with the provider and session ID for
+attempts, billing and reported usage. Pass the last sequence as `after` to
+continue. Receipts omit answer text. An uncertain dispatch requires explicit
+acknowledgment of the current generation before retry.
+
+Embedders can import `standaloneAutomation` from `standalone.mjs` and pass
+`{root, history, store, config, output, request, generators, signal}`.
+Use a separate automation store per trust boundary. Bind the selected backend
+explicitly at `generators[backend].summary`. The adapter must await
+`beforeDispatch()` immediately before sending, honor the abort signal, report
+cumulative usage through `reportUsage()` and return `{text, billing, sourceIds}`
+with every supplied source ID.
+
+To opt in one exchange, list its provider and session ID in `summaryConsent`.
+Set a matching `summaryTargets` entry with those fields, the physical
+`checkoutId` from `openStandaloneQueries`, `runId`, the saved `revision`, the
+record cursor as `sourceId`, the capture grant as `captureRevision` and a
+distinct 64-character lowercase hexadecimal `consentRevision` for each
+summary grant. Submit `observe-source` with that cursor as `newestSourceId`.
+Generation also requires enabled settings, a selected backend and explicit
+`paidGeneration: "allowed"` in the configuration.
 
 ## Errors
 
@@ -343,14 +441,14 @@ Single-command invocations return 0 on success, 1 for a reported failure,
 2 for usage errors and 70 for an internal defect. Usage errors go to stderr.
 On cancellation the CLI prints `{"state":"cancelled"}` after cleanup and
 reports 130 for SIGINT or 143 for SIGTERM. A second signal stops waiting
-for cleanup. MCP has its own stdio shutdown protocol.
+for cleanup. MCP and LSP keep protocol frames on stdout during shutdown.
 
 For storage and code query errors, match `_tag: 'FeatureProjectStorageError'`
 and `reason` across both compositions. Standalone defines its own error class.
 
 | Reason | Cause |
 | --- | --- |
-| `invalid-input` | A malformed request or path, a checkout missing from its repository's worktree list, or adoption from the main checkout |
+| `invalid-input` | A malformed request or path, or a checkout missing from its repository's worktree list |
 | `unavailable` | A missing checkout, a closed reader, or evidence the reader cannot supply |
 | `stale` | A cited or selected file changed after indexing |
 | `out-of-range` | A source range starts past the end of the file |

@@ -64,8 +64,8 @@ export const operations: readonly Operation[] = [
   {
     name: 'conversation', flag: '--conversation', usage: '<checkout> --history <file> --conversation < request.json',
     input: standaloneHistoryRequest, inputFrom: 'stdin',
-    summary: 'Record, plan, publish, redact, expand or recall a conversation that the caller submits as one JSON ' +
-      'request on standard input. Stores only what the caller submits.',
+    summary: 'Manage capture consent, record exchanges or evidence gaps, plan, publish, expand, recall, hand off, ' +
+      'redact, export, import or erase history. Submit one JSON request on standard input.',
     replaces: [],
   },
   {
@@ -76,9 +76,10 @@ export const operations: readonly Operation[] = [
   },
   {
     name: 'automation', flag: '--automation',
-    usage: '--automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
+    usage: '[<checkout> --history <file>] --automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
     input: AutomationRequest, inputFrom: 'argument',
-    summary: 'Inspect jobs and summaries or run one scheduling command. No background process or provider is started.',
+    summary: 'Inspect jobs and summaries or run one scheduling command. Supply a checkout and --history together ' +
+      'to resume publication of a saved summary. No background process or provider is started.',
     replaces: [],
   },
   {
@@ -87,12 +88,18 @@ export const operations: readonly Operation[] = [
       'input and output. Notifications are never answered; each tool call has its own deadline.',
     replaces: [],
   },
+  {
+    name: 'lsp', flag: '--lsp', usage: '<checkout> --lsp', input: null, inputFrom: 'none',
+    summary: 'Serve definitions, references, hover and document and workspace symbols over LSP on standard input ' +
+      'and output. Positions use UTF-16. Save changes before querying.',
+    replaces: [],
+  },
 ];
 
 export const options: readonly Option[] = [
   {
-    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp'], value: deadlineMs,
-    summary: 'Cancel the whole invocation, including opening and indexing, after this many milliseconds ' +
+    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp'], value: deadlineMs,
+    summary: 'Cancel the command or individual server query, including opening and indexing, after this many milliseconds ' +
       `(1 to 600000, default ${defaultDeadlineMs}).`,
   },
   {
@@ -108,7 +115,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'adopt-history'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'adopt-history', 'automation'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
   },
@@ -141,7 +148,7 @@ export const describeOperations = () => ({
 
 export const usageText = () => [
   'Usage: tracedecay <checkout> <operation> [options]',
-  '       tracedecay --automation <json> [options]',
+  '       tracedecay [<checkout> --history <file>] --automation <json> [options]',
   '       tracedecay --help | --list-operations',
   '',
   'Operations:',

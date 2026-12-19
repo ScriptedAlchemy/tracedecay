@@ -5,12 +5,13 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import {
-  AutomationError, Billing, GenerationFailure, SummaryKey, type FileJob, type SummaryClaim,
+  AutomationError, AutomationSettings, Billing, GenerationFailure, SummaryKey, type FileJob,
 } from './automation/contracts.ts';
 import {
   AutomationRefused, decodeAutomationRequest, executeAutomationRequest, type AutomationResponse,
 } from './automation/control.ts';
 import { adapterJobs, automationHostLayer, automationStoreLayer, type AutomationHostAdapter } from './automation/runtime.ts';
+import { standaloneSummaryGeneration, SummaryTarget, type StandaloneSummaryPort } from './automation/standaloneSummary.ts';
 import { InvocationDeadline, layerInvocationDeadline } from './core/deadline.ts';
 import { UsageError } from './core/exitStatus.ts';
 
@@ -39,6 +40,9 @@ const ConfigFile = Schema.Struct({
   jobs: Schema.Array(Schema.Unknown),
   /** Sessions whose owner opted in to summarization. Absent sessions are never summarized. */
   summaryConsent: Schema.Array(SummaryKey),
+  /** The exact, previously captured exchanges the operator approved for a model. */
+  summaryTargets: Schema.optionalKey(Schema.Array(SummaryTarget).check(Schema.isMaxLength(128), Schema.makeFilter(rows =>
+    new Set(rows.map(row => JSON.stringify([row.provider, row.sessionId]))).size === rows.length))),
 });
 type ConfigFile = typeof ConfigFile.Type;
 
@@ -75,10 +79,11 @@ export function readAutomationConfig(file: string): ConfigFile {
  * without the operator's acknowledgement.
  */
 export type StandaloneGenerator = {
-  readonly content?: (job: FileJob, context: { readonly runId: string; readonly signal: AbortSignal }) =>
+  readonly content?: (job: FileJob, context: {
+    readonly runId: string; readonly signal: AbortSignal; readonly beforeDispatch: () => Promise<void>;
+  }) =>
     Promise<{ readonly text: string; readonly billing: Billing }>;
-  readonly summary?: (claim: SummaryClaim, context: { readonly signal: AbortSignal }) =>
-    Promise<{ readonly billing: Billing }>;
+  readonly summary?: StandaloneSummaryPort;
 };
 
 export type StandaloneAutomationOptions = {
@@ -90,6 +95,8 @@ export type StandaloneAutomationOptions = {
   readonly output: string;
   /** Generators keyed by `settings.backend`. The CLI binds none. */
   readonly generators?: Readonly<Record<string, StandaloneGenerator>>;
+  /** Canonical history store and live checkout authority for configured summary targets. */
+  readonly history?: { readonly file: string; readonly checkout: Effect.Effect<string, AutomationError> };
   readonly owner?: string;
   readonly leaseTtlMs?: number;
   readonly summaryLimit?: number;
@@ -100,35 +107,8 @@ const unavailable = () => new GenerationFailure({ code: 'generation-unavailable'
 
 const isBilling = Schema.is(Billing);
 
-function generation<A>(
-  pick: (generator: StandaloneGenerator) => ((signal: AbortSignal) => Promise<A>) | undefined,
-  valid: (value: unknown) => value is A,
-  options: StandaloneAutomationOptions,
-): Effect.Effect<A, GenerationFailure> {
-  return Effect.suspend(() => {
-    let backend: unknown;
-    try {
-      backend = (readAutomationConfig(options.config).settings as { backend?: unknown } | null)?.backend;
-    } catch {
-      return Effect.fail(new GenerationFailure({ code: 'config-unavailable', sent: 'no', retryable: true }));
-    }
-    const generators = options.generators ?? {};
-    const bound = typeof backend === 'string' && Object.hasOwn(generators, backend) ? pick(generators[backend]!) : undefined;
-    if (bound === undefined) return Effect.fail(unavailable());
-    // From here the request may have left: only the generator's own evidence can say otherwise.
-    return Effect.tryPromise({
-      try: signal => bound(signal),
-      catch: error => error instanceof GenerationFailure ? error : new GenerationFailure({ code: 'generation-failed', retryable: false }),
-    }).pipe(Effect.flatMap(value => valid(value)
-      ? Effect.succeed(value) : Effect.fail(new GenerationFailure({ code: 'invalid-generation-result', retryable: false }))));
-  });
-}
-
 const contentResult = (value: unknown): value is { text: string; billing: Billing } =>
   typeof (value as { text?: unknown } | null)?.text === 'string' && isBilling((value as { billing?: unknown }).billing);
-const summaryResult = (value: unknown): value is { billing: Billing } =>
-  isBilling((value as { billing?: unknown } | null)?.billing);
-
 export function standaloneAutomationAdapter(options: StandaloneAutomationOptions): AutomationHostAdapter {
   const config = Effect.try({ try: () => readAutomationConfig(options.config), catch: typed });
   return {
@@ -136,10 +116,24 @@ export function standaloneAutomationAdapter(options: StandaloneAutomationOptions
     jobs: Effect.map(config, file => file.jobs),
     summaryConsent: key => Effect.map(config, file =>
       file.summaryConsent.some(entry => entry.provider === key.provider && entry.sessionId === key.sessionId)),
-    generateContent: (job, runId) => generation(
-      generator => generator.content && (signal => generator.content!(job, { runId, signal })), contentResult, options),
-    generateSummary: claim => generation(
-      generator => generator.summary && (signal => generator.summary!(claim, { signal })), summaryResult, options),
+    generateContent: (job, runId, { backend, beforeDispatch }) => Effect.suspend(() => {
+      const bound = backend === null || !Object.hasOwn(options.generators ?? {}, backend)
+        ? undefined : options.generators?.[backend]?.content;
+      if (bound === undefined) return Effect.fail(unavailable());
+      return beforeDispatch.pipe(Effect.andThen(Effect.tryPromise({
+        try: signal => bound(job, { runId, signal, beforeDispatch: () => Effect.runPromise(beforeDispatch, { signal }) }),
+        catch: error => error instanceof GenerationFailure ? error : new GenerationFailure({ code: 'generation-failed', retryable: false }),
+      })), Effect.flatMap(value => contentResult(value) ? Effect.succeed(value)
+        : Effect.fail(new GenerationFailure({ code: 'invalid-generation-result', retryable: false }))));
+    }),
+    summary: standaloneSummaryGeneration({
+      config: config.pipe(Effect.flatMap(file => Schema.decodeUnknownEffect(AutomationSettings)(file.settings).pipe(
+        Effect.map(settings => ({ ...file, settings })),
+        Effect.mapError(() => new AutomationError({ reason: 'invalid-record' })),
+      ))),
+      ...(options.history === undefined ? {} : { history: options.history }),
+      port: backend => Object.hasOwn(options.generators ?? {}, backend) ? options.generators?.[backend]?.summary : undefined,
+    }),
   };
 }
 
@@ -158,6 +152,8 @@ export const standaloneAutomationProgram = (options: StandaloneAutomationOptions
   const decoded = yield* decodeAutomationRequest(request);
   if (store === resolve(options.config) || store === resolve(options.output))
     return yield* new UsageError({ message: 'Usage: use a separate file for the automation store' });
+  if (options.history && (!usable(options.history.file) || store === resolve(options.history.file)))
+    return yield* new UsageError({ message: 'Usage: use a separate file for conversation history' });
   const adapter = standaloneAutomationAdapter(options);
   const services = Layer.mergeAll(
     automationStoreLayer({ file: store, outputRoot: resolve(options.output) }), automationHostLayer(adapter),

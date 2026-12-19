@@ -89,7 +89,25 @@ const summaryQueueSchema = `CREATE TABLE IF NOT EXISTS summary_queue (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS summary_queue_due ON summary_queue(nextAttemptAtMs, queueId) WHERE state IN ('pending','retryable')`;
 
-const schema = runLedgerSchema + ';\n' + summaryQueueSchema;
+const summaryReceiptsSchema = `CREATE TABLE IF NOT EXISTS summary_receipts (
+  sequence INTEGER PRIMARY KEY,
+  claimId TEXT NOT NULL UNIQUE,
+  provider TEXT NOT NULL,
+  sessionId TEXT NOT NULL,
+  sourceRevision INTEGER NOT NULL,
+  newestSourceId INTEGER NOT NULL,
+  dispatchedAtMs INTEGER NOT NULL,
+  binding TEXT,
+  disposition TEXT NOT NULL CHECK(disposition IN ('reserved','completed','published','discarded','failed','unavailable','uncertain')),
+  billing TEXT NOT NULL CHECK(billing IN ('none','charged','uncertain')),
+  answer TEXT,
+  usage TEXT,
+  acknowledgedAtMs INTEGER,
+  CHECK(answer IS NULL OR (binding IS NOT NULL AND disposition = 'completed'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS summary_receipts_session ON summary_receipts(provider, sessionId, sequence)`;
+
+const schema = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema].join(';\n');
 // SQLite removes IF NOT EXISTS and statement separators from sqlite_schema.sql.
 // Only this store's exact declarations are eligible for initialization or repair.
 const owned = new Set(schema.split(';').map(statement => statement.trim().replace('IF NOT EXISTS ', '')));

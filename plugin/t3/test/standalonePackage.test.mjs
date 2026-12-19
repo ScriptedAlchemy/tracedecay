@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { lspClient } from './lspClient.mjs';
 import { runCli } from './standaloneFixture.mjs';
 
 const packer = resolve(import.meta.dirname, '../package-standalone.mjs');
@@ -16,6 +19,100 @@ const checksums = process.env.TD_STANDALONE_CHECKSUMS;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 const run = promisify(execFile);
+const target = { name: 'target', filePath: 'lib.rs' };
+const declaration = 'pub fn target() {}\n';
+
+async function checkMcp(command, repository, version, operations, digest) {
+  const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+  const call = (id, name, args) => request(id, 'tools/call', { name, arguments: args });
+  // Match each advertised read to its CLI operation through the request id.
+  const calls = [
+    call('source', 'tracedecay_code_source', { symbol: target }),
+    call('project-code', 'tracedecay_project_code', { operation: 'tests', symbol: target }),
+    call('file-impact', 'tracedecay_file_impact', { path: target.filePath, symbol: target.name }),
+    call('survey', 'tracedecay_survey', { directory: '', offset: 0, branches: false }),
+  ];
+  const messages = [
+    request('init', 'initialize', {
+      protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'package-test', version: '1' },
+    }),
+    request(undefined, 'notifications/initialized'),
+    request('list', 'tools/list'),
+    ...calls,
+    call('foreign', 'tracedecay_project_code', { operation: 'status', checkoutPath: dirname(repository) }),
+    call('retired', 'tracedecay_impact', { symbol: target }),
+  ];
+  const session = run(...command);
+  session.child.stdin.end(messages.map(message => JSON.stringify(message) + '\n').join(''));
+  const { stdout } = await session;
+  const replies = stdout.trimEnd().split('\n').map(line => JSON.parse(line));
+  const ids = messages.filter(message => message.id !== undefined).map(message => message.id);
+  assert.deepEqual(replies.map(reply => reply.id).sort(), ids.sort());
+  const result = id => {
+    const reply = replies.find(row => row.id === id);
+    assert.ok(reply.result, JSON.stringify(reply));
+    return reply.result;
+  };
+  assert.deepEqual(result('init').serverInfo, { name: 'TraceDecay', version });
+  const { tools } = result('list');
+  assert.deepEqual(tools.map(tool => tool.name).sort(), calls.map(call => call.params.name).sort());
+  for (const { id, params } of calls) {
+    const tool = tools.find(tool => tool.name === params.name);
+    assert.equal(tool.annotations.readOnlyHint, true);
+    const { $schema, ...input } = operations.get(id).inputSchema;
+    assert.equal($schema, 'https://json-schema.org/draft/2020-12/schema');
+    assert.deepEqual(tool.inputSchema, { type: 'object', ...input });
+    const answer = result(id);
+    assert.equal(answer.isError, false, JSON.stringify(answer.structuredContent));
+    assert.deepEqual(JSON.parse(answer.content[0].text), answer.structuredContent);
+  }
+  assert.partialDeepStrictEqual(result('source').structuredContent, { checkoutPath: repository, text: declaration, digest });
+  const graph = result('project-code').structuredContent;
+  assert.equal(graph.coverage.relationSemantics, 'static-candidates');
+  assert.deepEqual(graph.symbolGroups[0].tests.map(id => graph.nodes.find(row => row.id === id).name), ['reaches_target']);
+  const impact = result('file-impact').structuredContent;
+  assert.equal(impact.analysis.digest, digest);
+  assert.deepEqual(impact.analysis.tests.map(row => row.name), ['reaches_target']);
+  assert.deepEqual(impact.decisions, []);
+  assert.deepEqual(result('survey').structuredContent.entries.map(row => [row.path, row.changed]), [['lib.rs', 1]]);
+  for (const [id, reason] of [['foreign', 'invalid-input'], ['retired', 'unknown-tool']]) {
+    assert.equal(result(id).isError, true);
+    assert.partialDeepStrictEqual(result(id).structuredContent, { reason, checkoutPath: repository });
+    assert.match(result(id).structuredContent.recovery, /tracedecay <checkout> --mcp/);
+  }
+}
+
+async function checkLsp(command, repository, version) {
+  const server = spawn(...command);
+  const closed = once(server, 'close');
+  const client = lspClient(server.stdin, server.stdout);
+  let stderr = '';
+  server.stderr.on('data', chunk => { stderr += chunk; });
+  try {
+    const rootUri = pathToFileURL(repository).href;
+    const init = await client.request('initialize', { rootUri, capabilities: {} });
+    assert.deepEqual(init.result.serverInfo, { name: 'TraceDecay', version });
+    assert.equal(init.result.capabilities.positionEncoding, 'utf-16');
+    assert.equal(init.result.capabilities.definitionProvider, true);
+    client.notify('initialized', {});
+    const uri = pathToFileURL(join(repository, target.filePath)).href;
+    const site = { textDocument: { uri }, position: { line: 1, character: 19 } };
+    const definition = await client.request('textDocument/definition', site);
+    assert.deepEqual(definition.result, [{ uri, range: {
+      start: { line: 0, character: 0 }, end: { line: 0, character: declaration.trimEnd().length },
+    } }]);
+    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'rust', version: 1, text: 'unsaved' } });
+    const dirty = await client.request('textDocument/definition', site);
+    assert.equal(dirty.error.code, -32801);
+    assert.deepEqual(dirty.error.data, { state: 'unsaved', uri });
+    assert.equal((await client.request('shutdown')).result, null);
+    client.notify('exit');
+    assert.deepEqual(await closed, [0, null], stderr);
+  } finally {
+    if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
+    await closed;
+  }
+}
 
 test('the standalone candidate checksum inventory identifies the exact archive', {
   skip: !(tarball && checksums) && 'Supply TD_STANDALONE_TARBALL and TD_STANDALONE_CHECKSUMS.',
@@ -69,6 +166,8 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const consumerRequire = createRequire(manifestPath);
   const effectManifest = consumerRequire('effect/package.json');
   const effectRoot = dirname(consumerRequire.resolve('effect/package.json'));
+  for (const file of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'])
+    assert.ok((await readFile(join(installed, file))).length > 0, file);
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/Runtime.js'])
     assert.ok((await readFile(join(effectRoot, file))).length > 0, file);
   for (const file of ['src/Runtime.ts', 'dist/Runtime.js.map', 'dist/Runtime.d.ts'])
@@ -98,16 +197,41 @@ test('the packed standalone CLI queries real code and reopens history in a clean
     assert.equal(await realpath(npmBin), cli);
   }
 
+  const launch = (...args) => process.platform === 'win32'
+    ? [process.execPath, [cli, ...args], workspace] : [npmBin, args, workspace];
+  const inventory = await run(...launch('--list-operations'));
+  assert.ok(Buffer.byteLength(inventory.stdout) < 65_536);
+  const document = JSON.parse(inventory.stdout);
+  assert.equal(document.format, 1);
+  const operations = new Map(document.operations.map(op => [op.name, op]));
+  assert.equal(operations.size, document.operations.length);
+  t.diagnostic(`CLI inventory (${Buffer.byteLength(inventory.stdout)} bytes) ${[...operations.keys()].join(', ')}`);
+  const { stdout: help } = await run(...launch('--help'));
+  for (const { name, flag, usage } of operations.values()) {
+    assert.equal(flag, name === 'file-impact' ? null : '--' + name);
+    assert.ok(help.includes(usage), usage);
+  }
+  for (const { flag } of document.options) assert.ok(help.includes(flag), flag);
+  const deadline = document.options.find(option => option.name === 'deadline-ms');
+  for (const name of ['mcp', 'lsp']) assert.ok(deadline.appliesTo.includes(name), name);
+  const exercised = new Set();
+  const flag = name => {
+    const op = operations.get(name);
+    assert.ok(op, `Missing operation ${name}`);
+    exercised.add(name);
+    return op.flag;
+  };
+
   const automation = ['--automation-store', join(home, 'automation.sqlite'),
     '--automation-config', join(home, 'config.json'), '--automation-output', join(home, 'out')];
   await assert.rejects(run(process.execPath, [cli, '--automation', '{}'], workspace),
     error => error.code === 2 && error.stdout === '' && /^Usage: /.test(error.stderr));
   await assert.rejects(run(process.execPath, [cli, '--automation', '{}', ...automation], workspace),
     error => error.code === 1 && JSON.parse(error.stdout).state === 'invalid-input');
-  const status = await run(process.execPath, [cli, '--automation', '{"operation":"status"}', ...automation], workspace);
+  const status = await run(...launch(flag('automation'), '{"operation":"status"}', ...automation));
   assert.equal(JSON.parse(status.stdout).settings.enabled, false);
 
-  const source = 'pub fn target() {}\npub fn caller() { target(); }\n';
+  const source = declaration + 'pub fn caller() { target(); }\n';
   await writeFile(join(repository, 'lib.rs'), source);
   const git = (...args) => execFileSync('git', args, { cwd: repository, env, encoding: 'utf8' });
   git('init', '-q', '-b', 'main', '--template=');
@@ -116,17 +240,18 @@ test('the packed standalone CLI queries real code and reopens history in a clean
     'commit', '-qm', 'standalone package fixture');
 
   const read = (label, ...args) => runCli({ cli, env, root: consumer }, scratch, label, [repository, ...args]);
-  const symbols = read('symbols', '--project-code', JSON.stringify({ operation: 'symbols', filePath: 'lib.rs' }));
+  const symbols = read('symbols', flag('project-code'), JSON.stringify({ operation: 'symbols', filePath: 'lib.rs' }));
   assert.deepEqual(symbols.nodes.map(row => row.name), ['target', 'caller']);
   assert.deepEqual(symbols.sourceDigests, [{
     path: 'lib.rs', digest: createHash('sha256').update(source).digest('hex'), verified: true,
   }]);
-  const survey = read('survey', '--survey', JSON.stringify({ directory: '', offset: 0, branches: false }));
+  const survey = read('survey', flag('survey'), JSON.stringify({ directory: '', offset: 0, branches: false }));
   assert.equal(survey.head, git('rev-parse', 'HEAD').trim());
   assert.deepEqual(survey.entries.map(row => row.path), ['lib.rs']);
 
   const history = join(scratch, 'decisions.sqlite');
   const note = 'Keep the installed caller stable';
+  assert.equal(flag('file-impact'), null);
   const saved = read('save', 'lib.rs', 'target', '--history', history, '--remember', note);
   assert.equal(saved.analysis.state, 'ready');
   assert.deepEqual(saved.analysis.callers.map(row => [row.name, row.line]), [['caller', 2]]);
@@ -135,4 +260,32 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   assert.equal(saved.decisions[0].note, note);
   const reopened = read('reopen', 'lib.rs', 'target', '--history', history);
   assert.deepEqual(reopened.decisions, saved.decisions);
+  assert.deepEqual(read('adopt', '--history', history, flag('adopt-history')), { moved: 0, projectRevision: 1 });
+
+  const capture = operation => runCli({ cli, env, root: consumer }, scratch, operation,
+    [repository, '--history', join(scratch, 'capture.sqlite'), flag('conversation')],
+    { input: JSON.stringify({ operation, provider: 'synthetic', sessionId: 'package' }) });
+  const grant = capture('capture-grant');
+  assert.equal(grant.state, 'enabled');
+  assert.deepEqual(capture('capture-status'), grant);
+
+  const changed = source + '#[test]\nfn reaches_target() { caller(); }\n';
+  await writeFile(join(repository, 'lib.rs'), changed);
+  const digest = createHash('sha256').update(changed).digest('hex');
+  const exact = read('source', flag('source'), JSON.stringify({ symbol: target }));
+  assert.partialDeepStrictEqual(exact, { state: 'source', text: declaration, digest, checkoutPath: repository });
+  const window = { path: 'lib.rs', startLine: 3, endLine: 4 };
+  const range = read('range', flag('source-range'), JSON.stringify(window));
+  assert.partialDeepStrictEqual(range, { text: changed.slice(source.length), digest });
+  const foreign = runCli({ cli, env, root: consumer }, scratch, 'foreign-range', [
+    repository, flag('source-range'), JSON.stringify({ ...window, checkoutPath: scratch }),
+  ], { status: 1 });
+  assert.equal(foreign.state, 'invalid-input');
+
+  const server = name => launch(repository, flag(name), '--deadline-ms', '30000');
+  await t.test('MCP lists the shared schemas and reads only the selected checkout', () =>
+    checkMcp(server('mcp'), repository, manifest.version, operations, digest));
+  await t.test('LSP resolves a saved call and refuses a dirty editor buffer', () =>
+    checkLsp(server('lsp'), repository, manifest.version));
+  assert.deepEqual(exercised, new Set(operations.keys()));
 });

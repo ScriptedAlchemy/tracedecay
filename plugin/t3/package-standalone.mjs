@@ -10,13 +10,14 @@ import { stageEffectRuntime } from './stageEffectRuntime.mjs';
 
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
+const dashboard = createRequire(join(checkout, 'dashboard/package.json'));
 const bin = 'plugin/t3/standalone.mjs';
 const worker = 'plugin/t3/engine.mjs';
 const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const run = promisify(execFile);
 
-async function buildEntry(directory) {
-  const { rspack } = createRequire(join(checkout, 'dashboard/package.json'))('@rsbuild/core');
+async function buildEntry(directory, version) {
+  const { rspack } = dashboard('@rsbuild/core');
   await new Promise((done, fail) => {
     rspack.rspack({
       context: plugin,
@@ -36,7 +37,10 @@ async function buildEntry(directory) {
           options: { jsc: { parser: { syntax: 'typescript' }, target: 'es2024' } },
         }],
       },
-      plugins: [new rspack.BannerPlugin({ banner: '#!/usr/bin/env node', raw: true, entryOnly: true })],
+      plugins: [
+        new rspack.DefinePlugin({ __TRACEDECAY_STANDALONE_VERSION__: JSON.stringify(version) }),
+        new rspack.BannerPlugin({ banner: '#!/usr/bin/env node', raw: true, entryOnly: true }),
+      ],
       output: { path: directory, filename: 'standalone.mjs', module: true, library: { type: 'module' } },
     }, (error, stats) => {
       if (error) fail(error);
@@ -92,10 +96,14 @@ try {
     'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
   ].join('\n');
   await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });
-  await buildEntry(dirname(join(output, bin)));
+  await buildEntry(dirname(join(output, bin)), version);
   await chmod(join(output, bin), 0o755);
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
+  // The worker includes the TypeScript compiler used by the repository survey.
+  await copyFile(join(plugin, 'LICENSE-APACHE-2.0'), join(output, 'LICENSE-APACHE-2.0'));
+  const compiler = dashboard.resolve('typescript-compiler/package.json');
+  await copyFile(join(dirname(compiler), 'ThirdPartyNoticeText.txt'), join(output, 'TypeScript-ThirdPartyNotices.txt'));
   await mkdir(join(output, 'node_modules'));
   await stageEffectRuntime(effectManifest, join(output, 'node_modules/effect'));
   await writeFile(join(output, 'package.json'), JSON.stringify({
@@ -110,7 +118,7 @@ try {
     ...(process.platform === 'linux' ? { libc: linuxLibc() } : {}),
     dependencies: { effect: effectVersion },
     bundleDependencies: ['effect'],
-    files: [bin, worker, addonPath, 'NOTICE'],
+    files: [bin, worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'],
   }, null, 2) + '\n');
 } catch (error) {
   await rm(output, { recursive: true, force: true });

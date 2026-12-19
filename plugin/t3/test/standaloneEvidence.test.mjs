@@ -151,14 +151,15 @@ test('SIGINT during a code query closes the reader and exits 130 with a cancelle
   const { repository } = await scratch(t);
   const root = await repository('a', Object.fromEntries(Array.from({ length: 1500 }, (_, index) =>
     [`src/file${index}.ts`, `export function f${index}() { return f${(index + 1) % 1500}(); }\n`])));
-  const child = spawn(process.execPath, [cli, root, '--project-code', JSON.stringify({ operation: 'status' })],
-    { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [
+    '--import', new URL('./standaloneQuerySignal.mjs', import.meta.url).href,
+    cli, root, '--project-code', JSON.stringify({ operation: 'status' }),
+  ], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   const exited = once(child, 'exit');
   let stdout = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
-  // Signals sent while Node is still loading modules use the default action, so
-  // wait until the CLI is well into opening and indexing the checkout.
-  await new Promise(resolve => setTimeout(resolve, 900));
+  const [stage] = await Promise.race([once(child, 'message'), exited]);
+  assert.equal(stage, 'indexing', 'the CLI started native indexing before interruption');
   child.kill('SIGINT');
   const [code, signal] = await exited;
   assert.equal(signal, null, 'the CLI handles SIGINT instead of dying from it');

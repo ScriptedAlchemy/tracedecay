@@ -23,12 +23,32 @@ async function fixture(t) {
   return { dir, env, history, invoke, run: (...args) => invoke(dir, ...args) };
 }
 
+test('CLI discovery describes the LSP server, request deadlines and history-bound automation', async t => {
+  const { invoke } = await fixture(t);
+  const help = invoke('--help');
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /<checkout> --lsp/);
+  const list = invoke('--list-operations');
+  assert.equal(list.status, 0, list.stderr);
+  const { operations, options } = JSON.parse(list.stdout);
+  assert.partialDeepStrictEqual(operations.find(op => op.name === 'lsp'), { flag: '--lsp', inputSchema: null });
+  assert.ok(options.find(option => option.name === 'deadline-ms').appliesTo.includes('lsp'));
+  assert.ok(options.find(option => option.name === 'history').appliesTo.includes('automation'));
+  const history = operations.find(op => op.name === 'conversation').inputSchema;
+  const branches = history.anyOf ?? history.oneOf;
+  const exported = branches.find(({ properties: { operation } }) =>
+    operation.const === 'export' || operation.enum?.includes('export'));
+  assert.equal(exported.properties.after.type, 'object');
+  assert.deepEqual(exported.properties.after.required.slice().sort(), ['previousPage', 'revision', 'sequence']);
+});
+
 test('automation needs no checkout and distinguishes usage, malformed input and disabled scheduling', async t => {
   const { invoke, dir, history } = await fixture(t);
   const paths = ['--automation-store', history, '--automation-config', join(dir, 'config.json'),
     '--automation-output', join(dir, 'out'), '--deadline-ms', '5000'];
   const status = ['--automation', '{"operation":"status"}'];
   for (const args of [status, [dir, ...status, ...paths], ['--history', history, ...status, ...paths],
+    [dir, '--history', history, ...status, ...paths],
     [dir, 'file.ts', '--automation-store', history]]) {
     const result = invoke(...args);
     assert.equal(result.status, 2, result.stderr);
@@ -47,7 +67,7 @@ test('automation needs no checkout and distinguishes usage, malformed input and 
   assert.equal(JSON.parse(tick.stdout).ran, 0);
 });
 
-test('invalid command combinations exit 2 before opening a history or starting MCP', async t => {
+test('invalid command combinations exit 2 before opening a history or starting a server', async t => {
   const { history, run } = await fixture(t);
   for (const args of [
     ['source.ts', '--remember', 'unsaved'],
@@ -56,6 +76,9 @@ test('invalid command combinations exit 2 before opening a history or starting M
     ['--conversation', '--history', history, '--history', 'different.sqlite'],
     ['--mcp', '--history', history],
     ['--mcp', '--deadline-ms', 'not-a-duration'],
+    ['--lsp', '--mcp'],
+    ['--lsp', '--history', history],
+    ['--lsp', '--deadline-ms', '0'],
     ['--unknown-option'],
   ]) {
     const { status, stdout, stderr } = run(...args);

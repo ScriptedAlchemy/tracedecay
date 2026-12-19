@@ -6,9 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import * as TestClock from 'effect/testing/TestClock';
 import { GenerationFailure } from '../src/automation/contracts.ts';
 import { runCli } from '../src/core/exitStatus.ts';
-import { standaloneAutomation, standaloneAutomationCli } from '../src/standaloneAutomation.ts';
+import { standaloneAutomation, standaloneAutomationCli, standaloneAutomationProgram } from '../src/standaloneAutomation.ts';
+import { conversationHistory } from '../src/standaloneHistory.ts';
 
 const hour = 3_600_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -42,6 +45,25 @@ async function cli(paths, request, { deadlineMs = 60_000, generators } = {}) {
   const signals = { on() {}, off() {} };
   const code = await runCli(standaloneAutomationCli({ ...paths, generators, request, deadlineMs }), { stdout, stderr, signals });
   return { code, stdout: chunks.out ? JSON.parse(chunks.out) : undefined, stderr: chunks.err };
+}
+
+function historyFixture(s) {
+  const history = { file: join(s.dir, 'history.sqlite'), checkout: Effect.succeed('synthetic-checkout') };
+  const call = request => Effect.runPromise(Effect.scoped(conversationHistory(history.file, request, history.checkout)));
+  const add = async sessionId => {
+    const key = { provider: 'codex', sessionId };
+    const run = { ...key, runId: `run-${sessionId}` };
+    const capture = await call({ ...key, operation: 'capture-grant' });
+    const source = await call({ ...run, operation: 'record', revision: null, consentRevision: capture.consentRevision,
+      cursor: capture.cursor, messages: [
+        { id: `question-${sessionId}`, role: 'user', text: `Synthetic question ${sessionId}` },
+        { id: `answer-${sessionId}`, role: 'assistant', text: `Synthetic answer ${sessionId}` },
+      ] });
+    await s.call({ ...key, operation: 'observe-source', newestSourceId: source.cursor });
+    return { key, run, target: { ...run, checkoutId: 'synthetic-checkout', sourceId: source.cursor,
+      revision: source.revision, captureRevision: capture.consentRevision, consentRevision: 'f'.repeat(64) } };
+  };
+  return { history, call, add };
 }
 
 test('automation rejects foreign history, a conflicting schema and triggers without changing the file', async t => {
@@ -128,18 +150,25 @@ test('a generator failure without dispatch evidence parks until the operator acc
 
 test('the configuration is read again before every dispatch', async t => {
   const s = scratch(t);
-  const consent = [{ provider: 'codex', sessionId: 'a' }, { provider: 'codex', sessionId: 'b' }];
-  s.configure({ jobs: [], summaryConsent: consent });
+  const { history, add } = historyFixture(s);
+  const a = await add('a');
+  const second = await add('b');
+  const targets = [a.target, second.target];
+  const consent = [a.key, second.key];
+  s.configure({ jobs: [], summaryConsent: consent, summaryTargets: targets });
   const summarized = [];
-  const generators = { codex: { summary: async claim => {
-    summarized.push(claim.sessionId);
+  const generators = { codex: { summary: async ({ prompt, sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    assert.match(prompt, /Synthetic question a/);
+    summarized.push(sourceIds);
     // The owner of session b withdraws while a is being summarized.
-    s.configure({ jobs: [], summaryConsent: consent.slice(0, 1) });
-    return { billing: 'charged' };
+    s.configure({ jobs: [], summaryConsent: consent.slice(0, 1), summaryTargets: targets });
+    return { text: 'Verified synthetic summary', billing: 'charged', sourceIds };
   } } };
-  for (const sessionId of ['a', 'b']) await s.call({ operation: 'observe-source', provider: 'codex', sessionId, newestSourceId: 2 });
-  await s.call({ operation: 'tick' }, { generators });
-  assert.deepEqual(summarized, ['a']);
+  await s.call({ operation: 'tick' }, { generators, history });
+  assert.deepEqual(summarized, [['question-a', 'answer-a']]);
+  const current = await s.call({ operation: 'summary', ...a.key });
+  assert.equal(current.entry.state, 'current');
   const b = await s.call({ operation: 'summary', provider: 'codex', sessionId: 'b' });
   assert.deepEqual([b.entry.state, b.entry.failureCode, b.entry.billing], ['unavailable', 'consent-withdrawn', 'none']);
 
@@ -153,6 +182,135 @@ test('the configuration is read again before every dispatch', async t => {
   assert.equal((await s.refusal({ operation: 'status' })).reason, 'invalid-record');
   writeFileSync(s.paths.config, '{"version":1');
   assert.equal((await s.refusal({ operation: 'tick' })).reason, 'invalid-record');
+});
+
+test('the transport fence refuses a rewritten source after discovery without a paid send', async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s);
+  const a = await add('a');
+  s.configure({ jobs: [], summaryConsent: [a.key], summaryTargets: [a.target] });
+  let sends = 0;
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await call({ ...a.run, operation: 'redact', revision: a.target.revision });
+    await beforeDispatch();
+    sends++;
+    return { text: 'should never leave', billing: 'charged', sourceIds };
+  } } };
+  await s.call({ operation: 'tick' }, { history, generators });
+  assert.equal(sends, 0);
+  const { entry } = await s.call({ ...a.key, operation: 'summary' });
+  assert.deepEqual([entry.state, entry.failureCode, entry.billing], ['unavailable', 'sources-changed', 'none']);
+  const { receipts } = await s.call({ ...a.key, operation: 'summary-receipts' });
+  assert.deepEqual(receipts.map(({ disposition, billing }) => [disposition, billing]), [['unavailable', 'none']]);
+});
+
+for (const priorPublication of [false, true]) test(priorPublication
+  ? 'a lost publication acknowledgment settles the exact history revision without another send'
+  : 'a saved answer resumes publication across SQLite reopen without a provider', async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s);
+  const a = await add('a');
+  s.configure({ jobs: [], summaryConsent: [a.key], summaryTargets: [a.target] });
+  let sends = 0;
+  let lock;
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    sends++;
+    lock = new DatabaseSync(history.file);
+    lock.exec('BEGIN IMMEDIATE');
+    return { text: 'Recovered answer', billing: 'charged', sourceIds };
+  } } };
+  const tick = (time, extra) => Effect.runPromise(TestClock.setTime(time).pipe(
+    Effect.andThen(standaloneAutomationProgram({ ...s.paths, history, ...extra }, { operation: 'tick' })),
+    Effect.provide(TestClock.layer()),
+  ));
+  try {
+    await tick(10_000, { generators });
+    const { receipts } = await s.call({ ...a.key, operation: 'summary-receipts' });
+    assert.deepEqual(receipts.map(({ disposition, billing }) => [disposition, billing]), [['completed', 'charged']]);
+    assert.equal(receipts.some(row => 'answer' in row), false);
+  } finally {
+    lock?.close();
+  }
+  if (priorPublication) {
+    await call({ ...a.run, operation: 'publish', revision: a.target.revision, summary: 'Recovered answer' });
+  }
+  await tick(40_000, { history: undefined });
+  const deferred = await s.call({ ...a.key, operation: 'summary-receipts' });
+  assert.deepEqual(deferred.receipts.map(row => row.disposition), ['completed']);
+  await tick(70_000);
+  assert.equal(sends, 1);
+  assert.equal((await s.call({ ...a.key, operation: 'summary' })).entry.state, 'current');
+  assert.equal((await s.call({ ...a.key, operation: 'summary-receipts' })).receipts[0].disposition, 'published');
+  assert.equal((await call({ ...a.run, operation: 'plan' })).published, true);
+});
+
+test('withdrawal after a provider response prevents publication and preserves usage', async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s);
+  const a = await add('a');
+  s.configure({ jobs: [], summaryConsent: [a.key], summaryTargets: [a.target] });
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    await call({ ...a.key, operation: 'capture-revoke' });
+    return { text: 'Withheld answer', billing: 'charged', sourceIds };
+  } } };
+  await s.call({ operation: 'tick' }, { history, generators });
+  assert.equal((await call({ ...a.run, operation: 'plan' })).published, false);
+  const { entry } = await s.call({ ...a.key, operation: 'summary' });
+  assert.deepEqual([entry.state, entry.failureCode, entry.billing], ['unavailable', 'consent-withdrawn', 'charged']);
+});
+
+test('an uncertain summary with partial usage cannot dispatch again until it is acknowledged', async t => {
+  const s = scratch(t);
+  const { history, add } = historyFixture(s);
+  const a = await add('a');
+  s.configure({ jobs: [], summaryConsent: [a.key], summaryTargets: [a.target] });
+  let sends = 0;
+  const usage = { status: 'partial', inputTokens: 23 };
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch, reportUsage }) => {
+    await beforeDispatch();
+    if (++sends === 1) {
+      await reportUsage(usage);
+      throw new Error('synthetic lost reply');
+    }
+    return { text: 'New explicitly approved answer', billing: 'charged', sourceIds };
+  } } };
+  const tick = () => s.call({ operation: 'tick' }, { history, generators });
+  await tick();
+  const { entry } = await s.call({ ...a.key, operation: 'summary' });
+  assert.equal(entry.state, 'uncertain');
+  await tick();
+  assert.equal(sends, 1);
+  const retry = { ...a.key, operation: 'retry-summary', expectedGeneration: entry.generation };
+  assert.equal((await s.refusal(retry)).refusal, 'uncertain-unacknowledged');
+  await s.call({ ...retry, acknowledgeUncertainBilling: true });
+  await tick();
+  const { receipts } = await s.call({ ...a.key, operation: 'summary-receipts' });
+  assert.deepEqual(receipts.map(({ disposition, billing, usage }) => [disposition, billing, usage]),
+    [['uncertain', 'uncertain', usage], ['published', 'charged', null]]);
+  assert.ok(Number.isSafeInteger(receipts[0].acknowledgedAtMs));
+  assert.equal(receipts[1].acknowledgedAtMs, null);
+  assert.equal(sends, 2);
+});
+
+test('receipt schema adoption preserves an existing queue and unknown dispatch', async t => {
+  const s = scratch(t);
+  const session = { provider: 'codex', sessionId: 'adopt' };
+  s.configure({ jobs: [], summaryConsent: [session] });
+  await s.call({ ...session, operation: 'observe-source', newestSourceId: 1 });
+  const db = new DatabaseSync(s.paths.store);
+  try {
+    // The preceding release had the same queue and no per-attempt receipt table.
+    db.exec(`DROP TABLE summary_receipts;
+      UPDATE summary_queue SET state='claimed', claimId='legacy-claim', dispatchedAtMs=1`);
+  } finally {
+    db.close();
+  }
+  await s.call({ operation: 'tick' });
+  const { entry } = await s.call({ ...session, operation: 'summary' });
+  assert.deepEqual([entry.state, entry.newestSourceId, entry.billing], ['uncertain', 1, 'uncertain']);
+  assert.deepEqual((await s.call({ ...session, operation: 'summary-receipts' })).receipts, []);
 });
 
 test('the CLI entry prints one typed result and its deadline interrupts and settles a paid request', async t => {

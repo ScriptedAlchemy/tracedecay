@@ -14,7 +14,7 @@ const queued = (entry: SummaryEntry) => entry.state === 'pending' || entry.state
 export const withdrawSummaryConsent = Effect.fn('TraceDecay.withdrawSummaryConsent')(function* (key: SummaryKey) {
   const queue = yield* SummaryQueue;
   const entry = yield* queue.read(key);
-  if (entry === null || !queued(entry)) return entry;
+  if (entry === null || (!queued(entry) && entry.state !== 'claimed')) return entry;
   return yield* queue.park(entry, entry.generation, consentWithdrawn);
 });
 

@@ -8,21 +8,24 @@ import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
-import * as Semaphore from 'effect/Semaphore';
 
 import { createReader } from './engine.mjs';
 import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
+import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
-import { standaloneAutomationCli } from './src/standaloneAutomation.ts';
+import { AutomationError } from './src/automation/contracts.ts';
+import { standaloneAutomationCli, standaloneAutomationProgram } from './src/standaloneAutomation.ts';
 import { makeSourceLookup, readCheckoutFile } from './src/core/codeSource.ts';
 import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
 import { makeMcpSurface, serveMcpStdio } from './src/core/mcpSurface.ts';
+import { serveLspStdio } from './src/core/lsp.ts';
+import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
@@ -62,6 +65,10 @@ const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
 const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, strict);
 const decodeSurveyInput = Schema.decodeUnknownEffect(surveyInput, strict);
 const decodeSurvey = Schema.decodeUnknownEffect(Survey);
+const readAnalysis = query => input => query(input).pipe(
+  Effect.flatMap(Schema.decodeUnknownEffect(Analysis)),
+  Effect.orElseSucceed(() => ({ state: 'unavailable' })),
+);
 
 const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (root) {
   if (typeof root !== 'string' || !root || root.includes('\0') || Buffer.byteLength(root) > 4096)
@@ -80,23 +87,13 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   // this path or reached through an alias never shares a prior scope.
   const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: options?.readSource ?? readFileBytes });
-  const closeReader = reader => Effect.sync(() => reader.close());
-  const reader = yield* Effect.acquireRelease(
-    Effect.try({ try: () => createReader({ workspaceRoot, projectId: checkoutId }, addon), catch: unavailable }),
-    closeReader,
-  );
-  yield* Effect.promise(() => reader.ready);
-  const access = yield* Semaphore.make(1);
-  const query = input => access.withPermit(Effect.tryPromise({
-    try: () => reader.query(null, input),
-    catch: unavailable,
-  }).pipe(Effect.onInterrupt(() => closeReader(reader))));
+  const query = yield* acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon), unavailable);
   // The reader searches only this checkout. Name it and the failed request so
   // the caller can rerun in the checkout that holds the path or symbol.
   const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
     checkoutPath: workspaceRoot, query: request,
     recovery: `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-      'or run standalone.mjs with the checkout that contains it.',
+      `or run ${standaloneCommand} with the checkout that contains it.`,
   } });
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
@@ -112,6 +109,8 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     checkoutPath: workspaceRoot, projectCode: nativeCode, readFile: readCheckoutFile(workspaceRoot),
   });
   return {
+    checkoutId,
+    analysis: readAnalysis(query),
     source: sources.lookup,
     // Caller-supplied paths pass the read policy: tracked or untracked files
     // only, never ignored files, Git internals or paths outside the checkout.
@@ -145,6 +144,7 @@ const projectRoot = Effect.fn('TraceDecay.projectRoot')(function* (workspaceRoot
 });
 
 const historyCheckout = root => checkoutIdentity(root).pipe(Effect.mapError(unavailable));
+const historyCheckoutId = root => Effect.map(historyCheckout(root), checkout => checkout.checkoutId);
 
 // Embedders supply their own signal. CLI and MCP run these same effects inside
 // their invocation scope so interruption waits for open stores and readers.
@@ -211,7 +211,7 @@ const adopt = Effect.fn('TraceDecay.adoptHistory')(function* ({ root, history, s
 
 export const adoptHistory = asPromise(adopt);
 
-const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, history, path, symbol, note, signal }) {
+const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, history, path, symbol, note, signal, analysis }) {
   const request = yield* Schema.decodeUnknownEffect(ImpactQuery)({
     path, ...(symbol !== undefined && { symbol }),
   }).pipe(Effect.mapError(invalidInput));
@@ -259,18 +259,17 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
       return { revision: rows[0].projectRevision, more: rows.length > 4, items };
     }),
   };
-  const reader = yield* Effect.acquireRelease(
-    Effect.try(() => createReader({ workspaceRoot, projectId }, addon)).pipe(Effect.orElseSucceed(() => null)),
-    reader => Effect.sync(() => reader?.close()),
-  );
+  if (analysis === undefined) {
+    const reader = yield* Effect.acquireRelease(
+      Effect.try(() => createReader({ workspaceRoot, projectId }, addon)).pipe(Effect.orElseSucceed(() => null)),
+      reader => Effect.sync(() => reader?.close()),
+    );
+    analysis = reader ? readAnalysis(input => Effect.tryPromise(() => reader.query(null, input)))
+      : () => Effect.succeed({ state: 'unavailable' });
+  }
   const read = inspect(request).pipe(
     Effect.provideService(DecisionHistory, decisions),
-    Effect.provideService(CodeAnalysis, {
-      read: input => reader ? Effect.tryPromise(() => reader.query(null, input)).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(Analysis)),
-        Effect.orElseSucceed(() => ({ state: 'unavailable' })),
-      ) : Effect.succeed({ state: 'unavailable' }),
-    }),
+    Effect.provideService(CodeAnalysis, { read: analysis }),
   );
   const checkedRead = Effect.gen(function* () {
     const result = yield* read;
@@ -298,16 +297,32 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
   return recorded;
 });
 
-export const standalone = asPromise(impact);
+// Writes always use the native reader. Only the read-only stdio adapter borrows one.
+export const standalone = asPromise(({ root, history, path, symbol, note, signal }) =>
+  impact({ root, history, path, symbol, note, signal }));
 
 const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({ root, history, request }) {
   if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
     return yield* invalidInput();
-  const checkout = Effect.map(historyCheckout(root), identity => identity.checkoutId);
-  return yield* conversationHistory(history, request, checkout);
+  return yield* conversationHistory(history, request, historyCheckoutId(root));
 });
 
 export const standaloneConversation = asPromise(conversation);
+
+// Resolve the physical checkout again at each consent and publication check.
+// Only an embedder can supply a generator. A backend name never loads code.
+const automationOptions = ({ root, history, store, config, output, generators }) => ({
+  store, config, output, generators,
+  ...(history !== undefined && { history: {
+    file: history,
+    checkout: historyCheckoutId(root).pipe(Effect.mapError(() => new AutomationError({ reason: 'unavailable' }))),
+  } }),
+});
+
+export const standaloneAutomation = asPromise(options => {
+  if ((options.root === undefined) !== (options.history === undefined)) return Effect.fail(invalidInput());
+  return standaloneAutomationProgram(automationOptions(options), options.request);
+});
 
 async function conversationInput(signal) {
   const chunks = [];
@@ -365,8 +380,11 @@ async function main() {
     const store = values['automation-store'];
     const config = values['automation-config'];
     const output = values['automation-output'];
-    if (positionals.length || !store || !config || !output) return usage('tracedecay ' + operation.usage);
-    return runCli(standaloneAutomationCli({ store, config, output, request: values.automation, deadlineMs: budget }), streams);
+    if (positionals.length !== (history === undefined ? 0 : 1) || !store || !config || !output)
+      return usage('tracedecay ' + operation.usage);
+    return runCli(standaloneAutomationCli({
+      ...automationOptions({ root, history, store, config, output }), request: values.automation, deadlineMs: budget,
+    }), streams);
   }
   if (operation.name === 'file-impact') {
     if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))
@@ -385,33 +403,39 @@ async function main() {
   }
   const bounded = (stage, effect) => Effect.gen(function* () {
     const deadline = yield* InvocationDeadline;
-    return yield* deadline.within(stage, Effect.scoped(effect));
+    return yield* deadline.within(stage, effect);
   }).pipe(Effect.provide(layerInvocationDeadline(budget)));
-  if (operation.name === 'mcp') {
-    // Each tool call opens, indexes and answers within its own scope and
-    // deadline, so a cancelled call never leaves a closed reader behind.
-    const read = (stage, method) => input =>
-      bounded(stage, Effect.flatMap(openStandaloneQueries({ root }), reader => reader[method](input)));
-    const surface = makeMcpSurface({ checkoutPath: resolve(root), queries: {
-      source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),
-      survey: read('survey', 'survey'),
-      // File impact reads with an in-memory decision history; MCP never writes decisions.
-      fileImpact: input => bounded('file-impact', impact({ root, path: input.path, symbol: input.symbol })),
-    } });
+  if (operation.name === 'mcp' || operation.name === 'lsp') {
+    const stdio = { input: process.stdin, output: process.stdout };
+    const checkoutPath = resolve(root);
+    const serve = Effect.scoped(Effect.gen(function* () {
+      const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
+      const withQueries = (stage, use) => bounded(stage, useQueries(use));
+      if (operation.name === 'lsp') return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
+      const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
+      const surface = makeMcpSurface({ checkoutPath, queries: {
+        source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),
+        survey: read('survey', 'survey'),
+        fileImpact: input => withQueries('file-impact', queries =>
+          impact({ root, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
+      } });
+      yield* serveMcpStdio(surface, stdio);
+      return 0;
+    }));
     const controller = new AbortController();
-    process.once('SIGINT', () => controller.abort());
-    process.once('SIGTERM', () => controller.abort());
-    await Effect.runPromise(serveMcpStdio(surface, { input: process.stdin, output: process.stdout }),
-      { signal: controller.signal }).catch(error => {
-      if (!controller.signal.aborted) throw error;
-    });
-    return 0;
+    process.once('SIGINT', () => controller.abort(130));
+    process.once('SIGTERM', () => controller.abort(143));
+    const exit = await Effect.runPromiseExit(serve, { signal: controller.signal });
+    if (Exit.isSuccess(exit)) return exit.value;
+    if (controller.signal.aborted && Cause.hasInterruptsOnly(exit.cause)) return controller.signal.reason;
+    throw Cause.squash(exit.cause);
   }
   const methods = { 'project-code': 'projectCode', survey: 'survey', source: 'source', 'source-range': 'sourceRange' };
   const read = Effect.gen(function* () {
     const json = values[operation.name];
     if (Buffer.byteLength(json) > queryFrameBytes) return yield* invalidInput();
-    const input = yield* Effect.try({ try: () => JSON.parse(json), catch: invalidInput });
+    const input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(operation.input), strict)(json)
+      .pipe(Effect.mapError(invalidInput));
     const reader = yield* openStandaloneQueries({ root });
     const answer = yield* reader[methods[operation.name]](input);
     if (answer.state === 'stale' || answer.state === 'unavailable') {
@@ -420,7 +444,7 @@ async function main() {
     }
     return answer;
   });
-  return runCli(bounded(operation.name, read), streams);
+  return runCli(bounded(operation.name, Effect.scoped(read)), streams);
 }
 
 if (import.meta.main) {

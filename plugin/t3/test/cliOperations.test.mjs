@@ -13,7 +13,7 @@ const byName = Object.fromEntries(operations.map(operation => [operation.name, o
 
 test('the registry names every standalone operation once with its input', () => {
   assert.deepEqual(operations.map(({ name }) => name),
-    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'conversation', 'adopt-history', 'automation', 'mcp']);
+    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'conversation', 'adopt-history', 'automation', 'mcp', 'lsp']);
   assert.equal(byName.automation.input, AutomationRequest);
   for (const flag of ['automation-store', 'automation-output', 'automation-config'])
     assert.deepEqual(options.find(option => option.name === flag).appliesTo, ['automation']);
@@ -25,14 +25,16 @@ test('the registry names every standalone operation once with its input', () => 
   assert.notEqual(byName.source.input, null);
   assert.equal(byName.conversation.inputFrom, 'stdin');
   assert.equal(byName.conversation.input, standaloneHistoryRequest);
-  for (const name of ['adopt-history', 'mcp']) assert.equal(byName[name].input, null);
+  for (const name of ['adopt-history', 'mcp', 'lsp']) assert.equal(byName[name].input, null);
+  assert.deepEqual(options.find(option => option.name === 'history').appliesTo,
+    ['file-impact', 'conversation', 'adopt-history', 'automation']);
   for (const operation of operations.filter(({ flag }) => flag !== null))
     assert.equal(operation.flag, `--${operation.name}`);
 
   const deadline = options.find(({ name }) => name === 'deadline-ms');
   assert.equal(deadline.flag, '--deadline-ms');
   assert.equal(deadline.value, deadlineMs);
-  assert.deepEqual(deadline.appliesTo, ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp']);
+  assert.deepEqual(deadline.appliesTo, ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp']);
   for (const option of options.filter(({ appliesTo }) => appliesTo !== 'all'))
     for (const name of option.appliesTo) assert.ok(byName[name], `${option.flag} applies to unknown ${name}`);
 });

@@ -48,6 +48,10 @@ test('invalid input is refused before the file is read', async () => {
     checkout.readFile)));
   assert.equal(error._tag, 'FeatureProjectStorageError');
   assert.equal(error.reason, 'invalid-input');
+  const extra = await Effect.runPromise(Effect.flip(readSourceRange({
+    path: 'a.ts', startLine: 1, endLine: 1, checkout: 'other',
+  }, checkout.readFile)));
+  assert.equal(extra.reason, 'invalid-input');
   assert.deepEqual(checkout.reads, []);
 });
 

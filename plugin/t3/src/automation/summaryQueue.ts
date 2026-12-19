@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import * as Schema from 'effect/Schema';
 import {
-  AutomationError, type Billing, type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
+  AutomationError, Billing, SummaryAnswer, SummaryUsage,
+  type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
 } from './contracts.ts';
 import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
@@ -16,10 +18,16 @@ export interface SummaryQueueShape {
    */
   readonly observe: (key: SummaryKey, newestSourceId: number) => Effect.Effect<SummaryEntry, AutomationError>;
   readonly read: (key: SummaryKey) => Effect.Effect<SummaryEntry | null, AutomationError>;
-  /** Claims due `pending` and `retryable` sessions. `uncertain` work is never claimed automatically. */
+  /** Claims due work, including saved publications. Unknown dispatches are never claimed automatically. */
   readonly claimDue: (nowMs: number, limit: number) => Effect.Effect<readonly SummaryClaim[], AutomationError>;
   /** Marks the claim as possibly reaching a paid provider. Only a dispatched claim can become `uncertain` on recovery. */
-  readonly dispatch: (claim: SummaryClaim, nowMs: number) => Effect.Effect<SummaryClaim, AutomationError>;
+  readonly dispatch: (claim: SummaryClaim, nowMs: number, binding?: string) => Effect.Effect<SummaryClaim, AutomationError>;
+  readonly saveAnswer: (claim: SummaryClaim, answer: SummaryAnswer) => Effect.Effect<void, AutomationError>;
+  readonly reportUsage: (claim: SummaryClaim, usage: SummaryUsage) => Effect.Effect<void, AutomationError>;
+  readonly readAnswer: (claim: SummaryClaim) => Effect.Effect<{ readonly binding: string; readonly answer: SummaryAnswer } | null, AutomationError>;
+  readonly deferPublication: (claim: SummaryClaim, nextAttemptAtMs: number) => Effect.Effect<void, AutomationError>;
+  /** Evidence of each paid attempt. Outputs and prompts are excluded. */
+  readonly receipts: (key: SummaryKey, after: number) => Effect.Effect<readonly SummaryReceipt[], AutomationError>;
   /** Settles the exact claim. Coverage that advanced during the attempt returns to `pending` unless the outcome is uncertain. */
   readonly settle: (claim: SummaryClaim, outcome: SummaryOutcome) => Effect.Effect<SummaryEntry, AutomationError>;
   /**
@@ -55,6 +63,25 @@ export interface SummaryQueueShape {
 }
 
 export class SummaryQueue extends Context.Service<SummaryQueue, SummaryQueueShape>()('tracedecay/automation/SummaryQueue') {}
+
+const SummaryReceipt = Schema.Struct({
+  sequence: Schema.Int,
+  claimId: Schema.String,
+  sourceRevision: Schema.Int,
+  newestSourceId: Schema.Int,
+  dispatchedAtMs: Schema.Int,
+  disposition: Schema.Literals(['reserved', 'completed', 'published', 'discarded', 'failed', 'unavailable', 'uncertain']),
+  billing: Billing,
+  usage: Schema.NullOr(Schema.fromJsonString(SummaryUsage)),
+  acknowledgedAtMs: Schema.NullOr(Schema.Int),
+});
+type SummaryReceipt = typeof SummaryReceipt.Type;
+const decodeReceipts = Schema.decodeUnknownEffect(Schema.Array(SummaryReceipt));
+const decodeUsage = Schema.decodeUnknownEffect(SummaryUsage, { onExcessProperty: 'error' });
+const decodeAnswer = Schema.decodeUnknownEffect(Schema.Struct({
+  binding: Schema.String,
+  answer: Schema.fromJsonString(SummaryAnswer),
+}));
 
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
 const states: readonly SummaryState[] = ['pending', 'claimed', 'retryable', 'current', 'unavailable', 'permanent', 'uncertain'];
@@ -103,6 +130,10 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     if (current.state !== 'claimed' || current.claimId !== claim.claimId) return yield* fail('stale');
     return current;
   });
+  const readAnswer = (claim: SummaryClaim) => sql(() => db.prepare(
+    "SELECT binding, answer FROM summary_receipts WHERE claimId=? AND disposition='completed' AND answer IS NOT NULL",
+  ).get(claim.claimId)).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null)
+    : decodeAnswer(row).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-record' })))));
 
   const queue: SummaryQueueShape = {
     observe: (key, newestSourceId) => transaction(Effect.gen(function* () {
@@ -126,12 +157,20 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     })),
     read: readKey,
     claimDue: (nowMs, limit) => transaction(Effect.gen(function* () {
-      const rows = yield* sql(() => db.prepare(`SELECT ${columns} FROM summary_queue
-        WHERE state IN ('pending','retryable') AND nextAttemptAtMs <= ? ORDER BY nextAttemptAtMs, queueId LIMIT ?`)
+      const rows = yield* sql(() => db.prepare(`SELECT ${columns},
+        (SELECT sourceRevision FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedRevision,
+        (SELECT newestSourceId FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedSourceId
+        FROM summary_queue WHERE (state IN ('pending','retryable') OR (state='claimed' AND savedRevision IS NOT NULL))
+        AND nextAttemptAtMs <= ? ORDER BY nextAttemptAtMs, queueId LIMIT ?`)
         .all(nowMs, Math.max(1, Math.min(limit, 64))));
       const claims: SummaryClaim[] = [];
-      for (const value of rows) {
+      for (const { savedRevision, savedSourceId, ...value } of rows) {
         const due = yield* entry(value);
+        if (due.state === 'claimed') {
+          if (typeof savedRevision !== 'number' || typeof savedSourceId !== 'number') return yield* fail('invalid-record');
+          claims.push({ ...claimOf(due), revision: savedRevision, newestSourceId: savedSourceId });
+          continue;
+        }
         const claimId = randomUUID();
         yield* sql(() => db.prepare(`UPDATE summary_queue SET state='claimed', claimId=?, dispatchedAtMs=NULL,
           generation=generation+1 WHERE provider=? AND sessionId=?`).run(claimId, due.provider, due.sessionId));
@@ -139,13 +178,46 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       }
       return claims;
     })),
-    dispatch: (claim, nowMs) => transaction(Effect.gen(function* () {
+    dispatch: (claim, nowMs, binding) => transaction(Effect.gen(function* () {
       const current = yield* claimed(claim);
-      if (current.dispatchedAtMs !== null || current.newestSourceId === 0) return yield* fail('stale');
+      if (current.dispatchedAtMs !== null || current.revision !== claim.revision || current.newestSourceId === 0)
+        return yield* fail('stale');
       yield* sql(() => db.prepare('UPDATE summary_queue SET dispatchedAtMs=?, generation=generation+1 WHERE provider=? AND sessionId=?')
         .run(nowMs, claim.provider, claim.sessionId));
+      yield* sql(() => db.prepare(`INSERT INTO summary_receipts
+        (claimId, provider, sessionId, sourceRevision, newestSourceId, dispatchedAtMs, binding, disposition, billing)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', 'uncertain')`)
+        .run(claim.claimId, claim.provider, claim.sessionId, claim.revision, claim.newestSourceId, nowMs, binding ?? null));
       return { ...claim, generation: claim.generation + 1 };
     })),
+    saveAnswer: (claim, answer) => transaction(Effect.gen(function* () {
+      yield* claimed(claim);
+      const result = yield* sql(() => db.prepare(`UPDATE summary_receipts SET disposition='completed', billing=?, answer=?
+        WHERE claimId=? AND binding IS NOT NULL AND disposition='reserved'`)
+        .run(answer.billing, JSON.stringify(answer), claim.claimId));
+      if (result.changes !== 1) return yield* fail('stale');
+      yield* sql(() => db.prepare('UPDATE summary_queue SET billing=? WHERE claimId=?').run(answer.billing, claim.claimId));
+    })),
+    reportUsage: (claim, usage) => transaction(Effect.gen(function* () {
+      const reported = yield* decodeUsage(usage).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-input' })));
+      yield* claimed(claim);
+      yield* sql(() => db.prepare(`UPDATE summary_receipts SET usage=? WHERE claimId=? AND disposition='reserved'
+        AND (usage IS NULL OR json_extract(usage, '$.status')='partial' OR ?='complete')`)
+        .run(JSON.stringify(reported), claim.claimId, reported.status));
+    })),
+    readAnswer,
+    deferPublication: (claim, nextAttemptAtMs) => transaction(Effect.gen(function* () {
+      yield* claimed(claim);
+      if ((yield* readAnswer(claim)) === null) return yield* fail('stale');
+      yield* sql(() => db.prepare('UPDATE summary_queue SET nextAttemptAtMs=? WHERE claimId=?')
+        .run(nextAttemptAtMs, claim.claimId));
+    })),
+    receipts: (key, after) => sql(() => db.prepare(`SELECT sequence, claimId, sourceRevision, newestSourceId, dispatchedAtMs,
+      disposition, billing, usage, acknowledgedAtMs
+      FROM summary_receipts WHERE provider=? AND sessionId=? AND sequence>? ORDER BY sequence LIMIT 64`)
+      .all(key.provider, key.sessionId, after)).pipe(
+        Effect.flatMap(rows => decodeReceipts(rows).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-record' })))),
+      ),
     settle: (claim, outcome) => transaction(Effect.gen(function* () {
       const current = yield* claimed(claim);
       if (outcome.state === 'uncertain' && current.dispatchedAtMs === null) return yield* fail('invalid-input');
@@ -160,6 +232,11 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       const code = advanced || outcome.state === 'current' ? null : outcome.code;
       const failureCount = advanced || outcome.state === 'current' ? 0 : current.failureCount + 1;
       const nextAttemptAtMs = !advanced && outcome.state === 'retryable' ? outcome.nextAttemptAtMs : 0;
+      const disposition = outcome.state === 'uncertain' ? 'uncertain' :
+        advanced ? 'discarded' : outcome.state === 'current' ? 'published' :
+        outcome.state === 'unavailable' ? 'unavailable' : 'failed';
+      yield* sql(() => db.prepare('UPDATE summary_receipts SET disposition=?, billing=?, answer=NULL WHERE claimId=?')
+        .run(disposition, billing, claim.claimId));
       yield* sql(() => db.prepare(`UPDATE summary_queue SET state=?, attemptedSourceId=?, claimId=NULL, dispatchedAtMs=NULL,
         failureCode=?, failureCount=?, nextAttemptAtMs=?, billing=?, invalidatedFromSourceId=NULL,
         acknowledgedAtMs=CASE WHEN ? = 'uncertain' THEN NULL ELSE acknowledgedAtMs END, generation=generation+1
@@ -178,6 +255,9 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     acknowledgeUncertain: (key, expectedGeneration, nowMs) => transaction(Effect.gen(function* () {
       const current = yield* required(key);
       if (current.generation !== expectedGeneration || current.state !== 'uncertain') return yield* fail('stale');
+      yield* sql(() => db.prepare(`UPDATE summary_receipts SET acknowledgedAtMs=? WHERE sequence=(
+        SELECT MAX(sequence) FROM summary_receipts WHERE provider=? AND sessionId=?
+        AND disposition='uncertain' AND acknowledgedAtMs IS NULL)`).run(nowMs, key.provider, key.sessionId));
       yield* sql(() => db.prepare(`UPDATE summary_queue SET state='pending', failureCode=NULL, failureCount=0,
         nextAttemptAtMs=0, acknowledgedAtMs=?, generation=generation+1 WHERE provider=? AND sessionId=?`)
         .run(nowMs, key.provider, key.sessionId));
@@ -192,17 +272,22 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       const touched = erasedFromSourceId <= current.attemptedSourceId;
       // Revoke an unsent claim in the same transaction as the source change.
       // A dispatched claim retains its identity so recovery can account for the charge.
-      const revoke = current.state === 'claimed' && current.dispatchedAtMs === null;
+      const saved = current.claimId === null ? null : yield* readAnswer(claimOf(current));
+      const revoke = current.state === 'claimed' && (current.dispatchedAtMs === null || saved !== null);
       const reopen = revoke || ((touched || newestSourceId !== current.newestSourceId) && reopensOnNewSource(current));
+      if (saved !== null) yield* sql(() => db.prepare(
+        "UPDATE summary_receipts SET disposition='discarded', answer=NULL WHERE claimId=?",
+      ).run(current.claimId));
       yield* sql(() => db.prepare(`UPDATE summary_queue SET newestSourceId=?, attemptedSourceId=?,
         claimId=CASE WHEN ? THEN NULL ELSE claimId END,
-        invalidatedFromSourceId=CASE WHEN dispatchedAtMs IS NOT NULL THEN MIN(COALESCE(invalidatedFromSourceId, ?), ?) ELSE NULL END,
+        dispatchedAtMs=CASE WHEN ? THEN NULL ELSE dispatchedAtMs END,
+        invalidatedFromSourceId=CASE WHEN NOT ? AND dispatchedAtMs IS NOT NULL THEN MIN(COALESCE(invalidatedFromSourceId, ?), ?) ELSE NULL END,
         revision=revision+1, generation=generation+1,
         state=CASE WHEN ? THEN 'pending' ELSE state END,
         failureCode=CASE WHEN ? THEN NULL ELSE failureCode END,
         failureCount=CASE WHEN ? THEN 0 ELSE failureCount END,
         nextAttemptAtMs=CASE WHEN ? THEN 0 ELSE nextAttemptAtMs END
-        WHERE provider=? AND sessionId=?`).run(newestSourceId, attempted, +revoke, erasedFromSourceId, erasedFromSourceId,
+        WHERE provider=? AND sessionId=?`).run(newestSourceId, attempted, +revoke, +revoke, +revoke, erasedFromSourceId, erasedFromSourceId,
         +reopen, +reopen, +reopen, +reopen, key.provider, key.sessionId));
       return yield* required(key);
     })),
@@ -212,6 +297,10 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       const current = yield* required(key);
       if (current.state !== 'claimed' || current.claimId !== claimId) return yield* fail('stale');
       const dispatched = current.dispatchedAtMs !== null;
+      if (dispatched && (yield* readAnswer(claimOf(current))) !== null) return current;
+      if (dispatched) yield* sql(() => db.prepare(
+        "UPDATE summary_receipts SET disposition='uncertain', billing='uncertain' WHERE claimId=?",
+      ).run(claimId));
       yield* sql(() => db.prepare(`UPDATE summary_queue SET state=?, claimId=NULL, dispatchedAtMs=NULL,
         failureCode=CASE WHEN ? THEN 'interrupted' ELSE failureCode END,
         billing=CASE WHEN ? THEN 'uncertain' ELSE billing END,
@@ -220,7 +309,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         .run(dispatched ? 'uncertain' : 'pending', +dispatched, +dispatched, +dispatched, key.provider, key.sessionId));
       return yield* required(key);
     })),
-    nextRetryAtMs: () => sql(() => db.prepare(`SELECT MIN(nextAttemptAtMs) AS next FROM summary_queue WHERE state='retryable'`).get())
+    nextRetryAtMs: () => sql(() => db.prepare(`SELECT MIN(nextAttemptAtMs) AS next FROM summary_queue WHERE state='retryable'
+      OR (state='claimed' AND EXISTS(SELECT 1 FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL))`).get())
       .pipe(Effect.map(row => (row?.next as number | null | undefined) ?? null)),
     listQueued: (afterQueueId, limit) => sql(() => db.prepare(`SELECT queueId, ${columns} FROM summary_queue
       WHERE state IN ('pending','retryable') AND queueId > ? ORDER BY queueId LIMIT ?`)
@@ -229,11 +319,18 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         entry(row).pipe(Effect.map(value => ({ queueId: queueId as number, entry: value })))))),
     park: (key, expectedGeneration, code) => transaction(Effect.gen(function* () {
       const current = yield* required(key);
+      if (current.generation !== expectedGeneration) return yield* fail('stale');
       const unsent = current.state === 'claimed' && current.dispatchedAtMs === null;
-      if (current.generation !== expectedGeneration || (!unsent && current.state !== 'pending' && current.state !== 'retryable'))
+      const saved = current.claimId === null ? null : yield* readAnswer(claimOf(current));
+      if (current.state === 'claimed' && !unsent && saved === null) return current;
+      if (!unsent && saved === null && current.state !== 'pending' && current.state !== 'retryable')
         return yield* fail('stale');
-      yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', claimId=NULL, failureCode=?, nextAttemptAtMs=0,
-        generation=generation+1 WHERE provider=? AND sessionId=?`).run(code, key.provider, key.sessionId));
+      if (saved !== null) yield* sql(() => db.prepare(
+        "UPDATE summary_receipts SET disposition='discarded', answer=NULL WHERE claimId=?",
+      ).run(current.claimId));
+      yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', claimId=NULL, dispatchedAtMs=NULL,
+        failureCode=?, nextAttemptAtMs=0, billing=?, generation=generation+1 WHERE provider=? AND sessionId=?`)
+        .run(code, saved?.answer.billing ?? current.billing, key.provider, key.sessionId));
       return yield* required(key);
     })),
   };

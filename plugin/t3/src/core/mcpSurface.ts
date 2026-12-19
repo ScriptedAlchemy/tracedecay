@@ -17,24 +17,23 @@ import { SourceLookupQuery } from './codeSource.ts';
 import { deadlineState } from './deadline.ts';
 import { ImpactQuery } from './impact.ts';
 import { ProjectCodeQuery } from './projectCode.ts';
+import { standaloneCommand, standaloneServerInfo } from './standaloneServerInfo.ts';
 import { FrameReadError, FrameWriteError, readFrames, replyFor, writeFrames } from './stdioFrames.ts';
 import { surveyInput } from './survey.ts';
 
 const toolkit = Toolkit.make(
   Tool.make('tracedecay_code_source', {
-    description: 'Resolve a symbol by name, optionally narrowed by file and line, and read its current source. ' +
-      'Replaces tracedecay_find_exact_symbol and tracedecay_source_body.',
+    description: 'Read current source by symbol name. Narrow ambiguous matches with a checkout-relative filePath and line.',
     parameters: SourceLookupQuery,
   }),
   Tool.make('tracedecay_project_code', {
-    description: 'Query the checkout code graph. Operation impact replaces tracedecay_impact with incoming ' +
-      'dependencies (including imports) at depth 1–4, default 3. Operation tests replaces tracedecay_test_map ' +
-      'with static call chains, default 3 hops.',
+    description: 'Start with search (text) or symbols (filePath or name). Use callers, impact or tests with a symbol ' +
+      'for static candidates. Impact includes imports. Depth is 1–4, default 1 for callers and 3 for impact and tests.',
     parameters: ProjectCodeQuery,
   }),
   Tool.make('tracedecay_file_impact', {
-    description: 'Read a file’s symbols, direct callers, reaching tests and saved decisions, optionally for one ' +
-      'symbol. This is not node-depth impact. Use tracedecay_project_code with operation impact for that walk.',
+    description: 'Read a file’s symbols, direct callers and reaching tests, optionally for one symbol. ' +
+      'The server has no saved history. This is not node-depth impact. Use tracedecay_project_code with operation impact for that walk.',
     parameters: ImpactQuery,
   }),
   Tool.make('tracedecay_survey', {
@@ -93,16 +92,16 @@ function refusalReason(value: unknown) {
 export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string; queries: Queries }) {
   const errorResult = (input: unknown, reason: string, evidence?: Record<string, unknown>) => toolResult({
     ...evidence, checkoutPath, input, reason,
-    recovery: 'Start the server in the intended checkout: standalone.mjs <checkout> --mcp',
+    recovery: `Start the server in the intended checkout: ${standaloneCommand} <checkout> --mcp`,
   }, true);
 
   const handler = <Input>(schema: Schema.Decoder<Input>, query: Query<Input>) => (input: unknown) => Effect.gen(function* () {
+    const decoded = yield* Effect.result(Schema.decodeUnknownEffect(schema, strict)(input));
+    if (Result.isFailure(decoded)) return errorResult(input, 'invalid-input', { detail: decoded.failure.message });
     const checkout = yield* Effect.result(resolveCheckout(checkoutPath));
     if (Result.isFailure(checkout)) return errorResult(input, checkout.failure.reason, {
       diagnostic: checkout.failure.diagnostic,
     });
-    const decoded = yield* Effect.result(Schema.decodeUnknownEffect(schema, strict)(input));
-    if (Result.isFailure(decoded)) return errorResult(input, 'invalid-input', { detail: decoded.failure.message });
     const value = yield* query(decoded.success);
     const reason = refusalReason(value);
     return reason ? errorResult(input, reason, record(value)) : toolResult(value, false);
@@ -160,7 +159,7 @@ export const serveMcpStdio = Effect.fn('TraceDecay.serveMcpStdio')(function* (su
   ).pipe(Sink.onExit(exit => exit._tag === 'Success' ? Deferred.succeed(drained, undefined) : Effect.void));
 
   const server = McpServer.layerStdio({
-    name: 'TraceDecay', version: '1.0.0',
+    ...standaloneServerInfo,
     protocols: [McpProtocol.v2025_11_25, McpProtocol.v2025_06_18, McpProtocol.v2025_03_26, McpProtocol.v2024_11_05],
     registrations: McpServer.toolSource({ list: Effect.succeed(surface.tools), call: surface.call }),
   }).pipe(Layer.provide(Layer.succeed(Stdio.Stdio, Stdio.make({

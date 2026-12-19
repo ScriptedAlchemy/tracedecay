@@ -4,8 +4,8 @@ import * as Exit from 'effect/Exit';
 import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import {
-  AutomationConfig, ContentGenerator, dispatchStatus, FileSink, jobTaskKey,
-  type AutomationError, type AutomationSettings, type Billing, type FileJob, type GenerationFailure, type QueuedGateDecision,
+  AutomationConfig, ContentGenerator, dispatchStatus, FileSink, GenerationFailure, jobTaskKey,
+  type AutomationError, type AutomationSettings, type Billing, type FileJob, type QueuedGateDecision,
   type RunOutcome, type RunTrigger,
 } from './contracts.ts';
 import { deliveryReceipt } from './receipt.ts';
@@ -59,20 +59,33 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
     if (reservation.kind === 'existing') return { kind: 'duplicate', record: reservation.record } as const;
 
     let attempt: Attempt = { phase: 'admission' };
-    const work = Effect.gen(function* (): Effect.fn.Return<RunOutcome, AutomationError> {
+    const currentGate = Effect.gen(function* () {
       const settings = yield* config.settings;
       const current = yield* config.job(job.id);
-      const decision = gate(job, current, settings, reservation.record.backend);
+      return gate(job, current, settings, reservation.record.backend);
+    });
+    const beforeDispatch = currentGate.pipe(
+      Effect.mapError(() => new GenerationFailure({ code: 'admission-unavailable', sent: 'no', retryable: true })),
+      Effect.flatMap(decision => decision.action === 'deliver' ? Effect.void :
+        Effect.fail(new GenerationFailure({ code: decision.reason, sent: 'no', retryable: false }))),
+    );
+    const work = Effect.gen(function* (): Effect.fn.Return<RunOutcome, AutomationError> {
+      const decision = yield* currentGate;
       if (decision.action === 'skip') return skipped(decision.reason);
 
       const generated = yield* Effect.suspend(() => {
         attempt = { phase: 'generation', billing: job.paid ? 'uncertain' : 'none' };
-        return Effect.result(generator.generate(job, runId));
+        return Effect.result(generator.generate(job, runId, { backend: reservation.record.backend, beforeDispatch }));
       });
       if (Result.isFailure(generated)) return generationOutcome(generated.failure, job.paid);
 
       const { text, billing } = generated.success;
       attempt = { phase: 'delivery', billing };
+      const refused = yield* currentGate.pipe(Effect.match({
+        onFailure: () => 'publication-unavailable',
+        onSuccess: decision => decision.action === 'skip' ? decision.reason : null,
+      }));
+      if (refused !== null) return { status: 'failed', billing, failure: { code: refused, retryable: false } };
       const written = yield* Effect.suspend(() => Effect.result(sink.write(job.output, text)));
       if (Result.isFailure(written)) {
         const { phase, code } = written.failure;
