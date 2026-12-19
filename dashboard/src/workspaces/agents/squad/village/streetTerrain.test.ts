@@ -7,7 +7,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
-import { bandLanes, maximumLift, nestingRise, rampRun } from './worldPlan.ts';
+import { bandLanes, bandSpan, laneZ, maximumLift, nestingRise, rampRun } from './worldPlan.ts';
 import { creekHalfWidth, creeksBetween, creekWater } from './streetCreeks.ts';
 
 function distantSite(page: number) {
@@ -463,6 +463,36 @@ it('raises each terrace by its directory nesting and carries the walker up one c
       expect(previous!.y).toBeCloseTo(site.y, 9);
     }
     scene.updateMatrixWorld(true);
+  } finally {
+    close();
+  }
+});
+
+it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
+  'keeps a single bridge and open water to the western terrain edge at $at', ({ band }) => {
+  const { scene, streets, site, focus, down, close } = walk(0);
+  try {
+    const uphill = laneZ(band * bandSpan);
+    const z = uphill - laneSpacing / 2;
+    streets.update([neighbor(site, uphill - laneSpacing), neighbor(site, uphill)], []);
+    focus(z);
+    const water: T.Mesh[] = [], hills: T.Mesh[] = [], bridges: T.Object3D[] = [];
+    scene.traverse(node => {
+      if (node.name === 'creek-water' && node instanceof T.Mesh) water.push(node);
+      if (node.name === 'street-hillside' && node instanceof T.Mesh) hills.push(node);
+      if (node.name === 'creek-bridge') bridges.push(node);
+    });
+    expect(water).toHaveLength(1);
+    const west = Math.min(...hills.map(hill => new T.Box3().setFromObject(hill).min.x));
+    const level = creekWater(z);
+    for (let x = avenueX(z) + 17; x >= west + 2; x -= .5) {
+      const middle = z + (laneBend(x, uphill) + laneBend(x, uphill - laneSpacing)) / 2;
+      const bed = down(x, middle, hills);
+      expect(bed?.point.y, String(x)).toBeLessThan(level);
+      for (const offset of [-.65, 0, .65])
+        expect(down(x, middle + offset, water)?.point.y, String(x)).toBeCloseTo(level, 4);
+    }
+    expect(bridges).toHaveLength(1);
   } finally {
     close();
   }

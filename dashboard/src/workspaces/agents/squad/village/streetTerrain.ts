@@ -11,6 +11,7 @@ import { type Front, frontLift, streetRoad } from './streetRoad.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
 import { avenueBridge, bridgeHalfSpan, creek, creekCut, creeksBetween, terraceSetback } from './streetCreeks.ts';
+import { terraceBend } from './streetDistance.ts';
 import { foliage } from './town.ts';
 import { meadowClump } from './vegetation.ts';
 
@@ -18,6 +19,8 @@ const span = 2 * laneSpacing;
 const laneOrigin = firstLane - quay;
 const stepsPerMeter = 2;
 const westEdge = avenue - 0.8, eastEdge = avenue + 1.16;
+const westernColumn = -60;
+const hillsideX = (column: number, z: number) => eastEdge + avenueOffset(z) + column * 2;
 const margin = 2.75;
 const foundationEdge = (left: number) => Math.floor(left - margin);
 const lastColumn = -4; // Keep the last fixed column west of the tightest bend.
@@ -47,7 +50,6 @@ function avenueRamp(parent: T.Group, paving: T.Material, start: number, end: num
   for (const zc of gaps) {
     runs.push([from, Math.max(from, zc - bridgeHalfSpan)]);
     from = Math.min(end, zc + bridgeHalfSpan);
-    avenueBridge(parent, start, zc, westEdge, eastEdge);
   }
   runs.push([from, end]);
   function wall(left: number, right: number, base: number, top: number, tint: string) {
@@ -69,11 +71,6 @@ function avenueRamp(parent: T.Group, paving: T.Material, start: number, end: num
   wall(eastEdge - .14, eastEdge, -.02, .11, '#d9b98b');
 }
 
-function terraceBend(x: number, lane: number, dz: number) {
-  const other = lane + Math.sign(dz) * laneSpacing;
-  return T.MathUtils.lerp(laneBend(x, lane), laneBend(x, other), Math.abs(dz) / laneSpacing);
-}
-
 // Carry the same meadow colour through the outer stones of the parcel.
 // Separate draw batches must not turn the bounds of a lane into a lawn grid.
 function meadowTint(seed: number) {
@@ -93,7 +90,11 @@ function meadowTint(seed: number) {
 function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: ReadonlyMap<number, Front[]>,
   seed: number, paving: T.Material, start: number, end: number) {
   avenueRamp(parent, paving, start, end);
-  for (const zc of creeksBetween(start, start + span - 1e-6)) creek(parent, start, zc, seed);
+  for (const zc of creeksBetween(start, start + span)) {
+    if (zc === start + span) continue;
+    creek(parent, start, zc, seed, hillsideX(westernColumn, zc));
+    if (zc <= end) avenueBridge(parent, start, zc, westEdge, eastEdge);
+  }
   const meadow = meadowTint(seed);
   for (const [lane, left] of lanes) {
     const y = avenueHeight(lane);
@@ -152,7 +153,7 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
   const shale = new T.Color('#877867');
   const phase = brush(seed)() * Math.PI * 2;
   // Reach beyond the fog from the outermost house in the west and the avenue in the east.
-  const west = -60, east = 46;
+  const west = westernColumn, east = 46;
   const columns = east - west + 1;
   const mouth = 20; // Downstream edge of the canal reflector.
   // The promenade stops at x = -23. Extend the west meadow upstream to
@@ -177,7 +178,7 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
     const shelf = lanes.has(lane) && row % laneSpacing !== 0 ? avenueHeight(lane) - .15 : base;
     const right = row < 0 ? bankEdge : east;
     for (let col = west; col <= right; col++) {
-      const x = eastEdge + avenueOffset(z) + col * 2;
+      const x = hillsideX(col, z);
       const westBank = col < -1;
       const bend = westBank ? terraceBend(x, lane, dz) : 0;
       const fold = Math.sin(x * 0.13 + z * 0.09 + phase) + Math.cos(z * 0.18 - phase);
