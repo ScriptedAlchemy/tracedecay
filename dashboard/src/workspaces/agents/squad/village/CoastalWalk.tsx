@@ -7,7 +7,7 @@ import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription } from './buildingProfile.ts';
 import { useWorldMap } from './useWorldMap.ts';
-import { graphCoverage, roadNames, type WorldRoute } from './worldmap.ts';
+import { graphCoverage, roadNames } from './worldmap.ts';
 import type { Loading } from './interiors.ts';
 import type { InteriorView } from './program.ts';
 import { Symbols, type SymbolTrip } from './Symbols.tsx';
@@ -15,8 +15,8 @@ import { SourceDirectory, type SourceVisit } from './SourceDirectory.tsx';
 import { CivicDoor } from './CivicInterior.tsx';
 import { civicBuilding, civicPlan, type CivicAction, type CivicSource } from './civicInterior.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
-import { coastalScene, type Frontage } from './coastalScene.ts';
-import { addresses, type Address } from './coastalRoutes.ts';
+import type { coastalScene } from './coastalScene.ts';
+import { addresses, coastalRoute, type Address } from './coastalRoutes.ts';
 import { residentPosts } from './residentTravel.ts';
 import { doorstepFile, homeGates, streetResidents } from './coast.ts';
 import { capacity, harborManifest, type Vessel } from './harbor.ts';
@@ -27,7 +27,7 @@ import type { WalkPose } from './walkRoad.ts';
 import type { mountWorld, Tag } from './world.ts';
 import type { Plot, useSurvey } from './useSurvey.ts';
 import './Walk.css';
-import { districtPlaces, focusedGraphSample, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, focusedGraphSample, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
@@ -50,23 +50,32 @@ const signs: Record<Address, string> = {
 };
 
 type World = ReturnType<typeof mountWorld>;
+type Scene = ReturnType<typeof coastalScene>;
+const civicRoads = addresses.map(coastalRoute);
 
-function streetGraphics(world: World, ready: (available: boolean) => void, continuous: boolean, page: boolean) {
-  let scene: ReturnType<typeof coastalScene> | undefined;
+function streetGraphics(ready: (available: boolean) => void, continuous: boolean, page: boolean) {
+  let scene: Scene | undefined;
   let surface: ReturnType<World['streets']> | undefined;
   let interior: InteriorView | undefined;
   let feedback: ((value: Loading) => void) | undefined;
   let ripple: ReturnType<typeof setTimeout> | undefined;
   let dock: (() => void) | undefined;
   let last: [WalkPose, number, Look | undefined, boolean] | undefined;
+  let occupants: Parameters<Scene['cast']>[0] = [];
+  let vessels: readonly Vessel[] = [];
+  let district: Parameters<Scene['updateDistrict']> | undefined;
   function position() {
     if (!last || !scene) return;
     surface?.wake();
     return scene.position(...last);
   }
   return {
-    start(sites: readonly DistrictSite[], links: readonly WorldRoute[], front: Frontage, doors: ReadonlyMap<string, string>) {
-      if (scene) return scene.updateDistrict(sites, links, front, doors);
+    updateDistrict(...next: Parameters<Scene['updateDistrict']>) {
+      district = next;
+      scene?.updateDistrict(...next);
+    },
+    mount(world: World, createScene: typeof coastalScene) {
+      if (!district) return;
       surface = world.streets(() => {
         if (!scene || !last) return;
         if (scene.resized()) scene.position(...last);
@@ -80,9 +89,15 @@ function streetGraphics(world: World, ready: (available: boolean) => void, conti
         if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 85);
       });
       // An asynchronously completed room can change the camera without a step.
-      scene = coastalScene(surface, front, position, ready);
-      if (interior) scene.room(interior, feedback);
-      return scene.updateDistrict(sites, links, front, doors);
+      scene = createScene(surface, district[2], position, ready);
+      scene.updateDistrict(...district);
+      scene.moor(vessels);
+      scene.cast(occupants);
+      position();
+      if (interior) {
+        scene.room(interior, feedback);
+        position();
+      }
     },
     room(view?: InteriorView, status?: (value: Loading) => void) {
       interior = view;
@@ -110,6 +125,8 @@ function streetGraphics(world: World, ready: (available: boolean) => void, conti
       return position();
     },
     cast(people: readonly WalkCharacter[], boats: readonly Vessel[] = []) {
+      occupants = people;
+      vessels = boats;
       const changed = scene?.moor(boats);
       if (scene?.cast(people) || changed) position();
     },
@@ -126,8 +143,9 @@ function streetGraphics(world: World, ready: (available: boolean) => void, conti
 
 export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, visiting: workId, replay,
   people, actorsAvailable, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
-  agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
-  world: World;
+  agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
+  world: World | null;
+  unavailable: () => void;
   outing: CoastalOuting | null;
   agentsControl?: ReactNode;
   overview: boolean;
@@ -155,7 +173,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
 }) {
   const { owner, checkout, doors, neighbors } = useMemo(() => streetResidents(people, ownerId), [people, ownerId]);
   const journey = projectWork?.journey;
-  const [departure] = useState(() => projectWork?.pageBridge && returnGate ? world.departure : undefined);
+  const [departure] = useState(() => projectWork?.pageBridge && returnGate ? world?.departure : undefined);
   const [location, setLocation] = useState<DistrictLocation & { bookmark: WalkBookmark; lane?: DistrictSite }>(() => {
     const origin = journey?.switched ? journey.origin : departure;
     return { directory: '', offset: 0, bookmark: origin ? { pose: origin.pose } : {},
@@ -387,7 +405,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const [streetReady, setStreetReady] = useState<boolean>();
   const page = !!projectWork?.pageBridge;
   const continuous = !!journey?.bridge || page;
-  const graphics = useMemo(() => streetGraphics(world, setStreetReady, continuous, page), [world, continuous, page]);
+  const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, page), [continuous, page]);
   const [underway, setSailing] = useState<string>();
   const district = useMemo(() => location.lane ? [...sites, location.lane] : sites, [sites, location.lane]);
   // Pin an inspection to the exact admitted reading. Stale routes cannot
@@ -401,8 +419,31 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   useLayoutEffect(() => {
     if (trace && pipes === map.routes) setTrace(undefined);
   }, [pipes, map.routes, trace]);
-  const start = useCallback(() => graphics.start(district, pipes, { workshop, hall, growth }, housing.doors),
-    [graphics, district, pipes, workshop, hall, growth, housing]);
+  const roads = useMemo(() => [...civicRoads, ...district.map(districtRoute)], [district]);
+  const start = useCallback(() => {
+    graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors);
+    return roads;
+  }, [graphics, district, pipes, workshop, hall, growth, housing.doors, roads]);
+  useLayoutEffect(() => {
+    if (!world) return;
+    let cancelled = false;
+    let construction: ReturnType<typeof setTimeout> | undefined;
+    void import('./coastalScene.ts').then(({ coastalScene }) => {
+      if (cancelled) return;
+      // Give the committed walk and browser input a task before constructing its coast.
+      construction = setTimeout(() => {
+        try {
+          graphics.mount(world, coastalScene);
+        } catch {
+          unavailable();
+        }
+      }, 0);
+    }, () => { if (!cancelled) unavailable(); });
+    return () => {
+      cancelled = true;
+      clearTimeout(construction);
+    };
+  }, [graphics, world, unavailable]);
   const [choice, chooseBerth] = useState<{ id: string; visiting: string | undefined }>();
   const priority = choice && choice.visiting === workId ? choice.id : workId;
   const manifest = replay ? [] : harborManifest(people, checkout, underway ?? priority);
@@ -474,7 +515,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           <strong>{path ?? name}</strong>
           <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
           <div>
-            {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world.viewpoint())}>Open source</button>}
+            {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world?.viewpoint())}>Open source</button>}
             {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
@@ -690,7 +731,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         return;
       case 'open-source':
         if (resident && inspect && selectedId === action.actorId && doorstepFile(resident) === action.path)
-          inspect(resident.actor, action.path, world.viewpoint());
+          inspect(resident.actor, action.path, world?.viewpoint());
         return;
       case 'inspect':
         if (inspectPath && value && value.checkoutId === action.checkoutId) inspectPath(action.path);
