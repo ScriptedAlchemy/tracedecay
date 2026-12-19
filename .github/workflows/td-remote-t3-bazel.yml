@@ -208,7 +208,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Install the canary archive offline and query it through T3
+      - name: Qualify Node and Electron, then install the canary offline and query it through T3
         run: |
           bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary"
           {
@@ -242,7 +242,6 @@ jobs:
           !github.event.pull_request.draft &&
           github.event.pull_request.head.repo.full_name == github.repository
         run: |
-          npm ci --prefix .github/tools/remote-canary --ignore-scripts --no-audit --no-fund
           .github/tools/remote-canary/node_modules/.bin/pkg-pr-new publish \
             --no-compact --comment=off --json "$RUNNER_TEMP/preview.json" \
             "$RUNNER_TEMP"/canary/*.tgz "$RUNNER_TEMP"/feature-sdk-archive/*.tgz
@@ -363,13 +362,10 @@ jobs:
           test "$pin" = "$reported"
           echo "COMPANION_SHA256=$pin" >> "$GITHUB_ENV"
 
-      - name: Search the packaged companion on this target
+      - name: Search the packaged companion under Node and Electron
         run: |
           companion="$RUNNER_TEMP/verified/companion"
-          node plugin/t3/qualification.mjs smoke "$companion" "$COMPANION_SHA256" > "$RUNNER_TEMP/verified/node-receipt.json"
-          node plugin/t3/qualification.mjs check "$companion" "$COMPANION_SHA256" --require node "$RUNNER_TEMP/verified/node-receipt.json"
-          TD_QUALIFY_DISTRIBUTION="$companion" TD_QUALIFY_SHA256="$COMPANION_SHA256" \
-            bash .github/tools/remote-canary/node-test.sh plugin/t3/test/qualification.test.mjs
+          bash .github/tools/remote-canary/qualify.sh "$companion" "$COMPANION_SHA256" "$RUNNER_TEMP/verified"
           printf '%s\n' "$COMPANION_SHA256" > "$RUNNER_TEMP/verified/manifest.sha256"
           {
             echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA on $QUALIFY_TARGET"
@@ -377,7 +373,7 @@ jobs:
             echo "Companion SHA-256 $COMPANION_SHA256"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Retain the qualified companion and its receipt
+      - name: Retain the qualified companion and both runtime receipts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: tracedecay-t3-${{ matrix.target }}-${{ github.sha }}
