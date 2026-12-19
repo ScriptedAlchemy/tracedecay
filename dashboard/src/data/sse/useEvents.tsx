@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   useSyncExternalStore,
@@ -104,27 +105,21 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
   const registry = useProjectRegistry();
   const listing = projectRegistryPayload(registry.data);
   const activeProjectId = listing?.status === 'ok' ? listing.active_project_id : null;
+  const getTargetedInvalidationKeys = useEffectEvent((batch: SseBatch) =>
+    targetedInvalidationKeys(batch, activeProjectId),
+  );
   useEffect(() => {
     if (stream === null) return;
     const { connection, clock } = stream;
-    // A gap or overflow is one canonical invalidation/refetch, and settling it
-    // waits on every active query, which can easily outlast several ticks.
-    // Re-issuing per tick would fan one overflow into a refetch storm at the
-    // exact moment the client is already behind, so only one runs at a time,
-    // but "one at a time" must not mean "the rest are lost". The reducer owns
-    // whether a refresh is still owed, so a signal raised inside the window
-    // outlives the drain that cleared its batch flag, and the batch itself is
-    // always applied rather than thrown away.
     const { reducer } = connection;
-    // A refresh outlives a teardown, and its settle can now start a follow-up,
-    // so the chain has to know when the provider stopped caring.
     let stopped = false;
 
     const invalidate = (keys: ReadonlyArray<readonly string[]>): Array<Promise<void>> =>
       keys.map((queryKey) =>
-        queryKey.length === 0
-          ? queryClient.invalidateQueries()
-          : queryClient.invalidateQueries({ queryKey: [...queryKey] }),
+        queryClient.invalidateQueries(
+          queryKey.length === 0 ? undefined : { queryKey: [...queryKey] },
+          { throwOnError: true },
+        ),
       );
 
     function startCanonicalRefresh(keys: ReadonlyArray<ReadonlyArray<string>>): void {
@@ -136,23 +131,21 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
         // nothing and exactly one follow-up runs here. The reducer refuses a
         // further one until a newer signal arrives, so the chain is
         // bounded by real signals rather than by ticks.
-        pump();
+        startOutstandingRefresh();
       });
     }
 
-    function pump(): void {
+    function startOutstandingRefresh(): void {
       if (!stopped && reducer.canonicalRefreshOutstanding()) {
         startCanonicalRefresh([CANONICAL_INVALIDATION_KEY]);
       }
     }
 
     function applyTargeted(batch: SseBatch): void {
-      for (const pending of invalidate(targetedInvalidationKeys(batch, activeProjectId))) {
+      for (const pending of invalidate(getTargetedInvalidationKeys(batch))) {
         void pending.catch(() => {
-          // A targeted refresh that rejected leaves its slice unfresh. Escalate
-          // to the canonical path rather than leaving the rejection unobserved.
           reducer.requestCanonicalRefresh('invalidation_failed');
-          pump();
+          startOutstandingRefresh();
         });
       }
     }
@@ -172,13 +165,13 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
       // way its events name query roots that are narrower than the canonical
       // reseed and still worth refreshing now; discarding them was the defect.
       applyTargeted(batch);
-      pump();
+      startOutstandingRefresh();
     });
     return () => {
       stopped = true;
       unsubscribe();
     };
-  }, [activeProjectId, stream, queryClient]);
+  }, [stream, queryClient]);
   // Outlives project switches, so a switch is not mistaken for a new seal.
   const [sealedGenerations] = useState(() => new Map<string, string | null>());
   useEffect(

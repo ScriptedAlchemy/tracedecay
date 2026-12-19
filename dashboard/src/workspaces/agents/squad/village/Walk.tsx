@@ -156,10 +156,9 @@ export function GuidedWalk({
     if (overview) return;
     const target = root.current!;
     const doc = target.ownerDocument;
-    if (((returning || !journey?.switched) && doc.activeElement === doc.body) ||
-        target.closest('.td-town')?.contains(doc.activeElement))
+    if ((returning || !journey?.switched) && doc.activeElement === doc.body)
       target.focus({ preventScroll: true });
-  }, [bookmark, journey?.switched, region?.course, overview]);
+  }, [journey?.switched, overview]);
   useLayoutEffect(() => {
     const target = root.current!;
     const doc = target.ownerDocument;
@@ -607,7 +606,7 @@ export function GuidedWalk({
       }}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) {
-          (e.currentTarget.querySelector<HTMLElement>('.td-symbols') ?? e.currentTarget).focus();
+          (e.currentTarget.querySelector<HTMLElement>('.td-symbols') ?? e.currentTarget).focus({ preventScroll: true });
           pause(false);
         }
       }}
@@ -762,7 +761,10 @@ export function GuidedWalk({
         <button type="button" onClick={exit} aria-label="Map overview" aria-keyshortcuts="M Escape" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
       </div>
       {canVisit && (
-        <button className="td-walk-enter" type="button" onClick={() => visit(selected)}>
+        <button className="td-walk-enter" type="button" onClick={() => {
+          if (selected.entry?.folder) root.current?.focus({ preventScroll: true });
+          visit(selected);
+        }}>
           {selected.entry?.folder ? 'Enter folder' : 'Inspect file'}
         </button>
       )}

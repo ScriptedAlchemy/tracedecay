@@ -12,7 +12,8 @@ import { dispose } from './village/models.ts';
 import { districtPlaces, districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import { crossing, roadPosition } from './village/threadTravel.ts';
-import type { WorldView } from './village/world.ts';
+import { mountWorld, type WorldView } from './village/world.ts';
+import './village/CoastalWalk.tsx';
 
 const position = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
@@ -21,7 +22,7 @@ let departure: ReturnType<typeof roadPosition> | undefined;
 let harborScene: { harbor: ReturnType<typeof coastalHarbor>; town: Group } | undefined;
 
 vi.mock('./village/world.ts', () => ({
-  mountWorld: (_: HTMLCanvasElement, show: typeof project) => {
+  mountWorld: vi.fn((_: HTMLCanvasElement, show: typeof project) => {
     project = show;
     return {
       departure,
@@ -29,7 +30,7 @@ vi.mock('./village/world.ts', () => ({
       streets: () => ({ seed: 12, renderer: {}, wake() {}, release() {} }),
       viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
     };
-  },
+  }),
 }));
 const house = vi.hoisted(() => ({
   show: vi.fn(),
@@ -68,6 +69,7 @@ afterEach(() => {
   departure = undefined;
   position.mockClear();
   close.mockClear();
+  vi.mocked(mountWorld).mockClear();
   if (harborScene) {
     dispose(harborScene.town);
     harborScene = undefined;
@@ -100,7 +102,9 @@ function squad(projectWork: ProjectWork, model: Squad = live, selectedId: string
 async function openWalk() {
   fireEvent.click(await screen.findByRole('button', { name: 'Walk Bramblewick' }));
   await act(() => vi.dynamicImportSettled());
-  return screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  return walk;
 }
 
 function chooseFootpath(walk: HTMLElement, path: string, address?: string) {
@@ -149,6 +153,7 @@ it('keeps the surveyed street, sidestep, facing and look through the map and wal
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
   const ui = within(walk);
   await ui.findByRole('option', { name: 'lib' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
   chooseFootpath(walk, 'lib');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(ui.getByText('Enter folder'));
@@ -1235,6 +1240,79 @@ it('opens requests from the first street and returns focus without leaving the w
   expect(walk.dataset.zone).toBe('Market square');
 });
 
+it('accepts walking and host controls before graphics mount, then draws the latest pose without taking focus', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const reload = vi.fn();
+    const changeScope = vi.fn();
+    render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true }}
+      utilityControls={<button type="button" onClick={reload}>Reload</button>}
+      projectTravel={{ title: 'Project travel', picker: <select aria-label="Scope" defaultValue="example-project"
+        onChange={event => changeScope(event.currentTarget.value)}>
+        <option value="example-project">Current project</option><option value="neighbor">Neighbor</option>
+      </select> }} />);
+    await act(() => vi.dynamicImportSettled());
+    const walk = screen.getByRole('group', { name: 'Walk Bramblewick' });
+    const street = within(walk);
+    expect(mountWorld).not.toHaveBeenCalled();
+
+    chooseFootpath(walk, 'Guild hall · Projects');
+    walkTo(walk, 'ArrowUp');
+    const requests = street.getByRole('button', { name: 'Requests' });
+    fireEvent.click(requests);
+    const drawer = screen.getByRole('complementary', { name: 'Requests' });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close details' }));
+    expect(document.activeElement).toBe(requests);
+
+    const back = street.getByRole('button', { name: 'Walk back' });
+    back.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(back, { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(back, { pointerId: 1 });
+    expect(walk.dataset.zone).toBe('Approach');
+    expect(back.setPointerCapture).toHaveBeenCalledWith(1);
+    expect(frames.size).toBe(0);
+    fireEvent.click(street.getByRole('button', { name: 'Go to gate' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(reload).toHaveBeenCalledOnce();
+    const scope = street.getByRole('combobox', { name: 'Scope' });
+    scope.focus();
+    fireEvent.change(scope, { target: { value: 'neighbor' } });
+    expect(changeScope).toHaveBeenCalledWith('neighbor');
+    expect(position).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.dynamicImportSettled());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(mountWorld).toHaveBeenCalledOnce();
+    expect(position.mock.lastCall?.[0]).toMatchObject({ path: 'hall', distance: coastalRoute('hall').length });
+    expect(document.activeElement).toBe(scope);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('cancels queued graphics construction when a pending scope is replaced', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const { rerender } = render(squad({ startOnFoot: true }));
+    await act(() => vi.dynamicImportSettled());
+    const oldCanvas = document.querySelector('canvas');
+    expect(oldCanvas).toBeTruthy();
+
+    rerender(squad({ startOnFoot: true }, { ...live, scope: 'neighbor' }));
+    await act(() => vi.dynamicImportSettled());
+    const newCanvas = document.querySelector('canvas');
+    expect(newCanvas).toBeTruthy();
+    expect(newCanvas).not.toBe(oldCanvas);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(mountWorld).toHaveBeenCalledOnce();
+    expect(vi.mocked(mountWorld).mock.calls[0]?.[0]).toBe(newCanvas);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('retries the exact street after a failed census without leaving the current folder', async () => {
   let failed = false;
   const readMap = vi.fn(async ({ directory }: MapQuery) => {
@@ -1369,6 +1447,7 @@ function harborFixture(work: PullRequest[]) {
 
 async function openHarbor() {
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
   if (!within(walk).queryByRole('region', { name: 'Harbor pull requests' }))
     fireEvent.click(within(walk).getByRole('button', { name: 'Harbor' }));
   return within(within(walk).getByRole('region', { name: 'Harbor pull requests' }));

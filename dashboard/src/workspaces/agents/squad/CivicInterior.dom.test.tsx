@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
@@ -14,7 +14,7 @@ vi.mock('./village/world.ts', () => ({
     viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
   }),
 }));
-const house = vi.hoisted(() => ({ show: vi.fn(), pick: vi.fn<() => string | undefined>() }));
+const house = vi.hoisted(() => ({ show: vi.fn(), pick: vi.fn<() => string | undefined>(), position: vi.fn() }));
 vi.mock('./village/coastalScene.ts', () => ({
   coastalScene: () => ({
     updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
@@ -23,7 +23,7 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: () => undefined, pickCivic: house.pick,
-    position() {}, cast() {}, moor() {}, close() {},
+    position: house.position, cast() {}, moor() {}, close() {},
   }),
 }));
 
@@ -42,6 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   frames.clear();
+  house.position.mockClear();
   house.show.mockClear();
   house.pick.mockReset();
 });
@@ -60,7 +61,9 @@ function survey(entries: readonly RepositoryEntry[], head = 'head-1'): Repositor
 async function openWalk() {
   fireEvent.click(await screen.findByRole('button', { name: 'Walk Bramblewick' }));
   await act(() => vi.dynamicImportSettled());
-  return screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(house.position).toHaveBeenCalled());
+  return walk;
 }
 function choose(walk: HTMLElement, name: string) {
   const picker = within(walk).getByRole('combobox', { name: 'Village footpath' });

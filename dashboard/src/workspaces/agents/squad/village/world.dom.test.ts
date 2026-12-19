@@ -10,6 +10,7 @@ import type { Resident } from './residents.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { departingLane, districtPlaces, districtRoute, laneBend, streetStyle, surveySize } from './coastalDistrict.ts';
 import { coastalScene } from './coastalScene.ts';
+import type { CoastalPaintReply } from './coastalPaint.worker.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import { summit } from './springRoutes.ts';
 import { box, group, dispose, walkableLayer } from './models.ts';
@@ -209,6 +210,76 @@ function step(count = 1) {
 function firstFrame() {
   step(3);
 }
+
+function pendingCoastalPaint() {
+  const worker = {
+    postMessage: vi.fn(), terminate: vi.fn(),
+    onmessage: null as ((event: MessageEvent<CoastalPaintReply>) => void) | null,
+    onerror: null as (() => void) | null,
+    onmessageerror: null as (() => void) | null,
+  };
+  vi.stubGlobal('Worker', class { constructor() { return worker; } });
+  vi.stubGlobal('OffscreenCanvas', class {});
+  const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
+  const { scene: world, canvas } = mount();
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  return { worker, coast, surface, context, canvas };
+}
+
+it('submits the first street frame with both full-resolution paintings', () => {
+  adapter = 'ANGLE (NVIDIA GeForce RTX)';
+  const { worker, coast, surface, context, canvas } = pendingCoastalPaint();
+  mounted.push({ close() { coast.close(); } });
+  expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(7);
+  firstFrame();
+  expect(rendered.has(canvas)).toBe(false);
+  expect(canvas.dataset.scene).toBeUndefined();
+  expect(frames).toHaveLength(0);
+  const drawImage = vi.fn();
+  context.mockReturnValue({ drawImage } as unknown as ReturnType<HTMLCanvasElement['getContext']>);
+  const sky = { width: 2048, height: 1024, close: vi.fn() } as unknown as ImageBitmap;
+  const paving = { width: 1024, height: 1024, close: vi.fn() } as unknown as ImageBitmap;
+  worker.onmessage?.(new MessageEvent('message', { data: { sky, paving } }));
+  expect(drawImage.mock.calls).toEqual([[sky, 0, 0], [paving, 0, 0]]);
+  expect(sky.close).toHaveBeenCalledOnce();
+  expect(paving.close).toHaveBeenCalledOnce();
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  firstFrame();
+  const scene = rendered.get(canvas)?.scene;
+  expect(canvas.dataset.scene).toBe('street');
+  expect(scene?.background).toMatchObject({ mapping: T.EquirectangularReflectionMapping, image: { width: 2048, height: 1024 } });
+  expect(surface.renderer.shadowMap.enabled).toBe(true);
+  const water = scene?.getObjectByProperty('isReflector', true) as T.Mesh<T.BufferGeometry, T.ShaderMaterial>;
+  expect(water.material.defines.SINGLE_PASS).toBeUndefined();
+});
+
+it('cancels pending paint when the street closes before any frame', () => {
+  const { worker, coast, surface, canvas } = pendingCoastalPaint();
+  expect(coast.depart({ path: 'hall', distance: 0, side: 0, facing: 1 })).toBe(false);
+  coast.close();
+  surface.release();
+  firstFrame();
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  expect(worker.onmessage).toBeNull();
+  expect(worker.onerror).toBeNull();
+  expect(rendered.has(canvas)).toBe(false);
+});
+
+it('draws the same software scene if the paint worker fails', () => {
+  adapter = 'ANGLE (SwiftShader Device)';
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const { worker, coast, surface, canvas } = pendingCoastalPaint();
+  mounted.push({ close() { coast.close(); } });
+  worker.onerror?.();
+  firstFrame();
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  expect(canvas.dataset.scene).toBe('street');
+  expect(surface.renderer.shadowMap.enabled).toBe(false);
+  const water = rendered.get(canvas)?.scene.getObjectByProperty('isReflector', true) as T.Mesh<T.BufferGeometry, T.ShaderMaterial>;
+  expect(water.material.defines.SINGLE_PASS).toBe(1);
+});
 
 function gpuScene(world: ReturnType<typeof mountWorld>, view: T.Scene) {
   const camera = new T.PerspectiveCamera();

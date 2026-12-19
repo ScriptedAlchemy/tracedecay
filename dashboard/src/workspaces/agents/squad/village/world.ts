@@ -61,8 +61,10 @@ export function mountWorld(
   }
   let streetView: (() => void) | undefined;
   let prepare: (() => void) | undefined;
+  let paintReady: (() => boolean) | undefined;
   // Paint controls first. Queue links on the second paint, then leave a
   // paint boundary before first use even on drivers without parallel status.
+  // The overview starts the full coastal scene even before the user opens the map.
   const initialPaints = 2;
   let warmup = initialPaints;
   function yieldForInput(now: number, elapsedMs: number) {
@@ -110,6 +112,9 @@ export function mountWorld(
       schedule();
       return;
     }
+    // Reserve the control paints while the textures are being prepared.
+    if (paintReady && !paintReady()) return;
+    paintReady = undefined;
     neutral = false;
     suspended = false;
     last = now;
@@ -185,12 +190,14 @@ export function mountWorld(
           prepare = () => graphics.prepare(scene, camera);
         },
         get neutralFrame() { return neutral || !last || lost; },
+        waitForPaint(ready: () => boolean) { paintReady = ready; },
         release(outdoors = false, retained?: PublicCoast) {
           coast = retained;
           if (outdoors && !neutral && last && !lost) graphics.trackSubmission();
           neutral = outdoors;
           streetView = undefined;
           prepare = undefined;
+          paintReady = undefined;
           warmup = 0;
           renderer.shadowMap.enabled = !singlePass;
           renderer.shadowMap.needsUpdate = true;
