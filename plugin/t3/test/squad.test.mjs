@@ -1421,6 +1421,19 @@ test('a busy lead keeps all 30 live delegates when 200 older delegations fill th
   assert.ok(summary.operations.every(o => o.actorId === summary.actors[0].id));
 });
 
+test('a truncated delegation history does not reread live delegates it already holds', async () => {
+  const reads = [];
+  const subagent = Array.from({ length: 210 }, (_, i) => subagentRecord(i, i < 2 ? 'running' : 'completed', null));
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)], subagent,
+  }, false, false, { reads }), 'lead'));
+  const ids = reads.filter(read => read.kind === 'subagent').map(read => read.id);
+  assert.deepEqual(ids.filter((id, index) => ids.indexOf(id) !== index), []);
+  assert.equal(ids.length, 200);
+  assert.equal(summary.actors.filter(actor => actor.status === 'running').length, 2);
+  assert.match(summary.gaps.join(' '), /additional records beyond the display limit/);
+});
+
 test('file history yields the thread budget to active delegates and pending requests', async () => {
   const store = workerStore();
   const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running', null));
