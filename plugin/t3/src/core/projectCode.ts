@@ -1,7 +1,9 @@
 import * as Schema from 'effect/Schema';
+import { gitHead, sha256Hex } from './hex.ts';
 import { codePath as relativePath } from './path.ts';
+import { queryResultSize } from './queryFrame.ts';
 
-export const queryFrameBytes = 65_536;
+export { queryFrameBytes } from './queryFrame.ts';
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const limit = Schema.optionalKey(positive.check(Schema.isLessThanOrEqualTo(200)));
@@ -62,9 +64,8 @@ const coverage = Schema.Struct({
   filesListed: count, filesIndexed: count, filesSkipped: count, filesUnsupported: count, filesFailed: count,
   pendingReferences: count, resultLimitReached: Schema.Boolean, limitations: rows(text, 16),
 });
-const commit = Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)));
 const index = Schema.Struct({
-  state: Schema.Literals(['partial', 'stale', 'unindexed']), indexedCommit: commit, headCommit: commit,
+  state: Schema.Literals(['partial', 'stale', 'unindexed']), indexedCommit: gitHead, headCommit: gitHead,
   generation: count, indexedAt: Schema.NullOr(count), changedFiles: count, changedPaths: rows(relativePath, 20),
 });
 
@@ -78,7 +79,7 @@ export const ProjectCodeQueryResult = Schema.Struct({
     state: Schema.Literals(['not-required', 'matched', 'ambiguous', 'not-found']), candidates: rows(symbol),
   }),
   sourceDigests: rows(Schema.Struct({
-    path: relativePath, digest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)), verified: Schema.Boolean,
+    path: relativePath, digest: sha256Hex, verified: Schema.Boolean,
   }), 50),
   stats: Schema.NullOr(Schema.Struct({ nodes: count, edges: count, files: count, lastUpdated: count })),
   coverage, index,
@@ -87,9 +88,11 @@ export const ProjectCodeQueryResult = Schema.Struct({
     found: Schema.Boolean, maxDepth: pathDepth, visitedSymbols: count, walkTruncated: Schema.Boolean,
     unresolvedEndpoint: Schema.NullOr(Schema.Literals(['from', 'to'])),
   })),
-}).check(Schema.makeFilter(result =>
-  new TextEncoder().encode(JSON.stringify(result)).byteLength <= queryFrameBytes &&
-  (result.operation === 'path') === (result.pathSearch !== undefined) &&
-  (result.operation === 'freshness' || result.index.state === 'partial') &&
-  result.coverage.state === (result.index.state === 'unindexed' ? 'unavailable' : result.index.state)
-));
+}).check(queryResultSize, Schema.makeFilter(result => {
+  if ((result.operation === 'path') !== (result.pathSearch !== undefined))
+    return 'Path search details must appear exactly for a path operation.';
+  if (result.operation !== 'freshness' && result.index.state !== 'partial')
+    return 'Only freshness can report a stale or unindexed generation.';
+  if (result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
+    return 'Coverage state must agree with the index state.';
+}));

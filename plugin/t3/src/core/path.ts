@@ -5,4 +5,5 @@ export const relativePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMa
     part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')));
 
 const encoder = new TextEncoder();
-export const codePath = relativePath.check(Schema.makeFilter(value => encoder.encode(value).length <= 360));
+export const codePath = relativePath.check(Schema.makeFilter(value =>
+  encoder.encode(value).length <= 360 || 'The repository-relative path exceeds 360 UTF-8 bytes.'));

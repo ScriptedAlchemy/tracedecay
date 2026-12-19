@@ -7,18 +7,20 @@ import { createRequire } from 'node:module';
 import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import * as Effect from 'effect/Effect';
+import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import * as Tuple from 'effect/Tuple';
-import { graphInput, maxProgramBytes, placesInput, placeSliceBytes } from './src/core/survey.ts';
 import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { ownCodeEngines, retainedCheckouts } from './src/core/codeEngines.mjs';
 import { runGit } from './src/core/git.mjs';
+import { codePath } from './src/core/path.ts';
+import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
+import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
+import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, Survey,
+  workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const unavailable = Object.freeze({ state: 'unavailable' });
-const frameBytes = 65_536;
-const resultBytes = frameBytes - 64; // Reserve the query-v1 envelope and numeric request ID.
 const maxFile = 1024 * 1024;
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected', 'dead-code']);
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
@@ -35,10 +37,20 @@ const source = name => extensions.has(extname(name).slice(1).toLowerCase());
 const sourcePatterns = (prefix, suffixes = extensions) => [...suffixes].map(ext => ':(icase)' + prefix + '*.' + ext);
 const declarationPrefixes = 'class|def|enum|fn|func|function|function*|interface|mod|struct|trait|export const|export let|export type|export var'.split('|');
 
-function logicalPath(path) {
-  return typeof path === 'string' && Buffer.byteLength(path) <= 360 && !/[\\:\x00-\x1f]/.test(path)
-    && path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
+const logicalPath = Schema.is(codePath);
+function validates(schema) {
+  const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
+  return input => Option.isSome(decode(input));
 }
+const validQuery = validates(ProjectCodeQuery);
+const validWorldGraph = validates(workerGraphInput);
+const validWorldPlaces = validates(workerPlacesInput);
+const validSurveyInput = validates(workerSurveyInput);
+const validProjectCodeResult = validates(ProjectCodeQueryResult);
+const validGraph = validates(RepositoryGraph);
+const validPlaces = validates(Places);
+const validSurvey = validates(Survey);
+const validSearchHit = Schema.is(PlaceSearchHit);
 
 function directoryIdentity(path) {
   const stat = lstatSync(path, { bigint: true });
@@ -467,16 +479,6 @@ async function survey(
   { directory, offset, branches, environmentId, search = '', filesOnly = false, locate },
   signal,
 ) {
-  if (
-    (directory !== '' && !logicalPath(directory)) ||
-    (locate !== undefined && (typeof locate !== 'string' || !logicalPath(locate) || search || filesOnly || branches || offset)) ||
-    !Number.isSafeInteger(offset) ||
-    offset < 0 ||
-    typeof branches !== 'boolean' || typeof filesOnly !== 'boolean' ||
-    typeof search !== 'string' || search.length > 360 ||
-    typeof environmentId !== 'string'
-  )
-    return unavailable;
   search = search.trim().toLowerCase();
   const run = (...args) => runGit(root, args, { signal });
   const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
@@ -833,11 +835,9 @@ function folderBinding(root) {
 }
 
 async function workspacePage(root, identity, query, signal) {
-  const { directory, offset, branches, environmentId, search = '', filesOnly = false } = query;
+  const { directory, offset, branches, environmentId, search = '', filesOnly = false, locate } = query;
   const visible = part => !part.startsWith('.') && part !== 'node_modules';
-  if (query.locate !== undefined || !identity || branches !== false || !Number.isSafeInteger(offset) || offset < 0 ||
-      typeof environmentId !== 'string' || typeof search !== 'string' || search.length > 360 ||
-      typeof filesOnly !== 'boolean' || (directory !== '' && (!logicalPath(directory) || !directory.split('/').every(visible))))
+  if (locate !== undefined || !identity || branches || (directory && !directory.split('/').every(visible)))
     return unavailable;
   const folder = join(root, directory);
   if (folderBinding(root) !== identity || realpathSync.native(folder) !== folder) return unavailable;
@@ -920,13 +920,18 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
   }
   let busy = false;
   async function query(worktreePath, input) {
-    const graph = validWorldGraph(input?.worldGraph) ? input.worldGraph : undefined;
+    const graph = input?.worldGraph;
+    if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
     if (busy) return absent();
     busy = true;
     try {
       const result = await read(worktreePath, input);
-      return graph && !result.coverage ? absent() : result;
+      if (graph) return validGraph(result) ? result : absent();
+      if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
+      if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : unavailable;
+      if (input?.survey !== undefined) return validSurvey(result) ? result : unavailable;
+      return result;
     } catch (error) {
       if ((!input?.projectCode && !input?.codeLineage && !graph && !input?.worldPlaces) || stop.signal.aborted) throw error;
       return absent();
@@ -937,6 +942,9 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
   async function read(worktreePath, input) {
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.worldGraph !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.memoryRank !== undefined) {
       const { query, tokens, candidates, now } = input.memoryRank;
@@ -948,12 +956,8 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
     }
     const code = input?.projectCode;
     if (input?.codeLineage !== undefined) {
-      if (!validLineage(input.codeLineage) || code || input.survey || input.worldGraph !== undefined) return unavailable;
-    } else if (input?.worldGraph !== undefined) {
-      if (!validWorldGraph(input.worldGraph) || Object.keys(input).length !== 1) return unavailable;
-    } else if (code !== undefined) {
-      if (!validQuery(code)) return unavailable;
-    } else if (!places && !input?.survey && (!logicalPath(input?.path) ||
+      if (!validLineage(input.codeLineage)) return unavailable;
+    } else if (!code && !input?.worldGraph && !places && !input?.survey && (!logicalPath(input?.path) ||
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
     }
@@ -1337,9 +1341,6 @@ async function serve() {
   }
 }
 
-const withEnvironment = Schema.fieldsAssign({ environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) });
-const validWorldGraph = Schema.is(withEnvironment(graphInput));
-const validWorldPlaces = Schema.is(placesInput.mapMembers(Tuple.map(withEnvironment)));
 const stalePlaces = Object.freeze({ state: 'stale' });
 const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
 
@@ -1497,9 +1498,9 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   const matches = [];
   for (const { path, digest, definitions } of files) {
     for (const { id, owner, name, kind, line } of definitions) {
-      if (name.length <= 512 && kind.length <= 128 && owner.length <= 2048 && name.toLowerCase().includes(term)) {
-        matches.push({ path, digest, id, owner, name, kind, line });
-      }
+      if (!name.toLowerCase().includes(term)) continue;
+      const hit = { path, digest, id, owner, name, kind, line };
+      if (validSearchHit(hit)) matches.push(hit);
     }
   }
   matches.sort((a, b) => Number(b.name.toLowerCase() === term) - Number(a.name.toLowerCase() === term) ||
@@ -1519,30 +1520,6 @@ function unavailableGraph(query, state = 'unavailable', filesListed = 0) {
     state, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
       limitations: [state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
-}
-
-function validQuery(query) {
-  const positive = value => Number.isSafeInteger(value) && value > 0;
-  const text = (value, length) => typeof value === 'string' && value.length > 0 && value.length <= length;
-  const selector = value => text(value?.name, 512) &&
-    (value.filePath === undefined || logicalPath(value.filePath)) &&
-    (value.line === undefined || positive(value.line));
-  if (!query || (query.limit !== undefined && (!positive(query.limit) || query.limit > 200)) ||
-    (query.depth !== undefined && (!positive(query.depth) || query.depth > (query.operation === 'path' ? 8 : 4)))) return false;
-  switch (query.operation) {
-    case 'status': case 'freshness': return true;
-    case 'symbols': return (query.filePath === undefined || logicalPath(query.filePath)) &&
-      (query.name === undefined ? !!query.filePath : text(query.name, 512));
-    case 'dead-code': return logicalPath(query.filePath);
-    case 'search': return text(query.text, 2048);
-    case 'dependencies': return logicalPath(query.filePath) && ['imports', 'imported-by'].includes(query.direction);
-    case 'affected': return logicalPath(query.filePath) && (query.lineRanges === undefined ||
-      (Array.isArray(query.lineRanges) && query.lineRanges.length <= 200 &&
-        query.lineRanges.every(range => positive(range?.start) && positive(range.end) && range.start <= range.end)));
-    case 'callers': case 'callees': case 'references': case 'impact': case 'tests': return selector(query.symbol);
-    case 'path': return selector(query.from) && selector(query.to);
-    default: return false;
-  }
 }
 
 function roster(snapshot) {

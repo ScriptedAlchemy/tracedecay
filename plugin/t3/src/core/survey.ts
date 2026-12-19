@@ -1,22 +1,27 @@
 import * as Schema from 'effect/Schema';
-import { codePath, relativePath } from './path.ts';
+import * as Tuple from 'effect/Tuple';
+import { gitHead as head, sha256Hex as checkoutId } from './hex.ts';
+import { codePath } from './path.ts';
+import { queryResultSize } from './queryFrame.ts';
 
 const nullable = Schema.NullOr(Schema.String);
 const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-export const surveyInput = Schema.Struct({
-  directory: Schema.Union([Schema.Literal(''), relativePath]), offset: nonnegative, branches: Schema.Boolean,
+const surveyFields = Schema.Struct({
+  directory: Schema.Union([Schema.Literal(''), codePath]), offset: nonnegative, branches: Schema.Boolean,
   search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(360))),
   filesOnly: Schema.optionalKey(Schema.Boolean),
-  locate: Schema.optionalKey(relativePath),
+  locate: Schema.optionalKey(codePath),
 });
+const locateMode = Schema.makeFilter<typeof surveyFields.Type>(({ locate, search, branches, filesOnly, offset }) =>
+  locate === undefined || (!search && !branches && !filesOnly && offset === 0) ||
+  'Locating a file requires an ordinary directory census with offset zero.');
+export const surveyInput = surveyFields.check(locateMode);
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
   parcel: Schema.optionalKey(nonnegative),
   bytes: Schema.optionalKey(nonnegative),
-  path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
+  path: codePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String.check(Schema.isMaxLength(16)),
 });
-const checkoutId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
-const head = Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)));
 export const Survey = Schema.Struct({
   source: Schema.optionalKey(Schema.Literal('workspace')),
   directoryRevision: Schema.optionalKey(checkoutId),
@@ -26,13 +31,18 @@ export const Survey = Schema.Struct({
     name: nullable, checkoutId: Schema.NullOr(checkoutId), worktree: nullable, current: Schema.Boolean, prunable: Schema.Boolean,
     at: Schema.NullOr(Schema.Int), primary: Schema.Boolean,
     ahead: Schema.NullOr(nonnegative), behind: Schema.NullOr(nonnegative),
-  })),
-  entries: Schema.Array(repositoryEntry),
-  largest: Schema.Array(repositoryEntry),
+  })).check(Schema.isMaxLength(12)),
+  entries: Schema.Array(repositoryEntry).check(Schema.isMaxLength(12)),
+  largest: Schema.Array(repositoryEntry).check(Schema.isMaxLength(6)),
   changes: Schema.Array(Schema.Struct({
-    from: relativePath, to: Schema.NullOr(relativePath), before: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-  })),
-});
+    from: codePath, to: Schema.NullOr(codePath), before: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  })).check(Schema.isMaxLength(48)),
+}).check(queryResultSize, Schema.makeFilter(result => {
+  if (result.entries.length > result.total) return 'Survey entries must fit within the surveyed total.';
+  if (result.source === 'workspace' && (result.head !== null || result.baseline !== null || result.branch !== null ||
+    result.tips.length || result.largest.length || result.changes.length || result.shallow || !result.partial))
+    return 'A workspace-only survey cannot report Git history or a complete census.';
+}));
 
 export const graphInput = Schema.Struct({
   paths: Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(12)), checkoutId, head,
@@ -47,7 +57,7 @@ export const RepositoryGraph = Schema.Struct({
     path: codePath, declarations: nonnegative, functions: nonnegative, classes: nonnegative,
     methods: nonnegative, types: nonnegative, fields: nonnegative, imports: nonnegative,
     calls: nonnegative, branches: nonnegative, loops: nonnegative, awaits: nonnegative,
-    writes: nonnegative, exports: nonnegative, shape: nonnegative.check(Schema.isLessThanOrEqualTo(0xffffffff)),
+    writes: nonnegative, exports: nonnegative, shape: Schema.Int.check(Schema.isUint32()),
   })).check(Schema.isMaxLength(12))),
   unused: Schema.optionalKey(Schema.Struct({
     candidates: Schema.Array(Schema.Struct({
@@ -68,20 +78,29 @@ export const RepositoryGraph = Schema.Struct({
     filesListed: nonnegative, filesIndexed: nonnegative, unresolved: nonnegative, truncated: Schema.Boolean,
     limitations: Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(16)),
   }),
-}).check(Schema.makeFilter(graph => {
+}).check(queryResultSize, Schema.makeFilter(graph => {
+  if (graph.coverage.filesIndexed > graph.coverage.filesListed)
+    return 'Indexed files must be included in the listed file count.';
+  if (graph.state === 'partial' && graph.generation === null) return 'A partial graph requires a generation.';
+  if (graph.state !== 'partial' && (graph.generation !== null || graph.nodes.length || graph.edges.length || graph.coverage.filesIndexed))
+    return 'A stale or unavailable graph cannot carry a generation or indexed evidence.';
   const nodes = new Map(graph.nodes.map(node => [node.id, node.path]));
   if (graph.buildings && (graph.state !== 'partial' || graph.buildings.length > graph.coverage.filesIndexed ||
-    new Set(graph.buildings.map(row => row.path)).size !== graph.buildings.length)) return false;
+    new Set(graph.buildings.map(row => row.path)).size !== graph.buildings.length))
+    return 'Graph buildings require partial coverage and a unique path for each indexed building.';
   if (graph.unused) {
     const { candidates } = graph.unused;
     if (graph.state !== 'partial' || !graph.coverage.filesIndexed ||
       new Set(candidates.map(row => row.id)).size !== candidates.length ||
-      candidates.some(row => nodes.has(row.id) && nodes.get(row.id) !== row.path)) return false;
+      candidates.some(row => nodes.has(row.id) && nodes.get(row.id) !== row.path))
+      return 'Unused candidates require indexed evidence, unique IDs and paths consistent with their graph nodes.';
   }
-  return nodes.size === graph.nodes.length && new Set(graph.edges.map(edge => edge.id)).size === graph.edges.length &&
-    graph.nodes.reduce((sum, node) => sum + (node.unresolved ?? 0), 0) <= graph.coverage.unresolved &&
-    graph.edges.every(edge => nodes.has(edge.source) && nodes.has(edge.target)) &&
-    (graph.state === 'partial' ? graph.generation !== null : graph.nodes.length === 0 && graph.edges.length === 0);
+  if (nodes.size !== graph.nodes.length || new Set(graph.edges.map(edge => edge.id)).size !== graph.edges.length)
+    return 'Graph nodes and edges must have unique IDs within their respective collections.';
+  if (graph.nodes.reduce((sum, node) => sum + (node.unresolved ?? 0), 0) > graph.coverage.unresolved)
+    return 'Node unresolved counts must fit within graph coverage.';
+  if (!graph.edges.every(edge => nodes.has(edge.source) && nodes.has(edge.target)))
+    return 'Every graph edge must connect nodes present in the response.';
 }));
 
 const address = { checkoutId, head };
@@ -93,20 +112,41 @@ const search = Schema.NonEmptyString.check(Schema.isMaxLength(128), Schema.isTri
 const page = { ...address, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent };
 const continuation = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThan(maxProgramBytes),
   Schema.isMultipleOf(placeSliceBytes));
+const pageOffset = Schema.Union([Schema.Literal(0), continuation]);
 export const placesInput = Schema.Union([
   Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
   Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
   Schema.Struct({ ...address, search, offset, path: absent, generation: absent, digest: absent }),
 ]);
+
+export const workerSurveyInput = surveyFields
+  .mapFields(fields => ({ ...fields, environmentId: Schema.String }))
+  .check(locateMode);
+const withEnvironment = Schema.fieldsAssign({ environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) });
+export const workerGraphInput = withEnvironment(graphInput);
+export const workerPlacesInput = placesInput.mapMembers(Tuple.map(withEnvironment));
+
+export const PlaceSearchHit = Schema.Struct({
+  path: codePath, digest: checkoutId, id: identifier, owner: Schema.String.check(Schema.isMaxLength(2048)),
+  kind: Schema.NonEmptyString.check(Schema.isMaxLength(128)), name: Schema.NonEmptyString.check(Schema.isMaxLength(512)),
+  line: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+
 export const Places = Schema.Union([
   Schema.Struct({ state: Schema.Literals(['stale', 'unavailable']) }),
   Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,
-    offset: nonnegative, next: Schema.NullOr(nonnegative), data: Schema.NonEmptyString.check(Schema.isMaxLength(56000)) }),
+    offset: pageOffset, next: Schema.NullOr(continuation),
+    data: Schema.NonEmptyString.check(Schema.isMaxLength(placeSliceBytes * 4 / 3), Schema.isBase64())
+  }).check(Schema.makeFilter(({ data, offset, next }) => {
+    const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+    const bytes = data.length * 3 / 4 - padding;
+    if (offset + bytes > maxProgramBytes) return 'The slice exceeds the place program byte limit.';
+    if (next !== null && (bytes !== placeSliceBytes || next !== offset + bytes))
+      return 'The next place offset must follow a full slice.';
+  })),
   Schema.Struct({ ...address, state: Schema.Literal('search'), next: Schema.NullOr(nonnegative),
-    hits: Schema.Array(Schema.Struct({
-      path: codePath, digest: checkoutId, id: identifier, owner: Schema.String.check(Schema.isMaxLength(2048)),
-      kind: identifier, name: identifier, line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-    })).check(Schema.isMaxLength(40)),
+    hits: Schema.Array(PlaceSearchHit).check(Schema.isMaxLength(40)),
     limitations: Schema.Array(identifier).check(Schema.isMaxLength(32)),
-  }),
-]);
+  }).check(Schema.makeFilter(({ hits, next }) => next === null || (hits.length > 0 && next >= hits.length) ||
+    'A search continuation must advance past the returned hits.')),
+]).check(queryResultSize);
