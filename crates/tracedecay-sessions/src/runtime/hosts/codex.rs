@@ -233,7 +233,6 @@ enum CodexDiscoveryConsumerMode {
 
 #[derive(Clone)]
 struct CodexQueuedDiscoveryPass {
-    /// Consumer-local ordering hint only. Never persisted as coverage.
     resume_at: usize,
     base: CodexDiscoveryFrontier,
     pass: std::sync::Arc<CodexDiscoveryPass>,

@@ -107,8 +107,6 @@ fn message_page_preserves_native_ordinals_without_recounting_each_prefix() {
          DELETE FROM message WHERE rowid % 31 = 0;",
         )
         .unwrap();
-    // Independent row-by-row reference. Include the cost of all production
-    // page fields when comparing to the cost of the ordinal alone.
     let mut reference = connection
         .prepare(
             "SELECT m.rowid, (

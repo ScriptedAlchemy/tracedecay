@@ -775,9 +775,6 @@ fn scan_reference_page(
     }
 }
 
-// Every message in the bounded page participates in its session's ordinal,
-// including rows later refused by scope or record validation. Count each
-// session's earlier rows once, before the page joins expand the result.
 const MESSAGE_REFERENCE_PAGE: &str = "
     WITH page AS (
         SELECT m.rowid, m.id, m.session_id, s.directory,

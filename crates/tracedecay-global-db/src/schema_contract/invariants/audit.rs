@@ -24,8 +24,6 @@ const AUDIT_NAME: &str = "observation-authority";
 const AUDIT_VERSION: i64 = 3;
 pub(super) const MAX_BOUNDED_AUDIT_PASSES: i64 = 64;
 const DETAILED_AUDIT_CONCURRENCY: usize = 32;
-// Two bounded payload reads per checkpoint keep each result below the SQL
-// channel's materialization limit even for near-limit observations.
 const PROJECTION_PAGE_ROWS: i64 = 2 * OBSERVATION_AUDIT_PAGE_ROWS;
 
 #[derive(Clone, Copy, Default)]
@@ -679,8 +677,6 @@ async fn validate_message_projection_row(
     resolved
         .ownership(&message.provider, &message.message_id)
         .validate()?;
-    // A later source generation may now own this output. Only that case
-    // needs a second derivation and a second provenance digest.
     let authority = resolved.authority(&message.provider, &message.message_id)?;
     let other_owner;
     let (owner_projection, owner_provenance, owner_rendering) =
@@ -1314,8 +1310,6 @@ async fn collect_projection_suffix_ids(
     }
 }
 
-/// Validate one bounded batch against a single snapshot. Counting the entire
-/// projection suffix here would repeat a full store scan for every page.
 async fn audit_projection_page(
     conn: &impl crate::observation_projection::SendProjectionDerive,
     mut scan_cursor: i64,
@@ -1433,8 +1427,6 @@ async fn audit_projection_page(
                 validate_skipped_projection_row(&observation, disposition, reason)?;
                 continue;
             }
-            // Plain messages have no alias, disposition or goal ticks to
-            // resolve. Reuse the page's state and its canonical derivation.
             let effect = if state.alias_rows == 0
                 && state.disposition_rows == 0
                 && matches!(effect, ObservationProjection::Message(_))
@@ -1459,7 +1451,6 @@ async fn audit_projection_page(
     Ok(scan_cursor)
 }
 
-/// Rowid watermarks and totals describe the completed range, never a page.
 async fn finish_projection_audit(
     conn: &impl QueryExecutor,
     checkpoint: AuditCheckpoint,
@@ -1495,8 +1486,6 @@ async fn finish_projection_audit(
     ))
 }
 
-// Rows appended for previously projected observations live behind the
-// sequence cursor but beyond one of the three independent rowid cursors.
 async fn audit_historical_changes(
     conn: &impl crate::observation_projection::SendProjectionDerive,
     checkpoint: AuditCheckpoint,
@@ -1565,8 +1554,6 @@ pub(super) async fn validate_projection_authority_suffix(
 }
 
 impl AuditCheckpoint {
-    // A rebuilt projector may rewind the frontier. Its prefix then needs
-    // fresh validation even when the old cursor was beyond its end.
     fn coverage_start(self, through: i64) -> i64 {
         if self.projection_checkpoint > through {
             0
@@ -1592,9 +1579,6 @@ pub(super) async fn validate_projection_authority_chunk(
         audit_projection_page(conn, start, through, released).await?;
     if checkpoint.projection_checkpoint < through {
         if start == 0 {
-            // While the pass is marked incomplete these are the first page's
-            // snapshot bounds. Persist them across restarts. Each MAX is a
-            // single rowid seek, independent of the length of the suffix.
             let mut rows = conn
                 .query(
                     "SELECT
@@ -1617,11 +1601,8 @@ pub(super) async fn validate_projection_authority_chunk(
         return Ok(ProjectionPage::More(checkpoint));
     }
     if start > 0 {
-        // Concurrent writers can append outputs for observations on a page
-        // we have already committed. Recheck only that delta before trust.
         audit_historical_changes(conn, checkpoint, start, released).await?;
     }
-    // Exhaustive totals span the whole projection, including earlier pages.
     let (checkpoint, provenance, dispositions, aliases) = finish_projection_audit(
         conn,
         AuditCheckpoint {
@@ -2924,8 +2905,6 @@ mod tests {
         .unwrap();
         first.commit().await.unwrap();
 
-        // The resumed page sees both an extended frontier and a new output
-        // on a previously audited observation. Neither may escape validation.
         seed_projected_messages(&runtime, 120..125).await;
         let concurrent = database.begin_write_transaction().await.unwrap();
         let resume = super::read_audit_checkpoint(&concurrent)

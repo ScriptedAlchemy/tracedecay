@@ -1204,8 +1204,6 @@ fn credential_assignment_ranges(
     let ranges = matches.filter_map(|found| {
         let matched = found.span();
         let prefix_end = matched.end;
-        // Include the whole final scalar in every redaction path, including
-        // raw strings, wrapped values and the Rust declaration probe.
         let limit = text.ceil_char_boundary(prefix_end.saturating_add(MAX_ASSIGNMENT_SCAN_BYTES));
         let value_start = if allows_wrapped_source_value {
             match source_assignment_value_start(bytes, prefix_end, limit) {

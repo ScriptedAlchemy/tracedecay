@@ -121,15 +121,9 @@ pub(super) struct ProviderPass {
     pub(super) runs: ProviderRunFold,
     claude_projected_session_ids: BTreeSet<String>,
     pub(super) attempted: usize,
-    /// Slots to skip on the next lap, excluding any underfunded tail.
     pub(super) advance: usize,
 }
 
-/// Poll independent provider futures in the caller's transcript profile.
-/// A grant stays reserved until the whole attempt settles. In particular,
-/// a slow reader cannot consume bytes returned by a faster sibling twice.
-/// Providers that drain the shared projection queue run alone. The final
-/// scope drain remains after all provider work, including on a partial pass.
 pub(super) async fn run_provider_pass<F, Fut>(
     selected: &[SessionProvider],
     plan: &RoundRobinAdmission,
@@ -164,7 +158,6 @@ where
                 candidate,
                 SessionProvider::Codex | SessionProvider::Claude | SessionProvider::Cursor
             ) || bounds.retries != 0;
-            // Wait for unused reservations before issuing a short grant.
             if !active.is_empty() && (exclusive || remaining < unit) {
                 break;
             }
@@ -198,8 +191,6 @@ where
                 result = run(candidate, grant).await;
                 continue;
             }
-            // A trailing grant may be too small for even one atomic record.
-            // Give that provider a full grant before another lap spends it.
             if grant < unit && slot > 0 && outcome.deferred_units > 0 {
                 first_short.get_or_insert(slot);
             }
@@ -274,8 +265,6 @@ impl ProviderPass {
             advance,
             ..
         } = self;
-        // Projection and workflow ingestion may have yielded after capture.
-        // Don't commit a rotation on behalf of a cancelled pass.
         let cancelled = cancellation.is_cancelled();
         if cancelled {
             runs.failures

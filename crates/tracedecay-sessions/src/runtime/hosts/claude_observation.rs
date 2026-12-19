@@ -261,8 +261,6 @@ struct NonDurableSegment {
     resume_fingerprint: u64,
 }
 
-// Index the two scan buffers in place. No per-record allocation or copy
-// of parsed payloads is needed to put byte coverage back in source order.
 enum ScannedSegment {
     Frames(Range<usize>),
     Skipped(Range<usize>),
@@ -588,11 +586,7 @@ fn scanned_segments(
             ..
         } => (start_offset, covered_through),
     };
-    // Whitespace, malformed records and scope exclusions arrive in separate
-    // passes. Only those small range descriptors can arrive out of order.
     skipped.sort_unstable_by_key(|frame| frame.offset);
-    // A validated rewrite seeks past an unchanged prefix. Its advance still
-    // starts at zero in the new generation, before the first byte re-read.
     if let Some(prefix) = skipped.first()
         && prefix.reason == ClaudeSkippedFrameReason::RetainedPrefix
         && prefix.offset == 0
@@ -867,8 +861,6 @@ where
     })))
 }
 
-/// Only scanner-classified skips may share an advance. Sanitizer receipts
-/// stay bound to the individual observation that produced them.
 async fn apply_skipped_run<A: HostAdmission + ?Sized>(
     admission: &A,
     context: &FrameCaptureContext,
@@ -905,8 +897,6 @@ async fn apply_skipped_run<A: HostAdmission + ?Sized>(
         )
         .await;
         let Err(error) = result else { return Ok(()) };
-        // A live hook may have won the CAS for a prefix. Resume only at
-        // an observed boundary in this exact file and generation.
         if run.len() == 1 || context.cancellation.is_cancelled() {
             return Err(error);
         }
@@ -1201,8 +1191,6 @@ async fn apply_prepared_source<A: HostAdmission + ?Sized>(
     Ok(())
 }
 
-/// Re-read only after a refused batch consumed its parsed records. The
-/// durable cursor decides where replay starts, even after a concurrent hook.
 async fn process_source<A: HostAdmission + ?Sized>(
     context: &SourceProcessingContext<'_, A>,
     path: &Path,
@@ -1489,8 +1477,6 @@ where
     let mut remaining_bytes = max_new_bytes.unwrap_or(CLAUDE_RECOVERY_MAX_NEW_BYTES);
     let mut attempted_sources = 0usize;
     let mut source_failures = None;
-    // Stat the bounded discovery window in one blocking dispatch. A warm
-    // source needs neither a cursor lookup nor an open of its transcript.
     let ledger = sweep.ledger();
     let scope_witness = source.scope_witness(project_root);
     let candidates = run_blocking_transcript_section("claude", move || {

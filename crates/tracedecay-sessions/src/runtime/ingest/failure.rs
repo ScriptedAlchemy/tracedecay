@@ -250,8 +250,6 @@ pub(super) fn plan_round_robin_admission(
     }
 }
 
-/// A full lap of full grants leaves the next slot unchanged. Writing that
-/// position again would misreport a blocked sweep as forward progress.
 pub(super) fn provider_rotation_advances(selected: usize, advance: usize, cancelled: bool) -> bool {
     !cancelled && advance > 0 && advance < selected
 }

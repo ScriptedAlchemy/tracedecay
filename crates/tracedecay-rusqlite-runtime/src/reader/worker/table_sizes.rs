@@ -6,8 +6,8 @@ use rusqlite::{Connection, Transaction, types::Type};
 
 use super::TableSizeTelemetrySample;
 
-/// One completed census per read-only worker. SQLite's data_version changes
-/// on commits by other connections. This connection cannot commit writes.
+/// SQLite's data_version changes on commits by other connections.
+/// This connection cannot commit writes.
 /// Read the version inside the same snapshot as dbstat so a racing commit
 /// can never label the old payloads with the next snapshot's version.
 #[derive(Default)]

@@ -43,8 +43,6 @@ fn write_rollout(home: &Path, project: &Path, name: &str, message: &str) -> Path
     path
 }
 
-/// A small byte grant forces the same discovery page to be delivered many
-/// times. Scale the isolated corpus with TRACEDECAY_TEST_ROLLOUTS for profiling.
 #[tokio::test]
 async fn bounded_rollout_catch_up_reaches_idle_and_captures_a_late_append_once() {
     install_test_shared_jsonl_preparation_authority();

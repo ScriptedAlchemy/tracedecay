@@ -122,8 +122,6 @@ where
         let project_root = project_root.to_path_buf();
         let projects_dir = projects_dir.to_path_buf();
         run_blocking_transcript_section("claude", move || {
-            // A quiet sweep needs neither a Git lookup nor one blocking task
-            // per old run. Retain the sampled time through persistence.
             let runs: Vec<_> = discover(&projects_dir)
                 .into_iter()
                 .filter_map(|run| {
@@ -155,8 +153,6 @@ where
             Err(WorkflowIndexError::InvalidArgument(_)) => {
                 tracing::warn!(reason_code = "workflow_run_invalid", "invalid workflow run");
             }
-            // Watermarks cover the whole sweep, including runs with equal
-            // timestamps. Preserve the prior one on any store failure.
             Err(error) => {
                 return Err(TranscriptStoreError::Storage {
                     operation: "persist workflow run",

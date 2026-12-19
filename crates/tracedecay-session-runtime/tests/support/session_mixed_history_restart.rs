@@ -412,8 +412,6 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let database = &stores.database;
         let registry = &stores.registry;
         let store = profile_root.join("user-sessions.db");
-        // The probe can be run under CPU affinity. The preparation authority
-        // must see the same limit as each fresh process it measures.
         let width = std::thread::available_parallelism().unwrap();
         let cpu = Arc::new(ProcessBackgroundCpuV1::new(width));
         let hub = mounted_hub(&cpu);

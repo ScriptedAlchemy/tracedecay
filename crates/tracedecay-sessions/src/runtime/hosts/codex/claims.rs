@@ -38,9 +38,6 @@ impl CodexDiscoveryPass {
     }
 }
 
-/// Discovery pages are shared, but convergence belongs to one consumer. Keep
-/// claims local to this delivery so a replay checks the current file generation.
-/// Read ahead only as far as can usefully feed JSONL preparation.
 pub(crate) struct RolloutClaims<'a> {
     pass: &'a Arc<CodexDiscoveryPass>,
     discovery: Option<(&'a CodexDiscoveryHub, &'a str)>,
@@ -55,9 +52,6 @@ impl<'a> RolloutClaims<'a> {
         !self.ready.is_empty() || self.next < self.pass.report.paths.len()
     }
 
-    /// Resume where the grant ran out, including any unconsumed read-ahead.
-    /// A retry still makes a full lap before acknowledging the page. Edits to
-    /// the earlier files therefore cannot hide behind a durable frontier.
     pub(crate) fn defer_remaining(&self) {
         let Some((hub, consumer)) = self.discovery else {
             return;
@@ -85,7 +79,6 @@ impl<'a> RolloutClaims<'a> {
             let start = self.next;
             let first = self.pass.report.paths.get(start)?;
             let Some(ledger) = self.ledger.clone() else {
-                // A detached, one-shot import has no ledger or filesystem check.
                 self.next += 1;
                 return SourceClaim::observe_file_blocking(None, first)
                     .map(|claim| claim.map(|claim| (first, claim)))
