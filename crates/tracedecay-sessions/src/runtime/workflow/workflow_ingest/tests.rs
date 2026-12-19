@@ -1,6 +1,6 @@
 use std::future::pending;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,12 @@ use super::*;
 struct RecordingWorkflowSink {
     authority_denied: bool,
     snapshot_unavailable: bool,
+    watermark_read_fails: bool,
+    watermark_write_fails: AtomicBool,
     fail_once: Mutex<Option<String>>,
+    writer_refuses: Mutex<Option<String>>,
+    invalid_run: Mutex<Option<String>>,
+    attempts: AtomicUsize,
     watermark: AtomicI64,
     writes: Mutex<Vec<(WorkflowRun, Vec<WorkflowAgent>)>>,
 }
@@ -19,6 +24,13 @@ impl RecordingWorkflowSink {
     fn writes(&self) -> Vec<(WorkflowRun, Vec<WorkflowAgent>)> {
         self.writes.lock().unwrap().clone()
     }
+
+    fn written_run_ids(&self) -> Vec<String> {
+        self.writes()
+            .into_iter()
+            .map(|(run, _)| run.run_id)
+            .collect()
+    }
 }
 
 impl WorkflowIngestSink for RecordingWorkflowSink {
@@ -26,15 +38,28 @@ impl WorkflowIngestSink for RecordingWorkflowSink {
         !self.authority_denied
     }
 
-    async fn read_ingest_watermark(&self) -> Option<i64> {
+    async fn read_ingest_watermark(&self) -> Result<i64, WorkflowIndexError> {
         if self.snapshot_unavailable {
-            return None;
+            return Err(WorkflowIndexError::AuthorityUnavailable {
+                authority: "workflow_sessions_reader",
+            });
         }
-        Some(self.watermark.load(Ordering::Acquire))
+        if self.watermark_read_fails {
+            return Err(WorkflowIndexError::Db(
+                "injected watermark read failure".into(),
+            ));
+        }
+        Ok(self.watermark.load(Ordering::Acquire))
     }
 
-    async fn bump_ingest_watermark(&self, value: i64) {
+    async fn bump_ingest_watermark(&self, value: i64) -> Result<(), WorkflowIndexError> {
+        if self.watermark_write_fails.load(Ordering::Acquire) {
+            return Err(WorkflowIndexError::Db(
+                "injected watermark write failure".into(),
+            ));
+        }
         self.watermark.fetch_max(value, Ordering::AcqRel);
+        Ok(())
     }
 
     async fn upsert_workflow_run(
@@ -42,6 +67,17 @@ impl WorkflowIngestSink for RecordingWorkflowSink {
         run: &WorkflowRun,
         agents: &[WorkflowAgent],
     ) -> Result<(), crate::runtime::workflow_index::WorkflowIndexError> {
+        self.attempts.fetch_add(1, Ordering::AcqRel);
+        if self.writer_refuses.lock().unwrap().as_deref() == Some(run.run_id.as_str()) {
+            return Err(WorkflowIndexError::AuthorityUnavailable {
+                authority: "workflow_sessions_writer",
+            });
+        }
+        if self.invalid_run.lock().unwrap().as_deref() == Some(run.run_id.as_str()) {
+            return Err(WorkflowIndexError::InvalidArgument(
+                "injected invalid run".into(),
+            ));
+        }
         let mut failure = self.fail_once.lock().unwrap();
         if failure.as_deref() == Some(run.run_id.as_str()) {
             *failure = None;
@@ -67,11 +103,13 @@ impl WorkflowIngestSink for PendingWorkflowSink {
         true
     }
 
-    async fn read_ingest_watermark(&self) -> Option<i64> {
-        Some(0)
+    async fn read_ingest_watermark(&self) -> Result<i64, WorkflowIndexError> {
+        Ok(0)
     }
 
-    async fn bump_ingest_watermark(&self, _value: i64) {}
+    async fn bump_ingest_watermark(&self, _value: i64) -> Result<(), WorkflowIndexError> {
+        Ok(())
+    }
 
     async fn upsert_workflow_run(
         &self,
@@ -493,6 +531,138 @@ async fn a_failed_workflow_write_cannot_retire_an_equal_timestamp_sibling() {
     assert_eq!(&writes[writes_before..], ["wf_a", "wf_b", "wf_c"]);
     assert_eq!(ingest().await.unwrap(), WorkflowIngestStats::default());
     assert_eq!(sink.writes().len(), writes.len());
+}
+
+fn sorted_runs(projects_dir: &Path) -> Vec<DiscoveredRun> {
+    let mut runs = discover_runs(projects_dir);
+    runs.sort_by(|left, right| left.run_id.cmp(&right.run_id));
+    runs
+}
+
+/// Runs `ids` under one project, all with the same mtime so one failed run
+/// cannot be told apart from its siblings by the watermark.
+fn write_equal_mtime_runs(projects: &Path, project_root: &Path, ids: &[&str]) {
+    let slug = projects.join("fixture-slug");
+    for id in ids {
+        let run = fixture_run(&slug, id, id, project_root, None);
+        filetime::set_file_mtime(run.agents_dir, filetime::FileTime::from_unix_time(100, 0))
+            .unwrap();
+    }
+}
+
+async fn sweep(
+    sink: &RecordingWorkflowSink,
+    project_root: &Path,
+    projects: &Path,
+) -> TranscriptIngestResult<WorkflowIngestStats> {
+    let project_id = ProjectId::new("project.workflow-store-errors").unwrap();
+    ingest_workflow_runs_with_sink_and_discover(
+        sink,
+        &project_id,
+        project_root,
+        projects,
+        sorted_runs,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_failed_watermark_read_is_not_an_empty_watermark() {
+    let project = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let project_root = project.path().canonicalize().unwrap();
+    write_equal_mtime_runs(projects.path(), &project_root, &["wf_a", "wf_b"]);
+    let sink = RecordingWorkflowSink {
+        watermark_read_fails: true,
+        ..Default::default()
+    };
+
+    let result = sweep(&sink, &project_root, projects.path()).await;
+
+    assert!(matches!(
+        result,
+        Err(TranscriptIngestError::Store(
+            TranscriptStoreError::Storage {
+                operation: "read workflow ingest watermark",
+                ..
+            }
+        ))
+    ));
+    assert_eq!(
+        sink.attempts.load(Ordering::Acquire),
+        0,
+        "an unreadable watermark must not restart the import from zero"
+    );
+    assert_eq!(sink.watermark.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn a_failed_watermark_write_is_reported_and_the_runs_replay() {
+    let project = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let project_root = project.path().canonicalize().unwrap();
+    write_equal_mtime_runs(projects.path(), &project_root, &["wf_a", "wf_b", "wf_c"]);
+    let sink = RecordingWorkflowSink::default();
+    sink.watermark_write_fails.store(true, Ordering::Release);
+
+    let result = sweep(&sink, &project_root, projects.path()).await;
+
+    assert!(matches!(
+        result,
+        Err(TranscriptIngestError::Store(
+            TranscriptStoreError::Storage {
+                operation: "advance workflow ingest watermark",
+                ..
+            }
+        ))
+    ));
+    assert_eq!(sink.written_run_ids(), ["wf_a", "wf_b", "wf_c"]);
+    assert_eq!(sink.watermark.load(Ordering::Acquire), 0);
+
+    sink.watermark_write_fails.store(false, Ordering::Release);
+    let replay = sweep(&sink, &project_root, projects.path()).await.unwrap();
+    assert_eq!(replay.runs_ingested, 3, "an unadvanced watermark replays");
+    assert_eq!(sink.watermark.load(Ordering::Acquire), 100);
+    assert_eq!(
+        sweep(&sink, &project_root, projects.path()).await.unwrap(),
+        WorkflowIngestStats::default()
+    );
+}
+
+#[tokio::test]
+async fn a_refused_write_transaction_stops_the_sweep_but_a_bad_run_does_not() {
+    let project = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let project_root = project.path().canonicalize().unwrap();
+    write_equal_mtime_runs(projects.path(), &project_root, &["wf_a", "wf_b", "wf_c"]);
+    let sink = RecordingWorkflowSink::default();
+    *sink.writer_refuses.lock().unwrap() = Some("wf_b".into());
+
+    let result = sweep(&sink, &project_root, projects.path()).await;
+
+    assert!(matches!(
+        result,
+        Err(TranscriptIngestError::Store(
+            TranscriptStoreError::Storage {
+                operation: "persist workflow run",
+                ..
+            }
+        ))
+    ));
+    assert_eq!(
+        sink.attempts.load(Ordering::Acquire),
+        2,
+        "wf_c must not be offered to a writer that refused wf_b"
+    );
+    assert_eq!(sink.written_run_ids(), ["wf_a"]);
+    assert_eq!(sink.watermark.load(Ordering::Acquire), 0);
+
+    *sink.writer_refuses.lock().unwrap() = None;
+    *sink.invalid_run.lock().unwrap() = Some("wf_b".into());
+    let stats = sweep(&sink, &project_root, projects.path()).await.unwrap();
+    assert_eq!(stats.runs_ingested, 2);
+    assert_eq!(sink.written_run_ids(), ["wf_a", "wf_a", "wf_c"]);
+    assert_eq!(sink.watermark.load(Ordering::Acquire), 100);
 }
 
 #[tokio::test]

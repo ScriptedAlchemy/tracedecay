@@ -294,7 +294,9 @@ async fn other_project_run_does_not_advance_watermark() {
     );
 
     let snapshot = store.database.read_snapshot().await.unwrap();
-    let watermark = read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY).await;
+    let watermark = read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY)
+        .await
+        .unwrap();
     assert!(
         watermark > 0 && watermark < i64::try_from(FUTURE).unwrap(),
         "out-of-project run advanced the watermark to {watermark} (>= {FUTURE})"

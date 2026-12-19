@@ -108,11 +108,15 @@ where
             detail: None,
         });
     }
-    let Some(watermark) = sink.read_ingest_watermark().await else {
-        return Err(TranscriptIngestError::BackgroundResourceUnavailable {
-            provider: "claude",
-            resource: "workflow_sessions_reader",
-        });
+    let watermark = match sink.read_ingest_watermark().await {
+        Ok(watermark) => watermark,
+        Err(WorkflowIndexError::AuthorityUnavailable { authority }) => {
+            return Err(TranscriptIngestError::BackgroundResourceUnavailable {
+                provider: "claude",
+                resource: authority,
+            });
+        }
+        Err(error) => return Err(storage_error("read workflow ingest watermark", error).into()),
     };
 
     let mut stats = WorkflowIngestStats::default();
@@ -154,31 +158,36 @@ where
             Err(WorkflowIndexError::InvalidArgument(_)) => {
                 tracing::warn!(reason_code = "workflow_run_invalid", "invalid workflow run");
             }
-            Err(error) => {
-                let is_database_error = matches!(error, WorkflowIndexError::Db(_));
-                let error = TranscriptStoreError::Storage {
-                    operation: "persist workflow run",
-                    source: Box::new(error),
-                };
-                if !is_database_error {
-                    return Err(error.into());
-                }
-                first_write_error.get_or_insert(error);
+            // A failure inside one run's transaction does not implicate the
+            // writer, so the remaining runs are still offered.
+            Err(error @ WorkflowIndexError::Db(_)) => {
+                first_write_error
+                    .get_or_insert_with(|| storage_error("persist workflow run", error));
             }
+            // The transaction itself was refused or failed. Another run would
+            // reach the same writer, so stop and let the next sweep replay.
+            Err(error) => return Err(storage_error("persist workflow run", error).into()),
         }
     }
     if let Some(error) = first_write_error {
         return Err(error.into());
     }
 
-    // Persist the advanced watermark so the next sweep skips everything we just
-    // processed. Best-effort: a write failure only means the next sweep does a
-    // little redundant (idempotent) work.
+    // Only a successful sweep may retire the runs sharing this timestamp.
     if max_mtime > watermark {
-        sink.bump_ingest_watermark(max_mtime).await;
+        sink.bump_ingest_watermark(max_mtime)
+            .await
+            .map_err(|error| storage_error("advance workflow ingest watermark", error))?;
     }
 
     Ok(stats)
+}
+
+fn storage_error(operation: &'static str, error: WorkflowIndexError) -> TranscriptStoreError {
+    TranscriptStoreError::Storage {
+        operation,
+        source: Box::new(error),
+    }
 }
 
 fn prepare_discovered_run(

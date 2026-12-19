@@ -106,20 +106,20 @@ where
     }
 
     #[tracing::instrument(name = "global_db.workflow.read_watermark", level = "trace", skip_all)]
-    async fn read_ingest_watermark(&self) -> Option<i64> {
-        let Ok(snapshot) = self.db().read_snapshot().await else {
-            return None;
-        };
-        // `None` means the snapshot could not be opened; a missing watermark
-        // key still returns `Some(0)` so the sweep can proceed.
-        Some(read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY).await)
+    async fn read_ingest_watermark(&self) -> Result<i64, WorkflowIndexError> {
+        let snapshot = self.db().read_snapshot().await.map_err(|error| {
+            tracing::warn!(%error, "workflow ingest reader unavailable");
+            WorkflowIndexError::AuthorityUnavailable {
+                authority: WORKFLOW_READER,
+            }
+        })?;
+        read_ingest_watermark(&snapshot, INGEST_WATERMARK_KEY).await
     }
 
     #[tracing::instrument(name = "global_db.workflow.bump_watermark", level = "trace", skip_all)]
-    async fn bump_ingest_watermark(&self, value: i64) {
-        let write = self
-            .db()
-            .transact(async move |transaction| {
+    async fn bump_ingest_watermark(&self, value: i64) -> Result<(), WorkflowIndexError> {
+        self.db()
+            .transact_or(writer_unavailable, async move |transaction| {
                 transaction
                     .execute(
                         "INSERT INTO workflow_index_meta(key, value)
@@ -129,16 +129,10 @@ where
                              updated_at = unixepoch()",
                         params![INGEST_WATERMARK_KEY, value],
                     )
-                    .await
+                    .await?;
+                Ok(())
             })
-            .await;
-        match write {
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
-                tracing::debug!(error = %err, "workflow ingest watermark not advanced");
-            }
-            Err(err) => tracing::debug!(error = %err, "workflow ingest writer unavailable"),
-        }
+            .await
     }
 
     #[tracing::instrument(name = "global_db.workflow.upsert_run", level = "trace", skip_all)]
@@ -150,7 +144,7 @@ where
         let run = run.clone();
         let agents = agents.to_vec();
         self.db()
-            .transact(async move |transaction| {
+            .transact_or(writer_unavailable, async move |transaction| {
                 upsert_run(&transaction, &run).await?;
                 for agent in &agents {
                     upsert_agent(&transaction, agent).await?;
@@ -158,6 +152,17 @@ where
                 Ok(())
             })
             .await
-            .map_err(|error| WorkflowIndexError::Db(error.to_string()))?
+    }
+}
+
+const WORKFLOW_READER: &str = "workflow_sessions_reader";
+const WORKFLOW_WRITER: &str = "workflow_sessions_writer";
+
+/// A refused or failed write job, as opposed to an error raised inside the job
+/// body. The sweep stops on this instead of offering the next run.
+fn writer_unavailable(error: tracedecay_domain::errors::TraceDecayError) -> WorkflowIndexError {
+    tracing::warn!(%error, "workflow ingest writer unavailable");
+    WorkflowIndexError::AuthorityUnavailable {
+        authority: WORKFLOW_WRITER,
     }
 }
