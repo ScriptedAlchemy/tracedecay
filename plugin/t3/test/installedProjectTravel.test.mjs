@@ -183,7 +183,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       });
       const install = () => page.evaluate(({ identity, pageId }) => {
         const disposed = new Set();
-        let frame, canvas, rendered;
+        let frame, canvas, lens, rendered;
         window.__THREE_DEVTOOLS__ = new EventTarget();
         window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
           if (!scene.isScene) return;
@@ -193,6 +193,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             if (camera.isPerspectiveCamera && renderer.domElement.isConnected) {
               frame = scene;
               canvas = renderer.domElement;
+              lens = camera;
               // A key event can already have moved the actor and lens while
               // the next GPU submission waits. Compare one completed draw.
               const actor = scene.getObjectByName('actor');
@@ -210,8 +211,15 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           if (!rendered || disposed.has(rendered.scene)) return;
           if (atCurrentPose) {
             const actor = frame.getObjectByName('actor');
-            if (actor?.id !== rendered.actor || !actor.matrixWorld.elements.every(
-              (value, i) => Object.is(value, rendered.matrix[i]))) return;
+            if (actor?.id !== rendered.actor || lens.id !== rendered.camera) return;
+            // Gate controls can mount before the stopped actor and camera have been drawn.
+            actor.updateWorldMatrix(true, false);
+            lens.updateWorldMatrix(true, false);
+            const matches = (drawn, current) => drawn.every((value, i) => Object.is(value, current[i]));
+            if (!matches(rendered.matrix, actor.matrixWorld.elements) ||
+              !matches(rendered.eye, lens.position.toArray()) ||
+              !matches(rendered.world, lens.matrixWorld.elements) ||
+              !matches(rendered.projection, lens.projectionMatrix.elements)) return;
           }
           return rendered;
         };
@@ -548,7 +556,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             const gate = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
             if (gate?.dataset.road !== address) return;
           }
-          const pose = address ? window.renderedGate(address, true) : window.renderedWalker();
+          const pose = address ? window.renderedGate(address, true) : window.renderedWalker(true);
           if (!pose || pose.matrix[13] <= 0) return;
           if (before && pose.matrix[8] * before[8] + pose.matrix[10] * before[10] > -0.99) return;
           if (above && !(pose.eye[1] > above[1] && pose.feet.every(axis => Math.abs(axis) < 1))) return;

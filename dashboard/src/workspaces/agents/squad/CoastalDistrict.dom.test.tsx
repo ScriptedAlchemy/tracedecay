@@ -2166,6 +2166,15 @@ it('continues a held walk through authorized gates and folders, stopping on rele
     walkTo(walk, 'ArrowDown');
     await hold();
     expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'src']));
+    const landed = { ...position.mock.lastCall![0] };
+    expect(landed.path).toBe(walk.dataset.road);
+    runFrames(3);
+    expect(position.mock.lastCall).toEqual([landed, 0, undefined, false]);
+    const overlook = within(walk).getByRole('button', { name: 'Overlook' });
+    fireEvent.click(overlook);
+    expect(position.mock.lastCall).toEqual([landed, 0, { view: 'overlook', yaw: 0, pitch: 0 }, false]);
+    fireEvent.click(overlook);
+    expect(position.mock.lastCall).toEqual([landed, 0, undefined, false]);
     await hold();
     expect(walk.dataset.road).toBe(JSON.stringify(['region', 'away', 'project', 'src/index.ts']));
     await hold();
