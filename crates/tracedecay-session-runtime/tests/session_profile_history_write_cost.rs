@@ -28,6 +28,16 @@
 //! second restart, and admits appends. Another covers 2,010 small rollouts,
 //! including an idle restart after the append. Neither models the incident's
 //! full mixed-provider import or durable mid-directory discovery continuation.
+//!
+//! The restart phases count work per ingest stage from existing production
+//! spans and events: provider passes, convergence calls, admissions, reader
+//! passes and bytes, capture batches, and frames. An idle restart must leave
+//! every stage after the provider pass at zero, and an append must read only
+//! the bytes its cursors advanced and admit its frame through one capture.
+//! `convergence_calls` counts claim hand-offs, each of which may stat many
+//! rollouts against the source ledger. After an append it grows with the
+//! corpus, so it is not a count of files opened. Physical opens and stats have
+//! no span or event, so this probe cannot count them.
 
 #![cfg(unix)]
 
@@ -599,16 +609,61 @@ async fn profile_history_write_cost_covers_complete_batched_import() {
     );
 }
 
+/// Work each Codex ingest stage did in this process, read from production
+/// spans and events. The stages narrow from provider pass to store write.
+/// Physical opens and stats are not instrumented, so none of these counts is
+/// a syscall count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CodexStageWork {
+    /// `sessions.ingest.user.codex`: provider passes that ran.
+    provider_passes: u64,
+    /// `...codex.convergence_check`: calls that hand the loop its next
+    /// pending claim. One call can stat many rollouts against the source
+    /// ledger, so this is not a count of files opened or read.
+    convergence_calls: u64,
+    /// `...codex.admit`: claims handed to JSONL admission.
+    admit_calls: u64,
+    /// `transcript_admission_batch` capturing events: admissions whose
+    /// reader pass finished, including zero-byte ones.
+    reader_batches: u64,
+    /// Bytes those reader passes consumed past their resume offsets.
+    read_bytes: u64,
+    /// `...admit_jsonl.capture_batch`: store writes through the admission
+    /// boundary. Empty frame windows never reach it.
+    capture_batches: u64,
+    /// Frames the reader passes handed to admission.
+    captured_frames: u64,
+}
+
 #[derive(Default)]
 struct CodexPassCounts {
     next_span: AtomicU64,
-    passes: AtomicU64,
-    offered_files: AtomicU64,
+    provider_passes: AtomicU64,
+    convergence_calls: AtomicU64,
+    admit_calls: AtomicU64,
+    reader_batches: AtomicU64,
+    read_bytes: AtomicU64,
+    capture_batches: AtomicU64,
     captured_frames: AtomicU64,
 }
 
-/// Count the existing production loop spans, including zero-byte re-offers.
-/// Store writes alone cannot distinguish those from a truly idle restart.
+impl CodexPassCounts {
+    fn snapshot(&self) -> CodexStageWork {
+        CodexStageWork {
+            provider_passes: self.provider_passes.load(Ordering::Relaxed),
+            convergence_calls: self.convergence_calls.load(Ordering::Relaxed),
+            admit_calls: self.admit_calls.load(Ordering::Relaxed),
+            reader_batches: self.reader_batches.load(Ordering::Relaxed),
+            read_bytes: self.read_bytes.load(Ordering::Relaxed),
+            capture_batches: self.capture_batches.load(Ordering::Relaxed),
+            captured_frames: self.captured_frames.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Count the existing production stage spans and reader events. Store writes
+/// alone cannot tell an idle restart from one that re-offered, re-read, and
+/// re-admitted every rollout without changing a byte.
 struct CodexPassSubscriber(Arc<CodexPassCounts>);
 
 #[derive(Default)]
@@ -644,14 +699,19 @@ impl tracing::Subscriber for CodexPassSubscriber {
         metadata.is_event()
             || matches!(
                 metadata.name(),
-                "sessions.ingest.user.codex" | "sessions.ingest.user.codex.convergence_check"
+                "sessions.ingest.user.codex"
+                    | "sessions.ingest.user.codex.convergence_check"
+                    | "sessions.ingest.user.codex.admit"
+                    | "sessions.observation.admit_jsonl.capture_batch"
             )
     }
 
     fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         match attributes.metadata().name() {
-            "sessions.ingest.user.codex" => &self.0.passes,
-            "sessions.ingest.user.codex.convergence_check" => &self.0.offered_files,
+            "sessions.ingest.user.codex" => &self.0.provider_passes,
+            "sessions.ingest.user.codex.convergence_check" => &self.0.convergence_calls,
+            "sessions.ingest.user.codex.admit" => &self.0.admit_calls,
+            "sessions.observation.admit_jsonl.capture_batch" => &self.0.capture_batches,
             name => panic!("unexpected counted span: {name}"),
         }
         .fetch_add(1, Ordering::Relaxed);
@@ -665,7 +725,12 @@ impl tracing::Subscriber for CodexPassSubscriber {
         event.record(&mut fields);
         // The batch-start event owns the byte extent. Progress events repeat
         // total_frames, but report completed_frames instead of bytes_consumed.
-        if fields.admission_batch && fields.capturing && fields.bytes_consumed.is_some() {
+        if let Some(bytes) = fields
+            .bytes_consumed
+            .filter(|_| fields.admission_batch && fields.capturing)
+        {
+            self.0.reader_batches.fetch_add(1, Ordering::Relaxed);
+            self.0.read_bytes.fetch_add(bytes, Ordering::Relaxed);
             self.0
                 .captured_frames
                 .fetch_add(fields.total_frames, Ordering::Relaxed);
@@ -837,20 +902,28 @@ async fn profile_codex_restart(
             assert_eq!(partial.projected_objects, partial.observations);
             assert_eq!(partial.unprojected_mutations, 0);
             assert_eq!(partial.pending_projections, 0);
+            let stages = counts.snapshot();
             assert_eq!(
-                counts.captured_frames.load(Ordering::Relaxed),
-                partial.observations,
+                stages.captured_frames, partial.observations,
                 "the bounded pass must capture only its committed prefix"
+            );
+            assert!(
+                stages.capture_batches > 0 && stages.capture_batches <= stages.captured_frames,
+                "the committed prefix must reach the store through capture batches: {stages:?}"
             );
             let cursors = committed_cursors(&store);
             assert_eq!(cursors.len(), 1);
             assert!(cursors.values().all(|cursor| cursor.position() > 0));
-            assert!(counts.passes.load(Ordering::Relaxed) > 0);
+            assert!(stages.provider_passes > 0);
             return;
         }
         let retained_observations = committed_observations(&store);
         let retained_count = u64::try_from(retained_observations.len()).unwrap();
         let retained_cursors = committed_cursors(&store);
+        let retained_position: u64 = retained_cursors
+            .values()
+            .map(ObservationSourceCursorV1::position)
+            .sum();
         if phase == "resume" {
             assert!(
                 !retained_observations.is_empty()
@@ -865,23 +938,33 @@ async fn profile_codex_restart(
         let elapsed = started.elapsed();
         ingestor.cancel();
 
-        let passes = counts.passes.load(Ordering::Relaxed);
-        let offered = counts.offered_files.load(Ordering::Relaxed);
-        let captured = counts.captured_frames.load(Ordering::Relaxed);
+        let stages = counts.snapshot();
+        let captured = stages.captured_frames;
         assert!(
-            passes > 0,
+            stages.provider_passes > 0,
             "the {phase} process must execute the Codex provider"
         );
+        assert!(
+            stages.capture_batches <= captured && stages.admit_calls <= stages.convergence_calls,
+            "each capture batch carries a frame and each admission follows a claim: {stages:?}"
+        );
         eprintln!(
-            "profile restart phase={phase} rollouts={rollouts} passes={passes} \
-             offered_files={offered} captured_frames={captured} \
+            "profile restart phase={phase} rollouts={rollouts} stages={stages:?} \
              elapsed_ms={} writer={work:?}",
             elapsed.as_millis()
         );
+        assert_eq!(work.rolled_back, 0, "no {phase} transaction may roll back");
         if matches!(phase.as_str(), "restart" | "restart_after_append") {
+            // A durably complete profile must stop before every stage, not
+            // just before the store: no claim, no admission, no reader pass,
+            // no bytes, no capture, and so no write.
             assert_eq!(
-                offered, 0,
-                "durable completion must prevent even zero-byte re-offers"
+                stages,
+                CodexStageWork {
+                    provider_passes: stages.provider_passes,
+                    ..CodexStageWork::default()
+                },
+                "an unchanged restart must not touch any rollout"
             );
             assert_eq!(
                 work.committed, 0,
@@ -890,8 +973,8 @@ async fn profile_codex_restart(
         } else {
             assert!(matches!(phase.as_str(), "import" | "resume" | "append"));
             assert!(
-                offered > 0 && work.committed > 0,
-                "the {phase} process must admit real work"
+                stages.convergence_calls > 0 && stages.capture_batches > 0 && work.committed > 0,
+                "the {phase} process must admit real work: {stages:?}"
             );
         }
         let census = census(&store);
@@ -918,6 +1001,31 @@ async fn profile_codex_restart(
         }
         let cursors = committed_cursors(&store);
         assert_eq!(cursors.len(), rollouts);
+        if matches!(
+            phase.as_str(),
+            "restart" | "append" | "restart_after_append"
+        ) {
+            // The readers must consume exactly the bytes the durable cursors
+            // advanced: a re-read of the settled prefix would show here even
+            // when it admits no frame.
+            let advanced = cursors
+                .values()
+                .map(ObservationSourceCursorV1::position)
+                .sum::<u64>()
+                .checked_sub(retained_position)
+                .expect("durable cursors never move backward");
+            assert_eq!(
+                stages.read_bytes, advanced,
+                "the {phase} readers must consume only the bytes beyond the cursors"
+            );
+        }
+        if phase == "append" {
+            assert_eq!(
+                (captured, stages.capture_batches),
+                (1, 1),
+                "one appended frame must be admitted through exactly one capture"
+            );
+        }
         for (session, retained) in retained_cursors {
             let cursor = cursors.get(&session).unwrap();
             assert!(cursor.checked_cmp(&retained).unwrap().is_ge());
