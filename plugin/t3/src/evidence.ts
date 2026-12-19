@@ -223,6 +223,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return json;
   });
   let truncatedChildren = false;
+  // The active roster can overlap both pages of the bounded history. Only
+  // share headers inside this revision and its final workspace check.
+  const childHeaders = new Map<string, FeatureEvidencePage['items'][number]>();
   const read = Effect.fn('TraceDecay.read')(function* <S extends Schema.ConstraintDecoder<{ readonly id: string }, never>>(
     kind: FeatureEvidenceKind, schema: S, activeOnly: boolean,
   ) {
@@ -240,6 +243,15 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (page.items.length > limit) return yield* new FeatureEvidenceError({ reason: 'internal' });
       for (const item of page.items) {
+        if (kind === 'subagent') {
+          const previous = childHeaders.get(item.id);
+          if (previous) {
+            if (previous.runId !== item.runId || previous.characters !== item.characters)
+              return yield* new FeatureEvidenceError({ reason: 'stale' });
+            continue;
+          }
+          childHeaders.set(item.id, item);
+        }
         if (item.characters > maxRecordCharacters) {
           gaps.add('An oversized source record was omitted.');
           continue;
@@ -367,9 +379,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
   if (truncatedChildren) {
-    const seen = new Set(children.map(child => child.id));
     const live = yield* read('subagent', OrchestrationV2SubagentJson, true);
-    children.push(...live.filter(child => !seen.has(child.id)));
+    children.push(...live);
   }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
