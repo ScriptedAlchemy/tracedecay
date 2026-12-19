@@ -78,7 +78,7 @@ async function checkMcp(command, repository, version, operations, digest) {
   for (const [id, reason] of [['foreign', 'invalid-input'], ['retired', 'unknown-tool']]) {
     assert.equal(result(id).isError, true);
     assert.partialDeepStrictEqual(result(id).structuredContent, { reason, checkoutPath: repository });
-    assert.match(result(id).structuredContent.recovery, /tracedecay <checkout> --mcp/);
+    assert.match(result(id).structuredContent.recovery, id === 'foreign' ? /input schema/ : /tracedecay_project_code/);
   }
 }
 
@@ -168,6 +168,8 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const effectRoot = dirname(consumerRequire.resolve('effect/package.json'));
   for (const file of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'])
     assert.ok((await readFile(join(installed, file))).length > 0, file);
+  const gitleaks = await readFile(new URL('../../../crates/tracedecay-privacy/src/rules/vendor/gitleaks/LICENSE', import.meta.url), 'utf8');
+  assert.ok((await readFile(join(installed, 'NOTICE'), 'utf8')).includes(gitleaks.trim()));
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/Runtime.js'])
     assert.ok((await readFile(join(effectRoot, file))).length > 0, file);
   for (const file of ['src/Runtime.ts', 'dist/Runtime.js.map', 'dist/Runtime.d.ts'])

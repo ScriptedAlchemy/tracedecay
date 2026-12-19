@@ -324,6 +324,24 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     relevant: { matched, omitted: relevantOmitted, prefix } };
 }
 
+// Only disclose file presence for canonical paths admitted by the same Git
+// inventory as capture. A directory is never a file-impact target.
+async function unavailableImpact(root, path, signal) {
+  const file = join(root, path);
+  try {
+    if (await realpath(file) !== file) return { state: 'missing' };
+    const stat = await lstat(file);
+    if (stat.isDirectory()) return { state: 'invalid-path' };
+    if (!stat.isFile()) return unavailable;
+    const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+      '--exclude-standard', '-z', '--', path], { signal });
+    return { state: names.split('\0').includes(path) ? 'unindexed' : 'missing' };
+  } catch (error) {
+    signal.throwIfAborted();
+    return error.code === 'ENOENT' ? { state: 'missing' } : unavailable;
+  }
+}
+
 function qualifyDefinitions(path, entries, facts) {
   const declarations = Map.groupBy(facts.symbols.filter(row => row.path === path), row => row.name);
   for (const entry of entries) {
@@ -480,6 +498,11 @@ async function survey(
   signal,
 ) {
   search = search.trim().toLowerCase();
+  if (!branches && directory) {
+    const folder = join(root, directory);
+    const canonical = await realpath(folder).catch(() => null);
+    if (canonical !== folder || !(await lstat(folder).catch(() => null))?.isDirectory()) return unavailable;
+  }
   const run = (...args) => runGit(root, args, { signal });
   const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
   const checkoutId = id(checkoutPath);
@@ -1059,7 +1082,7 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
     if (compare) return snapshot && await confirmSample(snapshot.head, snapshot.files)
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
-      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : { state: 'missing' };
+      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : unavailableImpact(checkout.root, path, signal);
     }
     if (graph && retained?.agent && retained.fingerprint !== snapshot.fingerprint) {
       return readMapSample(checkout, graph, snapshot, retained, confirmSample);
@@ -1601,6 +1624,8 @@ function visibleSpan(row, window) {
 
 function coordinates(file, window, language) {
   const bytes = file.source;
+  // Keep raw byte offsets and checksums intact. The editor's first line starts after the UTF-8 signature.
+  const firstTextByte = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
   const suffix = window ? window.sanitizedBytes - window.suffixBytes : Infinity;
   const checkoutByte = offset => offset < suffix ? offset : offset + bytes.length - window.sanitizedBytes;
   const contains = row => visibleSpan(row, window);
@@ -1620,7 +1645,7 @@ function coordinates(file, window, language) {
       if (lines[mid] <= offset) low = mid;
       else high = mid;
     }
-    return { line: low + 1, column: bytes.toString('utf8', lines[low], offset).length };
+    return { line: low + 1, column: bytes.toString('utf8', Math.max(lines[low], firstTextByte), offset).length };
   }
   function declaration(row) {
     const lines = lineOffsets();

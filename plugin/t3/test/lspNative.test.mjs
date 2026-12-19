@@ -105,6 +105,25 @@ test('definition, references, hover and symbols answer from saved files in UTF-1
   assert.equal(lsp.frames.length, 13);
 });
 
+test('a UTF-8 signature stays in the saved digest but outside editor columns and hover text', async t => {
+  const text = 'export function bomTarget() { return 1; }\nexport function bomCaller() { return bomTarget(); }\n';
+  const project = await fixture(t, { 'src/bom.ts': '\uFEFF' + text });
+  const uri = project.uri('src/bom.ts');
+  const lsp = await started(t, project);
+  lsp.notify('textDocument/didOpen', { textDocument: { uri, version: 1, languageId: 'typescript', text } });
+  const request = (method, input) => lsp.request('textDocument/' + method, input).then(reply => reply.result);
+  const target = { uri, range: range(0, 7, 41) };
+  assert.deepEqual(await request('definition', at(uri, 0, 16)), [target]);
+  assert.equal(await request('definition', at(uri, 0, 26)), null);
+  const references = await request('references', { ...at(uri, 1, 38), context: { includeDeclaration: true } });
+  assert.deepEqual(references[0], { uri, range: range(0, 16, 25) });
+  assert.deepEqual((await request('documentSymbol', { textDocument: { uri } }))[0].location, target);
+  assert.deepEqual((await lsp.request('workspace/symbol', { query: 'bomTarget' })).result[0].location, target);
+  const hover = await request('hover', at(uri, 0, 17));
+  assert.deepEqual(hover.range, range(0, 16, 25));
+  assert.equal(hover.contents.value.includes('\uFEFF'), false);
+});
+
 test('an unsaved editor buffer withholds answers until it matches the saved file again', async t => {
   const project = await fixture(t);
   const { root, uri } = project;

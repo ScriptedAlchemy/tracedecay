@@ -135,6 +135,12 @@ test('retained reads reject other repositories, traversal and symlinks, and rele
   assert.equal((await reader.query(null, { path: '../lib.rs' })).state, 'invalid-path');
   await symlink(join(other, 'lib.rs'), join(root, 'alias.rs'));
   assert.equal((await reader.query(null, { path: 'alias.rs' })).state, 'missing');
+  await writeFile(join(root, 'notes.txt'), 'Saved notes');
+  await writeFile(join(root, '.gitignore'), 'ignored.txt');
+  await writeFile(join(root, 'ignored.txt'), 'Private');
+  for (const [path, state] of [['notes.txt', 'unindexed'], ['ignored.txt', 'missing'], ['absent.txt', 'missing']]) {
+    assert.equal((await reader.query(null, { path })).state, state, path);
+  }
   const initial = await reader.query(null, input);
   const warm = await reader.query(null, input);
   assert.equal(initial.reused, false);

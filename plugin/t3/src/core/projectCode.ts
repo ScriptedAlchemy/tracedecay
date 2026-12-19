@@ -15,7 +15,7 @@ const selector = Schema.Struct({
   name, filePath: Schema.optionalKey(relativePath), line: Schema.optionalKey(positive),
 });
 const range = Schema.Struct({ start: positive, end: positive })
-  .check(Schema.makeFilter(({ start, end }) => start <= end));
+  .check(Schema.makeFilter(({ start, end }) => start <= end || 'The start line must be less than or equal to the end line.'));
 const rows = <S extends Schema.Constraint>(item: S, max = 200) =>
   Schema.Array(item).check(Schema.isMaxLength(max));
 
@@ -23,9 +23,8 @@ export const projectCodeQuerySchema = <const Fields extends Schema.Struct.Fields
   Schema.Struct({ ...fields, operation: Schema.Literals(['status', 'freshness']) }),
   Schema.Struct({ ...fields, operation: Schema.Literal('dead-code'), filePath: relativePath, limit }),
   Schema.Struct({ ...fields, operation: Schema.Literal('search'), text, limit }),
-  Schema.Struct({
-    ...fields, operation: Schema.Literal('symbols'), name: Schema.optionalKey(name), filePath: Schema.optionalKey(relativePath), limit,
-  }).check(Schema.makeFilter(query => 'name' in query || 'filePath' in query)),
+  Schema.Struct({ ...fields, operation: Schema.Literal('symbols'), name, filePath: Schema.optionalKey(relativePath), limit }),
+  Schema.Struct({ ...fields, operation: Schema.Literal('symbols'), name: Schema.optionalKey(name), filePath: relativePath, limit }),
   Schema.Struct({ ...fields, operation: Schema.Literals(['callers', 'callees', 'impact', 'tests']), symbol: selector, depth, limit }),
   Schema.Struct({ ...fields, operation: Schema.Literal('references'), symbol: selector, limit }),
   Schema.Struct({

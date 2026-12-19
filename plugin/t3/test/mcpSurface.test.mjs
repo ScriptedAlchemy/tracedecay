@@ -100,6 +100,29 @@ test('lists four read-only tools and dispatches their distinct operations', { ti
   assert.equal(mcp.frames.length, requests.length + 2);
 });
 
+test('graph arguments describe and validate only the requested operation', async t => {
+  const mcp = session(t, await fixture(t));
+  mcp.send(initialize, initialized, request('catalog', 'tools/list'),
+    call(2, projectCode, { operation: 'search', text: 'x', limit: 201 }),
+    call(3, projectCode, { operation: 'symbols' }),
+    call(4, projectCode, { operation: 'affected', filePath: 'src/a.ts', lineRanges: [{ start: 4, end: 2 }] }),
+    call(5, projectCode, { operation: 'dead-code', filePath: 'src/a.ts', depth: 2 }),
+    call(6, projectCode, { operation: 'symbols', filePath: '../outside' }));
+  await mcp.end();
+  const schema = result(mcp.frames, 'catalog').tools.find(tool => tool.name === projectCode).inputSchema;
+  const symbols = schema.anyOf.filter(branch => branch.properties.operation.enum.includes('symbols'));
+  assert.deepEqual(symbols.map(branch => branch.required), [['operation', 'name'], ['operation', 'filePath']]);
+  const detail = id => result(mcp.frames, id).structuredContent.detail;
+  assert.match(detail(2), /limit/);
+  assert.doesNotMatch(detail(2), /"text"/);
+  assert.match(detail(3), /name or filePath/);
+  assert.match(detail(4), /start line/);
+  assert.match(detail(5), /depth/);
+  assert.doesNotMatch(detail(5), /"filePath"/);
+  assert.match(detail(6), /checkout-relative/);
+  assert.deepEqual(mcp.seen, []);
+});
+
 test('notifications emit no frames in a healthy checkout', { timeout: 5000 }, async t => {
   const mcp = session(t, await fixture(t));
   mcp.send(initialize, initialized, notification('notifications/roots/list_changed'),
@@ -168,8 +191,13 @@ test('tool failures retain the input, reason, recovery and typed evidence', { ti
     assert.equal(data.checkoutPath, checkoutPath);
     assert.deepEqual(data.input, input);
     assert.equal(data.reason, reason);
-    assert.equal(data.recovery, recovery);
+    assert.notEqual(data.recovery, recovery);
+    assert.ok(data.recovery.length > 0);
   }
+  assert.match(result(mcp.frames, 2).structuredContent.recovery, /search/);
+  assert.match(result(mcp.frames, 3).structuredContent.recovery, /deadline-ms/);
+  assert.match(result(mcp.frames, 4).structuredContent.recovery, /input schema/);
+  assert.match(result(mcp.frames, 5).structuredContent.recovery, /tracedecay_project_code/);
   assert.equal(result(mcp.frames, 3).structuredContent.stage, 'index');
   assert.equal(result(mcp.frames, 6).structuredContent.diagnostic.ref, 'missing-ref');
   assert.ok(!JSON.stringify(mcp.frames).includes('private details'));

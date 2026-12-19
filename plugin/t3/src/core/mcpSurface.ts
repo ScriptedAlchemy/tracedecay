@@ -4,6 +4,7 @@ import * as Layer from 'effect/Layer';
 import * as Logger from 'effect/Logger';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { isOptional } from 'effect/SchemaAST';
 import * as Sink from 'effect/Sink';
 import * as Stdio from 'effect/Stdio';
 import * as Stream from 'effect/Stream';
@@ -89,15 +90,48 @@ function refusalReason(value: unknown) {
   return undefined;
 }
 
+function recoveryFor(reason: string, evidence?: Record<string, unknown>) {
+  const diagnostic = record(evidence?.diagnostic);
+  if (diagnostic?.problem) return `Start the server in the intended checkout: ${standaloneCommand} <checkout> --mcp`;
+  if (typeof diagnostic?.recovery === 'string') return diagnostic.recovery;
+  switch (reason) {
+    case 'unknown-tool': return 'Use tools/list to choose a supported tool. Graph operations use tracedecay_project_code.';
+    case 'invalid-input': return 'Correct the arguments using the input schema in tools/list.';
+    case 'deadline-exceeded': return 'Narrow the request or increase --deadline-ms.';
+    case 'ambiguous': return 'Use tracedecay_project_code with a symbol narrowed by filePath and line.';
+    case 'not-found':
+    case 'missing': return 'Check the checkout-relative path or search for the symbol with tracedecay_project_code.';
+    case 'unindexed': return 'Choose an indexed source file or use tracedecay_survey to inspect the checkout.';
+    case 'stale':
+    case 'changed': return 'Read the saved file again and retry with its current revision.';
+    default: return 'Check the requested resource and checkout access before retrying.';
+  }
+}
+
+// A failed union decode also reports errors from unrelated operations.
+function projectInputError(input: unknown) {
+  const args = record(input);
+  if (args?.operation === 'symbols' && args.name === undefined && args.filePath === undefined)
+    return 'The symbols operation requires name or filePath.';
+  for (const branch of ProjectCodeQuery.members) {
+    if (!Schema.is(branch.fields.operation)(args?.operation)) continue;
+    if (args?.operation === 'symbols' && args.name === undefined && 'filePath' in branch.fields &&
+        isOptional(branch.fields.filePath.ast)) continue;
+    const decoded = Schema.decodeUnknownResult(branch, strict)(input);
+    if (Result.isFailure(decoded)) return decoded.failure.message;
+  }
+  return 'Choose an operation listed in the tracedecay_project_code input schema.';
+}
+
 export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string; queries: Queries }) {
   const errorResult = (input: unknown, reason: string, evidence?: Record<string, unknown>) => toolResult({
     ...evidence, checkoutPath, input, reason,
-    recovery: `Start the server in the intended checkout: ${standaloneCommand} <checkout> --mcp`,
+    recovery: recoveryFor(reason, evidence),
   }, true);
 
-  const handler = <Input>(schema: Schema.Decoder<Input>, query: Query<Input>) => (input: unknown) => Effect.gen(function* () {
+  const handler = <Input>(schema: Schema.Decoder<Input>, query: Query<Input>, explain?: (input: unknown) => string) => (input: unknown) => Effect.gen(function* () {
     const decoded = yield* Effect.result(Schema.decodeUnknownEffect(schema, strict)(input));
-    if (Result.isFailure(decoded)) return errorResult(input, 'invalid-input', { detail: decoded.failure.message });
+    if (Result.isFailure(decoded)) return errorResult(input, 'invalid-input', { detail: explain?.(input) ?? decoded.failure.message });
     const checkout = yield* Effect.result(resolveCheckout(checkoutPath));
     if (Result.isFailure(checkout)) return errorResult(input, checkout.failure.reason, {
       diagnostic: checkout.failure.diagnostic,
@@ -119,7 +153,7 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
 
   const handlers = new Map<string, (input: unknown) => Effect.Effect<CallToolResult>>([
     [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, input => queries.source(input))],
-    [toolkit.tools.tracedecay_project_code.name, handler(ProjectCodeQuery, input => queries.projectCode(input))],
+    [toolkit.tools.tracedecay_project_code.name, handler(ProjectCodeQuery, input => queries.projectCode(input), projectInputError)],
     [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, input => queries.fileImpact(input))],
     [toolkit.tools.tracedecay_survey.name, handler(surveyInput, input => queries.survey(input))],
   ]);

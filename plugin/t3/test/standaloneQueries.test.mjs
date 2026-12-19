@@ -169,7 +169,11 @@ test('standalone queries refuse malformed input, path escape, and options that w
     for (const input of [{ ...street, directory: '../linked checkout' }, { ...street, filesOnly: 'true' }]) {
       yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.survey(input)), invalid));
     }
-    assert.deepEqual((yield* service.survey({ ...street, directory: directoryAlias })).entries, []);
+    for (const directory of [directoryAlias, 'no-such-folder', symbol.filePath]) {
+      yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.survey({ ...street, directory })), unavailable));
+    }
+    yield* Effect.promise(() => mkdir(join(root, 'empty-folder')));
+    assert.deepEqual((yield* service.survey({ ...street, directory: 'empty-folder' })).entries, []);
     // A directory inside the checkout is refused when the reader opens, naming the Git root.
     const inside = join(root, 'src');
     yield* Effect.promise(() => assert.rejects(Effect.runPromise(Effect.scoped(openStandaloneQueries({ root: inside }))), {

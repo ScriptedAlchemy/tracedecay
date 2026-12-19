@@ -110,6 +110,8 @@ function characterAt(text: string, index: number) {
   return point === undefined ? undefined : String.fromCodePoint(point);
 }
 
+const editorText = (line: number, text: string) => line === 1 ? text.replace(/^\uFEFF/, '') : text;
+
 // The identifier touching a UTF-16 offset in one line, or null. An offset past
 // the line end means the end of the line, as LSP specifies.
 export function wordAt(lineText: string, character: number, truncated: boolean) {
@@ -258,7 +260,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
       return yield* Effect.fail(read.failure);
     }
     yield* requireSaved(view, path, read.success.digest);
-    const word = wordAt(read.success.text, params.position.character, read.success.truncated);
+    const word = wordAt(editorText(line, read.success.text), params.position.character, read.success.truncated);
     return word && { path, line, digest: read.success.digest, ...word };
   });
 
@@ -271,7 +273,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
     const prior = observed.get(symbol.path);
     if (prior !== undefined && prior !== read.digest) return yield* modified({ state: 'stale', changed: [symbol.path] });
     observed.set(symbol.path, read.digest);
-    const column = nameColumn(read.text, symbol.startColumn, symbol.name);
+    const column = nameColumn(editorText(symbol.startLine, read.text), symbol.startColumn, symbol.name);
     if (column === -1) return declarationRange(symbol);
     const line = symbol.startLine - 1;
     return { start: { line, character: column }, end: { line, character: column + symbol.name.length } };
@@ -380,7 +382,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
       if (found.path === at.path && found.digest !== at.digest) return yield* modified({ state: 'stale', changed: [at.path] });
       const observed = new Map([[at.path, at.digest], [found.path, found.digest]]);
       yield* requireLocations(view, resolved.answers, [at.path, found.path], observed);
-      const text = found.text.replace(/\r?\n$/, '') + (found.truncated ? '\n…' : '');
+      const text = editorText(found.startLine, found.text).replace(/\r?\n$/, '') + (found.truncated ? '\n…' : '');
       const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), match => match[0].length));
       const fence = '`'.repeat(longest + 1);
       return {
