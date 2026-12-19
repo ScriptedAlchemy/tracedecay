@@ -4,9 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
 import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
-import { serverImports } from './fixtureHost.mjs';
+import { workspaceFiles } from './fixtureHost.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';
 import { openPanel, openTools } from './openPanel.mjs';
 
@@ -33,18 +32,7 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
 
-  const { load } = serverImports();
-  const [files, paths, workspaces, entries, config] = await Promise.all([
-    load('workspace/WorkspaceFileSystem'), load('workspace/WorkspacePaths'),
-    load('workspace/KnownWorkspaces'), load('workspace/WorkspaceEntries'), load('config'),
-  ]);
-  const fileSystem = files.layer.pipe(Layer.provide(Layer.mergeAll(
-    paths.layer, Layer.mock(entries.WorkspaceEntries)({}),
-    Layer.mock(workspaces.KnownWorkspaces)({ assertContains: cwd => Effect.sync(() => {
-      assert.equal(cwd, workspaceRoot);
-    }) }),
-    config.ServerConfig.layerTest(workspaceRoot, join(dirname(workspaceRoot), 'source-home')),
-  )));
+  const files = await workspaceFiles();
 
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
@@ -115,6 +103,10 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
 
       const button = name => page.getByRole('button', { name, exact: true });
       const street = page.getByRole('group', { name: 'Walk Bramblewick' });
+      await page.locator('.td-town[data-ready=true]').waitFor().catch(async error => {
+        t.diagnostic(JSON.stringify({ pageErrors, body: (await page.locator('body').innerText()).slice(0, 900) }));
+        throw error;
+      });
       await button('Walk Bramblewick').click();
       async function reach(name) {
         const choices = street.getByRole('combobox', { name: 'Village footpath' });
@@ -249,5 +241,5 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       assert.equal(await button('Open cited file').count(), 0);
       assert.deepEqual(pageErrors, []);
     });
-  }).pipe(Effect.provide(fileSystem)));
+  }).pipe(Effect.provide(files.layer)));
 });

@@ -114,7 +114,7 @@ export async function pinnedUpgrade(t, checkInstalled) {
   };
 
   const activate = (output, source, reopen = true) => checkInstalled(root, join(output, 'plugin-artifacts'), state, {
-    TD_INSTALLED_TEST_EXPECT_RELEASE_ID: source.release.releaseId,
+    TD_INSTALLED_TEST_EXPECT_RELEASE_ID: source.release.releaseId, TD_QUALIFY_SHA256: source.pin,
     ...(reopen && { TD_INSTALLED_TEST_REOPEN: '1', TD_INSTALLED_TEST_WRITER_RELEASE_ID: old.release.releaseId }),
   });
   await acquire(old, previous);

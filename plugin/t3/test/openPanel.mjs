@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
+
+// Build browser fixtures next to the host entry. Bare imports must use the host's
+// React and feature client contexts, even if the plugin was built with another SDK.
+export async function hostFixture(root, name) {
+  const target = join(root, name);
+  await copyFile(join(import.meta.dirname, name), target);
+  return target;
+}
 
 /** Utility panels stay closed until the user chooses Tools. */
 export async function openTools(page) {
@@ -55,19 +62,16 @@ export async function openPanel(t, {
   ` : '';
   const entry = join(root, 'host.mjs');
   await writeFile(entry, `
-    import { createInstance } from '@module-federation/runtime';
-    import { makeFeatureHostShares } from '@t3tools/plugin-api/feature-sharing';
+    import { createTestFederationHost } from ${JSON.stringify(join(web, 'test/federationHost.ts'))};
     import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
     import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
     import { createElement } from 'react';
     import { createRoot } from 'react-dom/client';
     ${presenceImports}
-    ${featureClientShareKeys.map((key, i) => `import * as m${i} from "${key}";`).join('\n')}
     const bounds = document.createElement('style');
     bounds.textContent = 'html, body { height: 100%; margin: 0; } body { display: flex; flex-direction: column; } #root { display: flex; flex: 1; min-width: 0; min-height: 0; } #root[hidden] { display: none; }';
     document.head.append(bounds);
-    createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
-      shared: makeFeatureHostShares({${featureClientShareKeys.map((key, i) => `"${key}":m${i}`).join(',')}}) });
+    createTestFederationHost();
     const root = createRoot(document.getElementById('root'));
     ${presenceMounts}
     window.mount = async (client, props, kind = 'workspace.panel') => {

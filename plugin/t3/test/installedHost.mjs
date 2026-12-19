@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { exchange, startAttempt } from './summaryExchange.mjs';
 
 // The frozen v1 remote imports its service definitions from the original fork host.
 const verifyFrozenV1 = Effect.fn('verifyFrozenV1')(function* (projectId, symbols) {
@@ -74,7 +75,8 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         yield* createProject;
         const thread = threadCreated(scope);
         const now = thread.occurredAt;
-        yield* (yield* Sink.EventSinkV2).write({ events: [thread, {
+        const { started } = exchange(threadId, 1, now, { runId: turn.runId });
+        yield* (yield* Sink.EventSinkV2).write({ events: [thread, ...startAttempt(started, turn), {
           type: 'message.updated', id: 'user-request', threadId, occurredAt: now,
           payload: {
             id: turn.messageId, threadId, runId: turn.runId, nodeId: null, createdBy: 'user',
@@ -162,7 +164,7 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       assert.deepEqual(release.tools.filter(tool => tool.linkedEnvironments).map(tool => tool.localId),
         ['thread-activity']);
       const activity = yield* invokeTool('thread-activity', {}, viewer);
-      assert.deepEqual(activity, { revision, counts: { messages: 1, runs: 0 }, coverage: 'complete' });
+      assert.deepEqual(activity, { revision, counts: { messages: 1, runs: 1 }, coverage: 'complete' });
       if (release.tools.some(tool => tool.localId === 'thread-summary')) {
         assert.deepEqual(yield* invokeTool('thread-summary', {}, viewer), { state: 'disabled' });
         const comparison = yield* invoke('compare-thread-activity', {
