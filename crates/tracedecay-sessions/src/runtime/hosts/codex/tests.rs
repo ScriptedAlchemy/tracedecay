@@ -1268,7 +1268,7 @@ mod recent_first_discovery_tests {
         path
     }
 
-    fn settle_rollout_fixtures(paths: &[PathBuf]) {
+    fn settle_rollout_fixtures<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) {
         for path in paths {
             spin_until_jsonl_change_settled(path);
         }
@@ -1742,9 +1742,12 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let file_count =
             crate::runtime::jsonl_observation_admission::shared_jsonl_preparation_workers() + 1;
-        for index in 0..file_count {
-            write_dated_rollout(home, ("2026", "08", "23"), &format!("slow-{index:02}"));
-        }
+        let rollouts: Vec<_> = (0..file_count)
+            .map(|index| {
+                write_unsettled_rollout(home, ("2026", "08", "23"), &format!("slow-{index:02}"))
+            })
+            .collect();
+        settle_rollout_fixtures(&rollouts);
         let hub = CodexDiscoveryHub::default();
         hub.register("healthy", Some(home));
         hub.register("slow", Some(home));
@@ -1790,9 +1793,10 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let expected = (0..73)
             .map(|index| {
-                write_dated_rollout(home, ("2026", "08", "23"), &format!("lag-{index:03}"))
+                write_unsettled_rollout(home, ("2026", "08", "23"), &format!("lag-{index:03}"))
             })
             .collect::<BTreeSet<_>>();
+        settle_rollout_fixtures(&expected);
         let hub = CodexDiscoveryHub::default();
         hub.register("healthy", Some(home));
         let source = CodexSource::with_home(home);
@@ -1852,7 +1856,7 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let rollouts = (0..21)
             .map(|index| {
-                write_dated_rollout(home, ("2026", "08", "23"), &format!("covered-{index:03}"))
+                write_unsettled_rollout(home, ("2026", "08", "23"), &format!("covered-{index:03}"))
             })
             .collect::<Vec<_>>();
         let settled = rollouts
@@ -2565,15 +2569,16 @@ mod recent_first_discovery_tests {
         let mut all: BTreeSet<PathBuf> = BTreeSet::new();
         for day in 1..=12 {
             for item in 0..2 {
-                all.insert(write_dated_rollout(
+                all.insert(write_unsettled_rollout(
                     home,
                     ("2025", "11", &format!("{day:02}")),
                     &format!("old-{day:02}-{item}"),
                 ));
             }
         }
-        all.insert(write_dated_rollout(home, ("2026", "08", "17"), "today"));
+        all.insert(write_unsettled_rollout(home, ("2026", "08", "17"), "today"));
 
+        settle_rollout_fixtures(&all);
         // 8 units/pass: 7 recent + 1 history slice against 25 files.
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let source = CodexSource::with_home(home);
@@ -2627,12 +2632,13 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let mut all = BTreeSet::new();
         for item in 0..24 {
-            all.insert(write_dated_rollout(
+            all.insert(write_unsettled_rollout(
                 home,
                 ("2025", "11", "01"),
                 &format!("byte-budget-{item:02}"),
             ));
         }
+        settle_rollout_fixtures(&all);
         let per_candidate = all
             .iter()
             .map(|path| {
@@ -2674,12 +2680,13 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let mut all = BTreeSet::new();
         for item in 0..24 {
-            all.insert(write_dated_rollout(
+            all.insert(write_unsettled_rollout(
                 home,
                 ("2025", "11", "01"),
                 &format!("moving-{item:02}"),
             ));
         }
+        settle_rollout_fixtures(&all);
         let changing = write_dated_rollout(home, ("2026", "08", "17"), "changing");
         all.insert(changing.clone());
         let source = CodexSource::with_home(home);
@@ -2707,12 +2714,13 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let mut files = BTreeSet::new();
         for item in 0..60 {
-            files.insert(write_dated_rollout(
+            files.insert(write_unsettled_rollout(
                 home,
                 ("2025", "11", "01"),
                 &format!("idle-{item:03}"),
             ));
         }
+        settle_rollout_fixtures(&files);
         let source = CodexSource::with_home(home);
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let mut state = CodexDiscoveryState::default();
@@ -3066,10 +3074,16 @@ mod recent_first_discovery_tests {
 
         let directory_temp = TempDir::new().unwrap();
         let directory_home = directory_temp.path();
-        for year in 2000..2032 {
-            let year = year.to_string();
-            write_dated_rollout(directory_home, (&year, "01", "01"), "validation");
-        }
+        let directories: Vec<_> = (2000..2032)
+            .map(|year| {
+                write_unsettled_rollout(
+                    directory_home,
+                    (&year.to_string(), "01", "01"),
+                    "validation",
+                )
+            })
+            .collect();
+        settle_rollout_fixtures(&directories);
         let directory_source = CodexSource::with_home(directory_home);
         let mut directory_state = CodexDiscoveryState::default();
         directory_state.reset_for(&directory_source, true);
@@ -3674,15 +3688,16 @@ mod recent_first_discovery_tests {
         let mut all: BTreeSet<PathBuf> = BTreeSet::new();
         for day in 1..=12 {
             for item in 0..2 {
-                all.insert(write_dated_rollout(
+                all.insert(write_unsettled_rollout(
                     home,
                     ("2025", "11", &format!("{day:02}")),
                     &format!("old-{day:02}-{item}"),
                 ));
             }
         }
-        all.insert(write_dated_rollout(home, ("2026", "08", "17"), "today"));
+        all.insert(write_unsettled_rollout(home, ("2026", "08", "17"), "today"));
 
+        settle_rollout_fixtures(&all);
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let source = CodexSource::with_home(home);
         let admission = MemoryHostAdmission::default();
