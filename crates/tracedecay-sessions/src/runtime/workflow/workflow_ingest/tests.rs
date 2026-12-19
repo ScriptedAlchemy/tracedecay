@@ -443,15 +443,12 @@ async fn a_failed_workflow_write_cannot_retire_an_equal_timestamp_sibling() {
     let projects = tempfile::tempdir().unwrap();
     let project_root = project.path().canonicalize().unwrap();
     let slug = projects.path().join("fixture-slug");
-    for id in ["wf_a", "wf_b"] {
+    for id in ["wf_a", "wf_b", "wf_c"] {
         let run = fixture_run(&slug, id, id, &project_root, None);
         filetime::set_file_mtime(run.agents_dir, filetime::FileTime::from_unix_time(100, 0))
             .unwrap();
     }
-    let sink = RecordingWorkflowSink {
-        fail_once: Mutex::new(Some("wf_b".into())),
-        ..Default::default()
-    };
+    let sink = RecordingWorkflowSink::default();
     let project_id = ProjectId::new("project.workflow-retry").unwrap();
     let ingest = || {
         ingest_workflow_runs_with_sink_and_discover(
@@ -466,21 +463,34 @@ async fn a_failed_workflow_write_cannot_retire_an_equal_timestamp_sibling() {
             },
         )
     };
-    assert!(matches!(
-        ingest().await,
-        Err(TranscriptIngestError::Store(
-            TranscriptStoreError::Storage {
-                operation: "persist workflow run",
-                ..
-            }
-        ))
-    ));
-    assert_eq!(sink.watermark.load(Ordering::Acquire), 0);
-    assert_eq!(sink.writes()[0].0.run_id, "wf_a");
-    assert_eq!(ingest().await.unwrap().runs_ingested, 2);
+    let written_run_ids = || {
+        sink.writes()
+            .into_iter()
+            .map(|(run, _)| run.run_id)
+            .collect::<Vec<_>>()
+    };
+    let mut writes_before = 0;
+    for _ in 0..2 {
+        *sink.fail_once.lock().unwrap() = Some("wf_b".into());
+        assert!(matches!(
+            ingest().await,
+            Err(TranscriptIngestError::Store(
+                TranscriptStoreError::Storage {
+                    operation: "persist workflow run",
+                    ..
+                }
+            ))
+        ));
+        assert_eq!(sink.watermark.load(Ordering::Acquire), 0);
+        let writes = written_run_ids();
+        assert_eq!(&writes[writes_before..], ["wf_a", "wf_c"]);
+        writes_before = writes.len();
+    }
+
+    assert_eq!(ingest().await.unwrap().runs_ingested, 3);
     assert_eq!(sink.watermark.load(Ordering::Acquire), 100);
-    let writes = sink.writes();
-    assert!(writes.iter().any(|(run, _)| run.run_id == "wf_b"));
+    let writes = written_run_ids();
+    assert_eq!(&writes[writes_before..], ["wf_a", "wf_b", "wf_c"]);
     assert_eq!(ingest().await.unwrap(), WorkflowIngestStats::default());
     assert_eq!(sink.writes().len(), writes.len());
 }
