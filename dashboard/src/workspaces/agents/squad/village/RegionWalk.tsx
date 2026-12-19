@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
-import { regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
@@ -21,19 +21,22 @@ function sameCheckout(a: RepositorySurvey, b: RepositorySurvey) {
     a.source === b.source && (a.source !== 'indexed' || b.source === 'indexed' && a.generation === b.generation);
 }
 
-export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, firstRow: number) {
+export function useRegionWalk(scope: string, travel: ProjectTravel | undefined) {
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
-  const { projects, registry, scopeKey } = useMemo(() => {
+  const { projects, registry, scopeKey, table } = useMemo(() => {
     const current = places?.find(place => place.id === currentId);
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    // The whole registry, including the active project, fixes every band.
+    const table = placeTable(places ?? [], currentId);
     return {
-      projects: new Map(ordered.map((project, index) => [project.id, { project, row: firstRow + index }])),
-      registry: JSON.stringify([firstRow, ordered]),
+      projects: new Map(ordered.map(project => [project.id, project])),
+      registry: JSON.stringify([table.capacity, [...table.slots].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), ordered]),
       scopeKey: JSON.stringify([scope, currentId, current?.generation, canRead]),
+      table,
     };
-  }, [places, currentId, firstRow, scope, canRead]);
+  }, [places, currentId, scope, canRead]);
   const active = useRef<AbortController | undefined>(undefined);
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
@@ -47,11 +50,10 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const sameAuthority = scopeKey === world.scopeKey && readGraph === world.readGraph && regionPlaces === world.regionPlaces;
   if (!sameAuthority || registry !== world.registry) {
     const retained = sameAuthority ? streets.flatMap(street => {
-      const slot = projects.get(street.project.id);
-      if (!slot?.project.generation || slot.project.generation !== street.project.generation) return [];
-      const { project, row } = slot;
+      const project = projects.get(street.project.id);
+      if (!project?.generation || project.generation !== street.project.generation) return [];
       const sites = regionStreet(project, street.survey.checkoutId, street.survey.entries,
-        row, projects.size, street.occupied).map((site, i) => {
+        table, street.occupied).map((site, i) => {
         const profile = street.sites[i]?.profile;
         return profile ? { ...site, profile } : site;
       });
@@ -83,9 +85,9 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     pending.current.delete(street);
   }
   async function enter(destination: TravelPlace, directory = '', offset = 0) {
-    const slot = projects.get(destination.id);
-    if (!readRegion || !slot) return;
-    const { project, row } = slot;
+    const visiting = projects.get(destination.id);
+    if (!readRegion || !visiting) return;
+    const project = visiting;
     cancel();
     const prior = streets.filter(street => street.project.id === project.id);
     function invalidate(message: string) {
@@ -119,7 +121,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       // Local files already occupy the even lanes. Only visiting projects need reserved rows.
       if (survey.entries.length > surveySize) throw new Error('Street exceeds the survey limit');
       const occupied = known?.occupied ?? prior.reduce((count, street) => count + street.sites.length, 0);
-      const next = regionStreet(project, survey.checkoutId, survey.entries, row, projects.size, occupied);
+      const next = regionStreet(project, survey.checkoutId, survey.entries, table, occupied);
       if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No surveyed doors here.');
       const occupiedLots = (known ? [] : sites).concat(next);
       if (new Set(occupiedLots.map(s => s.key)).size !== occupiedLots.length ||
@@ -184,7 +186,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   }
   const directories = useMemo(() => new Map(streets.flatMap(street =>
     street.sites.map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const))), [streets]);
-  return { sites, gate, enter, notice, course, cancel, go, directories,
+  return { sites, gate, enter, notice, course, cancel, go, directories, table,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable');

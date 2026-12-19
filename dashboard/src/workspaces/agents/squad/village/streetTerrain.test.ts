@@ -54,7 +54,11 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
   try {
     const sites = districtPlaces([], { checkoutId: 'local', entries, total: count, largest: [] });
     streets.update(sites, []);
-    focus(firstLane);
+    // The coastal shore lane belongs to resident homes; the checkout's
+    // first terrace is the next lane uphill.
+    const first = sites[0]!.lane;
+    expect(first).toBe(firstLane + laneSpacing);
+    focus(first);
     const route = districtRoute(sites[0]!);
     const avenue: T.Mesh[] = [], lane: T.Mesh[] = [], grass: T.Mesh[] = [];
     scene.traverse(node => {
@@ -65,8 +69,8 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
     const at = (z: number) => route.position({
       path: route.path, distance: avenueDistance(z) / 16, side: 0, facing: 1,
     }).at;
-    expect(Math.abs(at(firstLane).x - at(quay).x)).toBeGreaterThan(1);
-    for (let z = quay + .5; z <= firstLane; z += .5) {
+    expect(Math.abs(at(first).x - at(quay).x)).toBeGreaterThan(1);
+    for (let z = first - laneSpacing / 2 + .5; z <= first; z += .5) {
       const walker = at(z);
       expect(walker.z).toBeCloseTo(z, 5);
       const lip = walker.x - .8;
@@ -75,8 +79,8 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
       expect(down(lip - .005, z, grass)?.point.y).toBeCloseTo(sites[0]!.y - .02, 4);
       expect(down(lip + .005, z, grass)).toBeUndefined();
     }
-    const lip = at(firstLane).x - .8;
-    for (const z of [firstLane - .8, firstLane, firstLane + .8]) {
+    const lip = at(first).x - .8;
+    for (const z of [first - .8, first, first + .8]) {
       expect(down(lip - .005, z, lane)?.point.y).toBeCloseTo(sites[0]!.y, 4);
       expect(down(lip + .005, z, lane)).toBeUndefined();
       expect(down(lip + .005, z, avenue)?.point.y).toBeCloseTo(sites[0]!.y, 4);
@@ -88,7 +92,8 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
 });
 
 it.each([-0.012, 0.012])('supports the avenue at offset %f through every streamed join, the crest and the turn to a file', side => {
-  const { site, focus, down, paving, close } = walk(12);
+  // Page seven is the eighth terrace of the coastal band, beyond the crest.
+  const { site, focus, down, paving, close } = walk(7);
   try {
     const route = districtRoute(site);
     const samples = [avenueDistance(quay + .25)];

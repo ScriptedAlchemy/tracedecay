@@ -18,7 +18,7 @@ function mount(read: (id: string) => Promise<RepositorySurvey>) {
   const travel: ProjectTravel = {
     title: 'Projects', picker: null, places: [away, other], readRegion: id => read(id), regionPlaces: () => readPlaces,
   };
-  const { result } = renderHook(() => useRegionWalk('scope', travel, 1));
+  const { result } = renderHook(() => useRegionWalk('scope', travel));
   const doors = (id: string) => result.current.sites.flatMap(site =>
     site.region?.project.id === id ? [site.region.entry.path] : []);
   const readers = (id: string) => [...result.current.directories.values()].filter(door =>
@@ -87,7 +87,7 @@ it('retires graph reads for a replaced page and the rest of a withdrawn checkout
   const readRegionGraph = vi.fn<NonNullable<ProjectTravel['readRegionGraph']>>((_id, _query, signal) =>
     new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
   const travel = { title: 'Projects', picker: null, places: [away, other], readRegion, readRegionGraph };
-  const { result, unmount } = renderHook(() => useRegionWalk('scope', travel, 1));
+  const { result, unmount } = renderHook(() => useRegionWalk('scope', travel));
   async function visit(place = away, directory = '') {
     await act(async () => { void result.current.enter(place, directory); });
     return readRegionGraph.mock.calls.at(-1)![2];
@@ -123,7 +123,7 @@ it('withdraws renamed project gates during paging and reads each visited page on
       : doors.slice(offset, offset + surveySize),
   }));
   const travel = { title: 'Projects', picker: null, places: [away], readRegion };
-  const { result } = renderHook(() => useRegionWalk('scope', travel, 1));
+  const { result } = renderHook(() => useRegionWalk('scope', travel));
   const enter = (offset = 0, directory = '') => act(() => result.current.enter(away, directory, offset));
   const destination = () => result.current.directories.get(result.current.course!.to)?.site.region?.entry.path;
   const reads = () => readRegion.mock.calls.map(([, { directory, offset }]) => [directory, offset]);
@@ -156,14 +156,15 @@ it('withdraws renamed project gates during paging and reads each visited page on
   expect(reads()).toEqual([['', 0], ['', surveySize], ['', surveySize * 2]]);
 });
 
-it('keeps distinct parcels when the survey callback changes and the first reserved row moves', async () => {
+it('keeps visited doors in place when the registry reorders or grows within its tier, and replans on a new tier', async () => {
   const home = { id: 'home', label: 'Home', group: 'Projects', generation: 'home-1' };
   const visited = { ...away, generation: 'away-1' };
   const places = [home, visited];
-  const { result, rerender } = renderHook(({ places, row }) => useRegionWalk('scope', {
-    title: 'Projects', picker: null, currentId: home.id, places,
-    readRegion: async (_id, { directory }) => survey([directory ? 'src/next.ts' : 'first.ts']),
-  }, row), { initialProps: { places, row: 1 } });
+  const readRegion: NonNullable<ProjectTravel['readRegion']> = async (_id, { directory }) =>
+    survey([directory ? 'src/next.ts' : 'first.ts']);
+  const { result, rerender } = renderHook(({ places }) => useRegionWalk('scope', {
+    title: 'Projects', picker: null, currentId: home.id, places, readRegion,
+  }), { initialProps: { places } });
   await act(() => result.current.enter(visited));
   await act(() => result.current.enter(visited, 'src'));
   const before = result.current.sites;
@@ -171,17 +172,22 @@ it('keeps distinct parcels when the survey callback changes and the first reserv
   expect(before).toHaveLength(2);
   expect(destination).toBe(before[1]!.key);
 
-  rerender({ places, row: 1 });
+  rerender({ places: [visited, home] });
   expect(result.current.sites).toEqual(before);
-  rerender({ places, row: 2 });
+  const neighbor = { id: 'neighbor', label: 'Neighbor', group: 'Projects', generation: 'n-1' };
+  rerender({ places: [visited, neighbor, home] });
+  expect(result.current.sites).toEqual(before);
+  expect(result.current.course?.to).toBe(destination);
+
+  const crowd = Array.from({ length: 6 }, (_, i) => ({ id: 'crowd-' + i, label: 'Crowd', group: 'Projects', generation: 'c' }));
+  rerender({ places: [visited, neighbor, home, ...crowd] });
+  expect(result.current.table.capacity).toBeGreaterThan(4);
   expect(result.current.course?.to).toBe(destination);
   const moved = result.current.sites;
   expect(moved.map(site => site.key)).toEqual(before.map(site => site.key));
-  expect(moved[0]!.lane).toBeGreaterThan(before[0]!.lane);
-  expect(moved[1]!.lane).toBe(moved[0]!.lane);
-  expect(moved[1]!.side).not.toBe(moved[0]!.side);
+  expect(new Set(moved.map(site => [site.x, site.z].join())).size).toBe(moved.length);
 
-  rerender({ places: [{ ...home, generation: 'home-2' }, visited], row: 2 });
+  rerender({ places: [{ ...home, generation: 'home-2' }, visited] });
   expect(result.current.sites).toHaveLength(0);
   expect(result.current.course).toBeUndefined();
 });
@@ -207,7 +213,7 @@ it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legac
     const places = [visited, neighbor];
     const travel: ProjectTravel = { title: 'Projects', picker: null, places, readRegion, readRegionGraph, regionPlaces };
     const { result, rerender } = renderHook(({ scope, travel }: { scope: string; travel: ProjectTravel }) =>
-      useRegionWalk(scope, travel, 1), { initialProps: { scope: 'scope', travel } });
+      useRegionWalk(scope, travel), { initialProps: { scope: 'scope', travel } });
     await act(() => result.current.enter(neighbor));
     await act(async () => { void result.current.enter(visited); });
     const address = result.current.sites.find(site => site.region?.project.id === visited.id)!.key;

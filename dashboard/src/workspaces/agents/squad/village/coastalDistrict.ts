@@ -8,6 +8,7 @@ import { fileWorkshop } from './history.ts';
 import { coastalCamera } from './coastalRoutes.ts';
 import type { Look } from './springRoutes.ts';
 import { avenueHeight as streetHeight, firstLane, laneSpacing } from './avenue.ts';
+import { gateParcel, homeParcel, homeSlot, regionTable, shoreLane, terraceLane, type RegionTable } from './worldPlan.ts';
 import { avenue, avenueDistance, avenuePosition, avenueX, firstParcel, laneBend, parcelSpacing, terrace } from './streetDistance.ts';
 
 export { avenue, laneBend, laneSpacing, parcelSpacing, streetHeight };
@@ -86,21 +87,24 @@ export function fileAddress(checkoutId: string, path: string) {
   return JSON.stringify(['path', checkoutId, path]);
 }
 
-export function districtPlaces(projects: readonly TravelPlace[], census?: Census, offset = 0, homes: HomeGate[] = []) {
+/** Every caller that sees the same registry must agree on one region table. */
+export const placeTable = (projects: readonly Pick<TravelPlace, 'id'>[], current?: string) =>
+  regionTable(projects.map(project => project.id), current);
+
+export function districtPlaces(projects: readonly TravelPlace[], census?: Census, offset = 0, homes: HomeGate[] = [],
+  table: RegionTable = placeTable(projects)) {
   const places: DistrictSite[] = [];
-  function place(slot: number, key: string, label: string, source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }) {
-    const row = Math.floor(slot / surveySize) * 2 + Number(!('entry' in source));
-    const lane = firstLane + laneSpacing * row;
+  function place(slot: number, lane: number, key: string, label: string, source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }) {
     places.push({ key, label, ...source, ...plot(slot, lane) });
   }
   if (census) {
-    const add = (entry: RepositoryEntry, slot: number) =>
-      place(address(entry, slot), fileAddress(census.checkoutId, entry.path), entry.path, { entry });
-    census.entries.forEach((entry, i) => add(entry, offset + i));
+    const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(table, homeSlot, Math.floor(slot / surveySize)),
+      fileAddress(census.checkoutId, entry.path), entry.path, { entry });
+    census.entries.forEach((entry, i) => add(entry, address(entry, offset + i)));
     for (const entry of census.largest) {
       const slot = entry.ordinal;
       if (slot === undefined || slot < 0 || slot >= census.total || slot >= offset && slot < offset + census.entries.length) continue;
-      add(entry, slot);
+      add(entry, address(entry, slot));
     }
   }
   const names = new Set<string>(), duplicates = new Set<string>();
@@ -108,14 +112,16 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
     if (names.has(label)) duplicates.add(label);
     names.add(label);
   }
-  const sorted = [...projects].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  sorted.forEach((project, slot) => {
+  for (const project of [...projects].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+    const slot = table.slots.get(project.id);
+    if (slot === undefined) continue;
     const label = duplicates.has(project.label) ? [project.label, project.group, project.id].join(' · ') : project.label;
-    place(slot, JSON.stringify(['project', project.id]), 'Project · ' + label, { project });
-  });
-  // Reserve the next project lane for additional resident addresses.
-  const firstHouse = Math.ceil(projects.length / surveySize) * surveySize;
-  for (const home of homes) place(firstHouse + home.slot, home.id, home.label, { home });
+    place(gateParcel, shoreLane(table, slot), JSON.stringify(['project', project.id]), 'Project · ' + label, { project });
+  }
+  for (const home of homes) {
+    const { chunk, parcel } = homeParcel(home.slot);
+    place(parcel, shoreLane(table, homeSlot, chunk), home.id, home.label, { home });
+  }
   return places;
 }
 
@@ -132,16 +138,16 @@ export function focusedGraphSample(census: Census, offset: number, path: string)
 }
 
 export function regionStreet(project: TravelPlace, checkoutId: string, entries: readonly RepositoryEntry[],
-  firstRow: number, projectCount: number, occupied: number): DistrictSite[] {
-  // Survey pages are a transport boundary. Fill the next vacant doorstep
-  // in this project's lane before continuing on its next reserved terrace.
+  table: RegionTable, occupied: number): DistrictSite[] {
+  // Survey pages are a transport boundary. A census parcel fixes the door;
+  // older readers without one fill the next vacant doorstep of this region.
+  const region = table.slots.get(project.id);
+  if (region === undefined) return [];
   return entries.map((entry, index) => {
     const slot = address(entry, occupied + index);
-    const row = firstRow + Math.floor(slot / surveySize) * projectCount;
-    const lane = firstLane + laneSpacing * (2 * row + 1);
     return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
       label: project.label + ' · ' + entry.path, region: { project, entry },
-      ...plot(slot, lane) };
+      ...plot(slot, terraceLane(table, region, Math.floor(slot / surveySize))) };
   });
 }
 

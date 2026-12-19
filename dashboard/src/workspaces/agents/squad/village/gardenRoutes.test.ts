@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import {
-  districtPlaces, districtRoute, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
+  districtPlaces, districtRoute, placeTable, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
 } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
@@ -20,8 +20,8 @@ const neighbors = [...root.entries, file('main.ts'), { ...file('src'), files: 14
 const remote = [file('index.ts'), file('view.ts'), file('helpers.ts'), file('events.ts')];
 const sites = [
   ...districtPlaces([project], { ...root, entries: neighbors, total: neighbors.length }),
-  ...regionStreet(project, 'library', remote.slice(0, 2), 1, 1, surveySize - 2),
-  ...regionStreet(project, 'library', remote.slice(2), 1, 1, surveySize),
+  ...regionStreet(project, 'library', remote.slice(0, 2), placeTable([project]), surveySize - 2),
+  ...regionStreet(project, 'library', remote.slice(2), placeTable([project]), surveySize),
 ];
 
 it('walks between gates without a shortcut or a jump when the route changes at a garden junction', () => {
@@ -36,11 +36,13 @@ it('walks between gates without a shortcut or a jump when the route changes at a
     let prior = road.position(here).at;
     let travelled = 0, longest = 0;
     for (let ms = 0; ms <= 11_000; ms += 5) {
-      const { pose, done } = trip(ms);
+      const { pose, done, express, lift } = trip(ms);
       const { at } = (pose.path === road.path ? road : next).position(pose);
       const stride = prior.distanceTo(at);
       travelled += stride;
-      longest = Math.max(longest, stride);
+      // Crossing into another project's band is an express journey; only its
+      // lifted middle is compressed. On foot every stride stays short.
+      if (!express || lift === 0) longest = Math.max(longest, stride);
       prior = at;
       if (done) break;
     }
@@ -66,7 +68,9 @@ it('supports every gate on a one-file lane and on the same street after streamin
     function render(plots: DistrictSite[]) {
       street.update(plots, []);
       // The map must mount the very same meshes that support the walker.
-      street.focus(center, first.key, { center, radius: 110 });
+      // Gates and visiting doors stand in their own bands further up the spine.
+      const radius = Math.max(110, ...plots.map(plot => Math.hypot(plot.x - center.x, plot.z - center.z) + 10));
+      street.focus(center, first.key, { center, radius });
       scene.updateMatrixWorld(true);
       return plots.map(plot => {
         const parcel = scene.getObjectByName(plot.key)!;

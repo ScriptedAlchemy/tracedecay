@@ -46,7 +46,8 @@ it('keeps furnished neighbors, opposite doors and back-to-back terraces clear an
     .map(site => ({ ...site, linkedPlots: site.entry ? 4 : 0 }));
   expect(sites).toHaveLength(2 * surveySize);
   expect(new Set(sites.map(streetStyle)).size).toBe(6);
-  expect(sites[surveySize]!.lane - sites[0]!.lane).toBe(laneSpacing);
+  // Resident homes line the coastal shore, back to back with the first terrace.
+  expect(sites[0]!.lane - sites[surveySize]!.lane).toBe(laneSpacing);
   street.update(sites, []);
   // Frame the actual surveyed extent. A fixed foot-level culling radius
   // no longer contains both terraces and would leave far houses unmounted.

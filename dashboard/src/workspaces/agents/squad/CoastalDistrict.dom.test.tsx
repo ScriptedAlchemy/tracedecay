@@ -133,7 +133,7 @@ function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
   const now = window.performance.now();
   act(() => {
     fireEvent.keyDown(walk, { key });
-    for (let step = 1; step < 300 && frames.size; step++) {
+    for (let step = 1; step < 3000 && frames.size; step++) {
       const pending = [...frames.values()];
       frames.clear();
   house.pick.mockReset();
@@ -1096,7 +1096,8 @@ it('finishes a retained page crossing at the verified sidestep, facing and camer
   // Only a parked page canvas carries a departure into the next street.
   const pageBridge = crossing();
   pageBridge.park({ renderLists: { dispose() {} }, domElement: document.createElement('canvas'),
-    getContext: () => ({ isContextLost: () => false }) } as never, {} as never);
+    getContext: () => ({ isContextLost: () => false }), forceContextLoss() {}, dispose() {} } as never,
+    { close() {} } as never);
   const { container } = render(squad({ readMap: async () => page, startOnFoot: true, returnGate: () => gate,
     pageBridge, rememberGate }));
   await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
@@ -2228,16 +2229,18 @@ it('continues a held walk through authorized gates and folders, stopping on rele
   chooseFootpath(walk, 'Project · away');
   walk.focus();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // The gate stands on the shore of the visited project's band.
+  const toGate = 4000;
   const hold = async () => {
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
-    runFrames(250);
+    runFrames(toGate);
     await act(async () => { await vi.advanceTimersByTimeAsync(800); });
     runFrames(240);
     fireEvent.keyUp(walk, { key: 'ArrowUp' });
   };
   try {
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
-    runFrames(250);
+    runFrames(toGate);
     expect(walk.dataset.zone).toBe('Gate');
     fireEvent.keyUp(walk, { key: 'ArrowUp' });
     await vi.advanceTimersByTimeAsync(800);
