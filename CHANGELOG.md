@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.141](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.140...v1.0.0-beta.141) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **hosts:** remove the ChatGPT explorer app ([#5366](https://github.com/ScriptedAlchemy/tracedecay/issues/5366))
+* **hosts:** Hermes installation and hook commands are removed. Dashboard session reads now use /api/lcm.
+
+### Features
+
+* **bramblewick:** integrate the playable world, project history and T3 companion ([#5297](https://github.com/ScriptedAlchemy/tracedecay/issues/5297)) ([2102c6d](https://github.com/ScriptedAlchemy/tracedecay/commit/2102c6d87adbab503f4faa9b8768120c4058e395))
+* **dev:** route development commands and Bazel through Fabric ([#5382](https://github.com/ScriptedAlchemy/tracedecay/issues/5382)) ([835b4fa](https://github.com/ScriptedAlchemy/tracedecay/commit/835b4fa2f067255e96c06ccdfbbc8e93325adcbd))
+* **hosts:** remove the ChatGPT explorer app ([#5366](https://github.com/ScriptedAlchemy/tracedecay/issues/5366)) ([6f10a2e](https://github.com/ScriptedAlchemy/tracedecay/commit/6f10a2e9bce21d959bc6661f4f20d5e9607b9684))
+* **hosts:** retire the Hermes integration ([#5362](https://github.com/ScriptedAlchemy/tracedecay/issues/5362)) ([5ebb83f](https://github.com/ScriptedAlchemy/tracedecay/commit/5ebb83fcb6d8a11f8956d2d4a9fb366728da460a))
+* **t3:** qualify native search on Linux and Windows ([#5371](https://github.com/ScriptedAlchemy/tracedecay/issues/5371)) ([781d492](https://github.com/ScriptedAlchemy/tracedecay/commit/781d4927b6f352f628d126c5d8bf2903cada682c))
+
+
+### Bug Fixes
+
+* **bramblewick:** keep controls responsive during first frame ([#5398](https://github.com/ScriptedAlchemy/tracedecay/issues/5398)) ([e8277c4](https://github.com/ScriptedAlchemy/tracedecay/commit/e8277c475876d7508c2038b0f168b7e0d2b77b89))
+* **ci:** restore closed PR cleanup and release checks ([#5348](https://github.com/ScriptedAlchemy/tracedecay/issues/5348)) ([1234b12](https://github.com/ScriptedAlchemy/tracedecay/commit/1234b1253fd9838f0260d98c0585072aa25d71c6))
+* **dev:** prepare connected 16 GiB Fabric guests ([#5386](https://github.com/ScriptedAlchemy/tracedecay/issues/5386)) ([e17fe43](https://github.com/ScriptedAlchemy/tracedecay/commit/e17fe4340718020c340711de1291344dfbed7b48))
+* **dev:** use cached Bazel registry hashes inside Fabric guests ([#5383](https://github.com/ScriptedAlchemy/tracedecay/issues/5383)) ([f2fc408](https://github.com/ScriptedAlchemy/tracedecay/commit/f2fc4087c493eeb896f5ecd28d89d325f3bcb9d3))
+* **mcp:** clarify pr context repository boundaries ([#5385](https://github.com/ScriptedAlchemy/tracedecay/issues/5385)) ([af24cb1](https://github.com/ScriptedAlchemy/tracedecay/commit/af24cb1b4dac942cf92a715a5f5146bd37d60b80))
+* **mcp:** suppress project-open errors for notifications ([#5384](https://github.com/ScriptedAlchemy/tracedecay/issues/5384)) ([c7abd2f](https://github.com/ScriptedAlchemy/tracedecay/commit/c7abd2f85631ea2fe6939ece8a28ef589a538856))
+* **t3:** find production declarations in mixed working trees ([#5399](https://github.com/ScriptedAlchemy/tracedecay/issues/5399)) ([62ead59](https://github.com/ScriptedAlchemy/tracedecay/commit/62ead59922bd188856012ff19cd111be2793bdd9))
+
+
+### Performance Improvements
+
+* **engine-node:** drop idle scan threads and share project scope ([#5343](https://github.com/ScriptedAlchemy/tracedecay/issues/5343)) ([5637658](https://github.com/ScriptedAlchemy/tracedecay/commit/5637658e222d3b47dff6a687fe21ad730b723d81))
+
 ## [1.0.0-beta.140](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.139...v1.0.0-beta.140) (2026-12-15)
 
 
