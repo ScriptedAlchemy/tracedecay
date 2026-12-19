@@ -47,6 +47,27 @@ mod identity_root_canonicalization_tests {
     }
 
     #[test]
+    fn nested_fixture_pins_its_own_marker_and_linked_checkouts_share_theirs() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (primary, linked) = repository(temp.path());
+        pin_fixture_repository_identity(&linked, "proj_shared").expect("pin linked worktree");
+        let nested = primary.join("nested");
+        fs::create_dir(&nested).expect("nested fixture");
+        pin_fixture_repository_identity(&nested, "proj_nested").expect("pin nested fixture");
+
+        for (root, expected) in [
+            (&primary, "proj_shared"),
+            (&linked, "proj_shared"),
+            (&nested, "proj_nested"),
+        ] {
+            let marker = read_repository_identity_marker(root)
+                .expect("read marker")
+                .expect("pinned identity");
+            assert_eq!(marker.project_id, expected);
+        }
+    }
+
+    #[test]
     fn a_trailing_separator_does_not_change_the_id() {
         let temp = tempfile::tempdir().expect("tempdir");
         let (primary, linked) = repository(temp.path());

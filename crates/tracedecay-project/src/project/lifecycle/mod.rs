@@ -364,15 +364,13 @@ impl TraceDecay {
         )
         .await?;
         install_usecase_runtime_configuration_authority()?;
-        let (config, opened) = open_runtime_configuration_for_registered_database(
+        let opened = open_runtime_configuration_for_registered_database(
             project_root,
             &store_layout,
             configuration_database,
         )
-        .await?
-        .into_parts();
-        let (configuration_runtime, _) = ProjectConfigurationRuntime::open(opened)?;
-        let configuration_runtime = Arc::new(configuration_runtime);
+        .await?;
+        let (configuration_runtime, startup) = ProjectConfigurationRuntime::open(opened)?;
         storage::write_store_manifest(&store_layout)?;
 
         branch::bootstrap_default_branch_meta(project_root, &store_layout.data_root)?;
@@ -383,8 +381,8 @@ impl TraceDecay {
             db,
             profile_database,
             store_runtime_registry: runtime_registry,
-            config,
-            configuration_runtime,
+            config: startup.into_config(),
+            configuration_runtime: Arc::new(configuration_runtime),
             scheduled_job_definitions:
                 tracedecay_automation_runtime::automation::jobs::ScheduledJobDefinitions::new(
                     &store_layout.dashboard_root,
@@ -584,21 +582,19 @@ impl TraceDecay {
             Self::resolve_branch_provenance(project_root, &store_layout, &active_branch);
 
         install_usecase_runtime_configuration_authority()?;
-        let (config, opened) = open_runtime_configuration_for_registered_database(
+        let opened = open_runtime_configuration_for_registered_database(
             project_root,
             &store_layout,
             configuration_database,
         )
-        .await?
-        .into_parts();
-        let (configuration_runtime, _) = ProjectConfigurationRuntime::open(opened)?;
-        let configuration_runtime = Arc::new(configuration_runtime);
+        .await?;
+        let (configuration_runtime, startup) = ProjectConfigurationRuntime::open(opened)?;
         let mut ts = Self {
             db,
             profile_database,
             store_runtime_registry: runtime_registry,
-            config,
-            configuration_runtime,
+            config: startup.into_config(),
+            configuration_runtime: Arc::new(configuration_runtime),
             scheduled_job_definitions:
                 tracedecay_automation_runtime::automation::jobs::ScheduledJobDefinitions::new(
                     &store_layout.dashboard_root,
@@ -804,21 +800,19 @@ impl TraceDecay {
         // hooks, or any other normal project-open work can observe it.
         Self::ensure_database_schema_current(&db).await?;
         install_usecase_runtime_configuration_authority()?;
-        let (config, opened) = open_runtime_configuration_for_registered_database_read_only(
+        let opened = open_runtime_configuration_for_registered_database_read_only(
             project_root,
             &store_layout,
             configuration_database,
         )
-        .await?
-        .into_parts();
-        let (configuration_runtime, _) = ProjectConfigurationRuntime::open(opened)?;
-        let configuration_runtime = Arc::new(configuration_runtime);
+        .await?;
+        let (configuration_runtime, startup) = ProjectConfigurationRuntime::open(opened)?;
         Ok(Self {
             db,
             profile_database,
             store_runtime_registry: runtime_registry,
-            config,
-            configuration_runtime,
+            config: startup.into_config(),
+            configuration_runtime: Arc::new(configuration_runtime),
             scheduled_job_definitions:
                 tracedecay_automation_runtime::automation::jobs::ScheduledJobDefinitions::new(
                     &store_layout.dashboard_root,

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use tracedecay_code_index::parallelism::install_worker_plan;
+use tracedecay_configuration::OpenedRuntimeConfiguration;
 use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
 use tracedecay_process_resources::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_process_resources::resident_memory::{
@@ -947,7 +948,7 @@ impl HostAdmissionTestRuntimeV1 {
             self.project_configuration_database_for_test()?,
         )
         .await
-        .map(|opened| opened.configuration)
+        .map(OpenedRuntimeConfiguration::into_pin)
     }
 
     pub async fn resolve_runtime_configuration_for_test(
@@ -974,7 +975,7 @@ impl HostAdmissionTestRuntimeV1 {
             self.project_configuration_database_for_test()?,
         )
         .await
-        .map(|opened| opened.configuration)
+        .map(OpenedRuntimeConfiguration::into_pin)
     }
 
     fn project_configuration_database_for_test(&self) -> Result<RegisteredGlobalDbLeaseV1> {

@@ -146,15 +146,13 @@ impl TraceDecay {
         )
         .await?;
         install_usecase_runtime_configuration_authority()?;
-        let (config, opened) = open_runtime_configuration_for_registered_database_read_only(
+        let opened = open_runtime_configuration_for_registered_database_read_only(
             project_root,
             &store_layout,
             configuration_database,
         )
-        .await?
-        .into_parts();
-        let (configuration_runtime, _) = ProjectConfigurationRuntime::open(opened)?;
-        let configuration_runtime = Arc::new(configuration_runtime);
+        .await?;
+        let (configuration_runtime, startup) = ProjectConfigurationRuntime::open(opened)?;
         let internal_detached_scope =
             tracedecay_runtime_core::worktree::detached_worktree_graph_scope(project_root)
                 .as_deref()
@@ -163,8 +161,8 @@ impl TraceDecay {
             db,
             profile_database,
             store_runtime_registry: runtime_registry,
-            config,
-            configuration_runtime,
+            config: startup.into_config(),
+            configuration_runtime: Arc::new(configuration_runtime),
             scheduled_job_definitions:
                 tracedecay_automation_runtime::automation::jobs::ScheduledJobDefinitions::new(
                     &store_layout.dashboard_root,

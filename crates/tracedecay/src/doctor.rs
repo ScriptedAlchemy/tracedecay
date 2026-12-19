@@ -16,7 +16,7 @@ use tracedecay_daemon_protocol::{
     error_is_project_not_enrolled, error_is_project_warming,
 };
 use tracedecay_daemon_service::reject_stalled_project_open_status;
-use tracedecay_domain::errors::{ProjectOpenFailureKind, TraceDecayError};
+use tracedecay_domain::errors::{ProjectOpenFailureKind, ResettableStoreV1, TraceDecayError};
 use tracedecay_hooks::admission_ledger::{
     HookAdmissionLedgerError, HookAdmissionLedgerV1, LOG_FILE, PROFILE_HOOK_ADMISSIONS_DIR,
     PROJECT_HOOK_ADMISSIONS_DIR,
@@ -95,11 +95,14 @@ pub async fn run_doctor(
     );
 
     dc.replay_from(join_doctor_check(independent.daemon_service).await?);
-    let (reset_counters, mut pending_reset) = join_doctor_check(independent.reset_stores).await?;
+    let (reset_counters, reported_resets) = join_doctor_check(independent.reset_stores).await?;
+    let mut pending_reset = reset_counters.pending_actions > 0;
     dc.replay_from(reset_counters);
 
     dc.section("Current project");
-    dc.replay_from(join_doctor_check(independent.project_files).await?);
+    let (files, pre_log_ledgers) = join_doctor_check(independent.project_files).await?;
+    dc.replay_from(files);
+    report_unlisted_hook_resets(&mut dc, &reported_resets, &pre_log_ledgers);
     let daemon_status = join_doctor_check(independent.daemon_status).await?;
     let daemon_findings = render_current_project_daemon_status(
         &mut dc,
@@ -123,8 +126,8 @@ pub async fn run_doctor(
 
 struct IndependentDoctorChecks {
     daemon_service: DoctorCheck<DoctorCounters>,
-    reset_stores: DoctorCheck<(DoctorCounters, bool)>,
-    project_files: DoctorCheck<DoctorCounters>,
+    reset_stores: DoctorCheck<(DoctorCounters, Vec<ResettableStoreV1>)>,
+    project_files: DoctorCheck<(DoctorCounters, Vec<PreLogLedger>)>,
     daemon_status:
         DoctorCheck<Option<tracedecay_domain::errors::Result<Option<serde_json::Value>>>>,
     watcher: DoctorCheck<DoctorCounters>,
@@ -158,15 +161,16 @@ fn launch_independent_doctor_checks(
         }),
         reset_stores: spawn_doctor_check(move || {
             let mut counters = DoctorCounters::quiet();
-            let pending =
+            let reported_resets =
                 check_reset_required_stores(&mut counters, &profile_for_reset, &version_for_reset);
-            (counters, pending)
+            (counters, reported_resets)
         }),
         project_files: spawn_doctor_check(move || {
-            collect_quiet(|dc| {
-                check_inert_project_config(dc, &project_for_files);
-                check_persisted_state(dc, &profile_for_files, &project_for_files);
-            })
+            let mut counters = DoctorCounters::quiet();
+            check_inert_project_config(&mut counters, &project_for_files);
+            let pre_log_ledgers =
+                check_persisted_state(&mut counters, &profile_for_files, &project_for_files);
+            (counters, pre_log_ledgers)
         }),
         daemon_status: spawn_doctor_task(async move {
             if daemon_listening {
@@ -389,19 +393,17 @@ const DAEMON_UNAVAILABLE_STATEMENT: &str = "daemon_unavailable: no TraceDecay da
      binary-local checks ran. Pending operator action: start the daemon (`tracedecay daemon \
      start` for the managed service, or `tracedecay daemon run`), then re-run `tracedecay doctor`";
 
-/// Lists every registered store the daemon serves in its typed
-/// reset-required state, each with the exact reset command. Returns whether
-/// any reset is pending.
+/// Reports each required reset and returns the stores covered by that advice.
 fn check_reset_required_stores(
     dc: &mut DoctorCounters,
     profile: &tracedecay_runtime_core::config::ProfileRoot,
     build_version: &str,
-) -> bool {
+) -> Vec<ResettableStoreV1> {
     // Gate on the socket accepting, not a one-second initialize answer: the
     // reset census probe owns its own deadline, and a daemon busy attaching
     // stores still answers it there.
     if !tracedecay_daemon_control::daemon_socket_connectable(profile, build_version) {
-        return false;
+        return Vec::new();
     }
     match tracedecay_daemon_control::daemon_reset_required_stores(profile, build_version) {
         Ok(stores) => {
@@ -411,13 +413,16 @@ fn check_reset_required_stores(
                     store.store, store.reason, store.remedy
                 ));
             }
-            !stores.is_empty()
+            stores
+                .iter()
+                .filter_map(|s| ResettableStoreV1::from_label(&s.store))
+                .collect()
         }
         Err(error) => {
             dc.warn(&format!(
                 "Daemon reset-required stores could not be read: {error}"
             ));
-            false
+            Vec::new()
         }
     }
 }
@@ -1150,31 +1155,83 @@ fn legacy_pr_artifacts_finding(data_root: &Path) -> Option<String> {
     crate::daemon::legacy_pr_retirement::legacy_pr_artifacts_finding(data_root)
 }
 
+struct PreLogLedger {
+    store: Option<ResettableStoreV1>,
+    root: PathBuf,
+}
+
 fn check_persisted_state(
     dc: &mut DoctorCounters,
     profile: &tracedecay_runtime_core::config::ProfileRoot,
     project_path: &Path,
-) {
-    check_hook_admission_logs(dc, &profile.data_dir().join(PROFILE_HOOK_ADMISSIONS_DIR));
+) -> Vec<PreLogLedger> {
+    let mut pre_log_ledgers = Vec::new();
+    check_hook_admission_logs(
+        dc,
+        &profile.data_dir().join(PROFILE_HOOK_ADMISSIONS_DIR),
+        Some(&ResettableStoreV1::ProfileHookAdmissions),
+        &mut pre_log_ledgers,
+    );
     let root = profile.discover_project_root(project_path);
     let layout = match tracedecay_runtime_core::storage::resolve_persisted_layout(
         root.as_deref().unwrap_or(project_path),
         profile.data_dir(),
     ) {
         Ok(Some(layout)) => layout,
-        Ok(None) => return,
+        Ok(None) => return pre_log_ledgers,
         Err(error) => {
             dc.warn(&format!("Could not locate the project's hook admission logs. Check the project identity and retry. {error}"));
-            return;
+            return pre_log_ledgers;
         }
     };
-    check_hook_admission_logs(dc, &layout.data_root.join(PROJECT_HOOK_ADMISSIONS_DIR));
+    let store = layout
+        .identity
+        .project_id
+        .map(|project_id| ResettableStoreV1::ProjectHookAdmissions { project_id });
+    check_hook_admission_logs(
+        dc,
+        &layout.data_root.join(PROJECT_HOOK_ADMISSIONS_DIR),
+        store.as_ref(),
+        &mut pre_log_ledgers,
+    );
     if let Some(failure) = legacy_pr_artifacts_finding(&layout.data_root) {
         dc.fail(&failure);
     }
+    pre_log_ledgers
 }
 
-fn check_hook_admission_logs(dc: &mut DoctorCounters, directory: &Path) {
+fn report_unlisted_hook_resets(
+    dc: &mut DoctorCounters,
+    reported: &[ResettableStoreV1],
+    ledgers: &[PreLogLedger],
+) {
+    // The daemon can miss a directory during discovery. Only a matching
+    // store's reset command covers the hosts in that scope.
+    let locations = ledgers
+        .iter()
+        .filter(|ledger| {
+            ledger
+                .store
+                .as_ref()
+                .is_none_or(|store| !reported.contains(store))
+        })
+        .map(|ledger| ledger.root.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if locations.is_empty() {
+        return;
+    }
+    dc.pending(&format!(
+        "Hook capture is blocked by an unsupported admission format at {locations}. Start the daemon if needed and rerun `tracedecay doctor` to review the required resets."
+    ));
+}
+
+fn check_hook_admission_logs(
+    dc: &mut DoctorCounters,
+    directory: &Path,
+    store: Option<&ResettableStoreV1>,
+    pre_log_ledgers: &mut Vec<PreLogLedger>,
+) {
     match std::fs::symlink_metadata(directory) {
         Ok(metadata) if metadata.is_dir() => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -1186,17 +1243,46 @@ fn check_hook_admission_logs(dc: &mut DoctorCounters, directory: &Path) {
             return;
         }
     }
-    for host in tracedecay_agent_hosts::hooks::NATIVE_HOOK_HOSTS {
-        let root = directory.join(host.hook_key());
+    // The daemon can still report a retired host's ledger for reset. Check
+    // known names as well, even when a file has replaced the directory.
+    let mut roots = tracedecay_agent_hosts::hooks::NATIVE_HOOK_HOSTS
+        .iter()
+        .map(|host| directory.join(host.hook_key()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut report = |error| {
+        dc.fail(&format!(
+            "Cannot list hook capture at {}. {error}",
+            directory.display()
+        ));
+    };
+    match std::fs::read_dir(directory) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
+                    Ok((kind, path)) if kind.is_dir() => {
+                        roots.insert(path);
+                    }
+                    Ok(_) => {}
+                    Err(error) => report(error),
+                }
+            }
+        }
+        Err(error) => report(error),
+    }
+    for root in roots {
         let Err(error) = HookAdmissionLedgerV1::inspect_log(&root) else {
             continue;
         };
+        if error == HookAdmissionLedgerError::ResetRequired {
+            pre_log_ledgers.push(PreLogLedger {
+                store: store.cloned(),
+                root,
+            });
+            continue;
+        }
         let path = root.join(LOG_FILE);
-        let message = format!(
-            "{} hook capture at {}. {error}.",
-            host.hook_key(),
-            path.display()
-        );
+        let host = root.file_name().unwrap_or_default().to_string_lossy();
+        let message = format!("{host} hook capture at {}. {error}.", path.display());
         match error {
             HookAdmissionLedgerError::IncompleteTail | HookAdmissionLedgerError::LogChanged => dc.warn(&format!(
                 "{message} An append may be in progress. Rerun `tracedecay doctor` after the host is idle."

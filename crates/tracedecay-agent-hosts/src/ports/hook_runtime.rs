@@ -74,10 +74,6 @@ pub type HookEventNotifier =
 /// published no authoritative override for this checkout.
 pub type HookTimingGate = fn(&ProfileRoot, &Path) -> Option<bool>;
 
-/// Reports whether one checkout has an initialized canonical store in a
-/// profile.
-pub type ProjectInitializationGate = fn(&ProfileRoot, &Path) -> bool;
-
 /// The root-owned capabilities every hook path needs, as one value: the
 /// profile the hook process serves and plain function pointers into the root.
 ///
@@ -91,7 +87,6 @@ pub struct HookRuntimeV1 {
     pub scope_resolver: HookScopeResolver,
     pub event_notifier: HookEventNotifier,
     pub timing_gate: HookTimingGate,
-    pub project_initialization_gate: ProjectInitializationGate,
 }
 
 #[cfg(test)]
@@ -147,13 +142,6 @@ mod test_runtime {
         None
     }
 
-    /// The kernel's durable local markers. Production answers this through the
-    /// registered identity authority; this crate's tests seed the markers
-    /// directly, so the fixture reads them.
-    fn initialized(_: &ProfileRoot, project_root: &Path) -> bool {
-        tracedecay_runtime_core::storage::has_repository_identity_marker(project_root)
-    }
-
     /// This crate's explicit test handle for `profile`: no daemon, no
     /// registry.
     ///
@@ -168,7 +156,6 @@ mod test_runtime {
             scope_resolver: scope,
             event_notifier: notify,
             timing_gate: timings,
-            project_initialization_gate: initialized,
         }
     }
 }

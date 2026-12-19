@@ -10,9 +10,7 @@ pub mod configuration;
 #[doc(hidden)]
 pub mod test_support;
 
-pub use config::model::{
-    RetentionConfig, SyncConfig, TelemetryConfig, resolve_path, resolve_path_with_discovery,
-};
+pub use config::model::{RetentionConfig, SyncConfig, resolve_path, resolve_path_with_discovery};
 pub use config::{
     OpenedRuntimeConfiguration, PinnedRuntimeConfiguration, PinnedRuntimeConfigurationCachePort,
     RuntimeConfigurationTarget, install_pinned_runtime_configuration_cache,
