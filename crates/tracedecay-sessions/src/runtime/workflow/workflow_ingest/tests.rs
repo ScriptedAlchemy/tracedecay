@@ -10,6 +10,7 @@ use super::*;
 struct RecordingWorkflowSink {
     authority_denied: bool,
     snapshot_unavailable: bool,
+    fail_once: Mutex<Option<String>>,
     watermark: AtomicI64,
     writes: Mutex<Vec<(WorkflowRun, Vec<WorkflowAgent>)>>,
 }
@@ -41,6 +42,13 @@ impl WorkflowIngestSink for RecordingWorkflowSink {
         run: &WorkflowRun,
         agents: &[WorkflowAgent],
     ) -> Result<(), crate::runtime::workflow_index::WorkflowIndexError> {
+        let mut failure = self.fail_once.lock().unwrap();
+        if failure.as_deref() == Some(run.run_id.as_str()) {
+            *failure = None;
+            return Err(WorkflowIndexError::Db(
+                "injected workflow write failure".into(),
+            ));
+        }
         self.writes
             .lock()
             .unwrap()
@@ -427,6 +435,54 @@ fn transcript_summary_skips_malformed_and_oversized_jsonl_frames() {
     assert_eq!(summary.tokens, 7);
     assert_eq!(summary.first_ts, Some(1_783_142_280));
     assert_eq!(summary.first_ts, summary.last_ts);
+}
+
+#[tokio::test]
+async fn a_failed_workflow_write_cannot_retire_an_equal_timestamp_sibling() {
+    let project = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let project_root = project.path().canonicalize().unwrap();
+    let slug = projects.path().join("fixture-slug");
+    for id in ["wf_a", "wf_b"] {
+        let run = fixture_run(&slug, id, id, &project_root, None);
+        filetime::set_file_mtime(run.agents_dir, filetime::FileTime::from_unix_time(100, 0))
+            .unwrap();
+    }
+    let sink = RecordingWorkflowSink {
+        fail_once: Mutex::new(Some("wf_b".into())),
+        ..Default::default()
+    };
+    let project_id = ProjectId::new("project.workflow-retry").unwrap();
+    let ingest = || {
+        ingest_workflow_runs_with_sink_and_discover(
+            &sink,
+            &project_id,
+            &project_root,
+            projects.path(),
+            |path| {
+                let mut runs = discover_runs(path);
+                runs.sort_by(|left, right| left.run_id.cmp(&right.run_id));
+                runs
+            },
+        )
+    };
+    assert!(matches!(
+        ingest().await,
+        Err(TranscriptIngestError::Store(
+            TranscriptStoreError::Storage {
+                operation: "persist workflow run",
+                ..
+            }
+        ))
+    ));
+    assert_eq!(sink.watermark.load(Ordering::Acquire), 0);
+    assert_eq!(sink.writes()[0].0.run_id, "wf_a");
+    assert_eq!(ingest().await.unwrap().runs_ingested, 2);
+    assert_eq!(sink.watermark.load(Ordering::Acquire), 100);
+    let writes = sink.writes();
+    assert!(writes.iter().any(|(run, _)| run.run_id == "wf_b"));
+    assert_eq!(ingest().await.unwrap(), WorkflowIngestStats::default());
+    assert_eq!(sink.writes().len(), writes.len());
 }
 
 #[tokio::test]
