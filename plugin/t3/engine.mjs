@@ -163,6 +163,8 @@ function literalPaths(names) {
 // Git only steers extraction. The verified sample supplies all symbol evidence.
 async function matchingPaths(root, signal, scope, terms, identifiers) {
   if (!terms?.length) return new Set();
+  if (!scope.search && scope.untracked.length)
+    signal = AbortSignal.any([signal, AbortSignal.timeout(scope.timeout)]);
   const patterns = identifiers
     ? ['-w', '(', ...identifiers.flatMap(name => ['-e', name]), ')', '--and', '(', '-f', '-', ')']
     : ['-f', '-'];
@@ -180,8 +182,8 @@ async function matchingPaths(root, signal, scope, terms, identifiers) {
   }
   // --untracked walks the tree again and skips tracked sources inside ignored
   // directories. Let Git locate tracked files via the index, reading working bytes.
-  const matches = new Set(await grep(scope.paths, !scope.untracked));
-  if (scope.untracked?.length) {
+  const matches = new Set(await grep(scope.paths, false));
+  if (scope.untracked.length) {
     for (const path of await grep(scope.untracked, true)) matches.add(path);
   }
   return matches;
@@ -195,7 +197,7 @@ async function captureHints(root, signal, prefix, terms, untracked, count) {
   const paths = sourcePatterns(prefix, terms?.suffixes);
   const scope = {
     paths,
-    untracked: search ? literalPaths(untracked) ?? paths : undefined,
+    untracked: literalPaths(untracked) ?? paths,
     search,
     threads: search && count > sample.discoveryFiles ? 8 : 4,
     timeout: terms?.suffixes ? 10000 : 5000,
@@ -252,7 +254,7 @@ async function verified(root, snapshot, signal, confirmSample) {
 
 async function capture(root, path, signal, { other, compare = false, terms, retained, visiblePaths, placeExtensions }) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
-  const tagged = terms?.search;
+  const tagged = !path && terms?.literals?.length;
   const names = await git(root, ['ls-files', '--cached', '-z', ...(tagged ? ['-t'] : []),
     ...(path ? [] : ['--others', '--exclude-standard'])], signal);
   const listed = new Set();
@@ -277,7 +279,11 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     if (other && !other.startsWith(prefix)) additional.push(other);
     const untracked = await git(root, ['--literal-pathspecs', 'ls-files', '--others',
       '--exclude-standard', '-z', '--', ...additional], signal);
-    for (const name of untracked.split('\0')) if (name) listed.add(name);
+    for (const name of untracked.split('\0')) {
+      if (!name) continue;
+      listed.add(name);
+      if (logicalPath(name) && include(name)) untrackedSources.push(name);
+    }
   }
   const paths = new Set([...listed].filter(name => logicalPath(name) && include(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;

@@ -384,6 +384,8 @@ test('search finds a tracked file under an ignored directory alongside literal u
     writeFile(join(root, 'x'.repeat(100) + i + '.ts'), 'export const filler' + i + ' = 0;\n')));
   const crowded = await run({ operation: 'search', text: 'MixedSource' });
   assert.deepEqual(names(crowded).sort(), ['mixedSourceNew', 'mixedSourceTracked']);
+  const symbols = await run({ operation: 'symbols', name: 'mixedSourceTracked' });
+  assert.deepEqual(names(symbols), ['mixedSourceTracked']);
 });
 
 test('name-only search reads and ranks the implementation before tests and larger mentions', async t => {
