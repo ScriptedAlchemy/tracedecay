@@ -21,6 +21,8 @@ import { renderWorld } from './worldGraphics.ts';
 
 const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; camera: T.Camera }>());
 let adapter: string | undefined;
+let parallel = false;
+const completion = 0x91b1;
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof T>();
@@ -36,14 +38,27 @@ vi.mock('three', async (importOriginal) => {
         this.canvas = canvas;
       }
       get domElement() { return this.canvas; }
-      getContext = () => ({
+      info = { programs: [] as { program: object }[] };
+      compile = vi.fn(() => { this.info.programs.push({ program: {} }); });
+      gl = {
+        TIMEOUT_EXPIRED: 0x911b,
+        SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
         isContextLost: () => false,
-        getExtension: () => adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
+        getExtension: (name: string) => name === 'KHR_parallel_shader_compile'
+          ? parallel ? { COMPLETION_STATUS_KHR: completion } : null
+          : adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
+        getProgramParameter: vi.fn(() => false),
         getParameter: () => adapter,
-        fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync() {},
-      });
-      setPixelRatio() {}
-      setSize() {}
+        fenceSync: () => ({ id: Symbol() }), clientWaitSync: () => 0x911a, deleteSync() {},
+      };
+      getContext = () => this.gl;
+      ratio = 1;
+      getPixelRatio() { return this.ratio; }
+      setDrawingBufferSize(width: number, height: number, ratio: number) {
+        this.canvas.width = Math.floor(width * ratio);
+        this.canvas.height = Math.floor(height * ratio);
+        this.ratio = ratio;
+      }
       render(scene: T.Scene, camera: T.Camera) {
         rendered.set(this.canvas, { scene, camera });
         scene.updateMatrixWorld();
@@ -82,6 +97,7 @@ const mounted: { close(): void }[] = [];
 
 beforeEach(() => {
   adapter = undefined;
+  parallel = false;
   now = 0;
   frames = [];
   hidden = false;
@@ -366,6 +382,7 @@ it('retains the public coast lamps across a canvas transfer and retires them on 
     vi.advanceTimersByTime(21000);
     firstFrame();
     expect(probe.render).toHaveBeenCalledTimes(2);
+    expect(surface.renderer.compile).toHaveBeenCalledOnce();
     expect(lamp.geometry).toBe(geometry);
     expect(probe.remove).not.toHaveBeenCalled();
     expect(probe.info.memory.geometries).toBe(1);
@@ -610,6 +627,161 @@ it('leaves the software warmup paints free for input before the first shared fra
   expect(rendered.size).toBe(0);
   step();
   expect(subject.resident.userData.actorId).toBe('lead');
+});
+
+it('does not charge software warmup for time spent elsewhere before visiting the street', () => {
+  adapter = 'SwiftShader';
+  now = 60_000;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const { scene } = mount();
+  const draw = vi.fn();
+  scene.streets(draw).wake();
+  step(2);
+  expect(draw).not.toHaveBeenCalled();
+  step();
+  expect(draw).toHaveBeenCalledOnce();
+});
+
+it('submits the latest pose once cold street shaders finish linking', () => {
+  parallel = true;
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const { scene: world, canvas } = mount();
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  const { renderer } = surface;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const fence = vi.spyOn(gl, 'fenceSync');
+  const pose = { path: 'hall', distance: 0, side: 0, facing: 1 } as const;
+  coast.position(pose, 0);
+  firstFrame();
+  expect(renderer.compile).toHaveBeenCalledOnce();
+  expect(rendered.has(canvas)).toBe(false);
+  expect(canvas.dataset.scene).toBeUndefined();
+  expect(fence).not.toHaveBeenCalled();
+  const next = { ...pose, distance: 2 };
+  coast.position(next, 0);
+  surface.wake();
+  step(3);
+  const program = renderer.info.programs![0]!.program;
+  expect(gl.getProgramParameter).toHaveBeenCalledWith(program, completion);
+  expect(renderer.compile).toHaveBeenCalledOnce();
+  expect(rendered.has(canvas)).toBe(false);
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  step();
+  expect(fence).toHaveBeenCalledOnce();
+  expect(canvas.dataset.scene).toBe('street');
+  const actor = rendered.get(canvas)!.scene.getObjectByName('actor')!;
+  expect(actor.position).toEqual(coastalRoute('hall').position(next).at);
+});
+
+it('can leave before the first draw without forcing shader links in teardown', () => {
+  parallel = true;
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const { scene: world, canvas } = mount();
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, { workshop: 'Tools', hall: 'Local', growth: 1 }, surface.wake, vi.fn());
+  const pose = { path: 'hall', distance: 0, side: 0, facing: 1 } as const;
+  coast.position(pose, 0);
+  step(2);
+  expect(coast.depart(pose)).toBe(true);
+  surface.release(true, coast.close(true));
+  world.close();
+  step(5);
+  expect(rendered.has(canvas)).toBe(false);
+  expect(frames).toHaveLength(0);
+});
+
+it('keeps the in-flight GPU fence across remount without relinking the retained coast', () => {
+  parallel = true;
+  const bridge = crossing();
+  const { scene: world, canvas } = mount(undefined, bridge);
+  document.body.append(canvas);
+  const view = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const draw = vi.fn();
+  const first = world.streets(draw);
+  first.prepare(view, camera);
+  const { renderer } = first;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  const wait = vi.spyOn(gl, 'clientWaitSync').mockReturnValue(gl.TIMEOUT_EXPIRED);
+  const retire = vi.spyOn(gl, 'deleteSync');
+  const fence = vi.spyOn(gl, 'fenceSync');
+  const resize = vi.spyOn(renderer, 'setDrawingBufferSize');
+  try {
+    firstFrame();
+    expect(draw).toHaveBeenCalledOnce();
+    first.release(true);
+    const departure = fence.mock.results.at(-1)!.value;
+    world.close();
+    expect(retire).not.toHaveBeenCalledWith(departure);
+    const successor = mountWorld(canvas, vi.fn(), vi.fn(), vi.fn(), vi.fn(), 7, bridge);
+    mounted.push(successor);
+    const next = successor.streets(draw);
+    next.prepare(view, camera);
+    next.wake();
+    step(6);
+    expect(wait).toHaveBeenCalledWith(departure, 0, 0);
+    expect(draw).toHaveBeenCalledOnce();
+    expect(resize).not.toHaveBeenCalled();
+    wait.mockReturnValue(0x911a);
+    firstFrame();
+    expect(retire).toHaveBeenCalledWith(departure);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(renderer.compile).toHaveBeenCalledOnce();
+    expect(gl.getProgramParameter).toHaveBeenCalledOnce();
+
+    // A fresh street on this renderer owns different materials.
+    next.release(true);
+    const replacement = successor.streets(draw);
+    replacement.prepare(new T.Scene(), camera);
+    firstFrame();
+    expect(renderer.compile).toHaveBeenCalledTimes(2);
+    expect(draw).toHaveBeenCalledTimes(3);
+  } finally {
+    canvas.remove();
+    bridge.release();
+  }
+});
+
+it('abandons stale shader polls and GPU fences when the WebGL context is lost', () => {
+  parallel = true;
+  const { scene: world, canvas } = mount();
+  const view = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const draw = vi.fn(() => { canvas.dataset.scene = 'street'; });
+  const surface = world.streets(draw);
+  surface.prepare(view, camera);
+  const { renderer } = surface;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const wait = vi.spyOn(gl, 'clientWaitSync');
+  firstFrame();
+  expect(draw).not.toHaveBeenCalled();
+  expect(gl.getProgramParameter).toHaveBeenCalledOnce();
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  surface.wake();
+  step(4);
+  expect(frames).toHaveLength(0);
+  expect(gl.getProgramParameter).toHaveBeenCalledOnce();
+
+  // Three creates a new program registry before notifying the owner.
+  renderer.info = new WebGLInfo(gl);
+  renderer.info.programs = [];
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  firstFrame();
+  expect(renderer.compile).toHaveBeenCalledTimes(2);
+  expect(draw).toHaveBeenCalledOnce();
+  expect(canvas.dataset.scene).toBe('street');
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  expect(canvas.dataset.scene).toBeUndefined();
+  step(3);
+  expect(wait).not.toHaveBeenCalled();
+  world.close();
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  expect(frames).toHaveLength(0);
 });
 
 it('allows input between slow software frames and coalesces pending street draws', () => {

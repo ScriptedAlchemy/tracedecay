@@ -20,7 +20,7 @@ import { roadPosition } from './threadTravel.ts';
 import { walkZone, type WalkPose } from './walkRoad.ts';
 import { avenueX } from './streetDistance.ts';
 import { laneBend, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
-import type { StreetKit } from './streetKit.ts';
+import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
@@ -29,7 +29,6 @@ import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
 import type { InteriorView } from './program.ts';
-import type { coastalMap } from './coastalMap.ts';
 import type { WorldRoute } from './worldmap.ts';
 
 // Standing room beside each doorway, independent of the traveller's sidestep.
@@ -155,12 +154,13 @@ function publicCoast(seed: number, singlePass: boolean) {
 export type PublicCoast = ReturnType<typeof publicCoast>;
 
 export function coastalScene(
-  surface: { map: ReturnType<typeof coastalMap>; renderer: T.WebGLRenderer; seed: number; kit: StreetKit; singlePass: boolean; readonly neutralFrame: boolean; coast?: PublicCoast | undefined },
+  surface: ReturnType<ReturnType<typeof mountWorld>['streets']>,
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
 ) {
   const { renderer, seed, kit, singlePass, map } = surface;
   const coast = surface.coast ?? publicCoast(seed, singlePass);
   const { scene, camera, light, haze, water, paving, flow } = coast;
+  surface.prepare(scene, camera);
   const town = group(scene);
   let frontage = group(town);
   let shop = district(frontage, front, seed);
@@ -468,8 +468,8 @@ export function coastalScene(
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
       coast.origin = roadPosition(pose, 'site' in road ? road.site : undefined);
-      // The previous departure already painted this canvas without scoped
-      // content. Keep it until the incoming street actually submits a frame.
+      // An untouched or already cleared canvas has no scoped pixels. A
+      // departure during startup must not force a synchronous first draw.
       if (surface.neutralFrame) return true;
       streets.update('site' in road ? [departingLane(road.site)] : [], []);
       scene.traverse(part => {

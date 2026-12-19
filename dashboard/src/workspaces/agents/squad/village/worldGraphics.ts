@@ -21,6 +21,16 @@ class DrawResources {
   private boundGeometries = 0;
   private boundMaterials = 0;
   private frame = 0;
+  private preparedScene?: number;
+  private linking?: () => boolean;
+  private fence: WebGLSync | null = null;
+  readonly gl: WebGL2RenderingContext;
+  readonly info: T.WebGLRenderer['info'];
+
+  constructor(private readonly renderer: T.WebGLRenderer) {
+    this.gl = renderer.getContext() as WebGL2RenderingContext;
+    this.info = renderer.info;
+  }
 
   private get(source: Resource): DrawCopy {
     const existing = this.resources.get(source);
@@ -81,11 +91,67 @@ class DrawResources {
     this.resources.delete(source);
   };
 
-  render(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.Camera) {
+  prepare(scene: T.Scene, camera: T.Camera) {
+    // A page crossing keeps its public scene. A thread crossing may reuse
+    // just the renderer, after disposing the previous scene's materials.
+    if (this.preparedScene === scene.id) return;
+    this.draw(scene, camera, true);
+    this.preparedScene = scene.id;
+    // compileAsync polls material properties from an uncancellable timer.
+    // A released street can dispose those materials between polls. Use the
+    // world's frame loop and only the programs that still own GL handles.
+    const { gl } = this;
+    const parallel = gl.getExtension('KHR_parallel_shader_compile');
+    if (!parallel) return;
+    const pending = this.info.programs?.slice() ?? [];
+    this.linking = () => {
+      while (pending.length) {
+        const { program } = pending[pending.length - 1]!;
+        if (program && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) return false;
+        pending.pop();
+      }
+      return true;
+    };
+  }
+
+  linked() {
+    if (this.linking && !this.linking()) return false;
+    this.linking = undefined;
+    return true;
+  }
+
+  // The fence belongs to the context, even when the canvas changes owners.
+  // A later submission covers all earlier commands, including a departure.
+  trackSubmission() {
+    if (this.fence) this.gl.deleteSync(this.fence);
+    this.fence = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    return !!this.fence;
+  }
+
+  get framePending() { return !!this.fence; }
+
+  frameComplete() {
+    if (!this.fence) return true;
+    const { gl } = this;
+    if (gl.clientWaitSync(this.fence, 0, 0) === gl.TIMEOUT_EXPIRED) return false;
+    gl.deleteSync(this.fence);
+    this.fence = null;
+    return true;
+  }
+
+  contextLost() {
+    this.preparedScene = undefined;
+    this.linking = undefined;
+    this.fence = null;
+  }
+
+  draw(scene: T.Scene, camera: T.Camera, compile = false) {
+    const { renderer } = this;
     this.frame++;
     try {
       scene.traverse(this.bind);
-      renderer.render(scene, camera);
+      if (compile) renderer.compile(scene, camera);
+      else renderer.render(scene, camera);
     } finally {
       for (let i = 0; i < this.boundGeometries; i++) {
         this.geometryOwners[i]!.geometry = this.geometries[i]!;
@@ -102,6 +168,7 @@ class DrawResources {
   }
 
   close() {
+    if (this.fence && this.info === this.renderer.info) this.gl.deleteSync(this.fence);
     for (const entry of this.resources.values()) entry.copy.dispose();
     this.resources.clear();
   }
@@ -109,13 +176,23 @@ class DrawResources {
 
 const copies = new WeakMap<T.WebGLRenderer, DrawResources>();
 
-export function renderWorld(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.Camera) {
+export function drawResources(renderer: T.WebGLRenderer) {
   let resources = copies.get(renderer);
+  // Three replaces its program registry when a parked context is restored.
+  if (resources && resources.info !== renderer.info) {
+    resources.contextLost();
+    resources.close();
+    resources = undefined;
+  }
   if (!resources) {
-    resources = new DrawResources();
+    resources = new DrawResources(renderer);
     copies.set(renderer, resources);
   }
-  resources.render(renderer, scene, camera);
+  return resources;
+}
+
+export function renderWorld(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.Camera) {
+  drawResources(renderer).draw(scene, camera);
 }
 
 export type WorldGraphics = {
