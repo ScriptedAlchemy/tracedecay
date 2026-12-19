@@ -21,6 +21,13 @@ const MAX_TEST_OCCURRENCE_PAIRS: u64 = 256 * 1024;
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
 
+pub(crate) fn is_declaration_kind(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "file" | "use" | "annotation_usage" | "include" | "decorator" | "export"
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
     Status,
@@ -411,10 +418,8 @@ impl GenerationIndex {
             let Some(anchor) = self.selectable(index) else {
                 continue;
             };
-            if matches!(
-                row.kind.as_str(),
-                "file" | "use" | "annotation_usage" | "include" | "decorator" | "export"
-            ) || focus.is_some_and(|file| file != anchor.file)
+            if !is_declaration_kind(&row.kind)
+                || focus.is_some_and(|file| file != anchor.file)
                 || query
                     .name
                     .as_ref()

@@ -14,6 +14,19 @@ const { CodeEngine, rankBatch } = require(resolve(addon));
 
 const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
 
+test('impact and project symbols exclude attributes while keeping same-named declarations', async t => {
+  const engine = new CodeEngine('fixture.attributes', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  await engine.index([{ path, source: '#[cfg(test)]\n#[test]\nfn check() {}\nfn test() {}\n' }]);
+  const file = await engine.impact(path);
+  const outline = await engine.selectProjectCodeV1('symbols', 10, 1, path);
+  assert.deepEqual(file.symbols.map(row => row.name).sort(), ['check', 'test']);
+  assert.deepEqual(outline.symbols.map(row => row.name).sort(), ['check', 'test']);
+  assert.equal((await engine.impact(path, 'cfg')).selection, 'symbol_not_found');
+  assert.equal((await engine.impact(path, 'test')).selection, 'symbol');
+});
+
 test('sealed impact follows a saved worktree edit while HEAD stays fixed', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tracedecay-engine-node-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
