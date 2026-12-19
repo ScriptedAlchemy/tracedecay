@@ -16,7 +16,9 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--stdin", action="store_true")
     parser.add_argument("--cpus", default="4")
-    parser.add_argument("--memory-mib", default="8192")
+    parser.add_argument("--memory-mib", default="16384")
+    parser.add_argument("--network", choices=("direct", "isolated"), default="direct")
+    parser.add_argument("--deadline", default="15m", help="allow time for first-use root staging")
     parser.add_argument("--platform", default="linux/arm64")
     parser.add_argument("--root", default=os.environ.get("TRACEDECAY_FABRIC_ROOT"))
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -28,7 +30,7 @@ def main():
         parser.error("provide a command, e.g. scripts/dev bazel test //scripts:fabric_check_test")
     if command[0] == "cargo":
         parser.error("use Bazel targets for Rust")
-    run = ["fabric", "run", "--project", str(ROOT), "--network", "isolated",
+    run = ["fabric", "run", "--project", str(ROOT), "--network", args.network,
            "--cpus", args.cpus, "--memory-mib", args.memory_mib, "--platform", args.platform]
     if args.on:
         run += ["--on", args.on]
@@ -36,14 +38,16 @@ def main():
         run.append("--distributed")
     else:
         run += ["--preset", "fleet"]
+    if not args.on and args.network == "direct":
+        run += ["--requires", "host=linux"]
     if args.dry_run:
         run.append("--dry-run")
     if args.stdin:
         run.append("--stdin")
     root = Path(args.root).expanduser() if args.root else Path.home() / ".local/share/tracedecay/dev.tar"
     if not root.is_file():
-        parser.error("set TRACEDECAY_FABRIC_ROOT to a prepared Linux root tar (docs/remote-execution.md)")
-    run += ["--root", str(root.resolve())]
+        parser.error("run scripts/prepare-fabric or set TRACEDECAY_FABRIC_ROOT (docs/remote-execution.md)")
+    run += ["--root", str(root.resolve()), "--deadline", args.deadline]
     if command[0] == "bazel":
         # A linked worktree's Git directory is outside the live export.
         def git(*argv):

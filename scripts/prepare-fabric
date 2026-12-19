@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Prepare the Linux ARM64 guest using the selected Docker context."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2"
+
+
+def prepare(output, targets):
+    recipe = (ROOT / "scripts/bazel/prepare-fabric.sh").read_text()
+    files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+        archive = Path(staging) / "dev.tar"
+        container = subprocess.check_output([
+            "docker", "create", "--platform", "linux/arm64", "-w", "/workspace",
+            BASE, "bash", "-ec", recipe, "prepare-fabric", *targets,
+        ], text=True).strip()
+        try:
+            with subprocess.Popen(["docker", "cp", "-", container + ":/workspace"],
+                                  stdin=subprocess.PIPE) as copy:
+                with copy.stdin, tarfile.open(fileobj=copy.stdin, mode="w|") as stream:
+                    for name in files.rstrip(b"\0").split(b"\0"):
+                        path = Path(os.fsdecode(name))
+                        stream.add(ROOT / path, arcname=path, recursive=False)
+            if copy.returncode:
+                raise subprocess.CalledProcessError(copy.returncode, copy.args)
+            subprocess.run(["docker", "start", "-a", container], check=True)
+            with archive.open("xb") as data:
+                subprocess.run(["docker", "export", container], stdout=data, check=True)
+        finally:
+            subprocess.run(["docker", "rm", "-f", container], check=True)
+        archive.chmod(0o600)
+        archive.replace(output)
+    print(f"Prepared {output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=os.environ.get("TRACEDECAY_FABRIC_ROOT",
+                        "~/.local/share/tracedecay/dev.tar"))
+    parser.add_argument("targets", nargs="*", help="additional Bazel targets to fetch")
+    args = parser.parse_args()
+    output = Path(args.root).expanduser().resolve()
+    if ROOT == output or ROOT in output.parents:
+        parser.error("keep the guest archive outside the live checkout")
+    prepare(output, args.targets)
+
+
+if __name__ == "__main__":
+    main()
