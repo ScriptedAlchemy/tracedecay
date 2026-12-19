@@ -23,7 +23,9 @@ py_test(
         "fabric_check_test.py",
     ],
     data = [
+        "bazel/prepare-fabric.sh",
         "dev",
+        "prepare-fabric",
         "remote-brain-retirement-check.py",
         "test-remote-brain-retirement-check.py",
     ],

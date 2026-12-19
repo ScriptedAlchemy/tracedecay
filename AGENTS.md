@@ -101,8 +101,12 @@ pedestrian routes, recorded execution and agent activity distinct.
   repository root. This applies to Rust, Bazel, tests, checks, scripts, code
   generation and dashboard work. Keep editing, Git operations, Fabric control,
   guest provisioning and host installation on the submitting machine.
-  Use `fabric status` and [prepare the guest](docs/remote-execution.md) first.
-  Each invocation selects an eligible enrolled provider. Run independent
+  Check `fabric status`. If the [guest image](docs/remote-execution.md) is
+  missing or its dependencies changed, run `scripts/prepare-fabric` on
+  the submitter with a trusted Docker context.
+  Guests have direct network access by default, including the internet and
+  reachable private networks. Pass `--network isolated` for offline checks.
+  Each guest requests 16 GiB by default. Let Fabric select machines that fit. Run independent
   checks concurrently when their writes cannot overlap. Use `scripts/dev
   --distributed COMMAND ...` for compatible independent child processes.
   Never silently fall back to host execution or replay an uncertain job.
@@ -122,7 +126,8 @@ pedestrian routes, recorded execution and agent activity distinct.
   guests. Do not nest a Fabric dispatcher inside a guest. Verify counts and
   receipts. A skipped suite or mismatched provider leaves the check incomplete.
 - pnpm (pinned by `packageManager`) manages JavaScript packages only. Run
-  `scripts/dev pnpm install` after cloning and after `pnpm-lock.yaml` changes. Bazel
+  `scripts/prepare-fabric` after `pnpm-lock.yaml` changes. The guest mounts
+  its Linux packages on each pnpm invocation. Bazel
   resolves Rust dependencies from the workspace manifests and `Cargo.lock`.
 - After changing Rust dependencies, run
   `scripts/dev bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.

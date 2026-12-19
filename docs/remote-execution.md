@@ -20,41 +20,66 @@ inside the checkout before exit. The guest gets the submitter's Git revision
 and dirty flag for Bazel stamping, without requiring access to the parent
 worktree. Avoid concurrent writes to the same files.
 
-Each command uses one eligible provider in the primary enrollment. Submit
-independent jobs concurrently to spread work. Use `--on NAME` before the
-command to pin one, or `--distributed` for a process tree compatible with
-Fabric Span. A single Rust compilation is not automatically partitioned.
-Override the defaults with `--cpus 8 --memory-mib 16384` as needed.
+Both `scripts/dev` and the Python check dispatcher request direct networking
+by default. The provider must advertise `direct network approved` in
+`fabric status` (start it with `--allow-guest-network`). A guest can fetch
+packages and reach the internet and private networks accessible from the
+provider. Host loopback stays private. Use `--network isolated` before the
+command to opt out. The first transfer and root build can take minutes.
+`scripts/dev` allows 15 minutes for admission, configurable with `--deadline`.
+Later jobs reuse the provider's cached root.
+
+Each guest requests 4 CPUs and 16 GiB by default. Change the size with
+`--cpus 8 --memory-mib 24576`. A VM keeps its requested size until exit.
+Fabric places the next job using the latest offers. Connected runs select
+Linux hosts in the primary enrollment. Use `--on NAME` to pin one host.
+
+Submit independent jobs concurrently to spread work. Use `--distributed`
+for a process tree compatible with Fabric Span. It needs at least two
+eligible providers. Each member must fit the entire request. A single
+Rust compilation stays on one guest. Use a Fabric version that supports
+`run --distributed --requires host=linux` for connected Span jobs.
 Use the job ID with `fabric inspect JOB --json` to check placement or
 diagnose failures. The launcher never reruns a failed command locally.
 
 ## Prepare a guest
 
-Set `TRACEDECAY_FABRIC_ROOT` to an absolute path outside the checkout, or
-install the uncompressed Linux ARM64 root tar at
-`~/.local/share/tracedecay/dev.tar`. For another architecture use a matching
-root and `--platform linux/amd64`. Fabric caches roots by digest. Prepare the
-root on a trusted connected Linux builder, for example with a disposable
-Debian container and a clean checkout mounted at `/workspace`:
+A prepared image is shared across worktrees on the submitting machine.
+Check for `~/.local/share/tracedecay/dev.tar` or set `TRACEDECAY_FABRIC_ROOT`
+to an existing uncompressed Linux ARM64 root tar outside the checkout.
+With an image in place, agents can go straight to `scripts/dev`.
 
-1. Install Bash, Git, Python 3, build-essential, unzip, zip, xz-utils, file,
-   pkg-config, libssl-dev, CA certificates, the Bazel binary in
-   `.bazelversion`, Node and the pnpm version in `package.json`. Install
-   executables inside the root filesystem. Docker export excludes mounts.
-2. From `/workspace`, fetch the actual targets, for example
-   `bazel --batch --output_user_root=/tmp/bazel fetch --repository_cache=/opt/bazel-repo-cache //scripts:fabric_check_test //crates/tracedecay-cli:tracedecay`.
-   Keep the resulting ignored `MODULE.bazel.lock` in the submitting checkout so Bazel can resolve registry hashes offline. Prepare the pnpm store with `pnpm fetch` for JavaScript work. Include
-   any other tools and offline dependencies your command needs.
-3. Export the stopped container with `docker export -o dev.tar CONTAINER`.
-   Keep credentials and machine-local configuration out of the image.
-   Refresh it when dependencies change. Guests run offline. A missing
-   dependency is a preparation failure and must be resolved on the builder.
+To create or refresh the image, select a trusted Docker context capable
+of running Linux ARM64 containers and run this on the submitter.
+
+```sh
+scripts/prepare-fabric
+scripts/dev bazel test //scripts:fabric_check_test //crates/tracedecay-framing:unit_test
+scripts/dev pnpm --dir dashboard run typecheck
+```
+
+The builder sends current contents of Git-tracked files to a disposable
+Debian container with network access. Use a trusted checkout. Stage any
+new build inputs first. The builder fetches Bazel dependencies for the
+CLI, framing tests and development checks, installs the locked pnpm
+workspace, and removes the source tree before exporting. To include more
+targets, pass them after the command, e.g. `scripts/prepare-fabric //scripts:gen_builds`.
+Use `--root /path/to/dev.tar` to choose another destination. The export
+replaces the selected file only after the container succeeds.
+
+Bazel seeds the ignored `MODULE.bazel.lock` on first
+use. The pnpm launcher mounts Linux dependencies over the checkout's
+`node_modules` directories for the guest session. It can create empty
+mount points in a fresh checkout. Rebuild after toolchain or lockfile
+changes to refresh the cache. Additional downloads in a guest last for
+that command. Update the download checksums
+in `scripts/bazel/prepare-fabric.sh` and `MODULE.bazel` alongside version pins.
 
 For the four self-contained Python suites, run `python3 scripts/fabric_check.py`
 directly on the submitter. It streams declared inputs to up to four ready
-Linux ARM64 providers, checks each receipt and prints counts and hashes.
-Use `--root /path/to/dev.tar` or the environment variable above to avoid
-Docker, or let Fabric export the pinned Python image. Repeat `--on NAME`
+Linux ARM64 providers with 16 GiB available per guest, checks each receipt and prints counts and hashes.
+It uses the same root selection and falls back to the pinned Python image
+when no prepared root is configured or installed. Repeat `--on NAME`
 to select specific workers.
 
 ## Existing private Bazel execution
