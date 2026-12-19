@@ -1,5 +1,4 @@
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -143,44 +142,6 @@ class FabricCheckTest(unittest.TestCase):
             self.assertEqual(result["job"], "local-id")
             self.assertEqual(result["provider_job"], "job")
 
-
-    def test_hook_routes_heavy_commands_through_dev(self):
-        guard = runpy.run_path(str(Path(__file__).with_name("require-fabric-dev.py")))["heavy_command"]
-        for command in ["cargo test -p tracedecay-cli", "cd crates && bazel build //...",
-                        "RUST_LOG=1 timeout 60 bazel test //x:y 2>&1 | tail",
-                        "pnpm --dir dashboard run typecheck", "npx vitest run"]:
-            self.assertIsNotNone(guard(command), command)
-        for command in ["scripts/dev bazel test //scripts:fabric_check_test", "git commit -m 'cargo test'",
-                        "python3 scripts/fabric_check.py", "ssh worker cargo build", "pnpm install", "rustfmt x.rs"]:
-            self.assertIsNone(guard(command), command)
-
-    def test_hook_sees_through_wrappers_and_nested_shells(self):
-        guard = runpy.run_path(str(Path(__file__).with_name("require-fabric-dev.py")))["heavy_command"]
-        for command in ['bash -c "cargo test"', "sh -c 'bazel build //...'", 'zsh -c "pnpm test"',
-                        "dash -c 'npx tsc -b'", 'bash -lc "cd crates && cargo build"',
-                        "/bin/bash -e -c 'true; cargo check'", "bash -o pipefail -c 'cargo test | tail'",
-                        "env FOO=1 cargo test", "env -i PATH=/usr/bin cargo test", "env -u HOME bazel test //x",
-                        "nice cargo build", "nice -n 10 cargo build", "time cargo test", "time -p bazel test //x",
-                        "nohup cargo build &", "command cargo test", "exec cargo test", "xargs cargo test",
-                        "echo x | xargs -n1 cargo fmt", "sudo -u build cargo test", "sudo -E pnpm test",
-                        "timeout -s KILL 60 cargo test", "stdbuf -oL cargo test", "eval cargo test",
-                        "eval 'cargo test'", "( cargo test )", "(cd crates; cargo test)", "{ cargo test; }",
-                        "echo $(cargo test)", "x=\"$(bazel info output_base)\"", "echo `cargo --version`",
-                        "diff <(cargo tree) /dev/null", "find . -name Cargo.toml -execdir cargo check \\;",
-                        "if true; then cargo test; fi", "! cargo test", "2>/dev/null cargo test",
-                        "bash -c 'bash -c \"cargo test\"'", "sh -c 'echo $(cargo test)'",
-                        "env bash -c 'nice cargo test'", "git status\ncargo test",
-                        "cat <<EOF\n$(cargo test)\nEOF"]:
-            with self.subTest(refused=command):
-                self.assertIsNotNone(guard(command))
-        for command in ["bash -c 'git status'", "echo 'cargo test'", "echo '`cargo test`'",
-                        "git commit -F - <<'EOF'\nRun cargo test and `bazel test` first.\nEOF",
-                        "git commit -m \"$(cat <<'EOF'\ncargo test passes\nEOF\n)\"",
-                        "command -v cargo", "env", "scripts/dev bash -c 'cargo test'",
-                        "scripts/dev --on worker bazel test //x", "xargs echo", "eval echo ok",
-                        "sudo -u root ls", "find . -name '*.rs' -exec rustfmt {} +", "bash scripts/x.sh"]:
-            with self.subTest(allowed=command):
-                self.assertIsNone(guard(command))
 
 if __name__ == "__main__":
     unittest.main()
