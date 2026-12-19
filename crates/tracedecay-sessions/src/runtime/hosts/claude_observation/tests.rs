@@ -281,6 +281,7 @@ async fn production_vertical_persists_only_sanitized_payload_and_searchable_v1_r
         Some(STRICT_JSONL_BATCH_BYTES),
         None,
         JsonlPrefixRecovery::rescan(),
+        &crate::observation::ObservationCancellation::default(),
     )
     .unwrap()
     .unwrap();
@@ -526,7 +527,7 @@ async fn bad_source_is_isolated_and_committed_projection_work_still_drains() {
         scope: &scope,
         cancellation: &cancellation,
     };
-    let seeded = process_source(&processing_context, &fixture.transcript, None)
+    let (seeded, _) = process_source(&processing_context, &fixture.transcript, None)
         .await
         .unwrap();
     assert_eq!(seeded.observations_committed, 1);
@@ -1172,5 +1173,181 @@ async fn stem_keyed_transcript_keeps_its_key_and_a_same_stem_newcomer_gets_a_pat
             .unwrap()
             .is_some(),
         "the same-stem copy owns a path-keyed cursor"
+    );
+}
+
+#[tokio::test]
+async fn adjacent_skips_commit_one_range_per_reason_and_resume_at_the_last_fingerprint() {
+    let fixture = Fixture::new("mixed-coverage");
+    fixture.write_record("between skips", "placeholder");
+    let record = fs::read_to_string(&fixture.transcript).unwrap();
+    let prefix = " \n\t\nbad\ninvalid\n";
+    let transcript = format!("{prefix}{record}{}", "bad\n".repeat(128));
+    fs::write(&fixture.transcript, &transcript).unwrap();
+    let source = fixture.source("mixed-coverage");
+    let first = fixture
+        .ingest(&source, None, ObservationCancellation::default())
+        .await
+        .unwrap();
+    assert_eq!(first.observations_committed, 1);
+    assert_eq!(first.cursor_advances, 3);
+    let covered = fixture.admission.non_durable_advances();
+    let ranges: Vec<_> = covered
+        .iter()
+        .map(|advance| {
+            (
+                advance.covered().start(),
+                advance.covered().end(),
+                advance.reason(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            (0, 4, ObservationCoverageReason::BlankFrame),
+            (
+                4,
+                prefix.len() as u64,
+                ObservationCoverageReason::MalformedFrame
+            ),
+            (
+                (prefix.len() + record.len()) as u64,
+                transcript.len() as u64,
+                ObservationCoverageReason::MalformedFrame
+            ),
+        ]
+    );
+    let scan =
+        scan_claude_source_frames(fixture.identity(), StoredCursor::default(), None).unwrap();
+    let end = scan
+        .skipped_frames
+        .iter()
+        .max_by_key(|frame| frame.end_offset)
+        .unwrap();
+    assert_eq!(
+        covered[2].next_cursor().resume_fingerprint(),
+        Some(end.resume_fingerprint)
+    );
+    fs::write(&fixture.transcript, format!("{transcript} \n")).unwrap();
+    let next = fixture
+        .ingest(&source, None, ObservationCancellation::default())
+        .await
+        .unwrap();
+    assert_eq!(next.source_bytes_scanned, 2);
+    assert_eq!(next.cursor_advances, 1);
+    assert_eq!(next.observation_duplicates, 0);
+}
+
+#[tokio::test]
+async fn settled_sources_skip_cursor_reads_until_the_file_or_scope_changes() {
+    use crate::runtime::hosts::codex::CodexDiscoveryHub;
+    use crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority;
+
+    install_test_shared_jsonl_preparation_authority();
+    let fixture = Fixture::new("settled");
+    fixture.write_record("settled once", "placeholder");
+    spin_until_jsonl_change_settled(&fixture.transcript);
+    let hub = CodexDiscoveryHub::default();
+    hub.register("reader", Some(&fixture.home));
+    let source = fixture.source("settled");
+    let pass = async |source: &ClaudeSource, cancellation: ObservationCancellation| {
+        ingest_source_with_sweep(
+            source,
+            &fixture.profile,
+            ObservationScopeV1::Profile,
+            &fixture.admission,
+            None,
+            cancellation,
+            &mut SourceSweep::new("claude", Some((&hub, "reader"))),
+        )
+        .await
+    };
+    assert_eq!(
+        pass(&source, ObservationCancellation::default())
+            .await
+            .unwrap()
+            .observations_committed,
+        1
+    );
+
+    let probe = ObservationCancellation::default();
+    fixture.admission.cancel_on_next_cursor_read(probe.clone());
+    let idle = pass(&source, probe.clone()).await.unwrap();
+    assert!(!probe.is_cancelled());
+    assert_eq!(idle.source_bytes_scanned, 0);
+    assert!(!idle.advanced_coverage());
+
+    let enrolled = ClaudeSource::with_home(&fixture.home).for_user_scope(
+        Some("settled".into()),
+        vec![fixture.temp.path().to_path_buf()],
+    );
+    let error = pass(&enrolled, probe.clone()).await.unwrap_err();
+    assert!(probe.is_cancelled() && error.is_typed_cancellation());
+
+    let mut data = fs::read(&fixture.transcript).unwrap();
+    data.extend_from_slice(b"oops\n");
+    fs::write(&fixture.transcript, data).unwrap();
+    spin_until_jsonl_change_settled(&fixture.transcript);
+    let append = pass(&source, ObservationCancellation::default())
+        .await
+        .unwrap();
+    assert_eq!(append.source_bytes_scanned, 5);
+    assert_eq!(append.cursor_advances, 1);
+    let probe = ObservationCancellation::default();
+    fixture.admission.cancel_on_next_cursor_read(probe.clone());
+    pass(&source, probe.clone()).await.unwrap();
+    assert!(
+        !probe.is_cancelled(),
+        "an append settles at the absolute EOF"
+    );
+}
+
+#[tokio::test]
+async fn live_hook_can_commit_the_first_part_of_a_scanned_skip_run() {
+    let fixture = Fixture::new("prefix-race");
+    let adapter = fixture.source("prefix-race");
+    fs::write(&fixture.transcript, "bad\nbad\nbad\n").unwrap();
+    let cancellation = ObservationCancellation::default();
+    let context = SourceProcessingContext {
+        admission: &fixture.admission,
+        source_adapter: &adapter,
+        project_root: &fixture.profile,
+        scope: &ObservationScopeV1::Profile,
+        cancellation: &cancellation,
+    };
+    let SourcePreparation::Ready(prepared) = prepare_source(&context, &fixture.transcript, None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a ready source");
+    };
+    let mut peer = None;
+    let mut stats = ClaudeObservationIngestStats::default();
+    apply_skipped_run(
+        &fixture.admission,
+        &prepared.capture_context,
+        &mut peer,
+        &prepared.skipped[..1],
+        &mut stats,
+    )
+    .await
+    .unwrap();
+    let mut stale = None;
+    apply_skipped_run(
+        &fixture.admission,
+        &prepared.capture_context,
+        &mut stale,
+        &prepared.skipped,
+        &mut stats,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stale.unwrap().byte_offset(), 12);
+    let advances = fixture.admission.non_durable_advances();
+    assert_eq!(advances.len(), 2);
+    assert_eq!(
+        advances[1].covered(),
+        ObservationSourceRangeV1::new(4, 12).unwrap()
     );
 }

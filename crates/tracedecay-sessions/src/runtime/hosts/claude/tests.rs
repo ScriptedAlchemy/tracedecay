@@ -570,6 +570,56 @@ fn claude_task_create_and_update_emit_workflow_lifecycle_facts() {
     assert!(rendered.contains("Gather simplify review scope"));
 }
 
+#[test]
+fn claude_checks_each_distinct_working_directory_once_per_scan() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+    fn identity(path: &Path) -> GitRepositoryIdentityOutcome {
+        if path.ends_with("other") {
+            LOOKUPS.fetch_add(1, Ordering::Relaxed);
+        }
+        GitRepositoryIdentityOutcome::NotRepository
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let other = temp.path().join("other");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let transcript = temp.path().join("mixed.jsonl");
+    let line = |cwd: &Path| {
+        format!(
+            "{}\n",
+            json!({
+                "type": "user", "sessionId": "mixed", "cwd": cwd,
+                "message": {"role": "user", "content": "hello"}
+            })
+        )
+    };
+    std::fs::write(&transcript, (line(&project) + &line(&other)).repeat(128)).unwrap();
+    let mut source = ClaudeSource::with_home(temp.path());
+    source.project_matchers = ProjectRootMatcherCache::with_identity_resolver(identity);
+
+    for attempt in 1..=2 {
+        let mut scan = scan_claude_source_frames(
+            identify(&transcript).unwrap(),
+            StoredCursor::default(),
+            None,
+        )
+        .unwrap();
+        let excluded = source.retain_scoped_frames(&mut scan, &project).unwrap();
+        assert_eq!(scan.frames.len(), 128);
+        assert_eq!(excluded.len(), 128);
+        assert!(
+            scan.frames
+                .iter()
+                .zip(&excluded)
+                .all(|(frame, skip)| frame.end_offset == skip.offset)
+        );
+        assert_eq!(LOOKUPS.load(Ordering::Relaxed), attempt);
+    }
+}
+
 static UNKNOWN_PATH_ATTEMPTS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -622,6 +672,7 @@ fn claude_unknown_membership_retries_without_advancing_cursor() {
             None,
             None,
             JsonlPrefixRecovery::rescan(),
+            &crate::observation::ObservationCancellation::default(),
         )
         .unwrap()
         .unwrap()

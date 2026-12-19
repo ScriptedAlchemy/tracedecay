@@ -5,6 +5,7 @@
 //! order. The projector is the only writer of V1 session and message rows.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -32,7 +33,7 @@ use crate::runtime::hosts::claude::{
     ClaudeSourceFrame, ClaudeSourceScanIdentity, identify_claude_source,
     is_claude_session_transcript, try_scan_claude_source_frames_with_resume,
 };
-use crate::runtime::ingest::quarantine::SourceSweep;
+use crate::runtime::ingest::quarantine::{FileSourceObservation, SourceClaim, SourceSweep};
 use crate::runtime::observation::jsonl_observation_admission::is_deterministic_content_refusal;
 use crate::runtime::shared::{StoredCursor, TranscriptIngestStats};
 use crate::runtime::snapshot_observation::host_admission_error;
@@ -260,32 +261,11 @@ struct NonDurableSegment {
     resume_fingerprint: u64,
 }
 
+// Index the two scan buffers in place. No per-record allocation or copy
+// of parsed payloads is needed to put byte coverage back in source order.
 enum ScannedSegment {
-    Frame(Box<ClaudeSourceFrame>),
-    Skipped(ClaudeSkippedFrame),
-}
-
-impl ScannedSegment {
-    fn start(&self) -> u64 {
-        match self {
-            Self::Frame(frame) => frame.offset,
-            Self::Skipped(frame) => frame.offset,
-        }
-    }
-
-    fn end(&self) -> u64 {
-        match self {
-            Self::Frame(frame) => frame.end_offset,
-            Self::Skipped(frame) => frame.end_offset,
-        }
-    }
-
-    fn resume_fingerprint(&self) -> u64 {
-        match self {
-            Self::Frame(frame) => frame.resume_fingerprint,
-            Self::Skipped(frame) => frame.resume_fingerprint,
-        }
-    }
+    Frames(Range<usize>),
+    Skipped(Range<usize>),
 }
 
 /// Converts a durable observation cursor into a provider scanner cursor.
@@ -561,6 +541,8 @@ async fn advance_non_durable_covered_range<A: HostAdmission + ?Sized>(
 struct PreparedSource {
     capture_context: FrameCaptureContext,
     observation_cursor: Option<ObservationSourceCursorV1>,
+    frames: Vec<ClaudeSourceFrame>,
+    skipped: Vec<ClaudeSkippedFrame>,
     segments: Vec<ScannedSegment>,
     stats: ClaudeObservationIngestStats,
 }
@@ -591,17 +573,69 @@ fn deferred_source_stats(source_bytes_scanned: u64) -> ClaudeObservationIngestSt
 }
 
 fn scanned_segments(
-    frames: Vec<ClaudeSourceFrame>,
-    skipped_frames: Vec<ClaudeSkippedFrame>,
+    frames: &[ClaudeSourceFrame],
+    skipped: &mut [ClaudeSkippedFrame],
+    coverage: ClaudeFrameCoverage,
 ) -> Result<Vec<ScannedSegment>, ClaudeObservationIngestError> {
-    let mut segments = Vec::with_capacity(frames.len() + skipped_frames.len());
-    segments.extend(frames.into_iter().map(Box::new).map(ScannedSegment::Frame));
-    segments.extend(skipped_frames.into_iter().map(ScannedSegment::Skipped));
-    segments.sort_by_key(ScannedSegment::start);
-    if segments
-        .windows(2)
-        .any(|pair| pair[0].end() != pair[1].start())
+    let (mut position, through) = match coverage {
+        ClaudeFrameCoverage::Complete {
+            start_offset,
+            end_offset,
+        } => (start_offset, end_offset),
+        ClaudeFrameCoverage::Deferred {
+            start_offset,
+            covered_through,
+            ..
+        } => (start_offset, covered_through),
+    };
+    // Whitespace, malformed records and scope exclusions arrive in separate
+    // passes. Only those small range descriptors can arrive out of order.
+    skipped.sort_unstable_by_key(|frame| frame.offset);
+    // A validated rewrite seeks past an unchanged prefix. Its advance still
+    // starts at zero in the new generation, before the first byte re-read.
+    if let Some(prefix) = skipped.first()
+        && prefix.reason == ClaudeSkippedFrameReason::RetainedPrefix
+        && prefix.offset == 0
+        && prefix.end_offset == position
     {
+        position = 0;
+    }
+    let mut segments = Vec::new();
+    let (mut retained, mut excluded) = (0, 0);
+    while retained < frames.len() || excluded < skipped.len() {
+        if let Some(frame) = frames
+            .get(retained)
+            .filter(|frame| frame.offset == position)
+        {
+            position = frame.end_offset;
+            match segments.last_mut() {
+                Some(ScannedSegment::Frames(range))
+                    if range.len() < CLAUDE_CAPTURE_WINDOW_FRAMES =>
+                {
+                    range.end += 1
+                }
+                _ => segments.push(ScannedSegment::Frames(retained..retained + 1)),
+            }
+            retained += 1;
+        } else if let Some(frame) = skipped
+            .get(excluded)
+            .filter(|frame| frame.offset == position)
+        {
+            position = frame.end_offset;
+            match segments.last_mut() {
+                Some(ScannedSegment::Skipped(range))
+                    if skipped[range.start].reason == frame.reason =>
+                {
+                    range.end += 1
+                }
+                _ => segments.push(ScannedSegment::Skipped(excluded..excluded + 1)),
+            }
+            excluded += 1;
+        } else {
+            return Err(ClaudeObservationIngestError::NonContiguousCoverage);
+        }
+    }
+    if position != through {
         return Err(ClaudeObservationIngestError::NonContiguousCoverage);
     }
     Ok(segments)
@@ -721,6 +755,7 @@ where
             run_blocking_transcript_section("claude", {
                 let identity = identity.clone();
                 let prefix_recovery = prefix_recovery.clone();
+                let cancellation = context.cancellation.clone();
                 move || {
                     try_scan_claude_source_frames_with_resume(
                         identity,
@@ -728,6 +763,7 @@ where
                         max_new_bytes,
                         resume_state,
                         prefix_recovery,
+                        &cancellation,
                     )
                 }
             })
@@ -820,44 +856,138 @@ where
         retention_class,
         cancellation: context.cancellation.clone(),
     };
-    let segments = scanned_segments(
-        std::mem::take(&mut scan.frames),
-        std::mem::take(&mut scan.skipped_frames),
-    )?;
+    let segments = scanned_segments(&scan.frames, &mut scan.skipped_frames, coverage)?;
     Ok(SourcePreparation::Ready(Box::new(PreparedSource {
         capture_context,
         observation_cursor,
+        frames: scan.frames,
+        skipped: scan.skipped_frames,
         segments,
         stats,
     })))
 }
 
-async fn apply_scanned_segment<A: HostAdmission + ?Sized>(
+/// Only scanner-classified skips may share an advance. Sanitizer receipts
+/// stay bound to the individual observation that produced them.
+async fn apply_skipped_run<A: HostAdmission + ?Sized>(
+    admission: &A,
+    context: &FrameCaptureContext,
+    cursor: &mut Option<ObservationSourceCursorV1>,
+    run: &[ClaudeSkippedFrame],
+    stats: &mut ClaudeObservationIngestStats,
+) -> Result<(), ClaudeObservationIngestError> {
+    let (Some(first), Some(last)) = (run.first(), run.last()) else {
+        return Err(ClaudeObservationIngestError::InvalidFrameState);
+    };
+    let reason = match first.reason {
+        ClaudeSkippedFrameReason::Whitespace => ObservationCoverageReason::BlankFrame,
+        ClaudeSkippedFrameReason::OutOfScope => ObservationCoverageReason::OutOfScope,
+        ClaudeSkippedFrameReason::RetainedPrefix => ObservationCoverageReason::RetainedPrefix,
+        ClaudeSkippedFrameReason::Malformed => ObservationCoverageReason::MalformedFrame,
+        ClaudeSkippedFrameReason::Oversized => ObservationCoverageReason::OversizedFrame,
+    };
+    let mut start = first.offset;
+    loop {
+        if context.cancellation.is_cancelled() {
+            return Err(ObservationApplicationError::Cancelled.into());
+        }
+        let result = advance_non_durable_covered_range(
+            admission,
+            context,
+            cursor,
+            NonDurableSegment {
+                covered: ObservationSourceRangeV1::new(start, last.end_offset)?,
+                reason,
+                sanitization_receipt: None,
+                resume_fingerprint: last.resume_fingerprint,
+            },
+            stats,
+        )
+        .await;
+        let Err(error) = result else { return Ok(()) };
+        // A live hook may have won the CAS for a prefix. Resume only at
+        // an observed boundary in this exact file and generation.
+        if run.len() == 1 || context.cancellation.is_cancelled() {
+            return Err(error);
+        }
+        let Ok(Some(actual)) = admission
+            .get_source_cursor(&context.source, &context.scope)
+            .await
+        else {
+            return Err(error);
+        };
+        let offset = actual.byte_offset();
+        if actual.generation() != context.generation
+            || actual.file_identity() != Some(context.file_identity)
+            || offset <= start
+            || offset > last.end_offset
+            || !run
+                .binary_search_by_key(&offset, |frame| frame.end_offset)
+                .is_ok_and(|i| actual.resume_fingerprint() == Some(run[i].resume_fingerprint))
+        {
+            return Err(error);
+        }
+        *cursor = Some(actual);
+        if offset == last.end_offset {
+            stats.cursor_duplicates = stats.cursor_duplicates.saturating_add(1);
+            return Ok(());
+        }
+        start = offset;
+    }
+}
+
+async fn apply_scalar_frame<A: HostAdmission + ?Sized>(
     admission: &A,
     capture_context: &FrameCaptureContext,
     observation_cursor: &mut Option<ObservationSourceCursorV1>,
-    segment: ScannedSegment,
+    frame: &mut ClaudeSourceFrame,
     stats: &mut ClaudeObservationIngestStats,
-) -> Result<bool, ClaudeObservationIngestError> {
-    let resume_fingerprint = segment.resume_fingerprint();
-    match segment {
-        ScannedSegment::Skipped(skipped) => {
-            let covered = ObservationSourceRangeV1::new(skipped.offset, skipped.end_offset)?;
-            let reason = match skipped.reason {
-                ClaudeSkippedFrameReason::Whitespace => ObservationCoverageReason::BlankFrame,
-                ClaudeSkippedFrameReason::OutOfScope => ObservationCoverageReason::OutOfScope,
-                ClaudeSkippedFrameReason::RetainedPrefix => {
-                    ObservationCoverageReason::RetainedPrefix
-                }
-                ClaudeSkippedFrameReason::Malformed => ObservationCoverageReason::MalformedFrame,
-                ClaudeSkippedFrameReason::Oversized => ObservationCoverageReason::OversizedFrame,
-            };
+) -> Result<(), ClaudeObservationIngestError> {
+    let resume_fingerprint = frame.resume_fingerprint;
+    let expected = expected_cursor_for_frame(
+        observation_cursor.as_ref(),
+        &capture_context.source,
+        &capture_context.scope,
+        capture_context.generation,
+        frame.offset,
+    )?;
+    let range = ObservationSourceRangeV1::new(frame.offset, frame.end_offset)?;
+    match capture_frame(admission, frame, expected, capture_context).await? {
+        FrameCaptureOutcome::Persisted(captured) => {
+            *observation_cursor = Some(cursor_after_receipt(
+                observation_cursor.take(),
+                &captured.committed_cursor,
+            ));
+            if captured.exact_duplicate {
+                stats.observation_duplicates = stats.observation_duplicates.saturating_add(1);
+            } else {
+                stats.observations_committed = stats.observations_committed.saturating_add(1);
+            }
+        }
+        FrameCaptureOutcome::Rejected(receipt) => {
+            stats.records_rejected = stats.records_rejected.saturating_add(1);
             advance_non_durable_covered_range(
                 admission,
                 capture_context,
                 observation_cursor,
                 NonDurableSegment {
-                    covered,
+                    covered: range,
+                    reason: ObservationCoverageReason::SanitizerRejected,
+                    sanitization_receipt: Some(receipt),
+                    resume_fingerprint,
+                },
+                stats,
+            )
+            .await?;
+        }
+        FrameCaptureOutcome::Refused(reason) => {
+            stats.records_rejected = stats.records_rejected.saturating_add(1);
+            advance_non_durable_covered_range(
+                admission,
+                capture_context,
+                observation_cursor,
+                NonDurableSegment {
+                    covered: range,
                     reason,
                     sanitization_receipt: None,
                     resume_fingerprint,
@@ -866,118 +996,24 @@ async fn apply_scanned_segment<A: HostAdmission + ?Sized>(
             )
             .await?;
         }
-        ScannedSegment::Frame(mut frame) => {
-            let expected = expected_cursor_for_frame(
-                observation_cursor.as_ref(),
-                &capture_context.source,
-                &capture_context.scope,
-                capture_context.generation,
-                frame.offset,
-            )?;
-            let range = ObservationSourceRangeV1::new(frame.offset, frame.end_offset)?;
-            match capture_frame(admission, &mut frame, expected, capture_context).await? {
-                FrameCaptureOutcome::Persisted(captured) => {
-                    *observation_cursor = Some(cursor_after_receipt(
-                        observation_cursor.take(),
-                        &captured.committed_cursor,
-                    ));
-                    if captured.exact_duplicate {
-                        stats.observation_duplicates =
-                            stats.observation_duplicates.saturating_add(1);
-                    } else {
-                        stats.observations_committed =
-                            stats.observations_committed.saturating_add(1);
-                    }
-                }
-                FrameCaptureOutcome::Rejected(receipt) => {
-                    stats.records_rejected = stats.records_rejected.saturating_add(1);
-                    advance_non_durable_covered_range(
-                        admission,
-                        capture_context,
-                        observation_cursor,
-                        NonDurableSegment {
-                            covered: range,
-                            reason: ObservationCoverageReason::SanitizerRejected,
-                            sanitization_receipt: Some(receipt),
-                            resume_fingerprint,
-                        },
-                        stats,
-                    )
-                    .await?;
-                }
-                FrameCaptureOutcome::Refused(reason) => {
-                    stats.records_rejected = stats.records_rejected.saturating_add(1);
-                    advance_non_durable_covered_range(
-                        admission,
-                        capture_context,
-                        observation_cursor,
-                        NonDurableSegment {
-                            covered: range,
-                            reason,
-                            sanitization_receipt: None,
-                            resume_fingerprint,
-                        },
-                        stats,
-                    )
-                    .await?;
-                }
-                FrameCaptureOutcome::Quarantined(receipt) => {
-                    stats.records_quarantined = stats.records_quarantined.saturating_add(1);
-                    advance_non_durable_covered_range(
-                        admission,
-                        capture_context,
-                        observation_cursor,
-                        NonDurableSegment {
-                            covered: range,
-                            reason: ObservationCoverageReason::SanitizerQuarantined,
-                            sanitization_receipt: Some(receipt),
-                            resume_fingerprint,
-                        },
-                        stats,
-                    )
-                    .await?;
-                }
-            }
-        }
-    }
-    Ok(true)
-}
-
-async fn apply_prepared_source<A: HostAdmission + ?Sized>(
-    prepared: PreparedSource,
-    admission: &A,
-    cancellation: &ObservationCancellation,
-) -> Result<ClaudeObservationIngestStats, ClaudeObservationIngestError> {
-    let PreparedSource {
-        capture_context,
-        mut observation_cursor,
-        segments,
-        mut stats,
-    } = prepared;
-    for segment in segments {
-        if cancellation.is_cancelled() {
-            return Err(terminal_error_after_progress(
+        FrameCaptureOutcome::Quarantined(receipt) => {
+            stats.records_quarantined = stats.records_quarantined.saturating_add(1);
+            advance_non_durable_covered_range(
+                admission,
+                capture_context,
+                observation_cursor,
+                NonDurableSegment {
+                    covered: range,
+                    reason: ObservationCoverageReason::SanitizerQuarantined,
+                    sanitization_receipt: Some(receipt),
+                    resume_fingerprint,
+                },
                 stats,
-                ObservationApplicationError::Cancelled.into(),
-            ));
-        }
-        let applied = match apply_scanned_segment(
-            admission,
-            &capture_context,
-            &mut observation_cursor,
-            segment,
-            &mut stats,
-        )
-        .await
-        {
-            Ok(applied) => applied,
-            Err(error) => return Err(terminal_error_after_progress(stats, error)),
-        };
-        if !applied {
-            break;
+            )
+            .await?;
         }
     }
-    Ok(stats)
+    Ok(())
 }
 
 /// Why a windowed capture pass could not finish its source.
@@ -996,10 +1032,9 @@ async fn capture_frame_window<A: HostAdmission + ?Sized>(
     admission: &A,
     context: &FrameCaptureContext,
     observation_cursor: &mut Option<ObservationSourceCursorV1>,
-    window: &mut Vec<ClaudeSourceFrame>,
+    frames: &mut [ClaudeSourceFrame],
     stats: &mut ClaudeObservationIngestStats,
 ) -> Result<(), ClaudeWindowedCaptureFailure> {
-    let frames = std::mem::take(window);
     if frames.is_empty() {
         return Ok(());
     }
@@ -1012,7 +1047,7 @@ async fn capture_frame_window<A: HostAdmission + ?Sized>(
         frames[0].offset,
     )
     .map_err(|error| ClaudeWindowedCaptureFailure::Error(error.into()))?;
-    for mut frame in frames {
+    for frame in frames {
         let next_expected = cursor_at(
             &context.source,
             &context.scope,
@@ -1022,7 +1057,7 @@ async fn capture_frame_window<A: HostAdmission + ?Sized>(
         )
         .map_err(|error| ClaudeWindowedCaptureFailure::Error(error.into()))?;
         requests.push(
-            build_claude_capture_request(&mut frame, batch_expected, context)
+            build_claude_capture_request(frame, batch_expected, context)
                 .map_err(ClaudeWindowedCaptureFailure::Error)?,
         );
         batch_expected = Some(next_expected);
@@ -1094,147 +1129,115 @@ async fn capture_frame_window<A: HostAdmission + ?Sized>(
     }
 }
 
-/// Windowed variant of [`apply_prepared_source`]: consecutive in-scope frames
-/// flow through batched admission windows; skipped segments flush the pending
-/// window first so cursor coverage stays contiguous and ordered.
-async fn apply_prepared_source_windowed<A: HostAdmission + ?Sized>(
-    prepared: PreparedSource,
+#[derive(Clone, Copy)]
+enum CaptureMode {
+    Batched,
+    Scalar,
+}
+
+async fn apply_prepared_source<A: HostAdmission + ?Sized>(
+    prepared: &mut PreparedSource,
     admission: &A,
-    cancellation: &ObservationCancellation,
-) -> Result<ClaudeObservationIngestStats, ClaudeWindowedCaptureFailure> {
+    mode: CaptureMode,
+) -> Result<(), ClaudeWindowedCaptureFailure> {
     let PreparedSource {
         capture_context,
-        mut observation_cursor,
+        observation_cursor,
+        frames,
+        skipped,
         segments,
-        mut stats,
+        stats,
     } = prepared;
-    let mut window: Vec<ClaudeSourceFrame> = Vec::new();
-    let fail = |stats: ClaudeObservationIngestStats, error: ClaudeObservationIngestError| {
-        ClaudeWindowedCaptureFailure::Error(terminal_error_after_progress(stats, error))
-    };
+    let fail = ClaudeWindowedCaptureFailure::Error;
     for segment in segments {
-        if cancellation.is_cancelled() {
-            return Err(fail(stats, ObservationApplicationError::Cancelled.into()));
+        if capture_context.cancellation.is_cancelled() {
+            return Err(fail(ObservationApplicationError::Cancelled.into()));
         }
         match segment {
-            ScannedSegment::Frame(frame) => {
-                window.push(*frame);
-                if window.len() >= CLAUDE_CAPTURE_WINDOW_FRAMES {
-                    capture_frame_window(
-                        admission,
-                        &capture_context,
-                        &mut observation_cursor,
-                        &mut window,
-                        &mut stats,
-                    )
-                    .await
-                    .map_err(|failure| match failure {
-                        ClaudeWindowedCaptureFailure::Error(error) => {
-                            fail(std::mem::take(&mut stats), error)
-                        }
-                        replay => replay,
-                    })?;
-                }
+            ScannedSegment::Skipped(range) => {
+                apply_skipped_run(
+                    admission,
+                    capture_context,
+                    observation_cursor,
+                    &skipped[range.clone()],
+                    stats,
+                )
+                .await
+                .map_err(fail)?;
             }
-            skipped @ ScannedSegment::Skipped(_) => {
-                // Frames preceding this range must commit before its cursor
-                // advance, or coverage would leapfrog unpersisted records.
-                capture_frame_window(
-                    admission,
-                    &capture_context,
-                    &mut observation_cursor,
-                    &mut window,
-                    &mut stats,
-                )
-                .await
-                .map_err(|failure| match failure {
-                    ClaudeWindowedCaptureFailure::Error(error) => {
-                        fail(std::mem::take(&mut stats), error)
+            ScannedSegment::Frames(range) => {
+                let batch = &mut frames[range.clone()];
+                match mode {
+                    CaptureMode::Batched => {
+                        capture_frame_window(
+                            admission,
+                            capture_context,
+                            observation_cursor,
+                            batch,
+                            stats,
+                        )
+                        .await?;
                     }
-                    replay => replay,
-                })?;
-                let applied = apply_scanned_segment(
-                    admission,
-                    &capture_context,
-                    &mut observation_cursor,
-                    skipped,
-                    &mut stats,
-                )
-                .await
-                .map_err(|error| fail(std::mem::take(&mut stats), error))?;
-                if !applied {
-                    return Ok(stats);
+                    CaptureMode::Scalar => {
+                        for frame in batch {
+                            if capture_context.cancellation.is_cancelled() {
+                                return Err(fail(ObservationApplicationError::Cancelled.into()));
+                            }
+                            apply_scalar_frame(
+                                admission,
+                                capture_context,
+                                observation_cursor,
+                                frame,
+                                stats,
+                            )
+                            .await
+                            .map_err(fail)?;
+                        }
+                    }
                 }
             }
         }
     }
-    capture_frame_window(
-        admission,
-        &capture_context,
-        &mut observation_cursor,
-        &mut window,
-        &mut stats,
-    )
-    .await
-    .map_err(|failure| match failure {
-        ClaudeWindowedCaptureFailure::Error(error) => fail(std::mem::take(&mut stats), error),
-        replay => replay,
-    })?;
-    Ok(stats)
+    Ok(())
 }
 
-async fn process_source<A>(
+/// Re-read only after a refused batch consumed its parsed records. The
+/// durable cursor decides where replay starts, even after a concurrent hook.
+async fn process_source<A: HostAdmission + ?Sized>(
     context: &SourceProcessingContext<'_, A>,
     path: &Path,
     max_new_bytes: Option<u64>,
-) -> Result<ClaudeObservationIngestStats, ClaudeObservationIngestError>
-where
-    A: HostAdmission + ?Sized,
-{
-    let prepared = match prepare_source(context, path, max_new_bytes).await? {
-        SourcePreparation::Finished(stats) => return Ok(stats),
-        SourcePreparation::Ready(prepared) => prepared,
-    };
-    let source = prepared.capture_context.source.clone();
-    let generation = prepared.capture_context.generation;
-    let stats =
-        match apply_prepared_source_windowed(*prepared, context.admission, context.cancellation)
-            .await
-        {
-            Ok(stats) => stats,
-            Err(ClaudeWindowedCaptureFailure::Error(error)) => return Err(error),
-            Err(ClaudeWindowedCaptureFailure::ScalarReplay(committed)) => {
-                // Nothing from the refused window committed, so a fresh
-                // scan from the durable cursor reproduces exactly the
-                // uncaptured tail; per-frame capture then lands typed
-                // rejected/quarantined coverage for the offending record.
-                let replay = match prepare_source(context, path, max_new_bytes).await {
-                    Ok(SourcePreparation::Finished(stats)) => stats,
-                    Ok(SourcePreparation::Ready(prepared)) => {
-                        match apply_prepared_source(
-                            *prepared,
-                            context.admission,
-                            context.cancellation,
-                        )
-                        .await
-                        {
-                            Ok(stats) => stats,
-                            Err(error) => {
-                                return Err(merge_committed_into_error(*committed, error));
-                            }
-                        }
-                    }
-                    Err(error) => return Err(merge_committed_into_error(*committed, error)),
-                };
-                (*committed).merge(replay)
-            }
+) -> Result<(ClaudeObservationIngestStats, Option<u64>), ClaudeObservationIngestError> {
+    let mut mode = CaptureMode::Batched;
+    let mut prior = ClaudeObservationIngestStats::default();
+    loop {
+        let mut prepared = match prepare_source(context, path, max_new_bytes).await {
+            Ok(SourcePreparation::Finished(stats)) => return Ok((prior.merge(stats), None)),
+            Ok(SourcePreparation::Ready(prepared)) => prepared,
+            Err(error) => return Err(merge_committed_into_error(prior, error)),
         };
-    // A deferred pass has not yet read the new generation to the end, so a
-    // record it has not offered again may still follow.
-    if stats.deferred_sources == 0 {
+        match apply_prepared_source(&mut prepared, context.admission, mode).await {
+            Err(ClaudeWindowedCaptureFailure::ScalarReplay(committed)) => {
+                prior = *committed;
+                mode = CaptureMode::Scalar;
+                continue;
+            }
+            Err(ClaudeWindowedCaptureFailure::Error(error)) => {
+                return Err(terminal_error_after_progress(
+                    prior.merge(prepared.stats),
+                    error,
+                ));
+            }
+            Ok(()) => {}
+        }
+        let capture = &prepared.capture_context;
+        let stats = prior.merge(prepared.stats);
+        if stats.deferred_sources != 0 {
+            return Ok((stats, None));
+        }
         context
             .admission
-            .complete_source_rewrite(&source, context.scope, generation)
+            .complete_source_rewrite(&capture.source, context.scope, capture.generation)
             .await
             .map_err(|outcome| {
                 merge_committed_into_error(
@@ -1242,8 +1245,13 @@ where
                     host_admission_error("claude", outcome).into(),
                 )
             })?;
+        let position = prepared
+            .observation_cursor
+            .as_ref()
+            .filter(|cursor| cursor.generation() == capture.generation)
+            .map(ObservationSourceCursorV1::byte_offset);
+        return Ok((stats, position));
     }
-    Ok(stats)
 }
 
 /// Folds windowed-phase committed stats into a replay failure so terminal
@@ -1481,15 +1489,47 @@ where
     let mut remaining_bytes = max_new_bytes.unwrap_or(CLAUDE_RECOVERY_MAX_NEW_BYTES);
     let mut attempted_sources = 0usize;
     let mut source_failures = None;
-    for path in paths {
+    // Stat the bounded discovery window in one blocking dispatch. A warm
+    // source needs neither a cursor lookup nor an open of its transcript.
+    let ledger = sweep.ledger();
+    let scope_witness = source.scope_witness(project_root);
+    let candidates = run_blocking_transcript_section("claude", move || {
+        paths
+            .into_iter()
+            .map(|path| {
+                let dependencies = ClaudeSource::source_dependencies(&path);
+                let observation = SourceClaim::observe_scoped_file_blocking(
+                    ledger.as_ref(),
+                    &path,
+                    Some(scope_witness),
+                    dependencies
+                        .as_ref()
+                        .map_or(&[][..], |paths| paths.as_slice()),
+                );
+                (path, observation)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    for (path, observation) in candidates {
+        if cancellation.is_cancelled() {
+            return Err(terminal_error_after_progress(
+                stats,
+                ObservationApplicationError::Cancelled.into(),
+            ));
+        }
         if remaining_bytes == 0 {
             stats.deferred_sources = stats.deferred_sources.saturating_add(1);
             continue;
         }
         attempted_sources = attempted_sources.saturating_add(1);
-        let claim = match sweep.observe_file(&path).await {
-            Ok(Some(claim)) => claim,
-            Ok(None) => continue,
+        let claim = match observation {
+            Ok(FileSourceObservation::Read(claim)) => claim,
+            Ok(FileSourceObservation::Skipped) => continue,
+            Ok(FileSourceObservation::Quarantined) => {
+                stats.deferred_sources = stats.deferred_sources.saturating_add(1);
+                continue;
+            }
             Err(error) => {
                 note_source_failure(&mut source_failures, &path, &error.into());
                 continue;
@@ -1497,18 +1537,27 @@ where
         };
         let source_budget = remaining_bytes.min(STRICT_JSONL_BATCH_BYTES);
         remaining_bytes = remaining_bytes.saturating_sub(source_budget);
-        let outcome = match process_source(&processing_context, &path, Some(source_budget)).await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                if let Some(progress) = error.accumulated_stats() {
-                    stats = stats.merge(progress.clone());
+        let (outcome, covered_through) =
+            match process_source(&processing_context, &path, Some(source_budget)).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    if let Some(progress) = error.accumulated_stats() {
+                        stats = stats.merge(progress.clone());
+                    }
+                    if error.is_typed_cancellation() {
+                        return Err(terminal_error_after_progress(
+                            stats,
+                            ObservationApplicationError::Cancelled.into(),
+                        ));
+                    }
+                    if let Err(error) = sweep.refused(claim, error) {
+                        note_source_failure(&mut source_failures, &path, &error);
+                    } else {
+                        stats.deferred_sources = stats.deferred_sources.saturating_add(1);
+                    }
+                    continue;
                 }
-                if let Err(error) = sweep.refused(claim, error) {
-                    note_source_failure(&mut source_failures, &path, &error);
-                }
-                continue;
-            }
-        };
+            };
         if outcome.source_bytes_scanned <= source_budget {
             remaining_bytes =
                 remaining_bytes.saturating_add(source_budget - outcome.source_bytes_scanned);
@@ -1517,6 +1566,11 @@ where
                 remaining_bytes.saturating_sub(outcome.source_bytes_scanned - source_budget);
         }
         stats = stats.merge(outcome);
+        if let Some(position) = covered_through
+            && let Err(error) = claim.admitted(false, position)
+        {
+            return Err(terminal_error_after_progress(stats, error.into()));
+        }
     }
     if (rotating || deferred > 0 || attempted_sources < scheduled_source_count)
         && let Err(error) = advance_source_frontier(admission, &scope, attempted_sources).await
