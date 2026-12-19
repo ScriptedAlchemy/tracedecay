@@ -1450,6 +1450,17 @@ test('conflicting headers for a delegate in one revision fail as stale', async (
   }
 });
 
+test('a delegate body that disagrees with its header is withheld', async () => {
+  const subagent = [subagentRecord(0, 'running', null)];
+  const source = sourceFor('lead', { thread: [appThread('lead')], subagent }, false, false, {
+    replaceRecord: (kind, record) => kind === 'subagent'
+      ? { ...record, title: record.title + ' updated' } : record,
+  });
+  const summary = await Effect.runPromise(readThread(source, 'lead'));
+  assert.equal(summary.actors.length, 1);
+  assert.match(summary.gaps.join(' '), /source identity/);
+});
+
 test('delegate records are read again for a new revision', async () => {
   const reads = [];
   const subagent = Array.from({ length: 201 }, (_, i) =>

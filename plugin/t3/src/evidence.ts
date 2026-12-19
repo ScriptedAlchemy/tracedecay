@@ -196,6 +196,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   };
   const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
     kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
+    expectedCharacters?: number,
   ) {
     let offset: number | null = 0;
     let json = '';
@@ -206,6 +207,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         kind, id, revision, offset, limit,
       });
       if (chunk.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      if (offset === 0 && expectedCharacters !== undefined && chunk.characters !== expectedCharacters) {
+        gaps.add(`Some ${kind} records did not match their source identity.`);
+        return null;
+      }
       characters ??= chunk.characters;
       if (chunk.characters !== characters) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (offset === 0 && select && !select(chunk)) return null;
@@ -256,7 +261,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
           gaps.add('An oversized source record was omitted.');
           continue;
         }
-        const json = yield* jsonFor(kind, item.id, kind === 'turn-item' ? requestItemType : undefined);
+        const json = yield* jsonFor(kind, item.id, kind === 'turn-item' ? requestItemType : undefined,
+          kind === 'subagent' ? item.characters : undefined);
         if (json === null) continue;
         const record = yield* decode(json);
         if (record.id !== item.id || ('threadId' in record && record.threadId !== threadId) ||
