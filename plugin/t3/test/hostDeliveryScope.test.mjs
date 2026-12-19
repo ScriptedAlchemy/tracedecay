@@ -12,15 +12,13 @@ import { squadForProject } from '../src/projection.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { featurePlugin } from '../src/server.ts';
 import { note, recoveryHost, turnInput } from './deliveryRecoveryFixture.mjs';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
 
 test('the host removes off-page senders after an offline project move and restarts stale squad pages',
   { skip: !process.env.T3_ROOT, timeout: 30000 }, async t => {
     const projectId = 'receipt-project';
     const release = traceDecayRelease('https://fixture.invalid/mf-manifest.json', '/fixture/mf-manifest.json');
-    const host = await fixtureHost(t, projectId, { ...release, projectWorkers: [{ ...release.projectWorkers[0], resources: [] }] });
-    const { ArtifactStore } = await serverImports().load('plugins/ArtifactStore');
-    const artifacts = Layer.mock(ArtifactStore)({ nodeEntry: () => Effect.succeed(release.artifacts.node.entry) });
+    const host = await currentFixtureHost(t, projectId);
     const sender = host.threadCreated({ projectId, threadId: 'z-sender' });
     const recipient = host.threadCreated({ projectId, threadId: 'a-recipient' });
     const second = host.threadCreated({ projectId, threadId: 'b-recipient' });
@@ -58,15 +56,15 @@ test('the host removes off-page senders after an offline project move and restar
           awaitChange: cursor => Deferred.succeed(ready, undefined).pipe(Effect.andThen(evidence.awaitChange(cursor))),
         })));
       });
-      const selected = host.Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
+      const selected = host.Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
         async () => ({ featurePlugin: { ...featurePlugin, projectWorkers: [{ ...worker, run }] } }))
-        .pipe(Layer.provideMerge(host.infrastructure), Layer.provide(artifacts));
+        .pipe(Layer.provideMerge(host.infrastructure));
       return host.run(Effect.gen(function* () {
         const runtime = yield* host.Runtime.FeatureRuntime;
         assert.equal(runtime.catalog[0].available, true);
         yield* Deferred.await(ready).pipe(Effect.timeout('10 seconds'));
         return yield* host.readRoster(firstPage);
-      }), host.Domain.layer.pipe(Layer.provideMerge(selected)));
+      }), selected);
     }
 
     const before = await restart();
@@ -109,24 +107,26 @@ test('a restored fork needs its own human recall request even when the parent te
       forkedFrom: { type: 'run', threadId: host.scope.threadId, runId: original.turn.runId },
     });
     const inherited = { ...original, turn: { ...original.turn, threadId: forkId } };
-    const local = { ...turnInput('local'), turn: { ...turnInput('local').turn, threadId: forkId } };
+    const local = turnInput('local', forkId);
     const sent = [];
     const send = context => Effect.sync(() => sent.push(context));
     await host.run(Effect.gen(function* () {
       yield* host.seed;
-      yield* host.write([fork, host.message(original.turn)]);
+      yield* host.start(original.turn);
+      yield* host.write([fork]);
       yield* (yield* host.ContextCoordinator).deliver(original, send, () => 'uncertain');
     }));
     await host.run(Effect.gen(function* () {
       yield* host.write([{ ...fork, id: 'restore-fork', type: 'thread.unarchived',
         payload: { ...fork.payload, archivedAt: null } }]);
       const coordinator = yield* host.ContextCoordinator;
-      yield* coordinator.deliver(inherited, send, () => 'uncertain');
-      yield* host.write([host.message(local.turn)]);
+      const denied = yield* coordinator.deliver(inherited, send, () => 'uncertain').pipe(Effect.flip);
+      assert.equal(denied.reason, 'invalid-query');
+      yield* host.start(local.turn);
       yield* coordinator.deliver(local, send, () => 'uncertain');
     }));
     assert.deepEqual(sent.map(context => context && JSON.parse(context.split('\n').at(-1)).note),
-      [note, '', note]);
+      [note, note]);
   });
 
 test('a canonical scope change during collection keeps withdrawn recall off the provider prompt',
@@ -149,15 +149,50 @@ test('a canonical scope change during collection keeps withdrawn recall off the 
     const send = context => Effect.sync(() => sent.push(context));
     await host.run(Effect.gen(function* () {
       yield* host.seed;
-      yield* host.write([host.message(changed.turn)]);
+      yield* host.start(changed.turn);
       const coordinator = yield* host.ContextCoordinator;
       const delivery = yield* coordinator.deliver(changed, send, () => 'uncertain').pipe(Effect.forkChild);
       yield* Deferred.await(collected).pipe(Effect.timeout('5 seconds'));
       yield* host.write([archived]);
+      assert.equal((yield* coordinator.checkReplay(changed.turn).pipe(Effect.flip)).reason, 'stale');
       yield* Deferred.succeed(resume, undefined);
-      yield* Fiber.join(delivery);
-      yield* host.write([{ ...host.reader, id: 'restore-reader', type: 'thread.unarchived' }, host.message(fresh.turn)]);
+      const denied = yield* Fiber.join(delivery).pipe(Effect.flip);
+      assert.equal(denied.reason, 'stale');
+      yield* host.write([{ ...host.reader, id: 'restore-reader', type: 'thread.unarchived' }]);
+      yield* host.start(fresh.turn);
       yield* coordinator.deliver(fresh, send, () => 'uncertain');
     }), host.select(contributor));
-    assert.deepEqual(sent.map(context => context && JSON.parse(context.split('\n').at(-1)).note), ['', note]);
+    assert.deepEqual(sent.map(context => context && JSON.parse(context.split('\n').at(-1)).note), [note]);
+  });
+
+test('a shrinking prompt budget withdraws a whole selected decision and records only the withheld citation',
+  contextOptions, async t => {
+    const host = await recoveryHost(t);
+    const shrunk = turnInput('budget-shrunk');
+    const fresh = turnInput('budget-restored');
+    const sent = [];
+    const send = context => Effect.sync(() => sent.push(context));
+    await host.run(Effect.gen(function* () {
+      yield* host.seed;
+      const coordinator = yield* host.ContextCoordinator;
+      const store = yield* host.ContextDeliveryStore;
+      const history = input => store.query(host.scope, featurePlugin.pluginId, { messageId: input.turn.messageId });
+      yield* host.start(shrunk.turn);
+      let reads = 0;
+      const budgetBytes = Effect.sync(() => ++reads === 1 ? shrunk.budgetBytes : 32);
+      yield* coordinator.deliver({ ...shrunk, budgetBytes }, send, () => 'uncertain');
+      assert.equal(reads, 2);
+      assert.deepEqual(sent, ['']);
+      const withheld = yield* history(shrunk);
+      assert.ok(withheld.items.every(({ receipt }) => receipt.status === 'unsent'));
+      assert.deepEqual(withheld.items.flatMap(({ receipt }) => receipt.sources.map(source => source.sourceId)),
+        ['decisions/1']);
+      assert.ok(!JSON.stringify(withheld).includes(note));
+
+      yield* host.start(fresh.turn);
+      yield* coordinator.deliver({ ...fresh, budgetBytes: Effect.succeed(fresh.budgetBytes) }, send, () => 'uncertain');
+      assert.equal(sent.length, 2);
+      assert.equal(JSON.parse(sent[1].split('\n').at(-1)).note, note);
+      assert.deepEqual((yield* history(fresh)).items.map(({ receipt }) => receipt.status), ['accepted']);
+    }));
   });

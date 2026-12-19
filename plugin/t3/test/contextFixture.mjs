@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpath, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { remember } from '../src/impact.ts';
+import * as Option from 'effect/Option';
+import * as SqlClient from 'effect/sql/SqlClient';
+import { Decision, decisions, remember } from '../src/impact.ts';
+import { decisionKey } from '../src/impactHost.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
+import { retryTurn, userMessage, writeTurn } from './contextTurn.mjs';
 import { currentFixtureHost, fixtureHost } from './fixtureHost.mjs';
 
 export const path = 'src/lib.rs';
@@ -52,9 +57,12 @@ export async function setupContext(t, at, { source, aliased = false } = {}) {
         ...worker, declaration: release.projectWorkers[index],
       })),
     };
-    const selected = Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
-      async () => ({ featurePlugin })).pipe(Layer.provideMerge(infrastructure));
-    const services = Domain.layer.pipe(Layer.provideMerge(selected));
+    const dist = process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../dist');
+    const services = Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
+      async () => ({ featurePlugin })).pipe(
+        Layer.provide(Layer.succeed(Runtime.FeatureResourceRoots, new Map([[release.pluginId, join(dist, 'resources')]]))),
+        Layer.provideMerge(infrastructure),
+      );
     runContext = (program, provided = services) => run(program, provided);
   }
 
@@ -69,6 +77,28 @@ export async function setupContext(t, at, { source, aliased = false } = {}) {
       input: { path, digest: sha256(code), worktree: sha256(worktree), note: text, projectRevision },
     }, principal);
     assert.deepEqual(saved.value, { decisionRevision: projectRevision + 1 });
+    // A change made by isCurrent is still inside the host's final transaction. The isolated
+    // impact operation cannot see that write until commit. Read its exact collection key here.
+    const sql = yield* SqlClient.SqlClient;
+    if (Option.isSome(yield* Effect.serviceOption(sql.transactionService))) {
+      const { reader } = (yield* host.Storage.FeatureProjectStorageStore).bind({
+        pluginId: identity.pluginId, environmentId, isCurrent: () => true,
+        collections: [{ declaration: decisions, schema: Decision, migrations: [] }],
+      });
+      const revision = saved.value.decisionRevision;
+      const stored = yield* reader.read(decisions.localId, decisionKey(path, revision)).pipe(
+        Effect.provideService(FeatureServiceInvocation, {
+          scope: { type: 'thread', ...scope }, principal: { sessionId: principal.sessionId },
+          pluginId: identity.pluginId, consumerPluginId: identity.pluginId,
+        }),
+      );
+      assert.equal(stored.revision, revision);
+      const { authoredAt, ...value } = stored.record.value;
+      assert.ok(Number.isFinite(Date.parse(authoredAt)));
+      assert.deepEqual(value, { path, revision, threadId: scope.threadId, digest: sha256(code),
+        worktree: sha256(worktree), note: text });
+      return stored.record.value;
+    }
     const impact = yield* host.inspectImpact(scope, { path });
     const decision = impact.decisions.find(({ revision }) => revision === saved.value.decisionRevision);
     assert.ok(decision);
@@ -76,22 +106,16 @@ export async function setupContext(t, at, { source, aliased = false } = {}) {
     return persisted;
   });
   const writeMessage = (id, turn, message) => Effect.gen(function* () {
-    yield* (yield* Sink.EventSinkV2).write({ events: [{
-      type: 'message.updated', id, threadId: turn.threadId, occurredAt: now,
-      payload: {
-        id: turn.messageId, threadId: turn.threadId, runId: turn.runId, nodeId: null,
-        createdBy: 'user', creationSource: 'web', role: 'user', text: turn.text, streaming: false,
-        attachments: [], createdAt: now, updatedAt: now, ...message,
-      },
-    }] });
+    yield* (yield* Sink.EventSinkV2).write({ events: [userMessage(turn, now, message, id)] });
   });
+  const retry = turn => retryTurn(host, turn, now);
   const request = (id, text = prompt, message = {}, phase = 'start', target = scope) => Effect.gen(function* () {
     const turn = {
       threadId: target.threadId, projectId: target.projectId, messageId: 'message-' + id, runId: 'run-' + id,
-      attemptId: 'attempt-' + id, providerThreadId: 'provider-reader', phase, text,
+      attemptId: 'attempt-' + id, providerThreadId: 'provider-' + target.threadId, phase, text,
     };
-    yield* writeMessage('event-' + id, turn, message);
+    yield* writeTurn(host, turn, now, message);
     return { turn, budgetBytes: 65536, isCurrent: Effect.succeed(true) };
   });
-  return { ...host, run: runContext, scope, linkedAuthor, save, request, writeMessage, checkout, linked, alias, now };
+  return { ...host, run: runContext, scope, linkedAuthor, save, request, retry, writeMessage, checkout, linked, alias, now };
 }
