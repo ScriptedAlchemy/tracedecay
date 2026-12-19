@@ -1,8 +1,12 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { PerspectiveCamera } from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ProjectTravel } from '../model.ts';
+import { useRegionWalk } from './RegionWalk.tsx';
+import { frameRoute } from './coastalScene.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { Plot } from './useSurvey.ts';
-import { districtPlaces, districtRoute, surveySize } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, regionStreet, surveySize } from './coastalDistrict.ts';
 import { warningsByPlot, worldMap } from './worldmap.ts';
 
 const entries = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map(path => ({
@@ -111,6 +115,85 @@ it('switches between the harbor and overlook without moving and returns to the s
   expect(bookmark.pose!.distance).toBeGreaterThan(0);
   fireEvent.keyDown(region, { key: 'Escape' });
   expect(props.exit).toHaveBeenCalledOnce();
+});
+
+it('finishes the last project step before key-up and holds that address through Overlook', async () => {
+  const { props, bookmark, step, rerender, frames } = mount();
+  const project = { id: 'harbor', label: 'Harbor', group: 'Team' };
+  const gate = districtPlaces([project])[0]!;
+  const charts = { path: 'charts', folder: true, files: 3, changed: 0, extension: '' };
+  const road = districtRoute(regionStreet(project, 'harbor-tree', [charts], 1, 1, 0)[0]!);
+  const visit = vi.fn();
+  const travel: ProjectTravel = {
+    currentId: 'orchard', places: [project], title: 'Projects', picker: null, visit,
+    readRegion: async () => ({
+      checkoutId: 'harbor-tree', head: 'tip', branch: 'main', baseline: null, shallow: false,
+      count: 1, total: 1, partial: false, observedAt: 1, changes: [], tips: [], largest: [],
+      entries: [charts],
+    }),
+  };
+  function Crossing() {
+    const region = useRegionWalk('orchard', travel, 1);
+    const plots = [gate, ...region.sites];
+    return <GuidedWalk {...props} plots={plots} start={() => plots.map(districtRoute)}
+      village={{ ...props.village, region, enterRegion: key => key === gate.key ? { project, directory: '' } : undefined,
+        gate: key => region.sites[0]?.key === key && region.gate(region.sites[0]) }} />;
+  }
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    rerender(<Crossing />);
+    const walk = screen.getByRole('group', { name: 'Walk Bramblewick' });
+    fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+    // At 4450.2 ms the gate is in reach but the next 100 ms frame
+    // still advances the walker. Key-up follows the arrival controls.
+    for (let time = 100; time <= 4500; time += 100) step(time);
+    step(4550.2);
+    const address = road.path;
+    expect(walk.dataset.road).toBe(address);
+    expect(walk.dataset.zone).toBe('Gate');
+    expect(walk.dataset.follow).toBe('walking');
+    expect(screen.queryByRole('region', { name: 'Project street' })).toBeNull();
+    const approaching = bookmark.pose!;
+    step(4650.2);
+    expect(screen.getByRole('region', { name: 'Project street' })).toBeTruthy();
+    fireEvent.keyUp(walk, { key: 'ArrowUp' });
+    const stopped = bookmark.pose!;
+    expect(stopped).toEqual({ path: address, distance: road.length, side: 0, facing: 1 });
+    expect(stopped.distance).toBeGreaterThan(approaching.distance);
+    expect(walk.dataset.follow).toBeUndefined();
+    expect(frames.size).toBe(0);
+    const camera = new PerspectiveCamera();
+    const pose = () => {
+      expect(props.graphics.step).toHaveBeenLastCalledWith(stopped, 0, bookmark.look, false);
+      const { at, facing } = frameRoute(camera, road, stopped, bookmark.look);
+      return { at, facing };
+    };
+    const before = pose();
+    expect(road.position(approaching).at.z).toBeGreaterThan(before.at.z);
+    const eye = camera.position.clone();
+    const overlook = screen.getByRole('button', { name: 'Overlook' });
+    for (const raised of [true, false]) {
+      fireEvent.click(overlook);
+      step(raised ? 4750 : 4850);
+      expect(walk.dataset.road).toBe(address);
+      expect(bookmark.pose).toEqual(stopped);
+      expect(pose()).toEqual(before);
+      if (raised) expect(camera.position.y).toBeGreaterThan(eye.y);
+      else expect(camera.position).toEqual(eye);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Walk back to gate' }));
+    for (let time = 4900; time <= 9900; time += 100) step(time);
+    expect(walk.dataset.road).toBe(gate.key);
+    expect(walk.dataset.follow).toBeUndefined();
+    expect(bookmark.pose!.distance).toBe(districtRoute(gate).length);
+    expect(visit).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });
 
 it('ignores a held Escape that reaches the walk after an inner panel closed', () => {

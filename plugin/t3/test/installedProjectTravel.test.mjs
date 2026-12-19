@@ -191,7 +191,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       });
       const install = () => page.evaluate(() => {
         const disposed = new Set();
-        let frame, rendered;
+        let frame, canvas, rendered;
         window.__THREE_DEVTOOLS__ = new EventTarget();
         window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
           if (!scene.isScene) return;
@@ -200,6 +200,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             after.call(this, renderer, world, camera);
             if (camera.isPerspectiveCamera && renderer.domElement.isConnected) {
               frame = scene;
+              canvas = renderer.domElement;
               // A key event can already have moved the actor and lens while
               // the next GPU submission waits. Compare one completed draw.
               const actor = scene.getObjectByName('actor');
@@ -215,15 +216,20 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         });
         window.renderedWalker = (atCurrentPose = false) => {
           if (!rendered || disposed.has(rendered.scene)) return;
-          if (atCurrentPose && !frame.getObjectByName('actor')?.matrixWorld.elements.every(
-            (value, i) => Object.is(value, rendered.matrix[i]))) return;
+          if (atCurrentPose) {
+            const actor = frame.getObjectByName('actor');
+            if (actor?.id !== rendered.actor || !actor.matrixWorld.elements.every(
+              (value, i) => Object.is(value, rendered.matrix[i]))) return;
+          }
           return rendered;
         };
         window.hasDoor = key => !!frame?.getObjectByName(key);
-        window.renderedGate = key => {
+        window.renderedGate = (key, stopped = false) => {
           const building = frame?.getObjectByName(key);
+          if (stopped && (!canvas?.isConnected || canvas.dataset.scene !== 'street' ||
+            canvas.dataset.gate !== key || canvas.dataset.building !== building?.uuid)) return;
           const sign = building?.getObjectByName('directory-sign-' + key);
-          const walker = window.renderedWalker();
+          const walker = window.renderedWalker(stopped);
           if (walker && sign) return { ...walker, door: building.id, sign: sign.id, foundation: building.matrixWorld.toArray() };
         };
         window.observeDeparture = () => {
@@ -525,13 +531,21 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await zone('Market square').waitFor();
       }
 
-      async function renderedGate({ turnFrom, atCurrentPose = false } = {}) {
-        const handle = await page.waitForFunction(({ before, atCurrentPose }) => {
-          const pose = window.renderedWalker(atCurrentPose);
+      async function renderedGate({ turnFrom, address, above, back } = {}) {
+        const handle = await page.waitForFunction(({ before, address, above, back }) => {
+          // The gate zone includes the last steps. The arrival controls can
+          // also commit before the renderer submits the stopped actor.
+          if (address) {
+            const gate = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
+            if (gate?.dataset.road !== address) return;
+          }
+          const pose = address ? window.renderedGate(address, true) : window.renderedWalker();
           if (!pose || pose.matrix[13] <= 0) return;
           if (before && pose.matrix[8] * before[8] + pose.matrix[10] * before[10] > -0.99) return;
+          if (above && !(pose.eye[1] > above[1] && pose.feet.every(axis => Math.abs(axis) < 1))) return;
+          if (back && !pose.eye.every((axis, i) => Math.abs(axis - back[i]) < 0.001)) return;
           return pose;
-        }, { before: turnFrom, atCurrentPose });
+        }, { before: turnFrom, address, above, back });
         const pose = await handle.jsonValue();
         await handle.dispose();
         return pose;
@@ -699,7 +713,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         const beforeWalk = calls.length;
         const opened = visits.length;
         const walker = await street$.elementHandle();
-        const departure = await renderedGate();
+        const departure = await renderedGate({ address: projectRoad(second) });
         await street$.focus();
         await page.keyboard.down('ArrowUp');
         try {
@@ -708,38 +722,37 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           await page.keyboard.up('ArrowUp');
         }
         assert.equal(visits.length, opened, 'holding forward enters the street without switching workspaces');
-        const across = await renderedGate({ atCurrentPose: true });
-        assert.equal(across.scene, departure.scene);
-        assert.equal(across.actor, departure.actor);
-        assert.notDeepEqual(across.matrix, departure.matrix);
         const arrival = mapReads(beforeWalk, second, 'project-map', '')[0].result.value;
         assert.equal(arrival.head, planted.get(second.id).head);
         assert.notEqual(arrival.checkoutId, originRoot.checkoutId);
-        assert.deepEqual(JSON.parse(await street$.getAttribute('data-road')),
-          ['region', second.id, arrival.checkoutId, arrival.entries[0].path]);
+        const address = JSON.stringify(['region', second.id, arrival.checkoutId, arrival.entries[0].path]);
+        const across = await renderedGate({ address });
+        assert.equal(across.scene, departure.scene);
+        assert.equal(across.actor, departure.actor);
+        assert.notDeepEqual(across.matrix, departure.matrix);
+        assert.equal(await street$.getAttribute('data-road'), address);
         assert.equal(await street$.locator('.td-walk-enter').count(), 0, 'no source action from the previous checkout');
         const overlook = button('Overlook', street$);
         await overlook.click();
-        await page.waitForFunction(eye => {
-          const pose = window.renderedWalker();
-          return pose && pose.eye[1] > eye[1] && pose.feet.every(axis => Math.abs(axis) < 1);
-        }, across.eye);
-        const above = await renderedGate();
+        const above = await renderedGate({ address, above: across.eye });
         assert.equal(above.scene, across.scene);
         assert.equal(above.actor, across.actor);
         assert.deepEqual(above.matrix, across.matrix);
         await overlook.click();
-        await page.waitForFunction(eye => window.renderedWalker()?.eye.every((axis, i) =>
-          Math.abs(axis - eye[i]) < 0.001), across.eye);
-        assert.deepEqual((await renderedGate()).matrix, across.matrix);
+        const back = await renderedGate({ address, back: across.eye });
+        assert.equal(back.scene, across.scene);
+        assert.equal(back.actor, across.actor);
+        assert.deepEqual(back.matrix, across.matrix);
         await button('Walk back to gate', street$).click();
         await gate.waitFor();
         assert.equal(await street$.getAttribute('data-road'), projectRoad(second));
         assert.equal(visits.length, opened, 'crossing a region never opens a page');
         assert.ok(await walker.evaluate(node => node.isConnected));
-        const returned = await renderedGate();
+        const returned = await renderedGate({ address: projectRoad(second) });
         assert.equal(returned.scene, departure.scene);
         assert.equal(returned.actor, departure.actor);
+        assert.deepEqual(returned.foundation, departure.foundation);
+        assert.deepEqual(await remembered(), [[environmentId, origin.id, originScope.threadId]]);
         let since = calls.length;
         const visit = button('Open workspace · ' + second.label, gate);
         await visit.focus();
@@ -753,6 +766,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         let settled = calls.length;
         const secondRoot = await startWalk(second, 'project-map', since);
         assert.notEqual(secondRoot.checkoutId, originRoot.checkoutId);
+        assert.equal(secondRoot.checkoutId, arrival.checkoutId);
         await atRootHall(second);
         await shot('second-square');
         if (second.resident) {
