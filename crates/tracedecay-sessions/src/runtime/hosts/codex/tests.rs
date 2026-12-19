@@ -1251,6 +1251,12 @@ mod recent_first_discovery_tests {
 
     /// Creates `sessions/YYYY/MM/DD/rollout-<name>.jsonl` under the Codex home.
     fn write_dated_rollout(home: &Path, date: (&str, &str, &str), name: &str) -> PathBuf {
+        let path = write_unsettled_rollout(home, date, name);
+        spin_until_jsonl_change_settled(&path);
+        path
+    }
+
+    fn write_unsettled_rollout(home: &Path, date: (&str, &str, &str), name: &str) -> PathBuf {
         let dir = home
             .join(".codex/sessions")
             .join(date.0)
@@ -1259,9 +1265,13 @@ mod recent_first_discovery_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("rollout-{name}.jsonl"));
         std::fs::write(&path, "{}\n").unwrap();
-        // Discovery proves a file unchanged only by a settled identity.
-        spin_until_jsonl_change_settled(&path);
         path
+    }
+
+    fn settle_rollout_fixtures(paths: &[PathBuf]) {
+        for path in paths {
+            spin_until_jsonl_change_settled(path);
+        }
     }
 
     fn retained_pass(
@@ -2374,15 +2384,17 @@ mod recent_first_discovery_tests {
         let temp = TempDir::new().unwrap();
         let home = temp.path();
         // 30 historical days x 4 rollouts = 120 backlog files.
+        let mut rollouts = Vec::new();
         for day in 1..=30 {
             for item in 0..4 {
-                write_dated_rollout(
+                rollouts.push(write_unsettled_rollout(
                     home,
                     ("2025", "11", &format!("{day:02}")),
                     &format!("old-{day:02}-{item}"),
-                );
+                ));
             }
         }
+        settle_rollout_fixtures(&rollouts);
         let today = write_dated_rollout(home, ("2026", "08", "17"), "today");
 
         // Cap far below the backlog so oldest-first discovery could never
@@ -2425,9 +2437,15 @@ mod recent_first_discovery_tests {
         crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
         let temp = TempDir::new().unwrap();
         let home = temp.path();
+        let mut rollouts = Vec::new();
         for index in 0..800 {
-            write_dated_rollout(home, ("2026", "06", "01"), &format!("older-{index:04}"));
+            rollouts.push(write_unsettled_rollout(
+                home,
+                ("2026", "06", "01"),
+                &format!("older-{index:04}"),
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let newest = write_dated_rollout(home, ("2026", "09", "28"), "project-newest");
         let hub = CodexDiscoveryHub::default();
         hub.register("project", Some(home));
@@ -2974,13 +2992,15 @@ mod recent_first_discovery_tests {
     async fn acknowledging_a_shared_validation_page_continues_its_retained_scan_once() {
         crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
         let home = TempDir::new().unwrap();
+        let mut rollouts = Vec::new();
         for item in 0..64 {
-            write_dated_rollout(
+            rollouts.push(write_unsettled_rollout(
                 home.path(),
                 ("2026", "08", "28"),
                 &format!("validation-{item}"),
-            );
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let hub = CodexDiscoveryHub::default();
         hub.register("project", Some(home.path()));
         let source = CodexSource::with_home(home.path());
@@ -3009,9 +3029,15 @@ mod recent_first_discovery_tests {
     fn codex_validation_retains_its_cursor_without_scanning_the_corpus_in_one_call() {
         let temp = TempDir::new().unwrap();
         let home = temp.path();
+        let mut rollouts = Vec::new();
         for item in 0..64 {
-            write_dated_rollout(home, ("2026", "08", "28"), &format!("validation-{item:02}"));
+            rollouts.push(write_unsettled_rollout(
+                home,
+                ("2026", "08", "28"),
+                &format!("validation-{item:02}"),
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let source = CodexSource::with_home(home);
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let mut state = CodexDiscoveryState::default();
@@ -3966,11 +3992,17 @@ mod recent_first_discovery_tests {
         let project = temp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let backlog = 9_000usize;
+        let mut rollouts = Vec::new();
         for index in 0..backlog {
             let month = format!("{:02}", 6 + index / 3_000);
             let day = format!("{:02}", 1 + (index / 100) % 30);
-            write_dated_rollout(home, ("2025", &month, &day), &format!("old-{index:05}"));
+            rollouts.push(write_unsettled_rollout(
+                home,
+                ("2025", &month, &day),
+                &format!("old-{index:05}"),
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let newest = write_project_rollout(home, &project, "newest");
 
         let hub = CodexDiscoveryHub::default();
