@@ -185,20 +185,26 @@ selection, and preserves the exact companion bytes and pin.
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOURCE"
 ```
 
-For a hosted source, use T3's installer with a credential-free HTTPS URL ending
-in `federation-artifacts.json`. Place `plugin-artifacts/installed/` beside the
-manifest. Only expose the selected installation's `public/` tree to browsers.
+For a hosted source, place `plugin-artifacts/installed/` beside
+`federation-artifacts.json`. Give T3 a credential-free HTTPS URL to the
+manifest and the pin obtained separately. Choose the target T3 profile
+with `--base-dir`. Staging verifies the bytes without changing activation.
 
 ```sh
-node "$T3_ROOT/scripts/install-plugin-artifacts.ts" \
-  --manifest "$URL" --sha256 "$PIN" --output "$OUT/installed"
+node "$T3_ROOT/apps/server/src/bin.ts" plugins feature stage "$URL" --manifest-sha256 "$PIN" --base-dir "$PROFILE"
+node "$T3_ROOT/apps/server/src/bin.ts" plugins feature enable "$URL" --manifest-sha256 "$PIN" --base-dir "$PROFILE"
 ```
 
-The installation machine needs the tooling for the chosen command. Runtime
-selection uses the packaged files. Neither a browser nor a paired phone chooses
-the server addon. A local package, merge or offline install uses a new directory
-and publishes it by rename after verification. T3's URL installer can also
-verify an existing installation offline using the same output and trusted pin.
+Restart T3 to load the new selection. T3 can reuse a verified companion
+offline for the same profile and pin. Use `plugins feature status` to inspect
+the selection. If a previous selection is available, use `plugins feature rollback`
+with the same `--base-dir` and restart. Rollback restores a selection and leaves
+application data and migration history in place. Verify that both releases
+support the same host and storage versions before switching.
+
+Only the checkout host chooses the native addon. Browsers and paired phones
+use the selected web assets. A local package, merge or offline install uses a
+new directory and publishes it by rename after verification.
 
 ## Target selection and recovery
 
@@ -209,13 +215,13 @@ verify an existing installation offline using the same output and trusted pin.
   merge fixtures alone establish no runtime support. Ambiguous ELF libc,
   universal Mach-O and 32-bit libraries are refused.
   [Qualify every target](#qualify-every-target) before publishing a companion.
-- T3 allows 64 MiB per file and 512 MiB per inventory. A companion is limited
-  to 8 MiB. The expanded addon is limited to 192 MiB.
+- T3 allows 64 MiB per file and 512 MiB across installed companion inventories.
+  A companion manifest is limited to 8 MiB. The expanded addon is limited to 192 MiB.
 - On a mismatch, check the execution host and the trusted release pin. Never
   rewrite a manifest to fit a host. Use a matching release or the JS-only
   build if the target is unavailable.
 - After an interrupted URL acquisition, repeat the same command. T3 reclaims
-  the abandoned staging directory under its output lock. A corrupt download
+  the abandoned activation lock. A corrupt download
   cannot replace the selected release. Keep the previous installation selected
   until verification of the separate candidate succeeds.
 
@@ -412,7 +418,8 @@ TD_CANDIDATE_DISTRIBUTION="$CANDIDATE" TD_CANDIDATE_SHA256="$CANDIDATE_PIN" \
   node --test plugin/t3/test/package.test.mjs
 ```
 
-The test serves the pinned bytes on literal loopback, interrupts the T3 CLI
+The test uses OpenSSL to generate a temporary loopback certificate trusted
+only by the CLI child processes. It serves the pinned bytes over HTTPS, interrupts the T3 CLI
 during addon acquisition and checks failed downloads, wrong pins, unsupported
 CPU and Node-API requirements, retry, offline verification, native queries and
 rollback. It uses a disposable profile and Git fixture. The other package tests
