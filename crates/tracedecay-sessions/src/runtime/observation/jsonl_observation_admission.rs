@@ -1037,7 +1037,7 @@ pub(crate) fn pin_shared_jsonl_paths(paths: &[PathBuf]) -> SharedJsonlPathPin {
 }
 
 impl SharedJsonlPathPin {
-    pub(crate) fn start_prefetches(&self, paths: &[PathBuf]) {
+    pub(crate) fn start_prefetches<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) {
         if self
             .prefetch_started
             .swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -1766,16 +1766,17 @@ pub(crate) fn start_shared_jsonl_page_prefetch(paths: &[PathBuf]) -> Vec<SharedJ
 /// of any build the task started.
 type SharedJsonlPrefetchTask = tokio::task::JoinHandle<Result<(), futures_util::future::Aborted>>;
 
-fn start_shared_jsonl_page_prefetch_with_cancellation(
-    paths: &[PathBuf],
+fn start_shared_jsonl_page_prefetch_with_cancellation<'a>(
+    paths: impl IntoIterator<Item = &'a PathBuf>,
     cancellation: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Vec<(AbortHandle, SharedJsonlPrefetchTask)> {
     let Some(runtime) = tracedecay_runtime_core::native_runtime::handle() else {
         return Vec::new();
     };
     let workers = shared_jsonl_speculative_capacity_from(shared_jsonl_preparation_capacity());
-    let mut prefetches = Vec::with_capacity(workers.min(paths.len()));
-    for path in paths.iter().take(workers) {
+    let paths = paths.into_iter();
+    let mut prefetches = Vec::with_capacity(workers.min(paths.size_hint().0));
+    for path in paths.take(workers) {
         let path = path.clone();
         let cancellation = cancellation.clone();
         let (prefetch, abort) = futures_util::future::abortable(async move {

@@ -101,6 +101,7 @@ async fn bounded_rollout_catch_up_reaches_idle_and_captures_a_late_append_once()
     assert_eq!(admitted_sessions(&admission).len(), count);
     let calls = admission.capture_call_counts();
     let observations = admission.observations().len();
+    assert_eq!(observations, count * 2);
     let idle_start = Instant::now();
     for _ in 0..8 {
         let idle = run().await;

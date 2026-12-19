@@ -250,7 +250,8 @@ impl<'a> ProjectProviderRun<'a> {
         let mut persisted_day: Option<&Path> = None;
         let mut outcome = ProviderRunOutcome::bounded(TranscriptIngestStats::default(), 0, false);
         let mut sweep = SourceSweep::new("codex", self.codex_discovery);
-        for path in &discovery.paths {
+        let mut claims = pass.claims(sweep.ledger());
+        while claims.has_more() {
             if remaining == 0 {
                 deferred = true;
                 frontier_committable = false;
@@ -262,12 +263,37 @@ impl<'a> ProjectProviderRun<'a> {
                 break;
             }
             let Some(pending) = tracing::Instrument::instrument(
-                sweep.observe_file(path),
+                claims.next_pending(self.cancellation),
                 tracing::trace_span!("sessions.ingest.project.codex.convergence_check"),
             )
             .await
-            .transpose() else {
-                continue;
+            else {
+                break;
+            };
+            let (path, pending) = match pending {
+                Ok(pending) => pending,
+                Err(error) => {
+                    if let Some(cancelled) = cancelled_provider_outcome(&error) {
+                        return cancelled;
+                    }
+                    let failure = warn_transcript_catch_up_failure(
+                        "codex",
+                        "observation",
+                        &error,
+                        "project Codex observation catch-up failed",
+                    );
+                    let stop = codex_source_failure_saturates_pass(
+                        outcome.failures.len().saturating_add(1),
+                        failure.retryable,
+                    );
+                    outcome.add_failure(failure);
+                    frontier_committable = false;
+                    if stop {
+                        deferred = true;
+                        break;
+                    }
+                    continue;
+                }
             };
             if persisted_day.is_some_and(|day| path.parent() != Some(day)) {
                 let membership = tracing::Instrument::instrument(
@@ -302,31 +328,6 @@ impl<'a> ProjectProviderRun<'a> {
                     }
                 }
             }
-            let pending = match pending {
-                Ok(pending) => pending,
-                Err(error) => {
-                    if let Some(cancelled) = cancelled_provider_outcome(&error) {
-                        return cancelled;
-                    }
-                    let failure = warn_transcript_catch_up_failure(
-                        "codex",
-                        "observation",
-                        &error,
-                        "project Codex observation catch-up failed",
-                    );
-                    let stop = codex_source_failure_saturates_pass(
-                        outcome.failures.len().saturating_add(1),
-                        failure.retryable,
-                    );
-                    outcome.add_failure(failure);
-                    frontier_committable = false;
-                    if stop {
-                        deferred = true;
-                        break;
-                    }
-                    continue;
-                }
-            };
             match tracing::Instrument::instrument(
                 codex::try_admit_codex_jsonl_observations_for_project_window(
                     path,

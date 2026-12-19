@@ -1542,6 +1542,65 @@ mod recent_first_discovery_tests {
     }
 
     #[tokio::test]
+    async fn pending_rollouts_are_scoped_and_rechecked_on_redelivery() {
+        install_test_shared_jsonl_preparation_authority();
+        let temp = TempDir::new().unwrap();
+        let home = temp.path();
+        for name in ["a", "b", "c"] {
+            write_dated_rollout(home, ("2026", "08", "23"), name);
+        }
+        let hub = CodexDiscoveryHub::default();
+        hub.register("profile", Some(home));
+        hub.register("project", Some(home));
+        let source = CodexSource::with_home(home);
+        let load = || {
+            hub.discover(
+                "profile",
+                &source,
+                TranscriptDiscoveryBounds::default_walk(),
+                CodexDiscoveryFrontier::initial(),
+            )
+        };
+        let CodexDiscoveryDelivery::Ready(page) = load().await.unwrap() else {
+            panic!("first consumer owns discovery");
+        };
+        assert_eq!(page.report.paths.len(), 3);
+        let cancel = ObservationCancellation::default();
+        let mut claims = page.claims(hub.source_ledger("profile"));
+        let (first, claim) = claims.next_pending(&cancel).await.unwrap().unwrap();
+        assert_eq!(first, &page.report.paths[0]);
+        claim.admitted(false, 3).unwrap();
+        cancel.cancel();
+        assert!(matches!(
+            claims.next_pending(&cancel).await,
+            Some(Err(TranscriptIngestError::Cancelled { .. }))
+        ));
+        drop(claims);
+
+        let live = ObservationCancellation::default();
+        let mut other = page.claims(hub.source_ledger("project"));
+        assert_eq!(other.next_pending(&live).await.unwrap().unwrap().0, first);
+        let moved = &page.report.paths[1];
+        std::fs::rename(moved, home.join("archived.jsonl")).unwrap();
+        let CodexDiscoveryDelivery::Ready(retry) = load().await.unwrap() else {
+            panic!("unacknowledged page was lost");
+        };
+        assert!(Arc::ptr_eq(&page, &retry));
+        let mut retry_claims = retry.claims(hub.source_ledger("profile"));
+        if spin_until_jsonl_change_settled(first) {
+            assert_eq!(
+                retry_claims.next_pending(&live).await.unwrap().unwrap().0,
+                &page.report.paths[2]
+            );
+            assert!(retry_claims.next_pending(&live).await.is_none());
+        }
+
+        std::fs::write(first, "[]\n").unwrap();
+        let mut changed = retry.claims(hub.source_ledger("profile"));
+        assert_eq!(changed.next_pending(&live).await.unwrap().unwrap().0, first);
+    }
+
+    #[tokio::test]
     async fn unacknowledged_budget_delivery_reuses_the_exact_immutable_generation() {
         crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
         let temp = TempDir::new().unwrap();

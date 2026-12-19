@@ -44,6 +44,7 @@
 //! This append-only JSONL is admitted as canonical observations by
 //! [`observation`], scoped per turn by the latest Codex cwd context.
 
+mod claims;
 mod context;
 mod meta;
 mod observation;
@@ -93,7 +94,7 @@ use tracedecay_store::ParseOffset;
 
 use meta::session_meta;
 
-use crate::runtime::ingest::quarantine::{SourceKey, SourceLedger, Witness, stat_if_present};
+use crate::runtime::ingest::quarantine::{SourceLedger, stat_if_present};
 use crate::runtime::jsonl_observation_admission::{
     SharedJsonlPathPin, install_shared_jsonl_preparation_authority, pin_shared_jsonl_paths,
     reserve_shared_jsonl_bytes,
@@ -510,27 +511,13 @@ impl CodexDiscoveryHub {
         let hub = self.clone();
         let consumer = consumer.to_owned();
         let source = source.clone();
-        let (delivery, prefetch) =
-            tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
-                let delivery = hub.discover_blocking(&consumer, &source, bounds, frontier)?;
-                let prefetch = match &delivery {
-                    CodexDiscoveryDelivery::Ready(pass) if pass._shared_page_pin.is_some() => {
-                        hub.paths_needing_source_read(&consumer, &pass.report.paths)?
-                    }
-                    _ => Vec::new(),
-                };
-                Ok::<_, TranscriptIngestError>((delivery, prefetch))
-            })
-            .await
-            .map_err(|_| TranscriptIngestError::InvalidCodexDiscoveryFrontier {
-                detail: "Codex discovery blocking task failed",
-            })??;
-        if let CodexDiscoveryDelivery::Ready(pass) = &delivery
-            && let Some(pin) = &pass._shared_page_pin
-        {
-            pin.start_prefetches(&prefetch);
-        }
-        Ok(delivery)
+        tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
+            hub.discover_blocking(&consumer, &source, bounds, frontier)
+        })
+        .await
+        .map_err(|_| TranscriptIngestError::InvalidCodexDiscoveryFrontier {
+            detail: "Codex discovery blocking task failed",
+        })?
     }
 
     fn discover_blocking(
@@ -974,29 +961,6 @@ impl CodexDiscoveryHub {
             .consumers
             .get(consumer)
             .map(|state| state.sources.clone())
-    }
-
-    /// The delivered paths `consumer` would still read, in delivery order, so
-    /// speculative page reads never open a rollout admission will skip.
-    fn paths_needing_source_read(
-        &self,
-        consumer: &str,
-        paths: &[PathBuf],
-    ) -> TranscriptIngestResult<Vec<PathBuf>> {
-        let Some(ledger) = self.source_ledger(consumer) else {
-            return Ok(paths.to_vec());
-        };
-        let mut needed = Vec::with_capacity(paths.len());
-        for path in paths {
-            let witness = match stat_if_present(path, "stat transcript for convergence")? {
-                Some(metadata) => Witness::settled_file(path, &metadata)?,
-                None => None,
-            };
-            if !witness.is_some_and(|witness| ledger.holds(&SourceKey::file(path), witness)) {
-                needed.push(path.clone());
-            }
-        }
-        Ok(needed)
     }
 
     /// Whether consuming this page advances a bounded scan that still needs work.

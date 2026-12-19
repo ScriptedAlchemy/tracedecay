@@ -219,7 +219,8 @@ pub(super) async fn try_ingest_user_codex_sessions_rotated(
     let mut frontier_committable = true;
     let mut coverage_advanced = false;
     let mut failures = Vec::new();
-    for path in &discovery.paths {
+    let mut claims = pass.claims(sweep.ledger());
+    while claims.has_more() {
         if remaining == Some(0) {
             deferred_by_byte_cap = true;
             frontier_committable = false;
@@ -229,13 +230,14 @@ pub(super) async fn try_ingest_user_codex_sessions_rotated(
             return Err(source::TranscriptIngestError::Cancelled { provider: "codex" });
         }
         let Some(pending) = tracing::Instrument::instrument(
-            sweep.observe_file(path),
+            claims.next_pending(cancellation),
             tracing::trace_span!("sessions.ingest.user.codex.convergence_check"),
         )
-        .await?
+        .await
         else {
-            continue;
+            break;
         };
+        let (path, pending) = pending?;
         let progress = match tracing::Instrument::instrument(
             codex::try_admit_codex_jsonl_observations_for_profile_with_admission_and_cancellation(
                 path,
