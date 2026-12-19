@@ -11,17 +11,20 @@ import { coastalHarbor } from './village/coastalHarbor.ts';
 import { dispose } from './village/models.ts';
 import { districtPlaces, districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
+import { crossing, roadPosition } from './village/threadTravel.ts';
 import type { WorldView } from './village/world.ts';
 
 const position = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
 let project: (view: WorldView) => void;
+let departure: ReturnType<typeof roadPosition> | undefined;
 let harborScene: { harbor: ReturnType<typeof coastalHarbor>; town: Group } | undefined;
 
 vi.mock('./village/world.ts', () => ({
   mountWorld: (_: HTMLCanvasElement, show: typeof project) => {
     project = show;
     return {
+      departure,
       update() {}, reset() {}, presence() {}, visit() {}, close() {},
       streets: () => ({ seed: 12, renderer: {}, wake() {}, release() {} }),
       viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
@@ -62,6 +65,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   frames.clear();
+  departure = undefined;
   position.mockClear();
   close.mockClear();
   if (harborScene) {
@@ -244,8 +248,7 @@ it.each(['same checkout', 'different actor', 'different digest', 'withheld diges
       ...before,
       checkout: change === 'different digest' ? { ...checkout, digest: 'b'.repeat(64) }
         : change === 'withheld digest' ? original! : { ...checkout },
-      id: change === 'different actor' ? 'replacement' : before.id,
-      threadId: change === 'different actor' ? 'replacement-thread' : before.threadId,
+      ...(change === 'different actor' && { id: 'replacement', threadId: 'replacement-thread' }),
       files: [{ ...files![0]!, path: 'src/index.ts', status: 'running' as const }],
     };
     const entries = [{ ...entry('app', true), parcel: 0 }, { ...entry('src', true), parcel: 1 }];
@@ -1032,6 +1035,15 @@ it('returns to a verified file gate without a resident and drops a changed check
   await within(walk).findByRole('option', { name: path });
   const key = chooseFootpath(walk, path);
   walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Overlook' }));
+  walk.setPointerCapture = vi.fn();
+  for (const [type, x] of [['pointerdown', 200], ['pointermove', 160], ['lostpointercapture', 160]] as const) {
+    const event = new MouseEvent(type, { clientX: x, clientY: x / 2, bubbles: true });
+    Object.defineProperty(event, 'pointerId', { value: 3 });
+    fireEvent(walk, event);
+  }
+  const [pose, , look] = position.mock.lastCall!;
+  expect(look).toEqual({ view: 'overlook', yaw: .16, pitch: -.04 });
   expect(rememberGate).toHaveBeenCalled();
   const gate = rememberGate.mock.lastCall![0];
   expect(gate).toMatchObject({ path, checkoutId: 'project', branch: 'main', head: 'head', pose: { path: key, facing: 1 } });
@@ -1045,6 +1057,8 @@ it('returns to a verified file gate without a resident and drops a changed check
   expect(returned.dataset.zone).toBe('Gate');
   expect(returnGate).toHaveBeenCalledExactlyOnceWith('project');
   expect(rememberGate.mock.lastCall![0]).toEqual(gate);
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
+  expect(within(returned).getByRole('button', { name: 'Overlook' }).getAttribute('aria-pressed')).toBe('true');
   expect(document.activeElement).toBe(returned);
   expect(readMap.mock.calls.map(([query]) => query.locate)).toEqual([undefined, path]);
   walkTo(returned, 'ArrowDown');
@@ -1053,7 +1067,8 @@ it('returns to a verified file gate without a resident and drops a changed check
   fireEvent.click(within(returned).getByRole('button', { name: 'Parent folder' }));
   await within(returned).findByRole('option', { name: 'docs' });
   next.unmount();
-  for (const change of [{ checkoutId: 'other' }, { branch: 'other' }, { head: 'other' }]) {
+  for (const change of [{ checkoutId: 'other' }, { branch: 'other' }, { head: 'other' },
+    { pose: { ...gate.pose, path: 'hall' } }, { route: { ...gate.route, path: 'hall' } }]) {
     readMap.mockClear();
     const stale = render(squad({ ...work, returnGate: () => ({ ...gate, ...change }) }));
     await screen.findByText('The previous file gate could not be verified.');
@@ -1061,6 +1076,32 @@ it('returns to a verified file gate without a resident and drops a changed check
     expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['']);
     stale.unmount();
   }
+});
+
+it('finishes a retained page crossing at the verified sidestep, facing and camera', async () => {
+  const path = 'guide.ts';
+  const page = projectMap([{ ...entry(path), ordinal: 0 }]);
+  const { path: address, length, near, far } = districtRoute(districtPlaces([], page)[0]!);
+  const pose = { path: address, facing: -1 as const, distance: length - .006, side: -.007 };
+  const look = { yaw: -.28, pitch: .12 };
+  const gate = { checkoutId: page.checkoutId, head: page.head, branch: page.branch, path,
+    pose, route: { path: address, length, near, far }, look };
+  const rememberGate = vi.fn();
+  departure = roadPosition({ path: 'hall', distance: .4, side: 0, facing: 1 });
+  const { container } = render(squad({ readMap: async () => page, startOnFoot: true, returnGate: () => gate,
+    pageBridge: crossing(), rememberGate }));
+  await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
+  await act(() => vi.dynamicImportSettled());
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  expect(walk.dataset.road).toBe('hall');
+  expect(rememberGate).not.toHaveBeenCalled();
+  runFrames(2);
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(walk.dataset.road).toBe(address);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(rememberGate.mock.lastCall![0]).toEqual(gate);
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
 });
 
 it('keeps a manual choice when a delayed file gate returns and refuses a missing gate', async () => {

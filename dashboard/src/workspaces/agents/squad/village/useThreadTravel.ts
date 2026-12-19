@@ -3,6 +3,7 @@ import type { MapQuery, ProjectWork, RepositorySurvey, ProjectTravel } from '../
 import { actorLabel } from '../model.ts';
 import type { Resident } from './residents.ts';
 import type { CoastalSurvey } from './CoastalWalk.tsx';
+import { fileAddress } from './coastalDistrict.ts';
 import { locateStreet, observedDestination, type Course, type RoomAddress } from './threadTravel.ts';
 
 type Visit = { actor: string; file: string | undefined; at: number | undefined };
@@ -125,7 +126,7 @@ export function useThreadTravel({ destination, following, thread, people, suspen
       if (signal.aborted) return;
       if (!street) return blocked();
       enterStreet.current(street.page, street.query, street.parents);
-      go(JSON.stringify(['path', value.checkoutId, path]));
+      go(fileAddress(value.checkoutId, path));
     }).catch(() => { if (!signal.aborted) blocked(); });
     return () => controller.abort();
   }, [id, pending, unknown, error, reader, destination, value, survey?.value, path, home, actor?.id, via]);

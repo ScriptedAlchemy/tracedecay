@@ -21,8 +21,8 @@ class DrawResources {
   private boundGeometries = 0;
   private boundMaterials = 0;
   private frame = 0;
-  private preparedScene?: number;
-  private linking?: () => boolean;
+  private preparedScene: number | undefined;
+  private linking: (() => boolean) | undefined;
   private fence: WebGLSync | null = null;
   readonly gl: WebGL2RenderingContext;
   readonly info: T.WebGLRenderer['info'];

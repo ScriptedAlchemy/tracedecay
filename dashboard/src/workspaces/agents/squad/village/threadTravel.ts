@@ -2,9 +2,9 @@ import type { PublicCoast } from './coastalScene.ts';
 import type { WebGLRenderer } from 'three';
 import type { StreetKit } from './streetKit.ts';
 import { closeGraphics, type WorldGraphics } from './worldGraphics.ts';
-import type { ProjectWork, RepositorySurvey } from '../model.ts';
+import type { FileGate, ProjectWork, RepositorySurvey } from '../model.ts';
 import type { Resident } from './residents.ts';
-import { restorePose, type WalkPose, type Road, type RoadBounds } from './walkRoad.ts';
+import { restorePose, type WalkPose, type Road } from './walkRoad.ts';
 import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { validPath } from './worldmap.ts';
 import { completed, observations } from './history.ts';
@@ -149,7 +149,7 @@ export async function locateStreet(
   };
 }
 
-export type Course = { via?: string; to: string; arrival?: 'square' | { pose: WalkPose; route: RoadBounds } };
+export type Course = { via?: string; to: string; arrival?: 'square' | Pick<FileGate, 'pose' | 'route' | 'look'> };
 type Leg = { path: string; from: number; to: number; start: number; end: number };
 export type Street = Road & { site?: DistrictSite };
 

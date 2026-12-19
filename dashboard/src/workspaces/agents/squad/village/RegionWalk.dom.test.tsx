@@ -78,6 +78,37 @@ it('does not report a partial survey without doors as measured empty', async () 
   expect(result.current.notice).toBe('No surveyed doors in this partial survey.');
 });
 
+it('retires graph reads for a replaced page and the rest of a withdrawn checkout', async () => {
+  let refused = false;
+  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (id, { directory }) => {
+    if (refused) throw new Error('No longer permitted');
+    return survey([directory ? 'src/child.ts' : id + '.ts']);
+  });
+  const readRegionGraph = vi.fn<NonNullable<ProjectTravel['readRegionGraph']>>((_id, _query, signal) =>
+    new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+  const travel = { title: 'Projects', picker: null, places: [away, other], readRegion, readRegionGraph };
+  const { result, unmount } = renderHook(() => useRegionWalk('scope', travel, 1));
+  async function visit(place = away, directory = '') {
+    await act(async () => { void result.current.enter(place, directory); });
+    return readRegionGraph.mock.calls.at(-1)![2];
+  }
+  const neighbor = await visit(other);
+  const original = await visit();
+  const nested = await visit(away, 'src');
+  const replacement = await visit();
+  expect(original.aborted).toBe(true);
+  expect(nested.aborted).toBe(false);
+  expect(replacement.aborted).toBe(false);
+  refused = true;
+  await visit();
+  expect(nested.aborted).toBe(true);
+  expect(replacement.aborted).toBe(true);
+  expect(result.current.notice).toBe('Project streets unavailable. Try again.');
+  expect(neighbor.aborted).toBe(false);
+  unmount();
+  expect(neighbor.aborted).toBe(true);
+});
+
 it('withdraws renamed project gates during paging and reads each visited page once', async () => {
   const total = surveySize * 2 + 1;
   const doors = Array.from({ length: total }, (_, parcel) => ({
@@ -173,7 +204,8 @@ it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legac
     };
     const readRegionGraph = vi.fn<NonNullable<ProjectTravel['readRegionGraph']>>(async id =>
       id === visited.id ? lateGraph : graph);
-    const travel: ProjectTravel = { title: 'Projects', picker: null, places: [visited, neighbor], readRegion, readRegionGraph, regionPlaces };
+    const places = [visited, neighbor];
+    const travel: ProjectTravel = { title: 'Projects', picker: null, places, readRegion, readRegionGraph, regionPlaces };
     const { result, rerender } = renderHook(({ scope, travel }: { scope: string; travel: ProjectTravel }) =>
       useRegionWalk(scope, travel, 1), { initialProps: { scope: 'scope', travel } });
     await act(() => result.current.enter(neighbor));
@@ -191,7 +223,7 @@ it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legac
       travel: { ...travel,
         places: change === 'removal' ? [neighbor] : change === 'generation' ?
           [{ ...visited, generation: 'away-2' }, neighbor] : change === 'legacy registry' ?
-          [visited, neighbor, { id: 'new', label: 'New', group: 'Projects' }] : travel.places,
+          [...places, { id: 'new', label: 'New', group: 'Projects' }] : places,
         regionPlaces: change === 'room reader' ? () => vi.fn<NonNullable<ProjectWork['readPlaces']>>() : regionPlaces,
         readRegionGraph: change === 'graph reader' ? async () => graph : readRegionGraph,
       },

@@ -14,7 +14,7 @@ const entries = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map(path => ({
 }));
 const census = { entries, checkoutId: 'fixture', total: entries.length, largest: [] };
 const sites = districtPlaces([], census);
-const plots: Plot[] = sites.map(({ key, label, entry }) => ({ key, label, entry }));
+const plots: Plot[] = sites.map(({ key, label, entry }) => ({ key, label, ...(entry && { entry }) }));
 const streets = () => sites.map(districtRoute);
 
 function mount(start = streets) {
@@ -237,6 +237,22 @@ it('leaves letter keys and shortcuts alone and stops immediately when the walker
   fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowUp' });
   step(performance.now() + 500);
   expect(bookmark.pose).toEqual(last);
+});
+
+it('releases a held arrow when an embedded field gets focus and leaves its editing keys alone', () => {
+  const { props, rerender, region, frames, bookmark } = mount();
+  const village = { ...props.village, requests: <input aria-label="Search projects" /> };
+  rerender(<GuidedWalk {...props} village={village} />);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(1);
+  const field = screen.getByRole('textbox', { name: 'Search projects' });
+  act(() => field.focus());
+  expect(frames.size).toBe(0);
+  const before = bookmark.pose;
+  for (const key of ['ArrowDown', 'ArrowLeft', 'm', 'Escape']) expect(fireEvent.keyDown(field, { key })).toBe(true);
+  expect(document.activeElement).toBe(field);
+  expect(bookmark.pose).toBe(before);
+  expect(props.exit).not.toHaveBeenCalled();
 });
 
 it('keeps a held key moving through slow paints without replaying a long stall', () => {
@@ -512,6 +528,59 @@ it('turns a tap and an accessibility click into visible individual steps without
   fireEvent.click(button, { detail: 1 });
   expect(bookmark.pose!.distance).toBeCloseTo(first * 2);
   expect(frames.size).toBe(0);
+});
+
+it('sleeps offscreen and resumes a guided gate return with the saved pose and lens', () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const media = { matches: false };
+  let notify!: (entries: { isIntersecting: boolean }[]) => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof notify) { notify = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal('matchMedia', () => media);
+  try {
+    const { props, step, frames, bookmark, rerender, graphics } = mount();
+    const road = streets()[1]!;
+    const pose = { path: road.path, distance: road.length - .004, side: .007, facing: -1 as const };
+    const look = { view: 'overlook' as const, yaw: -.18, pitch: .07 };
+    const finish = vi.fn();
+    const follow = { name: 'Target', course: { to: road.path, arrival: { pose, route: road, look } },
+      destination: road.path, path: road.path, phase: 'walking' as const, reason: 'Selected file',
+      problem: 'Route unavailable', explicit: false, target: undefined, room: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+    rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
+    step(100);
+    step(200);
+    const before = bookmark.pose;
+    expect(before!.distance).toBeGreaterThan(0);
+    const last = graphics.step.mock.lastCall;
+    act(() => notify([{ isIntersecting: true }, { isIntersecting: false }]));
+    expect(frames.size).toBe(0);
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    act(() => notify([{ isIntersecting: true }]));
+    expect(frames.size).toBe(0);
+    expect(graphics.step.mock.lastCall).toBe(last);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(frames.size).toBe(1);
+    step(40_000);
+    expect(bookmark.pose).toEqual(before);
+    expect(graphics.step.mock.lastCall).toEqual(last);
+    step(40_100);
+    expect(bookmark.pose!.distance).toBeGreaterThan(before!.distance);
+    expect(bookmark.look).toBeUndefined();
+    media.matches = true;
+    step(40_200);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(true);
+    expect(graphics.step).toHaveBeenLastCalledWith(pose, 0, look, false);
+    expect(bookmark.pose).toEqual(pose);
+    expect(bookmark.look).toEqual(look);
+    expect(frames.size).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('announces fast travel only during a long guided trip and lands immediately with reduced motion', () => {

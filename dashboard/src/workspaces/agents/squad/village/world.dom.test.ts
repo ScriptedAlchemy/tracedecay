@@ -579,6 +579,74 @@ it('leaves room for input after a slow draw and resumes with the latest activity
   expect(subject.stations).not.toContain('file_search');
 });
 
+it('suspends a hidden street, coalesces its return and ignores late resizes after release', () => {
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void;
+  let resize!: () => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof intersect) { intersect = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: typeof resize) { resize = callback; }
+    observe() { resize(); }
+    disconnect() {}
+  });
+  const pending = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    pending.set(id, fn);
+    return id++;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (key: number) => pending.delete(key));
+  function paint() {
+    const callbacks = [...pending.values()];
+    pending.clear();
+    now += frameMs;
+    for (const callback of callbacks) callback(now);
+  }
+  const size = { width: 800, height: 600 };
+  const { scene } = mount(size);
+  const draw = vi.fn();
+  const surface = scene.streets(draw);
+  const buffer = vi.spyOn(surface.renderer, 'setDrawingBufferSize');
+  const wait = vi.spyOn(surface.renderer.getContext() as WebGL2RenderingContext, 'clientWaitSync');
+  intersect([{ isIntersecting: true }]);
+  surface.wake();
+  expect(pending.size).toBe(1);
+  paint();
+  paint();
+  paint();
+  expect(draw).toHaveBeenCalledOnce();
+  expect(pending.size).toBe(1);
+  intersect([{ isIntersecting: true }, { isIntersecting: false }]);
+  expect(pending.size).toBe(0);
+  hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  intersect([{ isIntersecting: true }]);
+  surface.wake();
+  surface.wake();
+  now += 60_000;
+  expect(pending.size).toBe(0);
+  expect(wait).not.toHaveBeenCalled();
+  hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  paint();
+  expect(draw).toHaveBeenCalledTimes(2);
+  paint();
+  resize();
+  expect(pending.size).toBe(0);
+  expect(buffer).not.toHaveBeenCalled();
+  surface.wake();
+  surface.release();
+  expect(pending.size).toBe(0);
+  scene.close();
+  size.width = 400;
+  resize();
+  expect(buffer).not.toHaveBeenCalled();
+  expect(pending.size).toBe(0);
+});
+
 it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer)'])('keeps the full street view on %s', name => {
   adapter = name;
   const { scene } = mount();

@@ -170,9 +170,13 @@ it('follows a moved file at the door and drops removed or out-of-scope evidence'
   const a = resident('one', 'src/old.ts');
   const b = resident('two', 'tests/view.test.ts');
   const other = resident('three', 'src/view.ts', 'sibling');
-  const moved = (to: string | null) => ({ ...a, home: currentHomes([a.actor], {
-    checkoutId: 'checkout', branch: 'main', changes: [{ from: 'src/old.ts', to }],
-  }).get('one') });
+  const moved = (to: string | null) => {
+    const home = currentHomes([a.actor], {
+      checkoutId: 'checkout', branch: 'main', changes: [{ from: 'src/old.ts', to }],
+    }).get('one');
+    expect.assert(home);
+    return { ...a, home };
+  };
   expect(doorstepFile(moved('src/new.ts'))).toBe('src/new.ts');
   expect(doorstepFile(moved(null))).toBeUndefined();
   const street = streetResidents([a, b, other], 'one');

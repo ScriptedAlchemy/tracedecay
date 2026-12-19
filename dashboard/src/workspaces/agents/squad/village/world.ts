@@ -50,8 +50,9 @@ export function mountWorld(
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const kit = transfer?.kit ?? streetKit();
-  let w = 0, h = 0, frame = 0, last = 0, yieldUntil = 0;
-  let visible = true, closed = false, changed = true, lost = false;
+  let w = 0, h = 0, last = 0, yieldUntil = 0;
+  let frame: number | undefined;
+  let visible = false, closed = false, changed = true, lost = false, suspended = false;
   const overviewInterval = 1000 / 14;
   const map = coastalMap(canvas, show, select, visitWork, walk, wake);
   function wake() {
@@ -72,11 +73,18 @@ export function mountWorld(
       ? performance.now() + T.MathUtils.clamp(elapsedMs / 4, overviewInterval, 600)
       : now + overviewInterval;
   }
+  function suspend() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    suspended = true;
+    yieldUntil = 0;
+  }
   function schedule() {
-    if (!closed && !lost && !frame && w && h && visible && !doc.hidden) frame = requestAnimationFrame(draw);
+    if (closed || lost || !streetView || !w || !h || !visible || doc.hidden) return suspend();
+    if (frame === undefined) frame = requestAnimationFrame(draw);
   }
   function draw(now: number) {
-    frame = 0;
+    frame = undefined;
     // React detaches the canvas before passive cleanup. A queued overview
     // frame must not overwrite the cleared crossing with the old roster.
     if (neutral && !canvas.isConnected) return;
@@ -89,7 +97,8 @@ export function mountWorld(
       }
       // An overloaded GPU can consume every paint with back-to-back draws.
       // Keep the controls responsive while walking as well as on the map.
-      if (last && elapsedMs > 2 * overviewInterval) yieldForInput(now, elapsedMs);
+      // Time parked offscreen is not GPU work.
+      if (!suspended && last && elapsedMs > 2 * overviewInterval) yieldForInput(now, elapsedMs);
     }
     if (!streetView || !changed) return;
     if (warmup) {
@@ -102,6 +111,7 @@ export function mountWorld(
       return;
     }
     neutral = false;
+    suspended = false;
     last = now;
     changed = false;
     streetView();
@@ -109,9 +119,11 @@ export function mountWorld(
     if (graphics.trackSubmission()) schedule();
   }
   const resize = new ResizeObserver(() => {
+    if (closed) return;
+    const previousWidth = w, previousHeight = h;
     w = canvas.clientWidth;
     h = canvas.clientHeight;
-    if (!w || !h) return;
+    if (!w || !h) return suspend();
     const ratio = singlePass
       ? Math.min(window.devicePixelRatio, 1, 720 / Math.max(w, h))
       : Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h));
@@ -119,17 +131,20 @@ export function mountWorld(
     if (canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
         renderer.getPixelRatio() !== ratio) {
       renderer.setDrawingBufferSize(w, h, ratio);
-    }
+    } else if (w === previousWidth && h === previousHeight) return;
     wake();
   });
   resize.observe(canvas);
-  const visibility = new IntersectionObserver(([entry]) => {
-    visible = !!entry?.isIntersecting;
+  const visibility = new IntersectionObserver(entries => {
+    const next = !!entries.at(-1)?.isIntersecting;
+    if (closed || visible === next) return;
+    visible = next;
     wake();
   });
   visibility.observe(canvas);
   function contextLost() {
     lost = true;
+    suspend();
     graphics.contextLost();
     delete canvas.dataset.scene;
     delete canvas.dataset.gate;
@@ -163,6 +178,7 @@ export function mountWorld(
       streetView = redraw;
       warmup = initialPaints;
       renderer.shadowMap.enabled = !singlePass;
+      wake();
       return {
         renderer, seed, wake, kit, singlePass, map, coast: resume,
         prepare(scene: T.Scene, camera: T.Camera) {
@@ -176,17 +192,16 @@ export function mountWorld(
           streetView = undefined;
           prepare = undefined;
           warmup = 0;
-          yieldUntil = 0;
           renderer.shadowMap.enabled = !singlePass;
           renderer.shadowMap.needsUpdate = true;
-          wake();
+          suspend();
         },
       };
     },
     close() {
       if (closed) return;
       closed = true;
-      cancelAnimationFrame(frame);
+      suspend();
       resize.disconnect();
       visibility.disconnect();
       canvas.removeEventListener('webglcontextlost', contextLost);
