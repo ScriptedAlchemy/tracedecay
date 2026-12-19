@@ -224,7 +224,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   });
   let truncatedChildren = false;
   const read = Effect.fn('TraceDecay.read')(function* <S extends Schema.ConstraintDecoder<{ readonly id: string }, never>>(
-    kind: FeatureEvidenceKind, schema: S, activeOnly: boolean,
+    kind: FeatureEvidenceKind, schema: S, activeOnly: boolean, held?: ReadonlySet<string>,
   ) {
     const decode = Schema.decodeEffect(Schema.fromJsonString(schema));
     const records = new Map<string, S['Type']>();
@@ -240,6 +240,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (page.items.length > limit) return yield* new FeatureEvidenceError({ reason: 'internal' });
       for (const item of page.items) {
+        // The same revision already yielded this record, with its gaps.
+        if (held?.has(item.id)) continue;
         if (item.characters > maxRecordCharacters) {
           gaps.add('An oversized source record was omitted.');
           continue;
@@ -368,7 +370,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
   if (truncatedChildren) {
     const seen = new Set(children.map(child => child.id));
-    const live = yield* read('subagent', OrchestrationV2SubagentJson, true);
+    const live = yield* read('subagent', OrchestrationV2SubagentJson, true, seen);
     children.push(...live.filter(child => !seen.has(child.id)));
   }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
