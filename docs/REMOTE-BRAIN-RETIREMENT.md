@@ -54,6 +54,50 @@ cross-machine workflow. Inventories of the CLI and shipped hook bundles
 describe supported callers. Review deployed hook configurations and profiles
 before deciding whether any installation can retire its listener.
 
+## Caller inventory
+
+This inventory covers the source tree, the shipped hook manifests and the
+configuration and stores they read. It cannot see an operator's deployed
+service units or profiles. Run the readiness check below on each profile.
+
+| Path | CLI and MCP | Installed hooks | Configuration | Persisted records | Crosses machines |
+| --- | --- | --- | --- | --- | --- |
+| Remote Brain transport | `tracedecay remote` `enroll`, `join`, `drain`, `capture`, `query`, `transfer-frame`, `replay`, `replay-pending`, `failover` and `revoke`. The [SDK client](../crates/tracedecay-sdk/src/remote_client.rs) issues the same protocol requests. | None. The Claude and Cursor manifests run only `hook-*` commands. The Codex manifest declares no hooks. No hook handler captures into a spool. | The daemon service unit, launchd plist or Windows task carries `--remote-listen`, `--remote-tls-cert` and `--remote-tls-key`. There is no profile setting. Enrollment, replay, query and capture policies live in the node store. | `remote/nodes/<node-hash>/remote.db`, replayed observations and receipts in project session stores, and deletion tombstones in `global.db`. | Yes. It is the only TraceDecay-owned cross-machine path. An enrolled node reaches its authority over the TLS listener. |
+| Remote Brain reads without the listener | `tracedecay remote status`, `ledger` and `export`. MCP `tracedecay_remote_status`. Dashboard `/api/remote/status`. | None. | None. | Reads the records above. | No. Each read uses the local daemon. |
+| Shared memory | `tracedecay memory`. MCP `fact_store_*` and `fact_feedback`. Dashboard memory. Project-memory skills. | Hooks query no fact tool. When enabled, daemon admission adds memory guidance. | Project enrollment selects the project store. `memory_scope=user` selects the profile store. | Project fact stores and the profile's `user-memory.db`, with revisions, feedback and tombstones. | No. Cross-project selectors open another local registered project. |
+| Session history | `tracedecay sessions`. MCP `message_search`, `lcm_*` and session reads. Dashboard sessions. | Claude and Cursor hooks deliver local events. Other host adapters import transcripts. | `user.session_history_import_enabled.v1`, `user.session_retention_enabled.v1`, `user.session_retention_days.v1` and `user.session_compaction_days.v1`. | Project session stores, `user-sessions.db`, host admission spools and ingestion progress. | No, except observations that Remote Brain replays. |
+| Hosted thread activity | T3 `thread-activity` and `compare-thread-activity` operations. | None. | T3 pairing, consent and plugin settings. | None in TraceDecay. T3 keeps thread history. | Yes, through T3 paired environments only. |
+
+Tailscale appears only in the CI build fleet. No TraceDecay command, hook or
+setting starts, configures or requires it. An operator can still route a
+Remote Brain listener over any private network.
+
+### Decisions
+
+- **Hosted mode needs none of these paths.** The T3 plugin runs the project
+  worker with the engine addon. The addon builds without the `remote-brain`
+  feature. The plugin starts no daemon, opens no listener and starts no
+  replication loop. Hosted memory and history stay in T3 collections, and
+  the standalone history refuses TraceDecay profile stores as its file.
+  [`hostedStartup.test.mjs`](../plugin/t3/test/hostedStartup.test.mjs) starts,
+  restarts and re-enables the installed worker with no daemon. A hook refuses
+  any listen, connect or non-Git process. It also confirms that the worker
+  creates no profile or memory store.
+- **Hosted cross-machine reads use T3.** The paired activity read replaces
+  Remote Brain only for thread activity counts. It cannot drain, replay,
+  transfer facts or answer exact shared-history queries.
+- **Remote Brain stays for standalone.** Joined nodes can still hold pending
+  frames that only the enrollment credential can replay. Keep capture,
+  drain, replay, query, revocation and the opt-in listener. Use `ledger` and
+  `export` to read and archive records without the listener.
+- **Shared memory and session history stay local.** They never cross
+  machines, so the T3 pairing does not replace them. Keep the standalone
+  fact and session authorities with their identities, revisions, feedback,
+  redactions and tombstones. Erasure stays available through
+  `tracedecay projects forget` and the fact tools.
+- **Nothing is deleted here.** No route is removed until its callers and
+  data have a replacement that reads the same records.
+
 ## Transition procedure
 
 Run each step with the profile's own environment (`TRACEDECAY_DATA_DIR`, or

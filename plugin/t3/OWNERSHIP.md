@@ -113,6 +113,8 @@ Breaking a caller is allowed. Losing a user's data is not.
 3. Test the Effect replacement on its own contract. Cover failure, denial,
    staleness, cancellation and cleanup. Verify standalone startup with T3
    unavailable and hosted startup with no daemon.
+   [`hostedStartup.test.mjs`](test/hostedStartup.test.mjs) covers both for
+   the project worker and the standalone impact read.
 4. Delete the handler, its routes, flags, schedules, tests, crates and unused
    dependencies in the same change. Update the documents that describe the
    path.
