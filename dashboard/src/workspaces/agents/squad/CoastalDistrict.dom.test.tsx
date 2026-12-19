@@ -1093,8 +1093,12 @@ it('finishes a retained page crossing at the verified sidestep, facing and camer
     pose, route: { path: address, length, near, far }, look };
   const rememberGate = vi.fn();
   departure = roadPosition({ path: 'hall', distance: .4, side: 0, facing: 1 });
+  // Only a parked page canvas carries a departure into the next street.
+  const pageBridge = crossing();
+  pageBridge.park({ renderLists: { dispose() {} }, domElement: document.createElement('canvas'),
+    getContext: () => ({ isContextLost: () => false }) } as never, {} as never);
   const { container } = render(squad({ readMap: async () => page, startOnFoot: true, returnGate: () => gate,
-    pageBridge: crossing(), rememberGate }));
+    pageBridge, rememberGate }));
   await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
   await act(() => vi.dynamicImportSettled());
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
