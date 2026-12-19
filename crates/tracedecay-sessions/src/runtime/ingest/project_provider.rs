@@ -250,9 +250,12 @@ impl<'a> ProjectProviderRun<'a> {
         let mut persisted_day: Option<&Path> = None;
         let mut outcome = ProviderRunOutcome::bounded(TranscriptIngestStats::default(), 0, false);
         let mut sweep = SourceSweep::new("codex", self.codex_discovery);
-        let mut claims = pass.claims(sweep.ledger());
+        let mut claims = pass.claims(self.codex_discovery);
         while claims.has_more() {
             if remaining == 0 {
+                if frontier_committable {
+                    claims.defer_remaining();
+                }
                 deferred = true;
                 frontier_committable = false;
                 break;

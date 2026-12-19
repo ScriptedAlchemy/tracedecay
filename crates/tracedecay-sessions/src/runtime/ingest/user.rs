@@ -217,9 +217,12 @@ pub(super) async fn try_ingest_user_codex_sessions_rotated(
     let mut frontier_committable = true;
     let mut coverage_advanced = false;
     let mut failures = Vec::new();
-    let mut claims = pass.claims(sweep.ledger());
+    let mut claims = pass.claims(discovery_state);
     while claims.has_more() {
         if remaining == Some(0) {
+            if frontier_committable {
+                claims.defer_remaining();
+            }
             deferred_by_byte_cap = true;
             frontier_committable = false;
             break;

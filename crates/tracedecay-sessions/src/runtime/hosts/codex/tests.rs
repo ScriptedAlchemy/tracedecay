@@ -1566,7 +1566,7 @@ mod recent_first_discovery_tests {
         };
         assert_eq!(page.report.paths.len(), 3);
         let cancel = ObservationCancellation::default();
-        let mut claims = page.claims(hub.source_ledger("profile"));
+        let mut claims = page.claims(Some((&hub, "profile")));
         let (first, claim) = claims.next_pending(&cancel).await.unwrap().unwrap();
         assert_eq!(first, &page.report.paths[0]);
         claim.admitted(false, 3).unwrap();
@@ -1578,7 +1578,7 @@ mod recent_first_discovery_tests {
         drop(claims);
 
         let live = ObservationCancellation::default();
-        let mut other = page.claims(hub.source_ledger("project"));
+        let mut other = page.claims(Some((&hub, "project")));
         assert_eq!(other.next_pending(&live).await.unwrap().unwrap().0, first);
         let moved = &page.report.paths[1];
         std::fs::rename(moved, home.join("archived.jsonl")).unwrap();
@@ -1586,7 +1586,7 @@ mod recent_first_discovery_tests {
             panic!("unacknowledged page was lost");
         };
         assert!(Arc::ptr_eq(&page, &retry));
-        let mut retry_claims = retry.claims(hub.source_ledger("profile"));
+        let mut retry_claims = retry.claims(Some((&hub, "profile")));
         if spin_until_jsonl_change_settled(first) {
             assert_eq!(
                 retry_claims.next_pending(&live).await.unwrap().unwrap().0,
@@ -1596,8 +1596,58 @@ mod recent_first_discovery_tests {
         }
 
         std::fs::write(first, "[]\n").unwrap();
-        let mut changed = retry.claims(hub.source_ledger("profile"));
+        let mut changed = retry.claims(Some((&hub, "profile")));
         assert_eq!(changed.next_pending(&live).await.unwrap().unwrap().0, first);
+    }
+
+    #[tokio::test]
+    async fn a_byte_limited_consumer_resumes_then_rechecks_edits_before_acknowledging() {
+        install_test_shared_jsonl_preparation_authority();
+        let temp = TempDir::new().unwrap();
+        let home = temp.path();
+        for name in ["a", "b", "c"] {
+            write_dated_rollout(home, ("2026", "08", "23"), name);
+        }
+        let hub = CodexDiscoveryHub::default();
+        let source = CodexSource::with_home(home);
+        let cancel = ObservationCancellation::default();
+        for consumer in ["project", "profile"] {
+            hub.register(consumer, Some(home));
+        }
+        let load = |name| {
+            hub.discover(
+                name,
+                &source,
+                TranscriptDiscoveryBounds::default_walk(),
+                CodexDiscoveryFrontier::initial(),
+            )
+        };
+        let CodexDiscoveryDelivery::Ready(page) = load("project").await.unwrap() else {
+            panic!("expected a shared page");
+        };
+        let mut claims = page.claims(Some((&hub, "project")));
+        let (first, claim) = claims.next_pending(&cancel).await.unwrap().unwrap();
+        claim.admitted(false, 3).unwrap();
+        claims.defer_remaining();
+        std::fs::write(first, "[]\n").unwrap();
+        let CodexDiscoveryDelivery::Ready(profile) = load("profile").await.unwrap() else {
+            panic!("expected the other consumer's page");
+        };
+        let mut independent = profile.claims(Some((&hub, "profile")));
+        assert_eq!(
+            independent.next_pending(&cancel).await.unwrap().unwrap().0,
+            first
+        );
+
+        let CodexDiscoveryDelivery::Ready(retry) = load("project").await.unwrap() else {
+            panic!("budget deferral lost the page");
+        };
+        let mut resumed = retry.claims(Some((&hub, "project")));
+        for index in [1, 2, 0] {
+            let (path, _) = resumed.next_pending(&cancel).await.unwrap().unwrap();
+            assert_eq!(path, &page.report.paths[index]);
+        }
+        assert!(resumed.next_pending(&cancel).await.is_none());
     }
 
     #[tokio::test]
