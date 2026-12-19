@@ -3079,6 +3079,8 @@ mod recent_first_discovery_tests {
         }
         std::fs::write(archive.join("rollout-existing.jsonl"), b"{}\n").unwrap();
 
+        // A create within the same filesystem tick need not change mtime.
+        filetime::set_file_mtime(&archive, filetime::FileTime::from_unix_time(1, 0)).unwrap();
         let source = CodexSource::with_home(temp.path());
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(1);
         let mut state = CodexDiscoveryState::default();
@@ -3436,6 +3438,8 @@ mod recent_first_discovery_tests {
         for index in 0..64 {
             std::fs::write(archive.join(format!("rollout-{index:03}.zst")), b"ignored").unwrap();
         }
+        // A create within the same filesystem tick need not change mtime.
+        filetime::set_file_mtime(&archive, filetime::FileTime::from_unix_time(1, 0)).unwrap();
         let source = CodexSource::with_home(temp.path());
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(1);
         let mut state = CodexDiscoveryState::default();
