@@ -371,7 +371,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (truncatedChildren) {
     const seen = new Set(children.map(child => child.id));
     const live = yield* read('subagent', OrchestrationV2SubagentJson, true, seen);
-    children.push(...live.filter(child => !seen.has(child.id)));
+    children.push(...live);
   }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
