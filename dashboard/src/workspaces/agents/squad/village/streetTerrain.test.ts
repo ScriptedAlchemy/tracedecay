@@ -2,12 +2,13 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { firstLane, quay } from './avenue.ts';
 import { avenueDistance, avenueX } from './streetDistance.ts';
-import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, setback, streetHeight, surveySize } from './coastalDistrict.ts';
+import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, placeTable, setback, streetHeight, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
-import { maximumLift, nestingRise, rampRun } from './worldPlan.ts';
+import { bandLanes, maximumLift, nestingRise, rampRun } from './worldPlan.ts';
+import { creekHalfWidth, creeksBetween, creekWater } from './streetCreeks.ts';
 
 function distantSite(page: number) {
   const offset = page * surveySize + surveySize - 1;
@@ -216,7 +217,12 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
         expect(soil, [x, dz].join(', ')).toBeDefined();
         if (x >= site.x && x <= avenueX(site.lane + dz)) {
           expect(soil!.point.y).toBeLessThan(site.y);
-          expect(soil!.point.y).toBeGreaterThan(site.y - 1);
+          // A band boundary's creek cuts its channel below the street corridor.
+          const z = site.lane + dz;
+          if (creeksBetween(z - creekHalfWidth * .45, z + creekHalfWidth * .45).length)
+            expect(soil!.point.y).toBeLessThan(creekWater(z));
+          else if (!creeksBetween(z - creekHalfWidth, z + creekHalfWidth).length)
+            expect(soil!.point.y).toBeGreaterThan(site.y - 1);
         }
       }
     }
@@ -457,6 +463,51 @@ it('raises each terrace by its directory nesting and carries the walker up one c
       expect(previous!.y).toBeCloseTo(site.y, 9);
     }
     scene.updateMatrixWorld(true);
+  } finally {
+    close();
+  }
+});
+
+it('crosses each band boundary on a level bridge whose both ends land on walkable ground', () => {
+  const { scene, streets, focus, down, paving, close } = walk(0);
+  try {
+    const project = { id: 'neighbour', label: 'Neighbour', group: 'Team' };
+    const table = placeTable([project]);
+    // The last terrace of the coastal band and the neighbour's gate across the creek.
+    const last = { path: 'src/last.ts', parcel: (bandLanes - 1) * surveySize, folder: false, files: 1, extension: '.ts', changed: 0 };
+    const sites = districtPlaces([project], { checkoutId: 'local', entries: [last], total: 1, largest: [] }, 0, [], table);
+    const gate = sites.find(site => site.project)!;
+    const [zc] = creeksBetween(gate.lane - laneSpacing, gate.lane);
+    expect(zc).toBe(gate.lane - laneSpacing / 2);
+    streets.update(sites, []);
+    const route = districtRoute(gate);
+    const water: T.Mesh[] = [];
+    for (let z = zc! - 4; z <= zc! + 4; z += .25) {
+      const { at } = route.position({ path: gate.key, side: 0, distance: avenueDistance(z) / 16, facing: 1 });
+      focus(at.z);
+      const hit = down(at.x, at.z);
+      expect(hit?.point.y, at.toArray().join(', ')).toBeCloseTo(at.y, 4);
+      expect((hit?.object as T.Mesh).material).toBe(paving);
+    }
+    scene.updateMatrixWorld(true);
+    scene.traverse(node => { if (node.name === 'creek-water' && node instanceof T.Mesh) water.push(node); });
+    expect(water.length).toBeGreaterThan(0);
+    const level = new T.Box3().setFromObject(water[0]!).max.y;
+    expect(level).toBeCloseTo(creekWater(zc!), 4);
+    expect(level).toBeLessThan(streetHeight(zc!) - 1);
+    // Beyond each abutment the ground under the avenue's lip is dry and walkable.
+    const ray = new T.Raycaster(v(), v(0, -1, 0));
+    ray.layers.set(walkableLayer);
+    for (const z of [zc! - creekHalfWidth - .5, zc! + creekHalfWidth + .5]) {
+      ray.ray.origin.set(avenueX(z) - 2.5, 48, z);
+      const ground = ray.intersectObjects(scene.children, true)[0];
+      expect(ground, String(z)).toBeDefined();
+      expect(ground!.point.y).toBeGreaterThan(level + .5);
+    }
+    // Under the deck the channel is open water, not soil.
+    ray.ray.origin.set(avenueX(zc!) - 6, 48, zc!);
+    const bed = ray.intersectObjects(scene.children, true)[0];
+    expect(bed === undefined || bed.point.y < level).toBe(true);
   } finally {
     close();
   }

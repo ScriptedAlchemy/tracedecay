@@ -10,6 +10,7 @@ import { flowerFields, streetEnd, streetOrchard } from './streetOrchard.ts';
 import { type Front, frontLift, streetRoad } from './streetRoad.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
+import { avenueBridge, bridgeHalfSpan, creek, creekCut, creeksBetween, terraceSetback } from './streetCreeks.ts';
 import { foliage } from './town.ts';
 import { meadowClump } from './vegetation.ts';
 
@@ -39,16 +40,30 @@ function avenueRamp(parent: T.Group, paving: T.Material, start: number, end: num
   }
   tile.computeVertexNormals();
   shape(parent, tile, paving, 0, 0, 0).layers.enable(walkableLayer);
+  // The retaining wall stops at each creek, where a bridge carries the paving.
+  const gaps = creeksBetween(start, end);
+  const runs: [number, number][] = [];
+  let from = start;
+  for (const zc of gaps) {
+    runs.push([from, Math.max(from, zc - bridgeHalfSpan)]);
+    from = Math.min(end, zc + bridgeHalfSpan);
+    avenueBridge(parent, start, zc, westEdge, eastEdge);
+  }
+  runs.push([from, end]);
   function wall(left: number, right: number, base: number, top: number, tint: string) {
-    const stone = new T.BoxGeometry(1, 1, length, 1, 1, steps);
-    const points = stone.getAttribute('position');
-    for (let i = 0; i < points.count; i++) {
-      const local = length / 2 + points.getZ(i), z = start + local;
-      const x = (points.getX(i) < 0 ? left : right) + avenueOffset(z);
-      points.setXYZ(i, x, avenueHeight(z) + (points.getY(i) < 0 ? base : top), local);
+    for (const [a, b] of runs) {
+      const run = b - a;
+      if (run <= 0) continue;
+      const stone = new T.BoxGeometry(1, 1, run, 1, 1, Math.max(1, Math.ceil(run * stepsPerMeter)));
+      const points = stone.getAttribute('position');
+      for (let i = 0; i < points.count; i++) {
+        const local = a - start + run / 2 + points.getZ(i), z = start + local;
+        const x = (points.getX(i) < 0 ? left : right) + avenueOffset(z);
+        points.setXYZ(i, x, avenueHeight(z) + (points.getY(i) < 0 ? base : top), local);
+      }
+      stone.computeVertexNormals();
+      shape(parent, stone, tint, 0, 0, 0);
     }
-    stone.computeVertexNormals();
-    shape(parent, stone, tint, 0, 0, 0);
   }
   wall(westEdge, eastEdge, -1.42, -.02, '#907e67');
   wall(eastEdge - .14, eastEdge, -.02, .11, '#d9b98b');
@@ -78,6 +93,7 @@ function meadowTint(seed: number) {
 function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: ReadonlyMap<number, Front[]>,
   seed: number, paving: T.Material, start: number, end: number) {
   avenueRamp(parent, paving, start, end);
+  for (const zc of creeksBetween(start, start + span - 1e-6)) creek(parent, start, zc, seed);
   const meadow = meadowTint(seed);
   for (const [lane, left] of lanes) {
     const y = avenueHeight(lane);
@@ -87,7 +103,11 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     // agree. Bend only the east rim to meet the swept avenue at every sample.
     const leftEdge = foundationEdge(left);
     const width = lastColumn - leftEdge + 1;
-    const base = new T.BoxGeometry(width, y + 1.32, laneSpacing, width, 1, laneSpacing * stepsPerMeter);
+    // A terrace beside a creek ends in a retaining wall above the water.
+    const low = creeksBetween(lane - laneSpacing / 2, lane - laneSpacing / 2).length ? terraceSetback : 0;
+    const high = creeksBetween(lane + laneSpacing / 2, lane + laneSpacing / 2).length ? terraceSetback : 0;
+    const depth = laneSpacing - low - high, shift = (low - high) / 2;
+    const base = new T.BoxGeometry(width, y + 1.32, depth, width, 1, Math.ceil(depth * stepsPerMeter));
     const points = base.getAttribute('position'), uv = base.getAttribute('uv');
     const colors: number[] = [], earth = new T.Color('#8e8058');
     const grass = new T.Color('#78a445'), light = new T.Color(region(seed).grass[2]!);
@@ -96,13 +116,13 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     const creases = lift > 0 ? rampCreases(lane) : [];
     const column = (x: number) => creases.find(crease => Math.abs(crease - x) < .5) ?? x;
     for (let i = 0; i < points.count; i++) {
-      const dz = points.getZ(i);
+      const dz = points.getZ(i) + shift;
       const rim = points.getX(i) === width / 2;
       const px = rim ? westEdge + avenueOffset(lane + dz) : column(leftEdge + width / 2 + points.getX(i));
       const pz = rim ? dz : dz + terraceBend(px, lane, dz);
       // The soil follows the ramp up to a terrace raised by nesting.
       const top = points.getY(i) > 0 ? laneFloor(px, lane, lift) - y : 0;
-      points.setXYZ(i, px, points.getY(i) + top, pz);
+      points.setXYZ(i, px, points.getY(i) + top, pz - shift);
       if (base.getAttribute('normal').getY(i) > 0) {
         earth.lerpColors(grass, light, .4 + .35 * Math.cos(px * .87 + pz * 1.2 + lane));
         const inside = Math.min(px - leftEdge, laneSpacing / 2 - Math.abs(dz));
@@ -113,7 +133,7 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     }
     base.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
     base.computeVertexNormals();
-    shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start).layers.enable(walkableLayer);
+    shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start + shift).layers.enable(walkableLayer);
     streetRoad(parent, seed, paving, start, lane, left, junction, fronts.get(lane) ?? []);
     for (let at = left + parcelSpacing / 2; at < junction - .7; at += parcelSpacing) {
       for (const side of [-1, 1]) glowPost(parent, at, laneFloor(at, lane, lift), lane - start + laneBend(at, lane) + side * 1.94, 1.14);
@@ -174,6 +194,8 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
         const meadow = T.MathUtils.lerp(base, bank + .46 + fold * .19, slope);
         y = T.MathUtils.lerp(meadow, river.water - 2, T.MathUtils.smoothstep(-row, upstream - 6, upstream));
       } else if (col > 0) y = T.MathUtils.lerp(river.water, bank, T.MathUtils.smoothstep(z, mouth, mouth + 6));
+      const { cut, bed } = creekCut(x, z);
+      if (cut > 0) y = T.MathUtils.lerp(y, Math.min(y, bed), cut);
       positions.push(x, y, row + bend);
       uv.push(x / 4, row / 4);
       const color = tint(x, z);
