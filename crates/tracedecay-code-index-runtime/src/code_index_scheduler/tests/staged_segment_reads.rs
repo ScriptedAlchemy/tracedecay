@@ -957,6 +957,8 @@ fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode
     // writer's inode, even when the replacement has byte-identical content.
     let replacement = path.with_extension("replacement.tmp");
     std::fs::write(&replacement, &bytes).expect("make equal-byte replacement");
+    let displaced = path.with_extension("displaced.tmp");
+    std::fs::rename(&path, &displaced).expect("retain the staged inode");
     std::fs::rename(&replacement, &path).expect("replace staged inode");
     let before_refusal = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
     {
@@ -971,6 +973,12 @@ fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode
             "replacing a staged inode must fail even if its bytes are identical"
         );
     }
+    std::fs::rename(&displaced, &path).expect("restore the original inode");
+    assert!(matches!(
+        target.commit(&mut preparation, &publication),
+        Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
+    ));
+    assert!(target.read_publication_pointer().unwrap().is_none());
     assert_eq!(
         PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get),
         before_refusal,

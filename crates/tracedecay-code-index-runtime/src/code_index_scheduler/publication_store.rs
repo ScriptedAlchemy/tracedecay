@@ -909,12 +909,6 @@ impl DaemonCodeIndexPreparationFilesV1 {
                     .as_ref()
                     .map_or(0, |pack| pack.digest.as_str().len()),
             )
-            .saturating_add(
-                self.segments
-                    .corruption
-                    .as_ref()
-                    .map_or(0, String::capacity),
-            )
             .saturating_add(self.segments.pending.iter().fold(
                 0_usize,
                 |bytes, (canonical, staged)| {
@@ -2125,9 +2119,6 @@ impl AuthenticatedSegmentV1 {
 struct StagedGenerationSegmentsV1 {
     /// Temporary path of every written segment, keyed by its final name.
     pending: BTreeMap<PathBuf, PathBuf>,
-    // A displaced inode can be restored within one timestamp quantum.
-    // Once observed, corruption cannot be cleared by a matching stat on retry.
-    corruption: Option<String>,
     // A staged path never transfers its witness to the canonical name.
     #[cfg(unix)]
     authenticated_segments: BTreeMap<PathBuf, AuthenticatedSegmentV1>,
@@ -2137,7 +2128,6 @@ impl StagedGenerationSegmentsV1 {
     fn new() -> Self {
         Self {
             pending: BTreeMap::new(),
-            corruption: None,
             #[cfg(unix)]
             authenticated_segments: BTreeMap::new(),
         }
@@ -2147,22 +2137,34 @@ impl StagedGenerationSegmentsV1 {
     // comparator proves two CURRENT pathnames match; it cannot prove that a
     // staged pathname still names the original authenticated bytes.
     fn validate_authenticated_temporary(
+        &mut self,
         temporary: &Path,
-        authenticated: Option<&std::fs::Metadata>,
     ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
         #[cfg(unix)]
-        if let Some(original) = authenticated {
+        {
             let current = temporary
                 .symlink_metadata()
                 .map_err(DaemonCodeIndexPublicationStoreV1::unavailable)?;
-            if !DaemonCodeIndexPublicationStoreV1::same_unix_segment_identity(original, &current) {
+            if !self
+                .authenticated_segments
+                .get(temporary)
+                .is_some_and(|proof| {
+                    DaemonCodeIndexPublicationStoreV1::same_unix_segment_identity(
+                        &proof.metadata,
+                        &current,
+                    )
+                })
+            {
+                // Restoring a displaced inode can preserve ctime. Only the writer
+                // can issue this proof. A collision at the destination leaves it intact.
+                self.authenticated_segments.remove(temporary);
                 return Err(DaemonCodeIndexPublicationStoreV1::corruption(
                     "staged sealed segment changed during canonical deduplication",
                 ));
             }
         }
         #[cfg(not(unix))]
-        let _ = (temporary, authenticated);
+        let _ = temporary;
         Ok(())
     }
 
@@ -2171,7 +2173,7 @@ impl StagedGenerationSegmentsV1 {
     fn publish_missing_immutable_file(
         temporary: &Path,
         final_path: &Path,
-        authenticated_temporary: Option<&std::fs::Metadata>,
+        staging: Option<&mut Self>,
     ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
         match tracedecay_private_fs::framed_log::rename_noreplace(temporary, final_path) {
             Ok(()) => Ok(()),
@@ -2186,7 +2188,9 @@ impl StagedGenerationSegmentsV1 {
                         "concurrently published immutable code-index file does not match its content address",
                     ));
                 }
-                Self::validate_authenticated_temporary(temporary, authenticated_temporary)?;
+                if let Some(staging) = staging {
+                    staging.validate_authenticated_temporary(temporary)?;
+                }
                 std::fs::remove_file(temporary)
                     .map_err(DaemonCodeIndexPublicationStoreV1::unavailable)
             }
@@ -2197,41 +2201,12 @@ impl StagedGenerationSegmentsV1 {
     /// Name the already-fsynced payload packs without replacing an existing
     /// content address. A retry resumes only the remaining canonical names.
     fn publish(&mut self) -> Result<(), CodeIndexPublicationStoreErrorV1> {
-        if let Some(reason) = &self.corruption {
-            return Err(DaemonCodeIndexPublicationStoreV1::corruption(reason));
-        }
-        let result = self.publish_pending();
-        if let Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(reason)) = &result {
-            self.corruption = Some(reason.clone());
-        }
-        result
-    }
-
-    fn publish_pending(&mut self) -> Result<(), CodeIndexPublicationStoreErrorV1> {
         while let Some((final_path, temporary)) = self
             .pending
             .first_key_value()
             .map(|(final_path, temporary)| (final_path.clone(), temporary.clone()))
         {
-            // Both payload roles are fsynced before they enter pending.
-            // Their original writer witness must still authorize this name.
-            // Bind every pending pathname to the bytes authenticated during
-            // staging before any immutable canonical name is published.
-            #[cfg(unix)]
-            let authenticated = Some(
-                &self
-                    .authenticated_segments
-                    .get(&temporary)
-                    .ok_or_else(|| {
-                        DaemonCodeIndexPublicationStoreV1::corruption(
-                            "staged sealed segment lacks its authenticated inode",
-                        )
-                    })?
-                    .metadata,
-            );
-            #[cfg(not(unix))]
-            let authenticated = None;
-            Self::validate_authenticated_temporary(&temporary, authenticated)?;
+            self.validate_authenticated_temporary(&temporary)?;
             match final_path.symlink_metadata() {
                 Ok(metadata) => {
                     if !metadata.file_type().is_file()
@@ -2244,12 +2219,12 @@ impl StagedGenerationSegmentsV1 {
                     // The equality read can observe a new, byte-identical
                     // temporary inode after our pre-comparison witness check.
                     // Never discard the authenticated staged copy on that basis.
-                    Self::validate_authenticated_temporary(&temporary, authenticated)?;
+                    self.validate_authenticated_temporary(&temporary)?;
                     std::fs::remove_file(&temporary)
                         .map_err(DaemonCodeIndexPublicationStoreV1::unavailable)?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    Self::publish_missing_immutable_file(&temporary, &final_path, authenticated)?;
+                    Self::publish_missing_immutable_file(&temporary, &final_path, Some(self))?;
                 }
                 Err(error) => return Err(DaemonCodeIndexPublicationStoreV1::unavailable(error)),
             }
@@ -5822,6 +5797,9 @@ impl DaemonCodeIndexPublicationStoreV1 {
             #[cfg(unix)]
             if let Some(proof) = files.segments.authenticated_segments.get_mut(path) {
                 if !Self::same_unix_segment_identity(&proof.metadata, &metadata) {
+                    if path != &canonical {
+                        files.segments.authenticated_segments.remove(path);
+                    }
                     return Err(Self::corruption(
                         "previously verified sealed segment changed before commit",
                     ));
@@ -5854,6 +5832,10 @@ impl DaemonCodeIndexPublicationStoreV1 {
                     verified = Some((digest, size_bytes));
                     continue;
                 }
+            } else if path != &canonical {
+                return Err(Self::corruption(
+                    "staged sealed segment lacks its authenticated inode",
+                ));
             }
             #[cfg(unix)]
             let inherited_proof = path == &canonical
