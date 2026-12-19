@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { beam, disc, group, shape, tau, v } from './models.ts';
-import { brush, paper } from './paint.ts';
+import { brush } from './paint.ts';
 import { bank, millSteps, river, stairs, terrace, upper } from './springRoutes.ts';
 import { springHills } from './springLandscape.ts';
 import { glowPost, stone } from './springRiver.ts';
@@ -60,93 +60,6 @@ function blossomGeometry() {
   return { bloom, leaf, material, stem };
 }
 const blossom = blossomGeometry();
-
-export function springSky() {
-  const { c, dab, wash, random: r, finish } = paper(2048, 1024, 182);
-  c.scale(2 / 3, 2 / 3);
-  const air = c.createLinearGradient(0, 0, 0, 1536);
-  ([[0, '#2b5aae'], [0.17, '#3670cc'], [0.31, '#4b92ea'], [0.4, '#72b4fb'], [0.455, '#a8d4fd'],
-    [0.485, '#dbe9f6'], [0.5, '#ffe3c6'], [0.53, '#fdd9bb'], [0.62, '#f8e7d3'], [1, '#efe3d4']] as const)
-    .forEach(([at, color]) => air.addColorStop(at, color));
-  c.fillStyle = air;
-  c.fillRect(0, 0, 3072, 1536);
-  const around = (x: number, reach: number, draw: (x: number) => void) => {
-    for (const o of [-3072, 0, 3072]) if (Math.abs(x + o - 1536) < 1536 + reach) draw(x + o);
-  };
-  const sun = 1600;
-  const glow = (x: number, y: number, radius: number, stretch: number, colors: string[]) =>
-    around(x, radius * stretch, (cx) => {
-      c.save();
-      c.translate(cx, y);
-      c.scale(stretch, 1);
-      const g = c.createRadialGradient(0, 0, 0, 0, 0, radius);
-      colors.forEach((v, i) => g.addColorStop(i / (colors.length - 1), v));
-      c.fillStyle = g;
-      c.fillRect(-radius, -radius, 2 * radius, 2 * radius);
-      c.restore();
-    });
-  glow(sun, 760, 420, 3.2, ['#fff4d6b8', '#ffdcb85c', '#ffcfa81c', '#ffcfa800']);
-  glow(sun - 1536, 750, 300, 3.6, ['#e6cdf05e', '#d8c3ee26', '#d8c3ee00']);
-  glow(sun, 540, 520, 1.6, ['#fff6e030', '#fff6e000']);
-  for (let n = 0; n < 24; n++) {
-    const x = r() * 3072, y = 210 + r() * 330, len = 180 + r() * 380, tilt = r() * 0.14 - 0.07;
-    const strokes = Array.from({ length: 20 }, () =>
-      [r() - 0.5, (r() - 0.5) * 16, 0.1 + r() * 0.22, 1.5 + r() * 5] as const);
-    around(x, len, (cx) => strokes.forEach(([u, dy, w, h], j) =>
-      dab(j % 3 ? '#ffffff17' : '#ffeedd21', cx + u * len, y + u * len * tilt + dy, len * w, h, tilt)));
-  }
-  for (let n = 0; n < 40; n++) {
-    const x = r() * 3072, y = 702 + r() * 62, w = 110 + r() * 300, h = 4 + r() * 9;
-    around(x, w, (cx) => {
-      dab('#c7b6e138', cx, y + h * 0.7, w, h);
-      dab('#ffe8d24d', cx + w * 0.08, y, w * 0.75, h * 0.55);
-    });
-  }
-  const tint = (a: string, b: string, t: number) =>
-    '#' + new T.Color(a).lerp(new T.Color(b), Math.max(0, Math.min(1, t))).getHexString();
-  const clouds = Array.from({ length: 26 }, (_, n) =>
-    ({ x: (n + r() * 0.7) * 3072 / 26, y: 590 + r() * 165, size: 0.3 + r() * r() * 1.2 }))
-    .sort((a, b) => b.y - a.y);
-  for (const { x, y, size } of clouds) {
-    const w = 250 * size * (1.6 - (y - 590) / 330), h = 112 * size, far = (y - 590) / 165;
-    const lit = 0.5 + 0.5 * Math.cos((x - sun) / 3072 * tau);
-    const toward = Math.sin((sun - x) / 3072 * tau) < 0 ? -1 : 1;
-    const puffs = Array.from({ length: Math.round(10 + size * 14) }, () => {
-      const u = r() - 0.5, dome = Math.sqrt(Math.max(0, 1 - 4 * u * u));
-      const radius = h * (0.16 + 0.3 * dome) * (0.75 + r() * 0.5);
-      return { px: x + u * w, py: y - radius * 0.5 - dome * h * (0.15 + r() * 0.4), radius };
-    });
-    const shade = tint(tint('#a9b6e0', '#c4a9cf', far * 0.8 + lit * 0.2), '#e9ccd2', far * 0.35);
-    const belly = tint(tint('#dce6fb', '#ffd7c2', far + lit * 0.35), '#f4ead8', 0.15);
-    const crest = tint('#fffdf8', '#fff1d8', lit * 0.6 + far * 0.3);
-    around(x, w, (cx) => {
-      const dx = cx - x;
-      c.save();
-      c.beginPath();
-      c.rect(0, 0, 3072, y + h * 0.07);
-      c.clip();
-      for (const { px, py, radius } of puffs) dab('#ffffff0d', px + dx, py, radius * 1.2, radius * 1.05);
-      c.fillStyle = wash([shade + 'cc', shade + 'f2'], y - h, h);
-      for (const { px, py, radius } of puffs) {
-        c.beginPath();
-        c.ellipse(px + dx, py + radius * 0.2, radius * 1.12, radius * 0.92, 0, 0, tau);
-        c.fill();
-      }
-      const body = wash([crest + 'fa', crest + 'f0', belly + 'dd', belly + '00'], y - h * 1.05, h * 1.1);
-      for (const { px, py, radius } of puffs)
-        dab(body, px + dx - toward * radius * 0.16, py - radius * 0.16, radius * 0.94, radius * 0.8);
-      for (const { px, py, radius } of puffs)
-        if (py < y - h * 0.3)
-          dab(tint('#fffaf0', '#fff0d0', lit) + Math.round(80 + lit * 120).toString(16),
-            px + dx - toward * radius * 0.34, py - radius * 0.4, radius * 0.52, radius * 0.38);
-      c.restore();
-      dab(belly + '55', cx, y + h * 0.04, w * 0.5, h * 0.07);
-    });
-  }
-  const map = finish(3);
-  map.mapping = T.EquirectangularReflectionMapping;
-  return map;
-}
 
 export interface SpringPlanting {
   readonly unit: number;
