@@ -158,8 +158,6 @@ where
 const WORKFLOW_READER: &str = "workflow_sessions_reader";
 const WORKFLOW_WRITER: &str = "workflow_sessions_writer";
 
-/// A refused or failed write job, as opposed to an error raised inside the job
-/// body. The sweep stops on this instead of offering the next run.
 fn writer_unavailable(error: tracedecay_domain::errors::TraceDecayError) -> WorkflowIndexError {
     tracing::warn!(%error, "workflow ingest writer unavailable");
     WorkflowIndexError::AuthorityUnavailable {

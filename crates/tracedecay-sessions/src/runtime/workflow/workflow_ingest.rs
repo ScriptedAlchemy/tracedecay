@@ -158,15 +158,13 @@ where
             Err(WorkflowIndexError::InvalidArgument(_)) => {
                 tracing::warn!(reason_code = "workflow_run_invalid", "invalid workflow run");
             }
-            // A failure inside one run's transaction does not implicate the
-            // writer, so the remaining runs are still offered.
             Err(error @ WorkflowIndexError::Db(_)) => {
                 first_write_error
                     .get_or_insert_with(|| storage_error("persist workflow run", error));
             }
-            // The transaction itself was refused or failed. Another run would
-            // reach the same writer, so stop and let the next sweep replay.
-            Err(error) => return Err(storage_error("persist workflow run", error).into()),
+            Err(error @ WorkflowIndexError::AuthorityUnavailable { .. }) => {
+                return Err(storage_error("persist workflow run", error).into());
+            }
         }
     }
     if let Some(error) = first_write_error {

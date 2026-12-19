@@ -41,7 +41,7 @@ pub enum WorkflowIndexError {
     Db(String),
     /// Caller-supplied argument was invalid (empty run id, …).
     InvalidArgument(String),
-    /// A required higher-level read authority was not supplied.
+    /// A required workflow reader or writer was unavailable.
     AuthorityUnavailable {
         authority: &'static str,
     },
@@ -184,10 +184,7 @@ async fn tables_present(conn: &impl QueryExecutor) -> Result<bool, WorkflowIndex
 /// [`crate::runtime::workflow_ingest`].
 pub const INGEST_WATERMARK_KEY: &str = "ingest_watermark_mtime";
 
-/// Reads the ingest watermark (max processed run-file mtime, unix seconds).
-/// An absent key is `0`, which lets the first sweep import everything. A query
-/// or row failure is an error: reporting it as `0` would restart the import
-/// from scratch while the store is unreadable.
+/// Reads the ingest watermark in Unix seconds. An absent key is `0`.
 pub async fn read_ingest_watermark(
     conn: &impl QueryExecutor,
     key: &str,
