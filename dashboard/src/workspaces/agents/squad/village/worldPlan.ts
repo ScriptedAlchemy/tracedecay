@@ -18,7 +18,7 @@ import { firstLane, laneSpacing } from './avenue.ts';
 export const bandLanes = 8;
 export const bandSpan = bandLanes + 1;
 /** Doors per terrace: six parcels on either side of the lane. */
-export const terraceDoors = 12;
+const terraceDoors = 12;
 /** The active checkout always occupies the coastal band beside the square. */
 export const homeSlot = 0;
 /**
@@ -62,7 +62,6 @@ export function regionTable(ids: Iterable<string>, current?: string): RegionTabl
 }
 
 export const laneZ = (index: number) => firstLane + laneSpacing * index;
-export const laneIndex = (z: number) => Math.round((z - firstLane) / laneSpacing);
 
 /** The z of a region's terrace for a census plan row. */
 export function terraceLane(table: RegionTable, slot: number, row: number) {
@@ -73,17 +72,6 @@ export function terraceLane(table: RegionTable, slot: number, row: number) {
 /** The shore lane at the downhill edge of a region's nth band. */
 export function shoreLane(table: RegionTable, slot: number, chunk = 0) {
   return laneZ((chunk * table.capacity + slot) * bandSpan);
-}
-
-export function isShore(z: number) {
-  const index = laneIndex(z);
-  return index >= 0 && index % bandSpan === 0;
-}
-
-/** Which band, and therefore which region slot, owns a lane. */
-export function bandOf(table: RegionTable, z: number) {
-  const band = Math.floor(laneIndex(z) / bandSpan);
-  return { band, slot: band % table.capacity, chunk: Math.floor(band / table.capacity) };
 }
 
 // Census plans list each directory's children on their own rows, ordered

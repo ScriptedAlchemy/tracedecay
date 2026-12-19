@@ -10,15 +10,15 @@ import { bandSpan, laneZ } from './worldPlan.ts';
 // spring pool in the eastern ridge and runs west under the avenue, which
 // crosses it on a level bridge. The coastal band's shore is the sea itself.
 export const creekHalfWidth = 2.8;
-export const waterDepth = 1.3;
+const waterDepth = 1.3;
 const bedDepth = 1.65;
 /** A terrace beside a creek stops this far from the creek's centreline. */
 export const terraceSetback = 1.2;
 /** The bridge spans the channel with a dry abutment on either bank. */
 export const bridgeHalfSpan = creekHalfWidth - .6;
 /** The spring sits on the ridge, east of the avenue's retaining wall. */
-export const springX = 17;
-export const creekWest = -62;
+const springX = 17;
+const creekWest = -62;
 
 export function creeksBetween(start: number, end: number) {
   const zs: number[] = [];

@@ -2,7 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import type { RepositoryEntry, TravelPlace } from '../model.ts';
 import { districtPlaces, districtRoute, placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
-import { bandLanes, bandOf, bandSpan, homeSlot, isShore, laneIndex, regionTable, shoreLane, terraceLane } from './worldPlan.ts';
+import { laneSpacing, firstLane } from './avenue.ts';
+import { bandLanes, bandSpan, homeSlot, regionTable, shoreLane, terraceLane, type RegionTable } from './worldPlan.ts';
+
+const laneIndex = (z: number) => Math.round((z - firstLane) / laneSpacing);
+const isShore = (z: number) => laneIndex(z) >= 0 && laneIndex(z) % bandSpan === 0;
+/** Which band, and therefore which region slot, owns a lane. */
+function bandOf(table: RegionTable, z: number) {
+  const band = Math.floor(laneIndex(z) / bandSpan);
+  return { band, slot: band % table.capacity, chunk: Math.floor(band / table.capacity) };
+}
 
 const place = (id: string): TravelPlace => ({ id, label: id, group: 'Team' });
 
