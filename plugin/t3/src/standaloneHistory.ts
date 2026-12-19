@@ -1,30 +1,50 @@
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { conversationFrameBytes } from './historyArchive.ts';
+import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
-import { historySql as database, openHistoryFile } from './historyFile.ts';
+import { historySql as database, openHistoryFile, requireStandaloneHistory } from './historyFile.ts';
 import { handleHistoryImport, importRequest } from './historyImport.ts';
 import {
-  citations, ConversationError, decodeBody, exchangeRequest, hash, readExchange, readConversationWindow,
+  citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
   type ConversationBody, type CurrentRun,
 } from './lcm/standaloneConversation.ts';
 
 const stale = () => new ConversationError({ reason: 'stale' });
 const invalidRecord = () => new ConversationError({ reason: 'invalid-record' });
+const invalidInput = () => new ConversationError({ reason: 'invalid-input' });
 export { conversationFrameBytes };
-const decodeRequest = Schema.decodeUnknownEffect(
-  Schema.Union([exchangeRequest, captureRequest, importRequest, exportRequest]),
-  { onExcessProperty: 'error' },
-);
+export const standaloneHistoryRequest = Schema.Union([
+  exchangeRequest, captureRequest, captureGapRequest, importRequest, exportRequest,
+]);
+export type StandaloneHistoryRequest = typeof standaloneHistoryRequest.Type;
+const decodeRequest = Schema.decodeUnknownEffect(standaloneHistoryRequest, { onExcessProperty: 'error' });
+
+export const decodeHistoryFrame = Effect.fn('TraceDecay.decodeHistoryFrame')(function* (frame: Uint8Array) {
+  if (frame.byteLength > conversationFrameBytes) return yield* invalidInput();
+  const json: unknown = yield* Effect.try({
+    try: () => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame)),
+    catch: invalidInput,
+  });
+  return yield* decodeRequest(json).pipe(Effect.mapError(invalidInput));
+});
+
+type GapRun = Omit<CurrentRun, 'body'> & { readonly body: EvidenceGapBody };
+type HistoryRun = Omit<CurrentRun, 'body'> & { readonly body: ConversationBody | EvidenceGapBody };
+const isExchange = (run: HistoryRun): run is CurrentRun => 'messages' in run.body;
+const isGap = (run: HistoryRun): run is GapRun => 'gap' in run.body;
+const evidenceGap = (run: GapRun) => ({
+  runId: run.runId, revision: run.revision, gap: run.body.gap,
+});
 
 const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
   scope: string, row: Record<string, unknown>,
-) {
+): Effect.fn.Return<HistoryRun, ConversationError> {
   const { runId, revision, record } = row;
   if (typeof runId !== 'string' || typeof revision !== 'string') return yield* invalidRecord();
   if (record === null) return yield* stale();
-  const body = yield* decodeBody(record).pipe(Effect.mapError(invalidRecord));
+  if (typeof record !== 'string') return yield* invalidRecord();
+  const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
   if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();
   return { runId, revision, body };
 });
@@ -32,16 +52,17 @@ const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
 export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(function* <E>(
   file: string, request: unknown, checkout: Effect.Effect<string, E>,
 ) {
-  const input = yield* decodeRequest(request).pipe(Effect.mapError(() => new ConversationError({ reason: 'invalid-input' })));
+  const input = yield* decodeRequest(request).pipe(Effect.mapError(invalidInput));
   const project = yield* checkout;
   const scope = hash([project, input.provider, input.sessionId]);
   if (input.operation === 'import') {
     if (Buffer.byteLength(JSON.stringify(input)) > conversationFrameBytes)
-      return yield* new ConversationError({ reason: 'invalid-input' });
+      return yield* invalidInput();
     if (input.archive.scope !== scope) return yield* new ConversationError({ reason: 'denied' });
   }
   const create = input.operation === 'capture-grant' || input.operation === 'import';
-  const write = create || input.operation === 'capture-revoke' || input.operation === 'record' ||
+  const capturing = input.operation === 'record' || input.operation === 'capture-gap';
+  const write = create || input.operation === 'capture-revoke' || capturing ||
     input.operation === 'publish' || input.operation === 'redact' || input.operation === 'erase';
   const { db, identity, verifyIdentity } = yield* openHistoryFile(file, { create, write });
   // Closing the connection rolls back any pending write, including interruption
@@ -51,7 +72,10 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     if (typeof version !== 'number') throw invalidRecord();
     return version;
   };
-  if (write) yield* database(() => db.exec('BEGIN IMMEDIATE'));
+  if (write) {
+    yield* database(() => db.exec('BEGIN IMMEDIATE'));
+    yield* requireStandaloneHistory(db, file);
+  }
   const initial = yield* database(dataVersion);
   if (create && !(yield* database(() =>
     db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_exchanges'").get()))) {
@@ -80,10 +104,10 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
         yield* requireCaptureLedger(db);
         return yield* handleHistoryImport(db, scope, input);
       case 'erase':
-        yield* requireCaptureLedger(db);
         yield* handleCaptureRequest(db, scope, { ...input, operation: 'capture-revoke' });
         return yield* handleHistoryImport(db, scope, input);
       case 'record':
+      case 'capture-gap':
         yield* requireCaptureLedger(db);
         yield* checkCapture(db, scope, input.consentRevision, input.cursor);
     }
@@ -92,11 +116,13 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
         WHERE scope=? AND record IS NOT NULL ORDER BY sequence DESC LIMIT 25`).all(scope));
       if (!rows.length) return yield* new ConversationError({ reason: 'unavailable' });
       const recent = yield* Effect.forEach(rows.slice(0, 24), row => loadRun(scope, row));
-      return yield* readConversationWindow(input, recent, rows.length > 24);
+      const gaps = recent.filter(isGap).map(evidenceGap);
+      const window = yield* readConversationWindow(input, recent.filter(isExchange), rows.length > 24);
+      return gaps.length ? { ...window, gaps } : window;
     }
 
     const { runId } = input;
-    const insert = input.operation === 'record' && input.revision === null;
+    const insert = capturing && input.revision === null;
     const row = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
       WHERE scope=? AND runId=?`).get(scope, runId));
     if (!row && !insert) return yield* new ConversationError({ reason: 'denied' });
@@ -104,13 +130,19 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     if (input.operation !== 'plan' && input.revision !== (current?.revision ?? null)) return yield* stale();
     if (input.operation === 'plan' || input.operation === 'expand') {
       if (!current) return yield* new ConversationError({ reason: 'denied' });
-      return yield* readExchange(input, current);
+      const { body } = current;
+      if ('gap' in body) return { state: 'evidence-gap', ...evidenceGap({ ...current, body }) };
+      return yield* readExchange(input, { ...current, body });
     }
 
     const previous = input.revision;
-    const body: ConversationBody | null = input.operation === 'record'
-      ? { previous, messages: input.messages, summary: null }
-      : input.operation === 'publish' ? { previous, messages: current!.body.messages, summary: input.summary } : null;
+    let body: ConversationBody | EvidenceGapBody | null = null;
+    if (input.operation === 'record') body = { previous, messages: input.messages, summary: null };
+    if (input.operation === 'capture-gap') body = { previous, gap: input.gap };
+    if (input.operation === 'publish') {
+      if (!current || !isExchange(current)) return yield* new ConversationError({ reason: 'denied' });
+      body = { previous, messages: current.body.messages, summary: input.summary };
+    }
     const revision = hash([scope, runId, body ?? { previous }]);
     const record = body && JSON.stringify(body);
     const result = yield* database(() => insert
@@ -120,12 +152,13 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
         .run(revision, record, scope, runId, previous));
     if (result.changes !== 1) return yield* stale();
     if (!body) return { runId, revision, redacted: true };
-    const saved: CurrentRun = { runId, revision, body };
-    if (input.operation === 'record') {
+    if (capturing) {
       const cursor = yield* advanceCapture(db, scope, input.consentRevision, input.cursor);
-      return { runId, revision, sources: citations(saved), published: false, cursor };
+      return 'gap' in body ? { state: 'evidence-gap', ...evidenceGap({ runId, revision, body }), cursor }
+        : { runId, revision, sources: citations({ runId, revision, body }), published: false, cursor };
     }
-    return { runId, revision, sources: citations(saved), published: body.summary !== null };
+    if ('gap' in body) return yield* invalidRecord();
+    return { runId, revision, sources: citations({ runId, revision, body }), published: true };
   });
   if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
       (yield* database(dataVersion)) !== initial) return yield* stale();

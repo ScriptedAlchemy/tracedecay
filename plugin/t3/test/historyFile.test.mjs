@@ -29,7 +29,7 @@ const identity = file => {
 };
 const seed = file => {
   const db = new DatabaseSync(file);
-  db.exec('CREATE TABLE t(x); INSERT INTO t VALUES (1)');
+  db.exec('CREATE TABLE tracedecay_decisions(x); INSERT INTO tracedecay_decisions VALUES (1)');
   db.close();
   chmodSync(file, 0o600);
 };
@@ -38,14 +38,14 @@ test('explicit creation adds a private file and returns a writable connection', 
   const file = join(scratch(t), 'history.sqlite');
   const opened = await run(Effect.gen(function* () {
     const { db, identity, verifyIdentity } = yield* openHistoryFile(file, { create: true, write: true });
-    db.exec('CREATE TABLE t(x); INSERT INTO t VALUES (1)');
+    db.exec('CREATE TABLE tracedecay_decisions(x); INSERT INTO tracedecay_decisions VALUES (1)');
     return { identity, verified: yield* verifyIdentity };
   }));
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(opened.identity, identity(file));
   assert.equal(opened.verified, opened.identity);
   const db = new DatabaseSync(file, { readOnly: true });
-  assert.equal(db.prepare('SELECT x FROM t').get().x, 1);
+  assert.equal(db.prepare('SELECT x FROM tracedecay_decisions').get().x, 1);
   db.close();
 });
 
@@ -58,7 +58,7 @@ test('insecure history is refused without modifying the file', { skip: process.p
   assert.equal(statSync(file).mode & 0o777, 0o644);
   assert.equal(identity(file), before);
   const db = new DatabaseSync(file, { readOnly: true });
-  assert.equal(db.prepare('SELECT x FROM t').get().x, 1);
+  assert.equal(db.prepare('SELECT x FROM tracedecay_decisions').get().x, 1);
   db.close();
 });
 
@@ -121,9 +121,9 @@ test('a read opens read-only and leaves no side files', async t => {
   const before = statSync(file, { bigint: true });
   const error = await run(openHistoryFile(file, { create: false, write: false }).pipe(
     Effect.map(({ db }) => {
-      assert.equal(db.prepare('SELECT x FROM t').get().x, 1);
+      assert.equal(db.prepare('SELECT x FROM tracedecay_decisions').get().x, 1);
       try {
-        db.exec('INSERT INTO t VALUES (2)');
+        db.exec('INSERT INTO tracedecay_decisions VALUES (2)');
       } catch (cause) {
         return cause;
       }
@@ -188,7 +188,7 @@ test('the connection closes with its scope and on interruption', async t => {
     const opened = yield* Deferred.make();
     const fiber = yield* Effect.forkChild(Effect.scoped(Effect.gen(function* () {
       const { db } = yield* openHistoryFile(file, { create: false, write: true });
-      db.exec('BEGIN IMMEDIATE; INSERT INTO t VALUES (2)');
+      db.exec('BEGIN IMMEDIATE; INSERT INTO tracedecay_decisions VALUES (2)');
       yield* Deferred.succeed(opened, db);
       return yield* Effect.never;
     })));
@@ -200,7 +200,7 @@ test('the connection closes with its scope and on interruption', async t => {
   // Closing rolled back the pending write and released the writer lock.
   const db = new DatabaseSync(file, { timeout: 0 });
   db.exec('BEGIN IMMEDIATE; ROLLBACK');
-  assert.equal(db.prepare('SELECT count(*) AS n FROM t').get().n, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM tracedecay_decisions').get().n, 1);
   db.close();
 });
 

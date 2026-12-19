@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { archiveEntry, conversationFrameBytes, type HistoryArchive } from './historyArchive.ts';
+import { archiveEntry, conversationFrameBytes, decodeHistoryBody, type HistoryArchive } from './historyArchive.ts';
 import { historySql } from './historyFile.ts';
-import { captureCursor, ConversationError, conversationSession, decodeBody, hash } from './lcm/standaloneConversation.ts';
+import { captureCursor, ConversationError, conversationSession, hash } from './lcm/standaloneConversation.ts';
 
 export const exportRequest = Schema.Struct({ ...conversationSession, operation: Schema.Literal('export'),
   after: Schema.optionalKey(captureCursor) });
@@ -27,7 +27,7 @@ export const exportHistory = Effect.fn('TraceDecay.exportHistory')(function* (
     if (entries.length === 256) return { archive, nextAfter: last };
     const { sequence, runId, revision, record } = yield* decodeRow({ ...raw }).pipe(Effect.mapError(invalidRecord));
     if (record !== null) {
-      const body = yield* decodeBody(record).pipe(Effect.mapError(invalidRecord));
+      const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
       if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();
     }
     const entry = { runId, revision, record };

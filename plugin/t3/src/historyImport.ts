@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { historyArchive } from './historyArchive.ts';
+import { decodeHistoryBody, historyArchive } from './historyArchive.ts';
 import { historySql as sql } from './historyFile.ts';
-import { ConversationError, conversationSession, decodeBody, hash } from './lcm/standaloneConversation.ts';
+import { ConversationError, conversationSession, hash } from './lcm/standaloneConversation.ts';
 
 export const importRequest = Schema.Union([
   Schema.Struct({ ...conversationSession, operation: Schema.Literal('import'), archive: historyArchive }),
@@ -18,7 +18,7 @@ const erasure = (scope: string, runId: string, revision: string) => hash([scope,
 const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
   scope: string, runId: string, revision: string, record: string, reason: 'invalid-input' | 'invalid-record',
 ) {
-  const body = yield* decodeBody(record).pipe(Effect.mapError(() => fail(reason)));
+  const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(() => fail(reason)));
   if (hash([scope, runId, body]) !== revision) return yield* fail(reason);
   return body;
 });
@@ -92,5 +92,9 @@ const eraseScope = Effect.fn('TraceDecay.eraseHistoryScope')(function* (db: Data
 
 // Applies an archive or erases one scope inside the caller's BEGIN IMMEDIATE.
 // Tombstones are permanent: nothing here restores a record once it is NULL.
-export const handleHistoryImport = (db: DatabaseSync, scope: string, input: ImportRequest) =>
-  input.operation === 'import' ? importArchive(db, scope, input) : eraseScope(db, scope);
+export const handleHistoryImport = Effect.fn('TraceDecay.handleHistoryImport')(function* (
+  db: DatabaseSync, scope: string, input: ImportRequest,
+) {
+  if (!db.isTransaction) return yield* fail('unavailable');
+  return yield* (input.operation === 'import' ? importArchive(db, scope, input) : eraseScope(db, scope));
+});

@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import { conversationHistory, decodeHistoryFrame } from "../src/standaloneHistory.ts";
+
+const scope = { provider: "synthetic", sessionId: "capture" };
+const marker = "captured-source-before-scoped-erasure";
+const summary = "summary-before-scoped-erasure";
+const checkout = Effect.succeed("synthetic-checkout");
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "td-history-commands-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "history.sqlite");
+  const execute = (request, options = {}) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const input = yield* decodeHistoryFrame(
+            options.frame ?? Buffer.from(JSON.stringify({ ...scope, ...request })),
+          );
+          return yield* conversationHistory(
+            options.file ?? file,
+            input,
+            options.checkout ?? checkout,
+          );
+        }),
+      ),
+      { signal: options.signal },
+    );
+  return { execute, file, root };
+}
+
+const capture = ({ consentRevision, cursor }, fields = {}) => ({
+  operation: "record",
+  runId: "exchange",
+  revision: null,
+  consentRevision,
+  cursor,
+  messages: [{ id: "source", role: "user", text: marker }],
+  ...fields,
+});
+
+test("a captured evidence gap survives reopening, scoped transfer and erasure without fabricated sources", async (t) => {
+  const { execute, file, root } = await fixture(t);
+  const grant = await execute({ operation: "capture-grant" });
+  const gap = {
+    ...capture(grant),
+    operation: "capture-gap",
+    runId: "missing-source",
+    gap: "source-unavailable",
+  };
+  delete gap.messages;
+  const recorded = await execute(gap);
+  const receipt = {
+    state: "evidence-gap",
+    runId: gap.runId,
+    revision: recorded.revision,
+    gap: gap.gap,
+  };
+  assert.deepEqual(recorded, { ...receipt, cursor: 1 });
+  assert.deepEqual(await execute({ operation: "capture-status" }), { ...grant, cursor: 1 });
+  await assert.rejects(execute(gap), { reason: "stale" });
+  assert.deepEqual(await execute({ operation: "plan", runId: gap.runId }), receipt);
+  assert.deepEqual(
+    await execute({
+      operation: "expand",
+      runId: gap.runId,
+      revision: recorded.revision,
+      budget: 50,
+    }),
+    receipt,
+  );
+  await assert.rejects(
+    execute({ operation: "publish", runId: gap.runId, revision: recorded.revision, summary }),
+    { reason: "denied" },
+  );
+  const { hits, gaps } = await execute({
+    operation: "recall",
+    query: "missing",
+    target: "messages",
+  });
+  assert.deepEqual(hits, []);
+  assert.deepEqual(gaps, [{ runId: gap.runId, revision: recorded.revision, gap: gap.gap }]);
+
+  const saved = await execute(capture({ ...grant, cursor: 1 }));
+  await execute({ operation: "publish", runId: saved.runId, revision: saved.revision, summary });
+  const other = { sessionId: "other" };
+  const otherGrant = await execute({ operation: "capture-grant", ...other });
+  const otherSource = "separate retained source";
+  await execute(
+    capture(otherGrant, {
+      ...other,
+      messages: [{ id: "source", role: "user", text: otherSource }],
+    }),
+  );
+  const before = await readFile(file);
+  assert.ok(before.includes(Buffer.from(marker)));
+  assert.ok(before.includes(Buffer.from(summary)));
+
+  const { archive } = await execute({ operation: "export" });
+  assert.deepEqual(
+    archive.entries.map((row) => row.runId),
+    [gap.runId, saved.runId],
+  );
+  const replica = { file: join(root, "replica.sqlite") };
+  const replay = (page) => execute({ operation: "import", archive: page }, replica);
+  assert.equal((await replay(archive)).inserted, 2);
+  assert.deepEqual(await execute({ operation: "plan", runId: gap.runId }, replica), receipt);
+  assert.deepEqual(await execute({ operation: "capture-status" }, replica), {
+    state: "disabled",
+    cursor: 0,
+  });
+
+  assert.deepEqual(await execute({ operation: "erase" }), { erased: 2 });
+  const after = await readFile(file);
+  assert.ok(after.includes(Buffer.from(otherSource)));
+  for (const erased of [marker, summary]) assert.equal(after.includes(Buffer.from(erased)), false);
+  assert.deepEqual(await readdir(root), ["history.sqlite", "replica.sqlite"]);
+  assert.deepEqual(await execute({ operation: "capture-status", ...other }), {
+    ...otherGrant,
+    cursor: 1,
+  });
+  assert.deepEqual(await execute({ operation: "capture-status" }), {
+    state: "disabled",
+    cursor: 2,
+  });
+  await assert.rejects(execute(capture({ ...grant, cursor: 2 })), { reason: "denied" });
+  const tombstones = (await execute({ operation: "export" })).archive;
+  assert.ok(tombstones.entries.every((row) => row.record === null));
+  assert.equal((await replay(tombstones)).tombstoned, 2);
+  assert.equal((await replay(archive)).suppressed, 2);
+  await assert.rejects(execute({ operation: "plan", runId: gap.runId }, replica), {
+    reason: "stale",
+  });
+});
+
+test("interrupted erasure rolls back both content and capture consent before a clean retry", async (t) => {
+  const { execute } = await fixture(t);
+  const grant = await execute({ operation: "capture-grant" });
+  const saved = await execute(capture(grant));
+  const controller = new AbortController();
+  const writing = await Effect.runPromise(Deferred.make());
+  let checks = 0;
+  const heldCheckout = Effect.gen(function* () {
+    if (++checks === 2) {
+      yield* Deferred.succeed(writing, undefined);
+      yield* Effect.never;
+    }
+    return yield* checkout;
+  });
+  const pending = execute(
+    { operation: "erase" },
+    { checkout: heldCheckout, signal: controller.signal },
+  );
+  await Effect.runPromise(Deferred.await(writing));
+  try {
+    assert.deepEqual(await execute({ operation: "capture-status" }), {
+      ...grant,
+      cursor: saved.cursor,
+    });
+    await assert.rejects(execute({ operation: "erase" }), { reason: "conflict" });
+  } finally {
+    controller.abort();
+    await assert.rejects(pending, /interrupt/i);
+  }
+  assert.equal((await execute({ operation: "plan", runId: saved.runId })).revision, saved.revision);
+  assert.deepEqual(await execute({ operation: "erase" }), { erased: 1 });
+  assert.deepEqual(await execute({ operation: "erase" }), { erased: 0 });
+  assert.deepEqual(await execute({ operation: "capture-status" }), {
+    state: "disabled",
+    cursor: saved.cursor,
+  });
+});
+
+test("malformed requests fail before creating history and foreign SQLite profiles are left intact", async (t) => {
+  const { execute, root } = await fixture(t);
+  for (const frame of [
+    Buffer.from([0xc3, 0x28]),
+    Buffer.from("{"),
+    Buffer.alloc(262_145),
+    Buffer.from(JSON.stringify({ ...scope, operation: "erase", archive: {} })),
+    Buffer.from(JSON.stringify({ ...scope, operation: "capture-gap", gap: "invented" })),
+  ])
+    await assert.rejects(execute({}, { frame }), { reason: "invalid-input" });
+  assert.deepEqual(await readdir(root), []);
+  await assert.rejects(
+    execute({ operation: "capture-grant" }, { file: join(root, "user-sessions.db") }),
+    { reason: "incompatible" },
+  );
+  assert.deepEqual(await readdir(root), []);
+
+  const file = join(root, "renamed-profile.sqlite");
+  await writeFile(file, "", { mode: 0o600 });
+  const legacy = new DatabaseSync(file);
+  legacy.exec(
+    "CREATE TABLE sessions (content TEXT); INSERT INTO sessions VALUES ('synthetic legacy row')",
+  );
+  legacy.close();
+  const original = await readFile(file);
+  for (const operation of ["capture-status", "capture-grant", "erase", "export"]) {
+    await assert.rejects(execute({ operation }, { file }), { reason: "incompatible" });
+  }
+  assert.deepEqual(await readFile(file), original);
+  assert.deepEqual(await readdir(root), ["renamed-profile.sqlite"]);
+});
+
+test("a history with an active WAL is refused before opening the database or erasing bytes", async (t) => {
+  const { execute, file } = await fixture(t);
+  await execute(capture(await execute({ operation: "capture-grant" })));
+  const writer = new DatabaseSync(file);
+  try {
+    writer.exec(
+      "PRAGMA journal_mode=WAL; UPDATE tracedecay_exchanges SET record=record || char(32)",
+    );
+    const wal = await readFile(file + "-wal");
+    assert.ok(wal.includes(Buffer.from(marker)));
+    await assert.rejects(execute({ operation: "erase" }), { reason: "incompatible" });
+    assert.deepEqual(await readFile(file + "-wal"), wal);
+    assert.equal(
+      writer
+        .prepare("SELECT count(*) AS n FROM tracedecay_exchanges WHERE record IS NOT NULL")
+        .get().n,
+      1,
+    );
+  } finally {
+    writer.close();
+  }
+});
+
+test("a retained exchange without a consent ledger can still be erased", async (t) => {
+  const { execute, file } = await fixture(t);
+  const saved = await execute(capture(await execute({ operation: "capture-grant" })));
+  const writer = new DatabaseSync(file);
+  try {
+    writer.exec("DROP TABLE tracedecay_capture");
+  } finally {
+    writer.close();
+  }
+  assert.equal((await execute({ operation: "plan", runId: saved.runId })).revision, saved.revision);
+  await assert.rejects(execute({ operation: "capture-grant" }), { reason: "unavailable" });
+  assert.deepEqual(await execute({ operation: "erase" }), { erased: 1 });
+  assert.deepEqual(
+    (await execute({ operation: "export" })).archive.entries.map((row) => row.record),
+    [null],
+  );
+  assert.equal((await readFile(file)).includes(Buffer.from(marker)), false);
+});
