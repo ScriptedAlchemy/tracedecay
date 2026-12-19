@@ -1,8 +1,6 @@
 //! Narrow ports for workflow-index reads and workflow-run ingest writes.
 //!
-//! Production adapters live in the root `src/store/workflow.rs`. Workflow
-//! index/ingest logic depends only on these contracts so it does not import the
-//! concrete registered global database type.
+//! The global database adapter owns the transaction boundary for each run.
 
 use std::future::Future;
 
@@ -20,16 +18,26 @@ pub trait WorkflowIngestSink: Send + Sync {
     fn matches_project_sessions_authority(&self, project_id: &tracedecay_domain::ProjectId)
     -> bool;
 
-    /// Reads the ingest watermark. `None` means the store was unreadable;
-    /// a store with no watermark yet reports `Some(0)`.
-    fn read_ingest_watermark(&self) -> impl Future<Output = Option<i64>> + Send;
+    /// Reads the ingest watermark. A store with no watermark yet reports
+    /// `Ok(0)`. An unopenable reader is
+    /// [`WorkflowIndexError::AuthorityUnavailable`]; a failed read is
+    /// [`WorkflowIndexError::Db`].
+    fn read_ingest_watermark(&self)
+    -> impl Future<Output = Result<i64, WorkflowIndexError>> + Send;
 
-    /// Advances the ingest watermark. Failures are logged, not surfaced: the
-    /// next sweep re-reads the same runs.
-    fn bump_ingest_watermark(&self, value: i64) -> impl Future<Output = ()> + Send;
+    /// Advances the ingest watermark. A failed write is surfaced so the sweep
+    /// cannot report completion it did not persist.
+    fn bump_ingest_watermark(
+        &self,
+        value: i64,
+    ) -> impl Future<Output = Result<(), WorkflowIndexError>> + Send;
 
     /// Upserts one workflow run together with its full agent roster inside a
-    /// single write transaction.
+    /// single write transaction. A refused or failed transaction is
+    /// [`WorkflowIndexError::AuthorityUnavailable`] so the sweep stops instead
+    /// of offering the next run to the same writer. A failure inside the
+    /// transaction body is [`WorkflowIndexError::Db`] and is isolated to that
+    /// run.
     fn upsert_workflow_run(
         &self,
         run: &WorkflowRun,

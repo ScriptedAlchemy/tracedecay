@@ -1198,16 +1198,13 @@ fn credential_assignment_ranges(
     allows_wrapped_source_value: bool,
 ) -> Vec<Range<usize>> {
     let mut searcher = Searcher::new(Input::new(text));
-    let mut prefixes = Vec::new();
-    while let Some(matched) = searcher.advance(|input| Ok(prefix.search_with(cache, input))) {
-        prefixes.push(matched.span());
-    }
-    let ranges = prefixes.into_iter().filter_map(|matched| {
+    let bytes = text.as_bytes();
+    let matches =
+        std::iter::from_fn(|| searcher.advance(|input| Ok(prefix.search_with(cache, input))));
+    let ranges = matches.filter_map(|found| {
+        let matched = found.span();
         let prefix_end = matched.end;
-        let limit = prefix_end
-            .saturating_add(MAX_ASSIGNMENT_SCAN_BYTES)
-            .min(text.len());
-        let bytes = text.as_bytes();
+        let limit = text.ceil_char_boundary(prefix_end.saturating_add(MAX_ASSIGNMENT_SCAN_BYTES));
         let value_start = if allows_wrapped_source_value {
             match source_assignment_value_start(bytes, prefix_end, limit) {
                 Some(value_start) => value_start,
@@ -1303,9 +1300,6 @@ fn credential_assignment_ranges(
             return Some(matched.start..line_end);
         }
 
-        while !text.is_char_boundary(cursor) {
-            cursor -= 1;
-        }
         if cursor.saturating_sub(content_start) < min_len {
             return None;
         }
@@ -1667,6 +1661,47 @@ mod tests {
                 .iter()
                 .any(|pattern| pattern.id() == "tracedecay-private-key-block")
         );
+    }
+
+    #[test]
+    fn assignment_scan_never_splits_a_unicode_value_at_the_byte_limit() {
+        let compiled = patterns(CredentialPatternProfile::Observation);
+        let assignment = rule(&compiled, "tracedecay-credential-assignment-observation");
+        for lead in ["", "\"", "r#\"", "Some("] {
+            let padding = "x".repeat(MAX_ASSIGNMENT_SCAN_BYTES - lead.len() - 1);
+            let input = format!("token: {lead}{padding}䄐");
+            assert_eq!(assignment.ranges(&input), vec![0..input.len()]);
+        }
+    }
+
+    #[test]
+    fn assignment_scan_redacts_a_straddling_scalar_whole_and_keeps_its_neighbours() {
+        let compiled = patterns(CredentialPatternProfile::Observation);
+        let assignment = rule(&compiled, "tracedecay-credential-assignment-observation");
+        let before = "note: kept\n";
+        let after = "tail";
+        // `split` is how many bytes of the scalar lie inside the scan limit.
+        for lead in ["", "\"", "r#\"", "Some("] {
+            for (scalar, split) in [("é", 1), ("䄐", 2), ("😀", 3), ("😀", 0)] {
+                let padding = "x".repeat(MAX_ASSIGNMENT_SCAN_BYTES - lead.len() - split);
+                let input = format!("{before}token: {lead}{padding}{scalar}{after}");
+                let kept = if split == 0 {
+                    format!("{scalar}{after}")
+                } else {
+                    after.to_owned()
+                };
+                let end = input.len() - kept.len();
+
+                assert_eq!(
+                    assignment.ranges(&input),
+                    vec![before.len()..end],
+                    "{lead:?} then {scalar:?} split {split} bytes in"
+                );
+                let mut sanitized = input.clone();
+                sanitized.replace_range(before.len()..end, "[REDACTED]");
+                assert_eq!(sanitized, format!("{before}[REDACTED]{kept}"));
+            }
+        }
     }
 
     #[test]

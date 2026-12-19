@@ -1251,6 +1251,12 @@ mod recent_first_discovery_tests {
 
     /// Creates `sessions/YYYY/MM/DD/rollout-<name>.jsonl` under the Codex home.
     fn write_dated_rollout(home: &Path, date: (&str, &str, &str), name: &str) -> PathBuf {
+        let path = write_unsettled_rollout(home, date, name);
+        spin_until_jsonl_change_settled(&path);
+        path
+    }
+
+    fn write_unsettled_rollout(home: &Path, date: (&str, &str, &str), name: &str) -> PathBuf {
         let dir = home
             .join(".codex/sessions")
             .join(date.0)
@@ -1259,9 +1265,13 @@ mod recent_first_discovery_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("rollout-{name}.jsonl"));
         std::fs::write(&path, "{}\n").unwrap();
-        // Discovery proves a file unchanged only by a settled identity.
-        spin_until_jsonl_change_settled(&path);
         path
+    }
+
+    fn settle_rollout_fixtures<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) {
+        for path in paths {
+            spin_until_jsonl_change_settled(path);
+        }
     }
 
     fn retained_pass(
@@ -1542,6 +1552,115 @@ mod recent_first_discovery_tests {
     }
 
     #[tokio::test]
+    async fn pending_rollouts_are_scoped_and_rechecked_on_redelivery() {
+        install_test_shared_jsonl_preparation_authority();
+        let temp = TempDir::new().unwrap();
+        let home = temp.path();
+        for name in ["a", "b", "c"] {
+            write_dated_rollout(home, ("2026", "08", "23"), name);
+        }
+        let hub = CodexDiscoveryHub::default();
+        hub.register("profile", Some(home));
+        hub.register("project", Some(home));
+        let source = CodexSource::with_home(home);
+        let load = || {
+            hub.discover(
+                "profile",
+                &source,
+                TranscriptDiscoveryBounds::default_walk(),
+                CodexDiscoveryFrontier::initial(),
+            )
+        };
+        let CodexDiscoveryDelivery::Ready(page) = load().await.unwrap() else {
+            panic!("first consumer owns discovery");
+        };
+        assert_eq!(page.report.paths.len(), 3);
+        let cancel = ObservationCancellation::default();
+        let mut claims = page.claims(Some((&hub, "profile")));
+        let (first, claim) = claims.next_pending(&cancel).await.unwrap().unwrap();
+        assert_eq!(first, &page.report.paths[0]);
+        claim.admitted(false, 3).unwrap();
+        cancel.cancel();
+        assert!(matches!(
+            claims.next_pending(&cancel).await,
+            Some(Err(TranscriptIngestError::Cancelled { .. }))
+        ));
+        drop(claims);
+
+        let live = ObservationCancellation::default();
+        let mut other = page.claims(Some((&hub, "project")));
+        assert_eq!(other.next_pending(&live).await.unwrap().unwrap().0, first);
+        let moved = &page.report.paths[1];
+        std::fs::rename(moved, home.join("archived.jsonl")).unwrap();
+        let CodexDiscoveryDelivery::Ready(retry) = load().await.unwrap() else {
+            panic!("unacknowledged page was lost");
+        };
+        assert!(Arc::ptr_eq(&page, &retry));
+        let mut retry_claims = retry.claims(Some((&hub, "profile")));
+        if spin_until_jsonl_change_settled(first) {
+            assert_eq!(
+                retry_claims.next_pending(&live).await.unwrap().unwrap().0,
+                &page.report.paths[2]
+            );
+            assert!(retry_claims.next_pending(&live).await.is_none());
+        }
+
+        std::fs::write(first, "[]\n").unwrap();
+        let mut changed = retry.claims(Some((&hub, "profile")));
+        assert_eq!(changed.next_pending(&live).await.unwrap().unwrap().0, first);
+    }
+
+    #[tokio::test]
+    async fn a_byte_limited_consumer_resumes_then_rechecks_edits_before_acknowledging() {
+        install_test_shared_jsonl_preparation_authority();
+        let temp = TempDir::new().unwrap();
+        let home = temp.path();
+        for name in ["a", "b", "c"] {
+            write_dated_rollout(home, ("2026", "08", "23"), name);
+        }
+        let hub = CodexDiscoveryHub::default();
+        let source = CodexSource::with_home(home);
+        let cancel = ObservationCancellation::default();
+        for consumer in ["project", "profile"] {
+            hub.register(consumer, Some(home));
+        }
+        let load = |name| {
+            hub.discover(
+                name,
+                &source,
+                TranscriptDiscoveryBounds::default_walk(),
+                CodexDiscoveryFrontier::initial(),
+            )
+        };
+        let CodexDiscoveryDelivery::Ready(page) = load("project").await.unwrap() else {
+            panic!("expected a shared page");
+        };
+        let mut claims = page.claims(Some((&hub, "project")));
+        let (first, claim) = claims.next_pending(&cancel).await.unwrap().unwrap();
+        claim.admitted(false, 3).unwrap();
+        claims.defer_remaining();
+        std::fs::write(first, "[]\n").unwrap();
+        let CodexDiscoveryDelivery::Ready(profile) = load("profile").await.unwrap() else {
+            panic!("expected the other consumer's page");
+        };
+        let mut independent = profile.claims(Some((&hub, "profile")));
+        assert_eq!(
+            independent.next_pending(&cancel).await.unwrap().unwrap().0,
+            first
+        );
+
+        let CodexDiscoveryDelivery::Ready(retry) = load("project").await.unwrap() else {
+            panic!("budget deferral lost the page");
+        };
+        let mut resumed = retry.claims(Some((&hub, "project")));
+        for index in [1, 2, 0] {
+            let (path, _) = resumed.next_pending(&cancel).await.unwrap().unwrap();
+            assert_eq!(path, &page.report.paths[index]);
+        }
+        assert!(resumed.next_pending(&cancel).await.is_none());
+    }
+
+    #[tokio::test]
     async fn unacknowledged_budget_delivery_reuses_the_exact_immutable_generation() {
         crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
         let temp = TempDir::new().unwrap();
@@ -1623,9 +1742,12 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let file_count =
             crate::runtime::jsonl_observation_admission::shared_jsonl_preparation_workers() + 1;
-        for index in 0..file_count {
-            write_dated_rollout(home, ("2026", "08", "23"), &format!("slow-{index:02}"));
-        }
+        let rollouts: Vec<_> = (0..file_count)
+            .map(|index| {
+                write_unsettled_rollout(home, ("2026", "08", "23"), &format!("slow-{index:02}"))
+            })
+            .collect();
+        settle_rollout_fixtures(&rollouts);
         let hub = CodexDiscoveryHub::default();
         hub.register("healthy", Some(home));
         hub.register("slow", Some(home));
@@ -1671,9 +1793,10 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let expected = (0..73)
             .map(|index| {
-                write_dated_rollout(home, ("2026", "08", "23"), &format!("lag-{index:03}"))
+                write_unsettled_rollout(home, ("2026", "08", "23"), &format!("lag-{index:03}"))
             })
             .collect::<BTreeSet<_>>();
+        settle_rollout_fixtures(&expected);
         let hub = CodexDiscoveryHub::default();
         hub.register("healthy", Some(home));
         let source = CodexSource::with_home(home);
@@ -1733,7 +1856,7 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let rollouts = (0..21)
             .map(|index| {
-                write_dated_rollout(home, ("2026", "08", "23"), &format!("covered-{index:03}"))
+                write_unsettled_rollout(home, ("2026", "08", "23"), &format!("covered-{index:03}"))
             })
             .collect::<Vec<_>>();
         let settled = rollouts
@@ -2265,15 +2388,17 @@ mod recent_first_discovery_tests {
         let temp = TempDir::new().unwrap();
         let home = temp.path();
         // 30 historical days x 4 rollouts = 120 backlog files.
+        let mut rollouts = Vec::new();
         for day in 1..=30 {
             for item in 0..4 {
-                write_dated_rollout(
+                rollouts.push(write_unsettled_rollout(
                     home,
                     ("2025", "11", &format!("{day:02}")),
                     &format!("old-{day:02}-{item}"),
-                );
+                ));
             }
         }
+        settle_rollout_fixtures(&rollouts);
         let today = write_dated_rollout(home, ("2026", "08", "17"), "today");
 
         // Cap far below the backlog so oldest-first discovery could never
@@ -2316,9 +2441,15 @@ mod recent_first_discovery_tests {
         crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
         let temp = TempDir::new().unwrap();
         let home = temp.path();
+        let mut rollouts = Vec::new();
         for index in 0..800 {
-            write_dated_rollout(home, ("2026", "06", "01"), &format!("older-{index:04}"));
+            rollouts.push(write_unsettled_rollout(
+                home,
+                ("2026", "06", "01"),
+                &format!("older-{index:04}"),
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let newest = write_dated_rollout(home, ("2026", "09", "28"), "project-newest");
         let hub = CodexDiscoveryHub::default();
         hub.register("project", Some(home));
@@ -2438,15 +2569,16 @@ mod recent_first_discovery_tests {
         let mut all: BTreeSet<PathBuf> = BTreeSet::new();
         for day in 1..=12 {
             for item in 0..2 {
-                all.insert(write_dated_rollout(
+                all.insert(write_unsettled_rollout(
                     home,
                     ("2025", "11", &format!("{day:02}")),
                     &format!("old-{day:02}-{item}"),
                 ));
             }
         }
-        all.insert(write_dated_rollout(home, ("2026", "08", "17"), "today"));
+        all.insert(write_unsettled_rollout(home, ("2026", "08", "17"), "today"));
 
+        settle_rollout_fixtures(&all);
         // 8 units/pass: 7 recent + 1 history slice against 25 files.
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let source = CodexSource::with_home(home);
@@ -2500,12 +2632,13 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let mut all = BTreeSet::new();
         for item in 0..24 {
-            all.insert(write_dated_rollout(
+            all.insert(write_unsettled_rollout(
                 home,
                 ("2025", "11", "01"),
                 &format!("byte-budget-{item:02}"),
             ));
         }
+        settle_rollout_fixtures(&all);
         let per_candidate = all
             .iter()
             .map(|path| {
@@ -2547,12 +2680,13 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let mut all = BTreeSet::new();
         for item in 0..24 {
-            all.insert(write_dated_rollout(
+            all.insert(write_unsettled_rollout(
                 home,
                 ("2025", "11", "01"),
                 &format!("moving-{item:02}"),
             ));
         }
+        settle_rollout_fixtures(&all);
         let changing = write_dated_rollout(home, ("2026", "08", "17"), "changing");
         all.insert(changing.clone());
         let source = CodexSource::with_home(home);
@@ -2580,12 +2714,13 @@ mod recent_first_discovery_tests {
         let home = temp.path();
         let mut files = BTreeSet::new();
         for item in 0..60 {
-            files.insert(write_dated_rollout(
+            files.insert(write_unsettled_rollout(
                 home,
                 ("2025", "11", "01"),
                 &format!("idle-{item:03}"),
             ));
         }
+        settle_rollout_fixtures(&files);
         let source = CodexSource::with_home(home);
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let mut state = CodexDiscoveryState::default();
@@ -2865,13 +3000,15 @@ mod recent_first_discovery_tests {
     async fn acknowledging_a_shared_validation_page_continues_its_retained_scan_once() {
         crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
         let home = TempDir::new().unwrap();
+        let mut rollouts = Vec::new();
         for item in 0..64 {
-            write_dated_rollout(
+            rollouts.push(write_unsettled_rollout(
                 home.path(),
                 ("2026", "08", "28"),
                 &format!("validation-{item}"),
-            );
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let hub = CodexDiscoveryHub::default();
         hub.register("project", Some(home.path()));
         let source = CodexSource::with_home(home.path());
@@ -2900,9 +3037,15 @@ mod recent_first_discovery_tests {
     fn codex_validation_retains_its_cursor_without_scanning_the_corpus_in_one_call() {
         let temp = TempDir::new().unwrap();
         let home = temp.path();
+        let mut rollouts = Vec::new();
         for item in 0..64 {
-            write_dated_rollout(home, ("2026", "08", "28"), &format!("validation-{item:02}"));
+            rollouts.push(write_unsettled_rollout(
+                home,
+                ("2026", "08", "28"),
+                &format!("validation-{item:02}"),
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let source = CodexSource::with_home(home);
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let mut state = CodexDiscoveryState::default();
@@ -2931,10 +3074,16 @@ mod recent_first_discovery_tests {
 
         let directory_temp = TempDir::new().unwrap();
         let directory_home = directory_temp.path();
-        for year in 2000..2032 {
-            let year = year.to_string();
-            write_dated_rollout(directory_home, (&year, "01", "01"), "validation");
-        }
+        let directories: Vec<_> = (2000..2032)
+            .map(|year| {
+                write_unsettled_rollout(
+                    directory_home,
+                    (&year.to_string(), "01", "01"),
+                    "validation",
+                )
+            })
+            .collect();
+        settle_rollout_fixtures(&directories);
         let directory_source = CodexSource::with_home(directory_home);
         let mut directory_state = CodexDiscoveryState::default();
         directory_state.reset_for(&directory_source, true);
@@ -3020,6 +3169,8 @@ mod recent_first_discovery_tests {
         }
         std::fs::write(archive.join("rollout-existing.jsonl"), b"{}\n").unwrap();
 
+        // A create within the same filesystem tick need not change mtime.
+        filetime::set_file_mtime(&archive, filetime::FileTime::from_unix_time(1, 0)).unwrap();
         let source = CodexSource::with_home(temp.path());
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(1);
         let mut state = CodexDiscoveryState::default();
@@ -3377,6 +3528,8 @@ mod recent_first_discovery_tests {
         for index in 0..64 {
             std::fs::write(archive.join(format!("rollout-{index:03}.zst")), b"ignored").unwrap();
         }
+        // A create within the same filesystem tick need not change mtime.
+        filetime::set_file_mtime(&archive, filetime::FileTime::from_unix_time(1, 0)).unwrap();
         let source = CodexSource::with_home(temp.path());
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(1);
         let mut state = CodexDiscoveryState::default();
@@ -3535,15 +3688,16 @@ mod recent_first_discovery_tests {
         let mut all: BTreeSet<PathBuf> = BTreeSet::new();
         for day in 1..=12 {
             for item in 0..2 {
-                all.insert(write_dated_rollout(
+                all.insert(write_unsettled_rollout(
                     home,
                     ("2025", "11", &format!("{day:02}")),
                     &format!("old-{day:02}-{item}"),
                 ));
             }
         }
-        all.insert(write_dated_rollout(home, ("2026", "08", "17"), "today"));
+        all.insert(write_unsettled_rollout(home, ("2026", "08", "17"), "today"));
 
+        settle_rollout_fixtures(&all);
         let bounds = TranscriptDiscoveryBounds::from_discovered_units(8);
         let source = CodexSource::with_home(home);
         let admission = MemoryHostAdmission::default();
@@ -3853,11 +4007,17 @@ mod recent_first_discovery_tests {
         let project = temp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let backlog = 9_000usize;
+        let mut rollouts = Vec::new();
         for index in 0..backlog {
             let month = format!("{:02}", 6 + index / 3_000);
             let day = format!("{:02}", 1 + (index / 100) % 30);
-            write_dated_rollout(home, ("2025", &month, &day), &format!("old-{index:05}"));
+            rollouts.push(write_unsettled_rollout(
+                home,
+                ("2025", &month, &day),
+                &format!("old-{index:05}"),
+            ));
         }
+        settle_rollout_fixtures(&rollouts);
         let newest = write_project_rollout(home, &project, "newest");
 
         let hub = CodexDiscoveryHub::default();

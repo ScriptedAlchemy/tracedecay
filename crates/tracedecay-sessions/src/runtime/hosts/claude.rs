@@ -11,9 +11,11 @@
 //! frames are normalized to canonical envelopes and admitted through the
 //! observation pipeline, whose store projector owns the session rows.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::runtime::ingest::quarantine::Witness;
 use crate::runtime::shared::{ProjectMembership, ProjectRootMatcherCache, TranscriptScopeMatcher};
 use crate::runtime::source::{
     FileDiscoveryLimit, FileDiscoveryReport, JsonlFrameDeferral, TranscriptDiscoveryBounds,
@@ -82,6 +84,29 @@ impl ClaudeSource {
 
     pub(crate) fn projects_dir(&self) -> &Path {
         &self.projects_dir
+    }
+
+    pub(super) fn scope_witness(&self, project_root: &Path) -> Witness {
+        let mut inputs: Vec<&[u8]> = vec![project_root.as_os_str().as_encoded_bytes()];
+        if let Some(scope) = &self.user_scope {
+            inputs.push(b"profile");
+            inputs.push(scope.session_id.as_deref().unwrap_or_default().as_bytes());
+            inputs.extend(
+                scope
+                    .registered_roots
+                    .iter()
+                    .map(|path| path.as_os_str().as_encoded_bytes()),
+            );
+        }
+        Witness::content(&inputs)
+    }
+
+    pub(super) fn source_dependencies(path: &Path) -> Option<[PathBuf; 2]> {
+        let parent = claude_subagent_identity(path)?;
+        Some([
+            parent.parent_transcript_path,
+            path.with_extension("meta.json"),
+        ])
     }
 
     /// Restricts ingestion to transcript rows that cannot be attributed to any
@@ -167,35 +192,35 @@ impl ClaudeSource {
                 .map(|scope| scope.registered_roots.as_slice()),
             &self.project_matchers,
         );
-        // Membership is decided for every frame before any frame is retained
-        // or excluded: an `Unknown` (timed-out git identity) must defer the
-        // whole scan so no cursor or skip range is persisted for it, and the
-        // next sweep retries the identity lookup.
-        let mut memberships = Vec::with_capacity(scan.frames.len());
+        let mut decisions = HashMap::new();
+        let mut keep = Vec::with_capacity(scan.frames.len());
         for frame in &scan.frames {
-            let line_cwd = frame.cwd.clone().or_else(|| session_cwd.clone());
-            let membership = scope_matcher.membership(line_cwd.as_deref());
-            if membership == ProjectMembership::Unknown {
-                return None;
-            }
-            memberships.push(membership);
+            let cwd = frame.cwd.as_deref().or(session_cwd.as_deref());
+            let decision = decisions
+                .entry(cwd)
+                .or_insert_with(|| scope_matcher.membership(cwd));
+            keep.push(match decision {
+                ProjectMembership::Match => true,
+                ProjectMembership::NoMatch => false,
+                ProjectMembership::Unknown => return None,
+            });
         }
-        let mut retained = Vec::with_capacity(scan.frames.len());
+
         let mut excluded = Vec::new();
-        for (frame, membership) in scan.frames.drain(..).zip(memberships) {
-            if membership == ProjectMembership::Match {
-                retained.push(frame);
-            } else {
-                excluded.push(ClaudeSkippedFrame {
-                    offset: frame.offset,
-                    end_offset: frame.end_offset,
-                    resume_fingerprint: frame.resume_fingerprint,
-                    reason: ClaudeSkippedFrameReason::OutOfScope,
-                });
+        let mut keep = keep.into_iter();
+        scan.frames.retain(|frame| {
+            if keep.next() == Some(true) {
+                return true;
             }
-        }
-        scan.frames = retained;
-        scan.skipped_frames.extend(excluded.iter().copied());
+            excluded.push(ClaudeSkippedFrame {
+                offset: frame.offset,
+                end_offset: frame.end_offset,
+                resume_fingerprint: frame.resume_fingerprint,
+                reason: ClaudeSkippedFrameReason::OutOfScope,
+            });
+            false
+        });
+        scan.skipped_frames.extend_from_slice(&excluded);
         Some(excluded)
     }
 

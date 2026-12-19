@@ -235,6 +235,15 @@ impl SourceClaim {
         ledger: Option<&SourceLedger>,
         path: &Path,
     ) -> TranscriptIngestResult<FileSourceObservation> {
+        Self::observe_scoped_file_blocking(ledger, path, None, &[])
+    }
+
+    pub(crate) fn observe_scoped_file_blocking(
+        ledger: Option<&SourceLedger>,
+        path: &Path,
+        scope: Option<Witness>,
+        dependencies: &[PathBuf],
+    ) -> TranscriptIngestResult<FileSourceObservation> {
         let key = SourceKey::file(path);
         let Some(ledger) = ledger else {
             return Ok(FileSourceObservation::Read(Self { key, settled: None }));
@@ -244,7 +253,21 @@ impl SourceClaim {
         let Some(metadata) = stat_if_present(path, "stat transcript for convergence")? else {
             return Ok(FileSourceObservation::Skipped);
         };
-        let witness = Witness::settled_file(path, &metadata)?;
+        let mut witness = Witness::settled_file(path, &metadata)?;
+        if let (Some(file), Some(scope)) = (witness, scope) {
+            witness = if dependencies.is_empty() {
+                Some(Witness {
+                    identity: Witness::content(&[&file.identity, &scope.identity]).identity,
+                    len: file.len,
+                })
+            } else {
+                Witness::settled_files(dependencies)?.map(|deps| Witness {
+                    identity: Witness::content(&[&file.identity, &scope.identity, &deps.identity])
+                        .identity,
+                    len: file.len,
+                })
+            };
+        }
         if let Some(witness) = witness
             && let Some(quarantined) = ledger.observed_quarantine(&key, witness)
         {

@@ -440,6 +440,26 @@ pub(super) fn canonical_project_path(project_path: &Path) -> PathBuf {
     tracedecay_runtime_core::path_safety::canonical_root_identity(project_path)
 }
 
+async fn sibling_worktree_shards(
+    transaction: &super::RegisteredGlobalDbWriteTransaction<'_>,
+    common_dir_only: impl IntoIterator<Item = &String>,
+    requested_root: &Path,
+) -> tracedecay_domain::errors::Result<BTreeSet<String>> {
+    let mut sibling_shards = BTreeSet::new();
+    for project_id in common_dir_only {
+        let Some((registered_root, _)) = registered_root(transaction, project_id).await? else {
+            continue;
+        };
+        let registered_root = PathBuf::from(registered_root);
+        if registered_root != requested_root
+            && tracedecay_runtime_core::worktree::is_linked_worktree(&registered_root)
+        {
+            sibling_shards.insert(project_id.clone());
+        }
+    }
+    Ok(sibling_shards)
+}
+
 pub(super) fn project_path_alias_key(project_path: &Path) -> String {
     let canonical = canonical_project_path(project_path);
     if let Some(path) = canonical.to_str() {
@@ -970,6 +990,7 @@ impl RegisteredGlobalDb {
                         existing_authorities.extend(alias_project_id(&transaction, alias).await?);
                     }
                 }
+                let mut common_dir_authorities = BTreeSet::new();
                 if held_marker.is_none()
                     && let Some(git_common_dir_text) = git_common_dir_text.as_deref()
                 {
@@ -985,13 +1006,23 @@ impl RegisteredGlobalDb {
                         .await
                         .map_err(|error| global_db_operation_error(OPERATION, error))?
                     {
-                        existing_authorities.insert(
+                        common_dir_authorities.insert(
                             row.get::<String>(0)
                                 .map_err(|error| global_db_operation_error(OPERATION, error))?,
                         );
                     }
                 }
+                let sibling_shards = sibling_worktree_shards(
+                    &transaction,
+                    common_dir_authorities.difference(&existing_authorities),
+                    &canonical_project_root,
+                )
+                .await?;
+                existing_authorities.extend(common_dir_authorities);
                 existing_authorities.extend(held_marker);
+                if sibling_shards.len() < existing_authorities.len() {
+                    existing_authorities.retain(|authority| !sibling_shards.contains(authority));
+                }
                 // Anchors adopt only a clone no path names yet. Consulting them
                 // otherwise would put two clones enrolled separately before
                 // anchors existed into a reset-required conflict.

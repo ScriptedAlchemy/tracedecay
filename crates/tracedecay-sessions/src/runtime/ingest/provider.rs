@@ -11,8 +11,7 @@ use crate::runtime::SessionProvider;
 use crate::runtime::hosts::{codex::CodexDiscoveryHub, kimi, opencode, pi};
 use crate::runtime::shared::TranscriptIngestStats;
 use crate::runtime::source::{
-    HostCoverageReason, HostProviderCoverage, TranscriptIngestResult,
-    persist_host_provider_coverage,
+    HostCoverageReason, HostProviderCoverage, TranscriptIngestError, persist_host_provider_coverage,
 };
 
 use super::failure::{
@@ -77,6 +76,7 @@ impl CoveredCapture<'_> {
                 capture.discovery_failures,
             )
         });
+        let result = result.map_err(|error| (error, self.max_new_bytes));
         self.finish(provider, sweep, result).await
     }
 
@@ -101,6 +101,7 @@ impl CoveredCapture<'_> {
                 capture.discovery_failures,
             )
         });
+        let result = result.map_err(|failure| (failure.error, failure.bytes_charged));
         self.finish(provider, sweep, result).await
     }
 
@@ -132,6 +133,7 @@ impl CoveredCapture<'_> {
             }
             run
         });
+        let result = result.map_err(|error| (error, self.max_new_bytes));
         self.finish(provider, sweep, result).await
     }
 
@@ -139,15 +141,15 @@ impl CoveredCapture<'_> {
         self,
         provider: SessionProvider,
         sweep: SourceSweep,
-        result: TranscriptIngestResult<ProviderRunOutcome>,
+        result: Result<ProviderRunOutcome, (TranscriptIngestError, u64)>,
     ) -> ProviderRunOutcome {
         let mut run = match result {
             Ok(run) => run,
-            Err(error) if error.is_cancelled() => ProviderRunOutcome::skipped(),
-            Err(error) => {
-                let (scope, charged_bytes) = match self.scope {
-                    ObservationScopeV1::Profile => ("user", self.max_new_bytes),
-                    ObservationScopeV1::Project { .. } => ("project", 0),
+            Err((error, _)) if error.is_cancelled() => ProviderRunOutcome::skipped(),
+            Err((error, bytes_charged)) => {
+                let scope = match self.scope {
+                    ObservationScopeV1::Profile => "user",
+                    ObservationScopeV1::Project { .. } => "project",
                 };
                 let id = provider.id();
                 let mut run = ProviderRunOutcome::failed(
@@ -157,7 +159,7 @@ impl CoveredCapture<'_> {
                         &error,
                         format_args!("{scope} {provider:?} observation catch-up failed"),
                     ),
-                    charged_bytes,
+                    bytes_charged,
                 );
                 let reason = (provider == SessionProvider::OpenCode)
                     .then_some(HostCoverageReason::DatabaseUnreadable);

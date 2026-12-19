@@ -18,9 +18,8 @@ use crate::runtime::{
 };
 
 use super::failure::{
-    ProviderRunOutcome, cancelled_claude_provider_outcome, cancelled_provider_outcome,
-    classify_transcript_ingest_failure, claude_catch_up_failure, failed_observation_run,
-    warn_transcript_catch_up_failure,
+    ProviderRunOutcome, cancelled_claude_provider_outcome, claude_catch_up_failure,
+    failed_observation_run, warn_transcript_catch_up_failure,
 };
 use super::provider::{CoveredCapture, ProviderRunResult};
 use super::quarantine::SourceSweep;
@@ -430,23 +429,12 @@ impl<'a, S: TranscriptIngestStore + 'a> UserProviderUnit<'a, S> {
                 outcome.bytes_consumed,
                 outcome.deferred_by_byte_cap,
             ),
-            Err(error) => match cancelled_provider_outcome(&error) {
-                Some(cancelled) => cancelled,
-                None => {
-                    let failure = classify_transcript_ingest_failure(
-                        self.candidate.id(),
-                        "observation",
-                        &error,
-                    );
-                    tracing::warn!(
-                        provider = self.candidate.id(),
-                        reason_code = failure.reason_code,
-                        retryable = failure.retryable,
-                        "user snapshot observation catch-up failed"
-                    );
-                    ProviderRunOutcome::failed(failure, self.max_new_bytes)
-                }
-            },
+            Err(error) => failed_observation_run(
+                self.candidate.id(),
+                &error,
+                "user snapshot observation catch-up failed",
+                self.max_new_bytes,
+            ),
         };
         sweep.report_into(&mut run);
         run
