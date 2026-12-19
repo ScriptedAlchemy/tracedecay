@@ -346,13 +346,17 @@ test('a linked checkout never borrows the main generation or its source evidence
 });
 
 test('literal queries can find late paths and status preserves the focused generation', async t => {
-  const { root, run } = await fixture(t);
+  const { root, run, git } = await fixture(t);
   await Promise.all(Array.from({ length: 75 }, (_, i) =>
     writeFile(join(root, 'a' + i + '.ts'), 'export function filler' + i + '() {}\n')));
   await writeFile(join(root, 'zz.ts'), 'export function distinctZebra() {}\n');
   const search = await run({ operation: 'search', text: 'DISTINCTzeb' });
   assert.deepEqual(names(search), ['distinctZebra']);
   assert.ok(search.coverage.filesSkipped > 0);
+  git('-C', root, 'add', '.');
+  await writeFile(join(root, 'zz.ts'), 'export function distinctZebraEdited() {}\n');
+  assert.deepEqual(names(await run({ operation: 'search', text: 'ZebraEdited' })), ['distinctZebraEdited']);
+  await writeFile(join(root, 'zz.ts'), 'export function distinctZebra() {}\n');
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'distinctZebra' })), ['distinctZebra']);
   const focused = await run({ operation: 'symbols', filePath: 'zz.ts' });
   const status = await run({ operation: 'status' });
@@ -360,6 +364,38 @@ test('literal queries can find late paths and status preserves the focused gener
   await writeFile(join(root, 'zz.ts'), 'export function changed() {}\n');
   assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, ['zz.ts']);
   assert.equal((await run({ operation: 'status' })).index.generation, focused.index.generation + 1);
+});
+
+test('search finds a tracked file under an ignored directory alongside literal untracked paths', async t => {
+  const { root, run, git } = await fixture(t);
+  await Promise.all(Array.from({ length: 65 }, (_, i) =>
+    writeFile(join(root, 'a' + i + '.ts'), 'export const filler' + i + ' = 0;\n')));
+  await mkdir(join(root, 'zz'));
+  await writeFile(join(root, 'zz/kept.ts'), 'export function mixedSourceTracked() {}\n');
+  git('-C', root, 'add', '.');
+  await writeFile(join(root, '.gitignore'), 'zz/\n');
+  await writeFile(join(root, 'zz/ignored.ts'), 'export function mixedSourceIgnored() {}\n');
+  await writeFile(join(root, 'z[1].ts'), 'export function mixedSourceNew() {}\n');
+  const search = await run({ operation: 'search', text: 'MixedSource' });
+  assert.deepEqual(names(search).sort(), ['mixedSourceNew', 'mixedSourceTracked']);
+});
+
+test('name-only search reads and ranks the implementation before tests and larger mentions', async t => {
+  const { root, run } = await fixture(t);
+  await Promise.all(Array.from({ length: 70 }, (_, i) =>
+    writeFile(join(root, 'f' + i + '.ts'), 'export function filler' + i + '() {}\n')));
+  // Two alphabetically earlier mentions fill the relevant byte budget exactly.
+  await mkdir(join(root, 'a'));
+  const mention = '// Gate\n';
+  for (const name of ['a/big0.ts', 'a/big1.ts'])
+    await writeFile(join(root, name), mention.repeat(512 * 1024 / mention.length));
+  await writeFile(join(root, 'src/Gate.test.ts'),
+    'import { Gate } from "./Gate";\ndescribe("Gate", () => { it("opens", () => new Gate()); });\n');
+  await writeFile(join(root, 'src/Gate.ts'), 'export class Gate {}\n');
+
+  const search = await run({ operation: 'search', text: 'Gate' });
+  assert.deepEqual(search.matches.map(({ symbol }) => [symbol.name, symbol.kind, symbol.path]).slice(0, 2),
+    [['Gate', 'class', 'src/Gate.ts'], ['Gate', 'function', 'src/Gate.test.ts']]);
 });
 
 test('name-only queries extract a late declaration when earlier mentions fill the sample', async t => {
