@@ -2818,34 +2818,79 @@ mod tests {
         );
     }
 
+    fn writer_vm_steps(database: &crate::RegisteredGlobalDb) -> u64 {
+        writer_telemetry(database).sqlite_vm.vm_steps
+    }
+
+    fn exhaustive_audit_start() -> AuditCheckpoint {
+        AuditCheckpoint {
+            bounded_passes_since_exhaustive: super::super::INCOMPLETE_EXHAUSTIVE_PASS,
+            ..AuditCheckpoint::default()
+        }
+    }
+
+    /// Runs one exhaustive audit page in its own bulk write transaction, as the
+    /// production audit does, and returns the SQLite VM steps it executed.
+    async fn exhaustive_page_with_vm_steps(
+        database: &crate::RegisteredGlobalDb,
+        checkpoint: AuditCheckpoint,
+    ) -> (super::ProjectionPage, u64) {
+        let before = writer_vm_steps(database);
+        let transaction = database
+            .runtime_database()
+            .begin_bulk_write_transaction("measure exhaustive projection audit")
+            .await
+            .unwrap();
+        let page = super::validate_projection_authority_chunk(
+            &transaction,
+            checkpoint,
+            &ProjectionRepairLedger::default(),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        (page, writer_vm_steps(database) - before)
+    }
+
+    /// Runs the incremental suffix audit from `checkpoint` and returns the
+    /// checkpoint it publishes, the suffix counts it reports, and its VM steps.
+    async fn incremental_check_with_vm_steps(
+        database: &crate::RegisteredGlobalDb,
+        checkpoint: AuditCheckpoint,
+    ) -> (AuditCheckpoint, [i64; 3], u64) {
+        let before = writer_vm_steps(database);
+        let transaction = database
+            .runtime_database()
+            .begin_bulk_write_transaction("measure incremental projection audit")
+            .await
+            .unwrap();
+        let (checkpoint, provenance, dispositions, aliases) = validate_projection_authority_suffix(
+            &transaction,
+            checkpoint,
+            &ProjectionRepairLedger::default(),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        (
+            checkpoint,
+            [provenance, dispositions, aliases],
+            writer_vm_steps(database) - before,
+        )
+    }
+
     #[tokio::test]
     async fn exhaustive_projection_page_work_is_independent_of_remaining_history() {
         async fn first_page_steps(database: &crate::RegisteredGlobalDb) -> u64 {
-            let before = writer_telemetry(database).sqlite_vm.vm_steps;
-            let transaction = database
-                .runtime_database()
-                .begin_bulk_write_transaction("measure exhaustive projection audit")
-                .await
-                .unwrap();
-            let checkpoint = AuditCheckpoint {
-                bounded_passes_since_exhaustive: super::super::INCOMPLETE_EXHAUSTIVE_PASS,
-                ..AuditCheckpoint::default()
-            };
-            let page = super::validate_projection_authority_chunk(
-                &transaction,
-                checkpoint,
-                &ProjectionRepairLedger::default(),
-            )
-            .await
-            .unwrap();
+            let (page, steps) =
+                exhaustive_page_with_vm_steps(database, exhaustive_audit_start()).await;
             let super::ProjectionPage::More(partial) = page else {
                 panic!("expected another page")
             };
             assert_eq!(partial.projection_checkpoint, super::PROJECTION_PAGE_ROWS);
             assert!(partial.provenance_rowid > partial.projection_checkpoint);
             assert_eq!(partial.bounded_passes_since_exhaustive, -1);
-            transaction.commit().await.unwrap();
-            writer_telemetry(database).sqlite_vm.vm_steps - before
+            steps
         }
 
         let directory = TempDir::new().unwrap();
@@ -2866,6 +2911,137 @@ mod tests {
             base > 0 && grown * 100 <= base * 102,
             "the same page must not re-scan the rest of an 8x larger store: base={base} grown={grown}"
         );
+    }
+
+    /// One exhaustive audit and the incremental check that follows it.
+    struct ExhaustiveAuditWork {
+        first_page: u64,
+        /// The final page publishes whole-table totals, so it is the one page
+        /// whose work may follow the store rather than the page.
+        final_page: u64,
+        totals: [i64; 3],
+        trusted: AuditCheckpoint,
+        /// The next check starts at the trusted frontier; with nothing
+        /// appended its work and its suffix counts must not follow the store.
+        unchanged_check: u64,
+        unchanged_suffix: [i64; 3],
+    }
+
+    async fn measure_exhaustive_audit(database: &crate::RegisteredGlobalDb) -> ExhaustiveAuditWork {
+        let mut checkpoint = exhaustive_audit_start();
+        let mut first_page = None;
+        let (trusted, totals, final_page) = loop {
+            let (page, steps) = exhaustive_page_with_vm_steps(database, checkpoint).await;
+            match page {
+                super::ProjectionPage::More(next) => {
+                    first_page.get_or_insert(steps);
+                    checkpoint = next;
+                }
+                super::ProjectionPage::Complete(next, provenance, dispositions, aliases) => {
+                    break (next, [provenance, dispositions, aliases], steps);
+                }
+            }
+        };
+        let (_, unchanged_suffix, unchanged_check) =
+            incremental_check_with_vm_steps(database, trusted).await;
+        ExhaustiveAuditWork {
+            first_page: first_page.expect("the store spans more than one audit page"),
+            final_page,
+            totals,
+            trusted,
+            unchanged_check,
+            unchanged_suffix,
+        }
+    }
+
+    /// The first page is flat on a larger store; the final page and the next
+    /// unchanged incremental check are measured apart so a regression in either
+    /// is not hidden by it. The final page reports whole-table totals and the
+    /// incremental check reports only the rows past its checkpoint.
+    #[tokio::test]
+    async fn exhaustive_projection_final_page_and_next_incremental_check_are_measured_apart() {
+        const PAGE: usize = 192;
+        const GROWTH: usize = 8;
+        const LATE: usize = 4;
+
+        let directory = TempDir::new().unwrap();
+        let runtime = crate::tests::harness::HostAdmissionTestRuntimeV1::profile(directory.path())
+            .await
+            .unwrap();
+        let database = runtime
+            .registered_database(crate::tests::harness::HostAdmissionScope::Profile)
+            .unwrap();
+        seed_projected_messages(&runtime, 0..PAGE).await;
+        let base = measure_exhaustive_audit(database).await;
+        for batch in 1..GROWTH {
+            seed_projected_messages(&runtime, batch * PAGE..(batch + 1) * PAGE).await;
+        }
+        let grown = measure_exhaustive_audit(database).await;
+        eprintln!(
+            "exhaustive projection audit VM steps: \
+             base(first={} final={} unchanged_check={} totals={:?} unchanged_suffix={:?}) \
+             grown(first={} final={} unchanged_check={} totals={:?} unchanged_suffix={:?})",
+            base.first_page,
+            base.final_page,
+            base.unchanged_check,
+            base.totals,
+            base.unchanged_suffix,
+            grown.first_page,
+            grown.final_page,
+            grown.unchanged_check,
+            grown.totals,
+            grown.unchanged_suffix,
+        );
+
+        let stored = |rows: usize| [i64::try_from(rows).unwrap(), 0, 0];
+        assert_eq!(base.totals, stored(PAGE), "the final page counts the store");
+        assert_eq!(
+            grown.totals,
+            stored(GROWTH * PAGE),
+            "the final page counts the store"
+        );
+        assert_eq!(
+            [base.unchanged_suffix, grown.unchanged_suffix],
+            [[0; 3]; 2],
+            "an unchanged store has no rows past the trusted frontier"
+        );
+        assert!(
+            base.unchanged_check > 0 && grown.unchanged_check * 100 <= base.unchanged_check * 102,
+            "an unchanged incremental check must not walk the store it already trusted: \
+             base={} grown={}",
+            base.unchanged_check,
+            grown.unchanged_check
+        );
+        let growth = u64::try_from(GROWTH).unwrap();
+        assert!(
+            base.final_page > 0 && grown.final_page <= base.final_page * growth,
+            "publishing totals may walk the store once but no more: base={} grown={}",
+            base.final_page,
+            grown.final_page
+        );
+
+        // A checkpoint ahead of the observations rewinds to the origin and
+        // re-audits them instead of trusting a frontier that no longer exists.
+        let (rewound, _, _) = incremental_check_with_vm_steps(
+            database,
+            AuditCheckpoint {
+                projection_checkpoint: grown.trusted.projection_checkpoint + 1_000,
+                ..grown.trusted
+            },
+        )
+        .await;
+        assert_eq!(
+            rewound.projection_checkpoint,
+            grown.trusted.projection_checkpoint
+        );
+
+        // Rows committed after the trusted frontier are the suffix; the totals
+        // already published do not count again.
+        seed_projected_messages(&runtime, GROWTH * PAGE..GROWTH * PAGE + LATE).await;
+        let (late, late_suffix, _) = incremental_check_with_vm_steps(database, grown.trusted).await;
+        assert_eq!(late_suffix, stored(LATE));
+        assert!(late.projection_checkpoint > grown.trusted.projection_checkpoint);
+        assert!(late.provenance_rowid > grown.trusted.provenance_rowid);
     }
 
     #[tokio::test]
