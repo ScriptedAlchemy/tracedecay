@@ -34,6 +34,7 @@ const extensions = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cc 
 const source = name => extensions.has(extname(name).slice(1).toLowerCase());
 const sourcePatterns = (prefix, suffixes = extensions) => [...suffixes].map(ext => ':(icase)' + prefix + '*.' + ext);
 const declarationPrefixes = 'class|def|enum|fn|func|function|function*|interface|mod|struct|trait|export const|export let|export type|export var'.split('|');
+const testPath = path => /(?:^|[/._-])(?:__tests__|tests?|specs?)(?:[/._-]|$)/i.test(path);
 
 function logicalPath(path) {
   return typeof path === 'string' && Buffer.byteLength(path) <= 360 && !/[\\:\x00-\x1f]/.test(path)
@@ -147,35 +148,67 @@ async function unchangedSource(root, path, budget, cached) {
   return cached.size > budget ? null : cached;
 }
 
-// Matching filenames only steer extraction. Git never supplies symbol evidence.
-// Keep patterns literal and disable external conversions. A timeout must
-// not silently change an unchanged query to a different sample.
-async function matchingPaths(root, signal, prefix, terms, { identifiers, ignoreCase = true, suffixes }) {
-  if (!terms?.length) return new Set();
-  try {
-    const patterns = identifiers
-      ? ['-w', '(', ...identifiers.flatMap(name => ['-e', name]), ')', '--and', '(', '-f', '-', ')']
-      : ['-f', '-'];
-    // Name searches span the whole working tree. Leave room in the 20 s
-    // invocation for checkout verification and indexing after discovery.
-    const names = await git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
-      '--threads=4', '-I', '-F', ...(ignoreCase ? ['-i'] : []), '-l', '-z', ...patterns, '--', ...sourcePatterns(prefix, suffixes)],
-      signal, terms, suffixes ? 10000 : 5000);
-    return new Set(names.split('\0').filter(Boolean));
-  } catch (error) {
-    signal.throwIfAborted();
-    if (error.code === 1) return new Set(); // No matches.
-    throw error;
+// Keep literal path lists below the Windows command line limit.
+function literalPaths(names) {
+  const paths = [];
+  let size = 0;
+  for (const name of names) {
+    size += name.length + 12;
+    if (size > 16000) return;
+    paths.push(':(literal)' + name);
   }
+  return paths;
 }
 
-async function captureHints(root, signal, prefix, terms) {
-  const mentions = await matchingPaths(root, signal, prefix, terms?.literals, { suffixes: terms?.suffixes });
+// Git only steers extraction. The verified sample supplies all symbol evidence.
+async function matchingPaths(root, signal, scope, terms, identifiers) {
+  if (!terms?.length) return new Set();
+  if (!scope.search && scope.untracked.length)
+    signal = AbortSignal.any([signal, AbortSignal.timeout(scope.timeout)]);
+  const patterns = identifiers
+    ? ['-w', '(', ...identifiers.flatMap(name => ['-e', name]), ')', '--and', '(', '-f', '-', ')']
+    : ['-f', '-'];
+  async function grep(paths, walk) {
+    try {
+      const names = await git(root, ['grep', '--no-textconv', ...(walk ? ['--untracked', '--exclude-standard'] : []),
+        '--threads=' + scope.threads, '-I', '-F', ...(!identifiers || scope.search ? ['-i'] : []),
+        '-l', '-z', ...patterns, '--', ...paths], signal, terms, scope.timeout);
+      return names.split('\0').filter(Boolean);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.code === 1) return [];
+      throw error;
+    }
+  }
+  // --untracked walks the tree again and skips tracked sources inside ignored
+  // directories. Let Git locate tracked files via the index, reading working bytes.
+  const matches = new Set(await grep(scope.paths, false));
+  if (scope.untracked.length) {
+    for (const path of await grep(scope.untracked, true)) matches.add(path);
+  }
+  return matches;
+}
+
+async function captureHints(root, signal, prefix, terms, untracked, count) {
+  // The two Git searches share ten seconds so rare names can spend most
+  // of the budget on discovery without extending the invocation deadline.
+  const search = terms?.search;
+  if (search) signal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+  const paths = sourcePatterns(prefix, terms?.suffixes);
+  const scope = {
+    paths,
+    untracked: literalPaths(untracked) ?? paths,
+    search,
+    threads: search && count > sample.discoveryFiles ? 8 : 4,
+    timeout: terms?.suffixes ? 10000 : 5000,
+  };
+  const mentions = await matchingPaths(root, signal, scope, terms?.literals);
   const identifiers = terms?.identifiers;
   if (mentions.size < sample.context.files || !identifiers?.length) return { mentions };
   const patterns = identifiers.flatMap(name => declarationPrefixes.flatMap(keyword =>
     [keyword + ' ' + name, keyword + '\t' + name]));
-  const declarations = await matchingPaths(root, signal, prefix, patterns, terms);
+  if (search) scope.paths = literalPaths(mentions) ?? scope.paths;
+  const declarations = await matchingPaths(root, signal, scope, patterns, identifiers);
   return { mentions, declarations };
 }
 
@@ -221,8 +254,17 @@ async function verified(root, snapshot, signal, confirmSample) {
 
 async function capture(root, path, signal, { other, compare = false, terms, retained, visiblePaths, placeExtensions }) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
-  const names = await git(root, ['ls-files', '--cached', '-z', ...(path ? [] : ['--others', '--exclude-standard'])], signal);
-  const listed = new Set(names.split('\0').filter(Boolean));
+  const tagged = !path && terms?.literals?.length;
+  const names = await git(root, ['ls-files', '--cached', '-z', ...(tagged ? ['-t'] : []),
+    ...(path ? [] : ['--others', '--exclude-standard'])], signal);
+  const listed = new Set();
+  const untrackedSources = [];
+  for (const entry of names.split('\0')) {
+    if (!entry) continue;
+    const name = tagged ? entry.slice(2) : entry;
+    listed.add(name);
+    if (tagged && entry[0] === '?' && logicalPath(name) && include(name)) untrackedSources.push(name);
+  }
   let prefix = '';
   if (path) {
     // On large checkouts the untracked walk alone can exhaust the Git deadline.
@@ -237,10 +279,15 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     if (other && !other.startsWith(prefix)) additional.push(other);
     const untracked = await git(root, ['--literal-pathspecs', 'ls-files', '--others',
       '--exclude-standard', '-z', '--', ...additional], signal);
-    for (const name of untracked.split('\0')) if (name) listed.add(name);
+    for (const name of untracked.split('\0')) {
+      if (!name) continue;
+      listed.add(name);
+      if (logicalPath(name) && include(name)) untrackedSources.push(name);
+    }
   }
   const paths = new Set([...listed].filter(name => logicalPath(name) && include(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
+  if (terms?.suffixes || terms?.search) terms = { ...terms, suffixes: new Set(Array.from(paths, placeSuffix)) };
   // Name-only Go queries also need module prefixes to bind package calls.
   const goQuery = path ? path.endsWith('.go') || other?.endsWith('.go') : paths.values().some(name => name.endsWith('.go'));
   if (!placeExtensions && goQuery) {
@@ -262,19 +309,22 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
       if (dir === '.' || dir === '/') break;
     }
   }
-  // Git compares each pathspec against the working tree. Omit catalog
-  // suffixes absent from this inventory, including on linked worktrees.
-  if (terms?.suffixes) terms = { ...terms, suffixes: new Set(Array.from(paths, placeSuffix)) };
   const head = await headOf(root, signal);
   const hints = visiblePaths ? {} : (compare ? retained?.hints : undefined) ??
-    (paths.size > sample.context.files ? await captureHints(root, signal, prefix, terms) : {});
+    (paths.size > sample.context.files ? await captureHints(root, signal, prefix, terms, untrackedSources, paths.size) : {});
   const directory = path ? dirname(path).split('/') : [];
+  const searchName = terms?.search && terms.identifiers[0]?.toLowerCase();
   const language = path && extname(path);
   const rank = name => {
     if (name === path) return -3;
     if (name === other) return -2;
     if (manifests.has(name)) return -1;
-    if (!path) return 0;
+    if (!path) {
+      if (!searchName || (hints.mentions && !hints.mentions.has(name))) return 0;
+      // Large mentions can spend the byte budget before the declaration is read.
+      const stem = basename(name).split('.', 1)[0].toLowerCase();
+      return (stem === searchName ? 0 : 2) + Number(testPath(name));
+    }
     const parts = dirname(name).split('/');
     let common = 0;
     while (common < directory.length && directory[common] === parts[common]) common++;
@@ -1079,7 +1129,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       identifiers: [code?.text, !code?.filePath && code?.name,
         ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
-      ignoreCase: code?.operation === 'search',
+      search: code?.operation === 'search',
     };
     const snapshot = await capture(checkout.root, path, signal, { other, compare, terms,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths });
@@ -1248,6 +1298,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
   }
 
   async function withTemporaryEngine(worktree, read) {
+    signal.throwIfAborted();
     const engine = new CodeEngine(projectId, worktree);
     const cancel = () => engine.cancel();
     signal.addEventListener('abort', cancel, { once: true });
@@ -2282,9 +2333,9 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
         const name = row.name.toLowerCase();
         const score = name === text ? 4 : name.startsWith(text) ? 3 : name.includes(text) ? 2 :
           row.qualifiedName.toLowerCase().includes(text) ? 1 : 0;
-        if (score) ranked.push({ id: row.id, score });
+        if (score) ranked.push({ id: row.id, score, test: Number(row.test || testPath(row.path)) });
       }
-      ranked.sort((a, b) => b.score - a.score);
+      ranked.sort((a, b) => b.score - a.score || a.test - b.test);
       if (ranked.length > limit) limited();
       for (const { id, score } of ranked.slice(0, limit)) {
         if (add(id)) result.matches.push({ symbol: symbol(id), score, highlights: [] });

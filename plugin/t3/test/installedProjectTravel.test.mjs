@@ -191,7 +191,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       });
       const install = () => page.evaluate(() => {
         const disposed = new Set();
-        let frame, rendered;
+        let frame, rendered, actor, lens;
         window.__THREE_DEVTOOLS__ = new EventTarget();
         window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
           if (!scene.isScene) return;
@@ -202,7 +202,8 @@ test('a walk enters a new project at its root and returns to each checkout’s o
               frame = scene;
               // A key event can already have moved the actor and lens while
               // the next GPU submission waits. Compare one completed draw.
-              const actor = scene.getObjectByName('actor');
+              actor = scene.getObjectByName('actor');
+              lens = camera;
               rendered = actor && {
                 scene: scene.id, actor: actor.id, matrix: actor.matrixWorld.toArray(),
                 feet: actor.position.clone().setFromMatrixPosition(actor.matrixWorld).project(camera).toArray(),
@@ -214,6 +215,17 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           };
         });
         window.renderedWalker = () => rendered && !disposed.has(rendered.scene) ? rendered : undefined;
+        window.settledWalker = () => {
+          const pose = window.renderedWalker();
+          if (!pose) return;
+          // The gate controls can mount while the last approach frame is still on screen.
+          // Wait for a completed draw of the current actor and lens before comparing views.
+          actor.updateWorldMatrix(true, false);
+          lens.updateWorldMatrix(true, false);
+          const matches = (drawn, current) => drawn.every((value, i) => Object.is(value, current[i]));
+          if (matches(pose.matrix, actor.matrixWorld.elements) && matches(pose.eye, lens.position.toArray()) &&
+              matches(pose.world, lens.matrixWorld.elements)) return pose;
+        };
         window.hasDoor = key => !!frame?.getObjectByName(key);
         window.renderedGate = key => {
           const building = frame?.getObjectByName(key);
@@ -522,7 +534,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
 
       async function renderedGate(turnFrom) {
         const handle = await page.waitForFunction(before => {
-          const pose = window.renderedWalker();
+          const pose = window.settledWalker();
           if (!pose || pose.matrix[13] <= 0) return;
           if (before && pose.matrix[8] * before[8] + pose.matrix[10] * before[10] > -0.99) return;
           return pose;

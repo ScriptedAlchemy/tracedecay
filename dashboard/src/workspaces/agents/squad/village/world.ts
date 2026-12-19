@@ -56,6 +56,7 @@ export function mountWorld(
     schedule();
   }
   let streetView: (() => void) | undefined;
+  let paintReady: (() => boolean) | undefined;
   // Let the controls mount and paint before submitting a software frame.
   // Give the controls two paint opportunities before the first expensive overview draw.
   // The overview starts the full coastal scene even before the user opens the map.
@@ -99,6 +100,9 @@ export function mountWorld(
       schedule();
       return;
     }
+    // Reserve the control paints while the textures are being prepared.
+    if (paintReady && !paintReady()) return;
+    paintReady = undefined;
     neutral = false;
     last = now;
     changed = false;
@@ -149,10 +153,12 @@ export function mountWorld(
       return {
         renderer, seed, wake, kit, singlePass, map, coast: resume,
         get neutralFrame() { return neutral; },
+        waitForPaint(ready: () => boolean) { paintReady = ready; },
         release(outdoors = false, retained?: PublicCoast) {
           coast = retained;
           neutral = outdoors;
           streetView = undefined;
+          paintReady = undefined;
           warmup = 0;
           yieldUntil = 0;
           renderer.shadowMap.enabled = !singlePass;

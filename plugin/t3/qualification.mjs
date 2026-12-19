@@ -55,6 +55,9 @@ const projects = [{ ...expectedQuery, source: fixture }, { ...expectedPeer, sour
 async function syntheticRepository(directory, { path, source }) {
   await mkdir(join(directory, 'src'), { recursive: true });
   await writeFile(join(directory, path), source);
+  // Put the declaration beyond the initial 64 files so both runtimes exercise Git discovery.
+  await Promise.all(Array.from({ length: 65 }, (_, i) =>
+    writeFile(join(directory, 'a' + i + '.ts'), 'export const filler' + i + ' = 0;\n')));
   const env = { ...runtimeEnvironment(directory, false), GIT_AUTHOR_NAME: 'q', GIT_AUTHOR_EMAIL: 'q@example.invalid',
     GIT_COMMITTER_NAME: 'q', GIT_COMMITTER_EMAIL: 'q@example.invalid' };
   for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'fixture']]) await run('git', args, { cwd: directory, env });
@@ -134,7 +137,8 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
         || searched?.verified !== true || searched.digest !== project.sourceDigest)
         throw new Error(`The worker search failed: ${JSON.stringify(search ?? null).slice(0, 512)}`);
       const foreign = projects.filter(other => other !== project);
-      if (value.nodes.some(entry => foreign.some(other => entry.name === other.name || entry.path === other.path)))
+      const foreignSymbol = entry => foreign.some(other => entry.name === other.name || entry.path === other.path);
+      if (value.nodes.some(foreignSymbol) || search.matches.some(entry => foreignSymbol(entry.symbol)))
         throw new Error('A worker returned symbols from another project.');
       return { path: node.path, sourceDigest: digest.digest, ms };
     });
