@@ -110,15 +110,14 @@ pub fn registered_configuration_owner(
 ///
 /// The fields are private: [`Self::new`] is the only constructor and it
 /// decodes the snapshot exactly once, so a pin can never pair a snapshot with
-/// settings it did not produce. The snapshot is shared, because a pin is
-/// cloned on every publication and cached read; those clones must not copy
-/// the whole snapshot.
+/// settings it did not produce. Publication and cached reads share both
+/// the snapshot and its decoded settings, including the compiled path policy.
 #[derive(Clone, Debug)]
 pub struct PinnedRuntimeConfiguration {
     target: RuntimeConfigurationTarget,
     revision_id: ConfigurationRevisionId,
     snapshot: Arc<ConfigurationSnapshotV1>,
-    config: RuntimeTraceDecayConfig,
+    config: Arc<RuntimeTraceDecayConfig>,
     automation_admission: Arc<AutomationResult<Arc<AdmittedAutomationConfig>>>,
 }
 
@@ -136,7 +135,7 @@ impl PinnedRuntimeConfiguration {
             target,
             revision_id,
             snapshot: Arc::new(snapshot),
-            config,
+            config: Arc::new(config),
             automation_admission,
         })
     }
@@ -155,6 +154,11 @@ impl PinnedRuntimeConfiguration {
 
     pub fn config(&self) -> &RuntimeTraceDecayConfig {
         &self.config
+    }
+
+    /// Keep the decoded startup settings without retaining the entire revision.
+    pub fn into_config(self) -> Arc<RuntimeTraceDecayConfig> {
+        self.config
     }
 
     /// Schedule admission belongs to automation, not project availability.
@@ -187,6 +191,7 @@ impl PinnedRuntimeConfiguration {
     }
 }
 
+/// A resolved revision paired with the exact registered database that supplied it.
 pub struct OpenedRuntimeConfiguration {
     pub(crate) configuration: PinnedRuntimeConfiguration,
     pub(crate) registered_database: RegisteredGlobalDbLeaseV1,
@@ -201,6 +206,11 @@ impl OpenedRuntimeConfiguration {
             configuration,
             registered_database,
         }
+    }
+
+    /// Release the database lease when a caller only needs the resolved pin.
+    pub fn into_pin(self) -> PinnedRuntimeConfiguration {
+        self.configuration
     }
 }
 
@@ -381,11 +391,8 @@ fn setting_key(key_name: &str) -> Result<SettingKey> {
         .map_err(|error| config_error(format!("invalid runtime setting key '{key_name}': {error}")))
 }
 
-/// Typed readers over a resolved snapshot. Every runtime materializer (this
-/// crate's shared settings and the daemon-only policy the composition root
-/// layers on top) reads through these, so a missing or mistyped setting is
-/// reported identically wherever it is consumed.
-pub fn required_setting<'a>(
+/// Read a resolved setting without falling back to a local default.
+fn required_setting<'a>(
     snapshot: &'a ConfigurationSnapshotV1,
     key_name: &str,
 ) -> Result<&'a ConfigurationValueV1> {
@@ -397,7 +404,7 @@ pub fn required_setting<'a>(
     })
 }
 
-pub fn required_bool(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<bool> {
+fn required_bool(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<bool> {
     match required_setting(snapshot, key_name)? {
         ConfigurationValueV1::Boolean(value) => Ok(*value),
         value => Err(config_error(format!(
@@ -407,7 +414,7 @@ pub fn required_bool(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Resu
     }
 }
 
-pub fn required_unsigned(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<u64> {
+fn required_unsigned(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<u64> {
     match required_setting(snapshot, key_name)? {
         ConfigurationValueV1::Unsigned(value) => Ok(*value),
         value => Err(config_error(format!(
@@ -417,7 +424,7 @@ pub fn required_unsigned(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> 
     }
 }
 
-pub fn required_usize(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<usize> {
+fn required_usize(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<usize> {
     let value = required_unsigned(snapshot, key_name)?;
     usize::try_from(value).map_err(|_| {
         config_error(format!(
@@ -426,10 +433,7 @@ pub fn required_usize(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Res
     })
 }
 
-pub fn required_string_list(
-    snapshot: &ConfigurationSnapshotV1,
-    key_name: &str,
-) -> Result<Vec<String>> {
+fn required_string_list(snapshot: &ConfigurationSnapshotV1, key_name: &str) -> Result<Vec<String>> {
     match required_setting(snapshot, key_name)? {
         ConfigurationValueV1::StringList(value) => Ok(value.clone()),
         value => Err(config_error(format!(
@@ -783,7 +787,9 @@ mod tests {
             std::ptr::eq(moved.snapshot(), pinned.snapshot()),
             "a retargeted pin must share, not copy, its snapshot"
         );
-        assert_eq!(moved.config(), pinned.config());
+        assert!(std::ptr::eq(moved.config(), pinned.config()));
+        let settings = moved.into_config();
+        assert!(std::ptr::eq(settings.as_ref(), pinned.config()));
     }
 
     #[test]

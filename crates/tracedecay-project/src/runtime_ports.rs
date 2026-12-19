@@ -17,11 +17,10 @@
 //! registered client through [`hook_runtime`], which is a typed refusal in a
 //! process whose composition root never registered.
 
-use std::future::Future;
 use std::path::Path;
-
-use std::pin::Pin;
 use std::sync::OnceLock;
+#[cfg(any(test, feature = "test-helpers"))]
+use std::{future::Future, pin::Pin};
 use tracedecay_runtime_core::config::ProfileRoot;
 
 use serde_json::Value;
@@ -102,7 +101,7 @@ pub fn hook_runtime_with(
     HookRuntimeV1 {
         profile,
         daemon_tool: daemon_client.daemon_tool,
-        project_root_resolver: resolve_project_root_with_identity,
+        project_root_resolver: crate::config::discover_project_root_with_identity,
         scope_resolver: resolve_hook_scope,
         event_notifier: daemon_client.event_notifier,
         timing_gate: hook_timings_enabled,
@@ -196,13 +195,6 @@ fn run_codex_app_server_prompt(
         })
 }
 
-fn resolve_project_root_with_identity<'a>(
-    profile: &'a ProfileRoot,
-    start: &'a Path,
-) -> Pin<Box<dyn Future<Output = Option<std::path::PathBuf>> + Send + 'a>> {
-    crate::config::discover_project_root_with_identity(profile, start)
-}
-
 #[tracing::instrument(name = "runtime_ports.resolve_hook_scope", level = "trace", skip_all)]
 fn resolve_hook_scope(
     project_root: &Path,
@@ -219,9 +211,9 @@ fn resolve_hook_scope(
 }
 
 fn hook_timings_enabled(profile: &ProfileRoot, project_root: &Path) -> Option<bool> {
-    crate::config::cached_telemetry_config(profile.data_dir(), project_root)
+    crate::config::cached_runtime_configuration(profile.data_dir(), project_root)
         .ok()
-        .map(|telemetry| telemetry.timings)
+        .map(|configuration| configuration.config().telemetry.timings)
 }
 
 #[cfg(test)]

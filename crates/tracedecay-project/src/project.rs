@@ -51,7 +51,7 @@ pub struct TraceDecay {
     db: Database,
     profile_database: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
     pub store_runtime_registry: Arc<DaemonSessionRuntimeRegistryV1>,
-    config: RuntimeTraceDecayConfig,
+    config: Arc<RuntimeTraceDecayConfig>,
     configuration_runtime: Arc<tracedecay_configuration::ProjectConfigurationRuntime>,
     scheduled_job_definitions: ScheduledJobDefinitions,
     project_root: PathBuf,

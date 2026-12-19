@@ -17,10 +17,9 @@ use tracedecay_application::advisory::github_runtime::{
     daemon_owned_github_source_binding_v1, github_repository_from_remote_v1,
 };
 
-use tracedecay_configuration::config::RuntimeTraceDecayConfig;
 use tracedecay_configuration::{
-    PinnedRuntimeConfiguration, PinnedRuntimeConfigurationCachePort, RuntimeConfigurationTarget,
-    SyncConfig, TelemetryConfig, map_configuration_error,
+    OpenedRuntimeConfiguration, PinnedRuntimeConfiguration, PinnedRuntimeConfigurationCachePort,
+    RuntimeConfigurationTarget, map_configuration_error,
 };
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::configuration::contracts::ports::{
@@ -136,7 +135,7 @@ fn runtime_configuration_cache() -> &'static Arc<RuntimeConfigurationCache> {
 /// Builds a typed target from a resolved store layout. A missing project ID is
 /// never replaced by a path-derived identity; the owning profile is the one
 /// whose shard the layout is.
-pub fn runtime_configuration_target_for_layout(
+fn runtime_configuration_target_for_layout(
     project_root: &Path,
     layout: &tracedecay_runtime_core::storage::StoreLayout,
 ) -> Result<RuntimeConfigurationTarget> {
@@ -153,16 +152,6 @@ pub fn runtime_configuration_target_for_layout(
             layout.data_root.display()
         ))
     })?;
-    runtime_configuration_target_for_project_id(profile_root, project_root, project_id)
-}
-
-/// Builds a typed configuration target from an already-authoritative project
-/// ID in `profile_root`. The path remains non-authoritative routing context.
-pub fn runtime_configuration_target_for_project_id(
-    profile_root: &Path,
-    project_root: &Path,
-    project_id: &str,
-) -> Result<RuntimeConfigurationTarget> {
     Ok(RuntimeConfigurationTarget {
         profile_root: profile_root.to_path_buf(),
         project_id: ProjectId::new(project_id.to_owned()).map_err(|error| {
@@ -176,8 +165,8 @@ pub fn runtime_configuration_target_for_project_id(
 ///
 /// This is fail-closed: callers that must not invent authority (hooks,
 /// destructive branch administration) use it after the daemon has published a
-/// snapshot. Daemon project-open paths that need to cold-start a process use
-/// [`open_runtime_configuration_for_registered_database`] instead.
+/// snapshot. Daemon project-open paths can instead load the durable revision
+/// from the registered database.
 pub fn runtime_configuration_for_layout(
     project_root: &Path,
     layout: &tracedecay_runtime_core::storage::StoreLayout,
@@ -220,52 +209,15 @@ pub async fn resolve_runtime_configuration_for_registered_database(
         runtime_configuration_cache().route(&target);
         return Ok(configuration.with_project_root(&target.project_root));
     }
-    // Cold cache: adopt the durable current revision through the canonical
-    // open path and publish it. A fresh store mints the canonical initial
-    // revision, the daemon owns this store, and branch administration must
-    // run for a registered project it has not opened yet, while an
-    // initialized-but-unreadable store surfaces a typed authority error.
-    Ok(
-        open_runtime_configuration_for_registered_database(project_root, layout, database)
-            .await?
-            .configuration,
-    )
-}
-
-/// Retained store handle paired with the exact revision resolved at project
-/// open. Daemon composition consumes this bundle instead of opening a second
-/// configuration database or resolving a second snapshot.
-pub struct OpenedRuntimeConfiguration {
-    pub configuration: PinnedRuntimeConfiguration,
-    /// Exact daemon-owned registered session runtime used to resolve this
-    /// snapshot. Configuration composition retains this authority directly;
-    /// it never reacquires the physical database by path.
-    pub registered_database: RegisteredGlobalDbLeaseV1,
-}
-
-impl OpenedRuntimeConfiguration {
-    /// Splits the daemon runtime shape from the bundle the configuration
-    /// control plane retains (runtime pin plus the exact registered store).
-    pub fn into_parts(
-        self,
-    ) -> (
-        RuntimeTraceDecayConfig,
-        tracedecay_configuration::config::OpenedRuntimeConfiguration,
-    ) {
-        (
-            self.configuration.config().clone(),
-            tracedecay_configuration::config::OpenedRuntimeConfiguration::new(
-                self.configuration,
-                self.registered_database,
-            ),
-        )
-    }
+    // On a miss, open the exact store validated before the cache lookup.
+    let store = GlobalDbConfigurationControlStore::new_registered(database.as_ref());
+    open_runtime_configuration_from_store(target, &store).await
 }
 
 /// Installs the root-owned pin cache the lower crates (hooks, dashboard,
 /// daemon invocation) reach through the configuration crate's process-global
 /// slot. Idempotent.
-pub fn install_usecase_runtime_configuration_authority() -> Result<()> {
+pub(crate) fn install_usecase_runtime_configuration_authority() -> Result<()> {
     static INSTALLATION: LazyLock<std::result::Result<(), String>> = LazyLock::new(|| {
         let cache = Arc::clone(runtime_configuration_cache());
         tracedecay_configuration::install_pinned_runtime_configuration_cache(cache)
@@ -283,8 +235,7 @@ pub fn install_usecase_runtime_configuration_authority() -> Result<()> {
 /// A fresh project receives one canonical registry-backed revision.
 /// Once any revision exists, open always reads that durable current revision;
 /// a corrupt or ambiguous history is never replaced with local defaults.
-#[tracing::instrument(name = "daemon.config.open", level = "trace", skip_all)]
-pub async fn open_runtime_configuration_for_registered_database(
+pub(crate) async fn open_runtime_configuration_for_registered_database(
     project_root: &Path,
     layout: &tracedecay_runtime_core::storage::StoreLayout,
     database: RegisteredGlobalDbLeaseV1,
@@ -293,10 +244,7 @@ pub async fn open_runtime_configuration_for_registered_database(
     validate_registered_configuration_database(&target, database.as_ref())?;
     let store = GlobalDbConfigurationControlStore::new_registered(database.as_ref());
     let configuration = open_runtime_configuration_from_store(target, &store).await?;
-    Ok(OpenedRuntimeConfiguration {
-        configuration,
-        registered_database: database,
-    })
+    Ok(OpenedRuntimeConfiguration::new(configuration, database))
 }
 
 /// Resolve the daemon-wide worker configuration from the exact registered
@@ -332,7 +280,7 @@ pub async fn read_or_initialize_profile_configuration(
 async fn initialize_canonical_project_configuration(
     store: &GlobalDbConfigurationControlStore<'_>,
     target: &RuntimeConfigurationTarget,
-) -> Result<()> {
+) -> Result<ConfigurationRevisionId> {
     let registry = registry::ConfigurationRegistry::core()
         .map_err(|error| config_error(format!("configuration registry unavailable: {error}")))?;
     let target_layer = ConfigurationLayerIdV1::Project {
@@ -363,27 +311,33 @@ async fn initialize_canonical_project_configuration(
     store
         .initialize_canonical(&initial_revision_id, &resolution, now_micros())
         .await
-        .map_err(map_configuration_error)
+        .map_err(map_configuration_error)?;
+    Ok(initial_revision_id)
 }
 
+#[tracing::instrument(name = "daemon.config.open", level = "trace", skip_all)]
 async fn open_runtime_configuration_from_store(
     target: RuntimeConfigurationTarget,
     store: &GlobalDbConfigurationControlStore<'_>,
 ) -> Result<PinnedRuntimeConfiguration> {
-    if let Err(error) = store.current().await {
-        if !store
-            .is_uninitialized()
-            .await
-            .map_err(map_configuration_error)?
-        {
-            return Err(map_configuration_error(error));
+    // Convergence reads the snapshot under its write transaction. Keep only
+    // the expected revision here, including the one just initialized.
+    let revision_id = match store.current().await {
+        Ok(current) => current.revision_id,
+        Err(error) => {
+            if !store
+                .is_uninitialized()
+                .await
+                .map_err(map_configuration_error)?
+            {
+                return Err(map_configuration_error(error));
+            }
+            initialize_canonical_project_configuration(store, &target).await?
         }
-        initialize_canonical_project_configuration(store, &target).await?;
-    }
+    };
     let daemon_binding = daemon_project_source_binding(&target)?;
-    let current = store.current().await.map_err(map_configuration_error)?;
     let current = match store
-        .converge_registered_registry_shape(&current.revision_id, now_micros())
+        .converge_registered_registry_shape(&revision_id, now_micros())
         .await
     {
         Ok(state) => state,
@@ -483,7 +437,7 @@ async fn provision_github_origin_source_binding(
 /// Loads an already-persisted current configuration without creating a store
 /// or publishing a fallback revision.
 #[tracing::instrument(name = "daemon.config.open.read_only", level = "trace", skip_all)]
-pub async fn open_runtime_configuration_for_registered_database_read_only(
+pub(crate) async fn open_runtime_configuration_for_registered_database_read_only(
     project_root: &Path,
     layout: &tracedecay_runtime_core::storage::StoreLayout,
     database: RegisteredGlobalDbLeaseV1,
@@ -492,10 +446,7 @@ pub async fn open_runtime_configuration_for_registered_database_read_only(
     validate_registered_configuration_database(&target, database.as_ref())?;
     let store = GlobalDbConfigurationControlStore::new_registered(database.as_ref());
     let configuration = open_runtime_configuration_read_only_from_store(target, &store).await?;
-    Ok(OpenedRuntimeConfiguration {
-        configuration,
-        registered_database: database,
-    })
+    Ok(OpenedRuntimeConfiguration::new(configuration, database))
 }
 
 async fn open_runtime_configuration_read_only_from_store(
@@ -592,30 +543,13 @@ pub fn cached_runtime_configuration(
     runtime_configuration_cache().cached_for_root(profile_root, project_root)
 }
 
-pub fn cached_sync_config(profile_root: &Path, project_root: &Path) -> Result<SyncConfig> {
-    Ok(cached_runtime_configuration(profile_root, project_root)?
-        .config()
-        .sync
-        .clone())
-}
-
-pub fn cached_telemetry_config(
-    profile_root: &Path,
-    project_root: &Path,
-) -> Result<TelemetryConfig> {
-    Ok(cached_runtime_configuration(profile_root, project_root)?
-        .config()
-        .telemetry
-        .clone())
-}
-
 fn config_error(message: impl Into<String>) -> TraceDecayError {
     TraceDecayError::Config {
         message: message.into(),
     }
 }
 
-pub fn discover_project_root_with_identity<'a>(
+pub(crate) fn discover_project_root_with_identity<'a>(
     profile: &'a tracedecay_runtime_core::config::ProfileRoot,
     start: &'a Path,
 ) -> Pin<Box<dyn Future<Output = Option<PathBuf>> + Send + 'a>> {
