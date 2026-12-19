@@ -11,7 +11,7 @@ single_version_override(
     patch_strip = 1,
 )
 bazel_dep(name = "rules_python", version = "2.5.2")
-bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "rules_rust", version = "0.76.0")
 # Rustc adds every dependency search directory to PATH on Windows; large
 # graphs exceed its environment limit (rust-lang/rust#110889). Native
 # shared symlinks preserve artifact identities with one search directory.
