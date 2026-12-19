@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { Font } from 'three/addons/loaders/FontLoader.js';
-import optimer from 'three/examples/fonts/optimer_bold.typeface.json';
+import optimer from './fonts/optimer_bold.typeface.json';
 import { BoatSurface, gold, hemp, oak, painted, shadow, spar } from './boatTimbers.ts';
 import { ball, disc, group, shape, v } from './models.ts';
 import { ironRing, turned } from './craftedProps.ts';

@@ -301,9 +301,11 @@ function recordResources(renderer: T.WebGLRenderer, spritesOnly = false) {
   const info = new WebGLInfo(gl);
   const attributes = new WebGLAttributes(gl);
   const remove = vi.spyOn(attributes, 'remove');
-  // The installed Three types omit the fourth runtime argument.
-  const registry = Reflect.construct(WebGLGeometries, [gl, attributes, info, { releaseStatesOfGeometry() {} }]);
-  const objects = new WebGLObjects(gl, registry, attributes, info);
+  // The installed Three types omit WebGLGeometries' binding-state argument and
+  // the release hook WebGLObjects calls when an instanced mesh is disposed.
+  const bindingStates = { releaseStatesOfGeometry() {}, releaseStatesOfObject() {} };
+  const registry = Reflect.construct(WebGLGeometries, [gl, attributes, info, bindingStates]);
+  const objects: WebGLObjects = Reflect.construct(WebGLObjects, [gl, registry, attributes, bindingStates, info]);
   const resources = new Map<T.BufferGeometry | T.Material | T.Texture, ReturnType<typeof vi.fn>>();
   function record(resource: T.BufferGeometry | T.Material | T.Texture) {
     if (resources.has(resource)) return;
