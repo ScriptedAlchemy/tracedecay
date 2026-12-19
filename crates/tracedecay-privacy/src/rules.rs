@@ -1204,8 +1204,6 @@ fn credential_assignment_ranges(
     let ranges = matches.filter_map(|found| {
         let matched = found.span();
         let prefix_end = matched.end;
-        // Include the whole final scalar in every redaction path, including
-        // raw strings, wrapped values and the Rust declaration probe.
         let limit = text.ceil_char_boundary(prefix_end.saturating_add(MAX_ASSIGNMENT_SCAN_BYTES));
         let value_start = if allows_wrapped_source_value {
             match source_assignment_value_start(bytes, prefix_end, limit) {
@@ -1673,6 +1671,36 @@ mod tests {
             let padding = "x".repeat(MAX_ASSIGNMENT_SCAN_BYTES - lead.len() - 1);
             let input = format!("token: {lead}{padding}䄐");
             assert_eq!(assignment.ranges(&input), vec![0..input.len()]);
+        }
+    }
+
+    #[test]
+    fn assignment_scan_redacts_a_straddling_scalar_whole_and_keeps_its_neighbours() {
+        let compiled = patterns(CredentialPatternProfile::Observation);
+        let assignment = rule(&compiled, "tracedecay-credential-assignment-observation");
+        let before = "note: kept\n";
+        let after = "tail";
+        // `split` is how many bytes of the scalar lie inside the scan limit.
+        for lead in ["", "\"", "r#\"", "Some("] {
+            for (scalar, split) in [("é", 1), ("䄐", 2), ("😀", 3), ("😀", 0)] {
+                let padding = "x".repeat(MAX_ASSIGNMENT_SCAN_BYTES - lead.len() - split);
+                let input = format!("{before}token: {lead}{padding}{scalar}{after}");
+                let kept = if split == 0 {
+                    format!("{scalar}{after}")
+                } else {
+                    after.to_owned()
+                };
+                let end = input.len() - kept.len();
+
+                assert_eq!(
+                    assignment.ranges(&input),
+                    vec![before.len()..end],
+                    "{lead:?} then {scalar:?} split {split} bytes in"
+                );
+                let mut sanitized = input.clone();
+                sanitized.replace_range(before.len()..end, "[REDACTED]");
+                assert_eq!(sanitized, format!("{before}[REDACTED]{kept}"));
+            }
         }
     }
 

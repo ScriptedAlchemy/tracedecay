@@ -18,7 +18,7 @@ fetch() {
 }
 fetch "https://releases.bazel.build/$bazel_version/release/bazel-$bazel_version-linux-arm64" /usr/local/bin/bazel 41349440c343005f0531ad128df3d3da58e39d5b50bda3eb495e186c2e0bd23b
 chmod 755 /usr/local/bin/bazel
-fetch "https://nodejs.org/dist/v$node_version/node-v$node_version-linux-arm64.tar.xz" /tmp/node.tar.xz 9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af
+fetch "https://nodejs.org/dist/v$node_version/node-v$node_version-linux-arm64.tar.xz" /tmp/node.tar.xz 47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420
 tar -xJf /tmp/node.tar.xz --strip-components=1 -C /usr/local
 npm install -g --ignore-scripts --no-audit --no-fund "$pnpm_version"
 bazel --batch --nohome_rc --output_user_root=/tmp/bazel fetch --repository_cache=/opt/bazel-repo-cache \

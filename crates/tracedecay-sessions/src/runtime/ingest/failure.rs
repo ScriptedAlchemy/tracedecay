@@ -100,8 +100,8 @@ pub(super) fn cancelled_provider_outcome(
     error.is_cancelled().then(ProviderRunOutcome::skipped)
 }
 
-/// A provider run whose observation capture failed: cancellation skips the
-/// provider, any other failure is warned once and charges `charged_bytes`.
+/// A capture error without progress cannot prove which bytes went unread.
+/// Keep its grant charged so a later provider cannot spend those bytes again.
 pub(super) fn failed_observation_run(
     provider: &'static str,
     error: &source::TranscriptIngestError,
@@ -250,25 +250,8 @@ pub(super) fn plan_round_robin_admission(
     }
 }
 
-pub(super) fn allocate_pass_byte_budgets(unit_count: usize, bounds: IngestPassBounds) -> Vec<u64> {
-    let mut remaining = bounds.bytes_per_pass;
-    let mut budgets = Vec::with_capacity(unit_count.min(bounds.units_per_pass));
-    while budgets.len() < unit_count && remaining > 0 && bounds.bytes_per_unit > 0 {
-        let grant = remaining.min(bounds.bytes_per_unit);
-        budgets.push(grant);
-        remaining = remaining.saturating_sub(grant);
-    }
-    budgets
-}
-
-/// The next provider changes only if the pass stopped partway around the ring.
-/// A provider blocked inside a full sweep still starts in the same slot.
-pub(super) fn provider_rotation_advances(
-    selected: usize,
-    attempted: usize,
-    cancelled: bool,
-) -> bool {
-    !cancelled && attempted > 0 && attempted < selected
+pub(super) fn provider_rotation_advances(selected: usize, advance: usize, cancelled: bool) -> bool {
+    !cancelled && advance > 0 && advance < selected
 }
 
 /// Reason code, retryability, and admission status of one transcript ingest
@@ -450,6 +433,7 @@ pub(super) fn warn_transcript_catch_up_failure(
 ) -> TranscriptCatchUpFailure {
     let failure = classify_transcript_ingest_failure(provider, source, error);
     tracing::warn!(
+        provider,
         reason_code = failure.reason_code,
         retryable = failure.retryable,
         "{message}"
