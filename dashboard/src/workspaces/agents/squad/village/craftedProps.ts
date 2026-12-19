@@ -29,9 +29,8 @@ export function ironRing(parent: T.Object3D, color: string, x: number, y: number
   return shape(parent, loop, color, x, y, z, radius, height, radius);
 }
 
-function botanicalGeometry(petal: boolean) {
+function botanicalGeometry(petal: boolean, rows = petal ? 8 : 6) {
   const positions: number[] = [], uv: number[] = [], indices: number[] = [];
-  const rows = petal ? 8 : 6;
   for (const side of [-1, 1]) {
     const start = positions.length / 3;
     for (let row = 0; row <= rows; row++) {
@@ -60,11 +59,11 @@ function botanicalGeometry(petal: boolean) {
 }
 
 const blade = botanicalGeometry(false), petal = botanicalGeometry(true);
-const spray = (() => {
+function sprayGeometry(source: T.BufferGeometry) {
   const pieces: T.BufferGeometry[] = [];
   for (let i = 0; i < 6; i++) {
     const angle = i * 2.39996;
-    const leaf = blade.clone();
+    const leaf = source.clone();
     leaf.scale(0.17, 0.285, 0.17);
     leaf.rotateZ(angle);
     leaf.rotateY(Math.sin(angle) * 0.5);
@@ -74,7 +73,15 @@ const spray = (() => {
   const geometry = shared(mergeGeometries(pieces));
   for (const piece of pieces) piece.dispose();
   return geometry;
-})();
+}
+const spray = sprayGeometry(blade);
+// Sample the same folded leaves at the tips and midrib when the entire
+// cluster spans only a few pixels. Both shapes share the six leaf poses.
+const distantSpray = sprayGeometry(botanicalGeometry(false, 2));
+export function distantFoliage(geometry: T.BufferGeometry) {
+  return geometry === spray ? distantSpray : undefined;
+}
+
 export function leafSpray(parent: T.Object3D, paint: Paint, x: number, y: number, z: number, width: number, height: number) {
   return shape(parent, spray, paint, x, y, z, width, height, width);
 }

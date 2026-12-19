@@ -7,7 +7,8 @@ import { coastalRoute } from './coastalRoutes.ts';
 import { frameRoute } from './coastalScene.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
-import { dispose } from './models.ts';
+import { batch, dispose } from './models.ts';
+import { leafSpray } from './craftedProps.ts';
 import { staticDetails } from './staticDetails.ts';
 import { streetKit } from './streetKit.ts';
 
@@ -86,6 +87,30 @@ it('retains the waterfront overlook at the square and the Harbor view even at a 
     expect(camera.quaternion.toArray()).toEqual(waterfront.quaternion.toArray());
     expect(camera.fov).toBe(waterfront.fov);
   }
+});
+
+it('simplifies distant foliage and restores the whole batch when one spray comes close', () => {
+  const bank = new T.Group();
+  for (let i = 0; i < 12; i++) leafSpray(bank, '#608c42', 0, 0, -i, 1, 1);
+  batch(bank);
+  const leaves = bank.children.find(part => part instanceof T.InstancedMesh)!;
+  const original = leaves.geometry;
+  const update = staticDetails(bank);
+  const camera = new T.PerspectiveCamera(50, 1, .01, 120);
+  function visit(z: number) {
+    camera.position.z = z;
+    camera.updateMatrixWorld();
+    const view = new T.Frustum().setFromProjectionMatrix(
+      new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    update(view, camera, 400);
+    expect(leaves.count).toBe(12);
+    return leaves.geometry;
+  }
+  const distant = visit(60);
+  expect(distant.index!.count).toBeLessThan(original.index!.count);
+  expect(visit(14)).toBe(original);
+  expect(visit(60)).toBe(distant);
+  dispose(bank);
 });
 
 it('recovers offscreen and distant details with their original tint on a return walk', () => {
