@@ -3794,16 +3794,17 @@ async fn pr_context_names_both_refs_when_a_branch_has_diverged() {
         json!({"format": "json", "base_ref": "main", "head_ref": "HEAD"}),
     )
     .await;
-    assert_eq!(
-        output,
-        json!({
-            "error": {
-                "kind": "git",
-                "operation": "diff",
-                "message": "branch 'main' has diverged local and origin tips; pass 'refs/heads/main' or 'origin/main' explicitly"
-            }
-        })
+    let error = output.get("error").expect("git error");
+    assert_eq!(error["kind"], json!("git"));
+    assert_eq!(error["operation"], json!("diff"));
+    let message = error["message"].as_str().expect("error message");
+    assert!(
+        message.starts_with(
+            "branch 'main' has diverged local and origin tips; pass 'refs/heads/main' or 'origin/main' explicitly"
+        ),
+        "{message}"
     );
+    assert!(message.contains("Registered project ID: "), "{message}");
     close_test_graph(host).await;
 }
 

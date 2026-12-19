@@ -97,29 +97,49 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Build & test
 
+- Run development commands through `scripts/dev COMMAND [ARG ...]` from the
+  repository root. This applies to Rust, Bazel, tests, checks, scripts, code
+  generation and dashboard work. Keep editing, Git operations, Fabric control,
+  guest provisioning and host installation on the submitting machine.
+  Check `fabric status`. If the [guest image](docs/remote-execution.md) is
+  missing or its dependencies changed, run `scripts/prepare-fabric` on
+  the submitter with a trusted Docker context.
+  Guests have direct network access by default, including the internet and
+  reachable private networks. Pass `--network isolated` for offline checks.
+  Each guest requests 16 GiB by default. Let Fabric select machines that fit. Run independent
+  checks concurrently when their writes cannot overlap. Use `scripts/dev
+  --distributed COMMAND ...` for compatible independent child processes.
+  Never silently fall back to host execution or replay an uncertain job.
+  Inspect `fabric inspect JOB --json` before retrying.
 - Bazel is the sole workspace build, test, check, run, benchmark, and
-  code-generation authority. Run `bazel build //...`,
-  `bazel test //... --test_output=errors`, `bazel run //crates/...`, and
-  `bazel test //crates/<crate>:<benchmark> --test_arg=--bench` for an explicit
+  code-generation authority. Run `scripts/dev bazel build //...`,
+  `scripts/dev bazel test //... --test_output=errors`, `scripts/dev bazel run //crates/...`, and
+  `scripts/dev bazel test //crates/<crate>:<benchmark> --test_arg=--bench` for an explicit
   benchmark target. Benchmarks with Cargo `test = false` remain compiled by
   default builds but run only when selected explicitly. Edition 2024,
   resolver 3, and the toolchain pinned in `rust-toolchain.toml` remain
   canonical inputs. Never invoke `cargo` directly; route every build, test,
   check, run, bench, and codegen through Bazel.
+- For remote-brain retirement, SQLite plan stability, unused tool context
+  and the rusqlite storage boundary, run `python3 scripts/fabric_check.py` on
+  the submitter. This dispatcher runs the four suites across ready Fabric
+  guests. Do not nest a Fabric dispatcher inside a guest. Verify counts and
+  receipts. A skipped suite or mismatched provider leaves the check incomplete.
 - pnpm (pinned by `packageManager`) manages JavaScript packages only. Run
-  `pnpm install` after cloning and after `pnpm-lock.yaml` changes. Bazel
+  `scripts/prepare-fabric` after `pnpm-lock.yaml` changes. The guest mounts
+  its Linux packages on each pnpm invocation. Bazel
   resolves Rust dependencies from the workspace manifests and `Cargo.lock`.
 - After changing Rust dependencies, run
-  `CARGO_BAZEL_REPIN=workspace bazel fetch --repo=@c`.
-  Then run `bazel run //scripts:gen_builds`.
+  `scripts/dev bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.
+  Then run `scripts/dev bazel run //scripts:gen_builds`.
   Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Commit
   the refreshed lockfile and generated targets together.
-- Code generation: `bazel run //sdks/codegen:generate -- <output-root>`
-  exports SDK sources; `bazel run //sdks/codegen:dashboard_schema -- <output-file>`
+- Code generation: `scripts/dev bazel run //sdks/codegen:generate -- <output-root>`
+  exports SDK sources; `scripts/dev bazel run //sdks/codegen:dashboard_schema -- <output-file>`
   exports the dashboard schema. Dashboard `contracts:generate` and
   `contracts:check` invoke these targets from the repository root.
-- Dashboard: `pnpm run build` (rsbuild), `pnpm run typecheck` (`tsc --noEmit`),
-  `pnpm test` (vitest) from `dashboard/`.
+- Dashboard: `scripts/dev pnpm --dir dashboard run build` (rsbuild), `scripts/dev pnpm --dir dashboard run typecheck` (`tsc --noEmit`),
+  `scripts/dev pnpm --dir dashboard test` (vitest).
 - libtest `--exact` requires the full module path and exits 0 when a filter
   matches nothing. That is a vacuous "0 passed" green. For name-filtered runs prefer
   the ad-hoc anti-vacuity helper `scripts/require-exact-test.sh`; it is not a
@@ -128,8 +148,8 @@ pedestrian routes, recorded execution and agent activity distinct.
   treating a run as evidence.
 - Before pushing Rust changes, confirm `git config core.hooksPath` points to
   `.githooks` for staged formatting. Set it up with `scripts/install-git-hooks.sh`
-  if needed. Run `bazel build //:rustfmt_check` and
-  `bazel build --config=clippy //crates/<crate>/...` for each affected crate.
+  if needed. Run `scripts/dev bazel build //:rustfmt_check` and
+  `scripts/dev bazel build --config=clippy //crates/<crate>/...` for each affected crate.
 - The native CLI builds without the dashboard and needs no dashboard
   environment. Local dashboard tests copy `//dashboard:workspace_package`
   into a disposable serving profile. Only distribution and install checks
@@ -148,7 +168,7 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 - For release verification, confirm the published artifact contains the fix,
   then run `tracedecay update`. For an unpublished fix, build the exact checkout
-  with `bazel build //crates/tracedecay-cli:tracedecay`. Confirm the CLI and
+  with `scripts/dev bazel build //crates/tracedecay-cli:tracedecay`. Confirm the CLI and
   running daemon use the intended build before collecting results.
 - Run `tracedecay doctor --json` from an affected project's registered checkout.
   Confirm the relevant checks ran and re-measure the reported symptom. A

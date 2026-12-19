@@ -2130,7 +2130,7 @@ async fn cleanup_manual_branch_retirements(
 }
 
 pub(super) struct BranchAdminRequest {
-    pub(super) id: serde_json::Value,
+    pub(super) id: Option<serde_json::Value>,
     pub(super) action:
         std::result::Result<tracedecay_runtime_core::branch::BranchAdminAction, String>,
 }
@@ -2151,7 +2151,7 @@ pub(super) fn parse_branch_admin_request(
         .cloned()
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     Some(BranchAdminRequest {
-        id: request.id.clone().unwrap_or(serde_json::Value::Null),
+        id: request.id.clone(),
         action: serde_json::from_value(arguments)
             .map_err(|error| format!("invalid branch administration arguments: {error}")),
     })
@@ -2199,12 +2199,13 @@ pub(super) async fn write_branch_admin_response(
     request: BranchAdminRequest,
     result: Result<tracedecay_runtime_core::branch::BranchAdminReport>,
 ) -> Result<()> {
+    let Some(id) = request.id else {
+        return Ok(());
+    };
     let response = match (request.action, result) {
-        (Err(message), _) => JsonRpcResponse::error(request.id, ErrorCode::InvalidParams, message),
-        (Ok(_), Ok(report)) => {
-            JsonRpcResponse::success(request.id, branch_admin_tool_result(&report)?)
-        }
-        (Ok(_), Err(error)) => branch_admin_error_response(request.id, &error),
+        (Err(message), _) => JsonRpcResponse::error(id, ErrorCode::InvalidParams, message),
+        (Ok(_), Ok(report)) => JsonRpcResponse::success(id, branch_admin_tool_result(&report)?),
+        (Ok(_), Err(error)) => branch_admin_error_response(id, &error),
     };
     write_daemon_response(transport, &response).await
 }
@@ -2790,7 +2791,7 @@ mod tests {
             .to_string(),
         )
         .expect("branch admin request");
-        assert_eq!(request.id, json!(7));
+        assert_eq!(request.id, Some(json!(7)));
         assert_eq!(
             request.action.expect("valid action"),
             tracedecay_runtime_core::branch::BranchAdminAction::Remove {

@@ -1,4 +1,92 @@
-# Private Bazel execution
+# Development through Fabric
+
+Use an enrolled Fabric CLI and Python 3 on the submitting machine. From the
+repository root, run:
+
+```sh
+fabric status
+scripts/dev --dry-run bazel test //scripts:fabric_check_test
+scripts/dev bazel test //scripts:fabric_check_test
+scripts/dev bazel build //crates/tracedecay-cli:tracedecay
+scripts/dev pnpm --dir dashboard test
+scripts/dev --stdin python3 -c 'import sys; print(sys.stdin.read())'
+```
+
+The launcher passes arguments directly to `fabric run`. The selected native
+Linux guest has the **live, writable checkout** at `/workspace`, including
+untracked files. Use trusted providers and keep secrets out of the checkout.
+Guest scratch and Bazel outputs disappear at exit. Write wanted artifacts
+inside the checkout before exit. The guest gets the submitter's Git revision
+and dirty flag for Bazel stamping, without requiring access to the parent
+worktree. Avoid concurrent writes to the same files.
+
+Both `scripts/dev` and the Python check dispatcher request direct networking
+by default. The provider must advertise `direct network approved` in
+`fabric status` (start it with `--allow-guest-network`). A guest can fetch
+packages and reach the internet and private networks accessible from the
+provider. Host loopback stays private. Use `--network isolated` before the
+command to opt out. The first transfer and root build can take minutes.
+`scripts/dev` allows 15 minutes for admission, configurable with `--deadline`.
+Later jobs reuse the provider's cached root.
+
+Each guest requests 4 CPUs and 16 GiB by default. Change the size with
+`--cpus 8 --memory-mib 24576`. A VM keeps its requested size until exit.
+Fabric places the next job using the latest offers. Connected runs select
+Linux hosts in the primary enrollment. Use `--on NAME` to pin one host.
+
+Submit independent jobs concurrently to spread work. Use `--distributed`
+for a process tree compatible with Fabric Span. It needs at least two
+eligible providers. Each member must fit the entire request. A single
+Rust compilation stays on one guest. Use a Fabric version that supports
+`run --distributed --requires host=linux` for connected Span jobs.
+Use the job ID with `fabric inspect JOB --json` to check placement or
+diagnose failures. The launcher never reruns a failed command locally.
+
+## Prepare a guest
+
+A prepared image is shared across worktrees on the submitting machine.
+Check for `~/.local/share/tracedecay/dev.tar` or set `TRACEDECAY_FABRIC_ROOT`
+to an existing uncompressed Linux ARM64 root tar outside the checkout.
+With an image in place, agents can go straight to `scripts/dev`.
+
+To create or refresh the image, select a trusted Docker context capable
+of running Linux ARM64 containers and run this on the submitter.
+
+```sh
+scripts/prepare-fabric
+scripts/dev bazel test //scripts:fabric_check_test //crates/tracedecay-framing:unit_test
+scripts/dev pnpm --dir dashboard run typecheck
+```
+
+The builder sends current contents of Git-tracked files to a disposable
+Debian container with network access. Use a trusted checkout. Stage any
+new build inputs first. The builder fetches Bazel dependencies for the
+CLI, framing tests and development checks, installs the locked pnpm
+workspace, and removes the source tree before exporting. To include more
+targets, pass them after the command, e.g. `scripts/prepare-fabric //scripts:gen_builds`.
+Use `--root /path/to/dev.tar` to choose another destination. The export
+replaces the selected file only after the container succeeds.
+
+Bazel seeds the ignored `MODULE.bazel.lock` on first
+use. The pnpm launcher mounts Linux dependencies over the checkout's
+`node_modules` directories for the guest session. It can create empty
+mount points in a fresh checkout. Rebuild after toolchain or lockfile
+changes to refresh the cache. Additional downloads in a guest last for
+that command. Update the download checksums
+in `scripts/bazel/prepare-fabric.sh` and `MODULE.bazel` alongside version pins.
+
+For the four self-contained Python suites, run `python3 scripts/fabric_check.py`
+directly on the submitter. It streams declared inputs to up to four ready
+Linux ARM64 providers with 16 GiB available per guest, checks each receipt and prints counts and hashes.
+It uses the same root selection and falls back to the pinned Python image
+when no prepared root is configured or installed. Repeat `--on NAME`
+to select specific workers.
+
+## Existing private Bazel execution
+
+The following profile is for hosts running the NativeLink infrastructure.
+Fabric guests use their own Bazel configuration and do not load the
+submitter's home configuration.
 
 The repository always expands its `tracedecay` Bazel configuration, which
 selects the pinned Rust toolchain. Add the following to the host's

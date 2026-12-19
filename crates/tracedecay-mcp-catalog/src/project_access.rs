@@ -38,4 +38,5 @@ const REGISTERED_PROJECT_READER_TOOL_NAMES: &[&str] = &[
     "tracedecay_call_chain",
     "tracedecay_file_dependents",
     "tracedecay_analytics",
+    "tracedecay_pr_context",
 ];

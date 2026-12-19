@@ -12,9 +12,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tracedecay_code_index::graph_projection::CodeGraphReadinessRequirement;
 
+use crate::common::fixture::GitFixture;
 use crate::support::{
-    ProductionCompositionFixture, extract_text, handle_real_server_tool_call,
-    production_composition_fixture_with_sources, refusal_problem, wait_for_current_graph,
+    ProductionCompositionFixture, extract_json, extract_text, handle_real_server_tool_call,
+    production_composition_fixture_with_sources, refusal_problem, seeded_composition,
+    test_temp_dir, wait_for_current_graph,
 };
 
 fn write_probe_sources(project: &Path) {
@@ -164,6 +166,103 @@ async fn git_context_tools_refuse_arguments_outside_their_typed_request() {
     );
 
     fixture.harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn pr_context_reports_active_checkout_and_supports_registered_project_selector() {
+    let isolation = test_temp_dir();
+    let active = GitFixture::primary(isolation.path().join("active-core"));
+    write_probe_sources(active.root());
+    active.commit_all("active core");
+
+    let examples = GitFixture::primary(isolation.path().join("other-examples"));
+    fs::write(examples.root().join("lib.rs"), "pub fn before() {}\n").unwrap();
+    examples.commit_all("examples base");
+    let base = examples.head_sha();
+    fs::write(examples.root().join("lib.rs"), "pub fn after() {}\n").unwrap();
+    examples.commit_all("examples head");
+    let head = examples.head_sha();
+
+    let harness = Box::pin(seeded_composition::open(
+        isolation.path(),
+        [active.root().to_path_buf(), examples.root().to_path_buf()],
+    ))
+    .await
+    .expect("two-project production composition");
+    let active_server = harness.server(active.root()).expect("active server");
+    let examples_project_id = harness
+        .project_id(examples.root())
+        .await
+        .expect("examples registered project id");
+    let active_project_id = harness
+        .project_id(active.root())
+        .await
+        .expect("active registered project id");
+
+    let comparison = json!({"base_ref": base, "head_ref": head});
+    let active_root = active.root().to_string_lossy().into_owned();
+    let examples_root = examples.root().to_string_lossy().into_owned();
+    for (arguments, missing_ref) in [
+        (comparison.clone(), head.clone()),
+        (
+            json!({"base_ref": base, "head_ref": "HEAD", "view": "symbols"}),
+            base.clone(),
+        ),
+    ] {
+        let wrong_context =
+            handle_real_server_tool_call(&active_server, "tracedecay_pr_context", arguments).await;
+        assert_eq!(wrong_context["isError"], true, "{wrong_context}");
+        let error = extract_json(&wrong_context)["error"].clone();
+        assert_eq!(error["kind"], "git", "{error}");
+        assert_eq!(error["operation"], "diff", "{error}");
+        let message = error["message"].as_str().expect("message");
+        assert!(message.contains(&missing_ref), "{message}");
+        assert!(message.contains(&active_root), "{message}");
+        assert!(message.contains("project_selector.project_id"), "{message}");
+        assert!(message.contains("tracedecay_project_search"), "{message}");
+        assert!(message.contains("open/bind a session"), "{message}");
+        assert!(
+            message.contains(&format!("Registered project ID: {active_project_id}")),
+            "{message}"
+        );
+        assert!(!message.contains(&examples_root), "{message}");
+    }
+
+    let selected = handle_real_server_tool_call(
+        &active_server,
+        "tracedecay_pr_context",
+        json!({
+            "base_ref": base,
+            "head_ref": head,
+            "project_selector": {"project_id": examples_project_id},
+        }),
+    )
+    .await;
+    assert!(
+        selected.get("isError").is_none_or(|value| value == false),
+        "{selected}"
+    );
+    let brief = extract_json(&selected);
+    assert_eq!(brief["base_oid"], base, "{brief}");
+    assert_eq!(brief["head_oid"], head, "{brief}");
+    assert_eq!(brief["files_changed"], 1, "{brief}");
+    assert_eq!(brief["changes"][0]["file"], "lib.rs", "{brief}");
+
+    let direct_server = harness.server(examples.root()).expect("examples server");
+    let direct =
+        handle_real_server_tool_call(&direct_server, "tracedecay_pr_context", comparison).await;
+    assert!(
+        direct.get("isError").is_none_or(|value| value == false),
+        "{direct}"
+    );
+    let direct_brief = extract_json(&direct);
+    assert_eq!(direct_brief["base_oid"], base, "{direct_brief}");
+    assert_eq!(direct_brief["head_oid"], head, "{direct_brief}");
+    assert_eq!(direct_brief["files_changed"], 1, "{direct_brief}");
+
+    drop(active_server);
+    drop(direct_server);
+    harness.shutdown().await;
 }
 
 #[tokio::test]
