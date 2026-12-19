@@ -659,7 +659,7 @@
 .td-town-routes > div { display: flex; flex-wrap: wrap; gap: 5px; }
 .td-town-routes button[aria-current='step'] { background: #ffdc91; color: #362933; }
 
-.td-town-viewport:has(.td-walk) { container: street / inline-size; }
+.td-town-viewport:has(.td-walk) { container: street / size; }
 .td-town-viewport .td-walk { z-index: 3; }
 .td-town-viewport .td-walk-sign :is(strong, small) { display: block; }
 .td-walk-sign strong { overflow-wrap: anywhere; }
@@ -766,6 +766,32 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+@container street (max-width: 675px) {
+  /* The sign shares the top of the street with the roster, directory,
+     building and travel controls. Only the space left over can hold a card. */
+  .td-walk:has(> .td-coast-card) {
+    display: grid;
+    grid-template: repeat(4, max-content) minmax(0, 1fr) / minmax(0, 1fr) var(--door-width);
+    justify-items: end;
+    align-items: start;
+    padding-bottom: 5rem;
+  }
+  .td-walk:has(> .td-coast-card) > :is(.td-walk-actions, .td-symbol-open, .td-walk-enter) {
+    grid-column: 2;
+    max-width: 100%;
+  }
+  .td-walk:has(> .td-coast-card) .td-walk-sign {
+    grid-area: 1 / 1 / 5 / 2;
+    justify-self: start;
+    position: static;
+  }
+  .td-walk > .td-coast-card {
+    grid-area: 5 / 1 / 6 / -1;
+    position: static;
+    align-self: end;
+    max-height: min(100%, 50cqh);
+  }
+}
 @container street (width < 546px) {
   .td-town-viewport .td-walk-sign { top: 3.8rem; max-width: 63%; }
   .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter):not(:has(.td-coast-card)) .td-walk-sign {
@@ -773,7 +799,9 @@
     bottom: 7.5rem;
     max-width: calc(94% - 6rem);
   }
-  .td-coast-card { bottom: 7.7rem; max-height: 40%; overflow: auto; }
+  .td-walk:has(> .td-coast-card) { padding-bottom: 7.7rem; }
+  .td-walk:has(> .td-coast-card) .td-walk-sign { margin-top: 3rem; }
+  .td-walk > .td-coast-card { max-height: min(100%, 40cqh); }
 }
 
 .td-town .td-town-gate {

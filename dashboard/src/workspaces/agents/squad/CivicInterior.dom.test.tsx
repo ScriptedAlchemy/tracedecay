@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import type { MapQuery, RepositoryEntry, RepositorySurvey, Squad } from './model.ts';
@@ -113,6 +114,40 @@ it('keeps the waterfall outdoors', async () => {
   choose(walk, 'Waterfall · East quay');
   walkToGate(walk);
   expect(within(walk).queryByRole('button', { name: /Enter building|Look inside/ })).toBeNull();
+});
+
+it('opens either project gate control by keyboard and returns focus without travelling', async () => {
+  const user = userEvent.setup();
+  const visit = vi.fn();
+  const readRegion = vi.fn(async () => survey([entry('charts', true)]));
+  const places = [{ id: 'harbor', label: 'Harbor', group: 'Team' }];
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ readMap: async () => survey([]), readPlaces: async () => ({ state: 'unavailable' }) }}
+    projectTravel={{ title: 'Orchard', currentId: 'orchard', places, picker: null, readRegion, visit }} />);
+  const walk = await openWalk();
+  const ui = within(walk);
+  choose(walk, 'Project · Harbor');
+  walkToGate(walk);
+  const road = walk.dataset.road;
+
+  await user.tab();
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Symbols' }));
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Symbol directory' }));
+  await user.keyboard('{Escape}');
+  expect(document.activeElement).toBe(walk);
+
+  await user.tab();
+  await user.tab();
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Look inside' }));
+  await user.keyboard(' ');
+  expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Project gatehouse' }));
+  await user.keyboard('{Escape}');
+  expect(document.activeElement).toBe(walk);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(walk.dataset.road).toBe(road);
+  expect(readRegion).not.toHaveBeenCalled();
+  expect(visit).not.toHaveBeenCalled();
 });
 
 it('keeps Enter folder on the folder gate and offers a separate look inside its archive', async () => {

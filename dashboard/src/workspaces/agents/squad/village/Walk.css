@@ -2,6 +2,13 @@
   position: absolute;
   inset: 0;
   isolation: isolate;
+  /* Stack the directory and building doors below the roster. Keep gaps on
+     the walk itself so dragging between controls still turns the camera. */
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  padding: .75rem 2% 0;
   color: #fff3d6;
   font: 600 clamp(14px, 1.25cqi, 18px)/1.2 Georgia, serif;
   text-shadow: 0 1px 3px #200f21, 0 1px 7px #1a1025;
@@ -12,7 +19,7 @@
 }
 .td-walk:active { cursor: grabbing; }
 .td-walk:focus-visible { outline: 1px solid #ffe1a465; outline-offset: -1px; }
-.td-walk-sign, .td-walk-compass, .td-walk-actions, .td-walk-dock, .td-walk-enter { position: absolute; }
+.td-walk-sign, .td-walk-compass, .td-walk-dock, .td-walk-enter { position: absolute; }
 .td-walk-sign {
   top: 1.8%;
   left: 1.75%;
@@ -64,7 +71,7 @@
   transform: rotate(45deg);
   background: #fff1d0;
 }
-.td-walk-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; top: 2%; right: 1.5%; gap: 6px; max-width: 32%; }
+.td-walk-actions { order: -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 32%; }
 .td-town-viewport .td-walk button {
   display: block;
   min-height: 38px;
@@ -187,8 +194,10 @@
 .td-walk-dock button:hover kbd { background: transparent; }
 @media (pointer: coarse) {
   .td-town-viewport .td-walk-controls button { min-width: 44px; min-height: 44px; }
+  .td-town-viewport .td-walk :is(.td-symbol-open, .td-walk-enter) { min-height: 44px; }
 }
 @container street (max-width: 675px) {
+  .td-walk { --door-width: 8.25rem; }
   .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
   .td-walk-actions { flex-direction: column; align-items: flex-end; max-width: 42%; }
   .td-walk-actions button { max-width: 100%; }
@@ -196,15 +205,16 @@
   .td-walk-dock { bottom: 10px; background: #171329ad; padding: 3px; }
   .td-town-viewport .td-walk-dock button { min-width: 42px; min-height: 44px; padding-inline: 8px; }
   .td-town-viewport .td-walk .td-walk-enter {
-    top: 10rem;
-    left: auto;
-    right: 2%;
+    position: static;
     translate: none;
-    padding-inline: .65rem;
-    max-width: 7.5rem;
   }
-  .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter) .td-walk-sign {
-    max-width: calc(94% - 7.5rem);
+  .td-town-viewport .td-walk :is(.td-symbol-open, .td-walk-enter) {
+    padding-inline: .65rem;
+    max-width: var(--door-width);
+    white-space: normal;
+  }
+  .td-town-viewport .td-walk:has(.td-symbol-open, .td-walk-enter) .td-walk-sign {
+    max-width: min(63cqi, calc(94cqi - var(--door-width)));
   }
 }
 .td-code-review {
