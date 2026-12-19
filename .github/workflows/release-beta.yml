@@ -221,7 +221,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.inventory_only != true
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
 
       - name: Build the native SDK addon for the archive
         if: matrix.inventory_only != true && hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''

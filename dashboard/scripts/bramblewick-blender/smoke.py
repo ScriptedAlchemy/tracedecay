@@ -118,13 +118,13 @@ async def check_mcp(root, rabbit, harbor, alias):
         await client.initialize()
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         assert {"list_models", "inspect_model", "find_parts", "edit_model", "check_crossing"} <= tools.keys()
-        assert "triangles" in tools["edit_model"].outputSchema["properties"]
+        assert "triangles" in tools["edit_model"].output_schema["properties"]
 
         async def call(name, **args):
             result = await client.call_tool(name, args)
-            if result.isError:
+            if result.is_error:
                 raise ValueError(result.content)
-            data = result.structuredContent
+            data = result.structured_content
             return data.get("result", data)
 
         assert set(await call("list_models")) == {rabbit, harbor}
@@ -138,7 +138,7 @@ async def check_mcp(root, rabbit, harbor, alias):
         if alias:
             invalid_requests.append(("inspect_model", {"job": alias}))
         for name, args in invalid_requests:
-            assert (await client.call_tool(name, args)).isError
+            assert (await client.call_tool(name, args)).is_error
 
         for lift in (0, 1.5):
             result = await call("check_crossing", job=harbor, lift=lift)

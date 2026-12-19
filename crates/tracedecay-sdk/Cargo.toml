@@ -9,14 +9,22 @@ description = "Native Rust lifecycle client for canonical TraceDecay operations"
 readme = "README.md"
 repository = "https://github.com/ScriptedAlchemy/tracedecay"
 
+[features]
+remote-brain = ["tracedecay-contracts/remote-brain"]
+
 [lib]
 doctest = false
+
+[[test]]
+name = "remote_client_proxy"
+path = "tests/remote_client_proxy.rs"
+required-features = ["remote-brain"]
 
 [dependencies]
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tracedecay-contracts = { path = "../tracedecay-contracts" }
+tracedecay-contracts = { path = "../tracedecay-contracts", default-features = false }
 tracedecay-domain = { path = "../tracedecay-domain" }
 tracedecay-tool-catalog = { path = "../tracedecay-tool-catalog" }
 tracing.workspace = true

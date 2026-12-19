@@ -177,7 +177,7 @@ tracedecay-private-fs = { path = "../tracedecay-private-fs" }
 tracedecay-project = { path = "../tracedecay-project" }
 tracedecay-rusqlite-runtime = { path = "../tracedecay-rusqlite-runtime" }
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
-tracedecay-sdk = { path = "../tracedecay-sdk" }
+tracedecay-sdk = { path = "../tracedecay-sdk", features = ["remote-brain"] }
 tracedecay-session-memory = { path = "../tracedecay-session-memory" }
 tracedecay-sessions = { path = "../tracedecay-sessions" }
 tracedecay-store-runtime = { path = "../tracedecay-store-runtime" }
