@@ -31,9 +31,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-MgOpen Optimer Bold (via three.js examples/fonts, three@0.180.0)
-Copyright (c) 2004 by MAGENTA Ltd. Distributed under the MgOpen font license
-in dashboard/src/workspaces/agents/squad/village/fonts/LICENSE.
-dashboard/src/workspaces/agents/squad/village/fonts/optimer_bold.typeface.json
-is the unmodified typeface.js conversion three.js shipped before 0.187.

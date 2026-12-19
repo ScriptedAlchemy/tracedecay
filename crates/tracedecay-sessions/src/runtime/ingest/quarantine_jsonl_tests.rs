@@ -204,7 +204,7 @@ async fn pi_keeps_the_refused_source_contract() {
 }
 
 #[tokio::test]
-async fn missing_pi_frontier_marks_only_its_scope_and_charges_only_the_profile() {
+async fn missing_pi_frontier_marks_only_its_scope_without_charging_capture_bytes() {
     let fixture = Fixture::new("pi-missing-frontier");
     fixture.hub.register("profile", Some(&fixture.home));
     let profile = ObservationScopeV1::Profile;
@@ -244,7 +244,7 @@ async fn missing_pi_frontier_marks_only_its_scope_and_charges_only_the_profile()
     );
 
     let profile_run = fixture.profile_pass(SessionProvider::Pi).await;
-    assert_eq!(profile_run.bytes_consumed, u64::MAX);
+    assert_eq!(profile_run.bytes_consumed, 0);
     assert_eq!(profile_run.failures, project_run.failures);
     assert_eq!(
         read_host_provider_coverage(&fixture.admission, &profile, "pi")

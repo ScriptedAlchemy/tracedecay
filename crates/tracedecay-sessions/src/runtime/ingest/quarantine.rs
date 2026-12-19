@@ -238,8 +238,6 @@ impl SourceClaim {
         Self::observe_scoped_file_blocking(ledger, path, None, &[])
     }
 
-    /// Scope and sidecars affect interpretation. Keep the primary file's
-    /// length separate so only an exact durable EOF can settle its claim.
     pub(crate) fn observe_scoped_file_blocking(
         ledger: Option<&SourceLedger>,
         path: &Path,

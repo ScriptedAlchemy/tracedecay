@@ -212,8 +212,6 @@ pub fn try_scan_claude_source_frames_with_resume(
             tool_use_id: tool_use_id.as_deref(),
         });
     let transcript_path = identity.source_path.to_string_lossy();
-    // Parsing is independent of the cursor. Indexed collection restores byte
-    // order before scope decisions and the single ordered admission pass.
     let parse = |frame: RawJsonlRecord| {
         if cancellation.is_cancelled() {
             return Err(cancelled());

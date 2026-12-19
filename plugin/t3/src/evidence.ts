@@ -196,6 +196,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   };
   const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
     kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
+    expectedCharacters?: number,
   ) {
     let offset: number | null = 0;
     let json = '';
@@ -206,6 +207,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         kind, id, revision, offset, limit,
       });
       if (chunk.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      if (offset === 0 && expectedCharacters !== undefined && chunk.characters !== expectedCharacters) {
+        gaps.add(`Some ${kind} records did not match their source identity.`);
+        return null;
+      }
       characters ??= chunk.characters;
       if (chunk.characters !== characters) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (offset === 0 && select && !select(chunk)) return null;
@@ -223,6 +228,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return json;
   });
   let truncatedChildren = false;
+  // The active roster can overlap both pages of the bounded history. Only
+  // share headers inside this revision and its final workspace check.
+  const childHeaders = new Map<string, FeatureEvidencePage['items'][number]>();
   const read = Effect.fn('TraceDecay.read')(function* <S extends Schema.ConstraintDecoder<{ readonly id: string }, never>>(
     kind: FeatureEvidenceKind, schema: S, activeOnly: boolean,
   ) {
@@ -240,11 +248,21 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (page.items.length > limit) return yield* new FeatureEvidenceError({ reason: 'internal' });
       for (const item of page.items) {
+        if (kind === 'subagent') {
+          const previous = childHeaders.get(item.id);
+          if (previous) {
+            if (previous.runId !== item.runId || previous.characters !== item.characters)
+              return yield* new FeatureEvidenceError({ reason: 'stale' });
+            continue;
+          }
+          childHeaders.set(item.id, item);
+        }
         if (item.characters > maxRecordCharacters) {
           gaps.add('An oversized source record was omitted.');
           continue;
         }
-        const json = yield* jsonFor(kind, item.id, kind === 'turn-item' ? requestItemType : undefined);
+        const json = yield* jsonFor(kind, item.id, kind === 'turn-item' ? requestItemType : undefined,
+          kind === 'subagent' ? item.characters : undefined);
         if (json === null) continue;
         const record = yield* decode(json);
         if (record.id !== item.id || ('threadId' in record && record.threadId !== threadId) ||
@@ -367,9 +385,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
   if (truncatedChildren) {
-    const seen = new Set(children.map(child => child.id));
     const live = yield* read('subagent', OrchestrationV2SubagentJson, true);
-    children.push(...live.filter(child => !seen.has(child.id)));
+    children.push(...live);
   }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);

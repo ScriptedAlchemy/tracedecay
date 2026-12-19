@@ -49,7 +49,7 @@ export function indexedRaycast(mesh: T.InstancedMesh<T.BufferGeometry, T.Materia
   mesh.setMatrixAt = function(index, value) {
     dirty = true;
     this.boundingBox = this.boundingSphere = null;
-    return setMatrix.call(this, index, value);
+    setMatrix.call(this, index, value);
   };
   mesh.raycast = function(caster, intersects) {
     if (this.morphTexture || this.geometry.morphAttributes.position?.length) {

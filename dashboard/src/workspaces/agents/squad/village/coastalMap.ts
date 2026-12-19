@@ -343,7 +343,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       if (anchor) {
         // The pitch changes with the span. Translate the next lens until its
         // ray crosses the anchor's height at the same world point.
-        const camera = new T.PerspectiveCamera().copy(lens, false);
+        const camera = lens.clone(false);
         overview(camera, next);
         camera.updateProjectionMatrix();
         camera.updateMatrixWorld();

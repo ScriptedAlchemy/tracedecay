@@ -95,7 +95,38 @@ async fn schema_read_failures_are_not_reported_as_empty_or_absent() {
     let scope = vec![("claude".to_owned(), "sess".to_owned())];
     assert_eq!(
         runs_for_git_scope(&conn, Some(&scope), 10).await,
+        Err(injected.clone())
+    );
+    assert_eq!(
+        read_ingest_watermark(&conn, INGEST_WATERMARK_KEY).await,
         Err(injected)
+    );
+}
+
+#[tokio::test]
+async fn ingest_watermark_separates_an_absent_key_from_a_failed_read() {
+    let (_directory, conn) = test_conn();
+    assert!(matches!(
+        read_ingest_watermark(&conn, INGEST_WATERMARK_KEY).await,
+        Err(WorkflowIndexError::Db(_))
+    ));
+
+    ensure_workflow_index_schema(&conn).await.unwrap();
+    assert_eq!(
+        read_ingest_watermark(&conn, INGEST_WATERMARK_KEY).await,
+        Ok(0),
+        "an absent key permits the initial import"
+    );
+
+    conn.execute(
+        "INSERT INTO workflow_index_meta(key, value) VALUES (?1, ?2)",
+        params![INGEST_WATERMARK_KEY, 1_783_142_254_i64],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read_ingest_watermark(&conn, INGEST_WATERMARK_KEY).await,
+        Ok(1_783_142_254)
     );
 }
 
