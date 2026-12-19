@@ -1,32 +1,28 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { OrchestratorMcpFailure } from '@t3tools/contracts';
 import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
-import { implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
-import { FEATURE_PLUGIN_API_VERSION } from '@t3tools/plugin-api/feature-release';
+import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
+import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import * as Context from 'effect/Context';
 import * as Digest from 'effect/crypto/Digest';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
-import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { McpSchema, McpServer } from 'effect/ai';
-import effectPackage from 'effect/package.json' with { type: 'json' };
+import { identity } from '../src/schema.ts';
 import { comparePeerActivity, comparePeerActivityTool, peerActivity, readActivity, threadActivity,
   threadActivityTool } from '../src/peerActivity.ts';
+import { serverImports } from './fixtureHost.mjs';
 
-const here = 'fixture-here';
 const there = 'fixture-there';
 const threadId = 'thread:collision';
-const pluginId = 'tracedecay/workspace';
 export const target = { environmentId: there, threadId };
 
 const caller = {
-  environmentId: here, capabilities: new Set(['orchestration']),
+  capabilities: new Set(['orchestration']),
   issuedAt: 0, requestNamespace: 'fixture:provider', linkedEnvironments: true,
   thread: { threadId, providerSessionId: 'fixture:provider', providerInstanceId: 'codex' },
 };
@@ -44,36 +40,36 @@ const textOf = result => result.content.map(part => part.type === 'text' ? part.
 export const decode = result => JSON.parse(textOf(result));
 
 // Load the host once, outside the timeout for each peer operation.
-const load = name => import(pathToFileURL(resolve(process.env.T3_ROOT, 'apps/server/src', name + '.ts')));
-const [Environment, Projection, Project, Threads, Evidence, Runtime, State, DomainStore, Domains,
-  Tasks, DomainCommit, Mcp, Invocation, Access, Forwarding, Links, PeerClient, Names] = process.env.T3_ROOT ? await Promise.all([
+const [Environment, Projection, Project, Threads, Evidence, Runtime, State, Mcp, Invocation, Access,
+  Forwarding, Links, PeerClient] = process.env.T3_ROOT ? await Promise.all([
   'environment/ServerEnvironment', 'orchestration-v2/ProjectionStore', 'orchestration-v2/ProjectStore',
   'orchestration-v2/ThreadManagementService', 'plugins/FeatureEvidenceHost', 'plugins/FeatureRuntime',
-  'plugins/FeatureStateStore', 'plugins/DomainStore', 'plugins/DomainRegistry', 'plugins/TaskRegistry',
-  'plugins/DomainCommit', 'mcp/McpHttpServer', 'mcp/McpInvocationContext', 'mcp/McpToolAccess.testkit',
-  'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient', 'plugins/featureToolNames',
-].map(load)) : [];
+  'plugins/FeatureStateStore', 'mcp/McpHttpServer', 'mcp/McpInvocationContext', 'mcp/McpToolAccess.testkit',
+  'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient',
+].map(serverImports().load)) : [];
 
 export function peerFixture(options = {}) {
   return Effect.gen(function* () {
-    const shell = Access.liveThreadShell(threadId);
+    const here = options.origin?.environmentId ?? 'fixture-here';
+    const shell = { ...Access.liveThreadShell(threadId), ...(options.origin && { projectId: options.origin.projectId }) };
     const otherThread = Access.liveThreadShell('thread:other');
-    const state = { caller: shell, linked: true };
+    const state = { caller: shell, linked: true, pairing: 'fixture:pairing', localSession: true, remoteSession: true };
+    const localScope = { ...caller, environmentId: here, isSessionCurrent: Effect.sync(() => state.localSession) };
+    const remoteScope = { ...linkedCaller, isSessionCurrent: Effect.sync(() => state.remoteSession) };
     const requests = [];
     const remoteReads = [];
     const started = yield* Deferred.make();
     const resume = yield* Deferred.make();
     const interrupted = yield* Deferred.make();
+    const pause = Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Deferred.await(resume)),
+      Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+    );
     const remoteFailure = new OrchestratorMcpFailure({ code: 'capability_denied', message: 'Fixture denied.' });
-    const epoch = DateTime.makeUnsafe('2026-01-01T00:00:00Z');
-    const link = {
-      environmentId: there, label: 'Fixture there', access: 'read-only', urls: [], linkedAt: epoch,
-      expiresAt: DateTime.add(epoch, { years: 20 }), lastReachedAt: null, lastError: null,
-    };
     const links = Layer.mock(Links.PeerLinks)({
       disabled: options.disableOrigin ? 'Denied by policy' : undefined,
       names: Effect.die('A targeted comparison must not enumerate linked environments'),
-      get: id => Effect.sync(() => state.linked && id === there ? Option.some(link) : Option.none()),
+      currentPairing: id => Effect.sync(() => state.linked && id === there ? state.pairing : undefined),
     });
     const threads = Layer.mock(Threads.ThreadManagementService)({
       getThreadShell: id => Effect.sync(() => id === threadId ? state.caller : null),
@@ -81,24 +77,31 @@ export function peerFixture(options = {}) {
 
     const buildRuntime = environmentId => {
       const remote = environmentId === there;
-      const remoteDefinition = {
+      const definition = remote ? {
         ...readActivity,
+        localId: options.operationId ?? readActivity.localId,
         version: options.version ?? readActivity.version,
         output: options.malformed ? Schema.Unknown : readActivity.output,
-      };
-      const definition = remote ? remoteDefinition : readActivity;
+      } : readActivity;
       const release = {
-        format: 29, pluginId, releaseId: remote ? 'fixture-remote-release' : 'fixture-local-release',
-        hostApiVersion: FEATURE_PLUGIN_API_VERSION, effectVersion: effectPackage.version, reactVersion: '19.3.0',
-        evidence: { version: '3' }, operations: [definition, comparePeerActivity],
-        tools: [threadActivityTool, comparePeerActivityTool], contributions: [],
+        format: 29, ...identity, ...featureHostCompatibility,
+        ...(remote && options.releaseId && { releaseId: options.releaseId }),
+        evidence: { version: '3' },
+        operations: [definition, comparePeerActivity].map(({ localId, version, scope, access }) =>
+          ({ localId, version, scope, access })),
+        tools: [{ ...threadActivityTool, operationId: definition.localId }, comparePeerActivityTool], contributions: [],
         artifacts: { node: { entry: 'https://example.invalid/mf-manifest.json', expose: './feature' } },
       };
-      const read = remote && options.malformed
-        ? implementFeatureOperation(definition, () => Effect.succeed(options.malformed))
-        : remote ? implementFeatureOperation(definition, input => Effect.sync(() => {
-          remoteReads.push(environmentId);
-        }).pipe(Effect.andThen(threadActivity.handle(input)))) : threadActivity;
+      const read = remote ? implementFeatureOperation(definition, input => Effect.gen(function* () {
+        remoteReads.push(environmentId);
+        const invocation = yield* FeatureInvocation;
+        assert.deepEqual(invocation.scope, { ...target, projectId: shell.projectId });
+        for (const method of ['listPeers', 'readPeer', 'queryProjectWorker', 'readDescendantTool'])
+          assert.equal(invocation[method], undefined, method);
+        const result = yield* threadActivity.handle(input);
+        if (options.pause) yield* pause;
+        return options.malformed ?? result;
+      })) : threadActivity;
       const evidence = Layer.succeed(Evidence.FeatureEvidenceHost, {
         bind: ({ scope }) => {
           assert.equal(scope.environmentId, environmentId);
@@ -108,7 +111,7 @@ export function peerFixture(options = {}) {
             readWorkspace: Effect.succeed({ scope, revision,
               threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false }),
             query: input => Effect.gen(function* () {
-              assert.equal(input.revision, revision);
+              assert.deepEqual(input, { kind: input.kind, revision, limit: 100 });
               assert.ok(input.kind === 'message' || input.kind === 'run');
               if (options.staleEvidence && !remote && input.kind === 'run')
                 return yield* new FeatureEvidenceError({ reason: 'stale' });
@@ -122,7 +125,7 @@ export function peerFixture(options = {}) {
           };
         },
       });
-      return Layer.build(Runtime.layerFromSelectionWithDomains(
+      return Layer.build(Runtime.layerFromSelection(
         { format: 1, plugins: [{ enabled: true, release }] },
         () => Promise.resolve({
           featurePlugin: { ...release, target: 'node', activate: Effect.succeed([read, peerActivity]) },
@@ -140,21 +143,23 @@ export function peerFixture(options = {}) {
           }) : Option.none()),
         }),
         evidence, Layer.mock(State.FeatureStateStore)({ reserve: () => Effect.void }),
-        Layer.mock(DomainStore.DomainStore)({}), Domains.layer, Tasks.layer, SecureRandom.layerWebCrypto,
+        SecureRandom.layerWebCrypto,
       )))).pipe(Effect.map(context => Context.get(context, Runtime.FeatureRuntime)));
     };
     const register = runtime => Mcp.layerFeatureToolkit.pipe(
-      Mcp.withFeatureRuntime,
       Layer.provide(Layer.succeed(Runtime.FeatureRuntime, runtime)),
       Layer.provide(SecureRandom.layerWebCrypto),
-      Layer.provide(Layer.mock(DomainCommit.DomainCommit)({})),
       Layer.provideMerge(Mcp.layerInProcessMcpServer),
     );
     const call = (server, scope, name, args) => server.callTool({ name, arguments: args }).pipe(
       Effect.provideService(Invocation.McpInvocationContext, scope),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      // Don't lend the origin's forwarding services to a call on the receiving server.
+      Effect.updateContext(Context.omit(Threads.ThreadManagementService, Links.PeerLinks, Forwarding.PeerForwarding)),
     );
     const remoteRuntime = yield* buildRuntime(there);
+    assert.equal(remoteRuntime.catalog[0].available, true);
+    assert.equal(remoteRuntime.catalog[0].releaseId, options.releaseId ?? identity.releaseId);
     const remoteContext = yield* Layer.build(register(remoteRuntime).pipe(Layer.provide(threads)));
     const remoteServer = Context.get(remoteContext, McpServer.McpServer);
     const client = Layer.succeed(PeerClient.PeerMcpClient, {
@@ -163,31 +168,36 @@ export function peerFixture(options = {}) {
         if (options.offline) return yield* new OrchestratorMcpFailure({
           code: 'orchestration_error', message: 'Fixture disconnected.',
         });
-        if (options.pause) {
-          yield* Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(Deferred.await(resume)),
-            Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
-          );
-        }
-        const scope = options.denied ? { ...linkedCaller, capabilities: new Set() } : linkedCaller;
+        assert.equal(input.sender, undefined);
+        assert.equal(input.environmentId, there);
+        if (!(yield* input.admit(options.resolvedPairing ?? state.pairing))) return yield* remoteFailure;
+        const scope = options.denied ? { ...remoteScope, capabilities: new Set() } : remoteScope;
         const result = yield* call(remoteServer, scope, input.tool, input.arguments)
           .pipe(Effect.mapError(() => remoteFailure));
         if (result.isError) return yield* remoteFailure;
-        return yield* Schema.decodeEffect(Schema.fromJsonString(input.success))(textOf(result))
+        if (options.malformed) assert.deepEqual(result.structuredContent.value, options.malformed);
+        return yield* Schema.decodeEffect(input.success)(result.structuredContent)
           .pipe(Effect.mapError(() => remoteFailure));
       }),
     });
     const forwarding = Forwarding.layer.pipe(Layer.provide(Layer.mergeAll(client, Digest.layerWebCrypto, threads, links)));
-    const localRuntime = yield* buildRuntime(here);
+    const localRuntime = options.origin?.runtime ?? (yield* buildRuntime(here));
+    assert.equal(localRuntime.catalog[0].available, true);
+    assert.equal(localRuntime.catalog[0].releaseId, identity.releaseId);
     const localContext = yield* Layer.build(register(localRuntime).pipe(Layer.provide(Layer.mergeAll(forwarding, links, threads))));
     const localServer = Context.get(localContext, McpServer.McpServer);
-    const compare = Names.toolName(pluginId, comparePeerActivityTool.localId);
-    const activity = Names.toolName(pluginId, threadActivityTool.localId);
+    const toolName = tool => localRuntime.tools.find(binding =>
+      binding.pluginId === identity.pluginId && binding.declaration.localId === tool.localId).name;
+    const compare = toolName(comparePeerActivityTool);
+    const activity = toolName(threadActivityTool);
     return {
       state, requests, remoteReads, started, resume, interrupted, activity, here, shell, otherThread,
       run: (input = target, argumentsOverride = {}) =>
-        call(localServer, caller, compare, { input, ...argumentsOverride }),
-      incoming: (tool = compare, input = target) => call(remoteServer, linkedCaller, tool, { threadId, input }),
+        call(localServer, localScope, compare, { input, ...argumentsOverride }),
+      receiveActivity: peerOperation => call(localServer, { ...remoteScope, environmentId: here }, activity,
+        { threadId, environmentId: here, input: {}, peerOperation }),
+      incoming: (tool = compare, input = target, overrides = {}) =>
+        call(remoteServer, remoteScope, tool, { threadId, input, ...overrides }),
     };
   });
 }
