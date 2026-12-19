@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { generationTest } from './generationRestart.mjs';
+import { installedTest } from './installedRestart.mjs';
 import { pathToFileURL } from 'node:url';
 import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
@@ -19,7 +19,7 @@ import { drainGeneration, generationWorker, providerLayer } from './generationFi
 import { currentFixtureHost, fixtureHost, serverImports } from './fixtureHost.mjs';
 import { answer, exchange, modelSelection, question, startAttempt } from './summaryExchange.mjs';
 
-const test = generationTest(import.meta.filename);
+const test = installedTest(import.meta.filename);
 
 async function summaryFixtureHost(t, projectId, retainedRoot) {
   if (process.env.TRACEDECAY_SUMMARY_SOURCE !== '1') return currentFixtureHost(t, projectId, retainedRoot);

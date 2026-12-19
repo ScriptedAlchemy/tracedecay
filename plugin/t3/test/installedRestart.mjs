@@ -9,8 +9,8 @@ import { promisify } from 'node:util';
 // The installed node server gets a private URL per start. Federation pins the
 // container to that URL for the lifetime of the process. Keep the profile and
 // database across restarts, but never reuse that process or its module cache.
-export const generationTest = filename => (name, { phases = 1, timeout, priorStore, ...options }, run) => {
-  const child = JSON.parse(process.env.TD_GENERATION_PHASE ?? 'null');
+export const installedTest = filename => (name, { phases = 1, timeout, priorStore, ...options }, run) => {
+  const child = JSON.parse(process.env.TD_INSTALLED_PHASE ?? 'null');
   const installed = !!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
   test(name, { ...options, timeout: child ? timeout : phases * timeout }, async t => {
     if (child) {
@@ -24,7 +24,7 @@ export const generationTest = filename => (name, { phases = 1, timeout, priorSto
     if (priorStore) {
       assert.ok(installed && process.env.TD_PREVIOUS_SHA256, 'A downgrade needs both pinned distributions.');
     }
-    const root = await mkdtemp(join(tmpdir(), 'generation-host-'));
+    const root = await mkdtemp(join(tmpdir(), 'installed-host-'));
     t.after(() => rm(root, { recursive: true, force: true }));
     let previous;
     for (let phase = 0; phase < phases; phase++) {
@@ -40,9 +40,14 @@ export const generationTest = filename => (name, { phases = 1, timeout, priorSto
       const result = await promisify(execFile)(process.execPath, [
         '--test', '--test-concurrency=1', '--test-reporter=tap', '--test-name-pattern=^' + RegExp.escape(name) + '$',
         filename,
-      ], { signal: t.signal, env: { ...env, TD_GENERATION_PHASE: JSON.stringify({ name, root, phase }) } })
+      ], { signal: t.signal, env: { ...env, TD_INSTALLED_PHASE: JSON.stringify({ name, root, phase }) } })
         .catch(error => assert.fail(`${name}, phase ${phase}\n${error.stdout}${error.stderr}`));
       assert.match(result.stdout, /^# pass 1$/m);
+      for (const line of result.stdout.split('\n')) {
+        if (line.startsWith('# ') && process.env.TD_PARITY_BENCH === '1' && line.includes('timings ')) {
+          t.diagnostic(line.slice(2));
+        }
+      }
     }
   });
 };

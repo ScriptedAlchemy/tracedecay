@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { generationTest } from './generationRestart.mjs';
+import { installedTest } from './installedRestart.mjs';
 import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/contracts';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -15,7 +15,7 @@ import { drainGeneration, generationWorker, providerLayer } from './generationFi
 import { note, path, prepareCitation, reviewFixture } from './reviewFixture.mjs';
 import { exchange } from './summaryExchange.mjs';
 
-const test = generationTest(import.meta.filename);
+const test = installedTest(import.meta.filename);
 
 test('assisted review sends one selected note through T3 and honors replay, withdrawal and cancellation',
   { skip: !process.env.T3_ROOT, timeout: 60000, phases: 4 }, async (t, { root, phase, previous: binding }) => {

@@ -2,25 +2,26 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import * as Effect from 'effect/Effect';
 import { engineResourceDirectory } from './engineResources.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';
+import { installedTest } from './installedRestart.mjs';
 
+const test = installedTest(import.meta.filename);
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
 
 test('installed queries isolate three physical checkouts through eviction, offline edits and restart', {
   skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
-  timeout: 90_000,
-}, async t => {
+  phases: 2, timeout: 90_000,
+}, async (t, { root, phase, previous }) => {
   const { host, workspaceRoot, scratch, git, scope, query, createThread, head, workerRunning } =
-    await installedHostCode(t);
+    await installedHostCode(t, { root, phase });
   const measure = process.env.TD_PARITY_BENCH === '1';
-  const samples = [];
+  const samples = previous?.samples ?? [];
   let direct;
-  if (measure) {
+  if (phase && measure) {
     const directory = engineResourceDirectory();
     const engine = join(directory, 'engine.mjs');
     const archive = join(directory, 'engine.node.gz');
@@ -65,41 +66,46 @@ test('installed queries isolate three physical checkouts through eviction, offli
       { path: symbol.filePath, digest, verified: true });
     return digest;
   });
-  async function add(name) {
+  async function checkout(name) {
     const directory = join(scratch, name);
+    const owner = { ...scope, threadId: name };
+    if (phase) return { directory, owner };
     git(workspaceRoot, 'worktree', 'add', '--quiet', '-b', name, directory);
     await write(directory, name);
-    const owner = { ...scope, threadId: name };
     await host.run(createThread(owner, { worktreePath: directory, branch: name }), host.infrastructure);
     return { directory, owner };
   }
-  const left = await add('left');
-  const right = await add('right');
-  const published = await host.run(Effect.gen(function* () {
-    const main = yield* outline('cold', scope);
-    const original = yield* check(main, workspaceRoot, ['greet', 'separate']);
-    const leftDigest = yield* check(yield* outline('cold', left.owner), left.directory, ['left']);
-    assert.equal((yield* outline('retained', scope)).index.generation, main.index.generation);
-    const rightDigest = yield* check(yield* outline('cold', right.owner), right.directory, ['right']);
-    assert.equal(new Set([original, leftDigest, rightDigest]).size, 3);
-    assert.equal((yield* freshness('evicted-freshness', left.owner)).index.state, 'unindexed');
-    const leftSaved = yield* save(left.directory, 'west');
-    const rebuilt = yield* outline('evicted-post-edit', left.owner, leftSaved);
-    assert.notEqual(yield* check(rebuilt, left.directory, ['west']), leftDigest);
-    const rightSaved = yield* save(right.directory, 'north');
-    const stale = yield* freshness('retained-post-edit-freshness', right.owner, rightSaved);
-    assert.equal(stale.index.state, 'stale');
-    assert.deepEqual(stale.index.changedPaths, [symbol.filePath]);
-    const refreshed = yield* outline('retained-post-edit', right.owner, rightSaved);
-    assert.ok(refreshed.index.generation > stale.index.generation);
-    assert.notEqual(yield* check(refreshed, right.directory, ['north']), rightDigest);
-    assert.equal(yield* check(yield* outline('return-to-main', scope), workspaceRoot, ['greet', 'separate']), original);
-    return { original, worker: yield* workerRunning };
-  }));
+  const left = await checkout('left');
+  const right = await checkout('right');
+  if (phase === 0) {
+    const published = await host.run(Effect.gen(function* () {
+      const main = yield* outline('cold', scope);
+      const original = yield* check(main, workspaceRoot, ['greet', 'separate']);
+      const leftDigest = yield* check(yield* outline('cold', left.owner), left.directory, ['left']);
+      assert.equal((yield* outline('retained', scope)).index.generation, main.index.generation);
+      const rightDigest = yield* check(yield* outline('cold', right.owner), right.directory, ['right']);
+      assert.equal(new Set([original, leftDigest, rightDigest]).size, 3);
+      assert.equal((yield* freshness('evicted-freshness', left.owner)).index.state, 'unindexed');
+      const leftSaved = yield* save(left.directory, 'west');
+      const rebuilt = yield* outline('evicted-post-edit', left.owner, leftSaved);
+      assert.notEqual(yield* check(rebuilt, left.directory, ['west']), leftDigest);
+      const rightSaved = yield* save(right.directory, 'north');
+      const stale = yield* freshness('retained-post-edit-freshness', right.owner, rightSaved);
+      assert.equal(stale.index.state, 'stale');
+      assert.deepEqual(stale.index.changedPaths, [symbol.filePath]);
+      const refreshed = yield* outline('retained-post-edit', right.owner, rightSaved);
+      assert.ok(refreshed.index.generation > stale.index.generation);
+      assert.notEqual(yield* check(refreshed, right.directory, ['north']), rightDigest);
+      assert.equal(yield* check(yield* outline('return-to-main', scope), workspaceRoot, ['greet', 'separate']), original);
+      return { original, worker: yield* workerRunning };
+    }));
+    return { head, original: published.original, generation: published.worker.generation, samples };
+  }
+  assert.equal(head, previous.head);
   await write(workspaceRoot, 'afterRestart');
   await host.run(Effect.gen(function* () {
-    assert.notEqual(yield* check(yield* outline('restart', scope), workspaceRoot, ['afterRestart']), published.original);
-    assert.notEqual((yield* workerRunning).generation, published.worker.generation);
+    assert.notEqual(yield* check(yield* outline('restart', scope), workspaceRoot, ['afterRestart']), previous.original);
+    assert.notEqual((yield* workerRunning).generation, previous.generation);
     yield* check(yield* outline('restart-checkout', left.owner), left.directory, ['west']);
     yield* check(yield* outline('restart-checkout', right.owner), right.directory, ['north']);
     if (measure) {
