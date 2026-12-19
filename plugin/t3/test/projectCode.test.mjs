@@ -406,6 +406,17 @@ test('name-only search reads and ranks the implementation before tests and large
     [['Gate', 'class', 'src/Gate.ts'], ['Gate', 'function', 'src/Gate.test.ts']]);
 });
 
+test('name-only search prioritizes the matching filename in a small checkout', async t => {
+  const { root, run } = await fixture(t);
+  const mention = '// Gate\n';
+  await writeFile(join(root, 'aaa.ts'), mention.repeat(512 * 1024 / mention.length));
+  await writeFile(join(root, 'src/Gate.ts'), 'export class Gate {}\n');
+
+  const search = await run({ operation: 'search', text: 'Gate' });
+  assert.equal(search.matches[0]?.symbol.path, 'src/Gate.ts');
+  assert.ok(search.coverage.filesSkipped > 0);
+});
+
 test('name-only queries extract a late declaration when earlier mentions fill the sample', async t => {
   const { root, run } = await fixture(t);
   await Promise.all(Array.from({ length: 64 }, (_, i) =>

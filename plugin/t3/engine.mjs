@@ -320,7 +320,7 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     if (name === other) return -2;
     if (manifests.has(name)) return -1;
     if (!path) {
-      if (!searchName || !hints.mentions?.has(name)) return 0;
+      if (!searchName || (hints.mentions && !hints.mentions.has(name))) return 0;
       // Large mentions can spend the byte budget before the declaration is read.
       const stem = basename(name).split('.', 1)[0].toLowerCase();
       return (stem === searchName ? 0 : 2) + Number(testPath(name));
