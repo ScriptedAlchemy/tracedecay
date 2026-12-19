@@ -136,6 +136,7 @@ where
     let Some((project_matcher, runs)) = pending else {
         return Ok(stats);
     };
+    let mut first_write_error = None;
     for (run, modified) in runs {
         let project_matcher = Arc::clone(&project_matcher);
         let prepared = run_blocking_transcript_section("claude", move || {
@@ -154,13 +155,20 @@ where
                 tracing::warn!(reason_code = "workflow_run_invalid", "invalid workflow run");
             }
             Err(error) => {
-                return Err(TranscriptStoreError::Storage {
+                let is_database_error = matches!(error, WorkflowIndexError::Db(_));
+                let error = TranscriptStoreError::Storage {
                     operation: "persist workflow run",
                     source: Box::new(error),
+                };
+                if !is_database_error {
+                    return Err(error.into());
                 }
-                .into());
+                first_write_error.get_or_insert(error);
             }
         }
+    }
+    if let Some(error) = first_write_error {
+        return Err(error.into());
     }
 
     // Persist the advanced watermark so the next sweep skips everything we just
