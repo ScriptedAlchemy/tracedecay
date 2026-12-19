@@ -22,8 +22,7 @@ use crate::runtime::{
 
 use super::failure::{
     ProviderRunOutcome, cancelled_claude_provider_outcome, cancelled_provider_outcome,
-    classify_transcript_ingest_failure, claude_catch_up_failure, failed_observation_run,
-    warn_transcript_catch_up_failure,
+    claude_catch_up_failure, failed_observation_run, warn_transcript_catch_up_failure,
 };
 use super::provider::{CoveredCapture, ProviderRunResult};
 use super::quarantine::SourceSweep;
@@ -250,8 +249,12 @@ impl<'a> ProjectProviderRun<'a> {
         let mut persisted_day: Option<&Path> = None;
         let mut outcome = ProviderRunOutcome::bounded(TranscriptIngestStats::default(), 0, false);
         let mut sweep = SourceSweep::new("codex", self.codex_discovery);
-        for path in &discovery.paths {
+        let mut claims = pass.claims(self.codex_discovery);
+        while claims.has_more() {
             if remaining == 0 {
+                if frontier_committable {
+                    claims.defer_remaining();
+                }
                 deferred = true;
                 frontier_committable = false;
                 break;
@@ -262,12 +265,37 @@ impl<'a> ProjectProviderRun<'a> {
                 break;
             }
             let Some(pending) = tracing::Instrument::instrument(
-                sweep.observe_file(path),
+                claims.next_pending(self.cancellation),
                 tracing::trace_span!("sessions.ingest.project.codex.convergence_check"),
             )
             .await
-            .transpose() else {
-                continue;
+            else {
+                break;
+            };
+            let (path, pending) = match pending {
+                Ok(pending) => pending,
+                Err(error) => {
+                    if let Some(cancelled) = cancelled_provider_outcome(&error) {
+                        return cancelled;
+                    }
+                    let failure = warn_transcript_catch_up_failure(
+                        "codex",
+                        "observation",
+                        &error,
+                        "project Codex observation catch-up failed",
+                    );
+                    let stop = codex_source_failure_saturates_pass(
+                        outcome.failures.len().saturating_add(1),
+                        failure.retryable,
+                    );
+                    outcome.add_failure(failure);
+                    frontier_committable = false;
+                    if stop {
+                        deferred = true;
+                        break;
+                    }
+                    continue;
+                }
             };
             if persisted_day.is_some_and(|day| path.parent() != Some(day)) {
                 let membership = tracing::Instrument::instrument(
@@ -302,31 +330,6 @@ impl<'a> ProjectProviderRun<'a> {
                     }
                 }
             }
-            let pending = match pending {
-                Ok(pending) => pending,
-                Err(error) => {
-                    if let Some(cancelled) = cancelled_provider_outcome(&error) {
-                        return cancelled;
-                    }
-                    let failure = warn_transcript_catch_up_failure(
-                        "codex",
-                        "observation",
-                        &error,
-                        "project Codex observation catch-up failed",
-                    );
-                    let stop = codex_source_failure_saturates_pass(
-                        outcome.failures.len().saturating_add(1),
-                        failure.retryable,
-                    );
-                    outcome.add_failure(failure);
-                    frontier_committable = false;
-                    if stop {
-                        deferred = true;
-                        break;
-                    }
-                    continue;
-                }
-            };
             match tracing::Instrument::instrument(
                 codex::try_admit_codex_jsonl_observations_for_project_window(
                     path,
@@ -478,7 +481,7 @@ impl<'a> ProjectProviderRun<'a> {
                 "kiro",
                 &error,
                 "project Kiro observation catch-up failed",
-                0,
+                self.max_new_bytes,
             ),
         };
         sweep.report_into(&mut run);
@@ -548,23 +551,12 @@ impl<'a> ProjectProviderRun<'a> {
                 outcome.bytes_consumed,
                 outcome.deferred_by_byte_cap || outcome.bytes_consumed > self.max_new_bytes,
             ),
-            Err(error) => match cancelled_provider_outcome(&error) {
-                Some(cancelled) => cancelled,
-                None => {
-                    let failure = classify_transcript_ingest_failure(
-                        self.candidate.id(),
-                        "observation",
-                        &error,
-                    );
-                    tracing::warn!(
-                        provider = self.candidate.id(),
-                        reason_code = failure.reason_code,
-                        retryable = failure.retryable,
-                        "project snapshot observation catch-up failed"
-                    );
-                    ProviderRunOutcome::failed(failure, 0)
-                }
-            },
+            Err(error) => failed_observation_run(
+                self.candidate.id(),
+                &error,
+                "project snapshot observation catch-up failed",
+                self.max_new_bytes,
+            ),
         };
         sweep.report_into(&mut run);
         run
@@ -596,7 +588,7 @@ impl<'a> ProjectProviderRun<'a> {
                 "vibe",
                 &error,
                 "project Vibe observation catch-up failed",
-                0,
+                self.max_new_bytes,
             ),
         };
         sweep.report_into(&mut run);
@@ -656,7 +648,10 @@ impl<'a> ProjectProviderRun<'a> {
                         retryable = failure.retryable,
                         "project Claude observation catch-up failed"
                     );
-                    ProviderRunResult::provider(ProviderRunOutcome::failed(failure, 0))
+                    ProviderRunResult::provider(ProviderRunOutcome::failed(
+                        failure,
+                        self.max_new_bytes,
+                    ))
                 }
             }
         };
@@ -717,6 +712,7 @@ impl<'a> ProjectProviderRun<'a> {
                     sweep.report_into(&mut outcome);
                     return outcome;
                 }
+                outcome.bytes_consumed = outcome.bytes_consumed.saturating_add(remaining);
                 outcome.add_failure(warn_transcript_catch_up_failure(
                     "cursor",
                     "observation",

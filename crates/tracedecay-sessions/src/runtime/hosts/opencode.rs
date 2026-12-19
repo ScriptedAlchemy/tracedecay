@@ -775,6 +775,50 @@ fn scan_reference_page(
     }
 }
 
+const MESSAGE_REFERENCE_PAGE: &str = "
+    WITH page AS (
+        SELECT m.rowid, m.id, m.session_id, s.directory,
+               length(m.data) AS message_bytes
+        FROM message m
+        JOIN session s ON s.id = m.session_id
+        WHERE m.rowid > ?2
+        ORDER BY m.rowid
+        LIMIT ?3
+    ),
+    session_ordinal_base AS MATERIALIZED (
+        SELECT sessions.session_id,
+               (SELECT COUNT(*) FROM message ordered
+                WHERE ordered.session_id = sessions.session_id
+                  AND ordered.rowid <= ?2) AS messages
+        FROM (SELECT DISTINCT session_id FROM page) sessions
+    ),
+    part_sums AS (
+        SELECT p.message_id,
+               SUM(length(p.data)) AS part_bytes,
+               MAX(length(p.data)) AS max_part_bytes,
+               COUNT(*) AS part_count
+        FROM part p
+        WHERE p.message_id IN (SELECT id FROM page)
+        GROUP BY p.message_id
+    )
+    SELECT page.rowid,
+           CASE WHEN length(page.id) <= ?1 THEN page.id ELSE NULL END AS message_id,
+           CASE WHEN length(page.session_id) <= ?1 THEN page.session_id ELSE NULL END
+               AS session_id,
+           CASE WHEN length(page.directory) <= ?1 THEN page.directory ELSE NULL END
+               AS directory,
+           page.message_bytes,
+           COALESCE(part_sums.part_bytes, 0) AS part_bytes,
+           COALESCE(part_sums.max_part_bytes, 0) AS max_part_bytes,
+           COALESCE(part_sums.part_count, 0) AS part_count,
+           session_ordinal_base.messages + ROW_NUMBER() OVER (
+               PARTITION BY page.session_id ORDER BY page.rowid
+           ) - 1 AS source_order
+    FROM page
+    JOIN session_ordinal_base ON session_ordinal_base.session_id = page.session_id
+    LEFT JOIN part_sums ON part_sums.message_id = page.id
+    ORDER BY page.rowid";
+
 fn scan_message_reference_page(
     connection: &Connection,
     source: &OpenCodeScanSource,
@@ -784,45 +828,7 @@ fn scan_message_reference_page(
     install_progress_handler(connection, &source.source_path, &budget)?;
     let matcher = source.scope_matcher();
     let mut statement = connection
-        .prepare(
-            "WITH page AS (
-                 SELECT m.rowid, m.id, m.session_id, s.directory,
-                        length(m.data) AS message_bytes
-                 FROM message m
-                 JOIN session s ON s.id = m.session_id
-                 WHERE m.rowid > ?2
-                 ORDER BY m.rowid
-                 LIMIT ?3
-             ),
-             part_sums AS (
-                 SELECT p.message_id,
-                        SUM(length(p.data)) AS part_bytes,
-                        MAX(length(p.data)) AS max_part_bytes,
-                        COUNT(*) AS part_count
-                 FROM part p
-                 WHERE p.message_id IN (SELECT id FROM page)
-                 GROUP BY p.message_id
-             )
-             SELECT page.rowid,
-                    CASE WHEN length(page.id) <= ?1 THEN page.id ELSE NULL END AS message_id,
-                    CASE WHEN length(page.session_id) <= ?1 THEN page.session_id ELSE NULL END
-                        AS session_id,
-                    CASE WHEN length(page.directory) <= ?1 THEN page.directory ELSE NULL END
-                        AS directory,
-                    page.message_bytes,
-                    COALESCE(part_sums.part_bytes, 0) AS part_bytes,
-                    COALESCE(part_sums.max_part_bytes, 0) AS max_part_bytes,
-                    COALESCE(part_sums.part_count, 0) AS part_count,
-                    (
-                        SELECT COUNT(*) - 1
-                        FROM message ordered
-                        WHERE ordered.session_id = page.session_id
-                          AND ordered.rowid <= page.rowid
-                    ) AS source_order
-             FROM page
-             LEFT JOIN part_sums ON part_sums.message_id = page.id
-             ORDER BY page.rowid",
-        )
+        .prepare(MESSAGE_REFERENCE_PAGE)
         .map_err(|error| {
             scan_error(
                 "prepare message reference query",

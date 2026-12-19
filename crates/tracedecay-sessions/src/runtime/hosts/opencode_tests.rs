@@ -91,6 +91,66 @@ fn settle_database_family(database: &std::path::Path) -> bool {
     settled && tracedecay_private_fs::RewriteWitness::NATIVE.proves_unchanged_bytes()
 }
 
+#[test]
+fn message_page_preserves_native_ordinals_without_recounting_each_prefix() {
+    let (_temp, _project, database) = fixture();
+    let connection = Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "WITH RECURSIVE seq(i) AS (
+             SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i < 8192
+         )
+         INSERT INTO message(id, session_id, time_created, data)
+         SELECT 'native-' || i, CASE i % 5 WHEN 0 THEN 'ses_other' ELSE 'ses_project' END,
+                8192 - i, '{}'
+         FROM seq;
+         DELETE FROM message WHERE rowid % 31 = 0;",
+        )
+        .unwrap();
+    let mut reference = connection
+        .prepare(
+            "SELECT m.rowid, (
+             SELECT COUNT(*) - 1 FROM message older
+             WHERE older.session_id = m.session_id AND older.rowid <= m.rowid
+         )
+         FROM message m JOIN session s ON s.id = m.session_id
+         WHERE m.rowid > ?1 ORDER BY m.rowid LIMIT ?2",
+        )
+        .unwrap();
+    let mut actual = connection.prepare(super::MESSAGE_REFERENCE_PAGE).unwrap();
+    let limit = i64::try_from(super::MAX_MESSAGES_PER_PAGE).unwrap();
+    for start in [0_i64, 3_001, 8_000, 8_185] {
+        let expected = reference
+            .query_map([start, limit], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let observed = actual
+            .query_map([super::MAX_ID_BYTES, start, limit], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(8)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(!observed.is_empty());
+        assert_eq!(observed, expected);
+        let baseline = reference.reset_status(rusqlite::StatementStatus::VmStep);
+        let page = actual.reset_status(rusqlite::StatementStatus::VmStep);
+        println!(
+            "OpenCode after_rowid={start} rows={} reference_vm={baseline} page_vm={page}",
+            observed.len()
+        );
+        if start >= 3_001 && observed.len() == super::MAX_MESSAGES_PER_PAGE {
+            assert!(
+                page > 0 && page < baseline / 4,
+                "reference={baseline} page={page}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn steady_state_restart_keeps_high_water_without_per_row_durability_reads() {
     let (_temp, project, database) = fixture();

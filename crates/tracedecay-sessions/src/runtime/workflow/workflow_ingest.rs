@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use tracedecay_capture::parse_rfc3339_timestamp;
 use tracedecay_domain::ProjectId;
+use tracedecay_store::TranscriptStoreError;
 
 use crate::admission::DEFAULT_MAX_RECORDS;
 use crate::runtime::shared::ProjectRootMatcher;
@@ -23,8 +24,9 @@ use crate::runtime::source::{
     TranscriptIngestError, TranscriptIngestResult, collect_files_with_ext_bounded, path_byte_len,
     run_blocking_transcript_section,
 };
-use crate::runtime::workflow_index::WorkflowIngestSink;
-use crate::runtime::workflow_index::{WorkflowAgent, WorkflowRun, WorkflowStatus};
+use crate::runtime::workflow_index::{
+    WorkflowAgent, WorkflowIndexError, WorkflowIngestSink, WorkflowRun, WorkflowStatus,
+};
 
 const RESULT_SUMMARY_CAP: usize = 600;
 const MAX_WORKFLOW_RUNS: usize = DEFAULT_MAX_RECORDS;
@@ -55,8 +57,6 @@ struct DiscoveredRun {
 }
 
 struct PreparedRun {
-    source_run_id: String,
-    run_mtime: i64,
     workflow_run: WorkflowRun,
     agents: Vec<WorkflowAgent>,
 }
@@ -108,78 +108,90 @@ where
             detail: None,
         });
     }
-    let Some(watermark) = sink.read_ingest_watermark().await else {
-        return Err(TranscriptIngestError::BackgroundResourceUnavailable {
-            provider: "claude",
-            resource: "workflow_sessions_reader",
-        });
+    let watermark = match sink.read_ingest_watermark().await {
+        Ok(watermark) => watermark,
+        Err(WorkflowIndexError::AuthorityUnavailable { authority }) => {
+            return Err(TranscriptIngestError::BackgroundResourceUnavailable {
+                provider: "claude",
+                resource: authority,
+            });
+        }
+        Err(error) => return Err(storage_error("read workflow ingest watermark", error).into()),
     };
 
     let mut stats = WorkflowIngestStats::default();
     let mut max_mtime = watermark;
 
-    let (project_matcher, discovered) = {
+    let pending = {
         let project_root = project_root.to_path_buf();
         let projects_dir = projects_dir.to_path_buf();
         run_blocking_transcript_section("claude", move || {
-            // Resolve the fixed project-side git identity once; every
-            // in-window run's membership test reuses it instead of
-            // re-resolving the same project root.
-            (
-                ProjectRootMatcher::new(&project_root),
-                discover(&projects_dir),
-            )
+            let runs: Vec<_> = discover(&projects_dir)
+                .into_iter()
+                .filter_map(|run| {
+                    let modified = newest_mtime(&run);
+                    (modified == 0 || modified > watermark).then_some((run, modified))
+                })
+                .collect();
+            (!runs.is_empty()).then(|| (Arc::new(ProjectRootMatcher::new(&project_root)), runs))
         })
         .await?
     };
-    let project_matcher = Arc::new(project_matcher);
-    for run in discovered {
-        let prepared = {
-            let project_matcher = Arc::clone(&project_matcher);
-            run_blocking_transcript_section("claude", move || {
-                prepare_discovered_run(run, &project_matcher, watermark)
-            })
-            .await?
-        };
+    let Some((project_matcher, runs)) = pending else {
+        return Ok(stats);
+    };
+    let mut first_write_error = None;
+    for (run, modified) in runs {
+        let project_matcher = Arc::clone(&project_matcher);
+        let prepared = run_blocking_transcript_section("claude", move || {
+            prepare_discovered_run(run, &project_matcher)
+        })
+        .await?;
         let Some(prepared) = prepared else {
             continue;
         };
-        if prepared.run_mtime > max_mtime {
-            max_mtime = prepared.run_mtime;
-        }
-
         match persist_prepared_run(sink, &prepared).await {
-            Ok(run_stats) => stats = stats.merge(run_stats),
-            Err(err) => {
-                tracing::debug!(
-                    run_id = %prepared.source_run_id,
-                    error = %err,
-                    "skipping workflow run"
-                );
+            Ok(run_stats) => {
+                stats = stats.merge(run_stats);
+                max_mtime = max_mtime.max(modified);
+            }
+            Err(WorkflowIndexError::InvalidArgument(_)) => {
+                tracing::warn!(reason_code = "workflow_run_invalid", "invalid workflow run");
+            }
+            Err(error @ WorkflowIndexError::Db(_)) => {
+                first_write_error
+                    .get_or_insert_with(|| storage_error("persist workflow run", error));
+            }
+            Err(error @ WorkflowIndexError::AuthorityUnavailable { .. }) => {
+                return Err(storage_error("persist workflow run", error).into());
             }
         }
     }
+    if let Some(error) = first_write_error {
+        return Err(error.into());
+    }
 
-    // Persist the advanced watermark so the next sweep skips everything we just
-    // processed. Best-effort: a write failure only means the next sweep does a
-    // little redundant (idempotent) work.
+    // Only a successful sweep may retire the runs sharing this timestamp.
     if max_mtime > watermark {
-        sink.bump_ingest_watermark(max_mtime).await;
+        sink.bump_ingest_watermark(max_mtime)
+            .await
+            .map_err(|error| storage_error("advance workflow ingest watermark", error))?;
     }
 
     Ok(stats)
 }
 
+fn storage_error(operation: &'static str, error: WorkflowIndexError) -> TranscriptStoreError {
+    TranscriptStoreError::Storage {
+        operation,
+        source: Box::new(error),
+    }
+}
+
 fn prepare_discovered_run(
     run: DiscoveredRun,
     project_matcher: &ProjectRootMatcher,
-    watermark: i64,
 ) -> Option<PreparedRun> {
-    let run_mtime = newest_mtime(&run);
-    if run_mtime > 0 && run_mtime <= watermark {
-        return None;
-    }
-
     // Scope to this project by the owning session's recorded cwd. A run whose
     // parent thread began in another project is skipped without touching the
     // DB, the same per-session cwd filter ClaudeSource uses. This filter also
@@ -208,8 +220,6 @@ fn prepare_discovered_run(
     }
 
     Some(PreparedRun {
-        source_run_id: run.run_id,
-        run_mtime,
         workflow_run,
         agents,
     })
@@ -397,7 +407,7 @@ fn agent_transcripts(agents_dir: &Path) -> Vec<PathBuf> {
 async fn persist_prepared_run<S: WorkflowIngestSink>(
     sink: &S,
     prepared: &PreparedRun,
-) -> Result<WorkflowIngestStats, crate::runtime::workflow_index::WorkflowIndexError> {
+) -> Result<WorkflowIngestStats, WorkflowIndexError> {
     sink.upsert_workflow_run(&prepared.workflow_run, &prepared.agents)
         .await?;
     Ok(WorkflowIngestStats {

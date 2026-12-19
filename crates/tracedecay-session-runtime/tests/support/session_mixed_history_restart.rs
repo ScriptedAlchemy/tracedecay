@@ -412,9 +412,8 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let database = &stores.database;
         let registry = &stores.registry;
         let store = profile_root.join("user-sessions.db");
-        let cpu = Arc::new(ProcessBackgroundCpuV1::new(
-            std::num::NonZeroUsize::new(4).unwrap(),
-        ));
+        let width = std::thread::available_parallelism().unwrap();
+        let cpu = Arc::new(ProcessBackgroundCpuV1::new(width));
         let hub = mounted_hub(&cpu);
         if phase == "partial" {
             register_project_root(registry, &root.join("registered-project")).await;
@@ -502,9 +501,9 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let (_, work) = run_to_completion(&ingestor, database, &store).await;
         ingestor.cancel();
         let records = counts.records.lock().unwrap().clone();
-        let passes = counts.passes.lock().unwrap().clone();
+        let provider_passes = counts.passes.lock().unwrap().clone();
         eprintln!(
-            "mixed phase={phase} elapsed_ms={} passes={passes:?} records={records:?} writer={work:?}",
+            "mixed phase={phase} cpus={width} elapsed_ms={} provider_passes={provider_passes:?} records={records:?} writer={work:?}",
             started.elapsed().as_millis()
         );
         assert_eq!(work.rolled_back, 0);
@@ -512,7 +511,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let appended = matches!(phase.as_str(), "append" | "restart_after_append");
         let expected = expected_records(appended);
         for provider in PROVIDERS {
-            assert!(passes.get(provider).copied().unwrap_or(0) > 0);
+            assert!(provider_passes.get(provider).copied().unwrap_or(0) > 0);
             let captured = records.get(provider).copied().unwrap_or(0);
             let new_records = expected[provider] - prior_counts[provider];
             if phase == "append" && provider == "opencode" {
