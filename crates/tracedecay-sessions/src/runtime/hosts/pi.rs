@@ -112,6 +112,12 @@ pub struct PiCaptureOutcome {
     pub discovery_failures: u64,
 }
 
+#[derive(Debug)]
+pub(crate) struct PiCaptureFailure {
+    pub(crate) error: TranscriptIngestError,
+    pub(crate) bytes_charged: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PiDiscoveryFailureKind {
     DirectoryUnavailable,
@@ -553,6 +559,7 @@ pub async fn capture_pi_observations(
         &mut SourceSweep::new(PROVIDER, None),
     )
     .await
+    .map_err(|failure| failure.error)
 }
 
 /// Sweep every in-scope Pi session through the durable discovery queue.
@@ -564,8 +571,9 @@ pub(crate) async fn capture_pi_sweep(
     max_new_bytes: Option<u64>,
     cancellation: &ObservationCancellation,
     sweep: &mut SourceSweep,
-) -> TranscriptIngestResult<PiCaptureOutcome> {
-    tracing::Instrument::instrument(
+) -> Result<PiCaptureOutcome, PiCaptureFailure> {
+    let mut bytes_charged = 0;
+    let result = tracing::Instrument::instrument(
         async {
             let stored_frontier = facade
                 .get_parse_offset(&scope, PI_DISCOVERY_FRONTIER_KEY)
@@ -584,6 +592,9 @@ pub(crate) async fn capture_pi_sweep(
                         .ok_or_else(invalid_frame)?,
                 )
             };
+            // Once discovery starts, a failed sweep no longer proves that
+            // its reserved source bytes went unread.
+            bytes_charged = max_new_bytes.unwrap_or(u64::MAX);
             let scan_budget = HostScanBudget::new(
                 MAX_DISCOVERY_INPUT_BYTES,
                 MAX_DISCOVERY_UNITS,
@@ -745,7 +756,11 @@ pub(crate) async fn capture_pi_sweep(
         },
         tracing::trace_span!("sessions.hosts.pi.capture"),
     )
-    .await
+    .await;
+    result.map_err(|error| PiCaptureFailure {
+        error,
+        bytes_charged,
+    })
 }
 
 /// Land one named session, the one a Pi lifecycle event reports, without

@@ -41,7 +41,7 @@ pub enum WorkflowIndexError {
     Db(String),
     /// Caller-supplied argument was invalid (empty run id, …).
     InvalidArgument(String),
-    /// A required higher-level read authority was not supplied.
+    /// A required workflow reader or writer was unavailable.
     AuthorityUnavailable {
         authority: &'static str,
     },
@@ -184,22 +184,20 @@ async fn tables_present(conn: &impl QueryExecutor) -> Result<bool, WorkflowIndex
 /// [`crate::runtime::workflow_ingest`].
 pub const INGEST_WATERMARK_KEY: &str = "ingest_watermark_mtime";
 
-/// Reads the ingest watermark (max processed run-file mtime, unix seconds), or
-/// `0` when unset / the schema predates this table. Never errors: a store
-/// without the meta table reports no watermark, forcing a full sweep.
-pub async fn read_ingest_watermark(conn: &impl QueryExecutor, key: &str) -> i64 {
-    let Ok(mut rows) = conn
+/// Reads the ingest watermark in Unix seconds. An absent key is `0`.
+pub async fn read_ingest_watermark(
+    conn: &impl QueryExecutor,
+    key: &str,
+) -> Result<i64, WorkflowIndexError> {
+    let mut rows = conn
         .query(
             "SELECT value FROM workflow_index_meta WHERE key = ?1",
             params![key],
         )
-        .await
-    else {
-        return 0;
-    };
-    match rows.next().await {
-        Ok(Some(row)) => row.get::<i64>(0).unwrap_or(0),
-        _ => 0,
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(row.get::<i64>(0)?),
+        None => Ok(0),
     }
 }
 

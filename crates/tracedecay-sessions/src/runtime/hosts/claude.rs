@@ -192,8 +192,6 @@ impl ClaudeSource {
                 .map(|scope| scope.registered_roots.as_slice()),
             &self.project_matchers,
         );
-        // One decision per directory in this scan. The next scan must see
-        // changes to nested repositories, worktrees and project enrollment.
         let mut decisions = HashMap::new();
         let mut keep = Vec::with_capacity(scan.frames.len());
         for frame in &scan.frames {
@@ -208,7 +206,6 @@ impl ClaudeSource {
             });
         }
 
-        // Commit the partition only when every directory has a known owner.
         let mut excluded = Vec::new();
         let mut keep = keep.into_iter();
         scan.frames.retain(|frame| {
