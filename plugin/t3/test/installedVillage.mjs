@@ -484,7 +484,22 @@ async function withProjectPage(t, run) {
 villageTest('the installed project page restores the resident and zoom when the source owner moves', async t => {
   await withProjectPage(t, async ({ page, host, activate, button, origin, moveOwner }) => {
     const lead = page.locator('.td-town-label').filter({ hasText: 'Lead' });
-    await activate(lead);
+    const map = page.locator('.td-town canvas[data-view="map"][data-span]');
+    // Selecting a resident also narrows the view. Wait for that frame before measuring the zoom.
+    const moveCloser = async control => {
+      const initial = Number(await map.getAttribute('data-span'));
+      assert.ok(initial > 0);
+      await activate(control);
+      await page.waitForFunction(before => {
+        const span = Number(document.querySelector('.td-town canvas[data-view="map"]')?.dataset.span);
+        return span > 0 && span < before;
+      }, initial);
+      const span = await map.getAttribute('data-span');
+      assert.ok(Number(span) > 0 && Number(span) < initial);
+      return span;
+    };
+    await lead.waitFor();
+    await moveCloser(lead);
     const inspect = button('Inspect current file');
     await inspect.waitFor();
     await styleSourceDialog(page);
@@ -496,17 +511,7 @@ villageTest('the installed project page restores the resident and zoom when the 
     assert.equal(page.url(), origin);
     assert.equal(await page.getByRole('dialog').count(), 0);
     await rename(moved, file);
-    // The camera can keep its subject centered while the visible span changes.
-    const map = page.locator('.td-town canvas[data-view="map"][data-span]');
-    const initial = Number(await map.getAttribute('data-span'));
-    assert.ok(initial > 0);
-    await activate(button('Zoom in'));
-    await page.waitForFunction(before => {
-      const span = Number(document.querySelector('.td-town canvas[data-view="map"]')?.dataset.span);
-      return span > 0 && span < before;
-    }, initial);
-    const span = await map.getAttribute('data-span');
-    assert.ok(Number(span) > 0 && Number(span) < initial);
+    const span = await moveCloser(button('Zoom in'));
     const zoomed = async () => {
       await map.and(page.locator(`[data-span="${span}"]`)).waitFor();
       assert.equal(await lead.getAttribute('aria-pressed'), 'true');
