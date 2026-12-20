@@ -25,7 +25,8 @@ export function coastalPaint(seed: number, wake: () => void) {
   }
 
   let ready = !worker;
-  const blank = () => new T.CanvasTexture(document.createElement('canvas'));
+  type PaintCanvas = HTMLCanvasElement | OffscreenCanvas;
+  const blank = () => new T.CanvasTexture<PaintCanvas>(document.createElement('canvas'));
   const sky = worker ? blank() : paintSky();
   const pavers = worker ? blank() : paintPaving(seed);
   sky.mapping = T.EquirectangularReflectionMapping;
@@ -41,7 +42,7 @@ export function coastalPaint(seed: number, wake: () => void) {
     worker.terminate();
     worker = undefined;
   }
-  function complete(skyImage: HTMLCanvasElement, pavingImage: HTMLCanvasElement) {
+  function complete(skyImage: PaintCanvas, pavingImage: PaintCanvas) {
     sky.image = skyImage;
     pavers.image = pavingImage;
     sky.needsUpdate = pavers.needsUpdate = true;

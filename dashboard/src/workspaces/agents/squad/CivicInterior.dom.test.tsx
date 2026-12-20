@@ -6,6 +6,7 @@ import type { MapQuery, RepositoryEntry, RepositorySurvey, Squad } from './model
 import type { CivicView } from './village/civicInterior.ts';
 import { districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
+import './village/CoastalWalk.tsx';
 
 vi.mock('./village/world.ts', () => ({
   mountWorld: () => ({
