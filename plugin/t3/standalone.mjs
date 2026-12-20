@@ -35,7 +35,6 @@ import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
 import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
-import { Survey, surveyInput } from './src/core/survey.ts';
 
 class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
   reason: Schema.Literals(['unavailable', 'invalid-input', 'invalid-record', 'incompatible', 'conflict', 'denied', 'stale']),
@@ -69,8 +68,8 @@ const beginDecisionWrite = db => historyOperation(() => db.exec('BEGIN IMMEDIATE
 
 const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
 const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, strict);
-const decodeSurveyInput = Schema.decodeUnknownEffect(surveyInput, strict);
-const decodeSurvey = Schema.decodeUnknownEffect(Survey);
+const decodeSurveyInput = Schema.decodeUnknownEffect(clientMethods.survey.input, strict);
+const decodeSurvey = Schema.decodeUnknownEffect(clientMethods.survey.result, strict);
 const readAnalysis = query => input => query(input).pipe(
   Effect.flatMap(Schema.decodeUnknownEffect(Analysis)),
   Effect.orElseSucceed(() => ({ state: 'unavailable' })),
@@ -147,9 +146,18 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     }),
     survey: input => Effect.gen(function* () {
       const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
-      const value = yield* query({ survey: { ...survey, environmentId: 'standalone' } })
-        .pipe(Effect.mapError(() => unanswered(survey)));
-      return yield* decodeSurvey(value).pipe(Effect.mapError(() => unanswered(survey)));
+      const { continuation, ...request } = survey;
+      const refused = reason => new StandaloneError({ reason, diagnostic: {
+        checkoutPath: workspaceRoot, query: survey,
+        recovery: 'Restart the survey at offset 0 without a continuation. Copy next from the new page to continue.',
+      } });
+      if ((request.offset > 0) !== (continuation !== undefined)) return yield* refused('invalid-input');
+      const unverified = () => request.offset > 0 ? refused('unavailable') : unanswered(survey);
+      const value = yield* query({ survey: {
+        ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
+      } }).pipe(Effect.mapError(unverified));
+      if (value?.state === 'stale') return yield* refused('stale');
+      return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
     }),
   };
 });
@@ -510,10 +518,12 @@ async function main() {
   if (operation.name === 'dashboard') {
     const serve = Effect.gen(function* () {
       const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
-      const client = yield* openClient({ root, ...(history !== undefined && { history }), deadlineMs: budget }, session);
+      const { source, projectCode, fileImpact, remember } = yield* openClient(
+        { root, ...(history !== undefined && { history }), deadlineMs: budget }, session,
+      );
       const dashboard = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () => startDashboard(client, history !== undefined),
+          try: () => startDashboard({ source, projectCode, fileImpact, remember }, history !== undefined),
           catch: error => error instanceof DashboardPackageError ? new StandaloneError({ reason: error.reason }) : unavailable(),
         }),
         server => Effect.promise(() => server.close()),

@@ -21,11 +21,12 @@ import { capture, digest, extensions, headOf, logicalPath, placeSuffix, readHead
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
-import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, Survey,
+import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
+const staleSurvey = Object.freeze({ state: 'stale' });
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected', 'dead-code']);
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 function validates(schema) {
@@ -40,6 +41,7 @@ const validProjectCodeResult = validates(ProjectCodeQueryResult);
 const validGraph = validates(RepositoryGraph);
 const validPlaces = validates(Places);
 const validSurvey = validates(Survey);
+const validStandaloneSurvey = validates(StandaloneSurvey);
 const validSearchHit = Schema.is(PlaceSearchHit);
 
 function directoryIdentity(path) {
@@ -206,7 +208,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     const entries = files.slice(offset, offset + 12).map(path => ({
       path, folder: false, files: 1, changed: Number(changed.has(path)), extension: extname(path).toLowerCase().slice(0, 16),
     }));
-    return { partial, count: files.length, total: files.length, largest: [], entries };
+    return { partial, count: files.length, total: files.length, largest: [], entries, offset, orderedFiles: files };
   }
   const ordered = [...children.values()].sort(
     (a, b) =>
@@ -229,7 +231,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     .sort((a, b) => b.files - a.files).slice(0, 6)
     .map(child => ({ ...entry(child), ordinal: ordered.indexOf(child) })) : [];
   return {
-    partial, count, total: ordered.length, largest, directoryRevision: directoryRevision(ordered, parcels),
+    partial, count, total: ordered.length, largest, offset, directoryRevision: directoryRevision(ordered, parcels),
     entries: ordered.slice(offset, offset + 12).map(entry),
   };
 }
@@ -237,8 +239,8 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 const survey = Effect.fn('TraceDecay.survey')(function* (
-  { root, checkoutPath, registeredRoot, workspaceRoot, land },
-  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate },
+  { root, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, land },
+  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone },
 ) {
   search = search.trim().toLowerCase();
   if (!branches && directory) {
@@ -252,17 +254,19 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const checkoutId = id(checkoutPath);
   const noMatch = Effect.catchIf(error => error.code === 1, () => Effect.succeed(null));
   const branchOf = run('symbolic-ref', '--quiet', '--short', 'HEAD').pipe(Effect.map(s => s.trim()), noMatch);
+  const refsOf = run(
+    'for-each-ref',
+    '--format=%(refname)%00%(committerdate:unix)%00%(symref)' + (standalone && branches ? '%00%(objectname)' : ''),
+    'refs/heads',
+    'refs/remotes/origin/HEAD',
+  );
+  const treesOf = run('worktree', 'list', '--porcelain', '-z');
+  const listPaths = Effect.all([
+    run('ls-files', '--cached', '--others', '--exclude-standard', '-z'),
+    run('ls-files', '--deleted', '-z'),
+  ], { concurrency: sample.concurrency });
   const [head, branch, refs, trees, shallow] = yield* Effect.all([
-    readHead(root),
-    branchOf,
-    run(
-      'for-each-ref',
-      '--format=%(refname)%00%(committerdate:unix)%00%(symref)',
-      'refs/heads',
-      'refs/remotes/origin/HEAD',
-    ),
-    run('worktree', 'list', '--porcelain', '-z'),
-    run('rev-parse', '--is-shallow-repository'),
+    readHead(root), branchOf, refsOf, treesOf, run('rev-parse', '--is-shallow-repository'),
   ], { concurrency: sample.concurrency });
   let partial = false;
   let base = null;
@@ -347,6 +351,10 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     ...delta.get(row.name),
   }));
   let entries = [], largest = [], revision;
+  let pageOffset = offset;
+  let inventory = [refs, trees];
+  let ordering;
+  if (standalone && branches) ordering = visible.map(row => [row.name, row.checkoutId]);
   const changes = [];
   let total = visible.length;
   let count = 0;
@@ -360,9 +368,8 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       '-l200',
       '-z',
     ];
-    const [listed, deleted, working, committed] = yield* Effect.all([
-      run('ls-files', '--cached', '--others', '--exclude-standard', '-z'),
-      run('ls-files', '--deleted', '-z'),
+    const [[listed, deleted], working, committed] = yield* Effect.all([
+      listPaths,
       head ? run(...diff, head, '--') : Effect.succeed(''),
       head
         ? run(
@@ -409,7 +416,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, land.parcels);
     if (!page) return unavailable;
     partial ||= page.partial;
-    ({ count, total, largest, entries, directoryRevision: revision } = page);
+    ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision } = page);
+    inventory = [listed, deleted];
+    ordering = revision ?? page.orderedFiles;
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
@@ -421,7 +430,20 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
     }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
   }
-  if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return unavailable;
+  let next;
+  if (standalone) {
+    const current = yield* (branches ? Effect.all([refsOf, treesOf], { concurrency: sample.concurrency }) : listPaths);
+    if (inventory.some((snapshot, index) => snapshot !== current[index])) return staleSurvey;
+    // A replacement checkout can have the same path, HEAD and visible entries.
+    const generation = digest(JSON.stringify([
+      'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
+    ]));
+    const continuationAt = position => digest(JSON.stringify([generation, position]));
+    if (offset > 0 && standalone.continuation !== continuationAt(offset)) return staleSurvey;
+    const nextOffset = pageOffset + (branches ? tips.length : entries.length);
+    next = nextOffset < total ? { offset: nextOffset, continuation: continuationAt(nextOffset) } : null;
+  }
+  if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return standalone ? staleSurvey : unavailable;
   const result = {
     checkoutId,
     branch,
@@ -432,6 +454,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     count,
     total,
     ...(revision !== undefined && { directoryRevision: revision }),
+    ...(next !== undefined && { next }),
     changes,
     partial,
     observedAt: yield* Clock.currentTimeMillis,
@@ -677,6 +700,7 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
       if (graph) return validGraph(result) ? result : absent();
       if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
       if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : unavailable;
+      if (input?.survey?.standalone) return result === staleSurvey || validStandaloneSurvey(result) ? result : unavailable;
       if (input?.survey !== undefined) return validSurvey(result) ? result : unavailable;
       return result;
     } catch (error) {
@@ -761,8 +785,9 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
 
   async function readCheckout(checkout, checkoutPath, input, confirmSample, registeredRoot, signal) {
     if (input.survey) {
-      return Effect.runPromise(survey({ root: checkout.root, checkoutPath, registeredRoot, workspaceRoot, land },
-        input.survey), { signal });
+      return Effect.runPromise(survey({
+        root: checkout.root, physicalCheckoutId: checkout.checkoutId, checkoutPath, registeredRoot, workspaceRoot, land,
+      }, input.survey), { signal });
     }
     const code = input.projectCode;
     const graph = input.worldGraph;

@@ -3,6 +3,7 @@ import { SourceLookupQuery, SourceLookupResult } from './codeSource.ts';
 import { deadlineMs } from './deadline.ts';
 import { ImpactQuery, ImpactResult, RememberInput } from './impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from './projectCode.ts';
+import { StandaloneSurvey, standaloneSurveyInput } from './survey.ts';
 
 export const ClientOptions = Schema.Struct({
   root: Schema.NonEmptyString,
@@ -13,6 +14,7 @@ export const ClientOptions = Schema.Struct({
 export const clientMethods = {
   source: { input: SourceLookupQuery, result: SourceLookupResult },
   projectCode: { input: ProjectCodeQuery, result: ProjectCodeQueryResult },
+  survey: { input: standaloneSurveyInput, result: StandaloneSurvey },
   fileImpact: { input: ImpactQuery, result: ImpactResult },
   remember: { input: RememberInput, result: ImpactResult },
 } as const;

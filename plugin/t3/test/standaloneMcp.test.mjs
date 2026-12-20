@@ -60,6 +60,37 @@ const notification = method => ({ jsonrpc: '2.0', method });
 const call = (id, name, args) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
 const payload = frame => JSON.parse(frame.result.content[0].text);
 
+test('MCP returns the next survey page or a typed refusal after a working tree change', { timeout: 60_000 }, async t => {
+  const { root, env } = await scratch(t);
+  for (let i = 10; i < 24; i++) await writeFile(join(root, 'src', `page-${i}.ts`), '');
+  const mcp = serve(t, root, env);
+  mcp.send(initialize, notification('notifications/initialized'));
+  const request = { directory: 'src', offset: 0, branches: false, search: 'page-' };
+  const survey = async (id, input) => {
+    mcp.send(call(id, 'tracedecay_survey', input));
+    return (await mcp.reply(id)).result;
+  };
+  const first = await survey(2, request);
+  assert.equal(first.isError, false);
+  assert.equal(first.structuredContent.next.offset, 12);
+  const input = { ...request, ...first.structuredContent.next };
+  const second = await survey(3, input);
+  assert.equal(second.isError, false);
+  assert.deepEqual(second.structuredContent.entries.map(row => row.path), ['src/page-22.ts', 'src/page-23.ts']);
+  const missing = await survey(4, { ...request, offset: 12 });
+  assert.equal(missing.isError, true);
+  assert.equal(missing.structuredContent.reason, 'invalid-input');
+
+  await writeFile(join(root, 'src', 'page-00.ts'), '');
+  const refused = await survey(5, input);
+  assert.equal(refused.isError, true);
+  assert.equal(refused.structuredContent.reason, 'stale');
+  assert.match(refused.structuredContent.recovery, /offset 0/);
+  assert.equal(refused.structuredContent.entries, undefined);
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.exited, [0, null]);
+});
+
 test('MCP history is opt-in and rechecks citations after redaction and checkout replacement', async t => {
   const { root, directory, env } = await scratch(t);
   const history = join(directory, 'history.sqlite');

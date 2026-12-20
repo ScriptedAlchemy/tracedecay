@@ -4,7 +4,7 @@ import { describeOperations, operations, options, usageText } from '../src/core/
 import { deadlineMs } from '../src/core/deadline.ts';
 import { ImpactQuery } from '../src/core/impact.ts';
 import { ProjectCodeQuery } from '../src/core/projectCode.ts';
-import { surveyInput } from '../src/core/survey.ts';
+import { standaloneSurveyInput } from '../src/core/survey.ts';
 import { decisionRequest } from '../src/standaloneDecisions.ts';
 import { standaloneHistoryRequest } from '../src/standaloneHistory.ts';
 import { AutomationRequest } from '../src/automation/control.ts';
@@ -22,7 +22,7 @@ test('the registry names every standalone operation once with its input', () => 
   assert.equal(byName['file-impact'].inputFrom, 'positional');
   assert.equal(byName['file-impact'].input, ImpactQuery);
   assert.equal(byName['project-code'].input, ProjectCodeQuery);
-  assert.equal(byName.survey.input, surveyInput);
+  assert.equal(byName.survey.input, standaloneSurveyInput);
   assert.notEqual(byName.source.input, null);
   assert.equal(byName.conversation.inputFrom, 'stdin');
   assert.equal(byName.conversation.input, standaloneHistoryRequest);

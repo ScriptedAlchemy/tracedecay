@@ -11,10 +11,10 @@ import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
-import { Survey } from '../src/core/survey.ts';
+import { StandaloneSurvey } from '../src/core/survey.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { openStandaloneQuerySession } from '../src/core/standaloneQuerySession.ts';
-import { openStandaloneQueries } from '../standalone.mjs';
+import { createClient, openStandaloneQueries } from '../standalone.mjs';
 import { checkoutAddon } from './engineResources.mjs';
 
 const cli = resolve(import.meta.dirname, '../standalone.mjs');
@@ -24,7 +24,7 @@ const callers = { operation: 'callers', symbol };
 const street = { directory: 'src', offset: 0, branches: false, filesOnly: true };
 const decodeQuery = Schema.decodeUnknownSync(ProjectCodeQuery);
 const decodeCode = Schema.decodeUnknownSync(ProjectCodeQueryResult);
-const decodeSurvey = Schema.decodeUnknownSync(Survey);
+const decodeSurvey = Schema.decodeUnknownSync(StandaloneSurvey);
 const invalid = { _tag: 'FeatureProjectStorageError', reason: 'invalid-input' };
 const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
 
@@ -60,6 +60,85 @@ async function fixture(t) {
   return { root, linked, home, scratch, caller, git, run, read };
 }
 
+test('standalone survey continuations reject changed listings and mismatched scope at the same HEAD', async t => {
+  const { root, linked, git, read, run } = await fixture(t);
+  const paths = Array.from({ length: 15 }, (_, index) => `src/entry-${index + 10}.ts`);
+  const branches = paths.map(path => path.split('/')[1].slice(0, -3));
+  await Promise.all(paths.map(path => writeFile(join(root, path), '')));
+  git('-C', root, 'add', '.');
+  git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'seed');
+  git('-C', linked, 'reset', '--hard', 'main');
+  for (const branch of branches) git('-C', root, 'branch', branch);
+  const longFolder = join(root, 'src', 'x'.repeat(190));
+  await mkdir(longFolder);
+  await writeFile(join(longFolder, 'x'.repeat(190)), '');
+
+  const sdk = await createClient({ root });
+  const other = await createClient({ root: linked });
+  const base = { directory: 'src', offset: 0, branches: false };
+  const modes = [
+    { query: base, select: page => page.entries.map(row => row.path), expected: ['src/nested', ...paths, 'src/use.ts'] },
+    { query: { ...base, filesOnly: true }, select: page => page.entries.map(row => row.path),
+      expected: [...paths, 'src/use.ts', symbol.filePath] },
+    { query: { ...base, search: 'entry-' }, select: page => page.entries.map(row => row.path), expected: paths },
+    { query: { ...base, branches: true, search: 'entry-' }, select: page => page.tips.map(row => row.name), expected: branches },
+  ];
+  const stale = { _tag: 'FeatureProjectStorageError', reason: 'stale' };
+  const pending = [];
+  for (const { query, select, expected } of modes) {
+    const first = await sdk.survey(query);
+    assert.ok(first.next);
+    assert.equal(first.next.offset, 12);
+    const continuation = { ...query, ...first.next };
+    const second = await sdk.survey(continuation);
+    assert.deepEqual([...select(first), ...select(second)], expected);
+    assert.equal(second.next, null);
+    if (query === base || query.filesOnly) {
+      assert.equal(first.partial, true);
+      assert.equal(second.partial, true);
+    }
+    assert.deepEqual(withoutTime(read(root, '--survey', continuation)), withoutTime(second));
+    await assert.rejects(sdk.survey({ ...continuation, offset: 13 }), stale);
+    await assert.rejects(sdk.survey({ ...query, offset: 12 }), invalid);
+    await assert.rejects(sdk.survey({ ...continuation, directory: '' }), stale);
+    await assert.rejects(other.survey(continuation), stale);
+    pending.push({ first, continuation, query });
+  }
+  await assert.rejects(sdk.survey({ ...pending[0].continuation, filesOnly: true }), stale);
+  await assert.rejects(sdk.survey({ ...pending[2].continuation, search: 'entry-1' }), stale);
+
+  const located = await sdk.survey({ ...base, locate: 'src/entry-15.ts' });
+  const ordinary = pending[0];
+  assert.deepEqual(located.next, ordinary.first.next);
+  await rename(join(root, paths[0]), join(root, 'src/entry-00.ts'));
+  git('-C', root, 'branch', '-m', 'entry-10', 'entry-00');
+
+  for (const { first, continuation, query } of pending) {
+    await assert.rejects(sdk.survey(continuation), error => {
+      assert.equal(error.reason, 'stale');
+      assert.match(error.diagnostic.recovery, /offset 0/);
+      return true;
+    });
+    const restart = await sdk.survey(query);
+    assert.equal(restart.head, first.head);
+    assert.notDeepEqual(restart.next, first.next);
+  }
+  const cli = run(root, '--survey', JSON.stringify(ordinary.continuation));
+  assert.ifError(cli.error);
+  assert.equal(cli.status, 1, cli.stderr);
+  const refusal = JSON.parse(cli.stdout);
+  assert.equal(refusal.state, 'stale');
+  assert.match(refusal.diagnostic.recovery, /offset 0/);
+  assert.equal(refusal.entries, undefined);
+
+  await rename(join(root, 'src'), join(root, 'moved'));
+  await assert.rejects(sdk.survey(ordinary.continuation), error => {
+    assert.equal(error.reason, 'unavailable');
+    assert.match(error.diagnostic.recovery, /offset 0/);
+    return true;
+  });
+});
+
 function withoutTime(value) {
   const result = structuredClone(value);
   delete result.observedAt;
@@ -76,7 +155,9 @@ test('standalone CLI and scoped service return native symbol, caller, and reposi
   const native = createReader({ workspaceRoot: root, projectId: checkoutId }, checkoutAddon());
   t.after(() => native.close());
   const code = request => native.query(null, { projectCode: decodeQuery(request) }).then(decodeCode);
-  const survey = () => native.query(null, { survey: { ...street, environmentId: 'standalone' } }).then(decodeSurvey);
+  const survey = () => native.query(null, {
+    survey: { ...street, environmentId: 'standalone', standalone: { continuation: null } },
+  }).then(decodeSurvey);
 
   const mainFiles = await readdir(root);
   const linkedFiles = await readdir(linked);
