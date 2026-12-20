@@ -7,6 +7,31 @@ import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 const maxRecords = 64;
 
+// Admission needs the ledger head and the oldest unresolved charge in the same
+// snapshot as the cadence evidence. The operator's history page may omit either.
+const admissionRecordsSql = `WITH changes(sequence) AS (
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task
+    AND json_extract(record,'$.status')='succeeded' AND json_extract(record,'$.trigger')='scheduler'
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task
+    AND json_extract(record,'$.status')='failed' AND json_extract(record,'$.backend') IS $backend
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task AND json_extract(record,'$.status')='indeterminate'
+)
+SELECT record FROM automation_runs WHERE sequence IN (
+  SELECT sequence FROM changes
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task
+  UNION ALL
+  SELECT min(sequence) FROM automation_runs WHERE taskKey=$task
+    AND json_extract(record,'$.status')='indeterminate' AND json_extract(record,'$.acknowledgedAtMs') IS NULL
+  UNION ALL
+  SELECT min(sequence) FROM automation_runs WHERE taskKey=$task AND json_extract(record,'$.status')='succeeded'
+    AND sequence > (SELECT max(sequence) FROM changes)
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task AND json_extract(record,'$.status')='succeeded'
+) ORDER BY sequence DESC`;
+
 export type Reservation =
   | { readonly kind: 'reserved'; readonly record: RunRecord }
   /** The run id already exists: the occurrence was admitted before and must not run again. */
@@ -26,6 +51,7 @@ export interface RunLedgerShape {
   readonly settle: (runId: string, outcome: RunOutcome, nowMs: number) => Effect.Effect<RunRecord, AutomationError>;
   /** Newest first, at most 64. */
   readonly records: (taskKey: string, limit?: number) => Effect.Effect<readonly RunRecord[], AutomationError>;
+  readonly admissionRecords: (taskKey: string, backend: string | null) => Effect.Effect<readonly RunRecord[], AutomationError>;
   readonly read: (runId: string) => Effect.Effect<RunRecord | null, AutomationError>;
   /** Reservations without a terminal outcome, oldest first. */
   readonly inFlight: () => Effect.Effect<readonly RunRecord[], AutomationError>;
@@ -107,6 +133,8 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
     records: (taskKey, limit = maxRecords) => sql(() => db.prepare(
       'SELECT record FROM automation_runs WHERE taskKey=? ORDER BY sequence DESC LIMIT ?',
     ).all(taskKey, Math.max(1, Math.min(limit, maxRecords)))).pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),
+    admissionRecords: (taskKey, backend) => sql(() => db.prepare(admissionRecordsSql).all({ $task: taskKey, $backend: backend }))
+      .pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),
     read: readOne,
     inFlight: () => sql(() => db.prepare('SELECT record FROM automation_runs WHERE inFlight=1 ORDER BY sequence').all())
       .pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),

@@ -48,7 +48,7 @@ export const retryFileJob = Effect.fn('TraceDecay.retryFileJob')(function* <A, E
   const config = yield* AutomationConfig;
   const job = yield* config.job(jobId);
   const settings = yield* config.settings;
-  const records = yield* ledger.records(jobTaskKey(jobId));
+  const records = yield* ledger.admissionRecords(jobTaskKey(jobId), settings.backend);
   const decision = authorize({
     kind: 'job', job, records, expectedRunId, acknowledgeUncertainBilling, settings,
   });

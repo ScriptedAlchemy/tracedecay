@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { deliveryReceipt } from '../src/automation/receipt.ts';
@@ -76,6 +77,35 @@ test('the run ledger admits one in-flight run per task across connections and se
     assert.equal((yield* Effect.flip(first.acknowledge('run-2', 6_000))).reason, 'stale');
     assert.deepEqual((yield* second.records(input.taskKey)).map(record => record.runId), ['run-2', 'run-1']);
   }));
+});
+
+test('a ledger without scheduling indexes opens read-only and retains the same evidence on first write', async t => {
+  const file = scratch(t);
+  const taskKey = 'user_job:nightly';
+  const original = await run(Effect.gen(function* () {
+    const ledger = yield* makeRunLedger(file);
+    yield* ledger.reserve({ taskKey, runId: 'lost', trigger: 'scheduler', backend: 'codex', paid: true, nowMs: 1 });
+    return yield* ledger.settle('lost', {
+      status: 'indeterminate', billing: 'uncertain', failure: { code: 'interrupted', retryable: false }, receipt: null,
+    }, 2);
+  }));
+  const db = new DatabaseSync(file);
+  db.exec(`DROP INDEX automation_runs_status; DROP INDEX automation_runs_scheduled;
+    DROP INDEX automation_runs_failed; DROP INDEX automation_runs_unacknowledged`);
+  db.close();
+  const before = readFileSync(file);
+  const read = () => run(Effect.gen(function* () {
+    const ledger = yield* makeRunLedger(file, true);
+    return yield* ledger.admissionRecords(taskKey, 'codex');
+  }));
+  assert.deepEqual(await read(), [original]);
+  assert.deepEqual(readFileSync(file), before);
+  await run(Effect.gen(function* () {
+    const ledger = yield* makeRunLedger(file);
+    assert.deepEqual(yield* ledger.admissionRecords(taskKey, 'codex'), [original]);
+    yield* ledger.acknowledge('lost', 3);
+  }));
+  assert.deepEqual(await read(), [{ ...original, acknowledgedAtMs: 3 }]);
 });
 
 test('the summary queue claims due work, honors coverage and never reclaims uncertain attempts', async t => {

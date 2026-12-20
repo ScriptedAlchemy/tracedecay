@@ -40,6 +40,20 @@ test('interval, cooldown and clock skew are measured from the last scheduled com
   assert.equal(reason(decideJob(settings, job, [record({ status: 'skipped', completedAtMs: 9e9 })], 1)), 'run');
 });
 
+test('the first successful recovery starts a fresh interval even after an earlier scheduled success', () => {
+  const minute = { ...job, schedule: { kind: 'interval', everyMs: 60_000 } };
+  const previous = record({ completedAtMs: 1_000 });
+  const recovered = record({ trigger: 'explicit', completedAtMs: 63_000 });
+  const manual = record({ trigger: 'explicit', completedAtMs: 90_000 });
+  for (const trigger of ['explicit', 'scheduler']) {
+    const failed = record({ trigger, completedAtMs: 62_000, status: 'failed', failure: { code: 'write-failed', retryable: false } });
+    const history = [recovered, failed, previous];
+    assert.equal(reason(decideJob(settings, minute, history, 63_001)), 'interval');
+    assert.equal(reason(decideJob(settings, minute, [manual, ...history], 122_999)), 'interval');
+    assert.equal(reason(decideJob(settings, minute, [manual, ...history], 123_000)), 'run');
+  }
+});
+
 test('in-flight and unacknowledged indeterminate runs block automatic retries', () => {
   assert.equal(reason(decideJob(settings, job, [record({ status: 'reserved', completedAtMs: null })], 9e9)), 'in-flight');
   const unknown = record({ status: 'indeterminate', billing: 'uncertain', trigger: 'explicit', failure: { code: 'interrupted', retryable: false } });

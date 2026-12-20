@@ -34,7 +34,7 @@ export const schedulerTick = Effect.fn('TraceDecay.automationTick')(function* <R
   for (const job of yield* input.jobs) {
     const outcome = yield* Effect.gen(function* () {
       const taskKey = jobTaskKey(job.id);
-      const records = yield* ledger.records(taskKey);
+      const records = yield* ledger.admissionRecords(taskKey, settings.backend);
       const decision = decideJob(settings, job, records, input.nowMs);
       if (decision.action === 'skip') return decision.reason;
       if (job.schedule.kind !== 'interval') return 'manual' as const;

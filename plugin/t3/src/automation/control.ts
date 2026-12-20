@@ -107,7 +107,7 @@ export const readAutomation = Effect.fn('TraceDecay.readAutomation')(function* <
     case 'status': {
       const settings = yield* config.settings;
       const nowMs = yield* Clock.currentTimeMillis;
-      const statuses = yield* Effect.forEach(yield* jobs, job => ledger.records(jobTaskKey(job.id)).pipe(
+      const statuses = yield* Effect.forEach(yield* jobs, job => ledger.admissionRecords(jobTaskKey(job.id), settings.backend).pipe(
         Effect.map((records): JobStatus => ({ job, latest: records[0] ?? null, next: decideJob(settings, job, records, nowMs) })),
       ));
       return respond({ operation: 'status', settings, jobs: statuses });
