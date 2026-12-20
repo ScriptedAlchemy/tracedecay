@@ -54,6 +54,24 @@ The former daemon SDK, `@tracedecay/sdk/client`, HTTP and event streams, and
 occurrence-ID methods are retired. The package exports only `createClient` and
 the generated standalone types.
 
+## Reading after a save
+
+After you save a file, rerun the query on the same client.
+
+```ts
+const updated = await client.projectCode({ operation: "impact", symbol, depth: 2 });
+console.log(updated.coverage, updated.sourceDigests, updated.nodes);
+```
+
+Each call queries the saved checkout with a fresh reader. Inspect
+`sourceDigests` for the files the result cites. If a cited file changes during
+the read, the call can reject with `reason: "stale"`. Run the query again once
+the file is stable.
+
+A separate `projectCode({ operation: "freshness" })` call reports
+`index.state: "unindexed"`. To compare saved edits with a retained generation,
+use [the same MCP session or T3 reader](../../plugin/t3/CODEGRAPH.md#comparing-results-after-a-save).
+
 ## Open the local dashboard
 
 Install the matching optional `@tracedecay/dashboard` archive beside the

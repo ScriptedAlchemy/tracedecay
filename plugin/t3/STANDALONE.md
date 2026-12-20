@@ -318,17 +318,22 @@ checkout path, the request and a recovery step.
 Each command accepts one JSON request of up to 65,536 bytes and prints one JSON
 line. Use a checkout-relative path in a code query. In a map request, set
 `directory` to `""` for the root. With `filesOnly: true`, a directory page includes
-files in nested directories. Use `offset` to read the next page. Survey entries
-count changed files. The `changes` list tracks recent renames and deletions.
+files in nested directories. Use `offset` to read the next page. Each request
+lists the checkout again. Adds, deletes, and renames can shift pages at the same
+HEAD. Ordinary directory pages return `directoryRevision` so you can detect a
+change in the directory listing and restart at offset 0. File-only, search, and
+branch pages omit that field. Survey entries count changed files. The `changes`
+list tracks recent renames and deletions.
 
 - `--project-code` operation `impact` walks incoming dependencies of one symbol,
   including imports, to `depth` 1–4 (default 3). Operation `tests` lists tests
   that reach the symbol through static call chains, with three hops by default.
   Operation `affected` groups callers and reaching tests for declarations
   overlapping the supplied line ranges. An import alone or an edge marked
-  `heuristic-candidate` cannot establish test reachability. Check `coverage`
-  and unresolved references before acting on a `dead-code` candidate. A
-  partial graph can miss callers.
+  `heuristic-candidate` cannot establish test reachability.
+- `--project-code` operation `dead-code` returns review hints for one file.
+  Check the coverage and source digests before acting. See
+  [Review unused functions](CODEGRAPH.md#review-unused-functions).
 - Before a project-code answer is printed, every cited file is hashed again. A
   file saved or deleted after indexing withholds the answer as
   `{"state":"stale","changed":[...],"unverified":[...]}`.
@@ -349,10 +354,13 @@ count changed files. The `changes` list tracks recent renames and deletions.
 `--list-operations` prints every operation with its input JSON Schema, and
 `--help` prints usage. See [Errors](#errors) for exit codes.
 
-Each single-command invocation starts a fresh in-memory index. A one-shot
-`freshness` request reports an unindexed checkout. To inspect changes against
-a prior graph query, reuse a reader through the API or use one MCP session.
-The hosted project worker also retains its reader across requests.
+Each single-command invocation opens a fresh reader. A one-shot `freshness`
+request reports `index.state: "unindexed"`. To inspect changes against a prior
+graph query, reuse a reader in an [Effect scope](#read-within-an-effect-scope)
+or use one MCP session. The hosted project worker also retains its reader
+across requests. See
+[Comparing results after a save](CODEGRAPH.md#comparing-results-after-a-save).
+
 Graph coverage describes a bounded sample in both environments. Survey checkout
 IDs are scoped to the environment. Native generation and graph symbol IDs are
 scoped to the physical checkout. Compare graph evidence across environments by
@@ -365,6 +373,7 @@ source path and span.
 | `tracedecay_find_exact_symbol` and `tracedecay_source_body` | `--source`, or the MCP tool `tracedecay_code_source` |
 | `tracedecay_impact` | `--project-code` operation `impact`, or `tracedecay_project_code` |
 | `tracedecay_test_map` | `--project-code` operation `tests`, or `tracedecay_project_code` |
+| `tracedecay_dead_code` | `--project-code` operation `dead-code` with `filePath`, or the same request to `tracedecay_project_code` |
 
 The old names have no aliases.
 

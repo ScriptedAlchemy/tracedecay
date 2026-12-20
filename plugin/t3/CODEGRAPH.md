@@ -6,73 +6,65 @@ establishes a caller or a step on a route to a test.
 
 ## Comparing results after a save
 
-Record the checkout, HEAD and edited bytes independently. Score the first
-ordinary answer separately from an explicit request to check the worktree.
-An ordinary daemon query can serve the last verified generation as `current`
-until an unannounced edit is detected. Git metadata and hook hints can
-invalidate it earlier. The default source check interval is 30 seconds.
+Record the checkout, HEAD, and edited bytes independently. Time the first
+query after the save separately from any explicit freshness check.
 
-For a read that must include a save, use the [daemon freshness
-wait](CALLER-MATRIX.md) or the [TypeScript SDK example](../../sdks/typescript/README.md#reading-after-a-save).
-Count the wait in end-to-end time. A timeout or unavailable result leaves
-the edit unverified. For a retained plugin reader, issue `freshness`, record
-the changed paths and verify the next query's generation and source digests.
-A new standalone CLI process starts unindexed. Compare the returned bytes
-and callers across readers, keeping their coverage and generation IDs separate.
+- **T3 and MCP.** After a graph query and a save, send `{"operation":"freshness"}`
+  to T3's `code-query` for the same repository or to `tracedecay_project_code`
+  in the same MCP session. This compares HEAD and the sampled files with the
+  retained generation. Record `index.changedPaths` and rerun the graph query
+  to read the saved code. If the reader has lost its generation, freshness
+  reports `index.state: "unindexed"`.
+- **Standalone CLI and TypeScript SDK.** Rerun the graph query after saving.
+  Each CLI invocation or SDK method call opens its own reader. A separate
+  `freshness` call reports `index.state: "unindexed"`. See the
+  [standalone commands](STANDALONE.md#code-queries-and-repository-maps) and
+  [TypeScript SDK example](../../sdks/typescript/README.md#reading-after-a-save).
+
+Record the new answer's generation and compare its verified source digests
+with the saved bytes. A timeout or unavailable result leaves the edit
+unverified. When comparing readers, match paths and source spans and record
+each reader's coverage.
 
 ## Review unused functions
 
-The hosted reader adds `{"operation":"dead-code","filePath":"src/check.ts"}`
-to `code-query`. Its `nodes` are review hints for private functions and
-explicitly private Java methods. The reader skips annotated Java methods,
-native methods and implicit serialization hooks. It
-checks up to 200 ASCII identifier names in source order, excludes
-known test and entry points, and withholds candidates with incoming use or
-unresolved matching names. A recognized callback reference is a use. Only
-invocations count as callers.
+Set `CHECKOUT` to the Git worktree root. Run `dead-code` for one
+checkout-relative file.
+
+```sh
+tracedecay "$CHECKOUT" --project-code '{"operation":"dead-code","filePath":"src/check.ts"}'
+```
+
+Use the same request with T3's `code-query`, the standalone MCP tool
+`tracedecay_project_code`, or the SDK's `client.projectCode`. In T3, use
+`code-repositories` to get the optional `repository` ID for a registered
+folder. The optional `limit` is 1–200 and defaults to 50. The response may
+return fewer hints to fit its size limit. Read the hints in `nodes` and check
+`coverage.resultLimitReached` for truncation.
+
+The reader checks up to 200 ASCII identifier names in source order from
+private functions and explicitly private Java methods. It excludes known
+tests, entry points, and declarations with incoming uses or unresolved
+matching names. It skips annotated Java methods, native methods, and
+implicit serialization hooks. A recognized callback reference counts as a use.
+Only invocations count as callers.
 
 An explicit request runs one time-limited literal search over Git-visible
 text, including untracked files outside the graph sample. Only names with a
 single whole-word match survive. Comments and strings can suppress results.
-Reflection, implicit framework entry points and edits outside the sample
-can still cause mistakes. If a scan fails the query is unavailable. If the
+Reflection, implicit framework entry points, and edits outside the sample
+can still cause mistakes. If a scan fails, the query is unavailable. If the
 requested file only parsed in part, coverage explains that all hints were
 withheld. Other files remain queryable. When computing which tests can
 reach each function exceeds the work budget, the reader still excludes
 every possible test root identified by file path or annotation. The
-separate test reachability query remains unavailable in that case. With
-a redaction, only declarations fully within the verified prefix or suffix
+separate test reachability query remains unavailable in that case. For a
+redacted file, only declarations fully within the verified prefix or suffix
 can appear. Inspect coverage and source digests before acting.
 
-The standalone `dead_code` tool defaults to functions and methods across
-the indexed checkout. It excludes symbols from redacted files and skips
-ambiguous C++ function declarations that share a qualified name. Data
-keys and document headings are ineligible. Asking for `const` or `static`
-rejects the whole request, even alongside supported kinds. The reported
-count is the number on the returned page. Run `tracedecay init . --wait`
-after an edit to request a sweep and wait for the current graph. Check the
-freshness of each answer because the checkout can change again. Check the source
-for callbacks, overrides, macro dispatch and top-level calls that may lack
-an edge. Neither interface proves that removing a candidate is safe.
-
-### Framework routes
-
-With `include_public: true`, standalone scans still exclude recognized
-framework exports. React Router framework mode uses the same route module
-contract under Vite and Rsbuild. TraceDecay checks the app's route config
-imports and recognizes `root` and modules under `routes/`. Examples include
-the default component, `loader`, `clientLoader`, `action`, `meta`,
-`ErrorBoundary` and the root's `Layout`. Next.js checks use reserved file
-names under `app/` and the Pages Router convention under `pages/`. They
-cover page defaults, metadata functions, route handler verbs and page data
-functions. Ordinary helpers in the same files remain eligible. The hosted
-reader already limits its suggestions to private declarations.
-
-These checks only affect unused-code suggestions. They create no caller
-edges and never execute route configs. A matching file name can hide an
-unregistered export, including in an unrelated `pages/` directory. Custom
-route paths outside `routes/`, custom extensions and generated configs
-can escape recognition. Verify the route registration before removing code.
+After an edit, rerun `dead-code` for the file. Before removing a candidate,
+check the source for callbacks, overrides, macro dispatch, and top-level calls
+that the graph may have missed.
 
 ## How to read the comparison
 
@@ -84,8 +76,8 @@ explains each difference using the numbered rules below.
 
 ## Evidence rules
 
-1. **Callers.** CodeGraph treats imports as usages. The [file view](src/FileRelationships.tsx)
-   labels every static incoming edge in a caller answer as a caller. The fork's
+1. **Callers.** CodeGraph treats imports as usages. The fork's file view
+   labels every static incoming edge in a caller answer as a caller. Its
    review panel uses the same label for the `affected` caller group. TraceDecay
    follows only `calls` edges for these answers. Imports remain visible in
    `references`, `impact`, and the edges of `affected`.
