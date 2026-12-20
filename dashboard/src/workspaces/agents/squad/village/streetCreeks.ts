@@ -2,6 +2,7 @@ import * as T from 'three';
 import { avenueHeight, avenueOffset, laneSpacing } from './avenue.ts';
 import { group, shape } from './models.ts';
 import { stone } from './springRiver.ts';
+import { river } from './springRoutes.ts';
 import { terraceBend } from './streetDistance.ts';
 import { surface } from './surfaces.ts';
 import { bandSpan, laneZ } from './worldPlan.ts';
@@ -44,30 +45,32 @@ export function creekCut(x: number, z: number) {
   return { cut: across * along, bed: avenueHeight(zc) - bedDepth };
 }
 
-let water: T.MeshStandardMaterial | undefined;
-function creekSurface() {
-  water ??= Object.assign(new T.MeshStandardMaterial({
-    color: '#4f9fb0', roughness: .18, metalness: .05, transparent: true, opacity: .86,
+const waters: T.MeshStandardMaterial[] = [];
+export function water(opaque = false) {
+  return waters[+opaque] ??= Object.assign(new T.MeshStandardMaterial({
+    color: '#4f9fb0', roughness: .18, metalness: .05, transparent: !opaque, opacity: opaque ? 1 : .86,
   }), { userData: { shared: 'world' } });
-  return water;
 }
 
 // Mesh coordinates are local to the terrain section that starts at `start`.
-export function creek(parent: T.Group, start: number, zc: number, seed: number, west: number) {
+export function creek(parent: T.Group, start: number, zc: number, seed: number, mouth: number,
+  seaward: (x: number) => number) {
   const root = group(parent, 0, 0, zc - start);
   root.name = 'creek';
   const offset = avenueOffset(zc);
   const level = creekWater(zc);
   const east = offset + springX;
-  const length = offset + springBank - west;
-  const center = west + length / 2;
+  const length = offset + springBank - mouth;
+  const center = mouth + length / 2;
   const channel = new T.PlaneGeometry(length, creekHalfWidth * 1.15, Math.ceil(length));
   const points = channel.getAttribute('position');
   for (let i = 0; i < points.count; i++) {
-    const bend = terraceBend(center + points.getX(i), zc - laneSpacing / 2, laneSpacing / 2);
-    points.setY(i, points.getY(i) - bend);
+    const x = center + points.getX(i);
+    points.setY(i, points.getY(i) - terraceBend(x, zc - laneSpacing / 2, laneSpacing / 2));
+    points.setZ(i, (river.water - level) * seaward(x));
   }
-  const sheet = shape(root, channel, creekSurface(), center, level, 0);
+  channel.computeVertexNormals();
+  const sheet = shape(root, channel, water(), center, level, 0);
   sheet.rotation.x = -Math.PI / 2;
   sheet.name = 'creek-water';
   // The spring pool: a ring of stones where the water leaves the ridge.

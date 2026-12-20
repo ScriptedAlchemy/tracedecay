@@ -10,7 +10,7 @@ import { flowerFields, streetEnd, streetOrchard } from './streetOrchard.ts';
 import { type Front, frontLift, streetRoad } from './streetRoad.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
-import { avenueBridge, bridgeHalfSpan, creek, creekCut, creeksBetween, terraceSetback } from './streetCreeks.ts';
+import { avenueBridge, bridgeHalfSpan, creek, creekCut, creeksBetween, terraceSetback, water } from './streetCreeks.ts';
 import { terraceBend } from './streetDistance.ts';
 import { foliage } from './town.ts';
 import { meadowClump } from './vegetation.ts';
@@ -21,6 +21,9 @@ const stepsPerMeter = 2;
 const westEdge = avenue - 0.8, eastEdge = avenue + 1.16;
 const westernColumn = -60;
 const hillsideX = (column: number, z: number) => eastEdge + avenueOffset(z) + column * 2;
+const seaColumn = -56, beachColumn = -46;
+const seaward = (x: number, z: number) =>
+  1 - T.MathUtils.smoothstep(x, hillsideX(seaColumn, z), hillsideX(beachColumn, z));
 const margin = 2.75;
 const foundationEdge = (left: number) => Math.floor(left - margin);
 const lastColumn = -4; // Keep the last fixed column west of the tightest bend.
@@ -92,7 +95,7 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
   avenueRamp(parent, paving, start, end);
   for (const zc of creeksBetween(start, start + span)) {
     if (zc === start + span) continue;
-    creek(parent, start, zc, seed, hillsideX(westernColumn, zc));
+    creek(parent, start, zc, seed, hillsideX(seaColumn, zc), x => seaward(x, zc));
     if (zc <= end) avenueBridge(parent, start, zc, westEdge, eastEdge);
   }
   const meadow = meadowTint(seed);
@@ -197,6 +200,7 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       } else if (col > 0) y = T.MathUtils.lerp(river.water, bank, T.MathUtils.smoothstep(z, mouth, mouth + 6));
       const { cut, bed } = creekCut(x, z);
       if (cut > 0) y = T.MathUtils.lerp(y, Math.min(y, bed), cut);
+      y = T.MathUtils.lerp(y, river.water - 2, seaward(x, z));
       positions.push(x, y, row + bend);
       uv.push(x / 4, row / 4);
       const color = tint(x, z);
@@ -217,6 +221,11 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
   const ground = shape(parent, soil, surface('earth', true), 0, 0, 0);
   ground.name = 'street-hillside';
   ground.layers.enable(walkableLayer);
+  const shoreline = hillsideX(beachColumn, start), horizon = hillsideX(west - 30, start);
+  const sea = shape(parent, new T.PlaneGeometry(shoreline - horizon, span + upstream), water(true),
+    (shoreline + horizon) / 2, river.water, (span - upstream) / 2);
+  sea.rotation.x = -Math.PI / 2;
+  sea.name = 'street-sea';
 
   return function plant() {
     // Plant at mesh vertices so a sloping or terraced field cannot leave roots in midair.
