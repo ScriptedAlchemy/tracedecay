@@ -1,5 +1,7 @@
 import * as Schema from 'effect/Schema';
 import { AutomationRequest } from '../automation/control.ts';
+import { LlamaCppBinding } from '../automation/llamaCpp.ts';
+import { automationIntervalMs } from '../standaloneAutomation.ts';
 import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { ImpactQuery } from './impact.ts';
@@ -78,8 +80,8 @@ export const operations: readonly Operation[] = [
     name: 'automation', flag: '--automation',
     usage: '[<checkout> --history <file>] --automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
     input: AutomationRequest, inputFrom: 'argument',
-    summary: 'Inspect jobs and summaries or run one scheduling command. Supply a checkout and --history together ' +
-      'to resume publication of a saved summary. No background process or provider is started.',
+    summary: 'Inspect jobs and summaries or run a command. Supply a checkout and --history together for summaries. ' +
+      'A tick runs once unless --automation-every-ms keeps it in the foreground.',
     replaces: [],
   },
   {
@@ -101,6 +103,14 @@ export const options: readonly Option[] = [
     name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp'], value: deadlineMs,
     summary: 'Cancel the command or individual server query, including opening and indexing, after this many milliseconds ' +
       `(1 to 600000, default ${defaultDeadlineMs}).`,
+  },
+  {
+    name: 'automation-every-ms', flag: '--automation-every-ms', appliesTo: ['automation'], value: automationIntervalMs,
+    summary: 'Repeat tick every 1000 to 60000 ms after each pass until interrupted. --deadline-ms bounds each provider request.',
+  },
+  {
+    name: 'automation-provider', flag: '--automation-provider', appliesTo: ['automation'], value: LlamaCppBinding,
+    summary: 'Bind llama.cpp:<port>:<model-alias> to a running server on 127.0.0.1. Must match settings.backend.',
   },
   {
     name: 'automation-store', flag: '--automation-store', appliesTo: ['automation'], value: Schema.NonEmptyString,

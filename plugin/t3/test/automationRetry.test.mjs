@@ -70,9 +70,9 @@ const uncertainSummary = queue => Effect.gen(function* () {
 /** Writes an older failed run and a newer paid run whose outcome is unknown. */
 const indeterminateJob = ledger => Effect.gen(function* () {
   const taskKey = jobTaskKey('nightly');
-  yield* ledger.reserve({ runId: 'run-0', taskKey, trigger: 'scheduler', backend: 'codex', nowMs: 1_000 });
+  yield* ledger.reserve({ runId: 'run-0', taskKey, trigger: 'scheduler', backend: 'codex', paid: true, nowMs: 1_000 });
   yield* ledger.settle('run-0', { status: 'failed', billing: 'none', failure: { code: 'provider', retryable: true } }, 1_500);
-  yield* ledger.reserve({ runId: 'run-1', taskKey, trigger: 'scheduler', backend: 'codex', nowMs: 2_000 });
+  yield* ledger.reserve({ runId: 'run-1', taskKey, trigger: 'scheduler', backend: 'codex', paid: true, nowMs: 2_000 });
   return yield* ledger.settle('run-1', {
     status: 'indeterminate', billing: 'uncertain', failure: { code: 'interrupted', retryable: false }, receipt: null,
   }, 2_500);
@@ -269,7 +269,7 @@ test('a job retry allowed without acknowledgement reruns without touching the le
   await scoped(Effect.gen(function* () {
     const ledger = yield* makeRunLedger(ledgerFile);
     const taskKey = jobTaskKey('nightly');
-    yield* ledger.reserve({ runId: 'run-0', taskKey, trigger: 'scheduler', backend: 'codex', nowMs: 1_000 });
+    yield* ledger.reserve({ runId: 'run-0', taskKey, trigger: 'scheduler', backend: 'codex', paid: true, nowMs: 1_000 });
     yield* ledger.settle('run-0', { status: 'failed', billing: 'none', failure: { code: 'provider', retryable: true } }, 1_500);
     const before = readFileSync(ledgerFile);
     const policy = recordingPolicy(() => ({ action: 'allow', acknowledge: false }));

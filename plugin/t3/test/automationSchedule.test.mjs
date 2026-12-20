@@ -30,6 +30,10 @@ test('interval, cooldown and clock skew are measured from the last scheduled com
   assert.equal(reason(decideJob(settings, job, [failed], 1_599_999)), 'cooldown');
   assert.equal(reason(decideJob(settings, job, [failed], 1_600_000)), 'run');
   assert.equal(reason(decideJob(settings, job, [record({ status: 'failed', failure: { code: 'denied', retryable: false } })], 9e9)), 'non-retryable-failure');
+  const manual = record({ trigger: 'explicit', completedAtMs: 2_000_000 });
+  const terminal = record({ status: 'failed', failure: { code: 'write-failed', retryable: false } });
+  assert.equal(reason(decideJob(settings, job, [manual, terminal], 5_599_999)), 'interval');
+  assert.equal(reason(decideJob(settings, job, [manual, terminal], 5_600_000)), 'run');
   // A failure under a replaced backend does not impose its cooldown.
   assert.equal(reason(decideJob(settings, job, [record({ ...failed, backend: 'other' }), done], 1_100_000)), 'interval');
   // Skipped reservations never count as cadence.

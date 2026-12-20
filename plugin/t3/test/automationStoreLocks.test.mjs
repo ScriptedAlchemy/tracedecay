@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { makeRunLedger } from '../src/automation/runLedger.ts';
 
-const reserve = (ledger, runId) => ledger.reserve({ runId, taskKey: 'user_job:' + runId, trigger: 'explicit', backend: 'codex', nowMs: 1 });
+const reserve = (ledger, runId) => ledger.reserve({ runId, taskKey: 'user_job:' + runId, trigger: 'explicit', backend: 'codex', paid: true, nowMs: 1 });
 
 // Another process reading the store holds a shared lock, which blocks COMMIT.
 function reader(file) {

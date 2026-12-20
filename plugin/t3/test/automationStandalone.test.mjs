@@ -36,14 +36,14 @@ function scratch(t) {
   return { dir, paths, configure, call, refusal };
 }
 
-async function cli(paths, request, { deadlineMs = 60_000, generators } = {}) {
+async function cli(paths, request, { deadlineMs = 60_000, ...options } = {}) {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const chunks = { out: '', err: '' };
   stdout.on('data', chunk => { chunks.out += chunk; });
   stderr.on('data', chunk => { chunks.err += chunk; });
   const signals = { on() {}, off() {} };
-  const code = await runCli(standaloneAutomationCli({ ...paths, generators, request, deadlineMs }), { stdout, stderr, signals });
+  const code = await runCli(standaloneAutomationCli({ ...paths, ...options, request, deadlineMs }), { stdout, stderr, signals });
   return { code, stdout: chunks.out ? JSON.parse(chunks.out) : undefined, stderr: chunks.err };
 }
 
@@ -108,7 +108,7 @@ test('a missing configuration is off and an unbound backend fails as unavailable
 
   // The operator opts in, but this process binds no generator for the backend.
   s.configure();
-  assert.equal((await s.call({ operation: 'tick' })).ran, 1);
+  assert.partialDeepStrictEqual(await s.call({ operation: 'tick' }), { ran: 0, failed: 1 });
   const [record] = (await s.call({ operation: 'job', jobId: 'nightly' })).records;
   assert.deepEqual([record.status, record.billing, record.failure], ['failed', 'none', { code: 'generation-unavailable', retryable: false }]);
   const later = await s.call({ operation: 'tick' });
@@ -201,7 +201,7 @@ test('the transport fence refuses a rewritten source after discovery without a p
   const { entry } = await s.call({ ...a.key, operation: 'summary' });
   assert.deepEqual([entry.state, entry.failureCode, entry.billing], ['unavailable', 'sources-changed', 'none']);
   const { receipts } = await s.call({ ...a.key, operation: 'summary-receipts' });
-  assert.deepEqual(receipts.map(({ disposition, billing }) => [disposition, billing]), [['unavailable', 'none']]);
+  assert.deepEqual(receipts, []);
 });
 
 for (const priorPublication of [false, true]) test(priorPublication
@@ -311,6 +311,17 @@ test('receipt schema adoption preserves an existing queue and unknown dispatch',
   const { entry } = await s.call({ ...session, operation: 'summary' });
   assert.deepEqual([entry.state, entry.newestSourceId, entry.billing], ['uncertain', 1, 'uncertain']);
   assert.deepEqual((await s.call({ ...session, operation: 'summary-receipts' })).receipts, []);
+});
+
+test('only a tick can recur and the CLI refuses executable names, remote addresses and invalid ports', async t => {
+  const { paths } = scratch(t);
+  for (const provider of ['/checkout/generate', 'https://example.invalid', 'llama.cpp:65536:model', 'llama.cpp:8000:../model']) {
+    const result = await cli(paths, '{"operation":"tick"}', { provider });
+    assert.equal(result.code, 2);
+    assert.equal(result.stdout, undefined);
+  }
+  assert.equal((await cli(paths, '{"operation":"status"}', { everyMs: '1000' })).code, 2);
+  assert.equal((await cli(paths, '{"operation":"tick"}', { everyMs: '0' })).code, 2);
 });
 
 test('the CLI entry prints one typed result and its deadline interrupts and settles a paid request', async t => {

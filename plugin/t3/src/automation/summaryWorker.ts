@@ -102,21 +102,21 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
 
         let answer = saved?.answer;
         if (answer === undefined) {
-          // Discovery and evidence loading happen before the durable send fence. An adapter
-          // with more asynchronous discovery must also run this fence at its transport.
-          const admitted = yield* restore(Effect.result(current));
-          if (Result.isFailure(admitted))
-            return yield* settle(claim, failedGeneration(beforeDispatch(admitted.failure), entry.failureCount, input.nowMs));
-          const active = yield* restore(Effect.uninterruptible(Effect.gen(function* () {
-            const marked = yield* queue.dispatch(claim, input.nowMs, prepared.binding);
-            dispatched = marked;
-            return marked;
-          })));
-          const generated = yield* restore(Effect.result(current.pipe(Effect.andThen(
-            Effect.suspend(() => prepared.dispatch({
-              beforeDispatch: current, reportUsage: usage => queue.reportUsage(active, usage),
-            })),
-          ))));
+          const mark = Effect.uninterruptible(queue.dispatch(claim, input.nowMs, prepared.binding).pipe(
+            Effect.tap(active => Effect.sync(() => { dispatched = active; })),
+          ));
+          const admit = current.pipe(
+            Effect.andThen(mark.pipe(Effect.mapError(() => refused('admission-unavailable')))),
+            Effect.andThen(current),
+          );
+          const generated = yield* restore(Effect.result(Effect.suspend(() => prepared.dispatch({
+            beforeDispatch: admit, reportUsage: usage => queue.reportUsage(claim, usage),
+          }))));
+          if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !dispatched)
+            return yield* settle(claim, failedGeneration(generated.failure, entry.failureCount, input.nowMs));
+          // A port that skipped admission cannot prove it never sent the request.
+          if (!dispatched) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
+          const active = dispatched;
           if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, entry.failureCount, input.nowMs));
           answer = generated.success;
           if (!isAnswer(answer) || !answer.text.trim())

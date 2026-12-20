@@ -1,7 +1,6 @@
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
-import * as Schedule from 'effect/Schedule';
-import { AutomationConfig, AutomationError, jobTaskKey, type FileJob } from './contracts.ts';
+import { AutomationConfig, AutomationError, jobTaskKey, type FileJob, type RunRecord } from './contracts.ts';
 import { occurrenceId } from './occurrence.ts';
 import { RunLedger } from './runLedger.ts';
 import { decideJob, type JobSkipReason } from './schedule.ts';
@@ -22,7 +21,8 @@ export type TickReport = {
 export const schedulerTick = Effect.fn('TraceDecay.automationTick')(function* <RJobs, RRun, RConverge>(input: {
   readonly nowMs: number;
   readonly jobs: Effect.Effect<readonly FileJob[], AutomationError, RJobs>;
-  readonly runJob: (job: FileJob, runId: string) => Effect.Effect<unknown, AutomationError, RRun>;
+  readonly runJob: (job: FileJob, runId: string, backend: string | null) => Effect.Effect<
+    { readonly kind: 'duplicate' | 'settled'; readonly record: RunRecord }, AutomationError, RRun>;
   readonly converge: (nowMs: number) => Effect.Effect<unknown, AutomationError, RConverge>;
 }) {
   const ledger = yield* RunLedger;
@@ -39,8 +39,10 @@ export const schedulerTick = Effect.fn('TraceDecay.automationTick')(function* <R
       if (decision.action === 'skip') return decision.reason;
       if (job.schedule.kind !== 'interval') return 'manual' as const;
       const runId = yield* occurrenceId({ taskKey, everyMs: job.schedule.everyMs, nowMs: input.nowMs, records });
-      yield* input.runJob(job, runId);
-      return 'ran' as const;
+      const result = yield* input.runJob(job, runId, settings.backend);
+      if (result.kind === 'duplicate') return 'duplicate' as const;
+      if (result.record.status === 'skipped') return 'admission-changed' as const;
+      return result.record.status === 'succeeded' ? 'ran' as const : 'failed' as const;
     }).pipe(Effect.catch(error => Effect.as(Effect.logWarning('automation job failed', job.id, error.reason), 'failed' as const)));
     if (outcome === 'ran') ran++;
     else if (outcome === 'failed') failed++;
@@ -70,5 +72,5 @@ export const runScheduler = Effect.fn('TraceDecay.runAutomationScheduler')(funct
     Effect.flatMap(input.tick),
     Effect.catch(error => Effect.logWarning('automation tick failed', error.reason)),
   );
-  return yield* tick.pipe(Effect.repeat(Schedule.spaced(input.tickEveryMs)));
+  return yield* tick.pipe(Effect.andThen(Effect.sleep(input.tickEveryMs)), Effect.forever);
 });

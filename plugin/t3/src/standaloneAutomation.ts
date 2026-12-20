@@ -3,14 +3,16 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import * as Logger from 'effect/Logger';
 import * as Schema from 'effect/Schema';
 import {
-  AutomationError, AutomationSettings, Billing, GenerationFailure, SummaryKey, type FileJob,
+  AutomationError, AutomationSettings, Billing, GenerationFailure, generationUnavailable, SummaryKey, type FileJob,
 } from './automation/contracts.ts';
 import {
   AutomationRefused, decodeAutomationRequest, executeAutomationRequest, type AutomationResponse,
 } from './automation/control.ts';
-import { adapterJobs, automationHostLayer, automationStoreLayer, type AutomationHostAdapter } from './automation/runtime.ts';
+import { llamaCppGenerator, LlamaCppBinding } from './automation/llamaCpp.ts';
+import { adapterJobs, automationHostLayer, automationStoreLayer, runAutomation, type AutomationHostAdapter } from './automation/runtime.ts';
 import { standaloneSummaryGeneration, SummaryTarget, type StandaloneSummaryPort } from './automation/standaloneSummary.ts';
 import { InvocationDeadline, layerInvocationDeadline } from './core/deadline.ts';
 import { UsageError } from './core/exitStatus.ts';
@@ -24,6 +26,7 @@ import { UsageError } from './core/exitStatus.ts';
 export const automationRequestBytes = 65_536;
 export const automationConfigBytes = 1_048_576;
 export const defaultAutomationLeaseTtlMs = 30_000;
+export const automationIntervalMs = Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 60_000 }));
 
 const typed = (error: unknown) => error instanceof AutomationError ? error : new AutomationError({ reason: 'unavailable' });
 
@@ -34,8 +37,7 @@ const typed = (error: unknown) => error instanceof AutomationError ? error : new
  */
 const ConfigFile = Schema.Struct({
   version: Schema.Literal(1),
-  /** Decoded as `AutomationSettings` by the shared host layer. */
-  settings: Schema.Unknown,
+  settings: AutomationSettings,
   /** Decoded as `FileJob[]` by the shared host layer. */
   jobs: Schema.Array(Schema.Unknown),
   /** Sessions whose owner opted in to summarization. Absent sessions are never summarized. */
@@ -79,9 +81,7 @@ export function readAutomationConfig(file: string): ConfigFile {
  * without the operator's acknowledgement.
  */
 export type StandaloneGenerator = {
-  readonly content?: (job: FileJob, context: {
-    readonly runId: string; readonly signal: AbortSignal; readonly beforeDispatch: () => Promise<void>;
-  }) =>
+  readonly content?: (job: FileJob, context: Parameters<StandaloneSummaryPort>[1] & { readonly runId: string }) =>
     Promise<{ readonly text: string; readonly billing: Billing }>;
   readonly summary?: StandaloneSummaryPort;
 };
@@ -93,7 +93,7 @@ export type StandaloneAutomationOptions = {
   readonly config: string;
   /** Directory every job writes beneath. */
   readonly output: string;
-  /** Generators keyed by `settings.backend`. The CLI binds none. */
+  /** Generators explicitly bound to the exact `settings.backend` identity. */
   readonly generators?: Readonly<Record<string, StandaloneGenerator>>;
   /** Canonical history store and live checkout authority for configured summary targets. */
   readonly history?: { readonly file: string; readonly checkout: Effect.Effect<string, AutomationError> };
@@ -102,37 +102,33 @@ export type StandaloneAutomationOptions = {
   readonly summaryLimit?: number;
 };
 
-/** Nothing was sent: the configured backend has no generator in this process. */
-const unavailable = () => new GenerationFailure({ code: 'generation-unavailable', sent: 'no', retryable: false });
+const contentResult = Schema.is(Schema.Struct({ text: Schema.NonEmptyString, billing: Billing }));
 
-const isBilling = Schema.is(Billing);
-
-const contentResult = (value: unknown): value is { text: string; billing: Billing } =>
-  typeof (value as { text?: unknown } | null)?.text === 'string' && isBilling((value as { billing?: unknown }).billing);
 export function standaloneAutomationAdapter(options: StandaloneAutomationOptions): AutomationHostAdapter {
   const config = Effect.try({ try: () => readAutomationConfig(options.config), catch: typed });
+  const generator = (backend: string | null) => backend !== null && Object.hasOwn(options.generators ?? {}, backend)
+    ? options.generators?.[backend] : undefined;
   return {
     settings: Effect.map(config, file => file.settings),
     jobs: Effect.map(config, file => file.jobs),
     summaryConsent: key => Effect.map(config, file =>
       file.summaryConsent.some(entry => entry.provider === key.provider && entry.sessionId === key.sessionId)),
-    generateContent: (job, runId, { backend, beforeDispatch }) => Effect.suspend(() => {
-      const bound = backend === null || !Object.hasOwn(options.generators ?? {}, backend)
-        ? undefined : options.generators?.[backend]?.content;
-      if (bound === undefined) return Effect.fail(unavailable());
+    generateContent: (job, runId, { backend, beforeDispatch, reportUsage }) => Effect.suspend(() => {
+      const bound = generator(backend)?.content;
+      if (bound === undefined) return Effect.fail(generationUnavailable());
       return beforeDispatch.pipe(Effect.andThen(Effect.tryPromise({
-        try: signal => bound(job, { runId, signal, beforeDispatch: () => Effect.runPromise(beforeDispatch, { signal }) }),
+        try: signal => bound(job, {
+          runId, signal, beforeDispatch: () => Effect.runPromise(beforeDispatch, { signal }),
+          reportUsage: usage => Effect.runPromise(Effect.uninterruptible(reportUsage(usage))),
+        }),
         catch: error => error instanceof GenerationFailure ? error : new GenerationFailure({ code: 'generation-failed', retryable: false }),
       })), Effect.flatMap(value => contentResult(value) ? Effect.succeed(value)
         : Effect.fail(new GenerationFailure({ code: 'invalid-generation-result', retryable: false }))));
     }),
     summary: standaloneSummaryGeneration({
-      config: config.pipe(Effect.flatMap(file => Schema.decodeUnknownEffect(AutomationSettings)(file.settings).pipe(
-        Effect.map(settings => ({ ...file, settings })),
-        Effect.mapError(() => new AutomationError({ reason: 'invalid-record' })),
-      ))),
+      config,
       ...(options.history === undefined ? {} : { history: options.history }),
-      port: backend => Object.hasOwn(options.generators ?? {}, backend) ? options.generators?.[backend]?.summary : undefined,
+      port: backend => generator(backend)?.summary,
     }),
   };
 }
@@ -144,7 +140,7 @@ const usable = (path: unknown): path is string => typeof path === 'string' && pa
  * store's lease for its own duration and fails `busy` while another process
  * holds it.
  */
-export const standaloneAutomationProgram = (options: StandaloneAutomationOptions, request: unknown):
+export const standaloneAutomationProgram = (options: StandaloneAutomationOptions, request: unknown, tickEveryMs?: number):
   Effect.Effect<AutomationResponse, AutomationError | AutomationRefused | UsageError> => Effect.gen(function* () {
   if (!usable(options.store) || !usable(options.config) || !usable(options.output))
     return yield* new UsageError({ message: 'Usage: automation needs a store file, a config file and an output directory' });
@@ -154,31 +150,49 @@ export const standaloneAutomationProgram = (options: StandaloneAutomationOptions
     return yield* new UsageError({ message: 'Usage: use a separate file for the automation store' });
   if (options.history && (!usable(options.history.file) || store === resolve(options.history.file)))
     return yield* new UsageError({ message: 'Usage: use a separate file for conversation history' });
+  if (tickEveryMs !== undefined && (decoded.operation !== 'tick' || !Schema.is(automationIntervalMs)(tickEveryMs)))
+    return yield* new UsageError({ message: 'Usage: --automation-every-ms requires a tick and an interval from 1000 to 60000' });
   const adapter = standaloneAutomationAdapter(options);
   const services = Layer.mergeAll(
     automationStoreLayer({ file: store, outputRoot: resolve(options.output) }), automationHostLayer(adapter),
   );
-  return yield* Effect.scoped(executeAutomationRequest(decoded, {
+  const control = {
     owner: options.owner ?? `standalone:${process.pid}:${randomUUID()}`,
     leaseTtlMs: options.leaseTtlMs ?? defaultAutomationLeaseTtlMs,
     summaryLimit: options.summaryLimit ?? 8,
     jobs: adapterJobs(adapter),
-  }).pipe(Effect.provide(services)));
+  };
+  const program = tickEveryMs === undefined ? executeAutomationRequest(decoded, control)
+    : runAutomation({ ...control, tickEveryMs });
+  return yield* Effect.scoped(program.pipe(Effect.provide(services)));
 });
 
 /**
- * The CLI entry: one JSON request from a flag, one budget for the whole
- * invocation. On expiry the running command is interrupted and its runners
- * settle before the result is printed. Run it with `runCli`.
+ * Single commands have one deadline. The foreground scheduler lives until
+ * interrupted and applies the deadline to each generation request.
  */
 export const standaloneAutomationCli = (options: StandaloneAutomationOptions & {
   readonly request: string; readonly deadlineMs: number;
+  readonly provider?: string; readonly everyMs?: string;
 }) => Effect.gen(function* () {
   if (Buffer.byteLength(options.request) > automationRequestBytes) return yield* new AutomationError({ reason: 'invalid-input' });
   const request = yield* Effect.try({ try: () => JSON.parse(options.request) as unknown, catch: () => new AutomationError({ reason: 'invalid-input' }) });
+  const { provider, everyMs, deadlineMs } = options;
+  if (provider !== undefined && !Schema.is(LlamaCppBinding)(provider))
+    return yield* new UsageError({ message: 'Usage: --automation-provider llama.cpp:<port>:<model-alias>' });
+  const bound = provider === undefined ? options : {
+    ...options, generators: { [provider]: llamaCppGenerator(provider, deadlineMs) },
+  };
+  if (everyMs !== undefined) {
+    if (!/^\d+$/.test(everyMs)) return yield* new UsageError({ message: 'Usage: --automation-every-ms takes an integer' });
+    return yield* standaloneAutomationProgram(bound, request, Number(everyMs));
+  }
   const deadline = yield* InvocationDeadline;
-  return yield* deadline.within('automation', standaloneAutomationProgram(options, request));
-}).pipe(Effect.provide(layerInvocationDeadline(options.deadlineMs)));
+  return yield* deadline.within('automation', standaloneAutomationProgram(bound, request));
+}).pipe(
+  Effect.provide(layerInvocationDeadline(options.deadlineMs)),
+  Effect.provideService(Logger.CurrentLoggers, new Set([Logger.withConsoleError(Logger.formatSimple)])),
+);
 
 /** Promise API. Rejects with the typed failure; `signal` interrupts like the CLI's first SIGINT. */
 export function standaloneAutomation(options: StandaloneAutomationOptions & { readonly request: unknown; readonly signal?: AbortSignal }) {

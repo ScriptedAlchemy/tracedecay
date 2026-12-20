@@ -72,7 +72,9 @@ test('a reserved run is refused at its paid step when consent narrowed after adm
   assert.equal(gate({ ...job, output: '../escape.md' }).reason, 'destination-changed');
   assert.equal(gate(job, { paidGeneration: 'refused' }).reason, 'paid-refused');
   assert.equal(decideQueued({ ...job, paid: false }, job, settings, 'codex').reason, 'paid-refused');
-  assert.deepEqual(decideQueued(job, { ...job, paid: false }, settings, 'codex'), { action: 'deliver' });
+  assert.equal(gate({ ...job, paid: false }).reason, 'job-changed');
+  assert.equal(gate({ ...job, prompt: 'replacement' }).reason, 'job-changed');
+  assert.equal(gate({ ...job, schedule: { kind: 'manual' } }).reason, 'job-changed');
 });
 
 test('explicit retries need the exact observed state and an acknowledgement for unknown paid outcomes', () => {
@@ -131,9 +133,9 @@ test('the lease admits one live owner and recovery closes open work without re-r
     assert.deepEqual(yield* ledger.acquireLease('b', 1_500, 1_000), { takeover: true });
     assert.equal((yield* Effect.flip(ledger.renewLease('a', 1_600, 1_000))).reason, 'stale');
 
-    const base = { trigger: 'scheduler', backend: 'codex', nowMs: 10 };
+    const base = { trigger: 'scheduler', backend: 'codex', paid: true, nowMs: 10 };
     yield* ledger.reserve({ ...base, runId: 'paid-run', taskKey: 'user_job:paid' });
-    yield* ledger.reserve({ ...base, runId: 'free-run', taskKey: 'user_job:free' });
+    yield* ledger.reserve({ ...base, paid: false, runId: 'free-run', taskKey: 'user_job:free' });
     yield* ledger.reserve({ ...base, runId: 'gone-run', taskKey: 'user_job:gone' });
     yield* queue.observe({ provider: 'codex', sessionId: 'sent' }, 1);
     yield* queue.observe({ provider: 'codex', sessionId: 'held' }, 1);
@@ -141,7 +143,7 @@ test('the lease admits one live owner and recovery closes open work without re-r
     yield* queue.dispatch(claims.find(claim => claim.sessionId === 'sent'), 1);
 
     const services = Layer.mergeAll(Layer.succeed(RunLedger, ledger), Layer.succeed(SummaryQueue, queue),
-      config({ paid: { ...job, id: 'paid' }, free: { ...job, id: 'free', paid: false } }));
+      config({ paid: { ...job, id: 'paid', paid: false }, free: { ...job, id: 'free', paid: false } }));
     const recover = recoverAutomation({ nowMs: 20 }).pipe(Effect.provide(services));
     assert.deepEqual(yield* recover, { runs: 3, claims: 2 });
     const billing = Object.fromEntries((yield* Effect.forEach(['paid-run', 'free-run', 'gone-run'], ledger.read))

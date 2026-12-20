@@ -166,7 +166,7 @@ test('a restarted authority recovers a lost run instead of repeating it', async 
     const ledger = yield* RunLedger;
     // A previous process reserved and died while holding a lease that has since lapsed.
     yield* ledger.acquireLease('dead', base - 10_000, 1_000);
-    yield* ledger.reserve({ runId: 'lost', taskKey: 'user_job:nightly', trigger: 'scheduler', backend: 'codex', nowMs: base - 9_000 });
+    yield* ledger.reserve({ runId: 'lost', taskKey: 'user_job:nightly', trigger: 'scheduler', backend: 'codex', paid: true, nowMs: base - 9_000 });
   }));
   for (let hours = 0; hours < 3; hours++) await h.tick(base + hours * hour);
   assert.deepEqual(h.state.content, []);

@@ -1,4 +1,5 @@
 import { defaultJobCooldownMs, type AutomationSettings, type FileJob, type RunRecord } from './contracts.ts';
+import { generationRefusal } from './generationAdmission.ts';
 
 export type JobSkipReason =
   | 'automation-disabled'
@@ -7,6 +8,8 @@ export type JobSkipReason =
   | 'manual'
   | 'paid-refused'
   | 'in-flight'
+  | 'admission-changed'
+  | 'duplicate'
   | 'indeterminate-unacknowledged'
   | 'non-retryable-failure'
   | 'cooldown'
@@ -26,18 +29,21 @@ const skip = (reason: JobSkipReason): JobDecision => ({ action: 'skip', reason }
 export function decideJob(
   settings: AutomationSettings, job: FileJob, records: readonly RunRecord[], nowMs: number,
 ): JobDecision {
-  if (!settings.enabled) return skip('automation-disabled');
-  if (settings.backend === null) return skip('backend-unconfigured');
+  const refusal = generationRefusal(settings, job.paid);
+  if (refusal) return skip(refusal);
   if (!job.enabled) return skip('job-disabled');
   if (job.schedule.kind === 'manual') return skip('manual');
-  if (job.paid && settings.paidGeneration !== 'allowed') return skip('paid-refused');
   if (records.some(record => record.status === 'reserved')) return skip('in-flight');
   if (records.some(record => record.status === 'indeterminate' && record.acknowledgedAtMs === null))
     return skip('indeterminate-unacknowledged');
 
   // A failure under a replaced backend is not evidence about the configured one.
-  const last = records.find(record => record.trigger === 'scheduler' && record.completedAtMs !== null &&
-    record.status !== 'skipped' && !(record.status === 'failed' && record.backend !== settings.backend));
+  const relevant = records.filter(record => record.completedAtMs !== null && record.status !== 'skipped' &&
+    !(record.status === 'failed' && record.backend !== settings.backend));
+  const latest = relevant[0];
+  const scheduled = relevant.find(record => record.trigger === 'scheduler');
+  // A manual recovery clears a failed schedule and starts the next interval at delivery.
+  const last = latest?.status === 'succeeded' && scheduled?.status === 'succeeded' ? scheduled : latest;
   if (!last) return { action: 'run' };
   const elapsed = nowMs - last.completedAtMs!;
   if (elapsed < 0) return skip('clock-skew');

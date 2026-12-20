@@ -2,7 +2,7 @@ import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
-import { AutomationError, RunRecord, type RunOutcome, type RunTrigger } from './contracts.ts';
+import { AutomationError, RunRecord, SummaryUsage, type RunOutcome, type RunTrigger } from './contracts.ts';
 import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 const maxRecords = 64;
@@ -19,8 +19,9 @@ export interface RunLedgerShape {
    */
   readonly reserve: (input: {
     readonly runId: string; readonly taskKey: string; readonly trigger: RunTrigger;
-    readonly backend: string | null; readonly nowMs: number;
+    readonly backend: string | null; readonly paid: boolean; readonly nowMs: number;
   }) => Effect.Effect<Reservation, AutomationError>;
+  readonly reportUsage: (runId: string, usage: SummaryUsage) => Effect.Effect<void, AutomationError>;
   /** Writes the terminal outcome once; a second settlement is `stale`. */
   readonly settle: (runId: string, outcome: RunOutcome, nowMs: number) => Effect.Effect<RunRecord, AutomationError>;
   /** Newest first, at most 64. */
@@ -44,6 +45,7 @@ export interface RunLedgerShape {
 
 export class RunLedger extends Context.Service<RunLedger, RunLedgerShape>()('tracedecay/automation/RunLedger') {}
 
+const decodeUsage = Schema.decodeUnknownEffect(SummaryUsage, { onExcessProperty: 'error' });
 const decodeRecord = Schema.decodeUnknownEffect(RunRecord);
 
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
@@ -77,11 +79,18 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
       if (busy) return yield* fail('busy');
       const record: RunRecord = {
         runId: input.runId, taskKey: input.taskKey, trigger: input.trigger, status: 'reserved', backend: input.backend,
-        startedAtMs: input.nowMs, completedAtMs: null, billing: 'none', failure: null, receipt: null, acknowledgedAtMs: null,
+        startedAtMs: input.nowMs, completedAtMs: null, billing: input.paid ? 'uncertain' : 'none', failure: null, receipt: null, acknowledgedAtMs: null,
       };
       yield* sql(() => db.prepare('INSERT INTO automation_runs(runId, taskKey, record, inFlight) VALUES (?,?,?,1)')
         .run(record.runId, record.taskKey, JSON.stringify(record)));
       return { kind: 'reserved', record } as const;
+    })),
+    reportUsage: (runId, usage) => transaction(Effect.gen(function* () {
+      const current = yield* readOne(runId);
+      if (current?.status !== 'reserved') return yield* fail('stale');
+      const reported = yield* decodeUsage(usage).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-input' })));
+      if (current.usage?.status === 'complete' && reported.status === 'partial') return;
+      if ((yield* write({ ...current, usage: reported }, true, true)) !== 1) return yield* fail('stale');
     })),
     settle: (runId, outcome, nowMs) => transaction(Effect.gen(function* () {
       const current = yield* readOne(runId);

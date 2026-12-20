@@ -1,4 +1,12 @@
 import * as Effect from 'effect/Effect';
+import type { AutomationSettings } from './contracts.ts';
+
+export function generationRefusal(settings: AutomationSettings, paid: boolean) {
+  if (!settings.enabled) return 'automation-disabled';
+  if (settings.backend === null) return 'backend-unconfigured';
+  if (paid && settings.paidGeneration !== 'allowed') return 'paid-refused';
+  return null;
+}
 
 /** Re-read the authority that issued a consent and evidence binding. */
 export const assertGenerationBinding = <E, R>(

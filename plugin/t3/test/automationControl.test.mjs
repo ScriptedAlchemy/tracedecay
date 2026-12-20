@@ -185,7 +185,7 @@ test('missed occurrences coalesce into one run and an edited destination refuses
     return listed;
   } });
   const report = await e.run(executeAutomationRequest({ operation: 'tick' }, e.options()));
-  assert.equal(report.ran, 1);
+  assert.deepEqual([report.ran, report.failed, report.skipped], [0, 0, { 'admission-changed': 1 }]);
   const [record] = await e.run(records('nightly'));
   assert.deepEqual([record.status, record.billing, record.failure.code], ['skipped', 'none', 'destination-changed']);
   assert.deepEqual(later.content, []);

@@ -26,12 +26,36 @@ test('delivery receipts use the native framing for run, task and disposition ide
   assert.deepEqual(deliveryReceipt({ ...base, disposition: 'file-delivered' }), delivered);
 });
 
+test('file job usage survives interruption and cannot be rewritten after settlement', async t => {
+  const file = scratch(t);
+  const complete = { status: 'complete', inputTokens: 17, outputTokens: 6 };
+  await run(Effect.gen(function* () {
+    const ledger = yield* makeRunLedger(file);
+    yield* ledger.reserve({
+      taskKey: 'user_job:nightly', trigger: 'scheduler', backend: 'local', paid: true, nowMs: 1, runId: 'attempt',
+    });
+    assert.equal((yield* Effect.flip(ledger.reportUsage('attempt', { status: 'complete', inputTokens: -1 }))).reason, 'invalid-input');
+    yield* ledger.reportUsage('attempt', { status: 'partial', inputTokens: 17 });
+    yield* ledger.reportUsage('attempt', complete);
+    yield* ledger.reportUsage('attempt', { status: 'partial', inputTokens: 1 });
+  }));
+  await run(Effect.gen(function* () {
+    const ledger = yield* makeRunLedger(file);
+    const settled = yield* ledger.settle('attempt', {
+      status: 'indeterminate', billing: 'uncertain', failure: { code: 'interrupted', retryable: false }, receipt: null,
+    }, 2);
+    assert.deepEqual(settled.usage, complete);
+    assert.equal((yield* Effect.flip(ledger.reportUsage('attempt', complete))).reason, 'stale');
+    assert.deepEqual((yield* ledger.records('user_job:nightly'))[0].usage, complete);
+  }));
+});
+
 test('the run ledger admits one in-flight run per task across connections and settles once', async t => {
   const file = scratch(t);
   await run(Effect.gen(function* () {
     const first = yield* makeRunLedger(file);
     const second = yield* makeRunLedger(file);
-    const input = { taskKey: 'user_job:nightly', trigger: 'scheduler', backend: 'codex', nowMs: 1_000 };
+    const input = { taskKey: 'user_job:nightly', trigger: 'scheduler', backend: 'codex', paid: true, nowMs: 1_000 };
     const reserved = yield* first.reserve({ ...input, runId: 'run-1' });
     assert.equal(reserved.kind, 'reserved');
     // Same occurrence from another process is recognized, not re-run.

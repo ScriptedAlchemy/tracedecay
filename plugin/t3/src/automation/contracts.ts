@@ -43,6 +43,8 @@ export const FileJob = Schema.Struct({
   cooldownMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Output path relative to the automation output directory. */
   output: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
+  /** Only this operator-supplied text is used for standalone file generation. */
+  prompt: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(32_000))),
   /** Whether producing the content calls a paid provider. */
   paid: Schema.Boolean,
 });
@@ -71,6 +73,14 @@ export const RunFailure = Schema.Struct({
   retryable: Schema.Boolean,
 });
 
+/** Standalone reports only usage actually supplied by the provider. */
+export const SummaryUsage = Schema.Struct({
+  status: Schema.Literals(['partial', 'complete']),
+  inputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  outputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+}).check(Schema.makeFilter(value => value.inputTokens !== undefined || value.outputTokens !== undefined));
+export type SummaryUsage = typeof SummaryUsage.Type;
+
 export const RunRecord = Schema.Struct({
   runId: Schema.String,
   taskKey: Schema.String,
@@ -80,6 +90,7 @@ export const RunRecord = Schema.Struct({
   startedAtMs: Schema.Int,
   completedAtMs: Schema.NullOr(Schema.Int),
   billing: Billing,
+  usage: Schema.optionalKey(SummaryUsage),
   failure: Schema.NullOr(RunFailure),
   receipt: Schema.NullOr(DeliveryReceipt),
   /** Set when an operator explicitly accepted an indeterminate outcome. */
@@ -144,14 +155,6 @@ export const SummaryAnswer = Schema.Struct({
 });
 export type SummaryAnswer = typeof SummaryAnswer.Type;
 
-/** Standalone reports only usage actually supplied by the provider. */
-export const SummaryUsage = Schema.Struct({
-  status: Schema.Literals(['partial', 'complete']),
-  inputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  outputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-}).check(Schema.makeFilter(value => value.inputTokens !== undefined || value.outputTokens !== undefined));
-export type SummaryUsage = typeof SummaryUsage.Type;
-
 export interface PreparedSummary {
   readonly binding: string;
   /** Checks the same authority that supplied the evidence and approved the route. */
@@ -175,6 +178,9 @@ export class GenerationFailure extends Data.TaggedError('GenerationFailure')<{
   readonly retryable: boolean;
 }> {}
 
+export const generationUnavailable = () =>
+  new GenerationFailure({ code: 'generation-unavailable', sent: 'no', retryable: false });
+
 /** Dispatch evidence for a failed attempt. Only explicit evidence makes it `no` or `yes`. */
 export const dispatchStatus = (failure: GenerationFailure): 'no' | 'yes' | 'unknown' => failure.sent ?? 'unknown';
 
@@ -196,6 +202,7 @@ export class AutomationConfig extends Context.Service<AutomationConfig, {
 export class ContentGenerator extends Context.Service<ContentGenerator, {
   readonly generate: (job: FileJob, runId: string, admission: {
     readonly backend: string | null;
+    readonly reportUsage: (usage: SummaryUsage) => Effect.Effect<void, AutomationError>;
     readonly beforeDispatch: Effect.Effect<void, GenerationFailure>;
   }) => Effect.Effect<{ readonly text: string; readonly billing: Billing }, GenerationFailure>;
 }>()('tracedecay/automation/ContentGenerator') {}
@@ -217,7 +224,7 @@ export class FileSink extends Context.Service<FileSink, {
 /** Re-admission of a reserved run immediately before its effect. */
 export type QueuedGateDecision =
   | { readonly action: 'deliver' }
-  | { readonly action: 'skip'; readonly reason: 'automation-disabled' | 'backend-changed' | 'job-removed' | 'job-disabled' | 'destination-changed' | 'paid-refused' };
+  | { readonly action: 'skip'; readonly reason: 'automation-disabled' | 'backend-changed' | 'job-removed' | 'job-disabled' | 'destination-changed' | 'job-changed' | 'paid-refused' };
 
 export type RetryRequest =
   | {

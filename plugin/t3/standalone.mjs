@@ -328,7 +328,6 @@ const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({
 export const standaloneConversation = asPromise(conversation);
 
 // Resolve the physical checkout again at each consent and publication check.
-// Only an embedder can supply a generator. A backend name never loads code.
 const automationOptions = ({ root, history, store, config, output, generators }) => ({
   store, config, output, generators,
   ...(history !== undefined && { history: {
@@ -401,6 +400,7 @@ async function main() {
       return usage('tracedecay ' + operation.usage);
     return runCli(standaloneAutomationCli({
       ...automationOptions({ root, history, store, config, output }), request: values.automation, deadlineMs: budget,
+      provider: values['automation-provider'], everyMs: values['automation-every-ms'],
     }), streams);
   }
   if (operation.name === 'file-impact') {
