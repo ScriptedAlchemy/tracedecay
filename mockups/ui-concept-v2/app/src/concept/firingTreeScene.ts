@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { buildArbor, mulberry32, type SomaRec } from "./firingTreeArbor";
+import { mulberry32, type buildArbor, type SomaRec } from "./firingTreeArbor";
 
 const BG = 0x05070e;
 const SOMA = 0x3aa0e6;
@@ -80,8 +80,8 @@ type LabelEl = {
   radius: number;
 };
 
-export function mountFiringTree(host: HTMLElement): { dispose: () => void } {
-  const { tubes, somas, root } = buildArbor();
+export function mountFiringTree(host: HTMLElement, arbor: ReturnType<typeof buildArbor>): { dispose: () => void } {
+  const { tubes, somas, root } = arbor;
   const rng = mulberry32(0xc0de);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
@@ -258,12 +258,23 @@ export function mountFiringTree(host: HTMLElement): { dispose: () => void } {
     if (!s.label) continue;
     const el = document.createElement("div");
     el.className = s.kind === "root" ? "ft-label ft-label-root" : "ft-label ft-label-session";
-    const sub = s.sub
-      ? s.kind === "session"
-        ? `<div class="stats"><div class="ft-wt">${s.sub}</div></div>`
-        : `<div class="stats">${s.sub}</div>`
-      : "";
-    el.innerHTML = `<div class="name">${s.label}</div>${sub}`;
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = s.label;
+    el.appendChild(name);
+    if (s.sub) {
+      const stats = document.createElement("div");
+      stats.className = "stats";
+      if (s.kind === "session") {
+        const worktree = document.createElement("div");
+        worktree.className = "ft-wt";
+        worktree.textContent = s.sub;
+        stats.appendChild(worktree);
+      } else {
+        stats.textContent = s.sub;
+      }
+      el.appendChild(stats);
+    }
     labelLayer.appendChild(el);
     labels.push({ el, pos: s.pos, radius: s.radius });
   }

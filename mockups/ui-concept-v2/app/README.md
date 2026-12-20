@@ -49,6 +49,7 @@ the broad offline GitHub audit.
 BASE_URL=http://127.0.0.1:5195 node scripts/capture-ui.mjs
 BASE_URL=http://127.0.0.1:5195 node qa/surface-shell.mjs
 BASE_URL=http://127.0.0.1:5195 node qa/workspace.mjs
+BASE_URL=http://127.0.0.1:5195 node qa/profile-pack.mjs
 BASE_URL=http://127.0.0.1:5195 node qa/loom-proximity.mjs
 ```
 
@@ -58,8 +59,14 @@ Set `OUTPUT_DIR` to keep temporary captures out of the final screenshot collecti
 
 The app builds without `profile-pack`. Private exports are never compile-time
 imports. An operator may supply `window.TRACEDECAY_PROFILE_PACK` before the app
-module loads: an object mapping paths relative to `profile-pack/` (for example
-`ubuntu-main/proj_a5b3d7e3ebe14ca7/sessions.json`) to parsed JSON arrays.
-Absent exports are unavailable; the Ubuntu selector labels that state explicitly.
-Use `?data=fixture` for the tracked synthetic design example. Never commit real
-profile exports or embed them in a shared build.
+module loads. Use paths relative to `profile-pack/` as keys and parsed JSON as
+values. Supply session, message-spine and slim observation exports as arrays.
+For the recorded Brain registry, supply `manifest.json` as an object with a
+`projects` array. Optional `<project-id>/branch-meta.json` objects provide branch
+recency through `branches`.
+
+Brain and the Ubuntu selector label missing exports as unavailable. The
+repository atlas uses tracked Git structure and opens without a profile pack.
+Use `?data=fixture` for the tracked design scenarios. The firing tree requires
+TraceDecay session rows. Never commit real profile exports or embed them in a
+shared build.

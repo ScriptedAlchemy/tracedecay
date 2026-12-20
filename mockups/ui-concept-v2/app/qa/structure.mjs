@@ -23,10 +23,7 @@ try {
   const url = new URL(process.env.BASE_URL ?? 'http://127.0.0.1:5195');
   url.searchParams.set('surface', 'brain'); url.searchParams.set('data', 'snapshot');
   await page.goto(url.href, { waitUntil: 'networkidle' });
-  // Accepted Brain composition is registry-first. The measured atlas remains a
-  // separately labelled repository-structure option, rather than the default
-  // knowledge geometry for every recorded snapshot.
-  assert.match(await page.getByLabel('Recorded Brain snapshot').innerText(), /REGISTRY · READY[\s\S]*ACTIVITY · EMPTY/);
+  assert.match(await page.getByLabel('Recorded Brain snapshot').innerText(), /REGISTRY · UNAVAILABLE[\s\S]*ACTIVITY · UNAVAILABLE/);
   await page.getByRole('button', { name: 'Atlas / repository structure', exact: true }).click();
   const state = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('td:view:snapshot:repository-atlas')));
   assert.equal((await state()).camera, null);

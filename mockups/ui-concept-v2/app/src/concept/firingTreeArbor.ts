@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { tracedecayArbor } from "../data/tracedecay-pack";
+import { type Checkout } from "../data/fixtures";
 
 export function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -68,16 +68,13 @@ function catmull(
 
 const SESSION_X = [-2.22, -0.74, 0.74, 2.22];
 
-export function buildArbor() {
-  const arbor = tracedecayArbor();
-  const sessionIds = (arbor.sessionIds ?? []).slice(0, 4);
-  const worktrees = arbor.sessionWorktrees ?? [];
+export function buildArbor(sessions: { session_id: string; project_path?: string }[], checkouts: Checkout[]) {
+  const shownSessions = sessions.slice(0, SESSION_X.length);
 
   const rng = mulberry32(0x71f17e9);
   const tubes: TubeRec[] = [];
   const somas: SomaRec[] = [];
   let sessionCursor = 0;
-  const sessionSomas: SomaRec[] = [];
 
   const basal = new THREE.Vector3(0, -2.42, 0);
   const maxDepth = 6;
@@ -107,7 +104,7 @@ export function buildArbor() {
     dir.normalize();
     const end = start.clone().addScaledVector(dir, length);
 
-    if (depth === 2 && sessionCursor < sessionIds.length) {
+    if (depth === 2 && sessionCursor < shownSessions.length) {
       end.x = THREE.MathUtils.lerp(end.x, SESSION_X[sessionCursor], 0.9);
       end.y = THREE.MathUtils.lerp(end.y, 1.05, 0.4);
       end.z *= 0.35;
@@ -117,9 +114,9 @@ export function buildArbor() {
     let nextSession = sessionId;
     let nextParent = parentSomaId;
 
-    if (depth === 2 && sessionCursor < sessionIds.length) {
-      const sid = sessionIds[sessionCursor];
-      const wt = worktrees[sessionCursor] ?? "";
+    if (depth === 2 && sessionCursor < shownSessions.length) {
+      const { session_id: sid, project_path } = shownSessions[sessionCursor];
+      const wt = checkouts.find(checkout => checkout.path === project_path)?.alias ?? "unattributed";
       const soma: SomaRec = {
         id: `session:${sid}`,
         kind: "session",
@@ -131,7 +128,6 @@ export function buildArbor() {
       };
       soma.pos.z += 0.05;
       somas.push(soma);
-      sessionSomas.push(soma);
       destId = soma.id;
       nextSession = sid;
       nextParent = soma.id;
@@ -201,7 +197,7 @@ export function buildArbor() {
     pos: new THREE.Vector3(0, Math.max(maxY - 0.08, 2.05), 0.22),
     radius: 0.4,
     label: "tracedecay",
-    sub: "4 sessions",
+    sub: `${shownSessions.length} shown · ${sessions.length} recorded`,
   };
   somas.unshift(root);
 
@@ -243,5 +239,5 @@ export function buildArbor() {
     });
   }
 
-  return { tubes, somas, root, sessionSomas, sessionIds };
+  return { tubes, somas, root };
 }

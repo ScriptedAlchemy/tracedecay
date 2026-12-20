@@ -25,20 +25,6 @@ export function hash(s: string) {
   return h >>> 0;
 }
 
-/** Kept for the profile pack binding (real session/message placements). */
-export type NeuralArbor = {
-  worktrees: string[];
-  sessions: number;
-  sessionIds?: string[];
-  sessionWorktrees?: string[];
-  messages: number;
-  messagePlacements?: { sessionId: string; id: string }[];
-  observations: number;
-  observationPlacements?: { sessionId: string; kind: string; i: number }[];
-  hook?: boolean;
-  branches?: string[];
-};
-
 function hexToRgb(hex: string) {
   const h = hex.replace("#", "");
   return {

@@ -15,6 +15,7 @@ import {
   type SurfaceSlug,
 } from "./app/shell/surfaceChrome";
 import { BrainPage, VIEWS, type BrainDim } from "./brain/BrainPage";
+import { recordedProjects } from "./brain/SnapshotBrain";
 import { Inspector } from "./brain/Inspector";
 import {
   PROJECTS,
@@ -36,7 +37,7 @@ function parseView(): BrainView {
 
 function parseScope(): string | null {
   const q = new URLSearchParams(window.location.search).get("scope");
-  if (q && PROJECTS.some((p) => p.id === q)) return q;
+  if (q && (PROJECTS.some(p => p.id === q) || recordedProjects?.some(p => p.id === q))) return q;
   return null;
 }
 
@@ -126,6 +127,7 @@ export function App() {
   const inspectSurface = useCallback((value: SurfaceInspect) => { setLiveInspect(value); setInspectorClosed(false); }, []);
   const [view, setView] = useState<BrainView>(initialView);
   const [dim, setDim] = useState<BrainDim>(parseDim);
+  const [atlas, setAtlas] = useState(() => new URLSearchParams(location.search).get("atlas") === "1");
   const [labScope, setLabScope] = useState<string | null>(() =>
     initialView === "neuron-lab" ? initialScope : null,
   );
@@ -141,7 +143,8 @@ export function App() {
   useEffect(() => { document.title = `TRACEDECAY · ${channel}`; }, [channel]);
   const isBrain = surface === "brain";
   const isSnapshotBrain = isBrain && mode === 'snapshot';
-  const isAtlas = isSnapshotBrain && new URLSearchParams(location.search).get("atlas") === "1";
+  const isAtlas = isSnapshotBrain && atlas;
+  const registryUnavailable = isSnapshotBrain && !isAtlas && recordedProjects === null;
   const slug = isBrain ? null : (surface as SurfaceSlug);
   const baseChrome = slug ? chromeFor(slug, new URLSearchParams(location.search).get("loom_source"), isPivotSurface(slug) && new URLSearchParams(location.search).has("loom_pivot"), mode) : null;
   const requestedCamera = ['facts','geometry','curation','oplog'].includes(surfaceState) ? surfaceState : new URLSearchParams(location.search).get('knowledge_camera');
@@ -182,6 +185,8 @@ export function App() {
       u.searchParams.delete("state");
       u.searchParams.set("view", view);
       u.searchParams.set("dim", dim);
+      if (atlas) u.searchParams.set("atlas", "1");
+      else u.searchParams.delete("atlas");
       if (view === "neuron-lab" && labScope) u.searchParams.set("scope", labScope);
       else if (view === "scoped" || view === "repo-zoom") u.searchParams.set("scope", focusedId);
       else u.searchParams.delete("scope");
@@ -205,7 +210,7 @@ export function App() {
     prevScope.current = labScope;
     if (scopeChanged) history.pushState(null, "", u);
     else history.replaceState(null, "", u);
-  }, [surface, surfaceState, view, dim, labScope, labGrain, focusedId, isBrain]);
+  }, [surface, surfaceState, view, dim, labScope, labGrain, focusedId, isBrain, atlas]);
 
   useEffect(() => {
     const onPop = () => {
@@ -216,6 +221,7 @@ export function App() {
       const nextView = parseView();
       setView(nextView);
       setDim(parseDim());
+      setAtlas(new URLSearchParams(location.search).get("atlas") === "1");
       const nextScope = parseScope();
       setLabScope(nextView === "neuron-lab" ? nextScope : null);
       setLabGrain(parseGrain());
@@ -242,7 +248,10 @@ export function App() {
           : "REGISTRY OVERVIEW";
 
   const scopeProject = view === "scoped" || view === "repo-zoom" ? focused : labScope ? PROJECTS.find(project => project.id === labScope) : !isBrain && initialScope ? PROJECTS.find(project => project.id === initialScope) : null;
-  const scopeVal = scopeProject?.name ?? "all";
+  const recordedScope = view === "scoped" || view === "repo-zoom"
+    ? recordedProjects?.find(project => project.id === focusedId)
+    : undefined;
+  const scopeVal = (isSnapshotBrain ? recordedScope?.label_from_store_manifest_root : scopeProject?.name) ?? "all";
   function allProjects() {
     setView("overview");
     setScoped(false);
@@ -284,16 +293,16 @@ export function App() {
                 <div className="reg-line">
                   {isAtlas ? `Git ${atlasData.revision.slice(0, 8)}` : isSnapshotBrain ? "recorded profile registry" : view === "repo-zoom" ? "exported checkout registry" : "design fixture · registry field"}
                   <br />
-                  {isAtlas ? 'tracked structure · declared dependencies' : isSnapshotBrain ? "registered indexed projects only" : view === "repo-zoom" ? focused.name : "illustrative material study"}
+                  {isAtlas ? 'tracked structure · declared dependencies' : isSnapshotBrain ? registryUnavailable ? "registry unavailable" : "registered indexed projects only" : view === "repo-zoom" ? focused.name : "illustrative material study"}
                 </div>
                 <div className="reg-box">
                   <Corners />
-                  {isAtlas ? 'stable landmarks' : isSnapshotBrain ? "recorded indexed heads" : view === "repo-zoom" ? "checkout glyphs" : "indexed mass"}
+                  {isAtlas ? 'stable landmarks' : isSnapshotBrain ? "indexed head counts" : view === "repo-zoom" ? "checkout glyphs" : "indexed mass"}
                   <br />
-                  {isAtlas ? 'file containment' : isSnapshotBrain ? "branch recency positions" : view === "repo-zoom" ? "fixed categorical size" : "exported registry value"}
+                  {isAtlas ? 'file containment' : isSnapshotBrain ? "branch recency" : view === "repo-zoom" ? "fixed categorical size" : "exported registry value"}
                 </div>
                 <div className="reg-line bright">
-                  {isAtlas ? 'change is a separate layer' : isSnapshotBrain ? "activity feed · empty" : view === "repo-zoom" ? "solid links = registered checkouts" : "brightness = recency"}
+                  {isAtlas ? 'change is a separate layer' : isSnapshotBrain ? "activity feed · unavailable" : view === "repo-zoom" ? "solid links = registered checkouts" : "brightness = recency"}
                 </div>
               </div>
             </header>
@@ -303,6 +312,9 @@ export function App() {
               dim={dim}
               setDim={setDim}
               focused={focused}
+              focusedId={focusedId}
+              atlas={atlas}
+              setAtlas={setAtlas}
               setFocusedId={setFocusedId}
               scoped={scoped}
               setScoped={setScoped}
@@ -325,14 +337,14 @@ export function App() {
                 {ICONS.wifi}
                 <div className="stack">
                   <span className="lab">FEED</span>
-                  <span className="val">{isSnapshotBrain ? 'empty · 0 admitted events' : view === "synapse" ? "sample frame" : "fixture"}</span>
+                  <span className="val">{isSnapshotBrain ? 'unavailable' : view === "synapse" ? "sample frame" : "fixture"}</span>
                 </div>
               </div>
-              <div className="cell tone-ready">
+              <div className={registryUnavailable ? 'cell tone-quiet' : 'cell tone-ready'}>
                 {ICONS.graph}
                 <div className="stack">
                   <span className="lab">{isAtlas ? 'STRUCTURE' : 'REGISTRY'}</span>
-                  <span className="val">{isSnapshotBrain && !isAtlas ? 'recorded only' : 'ready'}</span>
+                  <span className="val">{registryUnavailable ? 'unavailable' : 'ready'}</span>
                 </div>
               </div>
               <div className="cell tone-scope">
