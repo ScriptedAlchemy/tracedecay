@@ -1,20 +1,67 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { deadlineState } from './deadline.ts';
 import { queryFrameBytes } from './queryFrame.ts';
+import { standaloneServerInfo } from './standaloneServerInfo.ts';
+
+export class DashboardPackageError extends Error {
+  constructor(reason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+// Match scripts/check-dashboard-bundle.py on the bytes we will serve.
+async function readDashboard() {
+  const file = createRequire(import.meta.url).resolve('@tracedecay/dashboard/package.json');
+  const { version, tracedecayDashboard: bundle } = JSON.parse(await readFile(file, 'utf8'));
+  if (bundle?.formatVersion !== 1 || (standaloneServerInfo.version !== 'development' && version !== standaloneServerInfo.version))
+    throw new DashboardPackageError('incompatible');
+  const directory = join(dirname(file), 'app-dist');
+  const { allFiles, gzip } = JSON.parse(await readFile(join(directory, 'asset-manifest.json'), 'utf8'));
+  const sources = ['index.html', 'standalone.css', 'standalone.js'];
+  const pairs = sources.filter(name => Object.hasOwn(gzip, name)).map(name => [name, name + '.gz']);
+  const files = [...sources, ...pairs.map(([, encoded]) => encoded)].sort();
+  if (!isDeepStrictEqual(gzip, Object.fromEntries(pairs)) || !isDeepStrictEqual(allFiles, files))
+    throw new DashboardPackageError('invalid-record');
+  const digest = createHash('sha256').update('tracedecay-dashboard-bundle-v1\0');
+  const size = n => {
+    const encoded = Buffer.alloc(8);
+    encoded.writeBigUInt64LE(BigInt(n));
+    digest.update(encoded);
+  };
+  const entry = (name, bytes) => {
+    digest.update(name + '\0');
+    size(bytes.length);
+    digest.update(bytes);
+  };
+  const contents = new Map();
+  for (const name of files) {
+    const bytes = await readFile(join(directory, name));
+    entry(name, bytes);
+    if (sources.includes(name)) contents.set(name, bytes.toString('utf8'));
+  }
+  if (pairs.length) {
+    digest.update('\0tracedecay-dashboard-gzip-v1\0');
+    size(pairs.length);
+    for (const [name, encoded] of pairs) entry(name, Buffer.from(encoded));
+  }
+  if (digest.digest('hex') !== bundle.bundleSha256) throw new DashboardPackageError('invalid-record');
+  return contents;
+}
 
 export async function startDashboard(client, history) {
-  const directory = dirname(createRequire(import.meta.url).resolve('@tracedecay/dashboard/asset-manifest.json'));
-  const asset = name => readFile(join(directory, name), 'utf8');
+  const contents = await readDashboard();
   const assets = new Map([
-    ['/', ['text/html', (await asset('index.html')).replace('data-history="disabled"',
+    ['/', ['text/html', contents.get('index.html').replace('data-history="disabled"',
       history ? 'data-history="enabled"' : 'data-history="disabled"')]],
-    ['/standalone.js', ['text/javascript', await asset('standalone.js')]],
-    ['/standalone.css', ['text/css', await asset('standalone.css')]],
+    ['/standalone.js', ['text/javascript', contents.get('standalone.js')]],
+    ['/standalone.css', ['text/css', contents.get('standalone.css')]],
   ]);
   const token = randomBytes(32).toString('base64url');
   const server = createServer(async (request, response) => {

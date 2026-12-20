@@ -130,4 +130,25 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   const changed = reopen();
   assert.equal(changed.projectRevision, 2);
   assert.equal(changed.decisions[0].source, "changed");
+
+  const refuseBeforeListen = async state => {
+    const child = spawn(process.execPath, [cli, root, "--dashboard"], { cwd: home, env });
+    const exited = once(child, "close");
+    const output = createInterface({ input: child.stdout });
+    try {
+      const [line] = await once(output, "line");
+      assert.deepEqual(JSON.parse(line), { state });
+      assert.deepEqual(await exited, [1, null]);
+    } finally {
+      child.kill();
+    }
+  };
+  const page = await (await fetch(url.origin)).text();
+  await writeFile(join(assets, "index.html"), "<title>replaced</title>");
+  assert.equal(await (await fetch(url.origin)).text(), page);
+  await refuseBeforeListen("invalid-record");
+  const metadata = join(modules, "dashboard", "package.json");
+  const installed = JSON.parse(await readFile(metadata, "utf8"));
+  await writeFile(metadata, JSON.stringify({ ...installed, version: "0.0.0" }));
+  await refuseBeforeListen("incompatible");
 });

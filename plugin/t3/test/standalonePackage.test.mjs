@@ -306,7 +306,7 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const server = name => launch(repository, flag(name), '--deadline-ms', '30000');
   await t.test('MCP lists the shared schemas and reads only the selected checkout', () =>
     checkMcp(server('mcp'), repository, manifest.version, operations, digest));
-  await t.test('LSP resolves a saved call and refuses a dirty editor buffer', () =>
+  await t.test('LSP resolves saved and unsaved calls and restores disk state on close', () =>
     checkLsp(server('lsp'), repository, manifest.version));
   assert.deepEqual(exercised, new Set(operations.keys()));
 });

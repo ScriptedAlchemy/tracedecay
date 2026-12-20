@@ -15,7 +15,7 @@ import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
-import { startDashboard } from './src/core/dashboard.mjs';
+import { DashboardPackageError, startDashboard } from './src/core/dashboard.mjs';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
@@ -512,7 +512,10 @@ async function main() {
       const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
       const client = yield* openClient({ root, ...(history !== undefined && { history }), deadlineMs: budget }, session);
       const dashboard = yield* Effect.acquireRelease(
-        Effect.tryPromise({ try: () => startDashboard(client, history !== undefined), catch: unavailable }),
+        Effect.tryPromise({
+          try: () => startDashboard(client, history !== undefined),
+          catch: error => error instanceof DashboardPackageError ? new StandaloneError({ reason: error.reason }) : unavailable(),
+        }),
         server => Effect.promise(() => server.close()),
       );
       streams.stdout.write(JSON.stringify({ url: dashboard.url }) + '\n');
