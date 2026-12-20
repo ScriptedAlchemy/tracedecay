@@ -148,7 +148,7 @@ test('an oversized message is refused without buffering it and later answers are
       text, truncated: false, nextLine: null, digest: createHash('sha256').update(text).digest('hex') }),
   }));
   await lsp.request('initialize', initialize(root));
-  lsp.notify('textDocument/didOpen', { textDocument: { uri, text } });
+  lsp.notify('textDocument/didOpen', { textDocument: { uri, version: 1, text } });
   const length = maxLspFrameBytes + 1024;
   lsp.input.write(`Content-Length: ${length}\r\n\r\n`);
   const chunk = Buffer.alloc(1 << 20, 0x20);
@@ -168,23 +168,27 @@ test('a buffer changed while a request runs invalidates the pending answer', asy
   const uri = pathToFileURL(join(root, 'src/a.ts')).href;
   const started = Promise.withResolvers();
   const finish = Promise.withResolvers();
-  const lsp = serve(t, root, (stage, use) => use({
+  const lsp = serve(t, root, (stage, use, editor) => use({
     projectCode: () => Effect.promise(async () => {
+      const document = editor.documents.get('src/a.ts');
+      assert.equal(document.version, 1);
+      assert.equal(document.text, 'first version');
       started.resolve();
       await finish.promise;
-      return { nodes: [], sourceDigests: [{ path: 'src/a.ts', verified: true, digest: 'd' }] };
+      return { nodes: [], sourceDigests: [{ path: 'src/a.ts', verified: true, digest: document.digest }] };
     }),
   }));
   await lsp.request('initialize', initialize(root));
+  lsp.notify('textDocument/didOpen', { textDocument: { uri, version: 1, text: 'first version' } });
   const pending = lsp.request('textDocument/documentSymbol', { textDocument: { uri } });
   await started.promise;
-  lsp.notify('textDocument/didOpen', { textDocument: { uri, text: 'unsaved edit' } });
+  lsp.notify('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: 'second version' }] });
   // Wait for dispatch to cross the document notification before finishing the query.
   assert.equal((await lsp.request('unknown')).error.code, -32601);
   finish.resolve();
   const answer = await pending;
   assert.equal(answer.error.code, -32801);
-  assert.equal(answer.error.data.state, 'stale');
+  assert.deepEqual(answer.error.data, { state: 'stale', changed: ['src/a.ts'] });
 });
 
 test('a server started outside a checkout refuses initialize with the searched path', async t => {

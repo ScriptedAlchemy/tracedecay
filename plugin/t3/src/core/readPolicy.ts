@@ -4,6 +4,7 @@ import { isAbsolute, join, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { runGit } from './git.mjs';
+import { codePath } from './path.ts';
 
 // Which files under a checkout a standalone operation may read. Git decides
 // tracked, untracked and ignored, using only the repository's own ignore rules
@@ -45,6 +46,7 @@ const unavailable = () => new ReadPolicyError({ reason: 'unavailable' });
 const code = (error: unknown) => (error as { code?: unknown } | null)?.code;
 const absent = (error: unknown) => code(error) === 'ENOENT' || code(error) === 'ENOTDIR';
 const nofollow = constants.O_NOFOLLOW ?? 0;
+const validEditorPath = Schema.is(codePath);
 
 const refusal = (policy: ReadClass | 'too-large' | 'changed') => new ReadPolicyError({
   reason: policy === 'missing' || policy === 'too-large' ? 'unavailable' : policy === 'changed' ? 'conflict' : 'invalid-input',
@@ -74,6 +76,7 @@ function requestComponents(root: string, path: unknown): string[] | 'outside' | 
 
 type Resolved =
   | { state: 'refused'; class: 'outside' | 'git-internal' | 'missing' }
+  | { state: 'new-editor-file'; relative: string }
   | { state: 'file'; relative: string; absolute: string; identity: Identity };
 
 // Resolves the request one component at a time from the checkout root, so a
@@ -82,7 +85,7 @@ type Resolved =
 // case or normalization variants on case-insensitive filesystems. A directory
 // with its own `.git` entry is another repository (a submodule or nested
 // checkout): its contents are outside this checkout.
-const resolveRequest = (root: string, request: string[]) => Effect.gen(function* () {
+const resolveRequest = (root: string, request: string[], editor = false) => Effect.gen(function* () {
   const pending = [...request];
   const current: string[] = [];
   let hops = 0;
@@ -102,12 +105,21 @@ const resolveRequest = (root: string, request: string[]) => Effect.gen(function*
     }
     const entries = yield* fsTry(() => readdir(directory)).pipe(Effect.catch(error =>
       absent(error) ? Effect.succeed([] as string[]) : Effect.fail(error)));
-    if (!entries.includes(name)) return { state: 'refused', class: 'missing' } as Resolved;
     const entry = join(directory, name);
+    if (!entries.includes(name)) {
+      if (editor) {
+        // Refuse alternate spellings even on case-insensitive filesystems.
+        const missing = yield* fsTry(() => lstat(entry)).pipe(Effect.as(false), Effect.catch(error =>
+          absent(error) ? Effect.succeed(true) : Effect.fail(error)));
+        if (missing) return { state: 'new-editor-file', relative: request.join('/') } as Resolved;
+      }
+      return { state: 'refused', class: 'missing' } as Resolved;
+    }
     const stat = yield* fsTry(() => lstat(entry, { bigint: true })).pipe(Effect.catch(error =>
       absent(error) ? Effect.succeed(null) : Effect.fail(error)));
     if (!stat) return { state: 'refused', class: 'missing' } as Resolved;
     if (stat.isSymbolicLink()) {
+      if (editor) return { state: 'refused', class: 'outside' } as Resolved;
       if (++hops > maxSymlinkHops) return yield* invalidInput();
       // A relative target continues from the link's directory; an absolute one
       // must name a path under the canonical checkout root.
@@ -136,7 +148,7 @@ const resolveRequest = (root: string, request: string[]) => Effect.gen(function*
 
 // Tracked includes force-added files that an ignore rule matches. A file Git
 // neither lists nor reports as ignored is refused as unavailable rather than guessed.
-const gitClass = (root: string, relative: string) => Effect.gen(function* () {
+const gitClass = (root: string, relative: string, newEditorFile = false) => Effect.gen(function* () {
   const listed = yield* git(root, [
     '--literal-pathspecs', 'ls-files', '-z', '-t', '--cached', '--others', '--exclude-standard', '--', relative,
   ]);
@@ -147,6 +159,7 @@ const gitClass = (root: string, relative: string) => Effect.gen(function* () {
   const ignored = yield* git(root, ['check-ignore', '-q', '--', relative.startsWith(':') ? `./${relative}` : relative])
     .pipe(Effect.as(true), Effect.catch(error => code(error) === 1 ? Effect.succeed(false) : Effect.fail(error)));
   if (ignored) return 'ignored' as const;
+  if (newEditorFile) return 'untracked' as const;
   return yield* unavailable();
 });
 
@@ -197,6 +210,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
       : yield* resolveRequest(root, request).pipe(Effect.mapError(error =>
         error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return Object.freeze({ path, class: resolved.class }) as Inspection;
+    if (resolved.state === 'new-editor-file') return yield* invalidInput();
     const value = yield* gitClass(root, resolved.relative).pipe(Effect.mapError(error =>
       error instanceof ReadPolicyError ? error : unavailable()));
     const inspection: Inspection = Object.freeze({ path, class: value });
@@ -211,11 +225,22 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
     return readPinned(pinned.absolute, pinned.identity);
   });
 
+  const admitEditor = Effect.fn('TraceDecay.readPolicy.admitEditor')(function* (path: string) {
+    if (!validEditorPath(path)) return yield* invalidInput();
+    const resolved = yield* resolveRequest(root, path.split('/'), true).pipe(Effect.mapError(error =>
+      error instanceof ReadPolicyError ? error : unavailable()));
+    if (resolved.state === 'refused') return yield* refusal(resolved.class);
+    const value = yield* gitClass(root, resolved.relative, resolved.state === 'new-editor-file').pipe(Effect.mapError(error =>
+      error instanceof ReadPolicyError ? error : unavailable()));
+    if (!readable(value)) return yield* refusal(value);
+  });
+
   return {
     checkoutPath: root,
     classify: path => Effect.map(inspect(path), inspection => inspection.class),
     inspect,
     read,
     readAllowed: path => Effect.flatMap(inspect(path), read),
-  } satisfies ReadPolicy;
+    admitEditor,
+  } satisfies ReadPolicy & { admitEditor(path: string): Effect.Effect<void, ReadPolicyError> };
 });

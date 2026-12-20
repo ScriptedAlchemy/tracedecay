@@ -10,7 +10,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 import * as Stream from 'effect/Stream';
-import { resolveCheckout } from './checkoutRoot.ts';
+import { checkoutIdentity } from './standaloneIdentity.ts';
 import { capabilities, documentPath, LspErrorCode, lspRecovery, makeLspFeatures, responseError } from './lspFeatures.ts';
 import type { CheckoutPaths, DocumentView, OpenDocument, WithQueries } from './lspFeatures.ts';
 import { maxReadBytes } from './readPolicy.ts';
@@ -27,12 +27,15 @@ import type { Frame, JsonRpcId, Outcome, Reply } from './stdioFrames.ts';
 export type { WithQueries } from './lspFeatures.ts';
 export type LspServerOptions = { readonly checkoutPath: string; readonly withQueries: WithQueries };
 
-// Room for an open document as large as the read policy will read.
+// Room for JSON framing of an open document.
 export const maxLspFrameBytes = 2 * maxReadBytes;
 const maxHeaderBytes = 4096;
 const maxPendingRequests = 32;
 const requestConcurrency = 2;
-const maxDocuments = 1024;
+const maxDocuments = 128;
+const maxDocumentBytes = 1024 * 1024; // Native engine source limit.
+// Leave the native roster's remaining MiB for the bounded disk sample.
+const maxDocumentBytesPerConnection = 7 * 1024 * 1024;
 
 export class LspHeaderError extends Data.TaggedError('LspHeaderError')<{ detail: string }> {}
 
@@ -135,10 +138,13 @@ const InitializeParams = Schema.Struct({
 });
 const decodeInitialize = Schema.decodeUnknownResult(InitializeParams);
 const uri = Schema.String.check(Schema.isBetweenLength(1, 8192));
-const OpenParams = Schema.Struct({ textDocument: Schema.Struct({ uri, text: Schema.String }) });
+const version = Schema.Int.check(Schema.isBetween({ minimum: -2_147_483_648, maximum: 2_147_483_647 }));
+const OpenParams = Schema.Struct({ textDocument: Schema.Struct({ uri, version, text: Schema.String }) });
 const ChangeParams = Schema.Struct({
-  textDocument: Schema.Struct({ uri }),
-  contentChanges: Schema.Array(Schema.Struct({ text: Schema.String, range: Schema.optionalKey(Schema.Unknown) })),
+  textDocument: Schema.Struct({ uri, version }),
+  contentChanges: Schema.Array(Schema.Struct({
+    text: Schema.String, range: Schema.optionalKey(Schema.Unknown), rangeLength: Schema.optionalKey(Schema.Unknown),
+  })),
 });
 const CloseParams = Schema.Struct({ textDocument: Schema.Struct({ uri }) });
 const CancelParams = Schema.Struct({ id: Schema.Union([Schema.String, Schema.Int]) });
@@ -166,26 +172,33 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
     let shutdownRequested = false;
     let closing = false;
     let features: Features | undefined;
-    let checkout: CheckoutPaths | undefined;
+    let checkout: (CheckoutPaths & { checkoutId: string }) | undefined;
     let desynchronized = false;
+    let retainedBytes = 0;
     const documents = new Map<string, OpenDocument>();
+    const pendingChanges = new Set<Set<string>>();
 
     // A closed output ends the session; the client can no longer hear it.
     const send = (reply: Reply | undefined) => reply === undefined ? Effect.void
       : write(reply).pipe(Effect.catch(() => Deferred.succeed(finished, 1)), Effect.asVoid);
 
-    const track = (path: string, uri: string, text: string | null) => {
-      if (!documents.has(path) && documents.size >= maxDocuments) {
-        desynchronized = true;
-        return;
+    const changed = (path: string) => {
+      for (const paths of pendingChanges) if (paths.size < maxDocuments) paths.add(path);
+    };
+
+    const track = (path: string, uri: string, version: number, text: string | undefined) => {
+      const previous = documents.get(path);
+      if (previous?.state === 'current') retainedBytes -= previous.size;
+      const size = text === undefined ? 0 : Buffer.byteLength(text);
+      if (text === undefined || size > maxDocumentBytes || retainedBytes + size > maxDocumentBytesPerConnection ||
+          /[\0\uD800-\uDFFF]/u.test(text)) {
+        documents.set(path, { uri, version, state: 'unsynchronized' });
+      } else {
+        const digest = createHash('sha256').update(text).digest('hex');
+        retainedBytes += size;
+        documents.set(path, { uri, version, size, text, digest, state: 'current' });
       }
-      // Retain only fingerprints, even when several requests use this view.
-      // Some editors omit the file's UTF-8 byte-order mark.
-      const digests = text === null || Buffer.byteLength(text) > maxReadBytes ? null : [
-        createHash('sha256').update(text).digest('hex'),
-        createHash('sha256').update('\uFEFF').update(text).digest('hex'),
-      ];
-      documents.set(path, { uri, digests });
+      changed(path);
     };
 
     // Document notifications keep the editor's view. One that cannot be read
@@ -201,34 +214,35 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       if (method === 'textDocument/didOpen') {
         const value = decode(OpenParams);
         const path = value && documentPath(paths, value.textDocument.uri);
-        if (value && path) track(path, value.textDocument.uri, value.textDocument.text);
+        if (!value || !path || documents.has(path)) return;
+        if (documents.size >= maxDocuments) {
+          desynchronized = true;
+          return;
+        }
+        const { uri, version, text } = value.textDocument;
+        track(path, uri, version, text);
       } else if (method === 'textDocument/didChange') {
         const value = decode(ChangeParams);
         const path = value && documentPath(paths, value.textDocument.uri);
         if (!value || !path) return;
-        const last = value.contentChanges.at(-1);
-        // Only whole-document changes were offered; a ranged change cannot be applied.
-        const whole = last !== undefined && value.contentChanges.every(change => change.range === undefined);
-        track(path, value.textDocument.uri, whole ? last.text : null);
-      } else if (method === 'textDocument/didClose') {
+        const previous = documents.get(path);
+        if (!previous || value.textDocument.version <= previous.version) return;
+        const [change] = value.contentChanges;
+        const text = value.contentChanges.length === 1 && change?.range === undefined && change?.rangeLength === undefined
+          ? change?.text : undefined;
+        track(path, previous.uri, value.textDocument.version, text);
+      } else if (method === 'textDocument/didSave' || method === 'textDocument/didClose') {
         const value = decode(CloseParams);
         const path = value && documentPath(paths, value.textDocument.uri);
-        if (path) documents.delete(path);
+        if (path && method === 'textDocument/didSave') changed(path);
+        else if (path) {
+          const previous = documents.get(path);
+          if (!previous) return;
+          if (previous.state === 'current') retainedBytes -= previous.size;
+          documents.delete(path);
+          changed(path);
+        }
       }
-    };
-
-    const view = () => {
-      const frozen = new Map(documents);
-      const consulted = new Set<string>();
-      return {
-        desynchronized,
-        get(path: string) {
-          consulted.add(path);
-          return frozen.get(path);
-        },
-        // A later notification may arrive while the native query is in flight.
-        changed: () => [...consulted].filter(path => frozen.get(path) !== documents.get(path)),
-      };
     };
 
     const initialize = (frame: Extract<Frame, { kind: 'request' }>) => Effect.gen(function* () {
@@ -239,7 +253,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       if (Result.isFailure(params)) {
         return yield* send(replyFor(frame, errorOutcome(LspErrorCode.InvalidParams, 'Invalid params', { detail: params.failure.message })));
       }
-      const resolved = yield* Effect.result(resolveCheckout(checkoutPath));
+      const resolved = yield* Effect.result(checkoutIdentity(checkoutPath));
       if (Result.isFailure(resolved)) {
         const { reason, diagnostic } = resolved.failure;
         return yield* send(replyFor(frame, errorOutcome(LspErrorCode.RequestFailed, `The checkout is unavailable: ${reason}`, {
@@ -256,7 +270,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
           return [];
         }
       }).find(path => bases.includes(path));
-      checkout = { root: resolved.success.root, bases, outputBase: spelled ?? named };
+      checkout = { root: resolved.success.root, checkoutId: resolved.success.checkoutId, bases, outputBase: spelled ?? named };
       features = makeLspFeatures({ checkout, withQueries });
       phase = 'running';
       yield* send(replyFor(frame, { result: { capabilities, serverInfo: standaloneServerInfo } }));
@@ -285,26 +299,31 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       if ((yield* FiberMap.size(requests)) >= maxPendingRequests) {
         return yield* send(replyFor(frame, errorOutcome(LspErrorCode.RequestFailed, 'Too many requests in progress', { reason: 'busy' })));
       }
-      const documentsNow = view();
+      const changes = new Set<string>();
+      pendingChanges.add(changes);
+      const stale = () => errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'stale', changed: [...changes] });
       let answered = false;
       const answer = (outcome: Outcome) => Effect.uninterruptible(Effect.suspend(() => {
         if (answered) return Effect.void;
         answered = true;
+        if (!('error' in outcome && (outcome.error.code === LspErrorCode.InvalidParams ||
+          outcome.error.code === LspErrorCode.RequestCancelled))) {
+          if (desynchronized) outcome = errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'unsynchronized' });
+          else if (changes.size) outcome = stale();
+        }
         return send(replyFor(frame, outcome));
       }));
-      const task = permits.withPermit(handler(params, documentsNow)).pipe(
-        Effect.matchCause({
-          onSuccess: (result): Outcome => {
-            if (desynchronized) return errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'unsynchronized' });
-            const changed = documentsNow.changed();
-            return changed.length
-              ? errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'stale', changed })
-              : { result };
-          },
-          onFailure: (cause): Outcome => ({ error: responseError(Cause.squash(cause), checkout!.root) }),
-        }),
-        Effect.flatMap(answer),
+      const run = Effect.suspend(() => changes.size ? answer(stale()) :
+        handler(params, { documents: new Map(documents), desynchronized }).pipe(
+          Effect.matchCause({
+            onSuccess: (result): Outcome => ({ result }),
+            onFailure: (cause): Outcome => ({ error: responseError(Cause.squash(cause), checkout!.root) }),
+          }),
+          Effect.flatMap(answer),
+        ));
+      const task = permits.withPermit(run).pipe(
         Effect.onInterrupt(() => closing ? Effect.void : answer(errorOutcome(LspErrorCode.RequestCancelled, 'Request cancelled'))),
+        Effect.ensuring(Effect.sync(() => { pendingChanges.delete(changes); })),
       );
       yield* FiberMap.run(requests, key, task);
     });

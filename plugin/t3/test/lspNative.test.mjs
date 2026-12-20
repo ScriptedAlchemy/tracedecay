@@ -124,36 +124,91 @@ test('a UTF-8 signature stays in the saved digest but outside editor columns and
   assert.equal(hover.contents.value.includes('\uFEFF'), false);
 });
 
-test('an unsaved editor buffer withholds answers until it matches the saved file again', async t => {
+test('native editor answers follow the latest full-text revision through change, save and close', async t => {
   const project = await fixture(t);
   const { root, uri } = project;
   const lsp = await started(t, project);
-  const call = at(uri('src/use.ts'), 1, callColumns[0]);
-  const document = { uri: uri('src/use.ts'), languageId: 'typescript', version: 1 };
+  const def = uri('src/defs.ts');
+  const caller = uri('src/use.ts');
+  const name = 'greetInEditor';
+  const editedDef = '\n' + defs.replace('greet', name);
+  const editedCaller = '\n' + use.replaceAll('greet', name);
+  const open = (uri, version, text) => lsp.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'typescript', version, text } });
+  const change = (uri, version, text) => lsp.notify('textDocument/didChange', { textDocument: { uri, version }, contentChanges: [{ text }] });
+  const close = uri => lsp.notify('textDocument/didClose', { textDocument: { uri } });
+  const save = uri => lsp.notify('textDocument/didSave', { textDocument: { uri } });
+  const request = (method, params) => lsp.request('textDocument/' + method, params);
+  const site = at(caller, 2, callColumns[0] + 2);
+  const definition = [{ uri: def, range: range(2, 7, 1, 4) }];
 
-  lsp.notify('textDocument/didOpen', { textDocument: { ...document, text: use } });
-  assert.equal((await lsp.request('textDocument/definition', call)).result.length, 1);
-  lsp.notify('textDocument/didChange', { textDocument: { uri: document.uri, version: 2 }, contentChanges: [{ text: '\n' + use }] });
-  const unsaved = await lsp.request('textDocument/definition', call);
-  assert.equal(unsaved.error.code, -32801);
-  assert.deepEqual(unsaved.error.data, { state: 'unsaved', uri: document.uri });
-  // Answers that cite the unsaved file elsewhere are withheld too.
-  const references = await lsp.request('textDocument/references', { ...at(uri('src/defs.ts'), 1, 17), context: { includeDeclaration: false } });
-  assert.equal(references.error.code, -32801);
+  open(def, 1, defs);
+  open(caller, 1, use);
+  assert.equal((await request('definition', at(caller, 1, callColumns[0]))).result.length, 1);
+  change(def, 3, editedDef);
+  change(caller, 3, editedCaller);
+  assert.deepEqual((await request('definition', site)).result, definition);
+  const references = await request('references', { ...site, context: { includeDeclaration: true } });
+  assert.deepEqual(references.result, [
+    { uri: def, range: range(2, 16, 16 + name.length) },
+    { uri: caller, range: range(1, 9, 9 + name.length) },
+    { uri: caller, range: range(2, callColumns[0], callColumns[0] + name.length) },
+    { uri: caller, range: range(2, callColumns[1] + name.length - 5, callColumns[1] + 2 * name.length - 5) },
+  ]);
+  const hover = await request('hover', site);
+  assert.equal(hover.result.contents.value, '\u0060\u0060\u0060typescript\nexport function greetInEditor(name: string) {\n  return name;\n}\n\u0060\u0060\u0060');
+  assert.deepEqual(hover.result.range, references.result[2].range);
+  const symbols = await request('documentSymbol', { textDocument: { uri: def } });
+  assert.deepEqual(symbols.result.map(symbol => [symbol.name, symbol.location]), [[name, definition[0]]]);
+  const search = await lsp.request('workspace/symbol', { query: name });
+  assert.deepEqual(search.result.map(symbol => symbol.location), definition);
+  assert.ok((await lsp.request('workspace/symbol', { query: 'greet' })).result.every(symbol => symbol.name !== 'greet'));
 
-  // Saving makes the buffer current again; the answer follows the saved file.
-  await writeFile(join(root, 'src/use.ts'), '\n' + use);
-  lsp.notify('textDocument/didSave', { textDocument: { uri: document.uri } });
-  assert.equal((await lsp.request('textDocument/definition', call)).result, null);
-  const moved = await lsp.request('textDocument/definition', at(uri('src/use.ts'), 2, callColumns[0]));
-  assert.deepEqual(moved.result, [{ uri: uri('src/defs.ts'), range: range(1, 7, 1, 3) }]);
+  change(def, 2, defs);
+  change(caller, 3, use);
+  open(def, 4, defs);
+  save(caller);
+  assert.deepEqual((await request('definition', site)).result, definition);
+  assert.equal(await readFile(join(root, 'src/defs.ts'), 'utf8'), defs);
+  assert.equal(await readFile(join(root, 'src/use.ts'), 'utf8'), use);
 
-  // A ranged change cannot be applied, so the buffer is unknown until closed.
-  lsp.notify('textDocument/didChange', { textDocument: { uri: document.uri, version: 3 },
+  await writeFile(join(root, 'src/defs.ts'), editedDef);
+  await writeFile(join(root, 'src/use.ts'), editedCaller);
+  save(def);
+  save(caller);
+  assert.deepEqual((await request('definition', site)).result, definition);
+  lsp.notify('textDocument/didChange', { textDocument: { uri: caller, version: 4 },
     contentChanges: [{ range: range(0, 0, 0), text: '' }] });
-  assert.equal((await lsp.request('textDocument/definition', at(uri('src/use.ts'), 2, callColumns[0]))).error.data.state, 'unsynchronized');
-  lsp.notify('textDocument/didClose', { textDocument: { uri: document.uri } });
-  assert.deepEqual((await lsp.request('textDocument/definition', at(uri('src/use.ts'), 2, callColumns[0]))).result, moved.result);
+  assert.equal((await request('definition', site)).error.data.state, 'unsynchronized');
+  change(caller, 5, '\n' + editedCaller);
+  assert.deepEqual((await request('definition', at(caller, 3, site.position.character))).result, definition);
+  close(caller);
+  close(def);
+  change(caller, 6, use);
+  assert.deepEqual((await request('definition', site)).result, definition);
+  assert.equal((await request('definition', at(caller, 3, site.position.character))).result, null);
+});
+
+test('independent LSP connections own unsaved files and reopening starts a new revision sequence', async t => {
+  const project = await fixture(t);
+  const { root, uri } = project;
+  const path = 'new/client.ts';
+  const file = uri(path);
+  const first = await started(t, project);
+  const second = await started(t, project);
+  const open = (lsp, version, text) => lsp.notify('textDocument/didOpen', {
+    textDocument: { uri: file, languageId: 'typescript', version, text },
+  });
+  const symbols = lsp => lsp.request('textDocument/documentSymbol', { textDocument: { uri: file } });
+  open(first, 10, 'export function firstClient() {}\n');
+  open(second, 10, 'export function secondClient() {}\n');
+  const results = await Promise.all([symbols(first), symbols(second)]);
+  assert.deepEqual(results.map(answer => answer.result.map(symbol => symbol.name)), [['firstClient'], ['secondClient']]);
+  first.notify('textDocument/didClose', { textDocument: { uri: file } });
+  assert.equal((await symbols(first)).error.code, -32803);
+  assert.deepEqual((await symbols(second)).result.map(symbol => symbol.name), ['secondClient']);
+  open(first, 1, 'export function reopened() {}\n');
+  assert.deepEqual((await symbols(first)).result.map(symbol => symbol.name), ['reopened']);
+  await assert.rejects(readFile(join(root, path)), { code: 'ENOENT' });
 });
 
 test('a byte-order mark the editor drops still matches the saved file', async t => {
@@ -173,11 +228,20 @@ test('files outside the read policy are refused by name and class', async t => {
   await symlink(join(directory, 'outside.ts'), join(root, 'src/link.ts'));
   const lsp = await started(t, project);
 
+  for (const path of ['ignored.ts', 'src/link.ts', 'new/ignored.ts']) {
+    lsp.notify('textDocument/didOpen', { textDocument: {
+      uri: uri(path), languageId: 'typescript', version: 1, text: 'export function refusedEditorSymbol() {}',
+    } });
+  }
   const ignored = await lsp.request('textDocument/hover', at(uri('ignored.ts'), 0, 17));
   assert.equal(ignored.error.code, -32803);
   assert.equal(ignored.error.data.policy, 'ignored');
   const linked = await lsp.request('textDocument/definition', at(uri('src/link.ts'), 0, 17));
   assert.equal(linked.error.data.policy, 'outside');
+  const newIgnored = await lsp.request('textDocument/documentSymbol', { textDocument: { uri: uri('new/ignored.ts') } });
+  assert.equal(newIgnored.error.data.policy, 'ignored');
+  const search = await lsp.request('workspace/symbol', { query: 'refusedEditorSymbol' });
+  assert.deepEqual(search.result, []);
   const missing = await lsp.request('textDocument/definition', at(uri('src/none.ts'), 0, 0));
   assert.equal(missing.error.data.policy, 'missing');
   const elsewhere = await lsp.request('textDocument/definition', at(pathToFileURL(join(directory, 'outside.ts')).href, 0, 17));
@@ -228,7 +292,9 @@ test('the CLI cancels a request exactly once and still serves the next one', { t
   const project = await fixture(t);
   const lsp = await started(t, project);
   const method = 'textDocument/definition';
-  const params = at(project.uri('src/use.ts'), 1, callColumns[0]);
+  const uri = project.uri('src/use.ts');
+  lsp.notify('textDocument/didOpen', { textDocument: { uri, version: 1, languageId: 'typescript', text: '\n' + use } });
+  const params = at(uri, 2, callColumns[0]);
   const id = 'cancel-me';
   lsp.write({ jsonrpc: '2.0', id, method, params },
     { jsonrpc: '2.0', method: '$/cancelRequest', params: { id } });

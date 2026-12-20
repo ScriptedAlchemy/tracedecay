@@ -27,6 +27,7 @@ import { captureHook } from './src/core/providerHook.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
 import { makeMcpSurface, serveMcpStdio } from './src/core/mcpSurface.ts';
 import { serveLspStdio } from './src/core/lsp.ts';
+import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
@@ -88,11 +89,15 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   // The native scope is the physical checkout, so a repository recreated at
   // this path or reached through an alias never shares a prior scope.
   const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
-  const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: options?.readSource ?? readFileBytes });
+  const editor = options?.editor;
+  if (editor && editor.checkoutId !== checkoutId) return yield* unavailable();
+  const editorSources = editor && (yield* openEditorSources(options.root, workspaceRoot, editor));
+  const readFile = options?.readSource ?? readFileBytes;
+  const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
   // History and source ranges need checkout identity even when the native engine is absent.
   const owner = yield* Effect.scope;
   const reader = yield* Effect.cached(Scope.provide(
-    acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon), unavailable)
+    acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon, editorSources?.documents), unavailable)
       .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
     owner,
   ));
@@ -108,22 +113,29 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   // its own file against the same generation.
   const nativeCode = input => Effect.gen(function* () {
     const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
+    const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
+    if (refusal) return yield* refusal;
     const result = yield* decodeCodeResult(yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode))))
       .pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);
     return result;
   });
+  const readCheckoutSource = readCheckoutFile(workspaceRoot);
   const sources = makeSourceLookup({
-    checkoutPath: workspaceRoot, projectCode: nativeCode, readFile: readCheckoutFile(workspaceRoot),
+    checkoutPath: workspaceRoot, projectCode: nativeCode,
+    readFile: editorSources ? path => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
   });
+  const readRangeFile = editorSources?.range ?? (path =>
+    Effect.flatMap(makeReadPolicy(workspaceRoot), policy => policy.readAllowed(path)));
   return {
     checkoutId,
     analysis: readAnalysis(query),
     source: sources.lookup,
     // Caller-supplied paths pass the read policy: tracked or untracked files
     // only, never ignored files, Git internals or paths outside the checkout.
-    sourceRange: input => Effect.flatMap(makeReadPolicy(workspaceRoot), policy => readSourceRange(input, policy.readAllowed)),
+    sourceRange: input => readSourceRange(input, readRangeFile),
+    verifyEditor: editorSources?.verify,
     projectCode: input => Effect.gen(function* () {
       const result = yield* nativeCode(input);
       const checked = yield* evidence(result);
@@ -435,7 +447,17 @@ async function main() {
     const checkoutPath = resolve(root);
     const serve = Effect.scoped(Effect.gen(function* () {
       const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
-      const withQueries = (stage, use) => bounded(budget, stage, useQueries(use));
+      const withQueries = (stage, use, editor) => {
+        const request = editor?.documents.size
+          ? Effect.scoped(Effect.gen(function* () {
+              const queries = yield* openStandaloneQueries({ root, editor });
+              const result = yield* use(queries);
+              yield* queries.verifyEditor;
+              return result;
+            }))
+          : useQueries(queries => editor && queries.checkoutId !== editor.checkoutId ? Effect.fail(unavailable()) : use(queries));
+        return bounded(budget, stage, request);
+      };
       if (operation.name === 'lsp') return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
       const surface = makeMcpSurface({ checkoutPath, queries: {

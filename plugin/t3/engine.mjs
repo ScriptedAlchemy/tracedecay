@@ -211,7 +211,7 @@ async function stillSample(root, head, files, signal) {
   if (head !== await headOf(root, signal)) return false;
   // An earlier hashed file can change while later files or HEAD are read.
   // Check the same file identities again without opening source bodies.
-  const present = await Promise.all(files.map(file =>
+  const present = await Promise.all(files.filter(file => !file.editor).map(file =>
     stillSource(join(root, file.path), file.stamp).catch(() => false)));
   signal.throwIfAborted();
   return present.every(Boolean);
@@ -220,17 +220,19 @@ async function stillSample(root, head, files, signal) {
 // Recheck exactly the files supplying the generation. New candidates are
 // discovered on the next query. No second repository-wide grep is necessary.
 async function verified(root, snapshot, signal, confirmSample) {
-  const paths = snapshot.files.map(file => file.path);
-  const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-    '--exclude-standard', '-z', '--', ...paths], { signal });
-  const listed = new Set(names.split('\0'));
-  if (paths.some(path => !listed.has(path))) return null;
+  const paths = snapshot.files.filter(file => !file.editor).map(file => file.path);
+  if (paths.length) {
+    const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+      '--exclude-standard', '-z', '--', ...paths], { signal });
+    const listed = new Set(names.split('\0'));
+    if (paths.some(path => !listed.has(path))) return null;
+  }
   const files = [];
   const batch = 4;
   for (let start = 0; start < snapshot.files.length; start += batch) {
     signal.throwIfAborted();
     const group = snapshot.files.slice(start, start + batch);
-    const checked = await Promise.all(group.map(file =>
+    const checked = await Promise.all(group.map(file => file.editor ? { ...file, source: Buffer.from(file.source) } :
       readSource(root, file.path, maxFile, undefined, true).catch(() => null)));
     if (checked.some((file, i) => file?.sha !== group[i].sha)) return null;
     files.push(...checked);
@@ -239,7 +241,7 @@ async function verified(root, snapshot, signal, confirmSample) {
   return await confirmSample(snapshot.head, files) ? { ...snapshot, files } : null;
 }
 
-async function capture(root, path, signal, { other, compare = false, terms, retained, visiblePaths, placeExtensions }) {
+async function capture(root, path, signal, { other, compare = false, terms, retained, visiblePaths, placeExtensions, editorFiles }) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   const tagged = !path && terms?.literals?.length;
   const names = await runGit(root, ['ls-files', '--cached', '-z', ...(tagged ? ['-t'] : []),
@@ -271,6 +273,10 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
       listed.add(name);
       if (logicalPath(name) && include(name)) untrackedSources.push(name);
     }
+  }
+  for (const [name, file] of editorFiles ?? []) {
+    if (file) listed.add(name);
+    else listed.delete(name);
   }
   const paths = new Set([...listed].filter(name => logicalPath(name) && include(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
@@ -338,9 +344,11 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     }
     candidates = ordered;
   }
+  const edited = [...(editorFiles?.values() ?? [])].filter(file => file && paths.has(file.path));
   const files = [];
   let size = 0, failed = 0, opens = 0, matched = 0, relevantOmitted = 0;
   for (const { name, priority } of candidates) {
+    if (editorFiles?.has(name)) continue;
     const relevant = priority < 3;
     if (placeExtensions && terms && hints.mentions && !relevant) break;
     const limit = relevant ? sample.relevant : sample.context;
@@ -369,6 +377,7 @@ async function capture(root, path, signal, { other, compare = false, terms, reta
     size += file.size;
     files.push(file);
   }
+  files.push(...edited);
   const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
   return { files, head, fingerprint, hints, omitted: paths.size - files.length, listed: listed.size, failed,
     relevant: { matched, omitted: relevantOmitted, prefix } };
@@ -945,16 +954,19 @@ function codeEngineOwner(api, projectId) {
   return ownCodeEngines({ open: root => new api.CodeEngine(projectId, digest(root)) });
 }
 
-export function createReader(project, addon) {
+export function createReader(project, addon, editorDocuments) {
   const api = addon ? require(addon) : loadStagedEngine();
   const owner = codeEngineOwner(api, project.projectId);
-  const reader = boundReader(project, api, owner.engines);
+  const editorFiles = editorDocuments && new Map([...editorDocuments].map(([path, document]) => [path, document && {
+    path, source: document.text, size: document.size, sha: document.digest, editor: true,
+  }]));
+  const reader = boundReader(project, api, owner.engines, undefined, editorFiles);
   return { ...reader, close() { reader.close(); owner.close(); } };
 }
 
 // Readers share the process owner's retained engines. Each reader serializes
 // its own native work, and the worker serializes its readers.
-function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
+function boundReader({ workspaceRoot, projectId }, api, engines, selection, editorFiles) {
   const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = {};
@@ -1124,7 +1136,7 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
       search: code?.operation === 'search',
     };
     const snapshot = await capture(checkout.root, path, signal, { other, compare, terms,
-      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths });
+      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorFiles });
     signal.throwIfAborted();
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
@@ -1169,7 +1181,7 @@ function boundReader({ workspaceRoot, projectId }, api, engines, selection) {
       const checked = await verified(checkout.root, snapshot, signal, confirmSample);
       signal.throwIfAborted();
       // The retained hint contains no raw source. Render only from checked bytes.
-      current.sourceStamps = checked && new Map(checked.files.map(({ path, sha, size, stamp }) =>
+      current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
         [path, { path, sha, size, stamp }]));
       return checked;
     }

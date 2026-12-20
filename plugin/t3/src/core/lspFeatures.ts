@@ -13,11 +13,8 @@ import { maxRangeBytes } from './sourceRange.ts';
 import type { SourceRange } from './sourceRange.ts';
 import { standaloneCommand } from './standaloneServerInfo.ts';
 
-// Editor requests answered from the checkout's saved files through the same
-// queries as the CLI and MCP server. Positions are LSP UTF-16 code units, the
-// unit the native engine reports for columns. An answer is returned only when
-// every file it names still has the bytes the index read and matches any open
-// editor buffer; otherwise the request fails with ContentModified.
+// Editor requests use the standalone queries with UTF-16 positions and one
+// immutable editor snapshot for both native evidence and source text.
 
 export const LspErrorCode = {
   ParseError: -32700,
@@ -50,21 +47,31 @@ export type LspQueries = {
   readonly sourceRange: (input: unknown) => Effect.Effect<SourceRange, unknown>;
 };
 
-// Borrows the session reader inside the request's deadline.
+// Borrows the reader for this editor snapshot inside the request's deadline.
 export type WithQueries = <A, E>(
   stage: string,
   use: (queries: LspQueries) => Effect.Effect<A, E>,
+  scope: EditorQueryScope,
 ) => Effect.Effect<A, unknown>;
 
 // The checkout's canonical root and the spellings an editor may use for it.
 // Answers use `outputBase`, the spelling the client named at initialize.
 export type CheckoutPaths = { readonly root: string; readonly bases: readonly string[]; readonly outputBase: string };
+type LspCheckout = CheckoutPaths & { readonly checkoutId: string };
 
-export type OpenDocument = { readonly uri: string; readonly digests: readonly string[] | null };
+type OpenRevision = { readonly uri: string; readonly version: number };
+type CurrentDocument = OpenRevision & {
+  readonly state: 'current'; readonly size: number; readonly text: string; readonly digest: string;
+};
+export type OpenDocument = CurrentDocument | (OpenRevision & { readonly state: 'unsynchronized' });
 export type DocumentView = {
-  readonly get: (path: string) => OpenDocument | undefined;
+  readonly documents: ReadonlyMap<string, OpenDocument>;
   // A lost notification may have changed any buffer, including an open one.
   readonly desynchronized: boolean;
+};
+export type EditorQueryScope = {
+  readonly checkoutId: string;
+  readonly documents: ReadonlyMap<string, CurrentDocument>;
 };
 
 const maxCandidates = 8;
@@ -197,7 +204,7 @@ export function responseError(error: unknown, checkoutPath: string) {
   return { code: LspErrorCode.InternalError, message: 'Internal error', data: { reason: 'internal-error' } };
 }
 
-export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutPaths; withQueries: WithQueries }) {
+export function makeLspFeatures({ checkout, withQueries }: { checkout: LspCheckout; withQueries: WithQueries }) {
   const requirePath = (uri: string) => {
     const path = documentPath(checkout, uri);
     return path === null
@@ -207,15 +214,16 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
       : Effect.succeed(path);
   };
 
-  // Confirms the editor holds the bytes an answer was computed from.
-  const requireSaved = (view: DocumentView, path: string, digest: string | undefined) => {
-    const document = view.get(path);
-    const uri = document?.uri ?? documentUri(checkout, path);
-    if (view.desynchronized || document?.digests === null) return Effect.fail(modified({ state: 'unsynchronized', uri }));
-    if (!document) return Effect.void;
-    if (digest === undefined) return Effect.fail(modified({ state: 'unverified', uri }));
-    return document.digests.includes(digest) ? Effect.void : Effect.fail(modified({ state: 'unsaved', uri }));
-  };
+  const query = <A, E>(stage: string, view: DocumentView, use: (queries: LspQueries) => Effect.Effect<A, E>) =>
+    Effect.gen(function* () {
+      if (view.desynchronized) return yield* modified({ state: 'unsynchronized' });
+      const documents = new Map<string, CurrentDocument>();
+      for (const [path, document] of view.documents) {
+        if (document.state === 'unsynchronized') return yield* modified({ state: 'unsynchronized', uri: document.uri });
+        documents.set(path, document);
+      }
+      return yield* withQueries(stage, use, { checkoutId: checkout.checkoutId, documents });
+    });
 
   // Every cited path must carry one verified digest across the answers used
   // and the lines read for the request.
@@ -230,7 +238,12 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
         digests.set(row.path, row.digest);
       }
     }
-    for (const path of new Set(paths)) yield* requireSaved(view, path, digests.get(path));
+    for (const path of new Set(paths)) {
+      const document = view.documents.get(path);
+      if (document?.state === 'current' && document.digest !== digests.get(path)) {
+        return yield* modified({ state: 'stale', changed: [path] });
+      }
+    }
   });
 
   const projectCode = (queries: LspQueries, input: Record<string, unknown>) => Effect.flatMap(queries.projectCode(input),
@@ -249,7 +262,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
     };
   };
 
-  // The identifier under the cursor in the saved file. Null when the position
+  // The identifier under the cursor in the requested revision. Null when the position
   // holds no identifier or lies past the end of the file.
   const cursor = (queries: LspQueries, view: DocumentView, params: typeof PositionParams.Type) => Effect.gen(function* () {
     const path = yield* requirePath(params.textDocument.uri);
@@ -259,7 +272,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
       if (record(read.failure)?.reason === 'out-of-range') return null;
       return yield* Effect.fail(read.failure);
     }
-    yield* requireSaved(view, path, read.success.digest);
+    yield* requireLocations(view, [], [path], new Map([[path, read.success.digest]]));
     const word = wordAt(editorText(line, read.success.text), params.position.character, read.success.truncated);
     return word && { path, line, digest: read.success.digest, ...word };
   });
@@ -319,7 +332,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
 
   const definition = (params: unknown, view: DocumentView) => Effect.gen(function* () {
     const input = yield* decodeParams(PositionParams, params);
-    return yield* withQueries('lsp-definition', queries => Effect.gen(function* () {
+    return yield* query('lsp-definition', view, queries => Effect.gen(function* () {
       const at = yield* cursor(queries, view, input);
       if (!at) return null;
       const resolved = yield* targets(queries, at);
@@ -332,7 +345,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
 
   const references = (params: unknown, view: DocumentView) => Effect.gen(function* () {
     const input = yield* decodeParams(ReferenceParams, params);
-    return yield* withQueries('lsp-references', queries => Effect.gen(function* () {
+    return yield* query('lsp-references', view, queries => Effect.gen(function* () {
       const at = yield* cursor(queries, view, input);
       if (!at) return null;
       const resolved = yield* targets(queries, at);
@@ -365,7 +378,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
 
   const hover = (params: unknown, view: DocumentView) => Effect.gen(function* () {
     const input = yield* decodeParams(PositionParams, params);
-    return yield* withQueries('lsp-hover', queries => Effect.gen(function* () {
+    return yield* query('lsp-hover', view, queries => Effect.gen(function* () {
       const at = yield* cursor(queries, view, input);
       if (!at) return null;
       const resolved = yield* targets(queries, at);
@@ -395,7 +408,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
   const documentSymbol = (params: unknown, view: DocumentView) => Effect.gen(function* () {
     const input = yield* decodeParams(DocumentParams, params);
     const path = yield* requirePath(input.textDocument.uri);
-    return yield* withQueries('lsp-document-symbol', queries => Effect.gen(function* () {
+    return yield* query('lsp-document-symbol', view, queries => Effect.gen(function* () {
       const answer = yield* projectCode(queries, { operation: 'symbols', filePath: path, limit: queryLimit });
       const symbols = answer.nodes.filter(node => node.path === path && !usages.has(node.kind));
       if (!answer.sourceDigests.some(row => row.path === path && row.verified)) {
@@ -412,7 +425,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: CheckoutP
     if (!text || text.length > 2048) {
       return yield* failed('Workspace symbol search needs a query of 1 to 2048 characters', { reason: 'invalid-input' });
     }
-    return yield* withQueries('lsp-workspace-symbol', queries => Effect.gen(function* () {
+    return yield* query('lsp-workspace-symbol', view, queries => Effect.gen(function* () {
       const answer = yield* projectCode(queries, { operation: 'search', text, limit: queryLimit });
       const symbols = answer.matches.map(match => match.symbol).filter(symbol => !usages.has(symbol.kind));
       yield* requireLocations(view, [answer], symbols.map(symbol => symbol.path));

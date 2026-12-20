@@ -101,10 +101,17 @@ async function checkLsp(command, repository, version) {
     assert.deepEqual(definition.result, [{ uri, range: {
       start: { line: 0, character: 0 }, end: { line: 0, character: declaration.trimEnd().length },
     } }]);
-    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'rust', version: 1, text: 'unsaved' } });
-    const dirty = await client.request('textDocument/definition', site);
-    assert.equal(dirty.error.code, -32801);
-    assert.deepEqual(dirty.error.data, { state: 'unsaved', uri });
+    const saved = await readFile(join(repository, target.filePath), 'utf8');
+    const editor = '\n' + saved.replaceAll('target', 'editor_target');
+    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'rust', version: 1, text: saved } });
+    client.notify('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: editor }] });
+    const dirty = await client.request('textDocument/definition', { ...site, position: { line: 2, character: 19 } });
+    assert.deepEqual(dirty.result, [{ uri, range: {
+      start: { line: 1, character: 0 }, end: { line: 1, character: 'pub fn editor_target() {}'.length },
+    } }]);
+    assert.equal(await readFile(join(repository, target.filePath), 'utf8'), saved);
+    client.notify('textDocument/didClose', { textDocument: { uri } });
+    assert.deepEqual((await client.request('textDocument/definition', site)).result, definition.result);
     assert.equal((await client.request('shutdown')).result, null);
     client.notify('exit');
     assert.deepEqual(await closed, [0, null], stderr);
