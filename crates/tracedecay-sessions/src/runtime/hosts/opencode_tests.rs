@@ -91,6 +91,82 @@ fn settle_database_family(database: &std::path::Path) -> bool {
     settled && tracedecay_private_fs::RewriteWitness::NATIVE.proves_unchanged_bytes()
 }
 
+/// Length and change time of the family members the settled witness hashes,
+/// stat without opening them. A missing member is `None`.
+#[derive(Debug, PartialEq, Eq)]
+struct FamilyStamp {
+    database: Option<(u64, Option<i128>)>,
+    wal: Option<(u64, Option<i128>)>,
+}
+
+fn family_stamp(database: &std::path::Path) -> FamilyStamp {
+    let member = |path: &std::path::Path| {
+        let metadata = fs::symlink_metadata(path).ok()?;
+        Some((
+            metadata.len(),
+            tracedecay_private_fs::RewriteWitness::NATIVE.change_time_nanos(&metadata),
+        ))
+    };
+    FamilyStamp {
+        database: member(database),
+        wal: member(&database.with_extension("db-wal")),
+    }
+}
+
+/// What a capture pass left behind: file metadata plus the durable frontiers
+/// that decide whether the next pass rescans.
+#[derive(Debug)]
+struct PassState {
+    family: FamilyStamp,
+    generation: ParseOffset,
+    rewrite: ParseOffset,
+}
+
+async fn stored_frontier(admission: &MemoryHostAdmission, key: &str) -> ParseOffset {
+    admission
+        .get_parse_offset(&ObservationScopeV1::Profile, key)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn pass_state(admission: &MemoryHostAdmission, database: &std::path::Path) -> PassState {
+    PassState {
+        family: family_stamp(database),
+        generation: stored_frontier(
+            admission,
+            crate::runtime::hosts::opencode_frontier::GENERATION_KEY,
+        )
+        .await,
+        rewrite: stored_frontier(
+            admission,
+            crate::runtime::hosts::opencode_frontier::REWRITE_KEY,
+        )
+        .await,
+    }
+}
+
+/// Names which input to the unchanged pass's rescan decision differed: file
+/// metadata moved by a read, a generation never published, or a generation
+/// republished with different family or scope membership.
+fn extra_capture_cause(
+    settled: &FamilyStamp,
+    updated: &PassState,
+    unchanged: &PassState,
+) -> &'static str {
+    if updated.family != *settled || unchanged.family != updated.family {
+        "a read moved database or WAL length or change time"
+    } else if updated.generation.byte_offset == 0 {
+        "the updated pass published no settled generation"
+    } else if unchanged.generation.byte_offset == 0 {
+        "the unchanged pass could not settle its sample"
+    } else if unchanged.generation != updated.generation || unchanged.rewrite != updated.rewrite {
+        "the unchanged pass settled a different generation (scope membership or frontier)"
+    } else {
+        "metadata and frontiers match; the rescan is unexplained by either"
+    }
+}
+
 #[test]
 fn message_page_preserves_native_ordinals_without_recounting_each_prefix() {
     let (_temp, _project, database) = fixture();
@@ -1593,6 +1669,7 @@ async fn wal_reuse_updates_existing_parts_without_changing_file_headers() {
     assert_eq!(wal_header, fs::read(&wal).unwrap()[..32]);
     assert_eq!(wal_len, fs::metadata(&wal).unwrap().len());
     let settled = settle_database_family(&database);
+    let settled_family = family_stamp(&database);
     let updated = capture_opencode_observations(
         &admission,
         &source,
@@ -1610,6 +1687,7 @@ async fn wal_reuse_updates_existing_parts_without_changing_file_headers() {
             .to_string()
             .contains("second-reused-wal-content")
     }));
+    let updated_state = pass_state(&admission, &database).await;
     let calls_before = admission.capture_call_counts();
     let unchanged = capture_opencode_observations(
         &admission,
@@ -1627,12 +1705,62 @@ async fn wal_reuse_updates_existing_parts_without_changing_file_headers() {
         calls_after.1 - calls_before.1 <= 1,
         "unchanged siblings share one admission window"
     );
+    let unchanged_state = pass_state(&admission, &database).await;
     if settled {
         assert_eq!(
-            calls_after, calls_before,
-            "the settled WAL witness must make the following unchanged pass read-only"
+            calls_after,
+            calls_before,
+            "the settled WAL witness must make the following unchanged pass read-only: {}; \
+             settled family {settled_family:?}; after updated pass {updated_state:?}; \
+             after unchanged pass {unchanged_state:?}",
+            extra_capture_cause(&settled_family, &updated_state, &unchanged_state)
         );
     }
+}
+
+#[tokio::test]
+async fn opening_the_read_snapshot_leaves_the_wal_family_witness_unchanged() {
+    use crate::runtime::host_scan::{HOST_SCAN_WINDOW, HostScanBudget};
+    use crate::runtime::hosts::opencode_snapshot::{OpenedOpenCodeDatabase, open_database};
+    let (_temp, _project, database) = fixture();
+    let writer = Connection::open(&database).unwrap();
+    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    writer
+        .execute(
+            "UPDATE part SET data = ?1 WHERE id = 'part_ses_project'",
+            [json!({"type": "text", "text": "wal-resident"}).to_string()],
+        )
+        .unwrap();
+    let settled = settle_database_family(&database);
+    let before = family_stamp(&database);
+    assert!(
+        before.wal.is_some(),
+        "the writer must leave a WAL to witness"
+    );
+    let budget = HostScanBudget::new(
+        1024 * 1024,
+        100,
+        std::time::Instant::now() + HOST_SCAN_WINDOW,
+        ObservationCancellation::default(),
+    );
+    let (opened, _) = open_database(database.clone(), budget).await.unwrap();
+    let OpenedOpenCodeDatabase::Ready(opened) = opened else {
+        panic!("read snapshot refused")
+    };
+    let after = family_stamp(&database);
+    if settled {
+        assert_eq!(
+            after, before,
+            "opening the verified read snapshot moved database or WAL length or change time"
+        );
+        assert!(
+            opened.settled_generation.is_some(),
+            "an unmoved settled family must yield a settled generation"
+        );
+    }
+    drop(opened);
+    drop(writer);
 }
 
 const RETAINED_PROJECT_PAYLOAD: &str = r#"{"message":{"id":"msg_ses_project","role":"user","sessionID":"ses_project","time":{"created":1}},"parts":[{"id":"part_ses_project","text":"secret-ses_project","type":"text"}],"transcript_path":"{transcript}"}"#;

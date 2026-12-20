@@ -73,6 +73,8 @@ def _runfiles_path(file, workspace):
 def _isolated_rust_test_impl(ctx):
     test_binary = ctx.executable.test_binary
     toolchain = ctx.toolchains["@rules_rust//rust:toolchain_type"]
+    cargo = ctx.toolchains["@rules_rust//cargo:toolchain_type"]
+    rustdoc = ctx.toolchains["@rules_rust//rust/rustdoc:toolchain_type"]
     analyzer = ctx.toolchains["@rules_rust//rust/rust_analyzer:toolchain_type"]
     node = ctx.toolchains["@rules_nodejs//nodejs:runtime_toolchain_type"].nodeinfo.node
     windows = ctx.target_platform_has_constraint(
@@ -95,17 +97,22 @@ def _isolated_rust_test_impl(ctx):
         variable: _runfiles_path(files_by_label[label], workspace)
         for variable, label in ctx.attr.runfiles_env.items()
     }
-    for variable, file in {"CARGO": toolchain.cargo, "RUSTC": toolchain.rustc, "RUSTDOC": toolchain.rust_doc}.items():
+    for variable, file in {
+        "CARGO": cargo.cargo,
+        "RUSTC": toolchain.rustc,
+        "RUSTDOC": rustdoc.rustdoc,
+        "RUST_ANALYZER": analyzer.rust_analyzer,
+        "NODE": node,
+    }.items():
         paths[variable] = _runfiles_path(file, workspace)
-    for variable, file in {"RUST_ANALYZER": analyzer.rust_analyzer, "NODE": node}.items():
-        paths[variable] = _runfiles_path(file, workspace)
-    analyzer_sources = analyzer.rustc_srcs[DefaultInfo].files.to_list()
-    source_repository = _runfiles_path(analyzer_sources[0], workspace).split("/")[0]
-    paths["RUST_SRC_PATH"] = "/".join([
-        source_repository,
-        analyzer.rustc_srcs.label.package,
-        analyzer.rustc_srcs_path,
-    ])
+    # Resolve the toolchain's standard library root inside the test runfiles.
+    core = analyzer.sysroot_src_path + "/core/src/lib.rs"
+    for source in analyzer.rust_src.to_list():
+        if source.path == core:
+            paths["RUST_SRC_PATH"] = _runfiles_path(source, workspace).removesuffix("/core/src/lib.rs")
+            break
+    if "RUST_SRC_PATH" not in paths:
+        fail("Rust Analyzer toolchain has no standard library sources at " + core)
     if windows:
         runfiles_env = "\n".join([
             'set "{}=%TEST_SRCDIR%/{}"'.format(variable, path)
@@ -122,7 +129,7 @@ def _isolated_rust_test_impl(ctx):
     runfiles_root = "%TEST_SRCDIR%/" if windows else "$TEST_SRCDIR/"
     toolchain_path = (";" if windows else ":").join([
         runfiles_root + paths[variable].rsplit("/", 1)[0]
-        for variable in ["RUSTC", "RUST_ANALYZER", "NODE"]
+        for variable in ["RUSTC", "CARGO", "RUSTDOC", "RUST_ANALYZER", "NODE"]
     ])
     test_filter = ""
     if windows:
@@ -143,9 +150,14 @@ def _isolated_rust_test_impl(ctx):
         is_executable = True,
     )
     runfiles = ctx.runfiles(
-        files = [test_binary, node, analyzer.rust_analyzer, analyzer.rustc, analyzer.proc_macro_srv] +
-                runfiles_env_files + analyzer_sources + ctx.files._analyzer_runtime,
-        transitive_files = toolchain.all_files,
+        files = [test_binary, node] + runfiles_env_files,
+        transitive_files = depset(transitive = [
+            toolchain.all_files,
+            cargo.all_files,
+            rustdoc.all_files,
+            analyzer.all_files,
+            analyzer.rust_src,
+        ]),
     ).merge(
         ctx.attr.test_binary[DefaultInfo].default_runfiles,
     )
@@ -195,14 +207,11 @@ _isolated_rust_test = rule(
         ),
         "use_libtest_harness": attr.bool(default = True),
         "_windows": attr.label(default = "@platforms//os:windows"),
-        "_analyzer_runtime": attr.label(
-            default = "@rust_analyzer_tools//:rustc_lib",
-            allow_files = True,
-            cfg = "exec",
-        ),
     },
     toolchains = [
         "@rules_rust//rust:toolchain_type",
+        "@rules_rust//cargo:toolchain_type",
+        "@rules_rust//rust/rustdoc:toolchain_type",
         "@rules_rust//rust/rust_analyzer:toolchain_type",
         "@rules_nodejs//nodejs:runtime_toolchain_type",
     ],
