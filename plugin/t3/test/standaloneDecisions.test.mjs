@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { standaloneDecisions } from '../standalone.mjs';
-import { checkoutAddon } from './engineResources.mjs';
+import { engineResourceDirectory, nativeAddon } from './engineResources.mjs';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
 
-const native = { skip: !existsSync(checkoutAddon()) };
+const native = { skip: !engineResourceDirectory() && !existsSync(nativeAddon) };
 const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const source = 'pub fn target() {}\npub fn caller() { target(); }\n';
 

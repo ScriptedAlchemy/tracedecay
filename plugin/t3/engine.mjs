@@ -1050,8 +1050,11 @@ export function createWorker(project, api, editorDocuments) {
     owner.signal.throwIfAborted();
     return dispatch(frame, AbortSignal.any([signal, owner.signal]));
   }, () => validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
-  const query = frame => frame.repositoryRoot !== undefined && owner.signal.aborted
-    ? Promise.resolve(unavailable) : owner.run(read(frame));
+  const query = frame => {
+    const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
+    if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
+    return owner.run(read(frame));
+  };
   return { query, read, close, ready: reader.ready };
 }
 
