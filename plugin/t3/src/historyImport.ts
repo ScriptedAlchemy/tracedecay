@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { decodeHistoryBody, historyArchive, pageReceipt, remainingReceipt } from './historyArchive.ts';
-import { erasureTable, historySql as sql, importTable, scopeWasErased } from './historyFile.ts';
+import { erasureTable, historySql as sql, importTable, scopeWasErased, signalInvalidation } from './historyFile.ts';
 import { ConversationError, conversationDigest, conversationSession, hash } from './lcm/standaloneConversation.ts';
 
 export const importRequest = Schema.Union([
@@ -116,7 +116,11 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
         .run(erasure(scope, write.runId, write.from), scope, write.runId, write.from));
     if (changes !== 1) return yield* fail('stale');
   }
-  if (archive.scopeErased && !erased) yield* markScopeErased(db, scope);
+  if (counts.tombstoned) yield* signalInvalidation(db, scope, 'redact');
+  if (archive.scopeErased && !erased) {
+    yield* markScopeErased(db, scope);
+    yield* signalInvalidation(db, scope, 'erase');
+  }
   const advance = !erased && (writes.length > 0 || archive.scopeErased || !prior || follows);
   if (resume || advance) yield* saveCheckpoint(db, scope, pageReceipt(archive), archive.remaining);
   return counts;
@@ -126,6 +130,7 @@ const eraseScope = Effect.fn('TraceDecay.eraseHistoryScope')(function* (db: Data
   const exists = yield* sql(() => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_exchanges'").get());
   if (!exists) return { erased: 0 };
   yield* markScopeErased(db, scope);
+  yield* signalInvalidation(db, scope, 'erase');
   yield* sql(() => {
     if (importTableExists(db)) db.prepare('DELETE FROM tracedecay_history_imports WHERE scope=?').run(scope);
   });

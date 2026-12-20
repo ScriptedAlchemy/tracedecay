@@ -33,6 +33,16 @@ export const erasureTable = `CREATE TABLE tracedecay_erasures (
 export const importTable = `CREATE TABLE tracedecay_history_imports (
   scope TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL, remaining TEXT
 ) STRICT, WITHOUT ROWID`;
+/**
+ * Append-only, content-free signals that summaries derived from a scope lost
+ * their source. Each is written in the transaction that erased, redacted or
+ * revoked the source, and no row is ever changed or removed.
+ */
+export const invalidationTable = `CREATE TABLE tracedecay_invalidations (
+  sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('erase', 'redact', 'revoke'))
+) STRICT`;
+export type HistoryInvalidation = { readonly sequence: number; readonly scope: string; readonly kind: 'erase' | 'redact' | 'revoke' };
 const normalizeSql = (sql: string) => sql.replace(/\s+/gu, ' ');
 const isNativePath = (file: string) => nativeStores.has(basename(file).toLowerCase());
 
@@ -65,6 +75,7 @@ export const requireStandaloneHistory = Effect.fn('TraceDecay.requireStandaloneH
       if (name === 'tracedecay_exchanges' && normalizeSql(sql) === normalizeSql(exchangeTable)) continue;
       if (name === 'tracedecay_history_imports' && hasExchanges && sql === importTable) continue;
       if (name === 'tracedecay_erasures' && hasExchanges && sql === erasureTable) continue;
+      if (name === 'tracedecay_invalidations' && hasExchanges && sql === invalidationTable) continue;
       // The capture service validates its own schema. A missing or damaged
       // ledger must not prevent an operator from exporting retained exchanges.
       if (name === 'tracedecay_capture' && hasExchanges) continue;
@@ -101,6 +112,26 @@ const failure = (error: unknown) => error instanceof ConversationError ? error :
 export const historySql = <A, E = never>(work: () => A, preserve?: (error: unknown) => error is E) =>
   Effect.try({ try: work, catch: error => preserve?.(error) ? error : failure(error) });
 
+const invalidationsExist = (db: DatabaseSync) =>
+  db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_invalidations'").get() !== undefined;
+
+/** Joins the caller's write transaction, so the signal commits exactly when the source change does. */
+export const signalInvalidation = (db: DatabaseSync, scope: string, kind: HistoryInvalidation['kind']) => historySql(() => {
+  if (!db.isTransaction) throw new ConversationError({ reason: 'unavailable' });
+  if (!invalidationsExist(db)) db.exec(invalidationTable);
+  db.prepare('INSERT INTO tracedecay_invalidations(scope, kind) VALUES (?, ?)').run(scope, kind);
+});
+
+const kinds: ReadonlySet<unknown> = new Set(['erase', 'redact', 'revoke']);
+export const readInvalidations = (db: DatabaseSync, after: number, limit: number) => historySql(() => {
+  if (!invalidationsExist(db)) return [];
+  const rows = db.prepare('SELECT sequence, scope, kind FROM tracedecay_invalidations WHERE sequence > ? ORDER BY sequence LIMIT ?')
+    .all(after, limit);
+  if (!rows.every(row => Number.isSafeInteger(row.sequence) && typeof row.scope === 'string' && kinds.has(row.kind)))
+    throw new ConversationError({ reason: 'invalid-record' });
+  return rows as unknown as readonly HistoryInvalidation[];
+});
+
 export const scopeWasErased = (db: DatabaseSync, scope: string) => historySql(() =>
   Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_erasures'").get() &&
     db.prepare('SELECT 1 FROM tracedecay_erasures WHERE scope=?').get(scope)));
@@ -117,6 +148,10 @@ const leaf = (file: string) => Effect.try({
   },
   catch: failure,
 });
+
+/** The identity of the regular file `file` names now: `unavailable` when missing, `denied` for anything else. */
+export const historyFileIdentity = (file: string) => leaf(file).pipe(Effect.flatMap(identity => typeof identity === 'string'
+  ? Effect.succeed(identity) : Effect.fail(new ConversationError({ reason: identity === null ? 'unavailable' : 'denied' }))));
 
 // Only explicit creation adds a file, privately and never through a symlink.
 // The exclusive descriptor belongs to a file no connection has opened yet, so
