@@ -35,6 +35,39 @@ metadata records the standalone tarball digest and fixture commit. The
 Bazel and tests stock boundary behavior. A missing or failed build leaves the
 edit unverified.
 
+## Replay first calls offline
+
+Use a locally packed standalone tarball in the Fabric workspace. The replay
+installs the tarball offline, reads the CLI's `--list-operations` catalog, and
+requests MCP `tools/list` in a disposable Git checkout with and without
+`--history`.
+
+```sh
+scripts/dev --network isolated python3 evals/agent_adoption/discovery_replay.py \
+  --standalone-package "$TD_STANDALONE_TARBALL" \
+  --filter tracedecay_code_source > discovery.json
+```
+
+The JSON report records wire bytes for each actual MCP response and compact
+tool-array bytes for each replay. It lists the fixture's accepted first names
+that a permissive client can call, the names a strict client can call, the
+visible schemas, the required field alternatives when a schema is hidden,
+and the unavailable names. Fixtures that expect zero TraceDecay calls stay
+outside the coverage denominator, alongside specialist fixtures with no
+first tool expectation.
+
+The names-only replay models a client that defers all schemas. Repeat
+`--filter` to model a client that keeps a subset of the default MCP tools.
+These simulations use the same server catalog to determine which tools are
+callable. The installed server provides complete schemas and keeps the
+catalog stable throughout a session. The retired daemon provided stubs,
+promotion, and catalog profiles. The replay uses the exact first names
+declared by each fixture. An unavailable legacy name can have a current
+operation with related behavior, which needs its own route expectation.
+
+Replay shows catalog coverage and byte size. Use the live comparison for
+first model choice, retries, task correctness, elapsed time, and usage.
+
 ## Scenario coverage
 
 The installed runner selects scenarios marked `"surface": "standalone"`. Their

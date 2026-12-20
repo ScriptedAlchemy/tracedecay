@@ -106,15 +106,31 @@ test('MCP history is opt-in and rechecks citations after redaction and checkout 
   assert.deepEqual(await mcp.exited, [0, null]);
 });
 
-test('the MCP server lists four tools, answers calls and never answers notifications', { timeout: 60_000 }, async t => {
+test('the MCP server advertises full schemas before first calls and keeps the catalog stable', { timeout: 60_000 }, async t => {
   const { root, env } = await scratch(t);
   const mcp = serve(t, root, env);
   mcp.send(initialize, notification('notifications/initialized'),
     notification('notifications/roots/list_changed'), notification('notifications/unknown'),
     { jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.equal((await mcp.reply(1)).result.protocolVersion, '2025-11-25');
-  const tools = (await mcp.reply(2)).result.tools.map(tool => tool.name).sort();
-  assert.deepEqual(tools, ['tracedecay_code_source', 'tracedecay_file_impact', 'tracedecay_project_code', 'tracedecay_survey']);
+  const catalog = (await mcp.reply(2)).result;
+  assert.deepEqual(catalog.tools.map(tool => tool.name).sort(),
+    ['tracedecay_code_source', 'tracedecay_file_impact', 'tracedecay_project_code', 'tracedecay_survey']);
+  const sourceSchema = catalog.tools.find(tool => tool.name === 'tracedecay_code_source').inputSchema;
+  assert.ok(sourceSchema.required.includes('symbol'));
+  const projectSchema = catalog.tools.find(tool => tool.name === 'tracedecay_project_code').inputSchema;
+  const impactSchema = projectSchema.anyOf.find(branch => branch.properties.operation.enum.includes('impact'));
+  assert.deepEqual(impactSchema.required, ['operation', 'symbol']);
+
+  const malformed = { operation: 'impact' };
+  mcp.send(call(6, 'tracedecay_project_code', malformed));
+  const invalid = await mcp.reply(6);
+  assert.equal(invalid.result.isError, true);
+  assert.partialDeepStrictEqual(payload(invalid), { input: malformed, reason: 'invalid-input' });
+  mcp.send(call(7, 'tracedecay_impact', { symbol: { name: 'greet' } }));
+  const retired = await mcp.reply(7);
+  assert.equal(retired.result.isError, true);
+  assert.equal(payload(retired).reason, 'unknown-tool');
 
   mcp.send(call(3, 'tracedecay_code_source', { symbol: { name: 'greet', filePath: 'src/defs.ts' } }),
     call(4, 'tracedecay_project_code', { operation: 'impact', symbol: { name: 'greet', filePath: 'src/defs.ts' } }),
@@ -129,11 +145,11 @@ test('the MCP server lists four tools, answers calls and never answers notificat
   assert.equal(file.analysis.state, 'ready');
   assert.deepEqual(file.analysis.callers.map(entry => entry.name), ['start']);
 
-  // Every frame answers a request; no notification got a reply.
-  assert.deepEqual(mcp.frames.map(frame => frame.id).sort(), [1, 2, 3, 4, 5]);
+  mcp.send({ jsonrpc: '2.0', id: 8, method: 'tools/list' });
+  assert.deepEqual((await mcp.reply(8)).result, catalog);
   mcp.child.stdin.end();
-  const [code] = await mcp.exited;
-  assert.equal(code, 0);
+  assert.deepEqual(await mcp.exited, [0, null]);
+  assert.deepEqual(mcp.frames.map(frame => frame.id).sort(), [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
 test('MCP reads a saved decision and reports a changed citation after an edit', async t => {

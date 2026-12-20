@@ -25,6 +25,7 @@ from unittest.mock import patch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import carry_claude_profile  # noqa: E402
+import discovery_replay  # noqa: E402
 import grade  # noqa: E402
 import pr_review_fixture  # noqa: E402
 
@@ -1346,8 +1347,41 @@ def test_pr_review_journey():
           and grade.lint_outcomes({scenario["id"]: scenario}) == [])
 
 
+def test_discovery_replay():
+    cases = grade.load_scenarios(Path(HERE) / "scenarios")
+    graph = "tracedecay_project_code"
+    survey = "tracedecay_survey"
+    catalog = [
+        {"name": graph, "inputSchema": {
+            "type": "object",
+            "anyOf": [{"required": ["operation", "symbol"]}, {"required": ["operation", "text"]}],
+        }},
+        {"name": survey, "inputSchema": {"type": "object"}},
+    ]
+    report = discovery_replay.replay(cases, catalog, [{"name": graph}])
+    rows = report["routed"]
+    check("discovery: deferred schemas retain per-operation required field alternatives",
+          rows["trace_callers_compute_total"]["required_field_options_without_schema"] ==
+          {graph: [["operation", "symbol"], ["operation", "text"]]}
+          and rows["trace_callers_compute_total"]["reject_unlisted"] == [graph]
+          and rows["trace_callers_compute_total"]["full_schema_visible"] == [])
+    check("discovery: a permissive client can address supported hidden tools only",
+          survey in rows["git_pr_summary"]["allow_unlisted"]
+          and survey not in rows["git_pr_summary"]["reject_unlisted"]
+          and rows["edit_move_compute_grand_total_out"]["allow_unlisted"] == [])
+    check("discovery: retired expectations survive even when another first route is callable",
+          rows["affected_tests_reserve_stock"]["unavailable"] ==
+          ["tracedecay_affected", "tracedecay_run_affected_tests", "tracedecay_context"])
+    check("discovery: native-first and specialist fixtures are distinct from retired-tool gaps",
+          "routing_known_file_read" in report["zero_call"]
+          and "agent_automation" in report["no_first_route_expectation"]
+          and "mem_record_new_decision" in rows
+          and rows["mem_record_new_decision"]["unavailable"] == ["tracedecay_fact_store_add"])
+
+
 def main() -> int:
     test_pr_review_journey()
+    test_discovery_replay()
     test_outcome_vs_adoption()
     test_carry_claude_profile()
     test_transcript_base_repetitions()

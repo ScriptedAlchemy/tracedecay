@@ -5,6 +5,7 @@ py_test(
     name = "selftest",
     srcs = [
         "carry_claude_profile.py",
+        "discovery_replay.py",
         "grade.py",
         "pr_review_fixture.py",
         "select_scenarios.py",
