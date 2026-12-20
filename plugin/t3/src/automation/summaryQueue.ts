@@ -3,11 +3,15 @@ import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
+import type { HistoryInvalidation } from '../historyFile.ts';
+import { hash } from '../lcm/standaloneConversation.ts';
 import {
   AutomationError, Billing, SummaryAnswer, SummaryUsage,
   type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
 } from './contracts.ts';
 import { openAutomationStore, sql, transactions } from './sqlite.ts';
+
+type SourceChange = { readonly newestSourceId: number; readonly erasedFromSourceId: number };
 
 export interface SummaryQueueShape {
   /**
@@ -37,8 +41,7 @@ export interface SummaryQueueShape {
    * converge again; a running attempt settles as `pending`. An uncertain or
    * consent-parked session keeps its state.
    */
-  readonly invalidate: (key: SummaryKey, change: { readonly newestSourceId: number; readonly erasedFromSourceId: number }) =>
-    Effect.Effect<SummaryEntry, AutomationError>;
+  readonly invalidate: (key: SummaryKey, change: SourceChange) => Effect.Effect<SummaryEntry, AutomationError>;
   /**
    * Durably records an operator's acceptance of an uncertain charge and returns
    * the session to `pending`. This is the only way out of `uncertain`.
@@ -60,7 +63,25 @@ export interface SummaryQueueShape {
     readonly { readonly queueId: number; readonly entry: SummaryEntry }[], AutomationError>;
   /** Parks queued or claimed but undispatched work as `unavailable` with `code` when its generation still matches. */
   readonly park: (key: SummaryKey, expectedGeneration: number, code: string) => Effect.Effect<SummaryEntry, AutomationError>;
+  /**
+   * Binds the summaries in this store to one checkout and history file and
+   * returns the drain cursor. `verify` never writes and returns `null` for an
+   * unbound store; `bind` records the owner on first use. Another owner is `denied`.
+   */
+  readonly bindOwner: (owner: string, mode: 'verify' | 'bind') => Effect.Effect<number | null, AutomationError>;
+  /**
+   * Applies the owner's history invalidation signals that follow `after`, then
+   * advances the cursor, all in one transaction. `erase` removes all coverage,
+   * `redact` makes a summary converge again over what remains and `revoke`
+   * parks the session as withdrawn. Each discards an answer awaiting
+   * publication. A cursor other than `after` is `stale`.
+   */
+  readonly drain: (owner: SummaryOwner, after: number, signals: readonly HistoryInvalidation[]) =>
+    Effect.Effect<number, AutomationError>;
 }
+
+/** `owner` digests the checkout and history file identity; `checkoutId` maps history scopes to sessions. */
+export type SummaryOwner = { readonly owner: string; readonly checkoutId: string };
 
 export class SummaryQueue extends Context.Service<SummaryQueue, SummaryQueueShape>()('tracedecay/automation/SummaryQueue') {}
 
@@ -134,6 +155,52 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     "SELECT binding, answer FROM summary_receipts WHERE claimId=? AND disposition='completed' AND answer IS NOT NULL",
   ).get(claim.claimId)).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null)
     : decodeAnswer(row).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-record' })))));
+
+  // Shared by the public commands and the history drain; each runs inside the caller's transaction.
+  const invalidateIn = (key: SummaryKey, change: SourceChange) => Effect.gen(function* () {
+    const { newestSourceId, erasedFromSourceId } = change;
+    if (!Number.isSafeInteger(newestSourceId) || newestSourceId < 0 ||
+        !Number.isSafeInteger(erasedFromSourceId) || erasedFromSourceId < 1) return yield* fail('invalid-input');
+    const current = yield* required(key);
+    const attempted = Math.min(current.attemptedSourceId, newestSourceId, erasedFromSourceId - 1);
+    const touched = erasedFromSourceId <= current.attemptedSourceId;
+    // Revoke an unsent claim in the same transaction as the source change.
+    // A dispatched claim retains its identity so recovery can account for the charge.
+    const saved = current.claimId === null ? null : yield* readAnswer(claimOf(current));
+    const revoke = current.state === 'claimed' && (current.dispatchedAtMs === null || saved !== null);
+    const reopen = revoke || ((touched || newestSourceId !== current.newestSourceId) && reopensOnNewSource(current));
+    if (saved !== null) yield* sql(() => db.prepare(
+      "UPDATE summary_receipts SET disposition='discarded', answer=NULL WHERE claimId=?",
+    ).run(current.claimId));
+    yield* sql(() => db.prepare(`UPDATE summary_queue SET newestSourceId=?, attemptedSourceId=?,
+      claimId=CASE WHEN ? THEN NULL ELSE claimId END,
+      dispatchedAtMs=CASE WHEN ? THEN NULL ELSE dispatchedAtMs END,
+      invalidatedFromSourceId=CASE WHEN NOT ? AND dispatchedAtMs IS NOT NULL THEN MIN(COALESCE(invalidatedFromSourceId, ?), ?) ELSE NULL END,
+      revision=revision+1, generation=generation+1,
+      state=CASE WHEN ? THEN 'pending' ELSE state END,
+      failureCode=CASE WHEN ? THEN NULL ELSE failureCode END,
+      failureCount=CASE WHEN ? THEN 0 ELSE failureCount END,
+      nextAttemptAtMs=CASE WHEN ? THEN 0 ELSE nextAttemptAtMs END
+      WHERE provider=? AND sessionId=?`).run(newestSourceId, attempted, +revoke, +revoke, +revoke, erasedFromSourceId, erasedFromSourceId,
+      +reopen, +reopen, +reopen, +reopen, key.provider, key.sessionId));
+    return yield* required(key);
+  });
+  const parkIn = (key: SummaryKey, expectedGeneration: number, code: string) => Effect.gen(function* () {
+    const current = yield* required(key);
+    if (current.generation !== expectedGeneration) return yield* fail('stale');
+    const unsent = current.state === 'claimed' && current.dispatchedAtMs === null;
+    const saved = current.claimId === null ? null : yield* readAnswer(claimOf(current));
+    if (current.state === 'claimed' && !unsent && saved === null) return current;
+    if (!unsent && saved === null && current.state !== 'pending' && current.state !== 'retryable')
+      return yield* fail('stale');
+    if (saved !== null) yield* sql(() => db.prepare(
+      "UPDATE summary_receipts SET disposition='discarded', answer=NULL WHERE claimId=?",
+    ).run(current.claimId));
+    yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', claimId=NULL, dispatchedAtMs=NULL,
+      failureCode=?, nextAttemptAtMs=0, billing=?, generation=generation+1 WHERE provider=? AND sessionId=?`)
+      .run(code, saved?.answer.billing ?? current.billing, key.provider, key.sessionId));
+    return yield* required(key);
+  });
 
   const queue: SummaryQueueShape = {
     observe: (key, newestSourceId) => transaction(Effect.gen(function* () {
@@ -263,34 +330,7 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         .run(nowMs, key.provider, key.sessionId));
       return yield* required(key);
     })),
-    invalidate: (key, change) => transaction(Effect.gen(function* () {
-      const { newestSourceId, erasedFromSourceId } = change;
-      if (!Number.isSafeInteger(newestSourceId) || newestSourceId < 0 ||
-          !Number.isSafeInteger(erasedFromSourceId) || erasedFromSourceId < 1) return yield* fail('invalid-input');
-      const current = yield* required(key);
-      const attempted = Math.min(current.attemptedSourceId, newestSourceId, erasedFromSourceId - 1);
-      const touched = erasedFromSourceId <= current.attemptedSourceId;
-      // Revoke an unsent claim in the same transaction as the source change.
-      // A dispatched claim retains its identity so recovery can account for the charge.
-      const saved = current.claimId === null ? null : yield* readAnswer(claimOf(current));
-      const revoke = current.state === 'claimed' && (current.dispatchedAtMs === null || saved !== null);
-      const reopen = revoke || ((touched || newestSourceId !== current.newestSourceId) && reopensOnNewSource(current));
-      if (saved !== null) yield* sql(() => db.prepare(
-        "UPDATE summary_receipts SET disposition='discarded', answer=NULL WHERE claimId=?",
-      ).run(current.claimId));
-      yield* sql(() => db.prepare(`UPDATE summary_queue SET newestSourceId=?, attemptedSourceId=?,
-        claimId=CASE WHEN ? THEN NULL ELSE claimId END,
-        dispatchedAtMs=CASE WHEN ? THEN NULL ELSE dispatchedAtMs END,
-        invalidatedFromSourceId=CASE WHEN NOT ? AND dispatchedAtMs IS NOT NULL THEN MIN(COALESCE(invalidatedFromSourceId, ?), ?) ELSE NULL END,
-        revision=revision+1, generation=generation+1,
-        state=CASE WHEN ? THEN 'pending' ELSE state END,
-        failureCode=CASE WHEN ? THEN NULL ELSE failureCode END,
-        failureCount=CASE WHEN ? THEN 0 ELSE failureCount END,
-        nextAttemptAtMs=CASE WHEN ? THEN 0 ELSE nextAttemptAtMs END
-        WHERE provider=? AND sessionId=?`).run(newestSourceId, attempted, +revoke, +revoke, +revoke, erasedFromSourceId, erasedFromSourceId,
-        +reopen, +reopen, +reopen, +reopen, key.provider, key.sessionId));
-      return yield* required(key);
-    })),
+    invalidate: (key, change) => transaction(invalidateIn(key, change)),
     abandonedClaims: () => sql(() => db.prepare(`SELECT ${columns} FROM summary_queue WHERE state='claimed' ORDER BY queueId`).all())
       .pipe(Effect.flatMap(rows => Effect.forEach(rows, entry))),
     releaseAbandoned: (key, claimId) => transaction(Effect.gen(function* () {
@@ -317,21 +357,38 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       .all(afterQueueId, Math.max(1, Math.min(limit, 64))))
       .pipe(Effect.flatMap(rows => Effect.forEach(rows, ({ queueId, ...row }) =>
         entry(row).pipe(Effect.map(value => ({ queueId: queueId as number, entry: value })))))),
-    park: (key, expectedGeneration, code) => transaction(Effect.gen(function* () {
-      const current = yield* required(key);
-      if (current.generation !== expectedGeneration) return yield* fail('stale');
-      const unsent = current.state === 'claimed' && current.dispatchedAtMs === null;
-      const saved = current.claimId === null ? null : yield* readAnswer(claimOf(current));
-      if (current.state === 'claimed' && !unsent && saved === null) return current;
-      if (!unsent && saved === null && current.state !== 'pending' && current.state !== 'retryable')
-        return yield* fail('stale');
-      if (saved !== null) yield* sql(() => db.prepare(
-        "UPDATE summary_receipts SET disposition='discarded', answer=NULL WHERE claimId=?",
-      ).run(current.claimId));
-      yield* sql(() => db.prepare(`UPDATE summary_queue SET state='unavailable', claimId=NULL, dispatchedAtMs=NULL,
-        failureCode=?, nextAttemptAtMs=0, billing=?, generation=generation+1 WHERE provider=? AND sessionId=?`)
-        .run(code, saved?.answer.billing ?? current.billing, key.provider, key.sessionId));
-      return yield* required(key);
+    park: (key, expectedGeneration, code) => transaction(parkIn(key, expectedGeneration, code)),
+    bindOwner: (owner, mode) => {
+      const bound = sql(() => db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get()).pipe(
+        Effect.flatMap(row => row === undefined ? Effect.succeed(null) : row.owner !== owner ? fail('denied')
+          : Number.isSafeInteger(row.drained) ? Effect.succeed(row.drained as number) : fail('invalid-record')));
+      return mode === 'verify' ? bound : transaction(bound.pipe(Effect.flatMap(drained => drained !== null ? Effect.succeed(drained)
+        : sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner)).pipe(Effect.as(0)))));
+    },
+    drain: ({ owner, checkoutId }, after, signals) => transaction(Effect.gen(function* () {
+      const row = yield* sql(() => db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get());
+      if (row?.owner !== owner) return yield* fail('denied');
+      if (row.drained !== after) return yield* fail('stale');
+      // History scopes digest the checkout with the session, so another checkout's scope never matches.
+      const sessions = new Map<string, SummaryKey>();
+      const rows = signals.length === 0 ? [] : yield* sql(() => db.prepare('SELECT provider, sessionId FROM summary_queue').all());
+      for (const { provider, sessionId } of rows as { provider: string; sessionId: string }[])
+        sessions.set(hash([checkoutId, provider, sessionId]), { provider, sessionId });
+      let cursor = after;
+      for (const signal of signals) {
+        if (!Number.isSafeInteger(signal.sequence) || signal.sequence <= cursor) return yield* fail('invalid-input');
+        cursor = signal.sequence;
+        const key = sessions.get(signal.scope);
+        if (key === undefined) continue;
+        const current = yield* required(key);
+        if (signal.kind !== 'revoke') yield* invalidateIn(key, {
+          newestSourceId: signal.kind === 'erase' ? 0 : current.newestSourceId, erasedFromSourceId: 1,
+        });
+        else if (current.state === 'pending' || current.state === 'retryable' || current.state === 'claimed')
+          yield* parkIn(key, current.generation, consentWithdrawn);
+      }
+      yield* sql(() => db.prepare("UPDATE summary_owner SET drained=? WHERE name='history'").run(cursor));
+      return cursor;
     })),
   };
   return queue;

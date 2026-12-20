@@ -107,7 +107,17 @@ const summaryReceiptsSchema = `CREATE TABLE IF NOT EXISTS summary_receipts (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS summary_receipts_session ON summary_receipts(provider, sessionId, sequence)`;
 
-const schema = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema].join(';\n');
+/**
+ * The one checkout and history file whose sessions this store summarizes, and
+ * the last history invalidation signal applied to the queue.
+ */
+const summaryOwnerSchema = `CREATE TABLE IF NOT EXISTS summary_owner (
+  name TEXT PRIMARY KEY CHECK(name = 'history'),
+  owner TEXT NOT NULL,
+  drained INTEGER NOT NULL DEFAULT 0
+) STRICT`;
+
+const schema = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema, summaryOwnerSchema].join(';\n');
 // SQLite removes IF NOT EXISTS and statement separators from sqlite_schema.sql.
 // Only this store's exact declarations are eligible for initialization or repair.
 const owned = new Set(schema.split(';').map(statement => statement.trim().replace('IF NOT EXISTS ', '')));
@@ -130,5 +140,7 @@ export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(f
   if (count !== owned.size) {
     yield* transactions(db)(inspect.pipe(Effect.andThen(sql(() => db.exec(schema)))));
   }
+  // A discarded answer must not survive in freed pages after erasure.
+  yield* sql(() => db.exec('PRAGMA secure_delete = ON'));
   return db;
 });

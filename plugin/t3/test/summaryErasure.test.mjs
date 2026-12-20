@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import * as TestClock from 'effect/testing/TestClock';
+import { standaloneAutomation } from '../standalone.mjs';
+import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
+import { standaloneAutomationProgram } from '../src/standaloneAutomation.ts';
+import { installStandalone, runCli } from './standaloneFixture.mjs';
+
+const key = { provider: 'local', sessionId: 'fixture' };
+const run = { ...key, runId: 'one' };
+const tick = { operation: 'tick' };
+const secret = 'Synthetic answer that erasure must remove';
+
+async function fixture(t) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'td-summary-erasure-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const install = await installStandalone(dir, { withAddon: false });
+  const paths = { store: join(dir, 'jobs.sqlite'), config: join(dir, 'config.json'), output: join(dir, 'out') };
+  const repo = name => {
+    const root = join(dir, name);
+    execFileSync('git', ['init', '-q', '--template=', root], { env: install.env });
+    return root;
+  };
+  const scoped = (root, history) => ({
+    conversation: (request, status) => runCli(install, dir, request.operation, [root, '--history', history, '--conversation'],
+      { input: JSON.stringify(request), status }),
+    automation: (request, status) => runCli(install, dir, request.operation, [
+      root, '--history', history, '--automation', JSON.stringify(request), '--automation-store', paths.store,
+      '--automation-config', paths.config, '--automation-output', paths.output,
+    ], { status }),
+  });
+  const root = repo('repo');
+  const history = join(dir, 'history.sqlite');
+  const { conversation, automation } = scoped(root, history);
+  const grant = conversation({ ...key, operation: 'capture-grant' });
+  const source = conversation({
+    ...run, operation: 'record', revision: null, consentRevision: grant.consentRevision, cursor: grant.cursor,
+    messages: [{ id: 'question', role: 'user', text: 'Which name?' }, { id: 'answer', role: 'assistant', text: 'Keep it.' }],
+  });
+  const checkout = Effect.map(checkoutIdentity(root), identity => identity.checkoutId);
+  await writeFile(paths.config, JSON.stringify({
+    version: 1, settings: { enabled: true, backend: 'fixture', paidGeneration: 'allowed' }, jobs: [], summaryConsent: [key],
+    summaryTargets: [{ ...run, checkoutId: await Effect.runPromise(checkout), sourceId: source.cursor, revision: source.revision,
+      captureRevision: grant.consentRevision, consentRevision: 'c'.repeat(64) }],
+  }));
+  assert.equal(automation({ ...key, operation: 'observe-source', newestSourceId: source.cursor }).entry.state, 'pending');
+  const sends = [];
+  const generators = { fixture: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    sends.push(sourceIds);
+    return { sourceIds, text: secret, billing: 'none' };
+  } } };
+  const entry = () => automation({ ...key, operation: 'summary' }).entry;
+  const receipts = () => automation({ ...key, operation: 'summary-receipts' }).receipts;
+  return { dir, paths, repo, scoped, root, history, checkout, source, conversation, automation, generators, sends, entry, receipts };
+}
+
+/** A real paid answer that could not be published because another writer held the history. */
+async function savedAnswer(s) {
+  let lock;
+  const generators = { fixture: { summary: async (input, context) => {
+    const answer = await s.generators.fixture.summary(input, context);
+    lock = new DatabaseSync(s.history);
+    lock.exec('BEGIN IMMEDIATE');
+    return answer;
+  } } };
+  try {
+    await Effect.runPromise(TestClock.setTime(10_000).pipe(
+      Effect.andThen(standaloneAutomationProgram({ ...s.paths, history: { file: s.history, checkout: s.checkout }, generators }, tick)),
+      Effect.provide(TestClock.layer()),
+    ));
+  } finally {
+    lock?.close();
+  }
+  assert.deepEqual(s.receipts().map(row => row.disposition), ['completed']);
+}
+
+test('erasing a session discards its saved answer before a later CLI tick can publish or resend it', async t => {
+  const s = await fixture(t);
+  await savedAnswer(s);
+  assert.equal(s.sends.length, 1);
+  assert.equal(s.conversation({ ...key, operation: 'erase' }).erased, 1);
+  // A read reports the store as it is and never applies the erasure itself.
+  assert.equal(s.entry().state, 'claimed');
+
+  assert.equal(s.automation(tick).converged, true);
+  const erased = s.entry();
+  assert.partialDeepStrictEqual(erased, { state: 'unavailable', failureCode: 'consent-withdrawn', newestSourceId: 0, claimId: null });
+  assert.deepEqual(s.receipts().map(row => [row.disposition, row.billing]), [['discarded', 'none']]);
+  await standaloneAutomation({ ...s.paths, root: s.root, history: s.history, generators: s.generators, request: tick });
+  assert.equal(s.sends.length, 1);
+  assert.equal(s.entry().generation, erased.generation);
+  assert.equal((await readFile(s.paths.store)).includes(Buffer.from(secret)), false);
+  assert.equal(s.conversation({ ...run, operation: 'plan' }, 1).state, 'stale');
+});
+
+test('redacting a summarized run reopens coverage without resending the approved exchange', async t => {
+  const s = await fixture(t);
+  await standaloneAutomation({ ...s.paths, root: s.root, history: s.history, generators: s.generators, request: tick });
+  const summarized = s.entry();
+  assert.partialDeepStrictEqual(summarized, { state: 'current', attemptedSourceId: s.source.cursor });
+  const plan = s.conversation({ ...run, operation: 'plan' });
+  assert.equal(s.conversation({ ...run, operation: 'redact', revision: plan.revision }).redacted, true);
+
+  await standaloneAutomation({ ...s.paths, root: s.root, history: s.history, generators: s.generators, request: tick });
+  assert.equal(s.sends.length, 1);
+  assert.partialDeepStrictEqual(s.entry(), { state: 'unavailable', failureCode: 'sources-changed', revision: summarized.revision + 1 });
+  assert.deepEqual(s.receipts().map(row => row.disposition), ['published']);
+});
+
+test('withdrawing capture consent parks queued summary work before any dispatch', async t => {
+  const s = await fixture(t);
+  s.conversation({ ...key, operation: 'capture-revoke' });
+  await standaloneAutomation({ ...s.paths, root: s.root, history: s.history, generators: s.generators, request: tick });
+  assert.equal(s.sends.length, 0);
+  assert.partialDeepStrictEqual(s.entry(), { state: 'unavailable', failureCode: 'consent-withdrawn' });
+  assert.deepEqual(s.receipts(), []);
+});
+
+test('a summary store refuses a sibling checkout and another history file without changing either', async t => {
+  const s = await fixture(t);
+  const before = s.entry();
+  const sibling = s.scoped(s.repo('sibling'), s.history);
+  const other = join(s.dir, 'other-history.sqlite');
+  s.scoped(s.root, other).conversation({ ...key, operation: 'capture-grant' });
+  for (const scope of [sibling, s.scoped(s.root, other)]) {
+    for (const request of [{ ...key, operation: 'summary' }, tick, { ...key, operation: 'erase-source', newestSourceId: 0, erasedFromSourceId: 1 }])
+      assert.equal(scope.automation(request, 1).state, 'denied');
+  }
+  assert.deepEqual(s.entry(), before);
+});
+
+test('a native profile is refused as history with its typed diagnostic', async t => {
+  const s = await fixture(t);
+  const native = s.scoped(s.root, join(s.dir, 'sessions.db')).automation(tick, 1);
+  assert.equal(native.state, 'incompatible');
+  assert.equal(native.diagnostic.format, 'native-profile');
+});
+
+test('the history drain applies each signal once, ignores another checkout and refuses a replayed cursor', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'td-summary-drain-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { makeSummaryQueue } = await import('../src/automation/summaryQueue.ts');
+  const { hash } = await import('../src/lcm/standaloneConversation.ts');
+  const owner = { owner: 'a'.repeat(64), checkoutId: 'checkout' };
+  const outcome = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(join(dir, 'store.sqlite'));
+    yield* queue.observe(key, 3);
+    const unbound = yield* queue.bindOwner(owner.owner, 'verify');
+    const cursor = yield* queue.bindOwner(owner.owner, 'bind');
+    const signals = [
+      { sequence: 4, scope: hash(['other-checkout', key.provider, key.sessionId]), kind: 'erase' },
+      { sequence: 9, scope: hash([owner.checkoutId, key.provider, key.sessionId]), kind: 'redact' },
+    ];
+    const drained = yield* queue.drain(owner, cursor, signals);
+    const after = yield* queue.read(key);
+    const replay = yield* Effect.flip(queue.drain(owner, cursor, signals));
+    const foreign = yield* Effect.flip(queue.bindOwner('b'.repeat(64), 'verify'));
+    return { unbound, cursor, drained, after, replay: replay.reason, foreign: foreign.reason, final: yield* queue.read(key) };
+  })));
+  assert.deepEqual([outcome.unbound, outcome.cursor, outcome.drained, outcome.replay, outcome.foreign], [null, 0, 9, 'stale', 'denied']);
+  assert.partialDeepStrictEqual(outcome.after, { newestSourceId: 3, revision: 2, state: 'pending' });
+  assert.deepEqual(outcome.final, outcome.after);
+});

@@ -2,20 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
 import * as Logger from 'effect/Logger';
 import * as Schema from 'effect/Schema';
 import {
   AutomationError, AutomationSettings, Billing, GenerationFailure, generationUnavailable, SummaryKey, type FileJob,
 } from './automation/contracts.ts';
 import {
-  AutomationRefused, decodeAutomationRequest, executeAutomationRequest, type AutomationResponse,
+  AutomationRefused, decodeAutomationRequest, executeAutomationRequest, isAutomationRead, type AutomationResponse,
 } from './automation/control.ts';
+import { acquireAutomationLease } from './automation/lease.ts';
 import { llamaCppGenerator, LlamaCppBinding } from './automation/llamaCpp.ts';
 import { adapterJobs, automationHostLayer, automationStoreLayer, runAutomation, type AutomationHostAdapter } from './automation/runtime.ts';
 import { standaloneSummaryGeneration, SummaryTarget, type StandaloneSummaryPort } from './automation/standaloneSummary.ts';
+import { SummaryQueue } from './automation/summaryQueue.ts';
 import { InvocationDeadline, layerInvocationDeadline } from './core/deadline.ts';
 import { UsageError } from './core/exitStatus.ts';
+import { historyFileIdentity, readDecisionHistoryFile, readInvalidations, type HistoryProfileError } from './historyFile.ts';
+import { hash, type ConversationError } from './lcm/standaloneConversation.ts';
 
 /**
  * Standalone automation: the shared control over a local SQLite store, an
@@ -133,6 +136,43 @@ export function standaloneAutomationAdapter(options: StandaloneAutomationOptions
   };
 }
 
+type HistoryBinding = NonNullable<StandaloneAutomationOptions['history']>;
+
+const historyFailure = (error: ConversationError | HistoryProfileError) => error._tag === 'HistoryProfileError' ? error
+  : new AutomationError({ reason: error.reason === 'conflict' ? 'busy' : error.reason === 'denied' || error.reason === 'stale' ||
+    error.reason === 'invalid-record' ? error.reason : 'unavailable' });
+
+/**
+ * Binds the store's summaries to this checkout and history file. A store
+ * bound to another checkout or history file is `denied`. A read only verifies
+ * the binding. A command, holding the lease as the store's one writer, records
+ * it and applies the history's erasure, redaction and withdrawal signals
+ * before anything reads or dispatches. Every later history access by the
+ * summary path requires the same file, so a replaced history is never read.
+ */
+const bindHistory = (history: HistoryBinding, mode: 'verify' | 'bind') => Effect.scoped(Effect.gen(function* () {
+  const checkoutId = yield* history.checkout;
+  const opened = yield* readDecisionHistoryFile(history.file).pipe(Effect.mapError(historyFailure));
+  if (opened === null) return null;
+  const owner = { owner: hash([checkoutId, opened.identity]), checkoutId };
+  const queue = yield* SummaryQueue;
+  let cursor = yield* queue.bindOwner(owner.owner, mode);
+  while (mode === 'bind' && cursor !== null) {
+    const signals = yield* readInvalidations(opened.db, cursor, 64).pipe(Effect.mapError(historyFailure));
+    if (signals.length === 0) break;
+    cursor = yield* queue.drain(owner, cursor, signals);
+  }
+  return opened.identity;
+})).pipe(Effect.withSpan('TraceDecay.bindStandaloneSummaryHistory'));
+
+const boundHistory = (history: HistoryBinding, identity: string | null): HistoryBinding => {
+  const sameFile = historyFileIdentity(history.file).pipe(
+    Effect.filterOrFail(current => current === identity, () => new AutomationError({ reason: 'unavailable' })),
+    Effect.mapError(() => new AutomationError({ reason: 'unavailable' })),
+  );
+  return { file: history.file, checkout: Effect.tap(history.checkout, () => sameFile) };
+};
+
 const usable = (path: unknown): path is string => typeof path === 'string' && path !== '' && path !== ':memory:' && !path.includes('\0');
 
 /**
@@ -141,7 +181,7 @@ const usable = (path: unknown): path is string => typeof path === 'string' && pa
  * holds it.
  */
 export const standaloneAutomationProgram = (options: StandaloneAutomationOptions, request: unknown, tickEveryMs?: number):
-  Effect.Effect<AutomationResponse, AutomationError | AutomationRefused | UsageError> => Effect.gen(function* () {
+  Effect.Effect<AutomationResponse, AutomationError | AutomationRefused | HistoryProfileError | UsageError> => Effect.gen(function* () {
   if (!usable(options.store) || !usable(options.config) || !usable(options.output))
     return yield* new UsageError({ message: 'Usage: automation needs a store file, a config file and an output directory' });
   const store = resolve(options.store);
@@ -152,19 +192,31 @@ export const standaloneAutomationProgram = (options: StandaloneAutomationOptions
     return yield* new UsageError({ message: 'Usage: use a separate file for conversation history' });
   if (tickEveryMs !== undefined && (decoded.operation !== 'tick' || !Schema.is(automationIntervalMs)(tickEveryMs)))
     return yield* new UsageError({ message: 'Usage: --automation-every-ms requires a tick and an interval from 1000 to 60000' });
-  const adapter = standaloneAutomationAdapter(options);
-  const services = Layer.mergeAll(
-    automationStoreLayer({ file: store, outputRoot: resolve(options.output) }), automationHostLayer(adapter),
-  );
+  const { history, ...unbound } = options;
+  const bind = (mode: 'verify' | 'bind') => history === undefined ? Effect.succeed(options)
+    : Effect.map(bindHistory(history, mode), identity => ({ ...options, history: boundHistory(history, identity) }));
   const control = {
     owner: options.owner ?? `standalone:${process.pid}:${randomUUID()}`,
     leaseTtlMs: options.leaseTtlMs ?? defaultAutomationLeaseTtlMs,
     summaryLimit: options.summaryLimit ?? 8,
-    jobs: adapterJobs(adapter),
   };
-  const program = tickEveryMs === undefined ? executeAutomationRequest(decoded, control)
-    : runAutomation({ ...control, tickEveryMs });
-  return yield* Effect.scoped(program.pipe(Effect.provide(services)));
+  const run = (bound: StandaloneAutomationOptions) => {
+    const adapter = standaloneAutomationAdapter(bound);
+    const settings = { ...control, jobs: adapterJobs(adapter) };
+    const program = tickEveryMs === undefined ? executeAutomationRequest(decoded, settings)
+      : runAutomation({ ...settings, tickEveryMs });
+    return program.pipe(Effect.provide(automationHostLayer(adapter)));
+  };
+  // The command's own lease uses the same owner, so it re-enters the lease
+  // this scope already holds and no other writer can run between the drain
+  // and the command. Recovery reads only job definitions, never history.
+  const program = isAutomationRead(decoded) ? Effect.flatMap(bind('verify'), run) : Effect.scoped(
+    acquireAutomationLease(control).pipe(
+      Effect.flatMap(lease => lease.guard(bind('bind'))),
+      Effect.provide(automationHostLayer(standaloneAutomationAdapter(unbound))),
+      Effect.flatMap(run),
+    ));
+  return yield* program.pipe(Effect.provide(automationStoreLayer({ file: store, outputRoot: resolve(options.output) })));
 });
 
 /**
