@@ -11,7 +11,7 @@ export async function startDashboard(client, history) {
   const directory = dirname(createRequire(import.meta.url).resolve('@tracedecay/dashboard/asset-manifest.json'));
   const asset = name => readFile(join(directory, name), 'utf8');
   const assets = new Map([
-    ['/', ['text/html', (await asset('standalone.html')).replace('data-history="disabled"',
+    ['/', ['text/html', (await asset('index.html')).replace('data-history="disabled"',
       history ? 'data-history="enabled"' : 'data-history="disabled"')]],
     ['/standalone.js', ['text/javascript', await asset('standalone.js')]],
     ['/standalone.css', ['text/css', await asset('standalone.css')]],

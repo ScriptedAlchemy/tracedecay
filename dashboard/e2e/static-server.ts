@@ -7,14 +7,13 @@
  * screenshots are deterministic.
  */
 import { spawnSync } from 'node:child_process';
-import { cpSync, createReadStream, existsSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
 
 const ROOT = process.cwd();
 const LABEL = process.env['AXE_LABEL'] ?? 'current';
 const OUT_DIR = path.join(ROOT, '.axe-audit', LABEL);
-const BUILD_DIST = path.join(ROOT, 'app-dist');
 const DIST = path.join(OUT_DIR, 'bundle');
 const PORT = Number(process.env['AXE_PORT'] ?? 5241);
 const MIME: Record<string, string> = {
@@ -71,33 +70,14 @@ function serveDist(): Server {
 }
 
 function buildBundleIntoScratch(): void {
-  console.log('[axe] building the bundle (the dev server can serve a crashed route) ...');
-  // Snapshot the tracked output before building over it, and put it back as
-  // soon as the fresh bundle has been copied somewhere private.
-  const snapshot = path.join(OUT_DIR, 'app-dist.orig');
-  const hadDist = existsSync(BUILD_DIST);
-  if (hadDist) cpSync(BUILD_DIST, snapshot, { recursive: true });
-  try {
-    const build = spawnSync('npx', ['rsbuild', 'build'], {
-      cwd: ROOT,
-      env: { ...process.env, NO_COLOR: '1' },
-      encoding: 'utf8',
-    });
-    if (build.status !== 0) {
-      console.error(build.stdout ?? '', build.stderr ?? '');
-      throw new Error(`rsbuild build failed with status ${String(build.status)}`);
-    }
-    if (!existsSync(path.join(BUILD_DIST, 'index.html'))) {
-      throw new Error(`build produced no ${path.join(BUILD_DIST, 'index.html')}`);
-    }
-    cpSync(BUILD_DIST, DIST, { recursive: true });
-  } finally {
-    rmSync(BUILD_DIST, { recursive: true, force: true });
-    if (hadDist) {
-      cpSync(snapshot, BUILD_DIST, { recursive: true });
-      rmSync(snapshot, { recursive: true, force: true });
-    }
-  }
+  const build = spawnSync('npx', ['rsbuild', 'build', '--config', 'rsbuild.stories.ts'], {
+    cwd: ROOT,
+    env: { ...process.env, NO_COLOR: '1', TRACEDECAY_DASHBOARD_DIST_PATH: DIST },
+    stdio: 'inherit',
+  });
+  if (build.error) throw build.error;
+  if (build.status !== 0) throw new Error(`rsbuild build failed with status ${String(build.status)}`);
+  if (!existsSync(path.join(DIST, 'index.html'))) throw new Error(`missing index.html in ${DIST}`);
 }
 
 export function startStaticServer(): { baseURL: string; server: Server } {

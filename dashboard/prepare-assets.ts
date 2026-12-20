@@ -23,7 +23,7 @@ function relativePath(value: unknown): string {
 
 /** Prepare the payloads inside the frontend action, whose inputs Bazel caches.
  * allFiles remains the complete digest/copy inventory; gzip selects an encoded
- * payload for an original route. The Rust consumer only validates and stages it.
+ * payload for an original route. The packager validates the inventory and digest.
  */
 export async function prepareDashboardAssets(distPath: string, publicFiles: string[] = []): Promise<void> {
   const manifestPath = path.join(distPath, MANIFEST);

@@ -68,6 +68,14 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   const [line] = await Promise.race([once(lines, "line"), closed.then(() => assert.fail("Dashboard failed to open"))]);
   const url = new URL(JSON.parse(line).url);
   assert.equal(url.hostname, "127.0.0.1");
+  const assets = join(modules, "dashboard", "app-dist");
+  const inventory = JSON.parse(await readFile(join(assets, "asset-manifest.json"), "utf8"));
+  for (const name of inventory.allFiles) {
+    if (name.endsWith(".gz") || name === "index.html") continue;
+    const response = await fetch(new URL(name, url.origin));
+    assert.equal(response.status, 200, name);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), await readFile(join(assets, name)), name);
+  }
   const headers = { Origin: url.origin, Authorization: "Bearer " + url.hash.slice(1), "Content-Type": "application/json" };
   const post = (name, input, override) => fetch(url.origin + "/api/" + name, {
     method: "POST", headers: { ...headers, ...override }, body: JSON.stringify(input),
