@@ -469,30 +469,40 @@ it('raises each terrace by its directory nesting and carries the walker up one c
 });
 
 it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
-  'keeps a single bridge and open water to the western terrain edge at $at', ({ band }) => {
+  'carries the creek under a single bridge from its spring down to the western sea at $at', ({ band }) => {
   const { scene, streets, site, focus, down, close } = walk(0);
   try {
     const uphill = laneZ(band * bandSpan);
     const z = uphill - laneSpacing / 2;
     streets.update([neighbor(site, uphill - laneSpacing), neighbor(site, uphill)], []);
     focus(z);
-    const water: T.Mesh[] = [], hills: T.Mesh[] = [], bridges: T.Object3D[] = [];
+    const water: T.Mesh[] = [], sea: T.Mesh[] = [], hills: T.Mesh[] = [], bridges: T.Object3D[] = [];
     scene.traverse(node => {
       if (node.name === 'creek-water' && node instanceof T.Mesh) water.push(node);
+      if (node.name === 'street-sea' && node instanceof T.Mesh) sea.push(node);
       if (node.name === 'street-hillside' && node instanceof T.Mesh) hills.push(node);
       if (node.name === 'creek-bridge') bridges.push(node);
     });
     expect(water).toHaveLength(1);
-    const west = Math.min(...hills.map(hill => new T.Box3().setFromObject(hill).min.x));
-    const level = creekWater(z);
-    for (let x = avenueX(z) + 17; x >= west + 2; x -= .5) {
-      const middle = z + (laneBend(x, uphill) + laneBend(x, uphill - laneSpacing)) / 2;
-      const bed = down(x, middle, hills);
-      expect(bed?.point.y, String(x)).toBeLessThan(level);
-      for (const offset of [-.65, 0, .65])
-        expect(down(x, middle + offset, water)?.point.y, String(x)).toBeCloseTo(level, 4);
-    }
     expect(bridges).toHaveLength(1);
+    const surfaces = [...water, ...sea];
+    const west = Math.min(...hills.map(hill => new T.Box3().setFromObject(hill).min.x));
+    let previous = creekWater(z);
+    for (let x = avenueX(z) + 17; x >= west; x -= .25) {
+      const middle = z + (laneBend(x, uphill) + laneBend(x, uphill - laneSpacing)) / 2;
+      for (const offset of [-.65, 0, .65]) {
+        const top = down(x, middle + offset, [...surfaces, ...hills]);
+        expect(surfaces, [x, offset].join(', ')).toContain(top?.object);
+        expect(top!.point.y, String(x)).toBeLessThan(previous + 1e-4);
+        if (offset === 0) previous = top!.point.y;
+      }
+    }
+    expect(previous).toBeCloseTo(river.water, 4);
+    for (let dz = -laneSpacing; dz <= laneSpacing; dz += 2.5) {
+      const top = down(west + 1, z + dz, [...surfaces, ...hills]);
+      expect(sea, String(dz)).toContain(top?.object);
+      expect(top!.point.y).toBeCloseTo(river.water, 4);
+    }
   } finally {
     close();
   }
