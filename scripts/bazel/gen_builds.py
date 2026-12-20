@@ -80,7 +80,8 @@ BUILD_SCRIPT_DATA = {
 # the crate directory the launcher starts them in, never through a compile-time
 # CARGO_MANIFEST_DIR: a binary served from the shared disk cache carries the
 # execroot of whichever output base compiled it. An entry is a label, or a
-# repository file whose directory becomes a filegroup.
+# repository file whose directory becomes a filegroup. A trailing slash
+# includes only the named directory tree.
 TEST_DATA = {
     ("tracedecay-capture", "capture_suite"): [
         "benchmark_data/runtime/fixtures/providers/home/.codex/sessions/2026/07/fixture-session.jsonl",
@@ -97,7 +98,7 @@ TEST_DATA = {
         "//tests:fixtures",
     ],
     ("tracedecay-code-index", "partitioned_codec"): [
-        "//benchmark_data:index-bench",
+        "benchmark_data/index-bench/corpus/",
     ],
     ("tracedecay-private-fs", "unit_test"): [":Cargo.toml"],
 }
@@ -919,10 +920,17 @@ def main():
         if not entries:
             return ""
         test_data_used.add((crate, test_name))
-        labels = [
-            entry if entry.startswith(("//", ":")) else group_label(Path(entry))[0]
-            for entry in entries
-        ]
+        labels = []
+        for entry in entries:
+            if entry.endswith("/"):
+                pkg, directory = entry.rstrip("/").split("/", 1)
+                name = directory.replace("/", "_")
+                out_of_pkg.setdefault((pkg, name), {"files": set(), "glob": directory})
+                labels.append(f"//{pkg}:{name}")
+            elif entry.startswith(("//", ":")):
+                labels.append(entry)
+            else:
+                labels.append(group_label(Path(entry))[0])
         return " + [" + q(labels) + "]"
 
     def srcs_for(p, t):
