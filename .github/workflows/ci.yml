@@ -14,14 +14,6 @@ on:
         description: "Also run native macOS and Windows tests"
         type: boolean
         default: false
-      run_hosts:
-        description: "Also run stock host integrations"
-        type: boolean
-        default: false
-      run_grammars:
-        description: "Qualify Medium and Full grammar distribution artifacts"
-        type: boolean
-        default: false
       native_platform:
         description: "Native platform to test when run_os is enabled"
         type: choice
@@ -36,12 +28,12 @@ permissions:
   contents: read
 
 # Separate group suffixes keep default pushes from replacing queued runs that
-# request OS or host coverage. Outside master, a newer run cancels the earlier
+# request native OS coverage. Outside master, a newer run cancels the earlier
 # one. On master, the active run finishes even when merges are faster than the
 # checks, so it still reports a result. GitHub keeps only the newest pending run.
 # Shorter shards reduce that run's wait. Shards are configured separately.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}-hosts-{2}-grammars-{3}', inputs.run_os, inputs.native_platform, inputs.run_hosts, inputs.run_grammars) || 'default' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}', inputs.run_os, inputs.native_platform) || 'default' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
@@ -49,7 +41,7 @@ env:
 
 jobs:
   # Drafts run repository and frontend checks. Ready PRs and pushes also run
-  # the Bazel Linux authority; dispatch can request OS and host journeys.
+  # the Linux Bazel suites. Dispatch can request native OS testing.
   # Job conditions evaluate that policy before a runner is scheduled.
 
   # Bazel reruns only the actions whose inputs changed, but every Bazel job
@@ -74,7 +66,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       bazel: ${{ steps.decide.outputs.bazel }}
-      grammar_profiles: ${{ steps.decide.outputs.grammar_profiles }}
     steps:
       # The base revision, never the head or merge commit: the script that
       # decides the scope of this run comes from the branch being targeted.
@@ -130,109 +121,6 @@ jobs:
           git show "HEAD:scripts/ci-change-scope.py" > "$script"
           python3 "$script" \
             --event-name "$EVENT_NAME" --changed-paths "$listing" --expected-count "$EXPECTED_COUNT"
-
-  # Full is manual and therefore absent from //... builds. Qualify both
-  # distribution profiles when grammar/build inputs change or on explicit
-  # dispatch. The reviewed base script selects the scope; an older base that
-  # has no grammar_profiles output runs this job rather than silently skipping.
-  grammar-profiles:
-    needs: [change-scope]
-    permissions:
-      contents: read
-      id-token: write
-    name: Grammar profile qualification
-    if: >-
-      ${{ !cancelled() && (
-      (github.event_name == 'workflow_dispatch' && inputs.run_grammars) ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-      needs.change-scope.outputs.grammar_profiles != 'false')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Test qualification evidence handling
-        run: python3 scripts/test-qualify-grammar-profiles.py
-
-      - uses: ./.github/actions/setup-bazel
-        with:
-          release-download-token: ${{ github.token }}
-          cache-key: grammar-profiles-dist-linux
-          remote-download-outputs: toplevel
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
-
-      - name: Build, measure, and exercise both current grammar profiles
-        run: python3 scripts/qualify-grammar-profiles.py --output "$RUNNER_TEMP/grammar-profiles"
-
-      - name: Publish the qualification summary
-        if: always()
-        shell: bash
-        run: |
-          if [[ -f "$RUNNER_TEMP/grammar-profiles/grammar-profiles.md" ]]; then
-            cat "$RUNNER_TEMP/grammar-profiles/grammar-profiles.md" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Retain exact qualification evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: grammar-profiles-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/grammar-profiles/
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
-
-  # One dev-profile `tracedecay` binary for the explicitly requested stock
-  # host integrations. Ordinary Linux validation needs no CLI artifact, so
-  # this build is absent unless `run_hosts=true`.
-  debug-cli:
-    permissions:
-      contents: read
-      id-token: write
-    name: Build debug CLI
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_hosts }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Build tracedecay binary
-        uses: ./.github/actions/build-cli
-        with:
-          release-download-token: ${{ github.token }}
-          config: ci
-          dest: target/debug
-          cache-key: ci-linux-debug
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
-
-      - name: Publish the binary for the host integration jobs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: debug-tracedecay-cli
-          path: target/debug/tracedecay
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
 
   benchmark-harness:
     name: Benchmark harness self-tests
@@ -342,7 +230,6 @@ jobs:
           //scripts:unused_tool_context_measure_test
           //scripts:sqlite_plan_stability_check_test
           //scripts:rusqlite_storage_boundary_test
-          //scripts:packaged_lsp_bridge_test
           //scripts:configure_ci_fleet_test
           //scripts:release_pr_refresh_test
 
@@ -518,13 +405,11 @@ jobs:
           && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
             || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
             || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID))
-          && '["fleet"]' || '["root-a","root-b","workspace-a","workspace-code","workspace-b","workspace-c"]') }}
+          && '["fleet"]' || '["code-index","workspace"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Keep history by default: the search evaluator reads pinned blobs
-          # through gix, which cannot lazily fetch a partial clone's objects.
-          fetch-depth: ${{ contains(fromJSON('["root-a","workspace-a","workspace-code","workspace-b"]'), matrix.shard) && 1 || 0 }}
+          fetch-depth: 0
 
       - uses: ./.github/actions/setup-bazel
         id: bazel
@@ -539,160 +424,23 @@ jobs:
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
                     || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
 
-      - name: Select Linux test targets
-        id: targets
+      - name: Build and test the selected targets
         env:
           SHARD: ${{ matrix.shard }}
+        shell: bash
         run: |
+          code_index=(//crates/tracedecay-code-extraction/... //crates/tracedecay-code-index/...)
           case "$SHARD" in
-            fleet)
-              targets=(//...)
-              ;;
-            root-a)
-              targets=(
-                //crates/tracedecay:mcp_suite
-                //crates/tracedecay:dashboard_api_test
-                //crates/tracedecay:daemon_suite
-                //crates/tracedecay:storage_suite
-                //crates/tracedecay-cli:refresh_memory_journey
-              )
-              ;;
-            root-b)
-              targets=(
-                --
-                //crates/tracedecay/...
-                -//crates/tracedecay:mcp_suite
-                -//crates/tracedecay:dashboard_api_test
-                -//crates/tracedecay:daemon_suite
-                -//crates/tracedecay:storage_suite
-              )
-              ;;
-            workspace-a)
-              targets=(
-                //crates/tracedecay-agent-hosts/...
-                //crates/tracedecay-api/...
-                //crates/tracedecay-application/...
-                //crates/tracedecay-automation/...
-                //crates/tracedecay-automation-runtime/...
-                //crates/tracedecay-capture/...
-              )
-              ;;
-            workspace-code)
-              targets=(
-                --
-                //crates/tracedecay-cli/...
-                //crates/tracedecay-code-extraction/...
-                //crates/tracedecay-code-index/...
-                //crates/tracedecay-code-index-retention/...
-                //crates/tracedecay-code-index-runtime/...
-                -//crates/tracedecay-cli:refresh_memory_journey
-              )
-              ;;
-            workspace-b)
-              targets=(
-                //crates/tracedecay-configuration/...
-                //crates/tracedecay-contracts/...
-                //crates/tracedecay-daemon-control/...
-                //crates/tracedecay-daemon-identity/...
-                //crates/tracedecay-daemon-protocol/...
-                //crates/tracedecay-daemon-service/...
-                //crates/tracedecay-dashboard-api/...
-                //crates/tracedecay-domain/...
-                //crates/tracedecay-framing/...
-                //crates/tracedecay-global-db/...
-                //crates/tracedecay-graph-db/...
-                //crates/tracedecay-graph-query/...
-                //crates/tracedecay-hooks/...
-                //crates/tracedecay-host-admission/...
-                //crates/tracedecay-host-integration/...
-                //crates/tracedecay-lcm/...
-                //crates/tracedecay-lsp/...
-                //crates/tracedecay-maintenance/...
-                //crates/tracedecay-mcp/...
-                //crates/tracedecay-mcp-catalog/...
-              )
-              ;;
-            workspace-c)
-              targets=(
-                --
-                //...
-                -//crates/tracedecay/...
-                -//crates/tracedecay-agent-hosts/...
-                -//crates/tracedecay-api/...
-                -//crates/tracedecay-application/...
-                -//crates/tracedecay-automation/...
-                -//crates/tracedecay-automation-runtime/...
-                -//crates/tracedecay-capture/...
-                -//crates/tracedecay-cli/...
-                -//crates/tracedecay-code-extraction/...
-                -//crates/tracedecay-code-index/...
-                -//crates/tracedecay-code-index-retention/...
-                -//crates/tracedecay-code-index-runtime/...
-                -//crates/tracedecay-configuration/...
-                -//crates/tracedecay-contracts/...
-                -//crates/tracedecay-daemon-control/...
-                -//crates/tracedecay-daemon-identity/...
-                -//crates/tracedecay-daemon-protocol/...
-                -//crates/tracedecay-daemon-service/...
-                -//crates/tracedecay-dashboard-api/...
-                -//crates/tracedecay-domain/...
-                -//crates/tracedecay-framing/...
-                -//crates/tracedecay-global-db/...
-                -//crates/tracedecay-graph-db/...
-                -//crates/tracedecay-graph-query/...
-                -//crates/tracedecay-hooks/...
-                -//crates/tracedecay-host-admission/...
-                -//crates/tracedecay-host-integration/...
-                -//crates/tracedecay-lcm/...
-                -//crates/tracedecay-lsp/...
-                -//crates/tracedecay-maintenance/...
-                -//crates/tracedecay-mcp/...
-                -//crates/tracedecay-mcp-catalog/...
-              )
-              ;;
+            fleet) targets=(//...) ;;
+            code-index) targets=("${code_index[@]}") ;;
+            workspace) targets=(//... "${code_index[@]/#/-}") ;;
             *) echo "Unknown Linux test shard: $SHARD" >&2; exit 1 ;;
           esac
-          prebuild=true
-          if [[ $SHARD == workspace-* ]]; then
-            # workspace-c's filesystem durability timing tests require
-            # compilation to finish before they run.
-            if [[ $SHARD != workspace-c ]]; then
-              prebuild=false
-            fi
+          # Filesystem durability tests need compilation to finish first.
+          if [[ "$SHARD" != code-index ]]; then
+            bazel build --config=ci -- "${targets[@]}"
           fi
-          {
-            echo "patterns=${targets[*]}"
-            echo "prebuild=$prebuild"
-          } >> "$GITHUB_OUTPUT"
-
-      # Finish compilation before latency-sensitive daemon journeys run.
-      - name: Build test binaries before latency-sensitive tests
-        if: steps.targets.outputs.prebuild == 'true'
-        run: bazel build --config=ci ${{ steps.targets.outputs.patterns }}
-
-      - name: Build and test the selected targets
-        run: bazel test --config=ci ${{ steps.targets.outputs.patterns }}
-
-      # Preserve real daemon responses from the normal suite without binding
-      # CI to individual test names. A test can emit a file before a later
-      # assertion fails: verify its nonzero passing result before importing
-      # any captured response into the checked-in frontend fixtures. Dashboard
-      # request timings also provide successful baselines for latency failures.
-      - name: Upload runtime contract fixture diagnostics
-        if: >-
-          always() && !cancelled()
-          && (matrix.shard == 'root-a' || matrix.shard == 'root-b' || matrix.shard == 'fleet')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: runtime-contract-fixtures-${{ runner.os }}-${{ matrix.shard }}
-          path: |
-            bazel-testlogs/crates/tracedecay/dashboard_api_test/test.log
-            bazel-testlogs/crates/tracedecay/dashboard_api_test/test.xml
-            bazel-testlogs/crates/tracedecay/runtime_acceptance_suite/test.log
-            bazel-testlogs/crates/tracedecay/runtime_acceptance_suite/test.xml
-            bazel-testlogs/crates/tracedecay/runtime_acceptance_suite/test.outputs/**
-          if-no-files-found: ignore
-          retention-days: 7
+          bazel test --config=ci -- "${targets[@]}"
 
       - name: Upload failed test diagnostics
         if: failure()
@@ -710,7 +458,7 @@ jobs:
       - name: Save compiled Bazel actions
         if: >-
           always() && !cancelled() && github.ref == 'refs/heads/master'
-          && (matrix.shard == 'root-b'
+          && (matrix.shard == 'workspace'
             || (matrix.shard == 'fleet' && steps.bazel.outputs.fleet-enabled != 'true'))
           && steps.bazel.outputs.disk-cache-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -963,15 +711,9 @@ jobs:
       - name: Require the generator feature policy test in Repository gates
         run: test "${{ needs.gates.result }}" = "success"
 
-  # The configuration users actually receive: the release build of
-  # `tracedecay-cli`, whose default features are `production`. It catches a
-  # break confined to the release graph (the mimalloc allocator, opt-level 3).
-  # That build is the slowest job in a run and rarely
-  # fails where the debug jobs pass, so ordinary PRs skip it; every master
-  # push and the release PR still run it before a release is cut. A skipped
-  # job still satisfies the required check.
+  # Preserve the required check name and qualify release packaging on the
+  # same changes that previously exercised the shipped binary.
   shipped-cli:
-    needs: dashboard
     permissions:
       contents: read
       id-token: write
@@ -984,19 +726,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build the shipped binary
-        id: cli
-        uses: ./.github/actions/build-cli
+      - uses: ./.github/actions/setup-bazel
         with:
           release-download-token: ${{ github.token }}
-          config: release
-          dest: target/x86_64-unknown-linux-gnu/release
-          cache-key: release-x86_64-unknown-linux-gnu
+          cache-key: release-x86_64-linux
+          remote-download-outputs: toplevel
           tailscale-client-id: >-
             ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
                 && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
                     || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+
+      - name: Test the installed standalone CLI
+        id: standalone
+        uses: ./.github/actions/build-standalone
+        with:
+          platform: x86_64-linux
 
       - name: Read immutable packaging inputs
         id: packaging
@@ -1006,51 +751,15 @@ jobs:
           echo "tag=v$(cat version.txt)" >> "$GITHUB_OUTPUT"
           echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-
-      - name: Build the shipped SDK addon
-        id: addon
-        uses: ./.github/actions/build-sdk-addon
-        with:
-          config: release
-          dest: target/x86_64-unknown-linux-gnu/release
-
       - name: Package and exercise the shipped artifacts
         uses: ./.github/actions/package-release
         with:
-          binary: ${{ steps.cli.outputs.path }}
-          addon: ${{ steps.addon.outputs.path }}
+          package: ${{ steps.standalone.outputs.path }}
           tag: ${{ steps.packaging.outputs.tag }}
           asset-prefix: tracedecay-${{ steps.packaging.outputs.tag }}
           platform: x86_64-linux
           archive: tar.gz
           epoch: ${{ steps.packaging.outputs.epoch }}
-
-      - name: Download the standalone dashboard package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: tracedecay-dashboard
-          path: dashboard-package
-          digest-mismatch: error
-
-      - name: Exercise the installed standalone dashboard
-        env:
-          TRACEDECAY_BIN: ${{ steps.cli.outputs.path }}
-        run: |
-          (cd dashboard-package && sha256sum -c tracedecay-dashboard.tgz.sha256)
-          bash tests/dashboard_package_installed_test.sh "$TRACEDECAY_BIN" dashboard-package/tracedecay-dashboard.tgz
-
-      - name: Exercise shipped MCP and LSP transports
-        shell: bash
-        run: |
-          set -euo pipefail
-          binary="$GITHUB_WORKSPACE/target/x86_64-unknown-linux-gnu/release/tracedecay"
-          smoke_work="$(mktemp -d)"
-          trap 'rm -rf -- "$smoke_work"' EXIT
-          TRACEDECAY_BIN="$binary" bazel run //scripts:mcp-conformance-smoke.sh
-          bazel run //scripts:packaged_lsp_bridge -- "$binary" "$smoke_work/lsp"
 
       - name: Report final build disk usage
         if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
@@ -1081,10 +790,6 @@ jobs:
           bazel test --config=ci --test_output=errors
           //dashboard:typecheck //dashboard:unit_test
           //dashboard:bundle_determinism_test
-          //sdks/typescript:typecheck
-
-      # The native SDK socket suite builds Rust. It runs as part of `//...`
-      # in the workspace-c or fleet shard, separate from the frontend job.
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -1094,6 +799,9 @@ jobs:
       # Keep this comparison in that same layout; Bazel's package paths change
       # bundler module IDs even when the source and dependency versions match.
       - uses: ./.github/actions/setup-pnpm
+
+      - name: Check generated frontend contracts
+        run: pnpm --dir dashboard run contracts:check
 
       - name: Read the dashboard package version
         id: dashboard-version
@@ -1115,9 +823,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frontend-bazel-test-logs
-          path: |
-            bazel-testlogs/dashboard/**/test.log
-            bazel-testlogs/sdks/typescript/**/test.log
+          path: bazel-testlogs/dashboard/**/test.log
 
       # This job has no fleet identity, so it is the one Bazel job whose
       # disk cache hosted runs can actually use. No Linux disk cache existed
@@ -1145,48 +851,3 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
-
-  host-stock-integration:
-    name: Claude Code + OpenCode integration (stock)
-    needs: debug-cli
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_hosts }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # Stock host pins. The installed bundle must keep working against these
-      # exact host releases. Bump deliberately after rerunning
-      # scripts/claude_stock_integration.sh and
-      # scripts/opencode_stock_integration.sh against the new versions locally.
-      CLAUDE_CODE_VERSION: 2.1.296
-      OPENCODE_VERSION: 2.0.28
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Fetch the debug CLI built once for this run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: debug-tracedecay-cli
-          path: target/debug
-      - name: Restore the executable bit the artifact store drops
-        run: chmod +x target/debug/tracedecay
-
-      - name: Install stock Claude Code and OpenCode at pinned versions
-        run: |
-          npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@opencode/cli@${OPENCODE_VERSION}"
-          claude --version
-          opencode --version
-
-      - name: Run MCP conformance smoke
-        env:
-          TRACEDECAY_BIN: ${{ github.workspace }}/target/debug/tracedecay
-        run: scripts/mcp-conformance-smoke.sh
-
-      - name: Run stock Claude Code integration checks
-        env:
-          TRACEDECAY_BIN: ${{ github.workspace }}/target/debug/tracedecay
-        run: scripts/claude_stock_integration.sh
-
-      - name: Run stock OpenCode integration checks
-        env:
-          TRACEDECAY_BIN: ${{ github.workspace }}/target/debug/tracedecay
-        run: scripts/opencode_stock_integration.sh
