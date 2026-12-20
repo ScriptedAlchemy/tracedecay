@@ -20,8 +20,11 @@ async function world(t, project) {
     await rm(temp, { recursive: true, force: true });
   });
   await mkdir(root);
+  // Use the reader's Git for setup so its first launch happens before the timed checkout lookup.
   const git = (cwd, args, input) => execFileSync('git', args, { cwd, input, encoding: 'utf8',
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+    env: { ...(process.platform === 'win32' && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
+      GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
+  }).trim();
   git(root, ['init', '-q', '-b', 'main', '--template=']);
   plant(git, root, project);
   git(root, ['checkout-index', '-a', '-q']);
