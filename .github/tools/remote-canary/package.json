@@ -1,1 +1,1 @@
-{"name":"tracedecay-canary-publisher","private":true,"dependencies":{"electron":"44.13.3","pkg-pr-new":"0.0.96"}}
+{"name":"tracedecay-canary-publisher","private":true,"dependencies":{"electron":"45.8.2","pkg-pr-new":"0.0.96"}}
