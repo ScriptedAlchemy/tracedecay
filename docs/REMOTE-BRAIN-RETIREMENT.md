@@ -2,15 +2,15 @@
 
 The Rust CLI, daemon, Remote Brain transport and SDK client were removed in
 [#5434](https://github.com/ScriptedAlchemy/tracedecay/pull/5434). The current
-application starts no daemon and opens no listener. It refuses native
-TraceDecay profiles and leaves their files unchanged. It cannot read, drain,
+application starts no daemon or Remote Brain listener. The optional standalone
+dashboard listens on loopback only when requested. The application refuses
+native TraceDecay profiles and leaves their files unchanged. It cannot read, drain,
 export or erase them. See [existing installations](../plugin/t3/OWNERSHIP.md#existing-installations).
 
-Use the release that wrote a profile to settle that profile's data. This guide
-marks every command as current or historical:
+Use the release that wrote a profile to settle that profile's data.
 
 - **Current** commands exist at the head of `master`.
-- **Historical** commands exist only at release tag
+- **Historical** examples use release tag
   [`v1.0.0-beta.141`](https://github.com/ScriptedAlchemy/tracedecay/tree/39910b1e620ac43bf0f8f60d4f6dd4b11760a72a)
   (commit `39910b1e620ac43bf0f8f60d4f6dd4b11760a72a`), the last release
   with the Rust CLI. Historical links point at that commit.
@@ -73,7 +73,8 @@ same records.
 
 ## Get the owning release
 
-Each step below needs the Rust CLI and daemon from `v1.0.0-beta.141`.
+The ledger and export examples require the Rust CLI and daemon from
+`v1.0.0-beta.141`.
 Releases up to `v1.0.0-beta.140` have no `remote ledger`, no `remote export`
 and no readiness check. Run `tracedecay remote export --help` with the
 installed binary. If it fails, build `//crates/tracedecay-cli:tracedecay` at
@@ -160,15 +161,19 @@ Request files are typed `RemoteProtocolRequestV1` JSON, as in
    The JSONL file is an archive. No release restores it, and the current
    application does not read it. Keep the original profile and its
    `global.db`.
-6. Read or erase shared memory and session history that must outlive the
-   profile. Use `tracedecay tool <name> --project <checkout> --args <json>`
-   with `fact_store_list`, `fact_store_remove`, `message_search` and
-   `lcm_load_session`. Use `tracedecay projects forget <project> --dry-run` to
-   preview the removal of a project's registry rows and store directories,
-   then rerun with `--yes`. No release exports fact or session stores to a file.
-7. Check every profile again. Once each spool is clear, stop the daemon and
-   remove its service unit and hook registrations. Keep the profile, the
-   export, the credential, the trust root and the original listener flags.
+6. Keep the native profile and its project stores for any facts or sessions
+   you need to retain. The Remote Brain archive cannot restore either store.
+   Inspect the records with the owning release using
+   `tracedecay tool <name> --project <checkout> --args '<json>'` and
+   `fact_store_list`, `message_search` or `lcm_load_session`.
+   Retiring the listener requires no deletion. Handle any separate erasure
+   request with the owning release before shutting it down. Use
+   `fact_store_remove` for an individual fact. Confirming `projects forget`
+   removes the project's registry rows and, by default, its store directories.
+7. Repeat the readiness check for every profile. Once all profiles are
+   `unused` or `clear`, stop each daemon and remove its service unit and
+   hook registrations. Keep each profile, its export, the credential, the
+   trust root and the original listener flags.
    Restarting the same profile with the same release and flags serves the
    same Brain, enrollments, fences and replayed observations.
 
