@@ -28,13 +28,15 @@ def reserve_stock(warehouse: dict[str, int], sku: str, quantity: int) -> bool:
 
 
 def git(root: Path, *args: str) -> str:
-    environment = dict(os.environ)
-    environment.update({
+    environment = {
+        "PATH": os.environ["PATH"],
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_AUTHOR_DATE": "2026-06-01T12:00:00+00:00",
         "GIT_COMMITTER_DATE": "2026-06-01T12:00:00+00:00",
-    })
+    }
+    if system_root := os.environ.get("SYSTEMROOT"):
+        environment["SYSTEMROOT"] = system_root
     return subprocess.run(
         ["git", "-C", str(root), "-c", "user.name=eval", "-c",
          "user.email=eval@tracedecay", *args],
@@ -50,7 +52,7 @@ def build(destination: Path) -> dict[str, str]:
                     copy_function=shutil.copyfile)
     for directory, _, _ in os.walk(destination):
         os.chmod(directory, 0o755)
-    git(destination, "init", "-q", "--initial-branch=main")
+    git(destination, "init", "-q", "--initial-branch=main", "--template=")
     git(destination, "add", ".")
     git(destination, "commit", "-qm", "feat(shop): add stock reservation and receipt helpers")
     base = git(destination, "rev-parse", "HEAD")

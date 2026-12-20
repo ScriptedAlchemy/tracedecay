@@ -2,11 +2,10 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -15,7 +14,6 @@ import { runCli } from './standaloneFixture.mjs';
 
 const packer = resolve(import.meta.dirname, '../package-standalone.mjs');
 const tarball = process.env.TD_STANDALONE_TARBALL;
-const checksums = process.env.TD_STANDALONE_CHECKSUMS;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 const run = promisify(execFile);
@@ -101,10 +99,17 @@ async function checkLsp(command, repository, version) {
     assert.deepEqual(definition.result, [{ uri, range: {
       start: { line: 0, character: 0 }, end: { line: 0, character: declaration.trimEnd().length },
     } }]);
-    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'rust', version: 1, text: 'unsaved' } });
-    const dirty = await client.request('textDocument/definition', site);
-    assert.equal(dirty.error.code, -32801);
-    assert.deepEqual(dirty.error.data, { state: 'unsaved', uri });
+    const saved = await readFile(join(repository, target.filePath), 'utf8');
+    const editor = '\n' + saved.replaceAll('target', 'editor_target');
+    client.notify('textDocument/didOpen', { textDocument: { uri, languageId: 'rust', version: 1, text: saved } });
+    client.notify('textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: editor }] });
+    const dirty = await client.request('textDocument/definition', { ...site, position: { line: 2, character: 19 } });
+    assert.deepEqual(dirty.result, [{ uri, range: {
+      start: { line: 1, character: 0 }, end: { line: 1, character: 'pub fn editor_target() {}'.length },
+    } }]);
+    assert.equal(await readFile(join(repository, target.filePath), 'utf8'), saved);
+    client.notify('textDocument/didClose', { textDocument: { uri } });
+    assert.deepEqual((await client.request('textDocument/definition', site)).result, definition.result);
     assert.equal((await client.request('shutdown')).result, null);
     client.notify('exit');
     assert.deepEqual(await closed, [0, null], stderr);
@@ -113,14 +118,6 @@ async function checkLsp(command, repository, version) {
     await closed;
   }
 }
-
-test('the standalone candidate checksum inventory identifies the exact archive', {
-  skip: !(tarball && checksums) && 'Supply TD_STANDALONE_TARBALL and TD_STANDALONE_CHECKSUMS.',
-}, async () => {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(tarball)) hash.update(chunk);
-  assert.equal(await readFile(checksums, 'utf8'), `${hash.digest('hex')}  ${basename(tarball)}\n`);
-});
 
 test('standalone packer rejects an addon that differs from its pin', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'td-standalone-bad-addon-'));
@@ -178,6 +175,12 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   assert.equal(effectManifest.version, workspaceManifest.devDependencies.effect);
   assert.deepEqual(manifest.dependencies, { effect: workspaceManifest.devDependencies.effect });
   assert.deepEqual(manifest.bundleDependencies, ['effect']);
+  // Release archives, MCPBs and inventories trust these records.
+  const addon = await readFile(join(installed, 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
+  assert.equal(manifest.tracedecayStandalone.addonSha256, createHash('sha256').update(addon).digest('hex'));
+  const inlined = new Map(manifest.tracedecayStandalone.bundledPackages.map(item => [item.name, item]));
+  assert.equal(inlined.get('typescript')?.license, 'Apache-2.0');
+  assert.ok(!inlined.has('effect'), 'effect is bundled as a dependency, not inlined');
   assert.deepEqual(manifest.os, [process.platform]);
   assert.deepEqual(manifest.cpu, [process.arch]);
   const platform = process.env.TD_STANDALONE_PLATFORM;
@@ -262,14 +265,28 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   assert.equal(saved.decisions[0].note, note);
   const reopened = read('reopen', 'lib.rs', 'target', '--history', history);
   assert.deepEqual(reopened.decisions, saved.decisions);
-  assert.deepEqual(read('adopt', '--history', history, flag('adopt-history')), { moved: 0, projectRevision: 1 });
+  const decisions = (label, request) => read(label, '--history', history, flag('decisions'), JSON.stringify(request));
+  const recalled = decisions('recall', { operation: 'recall', query: 'installed caller' });
+  assert.deepEqual(recalled.decisions.map(row => [row.note, row.source]), [[note, 'matching']]);
+  assert.deepEqual(decisions('retract', { operation: 'retract', path: 'lib.rs', revision: 1 }),
+    { path: 'lib.rs', revision: 1, retracted: true });
+  assert.deepEqual(read('retracted', 'lib.rs', 'target', '--history', history).decisions, []);
+  assert.deepEqual(read('adopt','--history', history, flag('adopt-history')), { moved: 0, projectRevision: 1 });
 
+  const catalog = JSON.parse(await readFile(new URL('../../../tests/fixtures/packaged_host_events/codex.json', import.meta.url), 'utf8'));
+  const stop = catalog.events.find(event => event.identity === 'stop' && event.support === 'native').request;
   const capture = operation => runCli({ cli, env, root: consumer }, scratch, operation,
     [repository, '--history', join(scratch, 'capture.sqlite'), flag('conversation')],
-    { input: JSON.stringify({ operation, provider: 'synthetic', sessionId: 'package' }) });
+    { input: JSON.stringify({ operation, provider: 'codex', sessionId: stop.session_id }) });
   const grant = capture('capture-grant');
   assert.equal(grant.state, 'enabled');
   assert.deepEqual(capture('capture-status'), grant);
+  const observed = runCli({ cli, env, root: consumer }, scratch, 'observe',
+    [repository, '--history', join(scratch, 'capture.sqlite'), flag('hook'), 'codex'],
+    { input: JSON.stringify({ ...stop, cwd: repository }) });
+  assert.equal(observed.runId, 'Stop:id:' + stop.turn_id);
+  assert.equal(observed.sources[0].role, 'assistant');
+  assert.equal(capture('capture-status').cursor, 1);
 
   const changed = source + '#[test]\nfn reaches_target() { caller(); }\n';
   await writeFile(join(repository, 'lib.rs'), changed);
@@ -284,10 +301,12 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   ], { status: 1 });
   assert.equal(foreign.state, 'invalid-input');
 
+  await assert.rejects(run(...launch(repository, flag('dashboard'))),
+    error => error.code === 1 && JSON.parse(error.stdout).state === 'unavailable');
   const server = name => launch(repository, flag(name), '--deadline-ms', '30000');
   await t.test('MCP lists the shared schemas and reads only the selected checkout', () =>
     checkMcp(server('mcp'), repository, manifest.version, operations, digest));
-  await t.test('LSP resolves a saved call and refuses a dirty editor buffer', () =>
+  await t.test('LSP resolves saved and unsaved calls and restores disk state on close', () =>
     checkLsp(server('lsp'), repository, manifest.version));
   assert.deepEqual(exercised, new Set(operations.keys()));
 });

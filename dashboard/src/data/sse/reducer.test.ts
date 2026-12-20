@@ -206,6 +206,20 @@ describe("SSE reducer, overflow => stale + single invalidation", () => {
     expect(second.events).toHaveLength(0);
   });
 
+  it("keeps sparse updates that arrive after the overflow refresh starts", () => {
+    const r = createSseReducer<Body>({ maxEvents: 1, sparseStreams: new Set(["s1"]) });
+    r.ingest(ev({ event_revision: 1 }));
+    r.ingest(ev({ event_revision: 2 }));
+    expect(r.takeBatch().stale).toBe(true);
+    const token = r.beginReseed();
+    expect(r.ingest(ev({ event_revision: 1 }))).toBe(false);
+    const update = ev({ event_revision: 3 });
+    expect(r.ingest(update)).toBe(true);
+    expect(r.ingest(update)).toBe(false);
+    expect(r.commitReseed(token).status).toBe("committed");
+    expect(r.takeBatch()).toEqual({ events: [update], stale: false, refetch: false });
+  });
+
   it("clears stale when the canonical refresh commits", () => {
     const r = createSseReducer<Body>({ maxEvents: 1, sizeOf: () => 1 });
     r.ingest(ev({ event_revision: 1, event_id: "e1" }));

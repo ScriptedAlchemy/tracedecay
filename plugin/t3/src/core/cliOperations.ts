@@ -1,11 +1,13 @@
 import * as Schema from 'effect/Schema';
 import { AutomationRequest } from '../automation/control.ts';
+import { LlamaCppBinding } from '../automation/llamaCpp.ts';
+import { automationIntervalMs } from '../standaloneAutomation.ts';
+import { decisionRequest } from '../standaloneDecisions.ts';
 import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
-import { ImpactQuery } from './impact.ts';
-import { ProjectCodeQuery } from './projectCode.ts';
-import { SourceLookupQuery } from './codeSource.ts';
+import { clientMethods } from './standaloneClient.ts';
 import { SourceRangeQuery } from './sourceRange.ts';
+import { hookProvider } from './providerHook.ts';
 import { surveyInput } from './survey.ts';
 
 export interface Operation {
@@ -30,21 +32,21 @@ export interface Option {
 
 export const operations: readonly Operation[] = [
   {
-    name: 'file-impact', flag: null, usage: '<checkout> <file> [symbol]', input: ImpactQuery, inputFrom: 'positional',
+    name: 'file-impact', flag: null, usage: '<checkout> <file> [symbol]', input: clientMethods.fileImpact.input, inputFrom: 'positional',
     summary: 'Read one file: its symbols, their direct callers, the tests that reach them and the saved decisions ' +
       'for the path. This is not node-depth impact; use --project-code with operation "impact" to walk callers ' +
       'of one symbol to a depth.',
     replaces: [],
   },
   {
-    name: 'project-code', flag: '--project-code', usage: '<checkout> --project-code <json>', input: ProjectCodeQuery,
+    name: 'project-code', flag: '--project-code', usage: '<checkout> --project-code <json>', input: clientMethods.projectCode.input,
     inputFrom: 'argument',
     summary: 'Query the checkout\'s code graph through the native engine. Operation "impact" walks the callers of ' +
       'one symbol to a depth; operation "tests" lists the tests that reach one symbol.',
     replaces: ['tracedecay_impact', 'tracedecay_test_map'],
   },
   {
-    name: 'source', flag: '--source', usage: '<checkout> --source <json>', input: SourceLookupQuery, inputFrom: 'argument',
+    name: 'source', flag: '--source', usage: '<checkout> --source <json>', input: clientMethods.source.input, inputFrom: 'argument',
     summary: 'Resolve one symbol by name, optionally narrowed by file and line, and return its current source text ' +
       'up to maxBytes. A file changed since indexing is reported stale without text.',
     replaces: ['tracedecay_find_exact_symbol', 'tracedecay_source_body'],
@@ -62,10 +64,25 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
+    name: 'decisions', flag: '--decisions', usage: '<checkout> --history <file> --decisions <json>',
+    input: decisionRequest, inputFrom: 'argument',
+    summary: 'Recall saved decisions by query, select this checkout\'s decisions for a file as context, record ' +
+      'helpful, unhelpful or irrelevant feedback on a decision whose cited file is unchanged, or retract a decision. ' +
+      'Every worktree of the repository shares the decisions; each reports whether its citation matches this checkout.',
+    replaces: [],
+  },
+  {
     name: 'conversation', flag: '--conversation', usage: '<checkout> --history <file> --conversation < request.json',
     input: standaloneHistoryRequest, inputFrom: 'stdin',
     summary: 'Manage capture consent, record exchanges or evidence gaps, plan, publish, expand, recall, hand off, ' +
       'redact, export, import or erase history. Submit one JSON request on standard input.',
+    replaces: [],
+  },
+  {
+    name: 'hook', flag: '--hook', usage: '<checkout> --hook <provider> [--history <file>] < event.json',
+    input: hookProvider, inputFrom: 'argument',
+    summary: 'Observe one native event under an existing capture grant. Use an absolute --history path for a receipt ' +
+      'or set TRACEDECAY_HOOK_HISTORY for native host delivery.',
     replaces: [],
   },
   {
@@ -78,14 +95,20 @@ export const operations: readonly Operation[] = [
     name: 'automation', flag: '--automation',
     usage: '[<checkout> --history <file>] --automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
     input: AutomationRequest, inputFrom: 'argument',
-    summary: 'Inspect jobs and summaries or run one scheduling command. Supply a checkout and --history together ' +
-      'to resume publication of a saved summary. No background process or provider is started.',
+    summary: 'Inspect jobs and summaries or run a command. Supply a checkout and --history together for summaries. ' +
+      'A tick runs once unless --automation-every-ms keeps it in the foreground.',
     replaces: [],
   },
   {
-    name: 'mcp', flag: '--mcp', usage: '<checkout> --mcp', input: null, inputFrom: 'none',
+    name: 'mcp', flag: '--mcp', usage: '<checkout> --mcp [--history <file>]', input: null, inputFrom: 'none',
     summary: 'Serve source, project-code, file-impact and survey as MCP tools for this checkout over standard ' +
-      'input and output. Notifications are never answered; each tool call has its own deadline.',
+      'input and output. Add --history for read-only conversations and saved decisions.',
+    replaces: [],
+  },
+  {
+    name: 'dashboard', flag: '--dashboard', usage: '<checkout> --dashboard [--history <file>]', input: null, inputFrom: 'none',
+    summary: 'Open the optional @tracedecay/dashboard package on loopback for this checkout. ' +
+      'Print its private URL. Supply --history to read and save decisions.',
     replaces: [],
   },
   {
@@ -98,9 +121,17 @@ export const operations: readonly Operation[] = [
 
 export const options: readonly Option[] = [
   {
-    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp'], value: deadlineMs,
+    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'dashboard', 'lsp'], value: deadlineMs,
     summary: 'Cancel the command or individual server query, including opening and indexing, after this many milliseconds ' +
       `(1 to 600000, default ${defaultDeadlineMs}).`,
+  },
+  {
+    name: 'automation-every-ms', flag: '--automation-every-ms', appliesTo: ['automation'], value: automationIntervalMs,
+    summary: 'Repeat tick every 1000 to 60000 ms after each pass until interrupted. --deadline-ms bounds each provider request.',
+  },
+  {
+    name: 'automation-provider', flag: '--automation-provider', appliesTo: ['automation'], value: LlamaCppBinding,
+    summary: 'Bind llama.cpp:<port>:<model-alias> to a running server on 127.0.0.1. Must match settings.backend.',
   },
   {
     name: 'automation-store', flag: '--automation-store', appliesTo: ['automation'], value: Schema.NonEmptyString,
@@ -115,7 +146,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'adopt-history', 'automation'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
   },

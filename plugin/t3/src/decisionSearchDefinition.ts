@@ -3,20 +3,16 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { Decision } from './impact.ts';
-import { queryTokens } from './recall/rank.ts';
+import { DecisionQuery } from './recall/rank.ts';
 
 export const pageSize = 64;
 export const maxPages = 16;
 export const maxScan = pageSize * maxPages;
 const maxResults = 16;
-const encoder = new TextEncoder();
 const request = Schema.Struct({
   path: Schema.optionalKey(Decision.fields.path),
   revision: Schema.optionalKey(Decision.fields.revision.check(Schema.isGreaterThan(0))),
-  query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096), Schema.makeFilter(value => {
-    const count = queryTokens(value).length;
-    return count > 0 && count <= 64 && encoder.encode(value).length <= 4096;
-  }))),
+  query: Schema.optionalKey(DecisionQuery),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxResults }))),
   page: Schema.optionalKey(Schema.Literal(true)),
   cursor: Schema.optionalKey(Schema.toType(FeatureProjectStorageCursor)),

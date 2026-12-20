@@ -3,7 +3,9 @@ import * as Schema from 'effect/Schema';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
-import { exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory } from './historyFile.ts';
+import {
+  exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
+} from './historyFile.ts';
 import { handleHistoryImport, importRequest } from './historyImport.ts';
 import {
   citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
@@ -79,7 +81,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
       yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
     yield* database(() => db.exec('BEGIN IMMEDIATE'));
-    yield* requireStandaloneHistory(db, file);
+    yield* requireStandaloneHistory(db);
   }
   const initial = yield* database(dataVersion);
   if ((create || input.operation === 'erase') && !(yield* database(() =>
@@ -152,7 +154,10 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
       : db.prepare('UPDATE tracedecay_exchanges SET revision=?, record=? WHERE scope=? AND runId=? AND revision=?')
         .run(revision, record, scope, runId, previous));
     if (result.changes !== 1) return yield* stale();
-    if (!body) return { runId, revision, redacted: true };
+    if (!body) {
+      yield* signalInvalidation(db, scope, 'redact');
+      return { runId, revision, redacted: true };
+    }
     if (capturing) {
       const cursor = yield* advanceCapture(db, scope, input.consentRevision, input.cursor);
       return 'gap' in body ? { state: 'evidence-gap', ...evidenceGap({ runId, revision, body }), cursor }

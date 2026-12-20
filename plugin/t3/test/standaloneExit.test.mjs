@@ -63,7 +63,7 @@ test('automation needs no checkout and distinguishes usage, malformed input and 
   assert.equal(read.status, 0, read.stderr);
   assert.equal(JSON.parse(read.stdout).settings.enabled, false);
   const tick = invoke('--automation', '{"operation":"tick"}', ...paths);
-  assert.equal(tick.status, 0, tick.stderr);
+  assert.equal(tick.status, 0, tick.stderr || tick.stdout);
   assert.equal(JSON.parse(tick.stdout).ran, 0);
 });
 
@@ -74,7 +74,8 @@ test('invalid command combinations exit 2 before opening a history or starting a
     ['--conversation'],
     ['--adopt-history', '--history', history, '--remember', 'not a decision'],
     ['--conversation', '--history', history, '--history', 'different.sqlite'],
-    ['--mcp', '--history', history],
+    ['--mcp', '--history', history, '--remember', 'unsaved'],
+    ['--mcp', '--history', ''],
     ['--mcp', '--deadline-ms', 'not-a-duration'],
     ['--lsp', '--mcp'],
     ['--lsp', '--history', history],

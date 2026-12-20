@@ -158,6 +158,75 @@ test('closing the holder settles the running command before the lease is release
   assert.deepEqual(await other.run(RunLedger.use(ledger => ledger.acquireLease('other', Date.now(), 1_000))), { takeover: true });
 });
 
+test('status and tick keep the scheduled or recovered interval beyond the run history page', async t => {
+  for (const recovery of [false, true]) {
+    const dir = scratch(t);
+    const state = newState([job('nightly', { schedule: { kind: 'interval', everyMs: 60_000 } })]);
+    const anchor = recovery ? 63_000 : 1_000;
+    await world(dir, state).run(Effect.gen(function* () {
+      const ledger = yield* RunLedger;
+      const taskKey = 'user_job:nightly';
+      const complete = (runId, trigger, nowMs, failure) => Effect.gen(function* () {
+        yield* ledger.reserve({ runId, taskKey, trigger, backend: state.settings.backend, paid: true, nowMs });
+        const receipt = deliveryReceipt({ runId, taskKey, disposition: 'file-delivered', targetDigest: 't', contentDigest: 'c' });
+        yield* ledger.settle(runId, failure ? { status: 'failed', billing: 'charged', failure }
+          : { status: 'succeeded', billing: 'charged', receipt }, nowMs);
+      });
+      yield* complete('scheduled', 'scheduler', 1_000);
+      if (recovery) {
+        yield* complete('failed', 'explicit', 62_000, { code: 'write-failed', retryable: false });
+        yield* complete('recovery', 'explicit', anchor);
+      }
+      for (let i = 1; i <= 64; i++) yield* complete('manual-' + i, 'explicit', anchor + 900 * i);
+    }));
+    const h = world(dir, state);
+    await h.run(Effect.scoped(Effect.gen(function* () {
+      const page = yield* records('nightly');
+      assert.equal(page.length, 64);
+      assert.equal(page.at(-1).runId, 'manual-1');
+      yield* TestClock.setTime(anchor + 59_999);
+      const control = yield* makeAutomationControl(h.options());
+      const status = executeAutomationRequest({ operation: 'status' }, h.options());
+      assert.deepEqual((yield* status).jobs[0].next, { action: 'skip', reason: 'interval' });
+      assert.deepEqual((yield* control.execute({ operation: 'tick' })).skipped, { interval: 1 });
+      yield* TestClock.setTime(anchor + 60_000);
+      const [due] = (yield* status).jobs;
+      assert.equal(due.latest.runId, 'manual-64');
+      assert.deepEqual(due.next, { action: 'run' });
+      assert.equal((yield* control.execute({ operation: 'tick' })).ran, 1);
+      assert.deepEqual(state.content, ['nightly']);
+    })).pipe(Effect.provide(TestClock.layer())));
+  }
+});
+
+test('a charge outside the history page still blocks ticks and cannot be acknowledged by naming a newer run', async t => {
+  const state = newState([job('nightly')]);
+  const h = world(scratch(t), state);
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    const ledger = yield* RunLedger;
+    const taskKey = 'user_job:nightly';
+    const reserve = (runId, nowMs) => ledger.reserve({ taskKey, runId, trigger: 'explicit', backend: 'codex', paid: true, nowMs });
+    yield* reserve('unknown', 1);
+    yield* ledger.settle('unknown', {
+      status: 'indeterminate', receipt: null, billing: 'uncertain', failure: { code: 'interrupted', retryable: false },
+    }, 1);
+    for (let i = 1; i <= 64; i++) {
+      const runId = 'manual-' + i;
+      yield* reserve(runId, i + 1);
+      const receipt = deliveryReceipt({ runId, taskKey, disposition: 'file-delivered', targetDigest: 't', contentDigest: 'c' });
+      yield* ledger.settle(runId, { status: 'succeeded', billing: 'charged', receipt }, i + 1);
+    }
+    const control = yield* makeAutomationControl(h.options());
+    assert.deepEqual((yield* control.execute({ operation: 'tick' })).skipped, { 'indeterminate-unacknowledged': 1 });
+    const refused = yield* Effect.flip(control.execute({
+      operation: 'run-job', jobId: 'nightly', expectedRunId: 'manual-64', acknowledgeUncertainBilling: true,
+    }));
+    assert.equal(refused.refusal, 'uncertain-unacknowledged');
+    assert.equal((yield* ledger.read('unknown')).acknowledgedAtMs, null);
+    assert.deepEqual(state.content, []);
+  })));
+});
+
 test('missed occurrences coalesce into one run and an edited destination refuses the admitted run', async t => {
   const dir = scratch(t);
   const state = newState([job('nightly', { paid: false })]);
@@ -185,7 +254,7 @@ test('missed occurrences coalesce into one run and an edited destination refuses
     return listed;
   } });
   const report = await e.run(executeAutomationRequest({ operation: 'tick' }, e.options()));
-  assert.equal(report.ran, 1);
+  assert.deepEqual([report.ran, report.failed, report.skipped], [0, 0, { 'admission-changed': 1 }]);
   const [record] = await e.run(records('nightly'));
   assert.deepEqual([record.status, record.billing, record.failure.code], ['skipped', 'none', 'destination-changed']);
   assert.deepEqual(later.content, []);

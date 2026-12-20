@@ -187,12 +187,11 @@ export function createSseReducer<TPayload = unknown>(
       requestCanonicalRefresh("generation_change");
     }
 
+    // Coalesce overflow until the refresh starts. Its snapshot cannot cover
+    // later events, so resume normal queueing and gap detection in flight.
+    if (stale && activeReseed?.epoch !== canonicalEpoch) return false;
+
     const key = dedupeKey(event);
-
-    // Once stale (overflow), a single invalidation has already been emitted and
-    // the consumer will refresh and commit the reseed; further events are moot.
-    if (stale) return false;
-
     if (observed.has(key)) return false;
 
     const rev = event.revision.event_revision;

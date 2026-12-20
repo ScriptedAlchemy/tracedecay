@@ -104,7 +104,7 @@ test('--list-operations and --help describe only operations the CLI serves', asy
   };
   const codeFlags = listed.value.options.find(({ name }) => name === 'deadline-ms').appliesTo
     .map(name => listed.value.operations.find(operation => operation.name === name).flag);
-  assert.deepEqual(codeFlags.sort(), [...Object.keys(samples), '--automation', '--mcp', '--lsp'].sort());
+  assert.deepEqual(codeFlags.sort(), [...Object.keys(samples), '--automation', '--mcp', '--dashboard', '--lsp'].sort());
   for (const [flag, input] of Object.entries(samples)) {
     const result = run(root, flag, JSON.stringify(input), '--deadline-ms', '60000');
     assert.equal(result.status, 0, `${flag}: ${result.stdout}${result.stderr}`);

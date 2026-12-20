@@ -41,14 +41,14 @@ export const retryFileJob = Effect.fn('TraceDecay.retryFileJob')(function* <A, E
   readonly runId: string;
   readonly nowMs: number;
   readonly authorize: AuthorizeRetry;
-  readonly run: (job: FileJob, runId: string) => Effect.Effect<A, E, R>;
+  readonly run: (job: FileJob, runId: string, backend: string | null) => Effect.Effect<A, E, R>;
 }) {
   const { jobId, expectedRunId, acknowledgeUncertainBilling, runId, nowMs, authorize, run } = input;
   const ledger = yield* RunLedger;
   const config = yield* AutomationConfig;
   const job = yield* config.job(jobId);
   const settings = yield* config.settings;
-  const records = yield* ledger.records(jobTaskKey(jobId));
+  const records = yield* ledger.admissionRecords(jobTaskKey(jobId), settings.backend);
   const decision = authorize({
     kind: 'job', job, records, expectedRunId, acknowledgeUncertainBilling, settings,
   });
@@ -60,6 +60,6 @@ export const retryFileJob = Effect.fn('TraceDecay.retryFileJob')(function* <A, E
     yield* ledger.acknowledge(expectedRunId, nowMs);
   }
 
-  const result = yield* run(job, runId);
+  const result = yield* run(job, runId, settings.backend);
   return { status: 'ran', result } as const;
 });

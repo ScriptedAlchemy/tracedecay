@@ -6,42 +6,30 @@ import type * as Scope from 'effect/Scope';
 import * as Semaphore from 'effect/Semaphore';
 import { CheckoutIdentityError, verifyQueryCheckout } from './standaloneIdentity.ts';
 
-type NativeReader = {
+type ReaderLifetime = {
   readonly ready: Promise<void>;
-  query(worktree: null, input: unknown): Promise<unknown>;
   close(): void;
 };
 
-// close() requests cancellation. The Git subprocess or native job still has
-// to settle before the next request can safely acquire another reader.
+export const acquireReader = <R extends ReaderLifetime, E>(open: Effect.Effect<R, E>) =>
+  Effect.acquireRelease(open, reader => Effect.promise(() => {
+    reader.close();
+    return reader.ready;
+  }));
+
+type NativeReader = ReaderLifetime & {
+  read(worktree: null, input: unknown): Effect.Effect<unknown, unknown>;
+};
+
 export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(function*<E>(
   create: () => NativeReader, unavailable: () => E,
 ) {
-  const access = yield* Semaphore.make(1);
-  let pending: Promise<unknown> | undefined;
-  let closed = false;
-  const close = (reader: NativeReader) => Effect.promise(() => {
-    if (!closed) {
-      closed = true;
-      reader.close();
-    }
-    return Promise.allSettled([reader.ready, pending]);
-  });
-  const reader = yield* Effect.acquireRelease(Effect.try({ try: create, catch: unavailable }), close);
+  const reader = yield* acquireReader(Effect.try({ try: create, catch: unavailable }));
   yield* Effect.tryPromise({ try: () => reader.ready, catch: unavailable });
-  return (input: unknown) => access.withPermit(Effect.suspend(() => {
-    if (closed) return Effect.fail(unavailable());
-    return Effect.tryPromise({
-      try: () => {
-        pending = reader.query(null, input);
-        return pending;
-      },
-      catch: unavailable,
-    }).pipe(
-      Effect.onInterrupt(() => close(reader)),
-      Effect.ensuring(Effect.sync(() => { pending = undefined; })),
-    );
-  }));
+  return (input: unknown) => reader.read(null, input).pipe(
+    Effect.mapError(unavailable),
+    Effect.onInterrupt(() => Effect.sync(() => reader.close())),
+  );
 });
 
 type QuerySessionOptions<Q, E> = {

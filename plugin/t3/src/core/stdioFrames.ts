@@ -3,8 +3,7 @@ import * as Effect from 'effect/Effect';
 import * as Semaphore from 'effect/Semaphore';
 import * as Stream from 'effect/Stream';
 
-// JSON-RPC 2.0 messages framed one per line on stdio. A notification never
-// receives a reply, whatever its method and whether handling it failed.
+// JSON-RPC 2.0 notifications never receive a reply, even when handling fails.
 
 export type JsonRpcId = string | number;
 export type InvalidReason = 'parse' | 'too-large' | 'not-object' | 'batch' | 'bad-version' | 'bad-id';
@@ -32,11 +31,21 @@ const carriageReturn = 0x0d;
 const isId = (value: unknown): value is JsonRpcId =>
   typeof value === 'string' || Number.isSafeInteger(value);
 const has = (object: object, key: string) => Object.hasOwn(object, key);
-const invalid = (reason: InvalidReason, id: JsonRpcId | null = null): Frame => ({ kind: 'invalid', reason, id });
+const invalid = (reason: InvalidReason, id: JsonRpcId | null = null): Extract<Frame, { kind: 'invalid' }> => ({ kind: 'invalid', reason, id });
+
+type Decoded = string | Extract<Frame, { kind: 'invalid' }>;
+const decodeUtf8 = (content: Uint8Array): Decoded => {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(content);
+  } catch {
+    return invalid('parse');
+  }
+};
 
 // An object that is neither a request, a notification nor a response is
 // reported as `not-object`: it is not a JSON-RPC message object.
-function classify(text: string): Frame {
+function classify(text: Decoded): Frame {
+  if (typeof text !== 'string') return text;
   let message: unknown;
   try {
     message = JSON.parse(text);
@@ -63,6 +72,8 @@ function classify(text: string): Frame {
   return invalid('not-object', id);
 }
 
+export const decodeFrame = (body: Uint8Array): Frame => classify(decodeUtf8(body));
+
 const endOfInput = Symbol('endOfInput');
 type LineState = { parts: Uint8Array[]; size: number; skipping: boolean };
 
@@ -78,17 +89,6 @@ const concat = (parts: Uint8Array[], size: number): Uint8Array => {
   return bytes;
 };
 
-const decodeLine = (content: Uint8Array): Frame | undefined => {
-  if (content.length === 0) return undefined;
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(content);
-  } catch {
-    return invalid('parse');
-  }
-  return classify(text);
-};
-
 // Lines are kept as bytes until their newline arrives, so a multi-byte
 // character split across chunks decodes whole. A line longer than the limit is
 // reported once and its remaining bytes are dropped, never buffered. The limit
@@ -97,7 +97,7 @@ const splitLines = (maxFrameBytes: number) => (state: LineState, chunk: Uint8Arr
   // Bytes after the last newline at the end of input are an incomplete
   // message. A failed read never reaches this point.
   if (chunk === endOfInput) return [state, !state.skipping && state.size > 0 ? [invalid('parse')] : []] as const;
-  const frames: Frame[] = [];
+  const frames: Decoded[] = [];
   let { parts, size, skipping } = state;
   let start = 0;
   while (start <= chunk.length) {
@@ -121,8 +121,7 @@ const splitLines = (maxFrameBytes: number) => (state: LineState, chunk: Uint8Arr
     if (!skipping) {
       const line = concat(parts, size);
       const content = line.length > 0 && line[line.length - 1] === carriageReturn ? line.subarray(0, -1) : line;
-      const frame = content.length > maxFrameBytes ? invalid('too-large') : decodeLine(content);
-      if (frame !== undefined) frames.push(frame);
+      if (content.length > 0) frames.push(content.length > maxFrameBytes ? invalid('too-large') : decodeUtf8(content));
     }
     parts = [];
     size = 0;
@@ -132,14 +131,19 @@ const splitLines = (maxFrameBytes: number) => (state: LineState, chunk: Uint8Arr
   return [{ parts, size, skipping }, frames] as const;
 };
 
-export const readFrames = (
-  input: AsyncIterable<Uint8Array>,
-  { maxFrameBytes = defaultMaxFrameBytes }: { maxFrameBytes?: number } = {},
-): Stream.Stream<Frame, FrameReadError> =>
+export const readFrameLines = (
+  input: AsyncIterable<Uint8Array>, maxFrameBytes: number,
+): Stream.Stream<Decoded, FrameReadError> =>
   Stream.fromAsyncIterable<Uint8Array | typeof endOfInput, FrameReadError>(input, cause => new FrameReadError({ cause })).pipe(
     Stream.concat(Stream.succeed(endOfInput)),
     Stream.mapAccum((): LineState => ({ parts: [], size: 0, skipping: false }), splitLines(maxFrameBytes)),
   );
+
+export const readFrames = (
+  input: AsyncIterable<Uint8Array>,
+  { maxFrameBytes = defaultMaxFrameBytes }: { maxFrameBytes?: number } = {},
+): Stream.Stream<Frame, FrameReadError> =>
+  Stream.map(readFrameLines(input, maxFrameBytes), classify);
 
 const invalidRequest = { code: -32600, message: 'Invalid Request' };
 const parseError = { code: -32700, message: 'Parse error' };

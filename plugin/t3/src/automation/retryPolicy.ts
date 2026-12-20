@@ -1,14 +1,8 @@
-import type { AutomationSettings, RetryDecision, RetryRefusal, RetryRequest } from './contracts.ts';
+import type { RetryDecision, RetryRefusal, RetryRequest } from './contracts.ts';
+import { generationRefusal } from './generationAdmission.ts';
 
 const refuse = (reason: RetryRefusal): RetryDecision => ({ action: 'refuse', reason });
 const allow = (acknowledge: boolean): RetryDecision => ({ action: 'allow', acknowledge });
-
-function fences(settings: AutomationSettings, paid: boolean): RetryRefusal | null {
-  if (!settings.enabled) return 'automation-disabled';
-  if (settings.backend === null) return 'backend-unconfigured';
-  if (paid && settings.paidGeneration !== 'allowed') return 'paid-refused';
-  return null;
-}
 
 /**
  * Authorizes one explicit operator retry. Opt-in and billing fences apply as
@@ -21,7 +15,7 @@ export function authorizeRetry(request: RetryRequest): RetryDecision {
     const { entry } = request;
     if (entry === null) return refuse('not-found');
     // Summary generation is always a paid request.
-    const fenced = fences(request.settings, true);
+    const fenced = generationRefusal(request.settings, true);
     if (fenced) return refuse(fenced);
     if (!request.consent || (entry.state === 'unavailable' && entry.failureCode === 'consent-withdrawn'))
       return refuse('consent-withdrawn');
@@ -36,7 +30,7 @@ export function authorizeRetry(request: RetryRequest): RetryDecision {
 
   const { job, records } = request;
   if (job === null) return refuse('not-found');
-  const fenced = fences(request.settings, job.paid);
+  const fenced = generationRefusal(request.settings, job.paid);
   if (fenced) return refuse(fenced);
   // An opted-out job runs neither on schedule nor on request.
   if (!job.enabled) return refuse('not-retryable');

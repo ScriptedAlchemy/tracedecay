@@ -1,15 +1,13 @@
-import { execFile } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { git } from './git.mjs';
 
 // A standalone command names its checkout explicitly. The checkout is the
 // working-tree top level itself: a path inside a checkout is refused with the
 // enclosing root, never widened to it. Revisions resolve only in that checkout.
 
-const windows = process.platform === 'win32';
-const gitDeadlineMs = 5000;
 const maxRefBytes = 256;
 const maxPathBytes = 4096;
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -51,37 +49,11 @@ const refuse = (searched: string, problem: Problem, recovery: string, root?: str
 const gitUnavailable = (searched: string) => refuse(searched, 'git-unavailable',
   `Run \`git -C ${quote(searched)} rev-parse --show-toplevel\` to see why Git could not read the checkout, then rerun standalone.mjs ${quote(searched)}.`);
 
-type GitOutcome = { readonly code: number | string; readonly stdout: string; readonly stderr: string };
-
-// The configuration matches the standalone history lookup: no system or
-// global configuration, no optional locks and no filesystem monitor.
-const gitEnvironment = () => ({
-  ...(windows && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
-  GIT_NO_LAZY_FETCH: '1',
-});
-
-// Interruption kills Git and waits for it to exit.
-const git = (cwd: string, args: ReadonlyArray<string>) => Effect.callback<GitOutcome>(resume => {
-  let exited!: () => void;
-  const closed = new Promise<void>(settle => { exited = settle; });
-  const child = execFile('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-    cwd, env: gitEnvironment(), encoding: 'utf8', maxBuffer: 1 << 20, killSignal: 'SIGKILL', windowsHide: true,
-  }, (error, stdout, stderr) => {
-    exited();
-    const code = !error ? 0 : error.signal ? 'signal' : error.code ?? 'unknown';
-    resume(Effect.succeed({ code, stdout, stderr }));
-  });
-  child.stdin?.end();
-  return Effect.promise(() => {
-    child.kill('SIGKILL');
-    return closed;
-  });
-}).pipe(Effect.timeoutOrElse({
-  duration: gitDeadlineMs,
-  orElse: () => Effect.succeed<GitOutcome>({ code: 'ETIMEDOUT', stdout: '', stderr: '' }),
-}));
+const revParse = (cwd: string, args: ReadonlyArray<string>) =>
+  git(cwd, ['rev-parse', ...args], { maxBuffer: 1 << 20 }).pipe(Effect.match({
+    onSuccess: stdout => ({ code: 0, stdout, stderr: '' }),
+    onFailure: error => ({ code: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '' }),
+  }));
 
 const lines = (stdout: string) => stdout.replace(/\r?\n$/, '').split(/\r?\n/);
 
@@ -107,8 +79,8 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
   if (!entry.isDirectory()) return yield* refuse(searched, 'not-directory',
     `Run standalone.mjs with the checkout directory that contains ${quote(searched)}, not the file itself.`);
 
-  const kind = yield* git(searched, [
-    'rev-parse', '--is-bare-repository', '--is-inside-git-dir', '--path-format=absolute', '--git-common-dir',
+  const kind = yield* revParse(searched, [
+    '--is-bare-repository', '--is-inside-git-dir', '--path-format=absolute', '--git-common-dir',
   ]);
   if (kind.code === 128 && /not a git repository/i.test(kind.stderr)) return yield* refuse(searched, 'not-git',
     `Run \`git init\` in ${quote(searched)} or run standalone.mjs with the root of an existing Git checkout.`);
@@ -119,7 +91,7 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
   if (insideGitDirectory === 'true') return yield* refuse(searched, 'inside-checkout',
     `Run standalone.mjs with the working tree that owns the Git directory ${quote(searched)}, not the Git directory itself.`);
 
-  const top = yield* git(searched, ['rev-parse', '--path-format=absolute', '--show-toplevel']);
+  const top = yield* revParse(searched, ['--path-format=absolute', '--show-toplevel']);
   const toplevel = lines(top.stdout)[0];
   if (top.code !== 0 || !toplevel) return yield* gitUnavailable(searched);
   const root = yield* canonical(toplevel).pipe(Effect.mapError(() => gitUnavailable(searched)));
@@ -127,7 +99,7 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
     `Run standalone.mjs ${quote(root)} with the same arguments; ${quote(searched)} is inside that checkout.`, root);
   const commonDirectory = yield* canonical(common).pipe(Effect.mapError(() => gitUnavailable(searched)));
 
-  const current = yield* git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}']);
+  const current = yield* revParse(root, ['--verify', '--quiet', '--end-of-options', 'HEAD^{commit}']);
   const head = lines(current.stdout)[0] ?? '';
   // Exit 1 without output is an unborn branch.
   if (current.code === 1 && head === '') return { root, commonDirectory, head: null } satisfies Checkout;
@@ -147,7 +119,7 @@ export const resolveRevision = Effect.fn('TraceDecay.resolveRevision')(function*
       recovery: `Run standalone.mjs ${quote(checkoutPath)} with a branch, tag or commit id of at most ${maxRefBytes} bytes that has no whitespace and does not start with "-".`,
     },
   });
-  const found = yield* git(checkoutPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
+  const found = yield* revParse(checkoutPath, ['--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   const oid = lines(found.stdout)[0] ?? '';
   if (found.code === 1 && oid === '') return yield* new RevisionError({
     reason: 'unresolved-revision',

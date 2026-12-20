@@ -1,3 +1,4 @@
+import { maxMessageCharacters } from '../core/messageText.ts';
 import { createHash } from 'node:crypto';
 import { toUSVString } from 'node:util';
 import * as Data from 'effect/Data';
@@ -18,7 +19,7 @@ export const conversationDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9
 const maxLeafBytes = 32_000;
 const messages = Schema.Array(Schema.Struct({
   id: conversationId, role: Schema.Literals(['user', 'assistant']),
-  text: text(24_000).check(Schema.makeFilter(value => summarySourceByteLength(value) <= maxLeafBytes)),
+  text: text(maxMessageCharacters).check(Schema.makeFilter(value => summarySourceByteLength(value) <= maxLeafBytes)),
 })).check(Schema.isMinLength(1), Schema.isMaxLength(24),
   Schema.makeFilter(rows => new Set(rows.map(row => row.id)).size === rows.length),
   Schema.makeFilter(rows => Buffer.byteLength(JSON.stringify(rows)) <= 65_536));
@@ -29,17 +30,20 @@ const cited = { ...run, revision: conversationDigest };
 export const captureCursor = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const offset = Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)));
 const limit = Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })));
+export const conversationReadRequest = Schema.Union([
+  Schema.Struct({ ...cited, operation: Schema.Literal('expand'), offset, textOffset: offset,
+    budget: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8000 })) }),
+  Schema.Struct({ ...conversationSession, operation: Schema.Literal('recall'), query: text(256), limit,
+    target: Schema.optionalKey(Schema.Literals(['messages', 'summaries'])) }),
+  Schema.Struct({ ...conversationSession, operation: Schema.Literal('handoff'), limit }),
+]);
 export const exchangeRequest = Schema.Union([
   Schema.Struct({ ...run, operation: Schema.Literal('record'), revision: Schema.NullOr(conversationDigest),
     consentRevision: conversationDigest, cursor: captureCursor, messages }),
   Schema.Struct({ ...run, operation: Schema.Literal('plan') }),
   Schema.Struct({ ...cited, operation: Schema.Literal('publish'), summary }),
   Schema.Struct({ ...cited, operation: Schema.Literal('redact') }),
-  Schema.Struct({ ...cited, operation: Schema.Literal('expand'), offset, textOffset: offset,
-    budget: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8000 })) }),
-  Schema.Struct({ ...conversationSession, operation: Schema.Literal('recall'), query: text(256), limit,
-    target: Schema.optionalKey(Schema.Literals(['messages', 'summaries'])) }),
-  Schema.Struct({ ...conversationSession, operation: Schema.Literal('handoff'), limit }),
+  ...conversationReadRequest.members,
 ]);
 export type ConversationRequest = typeof exchangeRequest.Type;
 

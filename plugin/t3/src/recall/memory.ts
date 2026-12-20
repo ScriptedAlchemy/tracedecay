@@ -62,3 +62,14 @@ export function planMemory(operation: MemoryOperation): MemoryDecision[] {
       Number(right.eligible) - Number(left.eligible) || right.priority - left.priority)
     .map(({ index, eligible }) => ({ index, eligible }));
 }
+
+export type Verdict = 'helpful' | 'unhelpful' | 'irrelevant' | null;
+
+/** Indices of single-verdict decisions that curation recommends reviewing, in plan order. */
+export function reviewVerdicts(verdicts: readonly Verdict[]) {
+  return planMemory({ operation: 'curation', candidates: verdicts.map(verdict => ({
+    protected: false, verifiedSources: 1, citedSources: 1,
+    helpful: Number(verdict === 'helpful'), unhelpful: Number(verdict === 'unhelpful'),
+    irrelevant: Number(verdict === 'irrelevant'),
+  })) }).flatMap(({ index, eligible }) => eligible && verdicts[index] === 'unhelpful' ? [index] : []);
+}

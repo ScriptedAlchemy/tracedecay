@@ -25,13 +25,14 @@ export type { AutomationLeaseOptions } from './lease.ts';
 export type AutomationStoreOptions = {
   /** One SQLite file holds the run ledger, the scheduling lease and the summary queue. */
   readonly file: string;
+  readonly readOnly?: boolean;
   /** Job output directory; every job writes beneath it. */
   readonly outputRoot: string;
 };
 
 /** Durable automation services for one store. Callers provide AutomationConfig and the generators. */
 export const automationStoreLayer = (options: AutomationStoreOptions) => Layer.mergeAll(
-  runLedgerLayer(options.file), summaryQueueLayer(options.file), fileSinkLayer(options.outputRoot),
+  runLedgerLayer(options.file, options.readOnly), summaryQueueLayer(options.file, options.readOnly), fileSinkLayer(options.outputRoot),
 );
 
 /**
@@ -44,8 +45,8 @@ export const withAutomationLease = <A, E, R>(options: AutomationLeaseOptions, wo
   Effect.scoped(acquireAutomationLease(options).pipe(Effect.flatMap(lease => lease.guard(work))))
     .pipe(Effect.withSpan('TraceDecay.withAutomationLease'));
 
-const runJob = (job: FileJob, runId: string, trigger: 'scheduler' | 'explicit') => Clock.currentTimeMillis.pipe(
-  Effect.flatMap(nowMs => runFileJob({ job, runId, trigger, nowMs, gate: decideQueued })),
+const runJob = (job: FileJob, runId: string, backend: string | null, trigger: 'scheduler' | 'explicit') => Clock.currentTimeMillis.pipe(
+  Effect.flatMap(nowMs => runFileJob({ job, runId, backend, trigger, nowMs, gate: decideQueued })),
 );
 
 /** One scheduling pass over `jobs` followed by summary convergence. */
@@ -56,21 +57,24 @@ export const automationTick = <R>(input: {
 }) => schedulerTick({
   nowMs: input.nowMs,
   jobs: input.jobs,
-  runJob: (job, runId) => runJob(job, runId, 'scheduler'),
+  runJob: (job, runId, backend) => runJob(job, runId, backend, 'scheduler'),
   // Withdrawn consent parks durably before any claim; the worker checks again before each dispatch.
   converge: nowMs => parkWithdrawnSummaries({ pageSize: 64, maxEntries: 256 }).pipe(
     Effect.andThen(convergeOnce({ nowMs, limit: input.summaryLimit })),
   ),
 });
 
+export type SummarySync = { readonly syncHistory?: Effect.Effect<void, AutomationError, SummaryQueue> };
+
 /** Long-running scheduler: lease, recovery, then ticks until interrupted. */
-export const runAutomation = <R>(input: AutomationLeaseOptions & {
+export const runAutomation = <R>(input: AutomationLeaseOptions & SummarySync & {
   readonly tickEveryMs: number;
   readonly summaryLimit: number;
   readonly jobs: Effect.Effect<readonly FileJob[], AutomationError, R>;
 }) => withAutomationLease(input, runScheduler({
   tickEveryMs: input.tickEveryMs,
-  tick: nowMs => automationTick({ nowMs, jobs: input.jobs, summaryLimit: input.summaryLimit }),
+  tick: nowMs => Effect.andThen(input.syncHistory ?? Effect.void,
+    automationTick({ nowMs, jobs: input.jobs, summaryLimit: input.summaryLimit })),
 }));
 
 /**
@@ -83,7 +87,7 @@ export const runJobExplicitly = (input: {
   readonly jobId: string; readonly expectedRunId: string | null; readonly acknowledgeUncertainBilling: boolean;
 }) => Clock.currentTimeMillis.pipe(Effect.flatMap(nowMs => retryFileJob({
   ...input, nowMs, runId: 'user_job_explicit_' + randomUUID().replaceAll('-', ''), authorize: authorizeRetry,
-  run: (job, runId) => runJob(job, runId, 'explicit'),
+  run: (job, runId, backend) => runJob(job, runId, backend, 'explicit'),
 })));
 
 /**
@@ -131,14 +135,14 @@ const invalidRecord = () => new AutomationError({ reason: 'invalid-record' });
 
 /** Decoded job definitions; ids must be unique. */
 export const adapterJobs = (adapter: AutomationHostAdapter) => adapter.jobs.pipe(
-  Effect.flatMap(jobs => decodeJobs(jobs).pipe(Effect.mapError(invalidRecord))),
+  Effect.flatMap(jobs => decodeJobs(jobs, { onExcessProperty: 'error' }).pipe(Effect.mapError(invalidRecord))),
   Effect.flatMap(jobs => new Set(jobs.map(job => job.id)).size === jobs.length ? Effect.succeed(jobs) : Effect.fail(invalidRecord())),
 );
 
 /** AutomationConfig and both generators from one host adapter. */
 export const automationHostLayer = (adapter: AutomationHostAdapter) => Layer.mergeAll(
   Layer.succeed(AutomationConfig, {
-    settings: adapter.settings.pipe(Effect.flatMap(value => decodeSettings(value).pipe(Effect.mapError(invalidRecord)))),
+    settings: adapter.settings.pipe(Effect.flatMap(value => decodeSettings(value, { onExcessProperty: 'error' }).pipe(Effect.mapError(invalidRecord)))),
     job: id => adapterJobs(adapter).pipe(Effect.map(jobs => jobs.find(job => job.id === id) ?? null)),
     summaryConsent: adapter.summaryConsent,
   }),

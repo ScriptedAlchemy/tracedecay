@@ -1,12 +1,9 @@
 {
   "tracedecay": {
-    "command": "__TRACEDECAY_BIN__",
+    "command": "tracedecay",
     "args": [
-      "lsp",
-      "bridge",
-      "--stdio",
-      "--project",
-      "."
+      ".",
+      "--lsp"
     ],
     "extensionToLanguage": {
       ".rs": "rust",
@@ -30,7 +27,6 @@
       ".lua": "lua",
       ".php": "php"
     },
-    "transport": "stdio",
-    "diagnostics": true
+    "transport": "stdio"
   }
 }

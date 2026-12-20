@@ -268,3 +268,28 @@ test('lineage proves unique complete lines against the native declaration withou
   await write('sample.ts', content.replace('1', '2'));
   assert.equal((await prove('sample.ts', requests)).postimages[1], 'historical');
 });
+
+test('unrelated member sites cannot hide receiver suggestions or make a test reach the method', async t => {
+  const method = { name: 'refresh', filePath: 'item.rs' };
+  const { run, write } = await fixture(t, {
+    'item.rs': 'pub struct Item;\nimpl Item { pub fn refresh(&mut self) {} }',
+    'calls.rs': 'fn run(other: &mut Other, new_item: &mut Item) {\n' +
+      '  other.refresh();\n'.repeat(201) + '  new_item.refresh();\n}\n#[test]\nfn test_runner() { run(); }',
+  });
+  const read = operation => run({ operation, symbol: method });
+  const callers = await read('callers');
+  const references = await read('references');
+  assert.deepEqual(names(callers), ['refresh', 'run']);
+  assert.deepEqual(callers.edges.map(edge => [edge.referenceName, edge.evidenceGrade]),
+    [['new_item.refresh', 'heuristic-candidate']]);
+  assert.deepEqual(references.edges.filter(edge => edge.evidenceGrade === 'heuristic-candidate'), callers.edges);
+  assert.deepEqual((await read('tests')).symbolGroups[0].tests, []);
+  const affected = await run({ operation: 'affected', filePath: method.filePath });
+  const group = affected.symbolGroups.find(group => group.symbol === callers.nodes[0].id);
+  assert.deepEqual([group.callers, group.tests], [[], []]);
+  assert.equal((await run({ operation: 'path', from: { name: 'run' }, to: method })).pathSearch.found, false);
+  await write('other.rs', 'pub struct Other;\nimpl Other { pub fn refresh(&mut self) {} }');
+  for (const operation of ['callers', 'references']) {
+    assert.ok((await read(operation)).edges.every(edge => edge.evidenceGrade !== 'heuristic-candidate'));
+  }
+});

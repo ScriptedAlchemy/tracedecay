@@ -7,18 +7,15 @@
   ],
   "fixture": "main",
   "status": "active",
+  "surface": "standalone",
   "prompt": "How does stock reservation work in this crate?",
   "expected_tools": {
     "required_first": [
-      "tracedecay_context",
-      "tracedecay_search",
+      "tracedecay_project_code",
       "tracedecay_code_source",
-      "tracedecay_source_outline",
-      "tracedecay_grep"
+      "tracedecay_file_impact"
     ],
     "acceptable": [
-      "tracedecay_callers",
-      "tracedecay_callees",
       "Read"
     ],
     "forbidden_first": [
@@ -55,6 +52,5 @@
       ]
     }
   },
-  "max_tool_calls": 6,
-  "notes": "Expect tracedecay_context/search/body as the opening move, not Grep/Glob/cat."
+  "max_tool_calls": 6
 }

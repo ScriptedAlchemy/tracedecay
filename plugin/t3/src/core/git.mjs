@@ -22,9 +22,10 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
     let child;
     try {
       child = execFile(executable, args, {
-        cwd, env, maxBuffer, encoding: 'buffer', killSignal: 'SIGKILL',
-      }, (error, stdout) => {
-        result = error ? Effect.fail(error) : Effect.succeed(stdout.toString('utf8'));
+        cwd, env, maxBuffer, encoding: 'buffer', killSignal: 'SIGKILL', windowsHide: true,
+      }, (error, stdout, stderr) => {
+        result = error ? Effect.fail(Object.assign(error, { stdout: stdout.toString('utf8'), stderr: stderr.toString('utf8') }))
+          : Effect.succeed(stdout.toString('utf8'));
       });
     } catch (error) {
       resume(Effect.fail(error));
@@ -50,26 +51,33 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
       child.stderr.destroy();
       return closed;
     });
-  }).pipe(Effect.timeoutOrElse({
-    duration: timeoutMs,
-    orElse: () => Effect.fail(Object.assign(new Error('Subprocess deadline exceeded'), { code: 'ETIMEDOUT' })),
-  }));
+  }).pipe(
+    // A failed spawn has not run the command or consumed its input.
+    Effect.retry({ times: 1, while: error => error.code === 'EAGAIN' && error.syscall?.startsWith('spawn') }),
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () => Effect.fail(Object.assign(new Error('Subprocess deadline exceeded'), { code: 'ETIMEDOUT' })),
+    }),
+  );
 }
 
-let gitExecutable;
-export async function runGit(cwd, args, { signal, patterns, timeoutMs = 5000 } = {}) {
-  signal?.throwIfAborted();
-  gitExecutable ??= windows ? windowsGit() : 'git';
+export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutputBytes } = {}) => Effect.suspend(() => {
   const env = {
     ...(windows && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
     GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
   };
   const input = patterns === undefined ? undefined : patterns.join('\n') + '\n';
-  const command = captureProcess(gitExecutable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-    cwd, env, input, timeoutMs, maxBuffer: maxOutputBytes,
-  });
+  return Effect.try(() => windows ? windowsGit() : 'git').pipe(
+    Effect.flatMap(executable => captureProcess(executable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+      cwd, env, input, timeoutMs, maxBuffer,
+    })),
+  );
+});
+
+export async function runGit(cwd, args, { signal, ...options } = {}) {
+  signal?.throwIfAborted();
   try {
-    return await Effect.runPromise(command, { signal });
+    return await Effect.runPromise(git(cwd, args, options), { signal });
   } catch (error) {
     signal?.throwIfAborted();
     throw error;

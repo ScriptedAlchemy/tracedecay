@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmod, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { installStandalone, runCli } from './standaloneFixture.mjs';
+
+const plugin = resolve(import.meta.dirname, '../..');
+const json = async path => JSON.parse(await readFile(path, 'utf8'));
+const capture = async (name, identity) => {
+  const catalog = await json(join(plugin, '../tests/fixtures/packaged_host_events', name + '.json'));
+  return catalog.events.find(e => e.identity === identity && e.support === 'native').request;
+};
+
+test('standalone host launches and capture receipts survive fresh processes', async t => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-host-')));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const installed = await installStandalone(scratch, { withAddon: false });
+  if (process.platform !== 'win32') {
+    await chmod(installed.cli, 0o755);
+    await symlink(installed.cli, join(scratch, 'tracedecay'));
+    installed.env.PATH = scratch + delimiter + installed.env.PATH;
+  }
+  const history = join(scratch, 'observations.sqlite');
+  const root = join(scratch, 'project with spaces');
+  const other = join(scratch, 'foreign');
+  for (const checkout of [root, other])
+    execFileSync('git', ['init', '-q', '--template=', checkout], { env: installed.env });
+  const invoke = (args, input, status = 0) => runCli(installed, scratch, 'receipt',
+    [root, '--history', history, ...args], { input: JSON.stringify(input), status });
+  const conversation = (session, operation, fields = {}, status) =>
+    invoke(['--conversation'], { ...session, operation, ...fields }, status);
+  const observe = (provider, event, status) => invoke(['--hook', provider], event, status);
+  const host = (args, input, env = {}) => {
+    const windows = process.platform === 'win32';
+    const child = spawnSync(windows ? process.execPath : 'tracedecay', windows ? [installed.cli, ...args] : args, {
+      cwd: root, env: { ...installed.env, ...env }, input, encoding: 'utf8', timeout: 30_000,
+    });
+    assert.ifError(child.error);
+    return child;
+  };
+
+  await t.test('Codex Stop consumes one grant cursor and cites only the delivered assistant field', async () => {
+    const event = { ...await capture('codex', 'stop'), cwd: root };
+    const session = { provider: 'codex', sessionId: event.session_id };
+    const grant = conversation(session, 'capture-grant');
+    assert.deepEqual(runCli(installed, scratch, 'other', [other, '--history', history, '--hook', 'codex'],
+      { input: JSON.stringify({ ...event, cwd: other }), status: 1 }), { state: 'denied' });
+    assert.deepEqual(runCli(installed, scratch, 'internal', [root, '--history', join(root, 'history.db'), '--hook', 'codex'],
+      { input: JSON.stringify(event), status: 1 }), { state: 'denied' });
+    assert.equal(grant.cursor, 0);
+    const saved = observe('codex', event);
+    assert.equal(saved.runId, 'Stop:id:' + event.turn_id);
+    assert.equal(saved.cursor, 1);
+    assert.deepEqual(saved.sources, [{ id: 'last_assistant_message', role: 'assistant',
+      runId: saved.runId, revision: saved.revision }]);
+    assert.deepEqual(conversation(session, 'expand', { runId: saved.runId, revision: saved.revision, budget: 200 }).sources,
+      [{ ref: saved.sources[0], text: event.last_assistant_message }]);
+    assert.deepEqual(observe('codex', event, 1), { state: 'stale' });
+    assert.deepEqual(observe('codex', { ...event, cwd: other }, 1), { state: 'denied' });
+    assert.deepEqual(observe('codex', { ...event, session_id: 'foreign' }, 1), { state: 'denied' });
+    assert.deepEqual(observe('codex', { ...event, hook_event_name: 'stop' }, 1), { state: 'invalid-input' });
+    assert.deepEqual(observe('unknown', event, 1), { state: 'invalid-input' });
+    assert.deepEqual(observe('codex', { ...event, turn_id: 'huge', last_assistant_message: 'a'.repeat(262144) }, 1),
+      { state: 'invalid-input' });
+    assert.equal(conversation(session, 'capture-status').cursor, 1);
+    const gap = observe('codex', { ...event, turn_id: 'long', last_assistant_message: 'a'.repeat(24001) });
+    assert.equal(gap.gap, 'source-truncated');
+    assert.equal(gap.cursor, 2);
+    const withheld = observe('codex', { ...event, turn_id: 'withheld',
+      last_assistant_message: 'private evidence [redacted] must stay out of history' });
+    assert.equal(withheld.gap, 'source-withheld');
+    const page = conversation(session, 'export');
+    assert.doesNotMatch(JSON.stringify(page.archive), /private evidence/);
+    assert.equal((await readFile(history)).includes('private evidence'), false);
+    conversation(session, 'capture-revoke');
+    assert.deepEqual(observe('codex', { ...event, turn_id: 'later' }, 1), { state: 'denied' });
+    assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 3 });
+  });
+
+  await t.test('host command respects consent without emitting context or exposing a receipt', async () => {
+    const event = { ...await capture('claude', 'stop'), cwd: root };
+    const session = { provider: 'claude', sessionId: event.session_id };
+    const manifest = await json(join(plugin, '.claude-plugin/plugin.json'));
+    const command = (await json(join(plugin, manifest.hooks))).hooks.Stop[0].hooks[0].command.split(' ');
+    assert.equal(command.shift(), 'tracedecay');
+    const input = JSON.stringify(event);
+    const disabled = host(command, input);
+    assert.equal(disabled.status, 1);
+    assert.equal(disabled.stdout, '');
+    assert.deepEqual(JSON.parse(disabled.stderr), { state: 'denied' });
+    conversation(session, 'capture-grant');
+    const received = host(command, input, { TRACEDECAY_HOOK_HISTORY: history });
+    assert.equal(received.status, 0, received.stderr);
+    assert.equal(received.stdout, '');
+    const result = conversation(session, 'recall', { target: 'messages', query: 'capture.txt' });
+    assert.equal(result.hits[0].sources[0].runId, 'Stop:id:' + event.prompt_id);
+    assert.equal(result.hits[0].sources[0].role, 'assistant');
+    const edit = await capture('claude', 'tool_completed');
+    const gap = observe('claude', { ...edit, cwd: root });
+    assert.equal(gap.gap, 'source-unavailable');
+    assert.equal(gap.runId, 'PostToolUse:id:' + edit.tool_use_id);
+    const page = conversation(session, 'recall', { target: 'messages', query: 'authentic hook capture' });
+    assert.deepEqual(page.hits, []);
+    assert.equal(page.gaps[0].runId, gap.runId);
+  });
+
+  await t.test('only the native Kiro prompt becomes a user source', async () => {
+    const event = await capture('kiro', 'prompt_boundary');
+    const session = { provider: 'kiro', sessionId: event.session_id };
+    conversation(session, 'capture-grant');
+    const args = (await json(join(plugin, 'hooks/hooks-kiro.json'))).hooks.userPromptSubmit[0].command.split(' ');
+    assert.equal(args.shift(), 'tracedecay');
+    const native = host(args, JSON.stringify({ ...event, cwd: root }), { TRACEDECAY_HOOK_HISTORY: history });
+    assert.equal(native.status, 0, native.stderr);
+    assert.deepEqual(JSON.parse(native.stdout), {});
+    const saved = conversation(session, 'recall', { query: event.prompt, target: 'messages' }).hits[0];
+    assert.deepEqual(observe('kiro', { ...event, cwd: root }, 1), { state: 'stale' });
+    assert.equal(saved.sources[0].role, 'user');
+    assert.equal(saved.sources[0].id, 'prompt');
+    assert.equal(conversation(session, 'expand', { runId: saved.sources[0].runId, revision: saved.revision, budget: 200 })
+      .sources[0].text, event.prompt);
+  });
+
+  await t.test('metadata-only boundaries persist gaps and never import transcripts or tool content', async () => {
+    const cursor = { ...await capture('cursor', 'saved_edit'), workspace_roots: [root] };
+    const boundary = await capture('opencode/baseline', 'stop');
+    const tool = await capture('opencode/baseline', 'post_tool_use');
+    for (const [provider, event, sessionId] of [
+      ['cursor', cursor, cursor.conversation_id],
+      ['pi', { ...await capture('pi', 'stop'), cwd: root }],
+      ['droid', { ...await capture('droid', 'stop'), cwd: root }],
+      ['kimi_code', { ...await capture('kimi-code', 'stop'), cwd: root }],
+      ['opencode', { directory: root, event: boundary }, boundary.data.sessionID],
+    ]) {
+      const session = { provider, sessionId: sessionId ?? event.session_id };
+      conversation(session, 'capture-grant');
+      const gap = observe(provider, event);
+      assert.equal(gap.state, 'evidence-gap', provider);
+      assert.equal(gap.gap, 'source-unavailable');
+      const page = conversation(session, 'handoff');
+      assert.equal(page.gaps[0].runId, gap.runId);
+      assert.deepEqual(page.offers, []);
+    }
+    assert.equal(observe('opencode', { directory: root, event: tool }).gap, 'source-unavailable');
+    assert.deepEqual(observe('cursor', { ...cursor, workspace_roots: [root, other] }, 1), { state: 'invalid-input' });
+    assert.deepEqual(observe('opencode', { directory: root, event: { ...boundary, location: { directory: other } } }, 1),
+      { state: 'invalid-input' });
+    assert.deepEqual(observe('opencode', { directory: other, event: boundary }, 1), { state: 'denied' });
+  });
+
+  await t.test('redaction remains authoritative on replay after a new grant', async () => {
+    const event = { ...await capture('claude', 'stop'), cwd: root };
+    const session = { provider: 'claude', sessionId: event.session_id };
+    const { hits } = conversation(session, 'recall', { query: event.last_assistant_message, target: 'messages' });
+    const { runId, revision } = hits[0].sources[0];
+    conversation(session, 'redact', { runId, revision });
+    const consent = conversation(session, 'capture-grant');
+    assert.deepEqual(observe('claude', event, 1), { state: 'stale' });
+    assert.equal(conversation(session, 'capture-status').cursor, consent.cursor);
+    assert.deepEqual(conversation(session, 'recall', { query: event.last_assistant_message, target: 'messages' }).hits, []);
+  });
+
+  await t.test('native hook manifests submit only the event for their provider', async () => {
+    const codex = await json(join(plugin, '.codex-plugin/plugin.json'));
+    const cursor = await json(join(plugin, '.cursor-plugin/plugin.json'));
+    const commands = [
+      ['codex', (await json(join(plugin, codex.hooks))).hooks.SessionStart[0].hooks[0], await capture('codex', 'session_start')],
+      ['cursor', (await json(join(plugin, cursor.hooks))).hooks.sessionStart[0], await capture('cursor', 'session_start')],
+      ['kimi_code', (await json(join(plugin, '.kimi-plugin/plugin.json'))).hooks.find(e => e.event === 'PostToolUse'),
+        await capture('kimi-code', 'post_tool_use_edit')],
+      ['droid', (await json(join(plugin, 'hooks/hooks-droid.json'))).hooks.SessionStart[0].hooks[0],
+        await capture('droid', 'session_start')],
+    ];
+    for (const [provider, hook, event] of commands) {
+      const session = { provider, sessionId: event.session_id ?? event.conversation_id };
+      const before = conversation(session, 'capture-grant');
+      const [command, ...args] = hook.command.split(' ');
+      assert.equal(command, 'tracedecay');
+      const payload = { ...event, ...(event.cwd ? { cwd: root } : { workspace_roots: [root] }) };
+      const reply = host(args, JSON.stringify(payload), { TRACEDECAY_HOOK_HISTORY: history });
+      assert.equal(reply.status, 0, reply.stderr);
+      assert.equal(conversation(session, 'capture-status').cursor, before.cursor + 1);
+      assert.equal(conversation(session, 'handoff').gaps[0].runId.split(':')[0], event.hook_event_name);
+    }
+  });
+
+  await t.test('MCP and LSP manifests negotiate with the standalone CLI in their working checkout', async () => {
+    const request = { jsonrpc: '2.0', id: 1, method: 'initialize' };
+    const servers = await Promise.all(['.mcp.json', 'mcp.json', 'mcp-cursor.json'].map(async path =>
+      Object.values((await json(join(plugin, path))).mcpServers)[0]));
+    const [command, ...args] = (await json(join(plugin, 'opencode/opencode.registration.json'))).mcp.servers.tracedecay.command;
+    for (const server of [...servers, { command, args }]) {
+      assert.equal(server.command, 'tracedecay');
+      const reply = host(server.args, JSON.stringify({ ...request, params: {
+        protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'fixture', version: '1' },
+      } }) + '\n');
+      assert.equal(reply.status, 0, reply.stderr);
+      assert.equal(JSON.parse(reply.stdout).result.serverInfo.name, 'TraceDecay');
+    }
+    const server = (await json(join(plugin, '.lsp.json'))).tracedecay;
+    const frame = message => {
+      const body = JSON.stringify(message);
+      return 'Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
+    };
+    const reply = host(server.args, frame({ ...request, params: { rootUri: pathToFileURL(root).href, capabilities: {} } })
+      + frame({ jsonrpc: '2.0', method: 'shutdown', id: 2 }) + frame({ jsonrpc: '2.0', method: 'exit' }));
+    assert.equal(reply.status, 0, reply.stderr);
+    const first = JSON.parse(reply.stdout.split('\r\n\r\n')[1].split('Content-Length:')[0]);
+    assert.equal(first.result.capabilities.positionEncoding, 'utf-16');
+    assert.equal(first.result.capabilities.definitionProvider, true);
+  });
+});

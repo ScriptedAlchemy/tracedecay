@@ -8,16 +8,15 @@
   ],
   "fixture": "main",
   "status": "active",
+  "surface": "standalone",
   "prompt": "What top-level items are defined in the pricing module file?",
   "expected_tools": {
     "required_first": [
-      "tracedecay_context",
-      "tracedecay_search",
-      "tracedecay_code_source",
-      "tracedecay_source_outline",
-      "tracedecay_grep"
+      "tracedecay_project_code",
+      "tracedecay_file_impact"
     ],
     "acceptable": [
+      "tracedecay_code_source",
       "Read"
     ],
     "forbidden_first": [
@@ -54,6 +53,5 @@
       ]
     }
   },
-  "max_tool_calls": 3,
-  "notes": "file structure; tracedecay_source_outline is a table-of-contents call, cheaper than a full read."
+  "max_tool_calls": 3
 }

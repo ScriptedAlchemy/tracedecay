@@ -8,12 +8,15 @@ import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
+import * as Scope from 'effect/Scope';
 
 import { createReader } from './engine.mjs';
 import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
-import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
+import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
+import { DashboardPackageError, startDashboard } from './src/core/dashboard.mjs';
+import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
@@ -22,13 +25,16 @@ import { standaloneAutomationCli, standaloneAutomationProgram } from './src/stan
 import { makeSourceLookup, readCheckoutFile } from './src/core/codeSource.ts';
 import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { captureHook } from './src/core/providerHook.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
 import { makeMcpSurface, serveMcpStdio } from './src/core/mcpSurface.ts';
 import { serveLspStdio } from './src/core/lsp.ts';
+import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
+import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
 
 class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
@@ -57,8 +63,8 @@ const historyOperation = work => historySql(work, error => error instanceof Stan
 const decisionFile = (file, options) => (options
   ? openHistoryFile(file, options) : readDecisionHistoryFile(file)).pipe(Effect.mapError(decisionHistoryError));
 
-const beginDecisionWrite = (db, file) => historyOperation(() => db.exec('BEGIN IMMEDIATE')).pipe(
-  Effect.andThen(requireStandaloneHistory(db, file)),
+const beginDecisionWrite = db => historyOperation(() => db.exec('BEGIN IMMEDIATE')).pipe(
+  Effect.andThen(requireStandaloneHistory(db)),
 );
 
 const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
@@ -86,8 +92,18 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   // The native scope is the physical checkout, so a repository recreated at
   // this path or reached through an alias never shares a prior scope.
   const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
-  const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: options?.readSource ?? readFileBytes });
-  const query = yield* acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon), unavailable);
+  const editor = options?.editor;
+  if (editor && editor.checkoutId !== checkoutId) return yield* unavailable();
+  const editorSources = editor && (yield* openEditorSources(options.root, workspaceRoot, editor));
+  const readFile = options?.readSource ?? readFileBytes;
+  const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
+  const owner = yield* Effect.scope;
+  const reader = yield* Effect.cached(Scope.provide(
+    acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon, editorSources?.documents), unavailable)
+      .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
+    owner,
+  ));
+  const query = input => Effect.flatMap(reader, execute => execute(input));
   // The reader searches only this checkout. Name it and the failed request so
   // the caller can rerun in the checkout that holds the path or symbol.
   const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
@@ -99,22 +115,29 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   // its own file against the same generation.
   const nativeCode = input => Effect.gen(function* () {
     const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
+    const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
+    if (refusal) return yield* refusal;
     const result = yield* decodeCodeResult(yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode))))
       .pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);
     return result;
   });
+  const readCheckoutSource = readCheckoutFile(workspaceRoot);
   const sources = makeSourceLookup({
-    checkoutPath: workspaceRoot, projectCode: nativeCode, readFile: readCheckoutFile(workspaceRoot),
+    checkoutPath: workspaceRoot, projectCode: nativeCode,
+    readFile: editorSources ? path => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
   });
+  const readRangeFile = editorSources?.range ?? (path =>
+    Effect.flatMap(makeReadPolicy(workspaceRoot), policy => policy.readAllowed(path)));
   return {
     checkoutId,
     analysis: readAnalysis(query),
     source: sources.lookup,
     // Caller-supplied paths pass the read policy: tracked or untracked files
     // only, never ignored files, Git internals or paths outside the checkout.
-    sourceRange: input => Effect.flatMap(makeReadPolicy(workspaceRoot), policy => readSourceRange(input, policy.readAllowed)),
+    sourceRange: input => readSourceRange(input, readRangeFile),
+    verifyEditor: editorSources?.verify,
     projectCode: input => Effect.gen(function* () {
       const result = yield* nativeCode(input);
       const checked = yield* evidence(result);
@@ -149,7 +172,7 @@ const historyCheckoutId = root => Effect.map(historyCheckout(root), checkout => 
 // Embedders supply their own signal. CLI and MCP run these same effects inside
 // their invocation scope so interruption waits for open stores and readers.
 const asPromise = program => async options => {
-  const { signal } = options;
+  const signal = options?.signal;
   signal?.throwIfAborted();
   const exit = await Effect.runPromiseExit(Effect.scoped(program(options)), { signal });
   if (Exit.isSuccess(exit)) return exit.value;
@@ -169,7 +192,7 @@ const adopt = Effect.fn('TraceDecay.adoptHistory')(function* ({ root, history, s
   const checkout = identity(workspaceRoot);
   const shared = primary === workspaceRoot;
   const { db, verifyIdentity } = yield* decisionFile(history, { create: false, write: true });
-  yield* beginDecisionWrite(db, history);
+  yield* beginDecisionWrite(db);
   signal?.throwIfAborted();
   const result = yield* historyOperation(() => {
     const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
@@ -211,7 +234,7 @@ const adopt = Effect.fn('TraceDecay.adoptHistory')(function* ({ root, history, s
 
 export const adoptHistory = asPromise(adopt);
 
-const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, history, path, symbol, note, signal, analysis }) {
+const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, history, path, symbol, note, signal, analysis, expected }) {
   const request = yield* Schema.decodeUnknownEffect(ImpactQuery)({
     path, ...(symbol !== undefined && { symbol }),
   }).pipe(Effect.mapError(invalidInput));
@@ -224,7 +247,7 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
   const write = history !== undefined && note !== undefined;
   const opened = history === undefined ? null : yield* decisionFile(history, write ? { create: true, write: true } : undefined);
   const db = opened?.db;
-  if (write) yield* beginDecisionWrite(db, history);
+  if (write) yield* beginDecisionWrite(db);
   const list = yield* historyOperation(() => {
     if (!db) return null;
     if (write) db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
@@ -241,14 +264,14 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
     // The collection revision and the path's records must come from the same SQLite snapshot.
     return db.prepare(`SELECT latest.revision AS projectRevision, recent.revision, recent.record
       FROM (SELECT coalesce(max(revision), 0) AS revision FROM tracedecay_decisions WHERE project=?) latest
-      LEFT JOIN (SELECT revision, record FROM tracedecay_decisions WHERE project=? AND path=?
+      LEFT JOIN (SELECT revision, record FROM tracedecay_decisions WHERE project=? AND path=? AND record<>?
         ORDER BY revision DESC LIMIT 5) recent ON true
       ORDER BY recent.revision DESC`);
   });
   const decisions = {
     read: path => Effect.gen(function* () {
       if (!list) return { revision: 0, more: false, items: [] };
-      const rows = yield* historyOperation(() => list.all(projectId, projectId, path));
+      const rows = yield* historyOperation(() => list.all(projectId, projectId, path, retracted));
       const items = [];
       for (const row of rows.slice(0, 4)) {
         if (row.record === null) break;
@@ -260,12 +283,12 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
     }),
   };
   if (analysis === undefined) {
-    const reader = yield* Effect.acquireRelease(
-      Effect.try(() => createReader({ workspaceRoot, projectId }, addon)).pipe(Effect.orElseSucceed(() => null)),
-      reader => Effect.sync(() => reader?.close()),
+    analysis = yield* acquireQueryReader(() => createReader({ workspaceRoot, projectId }, addon), unavailable).pipe(
+      Effect.match({
+        onFailure: () => () => Effect.succeed({ state: 'unavailable' }),
+        onSuccess: readAnalysis,
+      }),
     );
-    analysis = reader ? readAnalysis(input => Effect.tryPromise(() => reader.query(null, input)))
-      : () => Effect.succeed({ state: 'unavailable' });
   }
   const read = inspect(request).pipe(
     Effect.provideService(DecisionHistory, decisions),
@@ -279,9 +302,12 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
     return result;
   });
   const result = yield* checkedRead;
-  if (note === undefined) return result;
+  if (note === undefined) return { result };
   if (!db || result.analysis.state !== 'ready') return yield* unavailable();
   const { digest, worktree } = result.analysis;
+  if (expected && (expected.digest !== digest || expected.worktree !== worktree))
+    return yield* new StandaloneError({ reason: 'stale' });
+  if (expected && expected.projectRevision !== result.projectRevision) return yield* conflict();
   const input = Schema.decodeUnknownSync(RememberInput)({
     path, digest, worktree, note, projectRevision: result.projectRevision,
   });
@@ -293,13 +319,62 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
     .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
   if (!saved.changes) return yield* conflict();
   const recorded = yield* checkedRead;
-  yield* historyOperation(() => db.exec('COMMIT'));
-  return recorded;
+  if (expected && recorded.decisions[0]?.source !== 'matching')
+    return yield* new StandaloneError({ reason: 'stale' });
+  return { result: recorded, transaction: db };
 });
 
-// Writes always use the native reader. Only the read-only stdio adapter borrows one.
+const bounded = (budget, stage, effect) => Effect.gen(function* () {
+  const deadline = yield* InvocationDeadline;
+  return yield* deadline.within(stage, effect);
+}).pipe(Effect.provide(layerInvocationDeadline(budget)));
+
+const finishImpact = Effect.fn('TraceDecay.finishImpact')(function* ({ result, transaction }) {
+  if (transaction) yield* historyOperation(() => transaction.exec('COMMIT'));
+  return result;
+});
+
+const impact = (input, budget) => {
+  const read = prepareImpact(input);
+  return Effect.flatMap(budget === undefined ? read : bounded(budget, 'file-impact', read), finishImpact);
+};
+
 export const standalone = asPromise(({ root, history, path, symbol, note, signal }) =>
   impact({ root, history, path, symbol, note, signal }));
+
+const openClient = Effect.fn('TraceDecay.openClient')(function* (options, session) {
+  const { root, history, deadlineMs = defaultDeadlineMs } = yield* Schema.decodeUnknownEffect(ClientOptions, strict)(options)
+    .pipe(Effect.mapError(invalidInput));
+  const checkout = yield* bounded(deadlineMs, 'checkout', checkoutIdentity(root));
+  if (history === ':memory:' || history?.includes('\0')) return yield* invalidInput();
+  const store = history === undefined ? undefined : resolve(history);
+  const invoke = asPromise(({ method, input, signal }) => Effect.gen(function* () {
+    const request = yield* Schema.decodeUnknownEffect(clientMethods[method].input, strict)(input)
+      .pipe(Effect.mapError(invalidInput));
+    if (method === 'remember' && history === undefined) return yield* invalidInput();
+    const useQueries = session ?? (yield* openStandaloneQuerySession({ root: checkout.root, open: openStandaloneQueries }));
+    if (method === 'fileImpact' || method === 'remember') {
+      const owner = yield* Effect.scope;
+      const read = useQueries(reader => {
+        if (reader.checkoutId !== checkout.checkoutId) return Effect.fail(unavailable());
+        return Scope.provide(prepareImpact({
+          root: checkout.root, history: store, path: request.path, symbol: request.symbol,
+          note: request.note, expected: method === 'remember' ? request : undefined, analysis: reader.analysis, signal,
+        }), owner);
+      });
+      return yield* finishImpact(yield* bounded(deadlineMs, method, read));
+    }
+    const answer = yield* bounded(deadlineMs, method, useQueries(reader =>
+      reader.checkoutId === checkout.checkoutId ? reader[method](request) : Effect.fail(unavailable())));
+    if (method === 'projectCode' && answer.state === 'stale')
+      return yield* Effect.fail({ ...answer, reason: 'stale' });
+    return answer;
+  }));
+  return Object.fromEntries(Object.keys(clientMethods).map(method =>
+    [method, (input, signal) => invoke({ method, input, signal })]));
+});
+
+export const createClient = asPromise(openClient);
 
 const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({ root, history, request }) {
   if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
@@ -309,8 +384,19 @@ const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({
 
 export const standaloneConversation = asPromise(conversation);
 
+// Saved decisions are shared by every worktree of the repository. Each one
+// cites the bytes of the checkout that saved it.
+const decisions = Effect.fn('TraceDecay.standaloneDecisions')(function* ({ root, history, request }) {
+  if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
+    return yield* invalidInput();
+  return yield* decisionHistory(history, request, Effect.map(historyCheckout(root),
+    ({ root, projectId, checkoutId }) => ({ root, projectId, checkoutId, worktree: identity(root) })))
+    .pipe(Effect.mapError(decisionHistoryError));
+});
+
+export const standaloneDecisions = asPromise(decisions);
+
 // Resolve the physical checkout again at each consent and publication check.
-// Only an embedder can supply a generator. A backend name never loads code.
 const automationOptions = ({ root, history, store, config, output, generators }) => ({
   store, config, output, generators,
   ...(history !== undefined && { history: {
@@ -367,13 +453,12 @@ async function main() {
   const operation = selected[0] ?? operations.find(op => op.flag === null);
   const [root, path, symbol] = positionals;
   const { history, remember: note } = values;
+  if (history === '' || history === ':memory:') return usage('tracedecay ' + operation.usage);
   const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
   if (!/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget))
     return usage('--deadline-ms takes an integer from 1 to 600000');
   for (const option of options) {
     if (values[option.name] === undefined || option.appliesTo === 'all' || option.appliesTo.includes(operation.name)) continue;
-    if (option.name === 'deadline-ms')
-      return usage('--deadline-ms applies to ' + option.appliesTo.map(name => '--' + name).join(', '));
     return usage('tracedecay ' + operation.usage);
   }
   if (operation.name === 'automation') {
@@ -384,14 +469,35 @@ async function main() {
       return usage('tracedecay ' + operation.usage);
     return runCli(standaloneAutomationCli({
       ...automationOptions({ root, history, store, config, output }), request: values.automation, deadlineMs: budget,
+      provider: values['automation-provider'], everyMs: values['automation-every-ms'],
     }), streams);
   }
   if (operation.name === 'file-impact') {
     if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))
       return usage('tracedecay <checkout> <file> [symbol] [--history file [--remember text]]');
-    return runCli(Effect.scoped(impact({ root, history, path, symbol, note })), streams);
+    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, budget)), streams);
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
+  if (operation.name === 'hook') {
+    const program = Effect.scoped(Effect.gen(function* () {
+      const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
+      return yield* captureHook(root, history ?? process.env.TRACEDECAY_HOOK_HISTORY, values.hook, frame);
+    }));
+    if (history !== undefined) return runCli(program, streams);
+    // Native hooks must not interpret a receipt as model guidance or a decision.
+    const status = await runCli(Effect.asVoid(program), { ...streams, stdout: streams.stderr });
+    if (status === 0 && values.hook === 'kiro') streams.stdout.write('{}\n');
+    return status;
+  }
+  if (operation.name === 'decisions') {
+    if (!history) return usage('tracedecay ' + operation.usage);
+    const program = Effect.gen(function* () {
+      if (Buffer.byteLength(values.decisions) > queryFrameBytes) return yield* invalidInput();
+      const request = yield* Effect.try({ try: () => JSON.parse(values.decisions), catch: invalidInput });
+      return yield* decisions({ root, history, request });
+    });
+    return runCli(Effect.scoped(program), streams);
+  }
   if (operation.name === 'conversation' || operation.name === 'adopt-history') {
     if (!history) return usage('tracedecay ' + operation.usage);
     const program = operation.name === 'adopt-history' ? adopt({ root, history }) : Effect.gen(function* () {
@@ -401,23 +507,50 @@ async function main() {
     });
     return runCli(Effect.scoped(program), streams);
   }
-  const bounded = (stage, effect) => Effect.gen(function* () {
-    const deadline = yield* InvocationDeadline;
-    return yield* deadline.within(stage, effect);
-  }).pipe(Effect.provide(layerInvocationDeadline(budget)));
+  if (operation.name === 'dashboard') {
+    const serve = Effect.gen(function* () {
+      const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
+      const client = yield* openClient({ root, ...(history !== undefined && { history }), deadlineMs: budget }, session);
+      const dashboard = yield* Effect.acquireRelease(
+        Effect.tryPromise({
+          try: () => startDashboard(client, history !== undefined),
+          catch: error => error instanceof DashboardPackageError ? new StandaloneError({ reason: error.reason }) : unavailable(),
+        }),
+        server => Effect.promise(() => server.close()),
+      );
+      streams.stdout.write(JSON.stringify({ url: dashboard.url }) + '\n');
+      return yield* Effect.never;
+    });
+    return runCli(Effect.scoped(serve), streams);
+  }
   if (operation.name === 'mcp' || operation.name === 'lsp') {
     const stdio = { input: process.stdin, output: process.stdout };
     const checkoutPath = resolve(root);
     const serve = Effect.scoped(Effect.gen(function* () {
       const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
-      const withQueries = (stage, use) => bounded(stage, useQueries(use));
+      const withQueries = (stage, use, editor) => {
+        const request = editor?.documents.size
+          ? Effect.scoped(Effect.gen(function* () {
+              const queries = yield* openStandaloneQueries({ root, editor });
+              const result = yield* use(queries);
+              yield* queries.verifyEditor;
+              return result;
+            }))
+          : useQueries(queries => editor && queries.checkoutId !== editor.checkoutId ? Effect.fail(unavailable()) : use(queries));
+        return bounded(budget, stage, request);
+      };
       if (operation.name === 'lsp') return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
       const surface = makeMcpSurface({ checkoutPath, queries: {
         source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),
         survey: read('survey', 'survey'),
         fileImpact: input => withQueries('file-impact', queries =>
-          impact({ root, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
+          impact({ root, history, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
+        ...(history !== undefined && {
+          decisions: request => withQueries('decisions', () => decisions({ root, history, request })),
+          history: input => withQueries('history', queries =>
+            conversationHistory(history, input, Effect.succeed(queries.checkoutId))),
+        }),
       } });
       yield* serveMcpStdio(surface, stdio);
       return 0;
@@ -444,7 +577,7 @@ async function main() {
     }
     return answer;
   });
-  return runCli(bounded(operation.name, Effect.scoped(read)), streams);
+  return runCli(bounded(budget, operation.name, Effect.scoped(read)), streams);
 }
 
 if (import.meta.main) {

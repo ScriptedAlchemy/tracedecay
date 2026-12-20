@@ -22,6 +22,16 @@ patch. For code analysis, build the native addon at
 The standalone runtime needs Effect and Git. Code operations load the addon in
 process. Conversation operations require no addon, daemon or provider.
 
+## Install a release
+
+Each GitHub release carries this package, built once per platform. The
+platform archive holds its files under `package/`, and the MCPB holds the same
+files under `server/`. On Linux and Apple silicon macOS, `install.sh` verifies
+the archive and links `tracedecay` to the unpacked package; see the
+[user guide](../../docs/USER-GUIDE.md#installing-tracedecay). An MCPB host
+asks for the Git checkout to serve and runs
+`node server/plugin/t3/standalone.mjs <checkout> --mcp` with Node 26 or newer.
+
 ## Build and install the standalone CLI
 
 Use Node 26 or newer. Run `pnpm install --frozen-lockfile` from the workspace
@@ -61,7 +71,9 @@ node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs --history "$HISTORY"
 The first command reads the file's symbols, callers and reaching tests with an
 in-memory history. `--history` names the SQLite file where `--remember`
 saves decisions. A decision is saved only when the source is indexed, and
-the result is read again after the write. Every worktree of one repository shares
+the result is read again before commit. `--deadline-ms` bounds both reads.
+If either read times out, the command leaves the decision sequence unchanged.
+Every worktree of one repository shares
 one decision sequence. The history key includes the canonical shared Git directory
 and its filesystem identity. Commits and branch changes preserve that key. A new
 repository at the same path starts a separate sequence. Moving the Git directory
@@ -107,7 +119,56 @@ Adoption opens only the history. A save commits after the second read and
 identity checks. If cancellation interrupts those checks, the transaction rolls
 back. After an interrupted call, read the history before retrying.
 
+### Recall, context, feedback and retraction
+
+`--decisions` reads or changes saved decisions in the same `--history` file.
+Pass one JSON request as the argument. The JS API is
+`standaloneDecisions({ root, history, request, signal })`.
+
+```sh
+decisions() {
+  node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --decisions "$1"
+}
+decisions '{"operation":"recall","query":"public function","limit":8}'
+decisions '{"operation":"context","path":"src/lib.rs"}'
+decisions '{"operation":"feedback","path":"src/lib.rs","revision":1,"verdict":"unhelpful","feedbackRevision":0}'
+decisions '{"operation":"retract","path":"src/lib.rs","revision":1}'
+```
+
+`recall` ranks the repository's decisions by the words of `query`, optionally
+for one `path`, and returns up to `limit` (1 to 16, default 8). It scans the
+1,024 newest decisions and reports `coverage` as `partial` when older ones
+exist. `context` selects the four newest decisions that this checkout saved for
+`path`, the same selection the T3 host makes for `tracedecay recall <path>`, and
+sets `more` when others exist. Both return `projectRevision` and decisions with:
+
+- `source`: `matching` when this checkout's file still has the cited bytes,
+  `changed` when it does not, `other-worktree` for a decision another checkout
+  saved, or `unavailable` when the file cannot be read.
+- `verdict` and `feedbackRevision`: the current feedback, or `null` and 0.
+- `review`: whether curation recommends reviewing the decision. Only an
+  `unhelpful` verdict on a matching decision can set it.
+
+`feedback` records `helpful`, `unhelpful`, `irrelevant` or `null` for one
+decision. Pass the `feedbackRevision` the last read returned. A different value
+returns `conflict`. Feedback applies only to a `matching` decision. A changed
+file or a decision from another checkout returns `stale`. The result carries
+the new `feedbackRevision`.
+
+`retract` replaces the decision with a tombstone and deletes its feedback in
+one transaction. SQLite overwrites the erased bytes. The revision stays
+reserved, so later decisions never reuse it. Retracting again returns the same
+receipt. Impact, recall and context omit retracted decisions, and feedback on
+them returns `conflict`. A path or revision that does not name a decision of
+this repository returns `conflict`.
+
+Feedback and retraction need an existing history. Recall and context on a
+missing history return no decisions and create no file.
+
 ## Local conversations and cited summaries
+
+To record provider events, [register a hook](../README-host-bundles.md).
+Registration and a session grant are separate steps.
 
 Use `--conversation` with a private `--history` file outside the checkout. Send one
 UTF-8 JSON request on standard input, up to 262,144 bytes. The process prints one
@@ -310,13 +371,17 @@ The old names have no aliases.
 ## MCP over standard input and output
 
 ```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--deadline-ms 120000]
+node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--history file] [--deadline-ms 120000]
 ```
 
-The server binds one checkout and offers four read-only tools named
+The server binds one checkout and offers four read-only tools by default,
 `tracedecay_code_source`, `tracedecay_project_code`, `tracedecay_file_impact` and
-`tracedecay_survey`. File impact has no saved decision history. The server
-never writes decisions. To check for saved edits since a graph query, call
+`tracedecay_survey`. With `--history`, file impact includes saved decisions,
+`tracedecay_decisions` offers `recall` and `context`, and
+`tracedecay_history` offers `recall`, `expand` and `handoff` for a provider and
+session in that checkout. The operator selects the private file at startup.
+Clients cannot switch files or write history. Expansion requires a current
+revision. To check for saved edits since a graph query, call
 `tracedecay_project_code` with `{"operation":"freshness"}` in the same session.
 
 The server never replies to a JSON-RPC notification, including
@@ -340,11 +405,12 @@ declaration, hover, document symbols and workspace symbol search. Supply a
 nonempty workspace query. Definition and reference results use static
 relationships in the sampled graph. A name in a comment is insufficient.
 
-Save files before querying. A buffer that differs from disk, a file changed
-during a query or a lost document update can yield `ContentModified` (−32801)
-with `unsaved`, `stale` or `unsynchronized` in `error.data.state`. After a
-ranged change, close and reopen the document with its full text. Restart the
-session after an oversized notification. File reads can return
+Send a full document on open and a full replacement for each change. The server
+uses in-memory text for open documents, including new files. It checks path
+policy before reading an editor buffer. Closing the document returns future
+queries to the saved file. A changed revision or lost update can yield
+`ContentModified` (−32801). After a ranged change, send the full text again.
+Restart the session after an oversized notification. File reads can return
 `RequestFailed` (−32803) with `policy` set to `ignored`, `outside` or `missing`.
 Use `$/cancelRequest` to interrupt a query. Send `shutdown` followed by
 `exit` for a successful exit. An early `exit` returns status 1.
@@ -394,11 +460,13 @@ tracedecay --automation '{"operation":"status"}' \
   --automation-output "$HOME/automation-output"
 ```
 
-A missing config file disables automation. Its JSON schema has version 1,
+A status read never creates a store. A missing config file disables automation. Its JSON schema has version 1,
 `settings`, `jobs`, `summaryConsent` and optional `summaryTargets`. Use
 `--list-operations` for request schemas. Change `status` to `tick` for one
 scheduling pass. Commands take a lease and report `busy` if another process
-owns it. No scheduler continues after exit.
+owns it. Add `--automation-every-ms` to repeat ticks while the process runs.
+See [local generation and recovery](AUTOMATION.md) for the explicit
+`--automation-provider` binding, retry policy and retired jobs.
 
 To resume publication after a history lock or interruption, supply both the
 checkout and the same private conversation history used at capture.
@@ -409,6 +477,13 @@ tracedecay "$CHECKOUT" --history "$HISTORY" --automation '{"operation":"tick"}' 
   --automation-config "$HOME/automation.json" \
   --automation-output "$HOME/automation-output"
 ```
+
+The first bound command ties the automation store to the physical history file
+and checkout. A different binding is refused before recovery. Every bound
+command or recurring tick drains erasure, redaction and withdrawal signals
+before processing work. Run a bound tick after erasure if the scheduler has
+stopped. An unscoped operator command can inspect receipts and manage jobs
+without history access. It cannot publish a checkpointed summary.
 
 The CLI can publish a previously saved answer after checking consent, checkout
 and source revision again. A backend name alone cannot start a provider.
@@ -455,7 +530,7 @@ and `reason` across both compositions. Standalone defines its own error class.
 | `binary` | A source range file is binary or not UTF-8 |
 | `invalid-record` | A stored decision that fails validation or belongs to another path or revision |
 | `incompatible` | Checkout-local history that has not been adopted |
-| `conflict` | Another writer holds the history lock or advanced the project revision during a save |
+| `conflict` | Another writer holds the history lock, a save or feedback used an old revision, or no such decision exists |
 
-The CLI rejects `--remember` without `--history` as a usage error. A malformed
+The CLI rejects `--remember` or `--decisions` without `--history` as a usage error. A malformed
 impact path returns `invalid-input`.

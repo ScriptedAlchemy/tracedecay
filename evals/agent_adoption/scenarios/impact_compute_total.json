@@ -7,16 +7,14 @@
   ],
   "fixture": "main",
   "status": "active",
+  "surface": "standalone",
   "prompt": "If I change the signature of compute_total, what will break? What should I re-test?",
   "expected_tools": {
     "required_first": [
       "tracedecay_project_code",
-      "tracedecay_affected",
-      "tracedecay_callers",
-      "tracedecay_context"
+      "tracedecay_file_impact"
     ],
     "acceptable": [
-      "tracedecay_search",
       "tracedecay_code_source",
       "Read"
     ]
@@ -47,7 +45,5 @@
     }
   },
   "max_tool_calls": 6,
-  "notes": "Blast radius: place_order (caller) and pricing_test (covering test).",
-  "expected_skill": "assessing-impact",
   "max_tracedecay_calls": 6
 }

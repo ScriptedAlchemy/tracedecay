@@ -41,7 +41,7 @@ class ChangeScopeTests(unittest.TestCase):
         self.assertFalse(self.reaches(changes, 3))
 
     def test_any_rust_source_runs_bazel(self) -> None:
-        changes = [("docs/guide.md", ""), ("crates/tracedecay/src/lib.rs", "")]
+        changes = [("docs/guide.md", ""), ("crates/tracedecay-code-index/src/lib.rs", "")]
         self.assertTrue(self.reaches(changes, 2))
 
     def test_plugin_markdown_is_a_bazel_input(self) -> None:
@@ -53,7 +53,7 @@ class ChangeScopeTests(unittest.TestCase):
                 self.assertTrue(self.reaches([(path, "")], 1))
 
     def test_rename_out_of_bazel_inputs_runs_bazel(self) -> None:
-        changes = [("docs/old-notes.md", "crates/tracedecay/src/notes.rs")]
+        changes = [("docs/old-notes.md", "crates/tracedecay-code-index/src/notes.rs")]
         self.assertTrue(self.reaches(changes, 1))
 
     def test_rename_within_skippable_paths_skips_bazel(self) -> None:
@@ -95,42 +95,6 @@ class ChangeScopeTests(unittest.TestCase):
 
     def test_pull_request_without_listing_runs_bazel(self) -> None:
         self.assertTrue(self.scope.decide("pull_request", None, None))
-
-    def test_grammar_profiles_follow_features_sources_and_build_policy(self) -> None:
-        for path in (
-            "crates/tracedecay-code-extraction/src/lean_extractor.rs",
-            "crates/tracedecay-code-index/tests/code_index_suite/language_registry.rs",
-            "crates/tracedecay-cli/BUILD.bazel",
-            "BUILD.bazel",
-            "dashboard/BUILD.bazel",
-            "crates/tracedecay/Cargo.toml",
-            "crates/tracedecay-query/Cargo.toml",
-            ".github/actions/setup-bazel/action.yml",
-            "scripts/qualify-grammar-profiles.py",
-            "scripts/bazel/rust_test.bzl",
-            ".bazelversion",
-            ".cargo/acquisition.toml",
-            "Cargo.lock",
-        ):
-            with self.subTest(path=path):
-                self.assertTrue(self.scope.changed_paths_reach_grammar_profiles([(path, "")], 1))
-
-    def test_unrelated_changes_do_not_run_paired_grammar_builds(self) -> None:
-        changes = [
-            ("docs/guide.md", ""),
-            ("dashboard/src/views/Work.tsx", ""),
-            ("crates/tracedecay-session-memory/src/lifecycle.rs", ""),
-        ]
-        self.assertFalse(self.scope.changed_paths_reach_grammar_profiles(changes, 3))
-
-    def test_grammar_rename_and_incomplete_evidence_fail_closed(self) -> None:
-        selected = self.scope.changed_paths_reach_grammar_profiles
-        self.assertTrue(selected([("docs/old.rs", "crates/tracedecay-code-extraction/src/old.rs")], 1))
-        self.assertTrue(selected([], 0))
-        self.assertTrue(selected([("docs/a.md", "")], 2))
-        self.assertTrue(selected([("docs/a.md", ""), ("docs/a.md", "")], 2))
-        self.assertTrue(selected([("docs/../crates/x.rs", "")], 1))
-        self.assertTrue(selected([("/docs/a.md", "")], 1))
 
     def test_listing_parser_keeps_previous_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

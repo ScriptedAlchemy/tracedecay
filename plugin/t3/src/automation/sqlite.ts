@@ -1,9 +1,9 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import * as Data from 'effect/Data';
 import * as Effect from 'effect/Effect';
 import * as Schedule from 'effect/Schedule';
 import * as Semaphore from 'effect/Semaphore';
-import { isHistoryBusy, openPrivateSqlite } from '../historyFile.ts';
+import { isHistoryBusy, openPrivateSqlite, privateFileIdentity } from '../historyFile.ts';
 import { AutomationError } from './contracts.ts';
 
 export const sql = <A>(work: () => A) => Effect.try({
@@ -107,28 +107,55 @@ const summaryReceiptsSchema = `CREATE TABLE IF NOT EXISTS summary_receipts (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS summary_receipts_session ON summary_receipts(provider, sessionId, sequence)`;
 
-const schema = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema].join(';\n');
+const summaryOwnerSchema = `CREATE TABLE IF NOT EXISTS summary_owner (
+  name TEXT PRIMARY KEY CHECK(name = 'history'),
+  owner TEXT NOT NULL,
+  drained INTEGER NOT NULL DEFAULT 0
+) STRICT`;
+
+const scheduleIndexes = `CREATE INDEX IF NOT EXISTS automation_runs_status
+  ON automation_runs(taskKey, json_extract(record,'$.status'), sequence);
+CREATE INDEX IF NOT EXISTS automation_runs_scheduled
+  ON automation_runs(taskKey, json_extract(record,'$.trigger'), sequence)
+  WHERE json_extract(record,'$.status')='succeeded' AND json_extract(record,'$.trigger')='scheduler';
+CREATE INDEX IF NOT EXISTS automation_runs_failed
+  ON automation_runs(taskKey, json_extract(record,'$.backend'), sequence) WHERE json_extract(record,'$.status')='failed';
+CREATE INDEX IF NOT EXISTS automation_runs_unacknowledged
+  ON automation_runs(taskKey, json_extract(record,'$.status'), json_extract(record,'$.acknowledgedAtMs'), sequence)
+  WHERE json_extract(record,'$.status')='indeterminate' AND json_extract(record,'$.acknowledgedAtMs') IS NULL`;
+
+const required = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema, summaryOwnerSchema].join(';\n');
+const schema = [required, scheduleIndexes].join(';\n');
 // SQLite removes IF NOT EXISTS and statement separators from sqlite_schema.sql.
 // Only this store's exact declarations are eligible for initialization or repair.
-const owned = new Set(schema.split(';').map(statement => statement.trim().replace('IF NOT EXISTS ', '')));
+const declarations = (ddl: string) => ddl.split(';').map(statement => statement.trim().replace('IF NOT EXISTS ', ''));
+const owned = new Set(declarations(schema));
 
-export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(function* (file: string) {
-  const { db } = yield* openPrivateSqlite(file, { create: true, write: true }).pipe(
-    Effect.mapError(error => new AutomationError({
-      reason: error.reason === 'conflict' ? 'busy' : error.reason === 'unavailable' ? 'unavailable' : 'denied',
-    })),
-  );
+export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(function* (file: string, readOnly = false) {
+  const failure = (error: { readonly reason: string }) => new AutomationError({
+    reason: error.reason === 'conflict' ? 'busy' : error.reason === 'unavailable' ? 'unavailable' : 'denied',
+  });
+  if (readOnly && (yield* privateFileIdentity(file).pipe(Effect.mapError(failure))) === null) {
+    const empty = yield* Effect.acquireRelease(sql(() => new DatabaseSync(':memory:')), db => Effect.sync(() => db.close()));
+    yield* sql(() => empty.exec(schema + '; PRAGMA query_only = ON'));
+    return empty;
+  }
+  const { db } = yield* openPrivateSqlite(file, { create: !readOnly, write: !readOnly }).pipe(Effect.mapError(failure));
   const inspect = sql(() => {
     if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') return undefined;
-    const entries = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL').all();
-    if (entries.every(row => typeof row.sql === 'string' && owned.has(row.sql))) return entries.length;
-    return undefined;
+    const entries = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL').all().map(row => row.sql);
+    if (!entries.every(entry => typeof entry === 'string' && owned.has(entry))) return undefined;
+    if (readOnly && !declarations(required).every(statement => entries.includes(statement))) return undefined;
+    return entries.length;
   }).pipe(Effect.filterOrFail((n): n is number => n !== undefined, () => new AutomationError({ reason: 'invalid-record' })));
   // A read of an initialized store never takes a writer lock. Recheck under
   // the write lock before adding tables to a new or interrupted installation.
   const count = yield* inspect;
+  if (readOnly) return db;
   if (count !== owned.size) {
     yield* transactions(db)(inspect.pipe(Effect.andThen(sql(() => db.exec(schema)))));
   }
+  // A discarded answer must not survive in freed pages after erasure.
+  yield* sql(() => db.exec('PRAGMA secure_delete = ON'));
   return db;
 });

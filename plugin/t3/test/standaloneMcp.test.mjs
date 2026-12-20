@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
+import { standaloneConversation } from '../standalone.mjs';
 
 // The real `standalone.mjs <checkout> --mcp` process: framing, notifications,
 // tool dispatch to the native reader and checkout-bound errors.
@@ -59,6 +60,52 @@ const notification = method => ({ jsonrpc: '2.0', method });
 const call = (id, name, args) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
 const payload = frame => JSON.parse(frame.result.content[0].text);
 
+test('MCP history is opt-in and rechecks citations after redaction and checkout replacement', async t => {
+  const { root, directory, env } = await scratch(t);
+  const history = join(directory, 'history.sqlite');
+  const session = { provider: 'local', sessionId: 'decisions' };
+  const exchange = { ...session, runId: 'first' };
+  const submit = request => standaloneConversation({ root, history, request });
+  const { cursor, consentRevision } = await submit({ ...session, operation: 'capture-grant' });
+  const messages = [{ id: 'question', role: 'user', text: 'Keep the greeting stable.' }];
+  const { revision } = await submit({ ...exchange, operation: 'record', messages, cursor, consentRevision, revision: null });
+  const recall = { ...session, operation: 'recall', query: 'greeting', target: 'messages' };
+  const tool = 'tracedecay_history';
+  const plain = serve(t, root, env);
+  plain.send(initialize, notification('notifications/initialized'), call(2, tool, recall));
+  assert.equal(payload(await plain.reply(2)).reason, 'unknown-tool');
+  plain.child.stdin.end();
+  assert.deepEqual(await plain.exited, [0, null]);
+
+  const mcp = serve(t, root, env, '--history', history);
+  mcp.send(initialize, notification('notifications/initialized'), { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  const listed = (await mcp.reply(2)).result.tools.find(entry => entry.name === tool);
+  assert.equal(listed.annotations.readOnlyHint, true);
+  const query = async (id, request) => {
+    mcp.send(call(id, tool, request));
+    return payload(await mcp.reply(id));
+  };
+  const redact = { ...exchange, operation: 'redact', revision };
+  assert.equal((await query(3, redact)).reason, 'invalid-input');
+  assert.equal((await query(4, { ...recall, history: 'elsewhere.db' })).reason, 'invalid-input');
+  const { hits } = await query(5, recall);
+  assert.equal(hits[0].revision, revision);
+  assert.equal(hits[0].text, undefined);
+  const expand = { ...exchange, revision, operation: 'expand', budget: 100 };
+  assert.equal((await query(6, expand)).sources[0].text, messages[0].text);
+  await submit(redact);
+  assert.equal((await query(7, expand)).reason, 'stale');
+  assert.equal((await query(8, recall)).reason, 'unavailable');
+  await rename(root, join(directory, 'original'));
+  execFileSync('git', ['init', '-q', root], { env });
+  const replacement = await submit({ ...session, operation: 'capture-grant' });
+  await submit({ ...exchange, operation: 'record', messages, revision: null,
+    cursor: replacement.cursor, consentRevision: replacement.consentRevision });
+  assert.equal((await query(9, recall)).reason, 'unavailable');
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.exited, [0, null]);
+});
+
 test('the MCP server lists four tools, answers calls and never answers notifications', { timeout: 60_000 }, async t => {
   const { root, env } = await scratch(t);
   const mcp = serve(t, root, env);
@@ -87,6 +134,34 @@ test('the MCP server lists four tools, answers calls and never answers notificat
   mcp.child.stdin.end();
   const [code] = await mcp.exited;
   assert.equal(code, 0);
+});
+
+test('MCP reads a saved decision and reports a changed citation after an edit', async t => {
+  const { directory, root, env } = await scratch(t);
+  const history = join(directory, 'history.sqlite');
+  const target = { path: 'src/defs.ts', symbol: 'greet' };
+  const note = 'Keep the return value stable.';
+  const saved = JSON.parse(execFileSync(process.execPath,
+    [cli, root, target.path, target.symbol, '--history', history, '--remember', note], { env, encoding: 'utf8' }));
+  const mcp = serve(t, root, env, '--history', history);
+  mcp.send(initialize, notification('notifications/initialized'), call(2, 'tracedecay_file_impact', target));
+  const read = payload(await mcp.reply(2));
+  assert.deepEqual(read.decisions, saved.decisions);
+  assert.equal(read.decisions[0].source, 'matching');
+  const tool = 'tracedecay_decisions';
+  mcp.send(call(4, tool, { operation: 'recall', query: 'return value stable' }),
+    call(5, tool, { operation: 'retract', path: target.path, revision: 1 }));
+  assert.equal(payload(await mcp.reply(4)).decisions[0].note, note);
+  assert.equal(payload(await mcp.reply(5)).reason, 'invalid-input');
+  await writeFile(join(root, target.path), declaration.replace('1', '2'));
+  mcp.send(call(3, 'tracedecay_file_impact', target));
+  const changed = payload(await mcp.reply(3));
+  assert.deepEqual(changed.decisions, [{ ...saved.decisions[0], source: 'changed' }]);
+  assert.equal(changed.projectRevision, saved.projectRevision);
+  mcp.send(call(6, tool, { operation: 'context', path: target.path }));
+  assert.equal(payload(await mcp.reply(6)).decisions[0].source, 'changed');
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.exited, [0, null]);
 });
 
 test('MCP reuses the native reader, observes a saved edit and refuses a replacement checkout', { timeout: 60_000 }, async t => {

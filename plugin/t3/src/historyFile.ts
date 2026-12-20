@@ -19,7 +19,8 @@ const profileRefusal = (format: HistoryProfileError['diagnostic']['format']) => 
   diagnostic: { format, recovery: 'This profile cannot be adopted as standalone history. Keep it intact and choose a separate private SQLite file.' },
 });
 const nativeStores = new Set([
-  'global.db', 'memory.db', 'profile.db', 'sessions.db', 'user-sessions.db', 'tracedecay.db', 'facts.db', 'configuration.db',
+  'global.db', 'memory.db', 'profile.db', 'sessions.db', 'user-sessions.db', 'user-memory.db',
+  'tracedecay.db', 'facts.db', 'configuration.db', 'remote.db',
 ]);
 export const exchangeTable = `CREATE TABLE tracedecay_exchanges (
   sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, runId TEXT NOT NULL,
@@ -32,15 +33,25 @@ export const erasureTable = `CREATE TABLE tracedecay_erasures (
 export const importTable = `CREATE TABLE tracedecay_history_imports (
   scope TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL, remaining TEXT
 ) STRICT, WITHOUT ROWID`;
+export const invalidationTable = `CREATE TABLE tracedecay_invalidations (
+  sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('erase', 'redact', 'revoke'))
+) STRICT`;
+export type HistoryInvalidation = { readonly sequence: number; readonly scope: string; readonly kind: 'erase' | 'redact' | 'revoke' };
+// One verdict per saved decision. Its revision fences each replacement.
+export const feedbackTable = `CREATE TABLE tracedecay_decision_feedback (
+  project TEXT NOT NULL, revision INTEGER NOT NULL, verdict TEXT, feedbackRevision INTEGER NOT NULL,
+  PRIMARY KEY (project, revision)
+) STRICT, WITHOUT ROWID`;
 const normalizeSql = (sql: string) => sql.replace(/\s+/gu, ' ');
 const isNativePath = (file: string) => nativeStores.has(basename(file).toLowerCase());
 
 export const requireStandaloneHistory = Effect.fn('TraceDecay.requireStandaloneHistory')(function* (
-  db: DatabaseSync, file: string,
+  db: DatabaseSync,
 ) {
   // Rollback journals are removed by SQLite at commit. WAL can retain old
   // content after a successful secure_delete and belongs to a different writer.
-  const foreign = () => profileRefusal(isNativePath(file) ? 'native-profile' : 'foreign-schema');
+  const foreign = () => profileRefusal('foreign-schema');
   const entries = yield* Effect.try({
     try: () => {
       if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete')
@@ -54,17 +65,19 @@ export const requireStandaloneHistory = Effect.fn('TraceDecay.requireStandaloneH
       const code = (error as { errcode?: number })?.errcode;
       // SQLite reports malformed profiles as SQLITE_CORRUPT or SQLITE_NOTADB.
       if (typeof code === 'number' && [11, 26].includes(code & 0xff))
-        return profileRefusal(isNativePath(file) ? 'native-profile' : 'unreadable-store');
+        return profileRefusal('unreadable-store');
       return failure(error);
     },
   });
-  if (!entries.length && isNativePath(file)) return yield* foreign();
   const hasExchanges = entries.some(row => row.name === 'tracedecay_exchanges');
+  const hasDecisions = entries.some(row => row.name === 'tracedecay_decisions');
   for (const { type, name, tbl_name, sql } of entries) {
     if (type === 'table' && typeof sql === 'string') {
       if (name === 'tracedecay_exchanges' && normalizeSql(sql) === normalizeSql(exchangeTable)) continue;
       if (name === 'tracedecay_history_imports' && hasExchanges && sql === importTable) continue;
       if (name === 'tracedecay_erasures' && hasExchanges && sql === erasureTable) continue;
+      if (name === 'tracedecay_invalidations' && hasExchanges && sql === invalidationTable) continue;
+      if (name === 'tracedecay_decision_feedback' && hasDecisions && sql === feedbackTable) continue;
       // The capture service validates its own schema. A missing or damaged
       // ledger must not prevent an operator from exporting retained exchanges.
       if (name === 'tracedecay_capture' && hasExchanges) continue;
@@ -101,6 +114,25 @@ const failure = (error: unknown) => error instanceof ConversationError ? error :
 export const historySql = <A, E = never>(work: () => A, preserve?: (error: unknown) => error is E) =>
   Effect.try({ try: work, catch: error => preserve?.(error) ? error : failure(error) });
 
+const invalidationsExist = (db: DatabaseSync) =>
+  db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_invalidations'").get() !== undefined;
+
+export const signalInvalidation = (db: DatabaseSync, scope: string, kind: HistoryInvalidation['kind']) => historySql(() => {
+  if (!db.isTransaction) throw new ConversationError({ reason: 'unavailable' });
+  if (!invalidationsExist(db)) db.exec(invalidationTable);
+  db.prepare('INSERT INTO tracedecay_invalidations(scope, kind) VALUES (?, ?)').run(scope, kind);
+});
+
+const kinds: ReadonlySet<unknown> = new Set(['erase', 'redact', 'revoke']);
+export const readInvalidations = (db: DatabaseSync, after: number, limit: number) => historySql(() => {
+  if (!invalidationsExist(db)) return [];
+  const rows = db.prepare('SELECT sequence, scope, kind FROM tracedecay_invalidations WHERE sequence > ? ORDER BY sequence LIMIT ?')
+    .all(after, limit);
+  if (!rows.every(row => Number.isSafeInteger(row.sequence) && typeof row.scope === 'string' && kinds.has(row.kind)))
+    throw new ConversationError({ reason: 'invalid-record' });
+  return rows as unknown as readonly HistoryInvalidation[];
+});
+
 export const scopeWasErased = (db: DatabaseSync, scope: string) => historySql(() =>
   Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_erasures'").get() &&
     db.prepare('SELECT 1 FROM tracedecay_erasures WHERE scope=?').get(scope)));
@@ -117,6 +149,9 @@ const leaf = (file: string) => Effect.try({
   },
   catch: failure,
 });
+
+export const historyFileIdentity = (file: string) => leaf(file).pipe(Effect.flatMap(identity => typeof identity === 'string'
+  ? Effect.succeed(identity) : Effect.fail(new ConversationError({ reason: identity === null ? 'unavailable' : 'denied' }))));
 
 // Only explicit creation adds a file, privately and never through a symlink.
 // The exclusive descriptor belongs to a file no connection has opened yet, so
@@ -135,25 +170,34 @@ const createPrivate = (file: string) => Effect.try({
 const historyPath = (file: unknown): file is string =>
   typeof file === 'string' && file.length > 0 && file !== ':memory:' && !file.includes('\0');
 
-export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
-  file: string, options: { readonly create: boolean; readonly write: boolean },
-) {
-  const { create, write } = options;
-  if (!historyPath(file) || (create && !write))
-    return yield* new ConversationError({ reason: 'invalid-input' });
+export const privateFileIdentity = Effect.fn('TraceDecay.privateFileIdentity')(function* (file: string) {
+  if (!historyPath(file)) return yield* new ConversationError({ reason: 'invalid-input' });
+  if (isNativePath(file)) return yield* profileRefusal('native-profile');
   // Detect active WAL before SQLite has a chance to create or recover sidecars.
   const wal = yield* historySql(() => ['-wal', '-shm'].some(suffix =>
     lstatSync(file + suffix, { throwIfNoEntry: false }) !== undefined));
   if (wal) return yield* profileRefusal('unsupported-journal');
-  let identity = yield* leaf(file);
+  const identity = yield* leaf(file);
   if (identity === null && (yield* historySql(() => lstatSync(file + '-journal', { throwIfNoEntry: false }))))
     return yield* profileRefusal('unsupported-journal');
-  if (identity === null && isNativePath(file)) return yield* profileRefusal('native-profile');
+  if (identity === false) return yield* new ConversationError({ reason: 'denied' });
+  if (identity === null) {
+    const parent = yield* historySql(() => lstatSync(dirname(file), { throwIfNoEntry: false }));
+    if (!parent?.isDirectory()) return yield* new ConversationError({ reason: 'unavailable' });
+  }
+  return identity;
+});
+
+export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
+  file: string, options: { readonly create: boolean; readonly write: boolean },
+) {
+  const { create, write } = options;
+  if (create && !write) return yield* new ConversationError({ reason: 'invalid-input' });
+  let identity = yield* privateFileIdentity(file);
   if (identity === null && create) {
     yield* createPrivate(file);
-    identity = yield* leaf(file);
+    identity = yield* privateFileIdentity(file);
   }
-  if (identity === false) return yield* new ConversationError({ reason: 'denied' });
   if (identity === null) return yield* new ConversationError({ reason: 'unavailable' });
   const opened = identity;
   const verifyIdentity = leaf(file).pipe(
@@ -197,14 +241,14 @@ const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file
     db => Effect.sync(() => db.close()),
   );
   yield* reader.verifyIdentity;
-  yield* requireStandaloneHistory(snapshot, file);
+  yield* requireStandaloneHistory(snapshot);
   if (!(yield* historySql(() => snapshot.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get())))
     return yield* profileRefusal('unsupported-journal');
   // Recover only an admitted history, even if the interrupted caller restarts
   // with a read. The actual operation still opens with its requested mode.
   const recovery = yield* openPrivateSqlite(file, { create: false, write: true });
   if (recovery.identity !== reader.identity) return yield* new ConversationError({ reason: 'stale' });
-  yield* requireStandaloneHistory(recovery.db, file);
+  yield* requireStandaloneHistory(recovery.db);
 });
 
 export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function* (
@@ -217,18 +261,12 @@ export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function*
   }
   const store = yield* openPrivateSqlite(file, options);
   const { db } = store;
-  yield* requireStandaloneHistory(db, file);
+  yield* requireStandaloneHistory(db);
   if (options.write) yield* historySql(() => db.exec('PRAGMA secure_delete = ON; PRAGMA synchronous = EXTRA'));
   return store;
 });
 
 export const readDecisionHistoryFile = Effect.fn('TraceDecay.readDecisionHistoryFile')(function* (file: string) {
-  if (!historyPath(file)) return yield* new ConversationError({ reason: 'invalid-input' });
-  if ((yield* leaf(file)) === null) {
-    if (isNativePath(file)) return yield* profileRefusal('native-profile');
-    const parent = yield* historySql(() => lstatSync(dirname(file), { throwIfNoEntry: false }));
-    if (!parent?.isDirectory()) return yield* new ConversationError({ reason: 'unavailable' });
-    return null;
-  }
+  if ((yield* privateFileIdentity(file)) === null) return null;
   return yield* openHistoryFile(file, { create: false, write: false });
 });

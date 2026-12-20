@@ -1,8 +1,8 @@
 # Agent Notes
 
-TraceDecay is a code-intelligence tool (Rust workspace + TypeScript dashboard)
-that builds a semantic knowledge graph from many languages and serves it to
-agent hosts through MCP, hooks, LSP, and an optional npm dashboard package.
+TraceDecay is an Effect v4 application with a Rust code-intelligence engine.
+It serves T3, a standalone CLI, MCP, hooks, LSP, a TypeScript SDK and an
+optional npm dashboard package.
 
 ## Overall Objective
 
@@ -43,8 +43,8 @@ unauthorized external action after completing independent, authorized work.
   data or installed artifacts. Do not keep a prior version "just in case."
 - This includes agent-host configuration. Never copy `~/.claude`, `~/.codex`,
   `~/.agents`, or their settings, config, plugin, or marketplace files before
-  `tracedecay install`, `update`, `uninstall`, or a manual edit. Preview with
-  `--dry-run` and rely on the receipt-backed host lifecycle instead.
+  registration, update, removal or a manual edit. Use the host's registration
+  process and preview changes where it supports a dry run.
 - An operation that inherently requires temporary staging must remove that
   staging when it finishes; it must not leave a recoverable old copy behind.
   Never delete the sole active durable copy under the guise of this cleanup.
@@ -67,26 +67,16 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 - The repository root is a **virtual workspace**. It has no package of its
   own. Every crate lives under `crates/`.
-- `crates/tracedecay/`, the composition-root library (daemon, MCP tools,
-  global DB, sessions, code index, application services). Its integration
-  suites are `crates/tracedecay/tests/`, and the ones that use the fixture
-  surface in `tests/common/` require `test-helpers`. Check the selected test
-  target's `required-features` in `Cargo.toml`; `mcp_suite` also requires
-  `test-transport`.
-- `crates/tracedecay-cli/`, the package that produces the shipped
-  `tracedecay` binary.
-- `crates/`, the remaining workspace member crates (`tracedecay-api`,
-  `-application`, `-contracts`, `-domain`, `-store`, `-hooks`, `-policy`,
-  `-tool-catalog`, rusqlite parity/runtime crates).
-- `dashboard/`, the single dashboard source (React + rsbuild + vitest). It is
-  not embedded in the native binary: Bazel packs it as the optional npm package
-  `@tracedecay/dashboard` (`//dashboard:npm_package`), and a profile opts in by
-  installing it under `<data_dir>/dashboard`. See `docs/dashboard.md`.
-  `dashboard/src/contracts/` (from Rust schemas via schemars), and the
-  TypeScript SDK sources in `sdks/typescript/src/` plus the Rust descriptors in
-  `crates/tracedecay-sdk/src/operations.rs` (from the canonical operation
-  registry) are generated. Never hand-edit them; regenerate all of them with
-  the dashboard `contracts:generate` script and verify with `contracts:check`.
+- `plugin/t3/` owns the shared Effect application, hosted integration and
+  standalone entry point. See `plugin/t3/OWNERSHIP.md` for data boundaries.
+- `crates/tracedecay-engine-node/` produces the Node-API addon. Other members
+  supply the native engine and its tests. Check each suite's required
+  features in its crate's `Cargo.toml`.
+- `dashboard/` builds the optional npm package `@tracedecay/dashboard`
+  (`//dashboard:npm_package`). See `docs/dashboard.md` for installation.
+  T3 also consumes React components from this tree.
+- `sdks/typescript/` exports the standalone client. Never hand-edit generated
+  declarations in `src/standalone.d.ts` or dashboard contract outputs.
 - `plugin/`, host bundles (Claude, Codex, Cursor, Kimi, opencode).
 - `tests/`, shared fixtures, distribution suites, and shell/Python gates that
   no single crate owns; crate-level integration suites and criterion benches
@@ -135,10 +125,9 @@ pedestrian routes, recorded execution and agent activity distinct.
   Then run `scripts/dev bazel run //scripts:gen_builds`.
   Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Commit
   the refreshed lockfile and generated targets together.
-- Code generation: `scripts/dev bazel run //sdks/codegen:generate -- <output-root>`
-  exports SDK sources; `scripts/dev bazel run //sdks/codegen:dashboard_schema -- <output-file>`
-  exports the dashboard schema. Dashboard `contracts:generate` and
-  `contracts:check` invoke these targets from the repository root.
+- Regenerate SDK declarations and dashboard contracts with
+  `scripts/dev pnpm --dir dashboard run contracts:generate` and verify with
+  `scripts/dev pnpm --dir dashboard run contracts:check`.
 - Dashboard: `scripts/dev pnpm --dir dashboard run build` (rsbuild), `scripts/dev pnpm --dir dashboard run typecheck` (`tsc --noEmit`),
   `scripts/dev pnpm --dir dashboard test` (vitest).
 - libtest `--exact` requires the full module path and exits 0 when a filter
@@ -151,12 +140,10 @@ pedestrian routes, recorded execution and agent activity distinct.
   `.githooks` for staged formatting. Set it up with `scripts/install-git-hooks.sh`
   if needed. Run `scripts/dev bazel build //:rustfmt_check` and
   `scripts/dev bazel build --config=clippy //crates/<crate>/...` for each affected crate.
-- The native CLI builds without the dashboard and needs no dashboard
-  environment. Local dashboard tests copy `//dashboard:workspace_package`
-  into a disposable serving profile. Only distribution and install checks
-  need the `//dashboard:npm_package` tarball. Both targets use the same
-  validated production assets and digest. Never point a test at the
-  operator's profile or fetch a package from a registry.
+- The standalone CLI runs without the dashboard. Verify dashboard consumers
+  with the standalone package and `//dashboard:npm_package` installed
+  together in a disposable directory. Never point a test at the operator's
+  profile or fetch a package from a registry.
 - Existing linked worktrees may be cleaned up only through
   `scripts/worktree-gc.py` (install its hourly user timer with
   `scripts/install-worktree-gc-timer.sh`), or by unlocking and removing the
@@ -167,16 +154,14 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Verify installed fixes
 
-- For release verification, confirm the published artifact contains the fix,
-  then run `tracedecay update`. For an unpublished fix, build the exact checkout
-  with `scripts/dev bazel build //crates/tracedecay-cli:tracedecay`. Confirm the CLI and
-  running daemon use the intended build before collecting results.
-- Run `tracedecay doctor --json` from an affected project's registered checkout.
-  Confirm the relevant checks ran and re-measure the reported symptom. A
-  warming daemon or deferred project discovery can omit the relevant results.
-- For maintenance that requires a mounted project, verify the normal trigger.
-  Running `tracedecay status` in the project's checkout can exercise the mounted
-  path. Record that manual trigger separately from automatic maintenance.
+- For releases, confirm the published artifact contains the fix. For local
+  changes, build `//crates/tracedecay-engine-node:addon` via `scripts/dev`
+  and pack the application in the same guest using the instructions in
+  `plugin/t3/STANDALONE.md`. Exercise the installed package offline.
+- Confirm the installed command exposes the intended operation with
+  `--list-operations`, then reproduce the affected journey in an isolated
+  Git checkout. For scheduled work, distinguish a manual tick from an
+  automatic run.
 
 ## Conventions
 
@@ -299,8 +284,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 - Cross-project memory selectors open the selected registered project's durable
   store with exact project/profile/store identity; they never alias the active
   project's memory database.
-- `workspaceOpen` follow-up reads use daemon-wide typed route authority;
-  linked-worktree requests retain registered identity and never fall back to
-  the active graph.
+- Hosted follow-up reads use T3's checkout authority. Linked-worktree
+  requests retain registered identity and never fall back to the active graph.
 - Recovery may clear only the exact dirty marker adopted under its sync lease;
   compare-and-swap must preserve foreign or newer markers.

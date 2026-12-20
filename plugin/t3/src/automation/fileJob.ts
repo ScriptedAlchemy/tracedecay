@@ -13,6 +13,7 @@ import { RunLedger } from './runLedger.ts';
 
 type FileJobInput = {
   readonly job: FileJob;
+  readonly backend: string | null;
   readonly runId: string;
   readonly trigger: RunTrigger;
   readonly nowMs: number;
@@ -44,18 +45,17 @@ function stoppedOutcome(attempt: Attempt, code: string): RunOutcome {
   return attempt.phase === 'admission' ? skipped(code) : indeterminate(code, attempt.billing);
 }
 
-export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, runId, trigger, nowMs, gate }: FileJobInput) {
+export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, runId, trigger, nowMs, gate, backend }: FileJobInput) {
   const startedAtNanos = yield* Clock.monotonicTimeNanos;
   const ledger = yield* RunLedger;
   const config = yield* AutomationConfig;
   const generator = yield* ContentGenerator;
   const sink = yield* FileSink;
-  const { backend } = yield* config.settings;
   const taskKey = jobTaskKey(job.id);
 
   return yield* Effect.uninterruptibleMask(restore => Effect.gen(function* () {
     // Cancellation may arrive as soon as reserve commits. Only the work between reserve and settle is interruptible.
-    const reservation = yield* ledger.reserve({ runId, taskKey, trigger, backend, nowMs });
+    const reservation = yield* ledger.reserve({ runId, taskKey, trigger, backend, paid: job.paid, nowMs });
     if (reservation.kind === 'existing') return { kind: 'duplicate', record: reservation.record } as const;
 
     let attempt: Attempt = { phase: 'admission' };
@@ -75,7 +75,9 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
 
       const generated = yield* Effect.suspend(() => {
         attempt = { phase: 'generation', billing: job.paid ? 'uncertain' : 'none' };
-        return Effect.result(generator.generate(job, runId, { backend: reservation.record.backend, beforeDispatch }));
+        return Effect.result(generator.generate(job, runId, {
+          backend, beforeDispatch, reportUsage: usage => ledger.reportUsage(runId, usage),
+        }));
       });
       if (Result.isFailure(generated)) return generationOutcome(generated.failure, job.paid);
 
@@ -91,7 +93,7 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
         const { phase, code } = written.failure;
         return phase === 'unknown'
           ? indeterminate(code, billing)
-          : { status: 'failed', billing, failure: { code, retryable: true } };
+          : { status: 'failed', billing, failure: { code, retryable: !job.paid && billing === 'none' } };
       }
       const receipt = deliveryReceipt({ disposition: 'file-delivered', runId, taskKey, ...written.success });
       return { status: 'succeeded', billing, receipt };

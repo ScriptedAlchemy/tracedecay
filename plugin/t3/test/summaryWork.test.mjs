@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
-import { SummaryWork } from '../src/lcm/hostedDefinition.ts';
+import { HostedSummaryRecord, SummaryWork, summaryPolicyVersion } from '../src/lcm/hostedDefinition.ts';
 import { citationKey, digest } from '../src/lcm/hostedEvidence.ts';
 import { revalidateSummarySources, selectSummarySources } from '../src/lcm/hostedSelection.ts';
 import { workLedger } from '../src/lcm/hostedWork.ts';
@@ -114,6 +114,22 @@ test('a verified publication offers the ledger only when every message is whole 
 
   const delegated = verify(evidence({ sources: [source(1, 'agent', 'Investigate'), source(2, 'assistant', 'Answer')] }));
   assert.equal(delegated.handoff, null);
+});
+
+test('the publication boundary rejects missing coverage even for a complete exchange', () => {
+  const publication = Schema.is(HostedSummaryRecord);
+  for (const otherItems of [0, 3]) {
+    const { sources, coverage } = selectSummarySources(evidence({ otherItems }), 65_536);
+    const row = {
+      status: 'published', scope: { environmentId: 'env', projectId: 'project', threadId: run.threadId },
+      checkout: digest('checkout'), interval: digest('interval'), runId: run.id, ordinal: 1,
+      revision: digest('revision'), modelSelection: { instanceId: 'fixture', model: 'simulated' },
+      sources: sources.map(({ citation }) => citation), policyVersion: summaryPolicyVersion,
+      statements: [{ text: 'Answer', sourceKeys: [sources[1].citation.key] }],
+    };
+    assert.equal(publication({ ...row, coverage }), true);
+    assert.equal(publication(row), false);
+  }
 });
 
 test('a changed count of excluded messages or other items retires the publication', () => {

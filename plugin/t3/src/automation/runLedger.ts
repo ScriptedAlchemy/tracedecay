@@ -2,10 +2,35 @@ import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
-import { AutomationError, RunRecord, type RunOutcome, type RunTrigger } from './contracts.ts';
+import { AutomationError, RunRecord, SummaryUsage, type RunOutcome, type RunTrigger } from './contracts.ts';
 import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 const maxRecords = 64;
+
+// Admission needs the ledger head and the oldest unresolved charge in the same
+// snapshot as the cadence evidence. The operator's history page may omit either.
+const admissionRecordsSql = `WITH changes(sequence) AS (
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task
+    AND json_extract(record,'$.status')='succeeded' AND json_extract(record,'$.trigger')='scheduler'
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task
+    AND json_extract(record,'$.status')='failed' AND json_extract(record,'$.backend') IS $backend
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task AND json_extract(record,'$.status')='indeterminate'
+)
+SELECT record FROM automation_runs WHERE sequence IN (
+  SELECT sequence FROM changes
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task
+  UNION ALL
+  SELECT min(sequence) FROM automation_runs WHERE taskKey=$task
+    AND json_extract(record,'$.status')='indeterminate' AND json_extract(record,'$.acknowledgedAtMs') IS NULL
+  UNION ALL
+  SELECT min(sequence) FROM automation_runs WHERE taskKey=$task AND json_extract(record,'$.status')='succeeded'
+    AND sequence > (SELECT max(sequence) FROM changes)
+  UNION ALL
+  SELECT max(sequence) FROM automation_runs WHERE taskKey=$task AND json_extract(record,'$.status')='succeeded'
+) ORDER BY sequence DESC`;
 
 export type Reservation =
   | { readonly kind: 'reserved'; readonly record: RunRecord }
@@ -19,12 +44,14 @@ export interface RunLedgerShape {
    */
   readonly reserve: (input: {
     readonly runId: string; readonly taskKey: string; readonly trigger: RunTrigger;
-    readonly backend: string | null; readonly nowMs: number;
+    readonly backend: string | null; readonly paid: boolean; readonly nowMs: number;
   }) => Effect.Effect<Reservation, AutomationError>;
+  readonly reportUsage: (runId: string, usage: SummaryUsage) => Effect.Effect<void, AutomationError>;
   /** Writes the terminal outcome once; a second settlement is `stale`. */
   readonly settle: (runId: string, outcome: RunOutcome, nowMs: number) => Effect.Effect<RunRecord, AutomationError>;
   /** Newest first, at most 64. */
   readonly records: (taskKey: string, limit?: number) => Effect.Effect<readonly RunRecord[], AutomationError>;
+  readonly admissionRecords: (taskKey: string, backend: string | null) => Effect.Effect<readonly RunRecord[], AutomationError>;
   readonly read: (runId: string) => Effect.Effect<RunRecord | null, AutomationError>;
   /** Reservations without a terminal outcome, oldest first. */
   readonly inFlight: () => Effect.Effect<readonly RunRecord[], AutomationError>;
@@ -44,13 +71,14 @@ export interface RunLedgerShape {
 
 export class RunLedger extends Context.Service<RunLedger, RunLedgerShape>()('tracedecay/automation/RunLedger') {}
 
+const decodeUsage = Schema.decodeUnknownEffect(SummaryUsage, { onExcessProperty: 'error' });
 const decodeRecord = Schema.decodeUnknownEffect(RunRecord);
 
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
 
 /** Opens the durable run ledger. The file is created on first use with owner-only access. */
-export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(function* (file: string) {
-  const db = yield* openAutomationStore(file);
+export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(function* (file: string, readOnly = false) {
+  const db = yield* openAutomationStore(file, readOnly);
 
   const row = (value: unknown) => {
     const text = (value as { record?: unknown } | undefined)?.record;
@@ -77,11 +105,18 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
       if (busy) return yield* fail('busy');
       const record: RunRecord = {
         runId: input.runId, taskKey: input.taskKey, trigger: input.trigger, status: 'reserved', backend: input.backend,
-        startedAtMs: input.nowMs, completedAtMs: null, billing: 'none', failure: null, receipt: null, acknowledgedAtMs: null,
+        startedAtMs: input.nowMs, completedAtMs: null, billing: input.paid ? 'uncertain' : 'none', failure: null, receipt: null, acknowledgedAtMs: null,
       };
       yield* sql(() => db.prepare('INSERT INTO automation_runs(runId, taskKey, record, inFlight) VALUES (?,?,?,1)')
         .run(record.runId, record.taskKey, JSON.stringify(record)));
       return { kind: 'reserved', record } as const;
+    })),
+    reportUsage: (runId, usage) => transaction(Effect.gen(function* () {
+      const current = yield* readOne(runId);
+      if (current?.status !== 'reserved') return yield* fail('stale');
+      const reported = yield* decodeUsage(usage).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-input' })));
+      if (current.usage?.status === 'complete' && reported.status === 'partial') return;
+      if ((yield* write({ ...current, usage: reported }, true, true)) !== 1) return yield* fail('stale');
     })),
     settle: (runId, outcome, nowMs) => transaction(Effect.gen(function* () {
       const current = yield* readOne(runId);
@@ -98,6 +133,8 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
     records: (taskKey, limit = maxRecords) => sql(() => db.prepare(
       'SELECT record FROM automation_runs WHERE taskKey=? ORDER BY sequence DESC LIMIT ?',
     ).all(taskKey, Math.max(1, Math.min(limit, maxRecords)))).pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),
+    admissionRecords: (taskKey, backend) => sql(() => db.prepare(admissionRecordsSql).all({ $task: taskKey, $backend: backend }))
+      .pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),
     read: readOne,
     inFlight: () => sql(() => db.prepare('SELECT record FROM automation_runs WHERE inFlight=1 ORDER BY sequence').all())
       .pipe(Effect.flatMap(rows => Effect.forEach(rows, row))),
@@ -129,4 +166,4 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
   return ledger;
 });
 
-export const runLedgerLayer = (file: string) => Layer.effect(RunLedger, makeRunLedger(file));
+export const runLedgerLayer = (file: string, readOnly = false) => Layer.effect(RunLedger, makeRunLedger(file, readOnly));

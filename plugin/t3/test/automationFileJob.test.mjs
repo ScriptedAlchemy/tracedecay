@@ -76,7 +76,7 @@ function makeWorld(ledger, options = {}) {
 }
 
 const runJob = (ledger, world, input) => runFileJob({
-  job, trigger: 'scheduler', nowMs: 1_000_000,
+  job, backend: settings.backend, trigger: 'scheduler', nowMs: 1_000_000,
   gate: (...args) => {
     world.calls.gate.push(args);
     return deliver();
@@ -209,7 +209,7 @@ test('generation and write failures settle with the billing and retryability the
     { id: 'gen-yes-free', paid: false, generate: generationFails('yes', true), status: 'failed', billing: 'none', failure: { code: 'gen-yes', retryable: true }, writes: 0 },
     { id: 'gen-unknown-paid', paid: true, generate: generationFails('unknown', true), status: 'indeterminate', billing: 'uncertain', code: 'gen-unknown', writes: 0 },
     { id: 'gen-unknown-free', paid: false, generate: generationFails('unknown', true), status: 'indeterminate', billing: 'none', code: 'gen-unknown', writes: 0 },
-    { id: 'write-not-started', paid: true, write: writeFails('not-started'), status: 'failed', billing: 'charged', failure: { code: 'write-not-started', retryable: true }, writes: 1 },
+    { id: 'write-not-started', paid: true, write: writeFails('not-started'), status: 'failed', billing: 'charged', failure: { code: 'write-not-started', retryable: false }, writes: 1 },
     { id: 'write-unknown', paid: true, write: writeFails('unknown'), status: 'indeterminate', billing: 'charged', code: 'write-unknown', writes: 1 },
     { id: 'write-unknown-free', paid: false, write: writeFails('unknown'), status: 'indeterminate', billing: 'none', code: 'write-unknown', writes: 1 },
   ];

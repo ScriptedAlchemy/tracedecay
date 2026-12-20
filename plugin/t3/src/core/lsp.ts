@@ -10,12 +10,13 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 import * as Stream from 'effect/Stream';
-import { resolveCheckout } from './checkoutRoot.ts';
+import { checkoutIdentity } from './standaloneIdentity.ts';
 import { capabilities, documentPath, LspErrorCode, lspRecovery, makeLspFeatures, responseError } from './lspFeatures.ts';
 import type { CheckoutPaths, DocumentView, OpenDocument, WithQueries } from './lspFeatures.ts';
+import { maxSourceBytes } from './path.ts';
 import { maxReadBytes } from './readPolicy.ts';
 import { standaloneServerInfo } from './standaloneServerInfo.ts';
-import { readFrames, replyFor, writeFrames } from './stdioFrames.ts';
+import { decodeFrame, FrameReadError, replyFor, writeFrames } from './stdioFrames.ts';
 import type { Frame, JsonRpcId, Outcome, Reply } from './stdioFrames.ts';
 
 // A Language Server Protocol server on standard input and output for one
@@ -27,28 +28,17 @@ import type { Frame, JsonRpcId, Outcome, Reply } from './stdioFrames.ts';
 export type { WithQueries } from './lspFeatures.ts';
 export type LspServerOptions = { readonly checkoutPath: string; readonly withQueries: WithQueries };
 
-// Room for an open document as large as the read policy will read.
 export const maxLspFrameBytes = 2 * maxReadBytes;
 const maxHeaderBytes = 4096;
 const maxPendingRequests = 32;
 const requestConcurrency = 2;
-const maxDocuments = 1024;
+const maxDocuments = 128;
+const maxDocumentBytesPerConnection = maxReadBytes - maxSourceBytes;
 
 export class LspHeaderError extends Data.TaggedError('LspHeaderError')<{ detail: string }> {}
 
 const lf = 0x0a;
 const cr = 0x0d;
-const space = new Uint8Array([0x20]);
-const newline = new Uint8Array([lf]);
-
-// Raw CR and LF bytes can occur in JSON only as whitespace, and never inside a
-// multi-byte UTF-8 sequence, so a body with them replaced by spaces is the same
-// message on a single line.
-function singleLine(bytes: Uint8Array) {
-  const copy = new Uint8Array(bytes);
-  for (let index = 0; index < copy.length; index += 1) if (copy[index] === lf || copy[index] === cr) copy[index] = 0x20;
-  return copy;
-}
 
 function contentLength(header: string) {
   let length: number | undefined;
@@ -69,59 +59,67 @@ function contentLength(header: string) {
   return length;
 }
 
-// Converts Content-Length frames to one line per message for readFrames. Bodies
-// stream through without buffering, so readFrames applies the size limit. A
-// return forwards to the source at once, even while a read is pending.
-export function contentLengthLines(input: AsyncIterable<Uint8Array>): AsyncIterable<Uint8Array> {
-  return {
+// Each pull stops at the end of one body. A bad header later in the same
+// read cannot invalidate it. Forward return() even during a pending read.
+export function readLspFrames(input: AsyncIterable<Uint8Array>): Stream.Stream<Frame, FrameReadError> {
+  return Stream.fromAsyncIterable<Frame, FrameReadError>({
     [Symbol.asyncIterator]() {
       const source = input[Symbol.asyncIterator]();
-      const ready: Uint8Array[] = [];
-      let header: number[] = [];
-      let remaining = -1;
-      const accept = (chunk: Uint8Array) => {
-        let offset = 0;
-        while (offset < chunk.length) {
-          if (remaining < 0) {
-            header.push(chunk[offset++]!);
-            const size = header.length;
-            if (size > maxHeaderBytes) throw new LspHeaderError({ detail: 'too-large' });
-            if (size < 4 || header[size - 4] !== cr || header[size - 3] !== lf || header[size - 2] !== cr || header[size - 1] !== lf) continue;
-            remaining = contentLength(Buffer.from(header.slice(0, -4)).toString('latin1'));
-            header = [];
-            // An empty body is still a message, and not valid JSON.
-            if (remaining === 0) {
-              ready.push(space, newline);
-              remaining = -1;
-            }
-            continue;
-          }
-          const take = Math.min(remaining, chunk.length - offset);
-          ready.push(singleLine(chunk.subarray(offset, offset + take)));
-          offset += take;
-          remaining -= take;
-          if (remaining === 0) {
-            ready.push(newline);
-            remaining = -1;
-          }
-        }
-      };
+      let chunk: Uint8Array = new Uint8Array();
+      let offset = 0;
+      let skip = 0;
+      let ended = false;
       return {
-        async next(): Promise<IteratorResult<Uint8Array>> {
-          while (ready.length === 0) {
-            const step = await source.next();
-            if (step.done) return { done: true, value: undefined };
-            accept(step.value);
+        async next(): Promise<IteratorResult<Frame>> {
+          const header: number[] = [];
+          let body: Uint8Array | undefined;
+          let used = 0;
+          while (!ended) {
+            if (offset === chunk.length) {
+              const step = await source.next();
+              if (step.done) {
+                ended = true;
+                if (body) return { done: false, value: { kind: 'invalid', reason: 'parse', id: null } };
+                break;
+              }
+              chunk = step.value;
+              offset = 0;
+              if (!chunk.length) continue;
+            }
+            if (skip > 0) {
+              const take = Math.min(skip, chunk.length - offset);
+              offset += take;
+              skip -= take;
+              continue;
+            }
+            if (!body) {
+              header.push(chunk[offset++]!);
+              const size = header.length;
+              if (size > maxHeaderBytes) throw new LspHeaderError({ detail: 'too-large' });
+              if (size < 4 || header[size - 4] !== cr || header[size - 3] !== lf || header[size - 2] !== cr || header[size - 1] !== lf) continue;
+              const length = contentLength(Buffer.from(header.slice(0, -4)).toString('latin1'));
+              if (length > maxLspFrameBytes) {
+                skip = length;
+                return { done: false, value: { kind: 'invalid', reason: 'too-large', id: null } };
+              }
+              body = new Uint8Array(length);
+            }
+            const take = Math.min(body.length - used, chunk.length - offset);
+            body.set(chunk.subarray(offset, offset + take), used);
+            offset += take;
+            used += take;
+            if (used === body.length) return { done: false, value: decodeFrame(body) };
           }
-          return { done: false, value: ready.shift()! };
+          return { done: true, value: undefined };
         },
-        async return(): Promise<IteratorResult<Uint8Array>> {
+        async return(): Promise<IteratorResult<Frame>> {
+          ended = true;
           await source.return?.();
           return { done: true, value: undefined };
         },
       };
     },
-  };
+  }, cause => new FrameReadError({ cause }));
 }
 
 type Output = Parameters<typeof writeFrames>[0];
@@ -135,10 +133,13 @@ const InitializeParams = Schema.Struct({
 });
 const decodeInitialize = Schema.decodeUnknownResult(InitializeParams);
 const uri = Schema.String.check(Schema.isBetweenLength(1, 8192));
-const OpenParams = Schema.Struct({ textDocument: Schema.Struct({ uri, text: Schema.String }) });
+const version = Schema.Int.check(Schema.isBetween({ minimum: -2_147_483_648, maximum: 2_147_483_647 }));
+const OpenParams = Schema.Struct({ textDocument: Schema.Struct({ uri, version, text: Schema.String }) });
 const ChangeParams = Schema.Struct({
-  textDocument: Schema.Struct({ uri }),
-  contentChanges: Schema.Array(Schema.Struct({ text: Schema.String, range: Schema.optionalKey(Schema.Unknown) })),
+  textDocument: Schema.Struct({ uri, version }),
+  contentChanges: Schema.Array(Schema.Struct({
+    text: Schema.String, range: Schema.optionalKey(Schema.Unknown), rangeLength: Schema.optionalKey(Schema.Unknown),
+  })),
 });
 const CloseParams = Schema.Struct({ textDocument: Schema.Struct({ uri }) });
 const CancelParams = Schema.Struct({ id: Schema.Union([Schema.String, Schema.Int]) });
@@ -166,26 +167,33 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
     let shutdownRequested = false;
     let closing = false;
     let features: Features | undefined;
-    let checkout: CheckoutPaths | undefined;
+    let checkout: (CheckoutPaths & { checkoutId: string }) | undefined;
     let desynchronized = false;
+    let retainedBytes = 0;
     const documents = new Map<string, OpenDocument>();
+    const pendingChanges = new Set<Set<string>>();
 
     // A closed output ends the session; the client can no longer hear it.
     const send = (reply: Reply | undefined) => reply === undefined ? Effect.void
       : write(reply).pipe(Effect.catch(() => Deferred.succeed(finished, 1)), Effect.asVoid);
 
-    const track = (path: string, uri: string, text: string | null) => {
-      if (!documents.has(path) && documents.size >= maxDocuments) {
-        desynchronized = true;
-        return;
+    const changed = (path: string) => {
+      for (const paths of pendingChanges) if (paths.size < maxDocuments) paths.add(path);
+    };
+
+    const track = (path: string, uri: string, version: number, text: string | undefined) => {
+      const previous = documents.get(path);
+      if (previous?.state === 'current') retainedBytes -= previous.size;
+      const size = text === undefined ? 0 : Buffer.byteLength(text);
+      if (text === undefined || size > maxSourceBytes || retainedBytes + size > maxDocumentBytesPerConnection ||
+          /[\0\uD800-\uDFFF]/u.test(text)) {
+        documents.set(path, { uri, version, state: 'unsynchronized' });
+      } else {
+        const digest = createHash('sha256').update(text).digest('hex');
+        retainedBytes += size;
+        documents.set(path, { uri, version, size, text, digest, state: 'current' });
       }
-      // Retain only fingerprints, even when several requests use this view.
-      // Some editors omit the file's UTF-8 byte-order mark.
-      const digests = text === null || Buffer.byteLength(text) > maxReadBytes ? null : [
-        createHash('sha256').update(text).digest('hex'),
-        createHash('sha256').update('\uFEFF').update(text).digest('hex'),
-      ];
-      documents.set(path, { uri, digests });
+      changed(path);
     };
 
     // Document notifications keep the editor's view. One that cannot be read
@@ -201,34 +209,35 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       if (method === 'textDocument/didOpen') {
         const value = decode(OpenParams);
         const path = value && documentPath(paths, value.textDocument.uri);
-        if (value && path) track(path, value.textDocument.uri, value.textDocument.text);
+        if (!value || !path || documents.has(path)) return;
+        if (documents.size >= maxDocuments) {
+          desynchronized = true;
+          return;
+        }
+        const { uri, version, text } = value.textDocument;
+        track(path, uri, version, text);
       } else if (method === 'textDocument/didChange') {
         const value = decode(ChangeParams);
         const path = value && documentPath(paths, value.textDocument.uri);
         if (!value || !path) return;
-        const last = value.contentChanges.at(-1);
-        // Only whole-document changes were offered; a ranged change cannot be applied.
-        const whole = last !== undefined && value.contentChanges.every(change => change.range === undefined);
-        track(path, value.textDocument.uri, whole ? last.text : null);
-      } else if (method === 'textDocument/didClose') {
+        const previous = documents.get(path);
+        if (!previous || value.textDocument.version <= previous.version) return;
+        const [change] = value.contentChanges;
+        const text = value.contentChanges.length === 1 && change?.range === undefined && change?.rangeLength === undefined
+          ? change?.text : undefined;
+        track(path, previous.uri, value.textDocument.version, text);
+      } else if (method === 'textDocument/didSave' || method === 'textDocument/didClose') {
         const value = decode(CloseParams);
         const path = value && documentPath(paths, value.textDocument.uri);
-        if (path) documents.delete(path);
+        if (path && method === 'textDocument/didSave') changed(path);
+        else if (path) {
+          const previous = documents.get(path);
+          if (!previous) return;
+          if (previous.state === 'current') retainedBytes -= previous.size;
+          documents.delete(path);
+          changed(path);
+        }
       }
-    };
-
-    const view = () => {
-      const frozen = new Map(documents);
-      const consulted = new Set<string>();
-      return {
-        desynchronized,
-        get(path: string) {
-          consulted.add(path);
-          return frozen.get(path);
-        },
-        // A later notification may arrive while the native query is in flight.
-        changed: () => [...consulted].filter(path => frozen.get(path) !== documents.get(path)),
-      };
     };
 
     const initialize = (frame: Extract<Frame, { kind: 'request' }>) => Effect.gen(function* () {
@@ -239,7 +248,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       if (Result.isFailure(params)) {
         return yield* send(replyFor(frame, errorOutcome(LspErrorCode.InvalidParams, 'Invalid params', { detail: params.failure.message })));
       }
-      const resolved = yield* Effect.result(resolveCheckout(checkoutPath));
+      const resolved = yield* Effect.result(checkoutIdentity(checkoutPath));
       if (Result.isFailure(resolved)) {
         const { reason, diagnostic } = resolved.failure;
         return yield* send(replyFor(frame, errorOutcome(LspErrorCode.RequestFailed, `The checkout is unavailable: ${reason}`, {
@@ -256,7 +265,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
           return [];
         }
       }).find(path => bases.includes(path));
-      checkout = { root: resolved.success.root, bases, outputBase: spelled ?? named };
+      checkout = { root: resolved.success.root, checkoutId: resolved.success.checkoutId, bases, outputBase: spelled ?? named };
       features = makeLspFeatures({ checkout, withQueries });
       phase = 'running';
       yield* send(replyFor(frame, { result: { capabilities, serverInfo: standaloneServerInfo } }));
@@ -285,26 +294,31 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       if ((yield* FiberMap.size(requests)) >= maxPendingRequests) {
         return yield* send(replyFor(frame, errorOutcome(LspErrorCode.RequestFailed, 'Too many requests in progress', { reason: 'busy' })));
       }
-      const documentsNow = view();
+      const changes = new Set<string>();
+      pendingChanges.add(changes);
+      const stale = () => errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'stale', changed: [...changes] });
       let answered = false;
       const answer = (outcome: Outcome) => Effect.uninterruptible(Effect.suspend(() => {
         if (answered) return Effect.void;
         answered = true;
+        if (!('error' in outcome && (outcome.error.code === LspErrorCode.InvalidParams ||
+          outcome.error.code === LspErrorCode.RequestCancelled))) {
+          if (desynchronized) outcome = errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'unsynchronized' });
+          else if (changes.size) outcome = stale();
+        }
         return send(replyFor(frame, outcome));
       }));
-      const task = permits.withPermit(handler(params, documentsNow)).pipe(
-        Effect.matchCause({
-          onSuccess: (result): Outcome => {
-            if (desynchronized) return errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'unsynchronized' });
-            const changed = documentsNow.changed();
-            return changed.length
-              ? errorOutcome(LspErrorCode.ContentModified, 'Content modified', { state: 'stale', changed })
-              : { result };
-          },
-          onFailure: (cause): Outcome => ({ error: responseError(Cause.squash(cause), checkout!.root) }),
-        }),
-        Effect.flatMap(answer),
+      const run = Effect.suspend(() => changes.size ? answer(stale()) :
+        handler(params, { documents: new Map(documents), desynchronized }).pipe(
+          Effect.matchCause({
+            onSuccess: (result): Outcome => ({ result }),
+            onFailure: (cause): Outcome => ({ error: responseError(Cause.squash(cause), checkout!.root) }),
+          }),
+          Effect.flatMap(answer),
+        ));
+      const task = permits.withPermit(run).pipe(
         Effect.onInterrupt(() => closing ? Effect.void : answer(errorOutcome(LspErrorCode.RequestCancelled, 'Request cancelled'))),
+        Effect.ensuring(Effect.sync(() => { pendingChanges.delete(changes); })),
       );
       yield* FiberMap.run(requests, key, task);
     });
@@ -332,7 +346,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       }
     };
 
-    const reading = readFrames(contentLengthLines(input), { maxFrameBytes: maxLspFrameBytes }).pipe(
+    const reading = readLspFrames(input).pipe(
       Stream.runForEach(dispatch),
       Effect.matchEffect({
         onSuccess: () => Deferred.succeed(finished, shutdownRequested ? 0 : 1),

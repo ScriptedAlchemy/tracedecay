@@ -154,6 +154,9 @@ test('withdrawn consent settles the claim as unavailable without dispatch', t =>
   assert.equal(entry.state, 'unavailable');
   assert.equal(entry.failureCode, 'consent-withdrawn');
   assert.equal(entry.billing, 'none');
+  assert.equal(entry.newestSourceId, 4);
+  assert.equal(entry.attemptedSourceId, 0);
+  assert.deepEqual(yield* queue.receipts(key, 0), []);
   assert.equal(entry.generation, 3); // Observe, claim and settle are the only transitions.
   assert.equal(calls, 0);
 }));

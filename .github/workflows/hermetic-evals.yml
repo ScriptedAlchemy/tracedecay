@@ -5,14 +5,14 @@ on:
     paths:
       - "evals/hermetic/**"
       - "evals/agent_adoption/**"
-      - "scripts/build-eval-binary.sh"
+      - "scripts/lib/portable_process.py"
       - ".github/workflows/hermetic-evals.yml"
   push:
     branches: [master]
     paths:
       - "evals/hermetic/**"
       - "evals/agent_adoption/**"
-      - "scripts/build-eval-binary.sh"
+      - "scripts/lib/portable_process.py"
       - ".github/workflows/hermetic-evals.yml"
 
 permissions:
@@ -41,20 +41,17 @@ jobs:
             ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
                 && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
-      - name: Check runner syntax
+      - name: List runnable installed MCP scenarios
         run: |
-          bash -n evals/hermetic/run.sh
-          bash -n evals/agent_adoption/run.sh
-          bash -n evals/agent_adoption/claude_tools.sh
-          bash -n scripts/build-eval-binary.sh
-      - name: Run scorer and shell-runner regressions
+          python3 evals/agent_adoption/run.py --host claude --list
+          python3 evals/agent_adoption/run.py --host codex --list
+
+      - name: Run scoring and grading regressions
         run: >-
           bazel test
           //evals/hermetic:score_test
-          //evals/hermetic:run_test
           //evals/hermetic:scorecard_test
           //evals/agent_adoption:selftest
-          //scripts:build_eval_binary_test
           --test_output=errors
       - name: Execute stock-edit oracle regressions
         run: python3 evals/agent_adoption/stock_check_selftest.py

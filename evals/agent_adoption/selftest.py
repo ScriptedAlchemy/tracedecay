@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,15 +29,6 @@ import grade  # noqa: E402
 import pr_review_fixture  # noqa: E402
 
 FAILURES: list[str] = []
-
-
-def bash() -> str:
-    """Git Bash on Windows, where the System32 bash.exe is the WSL launcher."""
-    if os.name == "nt" and (git := shutil.which("git")):
-        git_bash = Path(git).resolve().parents[1] / "bin" / "bash.exe"
-        if git_bash.is_file():
-            return str(git_bash)
-    return shutil.which("bash") or "bash"
 
 
 def check(name: str, cond: bool, extra: str = "") -> None:
@@ -936,26 +926,6 @@ def test_baseline_oracles():
           }}})))
 
 
-def test_claude_permissions():
-    native = {"Read", "Write", "Edit", "Glob", "Grep", "Task", "Agent", "Skill"}
-    for condition in grade.CONDITIONS:
-        result = subprocess.run(
-            [bash(), "-c", 'source "$1" && claude_allowed_tools "$2" "$3"',
-             "permissions", str(Path(HERE) / "claude_tools.sh"), condition, "/tmp/eval binary"],
-            capture_output=True, text=True,
-        )
-        allowed = set(result.stdout.strip().split(","))
-        check(f"permissions: {condition} retains identical native editing capabilities",
-              result.returncode == 0 and allowed.intersection(native) == native, result.stderr)
-        expected = set(native)
-        if condition != "native":
-            expected |= {"mcp__tracedecay__*", "mcp__plugin_tracedecay_graph__*",
-                         "Bash(tracedecay tool *)", "Bash(/tmp/eval binary tool *)"}
-            if condition != "cli-only":
-                expected.add("mcp__tracedecay_code__*")
-        check(f"permissions: {condition} controls product capabilities only", allowed == expected, str(allowed))
-
-
 LEARNED_SKILL = "pricing-change-review"
 
 
@@ -1387,7 +1357,6 @@ def main() -> int:
     test_product_effectiveness_comparisons()
     test_scenario_selection()
     test_baseline_oracles()
-    test_claude_permissions()
     test_learned_skill_routing()
     test_learned_skill_lint()
     test_learned_skill_end_to_end()

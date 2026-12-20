@@ -13,19 +13,10 @@ provider transfer needs a recorded link. Similar names, branch labels and
 timestamps cannot establish one. If a link is missing, leave the relationship
 unknown.
 
-The [standalone runtime](../../crates/tracedecay-contracts/src/retrieval/hook_runtime_surface.rs)
-accepts the following requests. This table describes the closest hosted
-behavior and the data that still needs the standalone adapter.
-
-| Standalone request | Hosted behavior | What stays separate |
-| --- | --- | --- |
-| `HookV2Admit` | The [project worker](src/server.ts) follows membership and thread changes. It rereads [execution evidence](src/evidence.ts) to publish the roster. | The native envelope, provider sequence, local admission and spool remain with the external client. |
-| `HookV2DeliveryReceipt` | T3 records the outcome of [context delivery](src/context.ts) for the turn. An accepted or uncertain send suppresses an exact retry. | A T3 receipt does not acknowledge delivery of external guidance. |
-| `HookV2FeedbackNoticeDelivery` | The decision panel records an explicit verdict against a cited revision. | No T3 equivalent acknowledges a standalone feedback notification. A verdict is a separate action. |
-| `IngestTranscript` | T3 owns messages, runs and turn items. Summary tasks read ordered sources after completion. | External transcript ingestion and search stay in the session store. The hosted worker does not scan provider homes. |
-| `CodexCompact`, `ClaudeCompact`, `CursorCompact` | A recorded compaction item can supply status and time. Missing or ambiguous evidence leaves the indicator blank. [Provider coverage](#check-provider-compaction-coverage) lists the providers verified so far. | Native pressure signals, compacted text and token accounting cannot be recovered from this indicator. Codex and Cursor have no recorded compaction input yet, so keep their hooks. |
-| `HookV2ProfileAdmit` | No projectless admission path. Hosted reads require an authorized T3 scope. | Retain the profile's Hook V2 ledger and user memory. |
-| `ResetCounter` | No hosted reset operation. | The standalone project owns the local counter. |
+The [standalone hook](../README-host-bundles.md) submits only the fields delivered by
+an external host. Its consent grant, cursor, and receipts stay in the private
+standalone history. It cannot acknowledge T3 delivery, recover a transcript,
+or infer compaction text. Keep earlier stores intact. T3 does not read them.
 
 ### Trace a delegated edit through the host
 

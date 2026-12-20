@@ -34,7 +34,6 @@ jobs:
       contents: read
       attestations: read
     outputs:
-      dashboard_package: ${{ steps.source.outputs.dashboard_package }}
       dashboard_build_required: ${{ steps.source.outputs.dashboard_build_required }}
       source_sha: ${{ steps.source.outputs.source_sha }}
       source_epoch: ${{ steps.source.outputs.source_epoch }}
@@ -87,13 +86,15 @@ jobs:
           # Recovery may run after master has moved, but a release tag must
           # remain on master's history.
           git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+          # This workflow packages and verifies the standalone application. A
+          # tag built as the Rust CLI keeps its published assets; recover it
+          # with the workflow revision that built it.
+          if [[ ! -f plugin/t3/package-standalone.mjs ]]; then
+            echo "::error::${RELEASE_TAG} predates the standalone package; dispatch the release workflow from the revision that built it"
+            exit 1
+          fi
           echo "source_sha=${source_sha}" >> "$GITHUB_OUTPUT"
           echo "source_epoch=${source_epoch}" >> "$GITHUB_OUTPUT"
-          dashboard_package=false
-          if [[ -f scripts/package-dashboard.py ]]; then
-            dashboard_package=true
-          fi
-          echo "dashboard_package=${dashboard_package}" >> "$GITHUB_OUTPUT"
           gh api "repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}" \
             --jq '.assets[].name' > remote-asset-names
           # Keep the tag's artifact roster; use this workflow's current runners.
@@ -102,7 +103,6 @@ jobs:
             --execution-manifest .release-automation/.github/release-targets.json \
             --tag "$RELEASE_TAG" \
             --profile beta \
-            --dashboard-package "$dashboard_package" \
             --asset-names remote-asset-names \
             --retained-output retained-asset-names \
             --github-output "$GITHUB_OUTPUT"
@@ -146,12 +146,10 @@ jobs:
     needs: validate
     if: needs.validate.outputs.build_required == 'true'
     name: Build ${{ matrix.name }}
-    # Gold crashes in its Cortex-A53 erratum fixup during the ARM CLI link.
-    # The workflow setting also recovers immutable release sources.
+    # Gold crashes in its Cortex-A53 erratum fixup during the ARM addon link.
     env:
       BAZEL_LINKOPTS: ${{ matrix.name == 'aarch64-linux' && '-fuse-ld=bfd' || '' }}
     runs-on: ${{ matrix.runner }}
-    # Windows 81 min, macOS 54 min on recent betas. 180 is ~2x the Windows max.
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -185,15 +183,12 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/package-release
-            .github/actions/build-cli
-            .github/actions/build-sdk-addon
             .github/actions/setup-bazel
-            .github/actions/recover-embedded-dashboard-inventory
+            scripts/build-mcpb.py
             scripts/generate-release-inventory.py
+            scripts/package-release-archive.py
+            scripts/release_package.py
           sparse-checkout-cone-mode: false
-
-      - uses: ./.release-automation/.github/actions/recover-embedded-dashboard-inventory
-        if: needs.validate.outputs.dashboard_package == 'false'
 
       - name: Set up Bazel for release builds
         id: bazel
@@ -208,34 +203,19 @@ jobs:
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
           cache-save: ${{ matrix.inventory_only != true }}
 
-      - name: Build release binary for packaging
+      # The release source builds and tests its own package.
+      - name: Build and test the standalone package
         if: matrix.inventory_only != true
-        id: cli
-        uses: ./.release-automation/.github/actions/build-cli
+        id: standalone
+        uses: ./.github/actions/build-standalone
         with:
-          config: dist
-          dest: target/${{ matrix.target }}/release
-          cache-key: release-${{ matrix.target }}
-          prepared-build: 'true'
+          platform: ${{ matrix.name }}
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.inventory_only != true
-        with:
-          node-version: "26.15.1"
-
-      - name: Build the native SDK addon for the archive
-        if: matrix.inventory_only != true && hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        id: addon
-        uses: ./.release-automation/.github/actions/build-sdk-addon
-        with:
-          dest: target/${{ matrix.target }}/release
-
-      - name: Package and verify native archive and MCPB
+      - name: Package and verify the archive and MCPB
         if: matrix.inventory_only != true
         uses: ./.release-automation/.github/actions/package-release
         with:
-          binary: ${{ steps.cli.outputs.path }}
-          addon: ${{ steps.addon.outputs.path }}
+          package: ${{ steps.standalone.outputs.path }}
           tag: ${{ env.RELEASE_TAG }}
           asset-prefix: tracedecay-beta-${{ env.RELEASE_TAG }}
           platform: ${{ matrix.name }}
@@ -247,20 +227,10 @@ jobs:
         env:
           PLATFORM: ${{ matrix.name }}
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
-          DASHBOARD_PACKAGE: ${{ needs.validate.outputs.dashboard_package }}
         run: |
-          set -euo pipefail
-          scope_args=(
-            --source-root .
-            --platform "$PLATFORM"
-            --source-sha "$SOURCE_SHA"
+          python3 .release-automation/scripts/generate-release-inventory.py scope \
+            --source-root . --platform "$PLATFORM" --source-sha "$SOURCE_SHA" \
             --output "inventory-scope-${PLATFORM}.json"
-          )
-          if [[ "$DASHBOARD_PACKAGE" == false ]]; then
-            bazel build --config=dist --config=ci //dashboard:app_dist
-            scope_args+=(--dashboard-dist "$(bazel info --config=dist --config=ci bazel-bin)/dashboard/app-dist")
-          fi
-          python3 .release-automation/scripts/generate-release-inventory.py scope "${scope_args[@]}"
 
       - name: Upload component scope
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -283,23 +253,6 @@ jobs:
         with:
           name: beta-${{ matrix.name }}
           path: tracedecay-beta-${{ env.RELEASE_TAG }}-${{ matrix.name }}.${{ matrix.archive }}
-          if-no-files-found: error
-
-      - name: Build and test standalone release candidate
-        if: matrix.inventory_only != true && hashFiles('.github/actions/build-standalone/action.yml') != ''
-        id: standalone
-        uses: ./.github/actions/build-standalone
-        with:
-          platform: ${{ matrix.name }}
-
-      - name: Upload verified standalone release candidate
-        if: steps.standalone.outputs.path != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: standalone-candidate-${{ matrix.name }}
-          path: |
-            ${{ steps.standalone.outputs.path }}
-            ${{ steps.standalone.outputs.checksums }}
           if-no-files-found: error
 
       - name: Save compiled Bazel actions
@@ -382,11 +335,12 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             .github/release-targets.json
-            .github/actions/recover-embedded-dashboard-inventory
             scripts/assemble-release-artifacts.sh
+            scripts/build-mcpb.py
             scripts/check-release-artifacts.py
             scripts/generate-release-inventory.py
             scripts/plan-release-recovery.py
+            scripts/release_package.py
             scripts/update-release-checksums.py
             scripts/verify-retained-release-assets.sh
 
@@ -394,11 +348,7 @@ jobs:
         with:
           python-version: "3.15.3"
 
-      - uses: ./.release-automation/.github/actions/recover-embedded-dashboard-inventory
-        if: needs.validate.outputs.dashboard_package == 'false' && needs.validate.outputs.build_required == 'true'
-
       - name: Read the locked npm component graph
-        if: needs.validate.outputs.dashboard_package == 'true'
         run: python3 -m pip install pyyaml==6.0.3
 
       - name: Assemble retained and newly built prerelease assets
@@ -407,7 +357,6 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           TAG: ${{ env.RELEASE_TAG }}
           BUILD_REQUIRED: ${{ needs.validate.outputs.build_required }}
-          DASHBOARD_PACKAGE: ${{ needs.validate.outputs.dashboard_package }}
         shell: bash
         run: |
           set -euo pipefail
@@ -416,7 +365,7 @@ jobs:
           test "$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft,isPrerelease --jq '[.isPrerelease, .isDraft] | @tsv')" = $'true\tfalse'
           bash .release-automation/scripts/assemble-release-artifacts.sh \
             "$TAG" "$SOURCE_SHA" "${{ github.repository }}" beta \
-            "${{ github.repository }}/.github/workflows/release-beta.yml" "$BUILD_REQUIRED" "$DASHBOARD_PACKAGE"
+            "${{ github.repository }}/.github/workflows/release-beta.yml" "$BUILD_REQUIRED"
 
       - name: Count newly built artifacts
         id: built

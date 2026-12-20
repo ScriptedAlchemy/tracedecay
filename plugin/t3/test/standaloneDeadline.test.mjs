@@ -26,7 +26,7 @@ async function checkout(t) {
     assert.ifError(result.error);
     return result;
   };
-  return { run };
+  return { run, history: join(directory, 'history.sqlite') };
 }
 
 test('an expired budget returns deadline-exceeded and exits 1', async t => {
@@ -50,6 +50,22 @@ test('an ample budget answers the same query', async t => {
   assert.equal(survey.status, 0, survey.stderr);
 });
 
+test('an expired impact read cannot publish a decision and a later reader can save it', async t => {
+  const { run, history } = await checkout(t);
+  const args = ['src/defs.ts', 'greet', '--history', history, '--remember', 'Keep the greeting'];
+  const expired = run(...args, '--deadline-ms', '1');
+  assert.equal(expired.status, 1, expired.stderr);
+  assert.partialDeepStrictEqual(JSON.parse(expired.stdout), {
+    state: 'deadline-exceeded', stage: 'file-impact', budgetMs: 1,
+  });
+  const retry = run(...args, '--deadline-ms', '60000');
+  assert.equal(retry.status, 0, retry.stderr);
+  const impact = JSON.parse(retry.stdout);
+  assert.equal(impact.analysis.state, 'ready');
+  assert.equal(impact.projectRevision, 1);
+  assert.deepEqual(impact.decisions.map(item => item.note), ['Keep the greeting']);
+});
+
 test('a malformed budget or a budget on another command is a usage error', async t => {
   const { run } = await checkout(t);
   for (const value of ['0', '600001', '1.5', 'soon', '-5'])
@@ -60,8 +76,8 @@ test('a malformed budget or a budget on another command is a usage error', async
       assert.equal(result.stdout, '');
       assert.match(result.stderr, /Usage: --deadline-ms takes an integer from 1 to 600000/);
     }
-  const impact = run('src/defs.ts', '--deadline-ms', '1000');
-  assert.notEqual(impact.status, 0);
-  assert.equal(impact.stdout, '');
-  assert.match(impact.stderr, /Usage: --deadline-ms applies to --project-code, --source, --source-range, --survey, --automation, --mcp, --lsp/);
+  const adoption = run('--adopt-history', '--history', 'private.sqlite', '--deadline-ms', '1000');
+  assert.equal(adoption.status, 2);
+  assert.equal(adoption.stdout, '');
+  assert.match(adoption.stderr, /Usage: tracedecay <checkout> --history <file> --adopt-history/);
 });

@@ -3,7 +3,7 @@
     "servers": {
       "tracedecay": {
         "type": "local",
-        "command": ["__TRACEDECAY_BIN__", "serve"]
+        "command": ["tracedecay", ".", "--mcp"]
       }
     }
   }

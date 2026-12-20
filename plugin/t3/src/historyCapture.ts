@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { signalInvalidation } from './historyFile.ts';
 import { captureCursor, ConversationError, conversationDigest, conversationSession } from './lcm/standaloneConversation.ts';
 
 // Capture consent is a per-scope ledger row. A grant is a fresh random
@@ -77,7 +78,9 @@ export const handleCaptureRequest = Effect.fn('TraceDecay.handleCaptureRequest')
     yield* requireTransaction(db);
     // Without a ledger there is nothing to revoke and no file to create.
     if (!(yield* ledgerPresent(db))) return present({ revision: null, cursor: 0 });
-    yield* database(() => db.prepare(`UPDATE ${ledger} SET revision=NULL WHERE scope=?`).run(scope));
+    const { changes } = yield* database(() =>
+      db.prepare(`UPDATE ${ledger} SET revision=NULL WHERE scope=? AND revision IS NOT NULL`).run(scope));
+    if (changes === 1) yield* signalInvalidation(db, scope, 'revoke');
     return present(yield* readState(db, scope));
   }
   yield* ensureCaptureSchema(db);

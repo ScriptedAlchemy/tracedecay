@@ -43,7 +43,6 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     readonly binding: string;
     readonly readBinding: Effect.Effect<string | null, FeatureGenerationError, R>;
     readonly receipt: HostedGenerationReceipt<A>;
-    /** Durably marks the exact workflow step immediately before entering T3. */
     readonly reserve: Effect.Effect<boolean, E, R>;
     /** Validate the answer's citations and bounds against the original input. */
     readonly accepts: (answer: A) => boolean;
@@ -67,34 +66,41 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     Effect.catchTag('FeatureGenerationError', () => Effect.succeed(false)),
   );
   if (!admitted) return { state: 'stale', dispatched: false };
-  if (!(yield* input.reserve)) return { state: 'uncertain' };
 
   // Preserve the host task's Scope and Effect context while also exposing this
   // workflow's evidence fence at the final provider boundary.
   const context = yield* Effect.context<R>();
-  let passedDispatchFence = false;
-  const beforeDispatch = current.pipe(
-    Effect.provideContext(context),
-    Effect.mapError(stale),
-    Effect.tap(() => Effect.sync(() => { passedDispatchFence = true; })),
-  );
+  const dispatch: { reservation?: Result.Result<boolean, E>; passed: boolean } = { passed: false };
+  const beforeDispatch = Effect.gen(function* () {
+    if (dispatch.reservation) return yield* stale();
+    yield* current;
+    const reservation = yield* Effect.result(input.reserve);
+    dispatch.reservation = reservation;
+    if (Result.isFailure(reservation) || !reservation.success) return yield* stale();
+    yield* current;
+    dispatch.passed = true;
+  }).pipe(Effect.provideContext(context));
   const call = Effect.suspend(() => input.route === 'provider' && generation.provider
     ? generation.provider.generate(input.request)
     : input.route === 'configured' ? generation.generate(input.request)
       : Effect.fail(new FeatureGenerationError({ code: 'unsupported', retryable: false })));
   const returned = yield* checkpointGeneration(Effect.result(withAdmission(beforeDispatch, call)), result =>
-    Result.isSuccess(result) && passedDispatchFence && input.accepts(result.success)
+    Result.isSuccess(result) && dispatch.passed && input.accepts(result.success)
       ? input.checkpoint(result.success) : Effect.void,
   );
+  if (dispatch.reservation) {
+    if (Result.isFailure(dispatch.reservation)) return yield* Effect.fail(dispatch.reservation.failure);
+    if (!dispatch.reservation.success) return { state: 'uncertain' };
+  }
   if (Result.isFailure(returned)) {
     const { code } = returned.failure;
     if (code === 'invalid-output') return { state: 'invalid-output' };
-    if (!passedDispatchFence && ['invalid-input', 'unsupported', 'unavailable'].includes(code))
+    if (!dispatch.passed && ['invalid-input', 'unsupported', 'unavailable'].includes(code))
       return { state: 'unavailable' };
-    if (!passedDispatchFence && code === 'stale') return { state: 'stale', dispatched: false };
+    if (!dispatch.passed && code === 'stale') return { state: 'stale', dispatched: false };
     return { state: 'uncertain' };
   }
-  if (!passedDispatchFence) return { state: 'uncertain' };
+  if (!dispatch.passed) return { state: 'uncertain' };
   if (!input.accepts(returned.success)) return { state: 'invalid-output' };
   return yield* present(returned.success);
 });

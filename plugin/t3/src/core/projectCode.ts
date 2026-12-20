@@ -79,7 +79,7 @@ export const ProjectCodeQueryResult = Schema.Struct({
   }),
   sourceDigests: rows(Schema.Struct({
     path: relativePath, digest: sha256Hex, verified: Schema.Boolean,
-  }), 50),
+  })),
   stats: Schema.NullOr(Schema.Struct({ nodes: count, edges: count, files: count, lastUpdated: count })),
   coverage, index,
   symbolGroups: Schema.optionalKey(rows(Schema.Struct({ symbol: text, callers: rows(text), tests: rows(text) }), 20)),
