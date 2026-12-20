@@ -184,6 +184,11 @@ function fixture() {
     requests: () => generationCalls,
     changeAtFinalWorkspaceRead: change => { onLastWorkspaceRead = change; },
     record: id => structuredClone([...records.values()].find(({ value }) => value.runId === id && value.status === 'published').value),
+    removeCoverage: id => {
+      const entry = [...records.values()].find(({ value }) => value.runId === id && value.status === 'published');
+      delete entry.value.coverage;
+      storageRevision++;
+    },
     // Rewrites a publication exactly as a policy 1 writer stored it, before coverage was recorded.
     retire: id => {
       const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -285,6 +290,19 @@ test('bounds the search window and still expands older saved run IDs from this o
   assert.throws(() => decodeInput({ query: 'x', limit: 6 }));
   assert.throws(() => decodeInput({ runId: 'run-1', query: 'x' }));
   assert.throws(() => decodeInput({ runId: 'run-1', maxChars: 8_001 }));
+});
+
+test('refuses a current publication missing coverage before revalidating its sources', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'Current publication.');
+  assert.equal((await app.active()).state, 'ready');
+  app.removeCoverage('run-1');
+  const incomplete = app.record('run-1');
+  assert.deepEqual(await app.active(), { state: 'unavailable' });
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'unavailable' });
+  assert.deepEqual(app.record('run-1'), incomplete);
+  assert.equal(app.requests(), 1);
 });
 
 test('refuses a policy 1 publication without rewriting it and keeps serving current ones', async () => {
