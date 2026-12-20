@@ -1447,17 +1447,14 @@ mod tests {
     /// Every generation publishes all three projects' results, but tsc checks
     /// only a project the generation changed an input of: the edited package
     /// after a one-file edit, nothing that checked cleanly after an edit no
-    /// program read. The failed package is retried on any change until it
-    /// checks, and an unchanged generation only rechecks incomplete evidence.
+    /// program read. The failed package stays visible until its config is repaired.
     #[cfg(unix)]
     #[tokio::test]
     async fn only_projects_a_generation_changed_are_rechecked() {
         let project = monorepo().await;
         project.log_compiler_runs();
-        let mut state = TypeScriptProducerStateV1::new(
-            TypeScriptProducerStatusHandleV1::default(),
-            admission(),
-        );
+        let status = TypeScriptProducerStatusHandleV1::default();
+        let mut state = TypeScriptProducerStateV1::new(status.clone(), admission());
         let both = vec![
             ("packages.app.src.index.ts".to_owned(), "TS2322".to_owned()),
             ("packages.lib.src.index.ts".to_owned(), "TS2322".to_owned()),
@@ -1467,7 +1464,8 @@ mod tests {
             project.run("generation.producer.1", &mut state).await,
             published_run("generation.producer.1", 3, 0)
         );
-        assert_eq!(project.checked(), CHECKED_ALL);
+        assert_eq!(project.checked(), CHECKED_CLEAN);
+        assert_broken_configuration(&project, &status);
         assert_eq!(
             project.located_findings("generation.producer.1").await,
             both
@@ -1482,13 +1480,8 @@ mod tests {
             project.run("generation.producer.2", &mut state).await,
             published_run("generation.producer.2", 2, 1)
         );
-        assert_eq!(
-            project.checked(),
-            [
-                "packages/app/tsconfig.json",
-                "packages/broken/tsconfig.json"
-            ]
-        );
+        assert_eq!(project.checked(), ["packages/app/tsconfig.json"]);
+        assert_broken_configuration(&project, &status);
         assert_eq!(
             project.located_findings("generation.producer.2").await,
             both
@@ -1499,7 +1492,8 @@ mod tests {
             project.run("generation.producer.3", &mut state).await,
             published_run("generation.producer.3", 1, 2)
         );
-        assert_eq!(project.checked(), ["packages/broken/tsconfig.json"]);
+        assert!(project.checked().is_empty());
+        assert_broken_configuration(&project, &status);
         assert_eq!(
             project.located_findings("generation.producer.3").await,
             both
@@ -1509,7 +1503,8 @@ mod tests {
             project.run("generation.producer.4", &mut state).await,
             published_run("generation.producer.4", 1, 2)
         );
-        assert_eq!(project.checked(), ["packages/broken/tsconfig.json"]);
+        assert!(project.checked().is_empty());
+        assert_broken_configuration(&project, &status);
 
         std::fs::write(
             project.root.join("packages/broken/tsconfig.json"),
@@ -1527,11 +1522,18 @@ mod tests {
     }
 
     #[cfg(unix)]
-    const CHECKED_ALL: [&str; 3] = [
-        "packages/app/tsconfig.json",
-        "packages/broken/tsconfig.json",
-        "packages/lib/tsconfig.json",
-    ];
+    fn assert_broken_configuration(
+        project: &InstalledCompilerProject,
+        status: &TypeScriptProducerStatusHandleV1,
+    ) {
+        let snapshot = status.current().expect("published TypeScript status");
+        let config = project.root.join("packages/broken/tsconfig.json");
+        assert!(matches!(
+            snapshot.projects.get(&config),
+            Some(TypeScriptProjectStatusV1::Failed { reason, .. })
+                if reason.contains("TS5083") && reason.contains("base.json")
+        ));
+    }
 
     /// Two packages with one real finding each and one whose base config is
     /// missing.
@@ -1732,14 +1734,12 @@ mod tests {
             write_executable_script(&project.launcher(), script).unwrap();
         }
         let admission = admission();
-        let mut states = projects
+        let statuses = projects
+            .each_ref()
+            .map(|_| TypeScriptProducerStatusHandleV1::default());
+        let mut states = statuses
             .iter()
-            .map(|_| {
-                TypeScriptProducerStateV1::new(
-                    TypeScriptProducerStatusHandleV1::default(),
-                    admission.clone(),
-                )
-            })
+            .map(|status| TypeScriptProducerStateV1::new(status.clone(), admission.clone()))
             .collect::<Vec<_>>();
         let runs = futures_util::future::join_all(
             projects
@@ -1753,8 +1753,9 @@ mod tests {
                 .all(|run| run == &published_run("generation.shared", 3, 0)),
             "{runs:?}"
         );
-        for project in &projects {
-            assert_eq!(project.checked(), CHECKED_ALL);
+        for (project, status) in projects.iter().zip(&statuses) {
+            assert_eq!(project.checked(), CHECKED_CLEAN);
+            assert_broken_configuration(project, status);
             assert_eq!(project.located_findings("generation.shared").await.len(), 2);
         }
         let counts = std::fs::read_to_string(counter.path().join("seen")).unwrap();
@@ -1763,7 +1764,7 @@ mod tests {
             .map(|line| line.trim().parse::<usize>().unwrap())
             .collect::<Vec<_>>();
         assert!(
-            counts.len() >= CHECKED_ALL.len() * projects.len(),
+            counts.len() >= CHECKED_CLEAN.len() * projects.len(),
             "{counts:?}"
         );
         assert!(counts.iter().all(|count| *count == 1), "{counts:?}");

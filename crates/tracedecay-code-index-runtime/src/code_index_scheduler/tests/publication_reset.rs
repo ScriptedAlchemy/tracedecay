@@ -1,5 +1,7 @@
 //! Failed scope resets release pointer descriptors and respect active read passes.
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
@@ -21,10 +23,16 @@ use crate::code_index_scheduler::tests::GitFixture;
 use crate::code_index_scheduler::{CodeIndexReconcileOutcomeV1, CodeIndexWorktreeSchedulerV1};
 
 #[cfg(target_os = "linux")]
-fn live_inode_handles(identity: &fs::Metadata) -> usize {
+fn other_inode_handles(pin: &fs::File) -> usize {
+    let identity = pin.metadata().expect("pinned inode");
+    let pin_fd = pin.as_raw_fd().to_string();
     let mut count = 0;
     for entry in fs::read_dir("/proc/self/fd").expect("observe process descriptors") {
-        let path = entry.expect("descriptor directory entry").path();
+        let entry = entry.expect("descriptor directory entry");
+        if entry.file_name() == pin_fd.as_str() {
+            continue;
+        }
+        let path = entry.path();
         match fs::metadata(&path) {
             Ok(current) if (current.dev(), current.ino()) == (identity.dev(), identity.ino()) => {
                 count += 1;
@@ -108,8 +116,10 @@ fn failed_reset_releases_publication_handles_across_store_clones() {
         );
     }
     #[cfg(target_os = "linux")]
+    let pointer_pin = fs::File::open(&target.active_path).expect("pin pointer across unlink");
+    #[cfg(target_os = "linux")]
     assert_ne!(
-        live_inode_handles(&identity),
+        other_inode_handles(&pointer_pin),
         0,
         "positive live-pointer-handle control"
     );
@@ -142,10 +152,10 @@ fn failed_reset_releases_publication_handles_across_store_clones() {
         sha256_hex_suffix(segment_identity.digest.as_str()).expect("segment digest suffix")
     ));
     #[cfg(target_os = "linux")]
-    let segment_file_identity = segment_path.symlink_metadata().expect("segment inode");
+    let segment_pin = fs::File::open(&segment_path).expect("pin segment across unlink");
     #[cfg(target_os = "linux")]
     assert_ne!(
-        live_inode_handles(&segment_file_identity),
+        other_inode_handles(&segment_pin),
         0,
         "positive live-segment-handle control"
     );
@@ -159,7 +169,7 @@ fn failed_reset_releases_publication_handles_across_store_clones() {
     drop(segment_reader);
     #[cfg(target_os = "linux")]
     assert_eq!(
-        live_inode_handles(&segment_file_identity),
+        other_inode_handles(&segment_pin),
         0,
         "finishing the pass closes its payload handles while the carrier remains alive"
     );
@@ -178,7 +188,7 @@ fn failed_reset_releases_publication_handles_across_store_clones() {
         ));
         #[cfg(target_os = "linux")]
         assert_eq!(
-            live_inode_handles(&segment_file_identity),
+            other_inode_handles(&segment_pin),
             0,
             "retirement leaves no open segment inode before unlink"
         );
@@ -235,13 +245,13 @@ fn failed_reset_releases_publication_handles_across_store_clones() {
     // clear the old memo and conceal the reset's descriptor leak.
     #[cfg(target_os = "linux")]
     assert_eq!(
-        live_inode_handles(&identity),
+        other_inode_handles(&pointer_pin),
         0,
         "no deleted pointer inode remains open"
     );
     #[cfg(target_os = "linux")]
     assert_eq!(
-        live_inode_handles(&segment_file_identity),
+        other_inode_handles(&segment_pin),
         0,
         "an escaped sealed reader must not retain the deleted segment inode"
     );
@@ -249,6 +259,8 @@ fn failed_reset_releases_publication_handles_across_store_clones() {
         sealed.begin_read_pass().is_err(),
         "an escaped carrier cannot reopen deleted payloads after reset"
     );
+    #[cfg(target_os = "linux")]
+    drop((pointer_pin, segment_pin));
     assert!(target.pointer_memo.lock().expect("reset memo").is_none());
     assert!(
         clone

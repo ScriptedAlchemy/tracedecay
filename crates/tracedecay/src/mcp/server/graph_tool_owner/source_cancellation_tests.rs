@@ -57,7 +57,7 @@ async fn symbol_id(server: &McpServer, name: &str) -> String {
         .clone()
 }
 
-/// Opening the write end proves the real source reader reached this FIFO.
+/// Opening the write end proves the Git clean filter reached this FIFO.
 /// Cancellation then leaves its read waiting for bytes until the owner has
 /// settled. The backstop releases a regressed synchronous fallback, so a
 /// failed assertion cannot leave the test runtime hung.
@@ -160,18 +160,32 @@ async fn context_source_cancellation_settles_without_reading_search_fallback() {
         ContextCallPathOutcomeV1::Found { .. }
     ));
 
-    fs::remove_file(&path).unwrap();
+    let clean_filter_fifo = project.join(".git/context-source");
     assert!(
         std::process::Command::new("mkfifo")
-            .arg(&path)
+            .arg(&clean_filter_fifo)
             .status()
             .unwrap()
             .success()
     );
+    let quoted = clean_filter_fifo.to_str().unwrap().replace('\'', "'\\''");
+    let clean = format!("cat >/dev/null && cat '{quoted}'");
+    git(&project, &["config", "filter.contextprobe.clean", &clean]);
+    fs::create_dir_all(project.join(".git/info")).unwrap();
+    fs::write(
+        project.join(".git/info/attributes"),
+        "lib.rs filter=contextprobe\n",
+    )
+    .unwrap();
+    fs::write(&path, format!("{source}// checkout-only text\n")).unwrap();
     let cancellation = CancellationSignal::active("cancel.context-source-blocked").unwrap();
     let (release_tx, release_rx) = mpsc::channel();
-    let holding =
-        cancel_during_source_read(path, source.to_owned(), cancellation.clone(), release_rx);
+    let holding = cancel_during_source_read(
+        clean_filter_fifo,
+        source.to_owned(),
+        cancellation.clone(),
+        release_rx,
+    );
     // Call the production owner directly: outer MCP and daemon-executor
     // timers may answer before their retained handler has actually settled.
     let completion = server

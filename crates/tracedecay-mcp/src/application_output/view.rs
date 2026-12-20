@@ -520,8 +520,6 @@ fn feedback_list_preview(operation: &str, payload: &Value) -> Option<String> {
             .filter(|value| !value.is_null())
         {
             Some(diagnostic) => {
-                // Name the file by path and line when the read resolved
-                // them; the opaque occurrence and byte span are the fallback.
                 let location = match item.get("location").filter(|value| !value.is_null()) {
                     Some(location) => format!(
                         "{}:{}",

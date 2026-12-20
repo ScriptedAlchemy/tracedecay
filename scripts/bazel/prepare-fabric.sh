@@ -16,7 +16,7 @@ fetch() {
     curl -fsSL --retry 3 "$1" -o "$2"
     echo "$3  $2" | sha256sum -c -
 }
-fetch "https://releases.bazel.build/$bazel_version/release/bazel-$bazel_version-linux-arm64" /usr/local/bin/bazel 41349440c343005f0531ad128df3d3da58e39d5b50bda3eb495e186c2e0bd23b
+fetch "https://releases.bazel.build/$bazel_version/release/bazel-$bazel_version-linux-arm64" /usr/local/bin/bazel 5d9b8944bccfe51e6de6926299f3f66a7032d02fd8c946a91caf9f3969ed18f1
 chmod 755 /usr/local/bin/bazel
 fetch "https://nodejs.org/dist/v$node_version/node-v$node_version-linux-arm64.tar.xz" /tmp/node.tar.xz 47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420
 tar -xJf /tmp/node.tar.xz --strip-components=1 -C /usr/local

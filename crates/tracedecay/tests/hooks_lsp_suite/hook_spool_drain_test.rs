@@ -20,9 +20,10 @@ use tracedecay_hooks::{
     HOOK_SYNCHRONOUS_BUDGET, HookDeliveryReceiptWriterV1, HookDeliveryRetentionV1,
     HookDeliverySourceReceiptV1, hook_delivery_receipt_spool_root,
 };
+use tracedecay_runtime_core::config::DB_FILENAME;
 use tracedecay_runtime_core::logging::format_daemon_log_line;
 use tracedecay_runtime_core::path_safety::{canonical_existing_identity, plain_host_path};
-use tracedecay_runtime_core::storage::default_profile_sharded_layout;
+use tracedecay_runtime_core::storage::{STORE_MANIFEST_FILENAME, default_profile_sharded_layout};
 
 use crate::common::{
     git_program, spawn_tracedecay_daemon, spawn_tracedecay_daemon_logged,
@@ -263,6 +264,80 @@ fn spooled_capture_events_drain_promptly_while_open_and_after_a_restart() {
     assert!(
         drain_latency(&records, PROMPT_DRAIN).is_some(),
         "an append after the restart must drain within {PROMPT_DRAIN:?}"
+    );
+}
+
+#[test]
+fn graphless_stores_are_opened_only_when_they_hold_spooled_hooks() {
+    let home = tempfile::TempDir::new().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let profile = home.join(".tracedecay");
+    let project = init_git_project(&home);
+    let empty = home.join("empty");
+    std::fs::create_dir_all(empty.join("src")).unwrap();
+    std::fs::write(empty.join("src/lib.rs"), "pub fn empty() {}\n").unwrap();
+    let daemon = spawn_tracedecay_daemon(&home);
+    tracedecay(&home, &project, &["init"]);
+    tracedecay(&home, &empty, &["init"]);
+    let data_root = default_profile_sharded_layout(&project, &profile)
+        .unwrap()
+        .data_root;
+    let empty_data_root = default_profile_sharded_layout(&empty, &profile)
+        .unwrap()
+        .data_root;
+    assert!(
+        empty_data_root.is_dir(),
+        "init must create the second project's store before it is removed"
+    );
+    let records = data_root.join("hook-v2-spool/cursor-desktop/records.v1.bin");
+
+    drop(daemon);
+    for index in 0..3 {
+        capture_edit(&home, &project, &format!("graphless-{index}"));
+    }
+    assert!(
+        spooled_bytes(&records) > 0,
+        "captures made while the daemon was down must spool"
+    );
+    for entry in std::fs::read_dir(&data_root).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name.starts_with(DB_FILENAME) || name == STORE_MANIFEST_FILENAME {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&empty_data_root).unwrap();
+
+    let log = home.join("daemon.log");
+    let _daemon = spawn_tracedecay_daemon_logged(&home, &log, |_| {});
+    let refused = |log: &str| {
+        log.lines().any(|line| {
+            line.contains("event=project_server_warmup outcome=error")
+                && line.contains(&format!("project={}", project.display()))
+                && line.contains("run 'tracedecay init' first")
+        })
+    };
+    assert!(
+        latency_until(PROMPT_DRAIN, || {
+            refused(&std::fs::read_to_string(&log).unwrap_or_default())
+        })
+        .is_some(),
+        "the daemon must open a graphless store holding spooled hooks and report why it cannot drain: {}",
+        std::fs::read_to_string(&log).unwrap()
+    );
+    assert!(
+        spooled_bytes(&records) > 0,
+        "a refused open must leave the spooled records in place"
+    );
+    assert!(
+        !empty_data_root.exists(),
+        "a registered store with no graph, manifest, or spooled hook must not be recreated"
+    );
+
+    tracedecay(&home, &project, &["init"]);
+    assert!(
+        drain_latency(&records, PROMPT_DRAIN).is_some(),
+        "records spooled for a graphless store must drain within {PROMPT_DRAIN:?} once init restores its graph"
     );
 }
 
