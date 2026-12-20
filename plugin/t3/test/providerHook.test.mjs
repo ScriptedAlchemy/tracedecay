@@ -69,9 +69,15 @@ test('standalone host launches and capture receipts survive fresh processes', as
     const gap = observe('codex', { ...event, turn_id: 'long', last_assistant_message: 'a'.repeat(24001) });
     assert.equal(gap.gap, 'source-truncated');
     assert.equal(gap.cursor, 2);
+    const withheld = observe('codex', { ...event, turn_id: 'withheld',
+      last_assistant_message: 'private evidence [redacted] must stay out of history' });
+    assert.equal(withheld.gap, 'source-withheld');
+    const page = conversation(session, 'export');
+    assert.doesNotMatch(JSON.stringify(page.archive), /private evidence/);
+    assert.equal((await readFile(history)).includes('private evidence'), false);
     conversation(session, 'capture-revoke');
     assert.deepEqual(observe('codex', { ...event, turn_id: 'later' }, 1), { state: 'denied' });
-    assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 2 });
+    assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 3 });
   });
 
   await t.test('host command respects consent without emitting context or exposing a receipt', async () => {

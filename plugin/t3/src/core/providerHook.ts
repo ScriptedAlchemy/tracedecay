@@ -5,6 +5,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
 import { conversationHistory } from '../standaloneHistory.ts';
+import { maxMessageCharacters, sanitizeMessage } from './messageText.ts';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 
 const id = conversationId;
@@ -129,9 +130,12 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   const reference = event + ':' + key;
   const runId = Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
   const run = { ...session, runId, revision: null, cursor, consentRevision };
-  const record = message && { ...run, operation: 'record', messages: [message] };
+  const text = message && sanitizeMessage(message.text);
+  const record = text && { ...run, operation: 'record', messages: [{ ...message, text }] };
+  const gap = !message ? 'source-unavailable' :
+    message.text.length > maxMessageCharacters || text ? 'source-truncated' : 'source-withheld';
   const request = record && validRecord(record) ? record : {
-    ...run, operation: 'capture-gap', gap: message ? 'source-truncated' : 'source-unavailable',
+    ...run, operation: 'capture-gap', gap,
   };
   return yield* conversationHistory(file, request, checkout);
 });

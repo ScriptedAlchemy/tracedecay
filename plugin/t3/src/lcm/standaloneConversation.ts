@@ -1,3 +1,4 @@
+import { maxMessageCharacters } from '../core/messageText.ts';
 import { createHash } from 'node:crypto';
 import { toUSVString } from 'node:util';
 import * as Data from 'effect/Data';
@@ -18,7 +19,7 @@ export const conversationDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9
 const maxLeafBytes = 32_000;
 const messages = Schema.Array(Schema.Struct({
   id: conversationId, role: Schema.Literals(['user', 'assistant']),
-  text: text(24_000).check(Schema.makeFilter(value => summarySourceByteLength(value) <= maxLeafBytes)),
+  text: text(maxMessageCharacters).check(Schema.makeFilter(value => summarySourceByteLength(value) <= maxLeafBytes)),
 })).check(Schema.isMinLength(1), Schema.isMaxLength(24),
   Schema.makeFilter(rows => new Set(rows.map(row => row.id)).size === rows.length),
   Schema.makeFilter(rows => Buffer.byteLength(JSON.stringify(rows)) <= 65_536));
