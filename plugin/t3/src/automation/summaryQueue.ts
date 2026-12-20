@@ -66,9 +66,10 @@ export interface SummaryQueueShape {
   /**
    * Binds the summaries in this store to one checkout and history file and
    * returns the drain cursor. `verify` never writes and returns `null` for an
-   * unbound store; `bind` records the owner on first use. Another owner is `denied`.
+   * unbound store; `bind` records the owner on first use. Another owner, or no
+   * owner (`null`) once the store is bound, is `denied`.
    */
-  readonly bindOwner: (owner: string, mode: 'verify' | 'bind') => Effect.Effect<number | null, AutomationError>;
+  readonly bindOwner: (owner: string | null, mode: 'verify' | 'bind') => Effect.Effect<number | null, AutomationError>;
   /**
    * Applies the owner's history invalidation signals that follow `after`, then
    * advances the cursor, all in one transaction. `erase` removes all coverage,
@@ -362,7 +363,7 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       const bound = sql(() => db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get()).pipe(
         Effect.flatMap(row => row === undefined ? Effect.succeed(null) : row.owner !== owner ? fail('denied')
           : Number.isSafeInteger(row.drained) ? Effect.succeed(row.drained as number) : fail('invalid-record')));
-      return mode === 'verify' ? bound : transaction(bound.pipe(Effect.flatMap(drained => drained !== null ? Effect.succeed(drained)
+      return mode === 'verify' || owner === null ? bound : transaction(bound.pipe(Effect.flatMap(drained => drained !== null ? Effect.succeed(drained)
         : sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner)).pipe(Effect.as(0)))));
     },
     drain: ({ owner, checkoutId }, after, signals) => transaction(Effect.gen(function* () {

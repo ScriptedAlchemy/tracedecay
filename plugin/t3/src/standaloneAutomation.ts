@@ -143,19 +143,24 @@ const historyFailure = (error: ConversationError | HistoryProfileError) => error
     error.reason === 'invalid-record' ? error.reason : 'unavailable' });
 
 /**
- * Binds the store's summaries to this checkout and history file. A store
- * bound to another checkout or history file is `denied`. A read only verifies
- * the binding. A command, holding the lease as the store's one writer, records
- * it and applies the history's erasure, redaction and withdrawal signals
- * before anything reads or dispatches. Every later history access by the
- * summary path requires the same file, so a replaced history is never read.
+ * Binds the store's summaries to this checkout and history file. Once bound,
+ * a request naming another checkout or history file, or a missing history
+ * file, is `denied`. An operator request without history claims no checkout
+ * and is not bound. A read only verifies the binding. A command, holding
+ * the lease as the store's one writer, records it and applies the history's
+ * erasure, redaction and withdrawal signals before anything reads or
+ * dispatches. Every later history access by the summary path requires the same
+ * file, so a replaced history is never read.
  */
 const bindHistory = (history: HistoryBinding, mode: 'verify' | 'bind') => Effect.scoped(Effect.gen(function* () {
+  const queue = yield* SummaryQueue;
   const checkoutId = yield* history.checkout;
   const opened = yield* readDecisionHistoryFile(history.file).pipe(Effect.mapError(historyFailure));
-  if (opened === null) return null;
+  if (opened === null) {
+    yield* queue.bindOwner(null, 'verify');
+    return null;
+  }
   const owner = { owner: hash([checkoutId, opened.identity]), checkoutId };
-  const queue = yield* SummaryQueue;
   let cursor = yield* queue.bindOwner(owner.owner, mode);
   while (mode === 'bind' && cursor !== null) {
     const signals = yield* readInvalidations(opened.db, cursor, 64).pipe(Effect.mapError(historyFailure));
@@ -207,15 +212,16 @@ export const standaloneAutomationProgram = (options: StandaloneAutomationOptions
       : runAutomation({ ...settings, tickEveryMs });
     return program.pipe(Effect.provide(automationHostLayer(adapter)));
   };
-  // The command's own lease uses the same owner, so it re-enters the lease
-  // this scope already holds and no other writer can run between the drain
-  // and the command. Recovery reads only job definitions, never history.
-  const program = isAutomationRead(decoded) ? Effect.flatMap(bind('verify'), run) : Effect.scoped(
+  // A command verifies the binding before the lease, so a refused caller
+  // never runs recovery. The command's own lease uses the same owner, so it
+  // re-enters the lease this scope already holds and no other writer runs
+  // between the drain and the command. Recovery never reads history.
+  const program = isAutomationRead(decoded) ? Effect.flatMap(bind('verify'), run) : Effect.andThen(bind('verify'), Effect.scoped(
     acquireAutomationLease(control).pipe(
       Effect.flatMap(lease => lease.guard(bind('bind'))),
       Effect.provide(automationHostLayer(standaloneAutomationAdapter(unbound))),
       Effect.flatMap(run),
-    ));
+    )));
   return yield* program.pipe(Effect.provide(automationStoreLayer({ file: store, outputRoot: resolve(options.output) })));
 });
 
