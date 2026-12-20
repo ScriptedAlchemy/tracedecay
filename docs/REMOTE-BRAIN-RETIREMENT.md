@@ -105,8 +105,9 @@ Request files are typed `RemoteProtocolRequestV1` JSON, as in
            --manifest before.json
 
    Exit 0 means every profile is `unused` or `clear`. Exit 2 (`blocked`)
-   lists pending, quarantined, gapped, recovering or failing-over state and the
-   step that clears it. Exit 3 (`unknown`) means the daemon or its status read
+   lists pending or quarantined frames, sequence gaps, incomplete replay
+   coverage, required recovery or a failover in progress. Read `reasons` even
+   when `steps` is empty. Exit 3 (`unknown`) means the daemon or its status read
    was unavailable, incomplete or malformed. The current `tracedecay` command
    has no `remote status`, so pointing `--tracedecay` at it also gives exit 3.
    Keep the listener in place until every profile is `unused` or `clear`.
@@ -163,13 +164,23 @@ Request files are typed `RemoteProtocolRequestV1` JSON, as in
    `global.db`.
 6. Keep the native profile and its project stores for any facts or sessions
    you need to retain. The Remote Brain archive cannot restore either store.
-   Inspect the records with the owning release using
+   Inspect project records with the owning release using
    `tracedecay tool <name> --project <checkout> --args '<json>'` and
    `fact_store_list`, `message_search` or `lcm_load_session`.
+   For profile records, run these checks outside a project with the same
+   `TRACEDECAY_DATA_DIR`. The first searches user facts. The second reports
+   the status of the profile's session store.
+
+       tracedecay tool fact_store_search --args '{"memory_scope":"user","query":"<text>"}'
+       tracedecay tool lcm_status --args '{"storage_scope":"user"}'
+
    Retiring the listener requires no deletion. Handle any separate erasure
    request with the owning release before shutting it down. Use
-   `fact_store_remove` for an individual fact. Confirming `projects forget`
-   removes the project's registry rows and, by default, its store directories.
+   `fact_store_remove` for an individual fact. If you also intend to
+   deregister a project, preview `tracedecay projects forget <project> --dry-run`.
+   Include `--keep-store` in both preview and confirmation to retain the
+   store directories. Without it, confirming with `--yes` deletes those
+   directories along with the registry rows.
 7. Repeat the readiness check for every profile. Once all profiles are
    `unused` or `clear`, stop each daemon and remove its service unit and
    hook registrations. Keep each profile, its export, the credential, the
