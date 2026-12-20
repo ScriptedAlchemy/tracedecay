@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { PublicCoast } from './coastalScene.ts';
 import { isMaterialTemplate } from './models.ts';
 import type { StreetKit } from './streetKit.ts';
@@ -24,6 +25,9 @@ class DrawResources {
   private preparedScene: number | undefined;
   private linking: (() => boolean) | undefined;
   private fence: WebGLSync | null = null;
+  private staging?: { target: T.WebGLRenderTarget; output: OutputPass };
+  private staged: (() => void) | undefined;
+  private firstFrameMaterials?: Map<T.Material, T.MeshLambertMaterial>;
   private readonly renderer: T.WebGLRenderer;
   readonly gl: WebGL2RenderingContext;
   readonly info: T.WebGLRenderer['info'];
@@ -61,8 +65,20 @@ class DrawResources {
     return entry;
   }
 
-  private readonly material = (source: T.Material) =>
-    isMaterialTemplate(source) ? this.get(source).copy as T.Material : source;
+  private material(source: T.Material) {
+    const material = isMaterialTemplate(source) ? this.get(source).copy as T.Material : source;
+    if (!this.firstFrameMaterials || !(material instanceof T.MeshStandardMaterial)) return material;
+    let paint = this.firstFrameMaterials.get(material);
+    if (!paint) {
+      const { color, vertexColors, side, transparent, opacity, emissive, alphaTest, map } = material;
+      paint = new T.MeshLambertMaterial({
+        color, vertexColors, side, transparent, opacity, emissive, alphaTest,
+        map: alphaTest || material.userData.scopeLabel ? map : null,
+      });
+      this.firstFrameMaterials.set(material, paint);
+    }
+    return paint;
+  }
 
   private readonly bind = (part: T.Object3D) => {
     if (!(part instanceof T.Mesh || part instanceof T.Sprite)) return;
@@ -75,13 +91,14 @@ class DrawResources {
     }
     const source = part.material;
     if (Array.isArray(source)) {
-      if (!source.some(isMaterialTemplate)) return;
+      if (!this.firstFrameMaterials && !source.some(isMaterialTemplate)) return;
       const list = this.materialLists[this.boundLists++] ??= [];
       for (const material of source) list.push(this.material(material));
       part.material = list;
     } else {
-      if (!isMaterialTemplate(source)) return;
-      part.material = this.get(source).copy as T.Material;
+      const material = this.material(source);
+      if (material === source) return;
+      part.material = material;
     }
     this.materialOwners[this.boundMaterials] = part;
     this.materials[this.boundMaterials++] = source;
@@ -124,9 +141,12 @@ class DrawResources {
 
   // The fence belongs to the context, even when the canvas changes owners.
   // A later submission covers all earlier commands, including a departure.
-  trackSubmission() {
+  trackSubmission(flush = false) {
     if (this.fence) this.gl.deleteSync(this.fence);
     this.fence = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    // Offscreen commands have no compositor submission to flush them.
+    if (this.fence && flush) this.gl.flush();
+    if (!this.fence) this.discardStaged();
     return !!this.fence;
   }
 
@@ -135,26 +155,75 @@ class DrawResources {
   frameComplete() {
     if (!this.fence) return true;
     const { gl } = this;
-    if (gl.clientWaitSync(this.fence, 0, 0) === gl.TIMEOUT_EXPIRED) return false;
+    const status = gl.clientWaitSync(this.fence, 0, 0);
+    if (status === gl.TIMEOUT_EXPIRED) return false;
     gl.deleteSync(this.fence);
     this.fence = null;
+    if (status !== gl.ALREADY_SIGNALED && status !== gl.CONDITION_SATISFIED) this.discardStaged();
     return true;
   }
 
+  stage(scene: T.Scene, camera: T.Camera, presented: () => void) {
+    const { width, height } = this.renderer.domElement;
+    const first = !this.staging;
+    if (!this.staging) {
+      const type = this.gl.getExtension('EXT_color_buffer_float') ? T.HalfFloatType : T.UnsignedByteType;
+      const target = new T.WebGLRenderTarget(width, height, { type });
+      const output = new OutputPass();
+      output.renderToScreen = true;
+      this.staging = { target, output };
+    }
+    const { target } = this.staging;
+    target.setSize(width, height);
+    if (first) this.drawFirstFrame(scene, camera, target);
+    else this.draw(scene, camera, false, target);
+    this.staged = presented;
+    return first;
+  }
+
+  private drawFirstFrame(scene: T.Scene, camera: T.Camera, target: T.WebGLRenderTarget) {
+    const sky = scene.background;
+    this.firstFrameMaterials = new Map();
+    if (scene.fog) scene.background = scene.fog.color;
+    try {
+      this.draw(scene, camera, false, target);
+    } finally {
+      scene.background = sky;
+      for (const paint of this.firstFrameMaterials.values()) paint.dispose();
+      this.firstFrameMaterials = undefined;
+    }
+  }
+
+  present() {
+    if (!this.staged || !this.staging) return false;
+    const presented = this.staged;
+    this.discardStaged();
+    const { target, output } = this.staging;
+    output.render(this.renderer, target, target, 0, false);
+    if (this.gl.isContextLost()) return false;
+    presented();
+    return true;
+  }
+
+  discardStaged() { this.staged = undefined; }
+
   contextLost() {
+    this.discardStaged();
     this.preparedScene = undefined;
     this.linking = undefined;
     this.fence = null;
   }
 
-  draw(scene: T.Scene, camera: T.Camera, compile = false) {
+  draw(scene: T.Scene, camera: T.Camera, compile = false, target?: T.WebGLRenderTarget) {
     const { renderer } = this;
     this.frame++;
     try {
       scene.traverse(this.bind);
+      if (target) renderer.setRenderTarget(target);
       if (compile) renderer.compile(scene, camera);
       else renderer.render(scene, camera);
     } finally {
+      if (target) renderer.setRenderTarget(null);
       for (let i = 0; i < this.boundGeometries; i++) {
         this.geometryOwners[i]!.geometry = this.geometries[i]!;
         this.geometryOwners[i] = this.geometries[i] = undefined;
@@ -170,7 +239,10 @@ class DrawResources {
   }
 
   close() {
+    this.discardStaged();
     if (this.fence && this.info === this.renderer.info) this.gl.deleteSync(this.fence);
+    this.staging?.target.dispose();
+    this.staging?.output.dispose();
     for (const entry of this.resources.values()) entry.copy.dispose();
     this.resources.clear();
   }
@@ -191,10 +263,6 @@ export function drawResources(renderer: T.WebGLRenderer) {
     copies.set(renderer, resources);
   }
   return resources;
-}
-
-export function renderWorld(renderer: T.WebGLRenderer, scene: T.Scene, camera: T.Camera) {
-  drawResources(renderer).draw(scene, camera);
 }
 
 export type WorldGraphics = {
