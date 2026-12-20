@@ -20,9 +20,9 @@ export const prompt = 'tracedecay recall ' + path;
 const code = 'pub fn fixture() {}\n';
 export const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-export async function setupContext(t, at, { source, aliased = false } = {}) {
+export async function setupContext(t, at, { source, aliased = false, root, phase = 0 } = {}) {
   const projectId = 'decisions';
-  const host = source ? await fixtureHost(t, projectId) : await currentFixtureHost(t, projectId);
+  const host = source ? await fixtureHost(t, projectId, undefined, root) : await currentFixtureHost(t, projectId, root);
   const { run, threadCreated, infrastructure, Sink, Runtime, Domain, principal, environmentId } = host;
   const scope = { environmentId, projectId, threadId: 'reader' };
   const author = { ...scope, threadId: 'author' };
@@ -35,18 +35,20 @@ export async function setupContext(t, at, { source, aliased = false } = {}) {
     cwd: checkout,
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
-  await writeFile(join(checkout, path), code);
-  git('init', '-q', '-b', 'main', '--template=');
-  git('add', path);
-  git('commit', '-qm', 'Fixture project');
-  git('worktree', 'add', '-q', '--detach', linked, 'HEAD');
-  if (aliased) await symlink(checkout, alias, 'junction');
-  await run(Effect.gen(function* () {
-    yield* host.createProjectAt(projectId, aliased ? alias : checkout);
-    yield* (yield* Sink.EventSinkV2).write({
-      events: [threadCreated(author), threadCreated(linkedAuthor, { worktreePath: linked }), threadCreated(scope)],
-    });
-  }), infrastructure);
+  if (phase === 0) {
+    await writeFile(join(checkout, path), code);
+    git('init', '-q', '-b', 'main', '--template=');
+    git('add', path);
+    git('commit', '-qm', 'Fixture project');
+    git('worktree', 'add', '-q', '--detach', linked, 'HEAD');
+    if (aliased) await symlink(checkout, alias, 'junction');
+    await run(Effect.gen(function* () {
+      yield* host.createProjectAt(projectId, aliased ? alias : checkout);
+      yield* (yield* Sink.EventSinkV2).write({
+        events: [threadCreated(author), threadCreated(linkedAuthor, { worktreePath: linked }), threadCreated(scope)],
+      });
+    }), infrastructure);
+  }
 
   let runContext = run;
   if (source) {

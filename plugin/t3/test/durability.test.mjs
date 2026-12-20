@@ -2,99 +2,107 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { Decision, decisions, remember } from '../src/impact.ts';
 import { identity } from '../src/schema.ts';
 import { currentFixtureHost } from './fixtureHost.mjs';
+import { installedTest } from './installedRestart.mjs';
 
+const test = installedTest(import.meta.filename);
 const options = { skip: !process.env.T3_ROOT, timeout: 60000 };
 const path = 'lib.rs';
 
-test('project decisions survive a disabled plugin, thread and branch removal, and a cold rebuild', options, async t => {
+test('project decisions survive a disabled plugin, thread and branch removal, and a cold rebuild', {
+  ...options, phases: 2,
+}, async (t, { root, phase, previous }) => {
   const projectId = 'main-project';
   const { run, infrastructure, disabled, createProject, createProjectAt, threadCreated, inspectImpact,
     workspaceRoot, cacheRoot, resources, Sink, Domain, Runtime, Projection, principal, environmentId } =
-    await currentFixtureHost(t, projectId);
+    await currentFixtureHost(t, projectId, root);
   if (!resources.length) return t.skip('Worktree analysis requires --engine.');
   const main = { environmentId, projectId, threadId: 'main-thread' };
   const linked = { ...main, threadId: 'linked-thread' };
   const other = { environmentId, projectId: 'other-project', threadId: 'other-thread' };
-  const worktreePath = join(workspaceRoot, '..', 'linked');
-  const otherRoot = join(workspaceRoot, '..', 'other');
-  const git = (...args) => execFileSync('git', args, { cwd: workspaceRoot,
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
-  git('init', '-q', '-b', 'main');
-  const source = 'pub fn target() {}';
-  await writeFile(join(workspaceRoot, path), source);
-  git('add', path);
-  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
-  git('worktree', 'add', '-q', '-b', 'topic', worktreePath);
-  await writeFile(join(worktreePath, path), 'pub fn topic() {}');
-  git('init', '-q', otherRoot);
-  await writeFile(join(otherRoot, path), source);
-
-  await run(Effect.gen(function* () {
-    yield* createProject;
-    yield* createProjectAt(other.projectId, otherRoot);
-    yield* (yield* Sink.EventSinkV2).write({ events: [
-      threadCreated(main), threadCreated(linked, { branch: 'topic', worktreePath }), threadCreated(other),
-    ] });
-  }), infrastructure);
-
   const inspect = scope => inspectImpact(scope, { path });
-  const save = (scope, report, note) => Effect.gen(function* () {
-    const runtime = yield* Runtime.FeatureRuntime;
-    assert.equal(report.analysis.state, 'ready');
-    const { worktree, digest } = report.analysis;
-    const commandId = 'save-' + scope.threadId;
-    const command = {
-      ...identity, generation: runtime.catalog[0].generation, domainId: 'knowledge', scope,
-      commandName: remember.localId, commandVersion: remember.version, commandId, requestId: commandId,
-      input: { path, digest, worktree, note, projectRevision: report.projectRevision },
-    };
-    const receipt = yield* (yield* Domain.DomainCommit).execute(command, principal);
-    const decision = (yield* inspect(scope)).decisions[0];
-    assert.equal(decision.note, note);
-    assert.equal(decision.threadId, scope.threadId);
-    assert.equal(decision.source, 'matching');
-    assert.equal(decision.revision, report.projectRevision + 1);
-    assert.equal(decision.digest, digest);
-    assert.equal(decision.worktree, worktree);
-    assert.equal(decision.path, path);
-    assert.deepEqual(receipt.value, { decisionRevision: decision.revision });
-    return { decision, command, acknowledgement: receipt.value };
-  });
-  const { first, second, command, acknowledgement, isolated } = await run(Effect.gen(function* () {
-    const { decision: first } = yield* save(linked, yield* inspect(linked), 'Keep the topic change');
-    const shared = yield* inspect(main);
-    assert.notEqual(shared.analysis.digest, first.digest);
-    assert.notEqual(shared.analysis.worktree, first.worktree);
-    assert.deepEqual(shared.decisions, [{ ...first, source: 'other-worktree' }]);
-    const { decision: second, command, acknowledgement } = yield* save(main, shared, 'Keep the original implementation');
-    const empty = yield* inspect(other);
-    assert.equal(empty.analysis.digest, second.digest);
-    assert.equal(empty.projectRevision, 0);
-    assert.deepEqual(empty.decisions, []);
-    const { decision: isolated } = yield* save(other, empty, 'Independent project');
-    return { first, second, command, acknowledgement, isolated };
-  }));
-
-  await run(Effect.gen(function* () {
-    assert.equal((yield* Runtime.FeatureRuntime).catalog[0].available, false);
-    const thread = yield* (yield* Projection.ProjectionStoreV2).getThread(linked.threadId);
-    const now = thread.updatedAt;
-    yield* (yield* Sink.EventSinkV2).write({ events: [{
-      id: 'offline-delete', type: 'thread.deleted', threadId: linked.threadId, occurredAt: now,
-      payload: { ...thread, deletedAt: now },
-    }] });
-  }), disabled);
-  await writeFile(join(worktreePath, path), source);
-  git('worktree', 'remove', worktreePath);
-  git('branch', '-d', 'topic');
-  await rm(cacheRoot, { recursive: true });
   const moved = 'moved.rs';
-  await rename(join(workspaceRoot, path), join(workspaceRoot, moved));
+  if (phase === 0) {
+    const worktreePath = join(workspaceRoot, '..', 'linked');
+    const otherRoot = join(workspaceRoot, '..', 'other');
+    const git = (...args) => execFileSync('git', args, { cwd: workspaceRoot,
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+    git('init', '-q', '-b', 'main');
+    const source = 'pub fn target() {}';
+    await writeFile(join(workspaceRoot, path), source);
+    git('add', path);
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
+    git('worktree', 'add', '-q', '-b', 'topic', worktreePath);
+    await writeFile(join(worktreePath, path), 'pub fn topic() {}');
+    git('init', '-q', otherRoot);
+    await writeFile(join(otherRoot, path), source);
+
+    await run(Effect.gen(function* () {
+      yield* createProject;
+      yield* createProjectAt(other.projectId, otherRoot);
+      yield* (yield* Sink.EventSinkV2).write({ events: [
+        threadCreated(main), threadCreated(linked, { branch: 'topic', worktreePath }), threadCreated(other),
+      ] });
+    }), infrastructure);
+
+    const save = (scope, report, note) => Effect.gen(function* () {
+      const runtime = yield* Runtime.FeatureRuntime;
+      assert.equal(report.analysis.state, 'ready');
+      const { worktree, digest } = report.analysis;
+      const commandId = 'save-' + scope.threadId;
+      const command = {
+        ...identity, generation: runtime.catalog[0].generation, domainId: 'knowledge', scope,
+        commandName: remember.localId, commandVersion: remember.version, commandId, requestId: commandId,
+        input: { path, digest, worktree, note, projectRevision: report.projectRevision },
+      };
+      const receipt = yield* (yield* Domain.DomainCommit).execute(command, principal);
+      const decision = (yield* inspect(scope)).decisions[0];
+      assert.equal(decision.note, note);
+      assert.equal(decision.threadId, scope.threadId);
+      assert.equal(decision.source, 'matching');
+      assert.equal(decision.revision, report.projectRevision + 1);
+      assert.equal(decision.digest, digest);
+      assert.equal(decision.worktree, worktree);
+      assert.equal(decision.path, path);
+      assert.deepEqual(receipt.value, { decisionRevision: decision.revision });
+      return { decision, command, acknowledgement: receipt.value };
+    });
+    const observations = await run(Effect.gen(function* () {
+      const { decision: first } = yield* save(linked, yield* inspect(linked), 'Keep the topic change');
+      const shared = yield* inspect(main);
+      assert.notEqual(shared.analysis.digest, first.digest);
+      assert.notEqual(shared.analysis.worktree, first.worktree);
+      assert.deepEqual(shared.decisions, [{ ...first, source: 'other-worktree' }]);
+      const { decision: second, command, acknowledgement } = yield* save(main, shared, 'Keep the original implementation');
+      const empty = yield* inspect(other);
+      assert.equal(empty.analysis.digest, second.digest);
+      assert.equal(empty.projectRevision, 0);
+      assert.deepEqual(empty.decisions, []);
+      const { decision: isolated } = yield* save(other, empty, 'Independent project');
+      return { first, second, command, acknowledgement, isolated };
+    }));
+
+    await run(Effect.gen(function* () {
+      assert.equal((yield* Runtime.FeatureRuntime).catalog[0].available, false);
+      const thread = yield* (yield* Projection.ProjectionStoreV2).getThread(linked.threadId);
+      const now = thread.updatedAt;
+      yield* (yield* Sink.EventSinkV2).write({ events: [{
+        id: 'offline-delete', type: 'thread.deleted', threadId: linked.threadId, occurredAt: now,
+        payload: { ...thread, deletedAt: now },
+      }] });
+    }), disabled);
+    await writeFile(join(worktreePath, path), source);
+    git('worktree', 'remove', worktreePath);
+    git('branch', '-d', 'topic');
+    await rm(cacheRoot, { recursive: true });
+    await rename(join(workspaceRoot, path), join(workspaceRoot, moved));
+    return observations;
+  }
+
+  const { first, second, command, acknowledgement, isolated } = previous;
 
   await run(Effect.gen(function* () {
     const retry = yield* (yield* Domain.DomainCommit).execute({ ...command, requestId: 'retry' }, principal);
@@ -121,10 +129,10 @@ test('project decisions survive a disabled plugin, thread and branch removal, an
   }));
 });
 
-test('decisions filed under a different path or revision fail closed', options, async t => {
+test('decisions filed under a different path or revision fail closed', options, async (t, { root }) => {
   const projectId = 'misfiled';
   const { run, createProject, threadCreated, inspectImpact, infrastructure, Sink, environmentId, Storage } =
-    await currentFixtureHost(t, projectId);
+    await currentFixtureHost(t, projectId, root);
   const scope = { projectId, environmentId, threadId: 'reader' };
   const event = threadCreated(scope);
   await run(Effect.gen(function* () {
