@@ -39,6 +39,7 @@ beforeEach(() => {
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   frames.clear();
@@ -70,7 +71,7 @@ function choose(walk: HTMLElement, name: string) {
   const option = within(picker).getByRole('option', { name }) as HTMLOptionElement;
   fireEvent.change(picker, { target: { value: option.value } });
 }
-function walkToGate(walk: HTMLElement) {
+function holdToGate(walk: HTMLElement) {
   walk.focus();
   const now = window.performance.now();
   act(() => {
@@ -80,9 +81,12 @@ function walkToGate(walk: HTMLElement) {
       frames.clear();
       pending.forEach(callback => callback(now + 80 * step));
     }
-    fireEvent.keyUp(walk, { key: 'ArrowUp' });
   });
   expect(walk.dataset.zone).toBe('Gate');
+}
+function walkToGate(walk: HTMLElement) {
+  holdToGate(walk);
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
 }
 const civicViews = () => house.show.mock.calls.map(([view]) => view as CivicView | undefined)
   .filter((view): view is CivicView => !!view && 'civic' in view);
@@ -151,6 +155,59 @@ it('opens either project gate control by keyboard and returns focus without trav
   expect(walk.dataset.road).toBe(road);
   expect(readRegion).not.toHaveBeenCalled();
   expect(visit).not.toHaveBeenCalled();
+});
+
+async function holdAtHarborGate(readRegion: (id: string) => Promise<RepositorySurvey>) {
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ readMap: async () => survey([]), readPlaces: async () => ({ state: 'unavailable' }) }}
+    projectTravel={{ title: 'Orchard', currentId: 'orchard', places: [{ id: 'harbor', label: 'Harbor', group: 'Team' }],
+      picker: null, readRegion, visit: vi.fn() }} />);
+  const walk = await openWalk();
+  choose(walk, 'Project · Harbor');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  holdToGate(walk);
+  return walk;
+}
+
+it('stays at the project gate when its gatehouse opens before a held crossing has read the street', async () => {
+  let admit!: (page: RepositorySurvey) => void;
+  const readRegion = vi.fn(() => new Promise<RepositorySurvey>(resolve => { admit = resolve; }));
+  const walk = await holdAtHarborGate(readRegion);
+  await act(() => vi.advanceTimersByTimeAsync(650));
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  expect(readRegion).toHaveBeenCalledOnce();
+  const road = walk.dataset.road;
+  fireEvent.click(within(walk).getByRole('button', { name: 'Look inside' }));
+  await act(async () => { admit(survey([entry('charts', true)])); });
+  expect(within(walk).getByRole('region', { name: 'Project gatehouse' })).toBeTruthy();
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(walk.dataset.road).toBe(road);
+  expect(frames.size).toBe(0);
+});
+
+it('does not walk through a project gate when a slow draw outlasts the stop and forward is then released', async () => {
+  const readRegion = vi.fn(async () => survey([entry('charts', true)]));
+  const walk = await holdAtHarborGate(readRegion);
+  // However long the page stalls, the overdue timer fires once.
+  await act(async () => { vi.advanceTimersToNextTimer(); });
+  expect(readRegion).not.toHaveBeenCalled();
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  await act(() => vi.advanceTimersByTimeAsync(650));
+  expect(readRegion).not.toHaveBeenCalled();
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(walk.dataset.follow).toBeUndefined();
+});
+
+it('walks through a project gate once forward stays held for the rest of the stop after a slow draw', async () => {
+  const readRegion = vi.fn(async () => survey([entry('charts', true)]));
+  const walk = await holdAtHarborGate(readRegion);
+  await act(async () => { vi.advanceTimersToNextTimer(); });
+  await act(() => vi.advanceTimersByTimeAsync(550));
+  expect(readRegion).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  expect(readRegion).toHaveBeenCalledOnce();
+  expect(walk.dataset.follow).toBe('walking');
 });
 
 it('keeps Enter folder on the folder gate and offers a separate look inside its archive', async () => {
