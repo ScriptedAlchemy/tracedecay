@@ -269,7 +269,13 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   assert.equal(saved.decisions[0].note, note);
   const reopened = read('reopen', 'lib.rs', 'target', '--history', history);
   assert.deepEqual(reopened.decisions, saved.decisions);
-  assert.deepEqual(read('adopt', '--history', history, flag('adopt-history')), { moved: 0, projectRevision: 1 });
+  const decisions = (label, request) => read(label, '--history', history, flag('decisions'), JSON.stringify(request));
+  const recalled = decisions('recall', { operation: 'recall', query: 'installed caller' });
+  assert.deepEqual(recalled.decisions.map(row => [row.note, row.source]), [[note, 'matching']]);
+  assert.deepEqual(decisions('retract', { operation: 'retract', path: 'lib.rs', revision: 1 }),
+    { path: 'lib.rs', revision: 1, retracted: true });
+  assert.deepEqual(read('retracted', 'lib.rs', 'target', '--history', history).decisions, []);
+  assert.deepEqual(read('adopt','--history', history, flag('adopt-history')), { moved: 0, projectRevision: 1 });
 
   const catalog = JSON.parse(await readFile(new URL('../../../tests/fixtures/packaged_host_events/codex.json', import.meta.url), 'utf8'));
   const stop = catalog.events.find(event => event.identity === 'stop' && event.support === 'native').request;
