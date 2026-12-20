@@ -10,11 +10,11 @@ use thiserror::Error;
 use tracedecay_domain::blank_json_comments;
 use url::Url;
 
+use super::ParseLimits;
 use super::detect::{
     SanitizationFindingV1, is_semantically_sensitive_key, redact_sensitive_values,
 };
 use super::detector_kernel::NormalizedSensitiveKey;
-use tracedecay_capture::ParseLimits;
 
 mod code_shape;
 
