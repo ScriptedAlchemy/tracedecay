@@ -3,7 +3,6 @@ import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { batch, dispose, group } from './models.ts';
-import { renderWorld } from './worldGraphics.ts';
 import { footShadow, lamplight } from './streetDetails.ts';
 import { addresses, coastalRoute, coastalCamera, districtOverlook, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
@@ -115,7 +114,7 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
 
 // Only public geometry and the anonymous player survive an in-page scope change.
 // No project labels, readers, callbacks or survey data belong to this layer.
-function publicCoast(seed: number, singlePass: boolean, wake: () => void) {
+function publicCoast(seed: number, software: boolean, wake: () => void) {
   const paint = coastalPaint(seed, wake);
   const { sky, paving } = paint;
   const scene = new T.Scene();
@@ -123,7 +122,7 @@ function publicCoast(seed: number, singlePass: boolean, wake: () => void) {
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
   light.target.position.set(2, 0, -7);
   light.position.set(15, 11, 2);
-  light.castShadow = !singlePass;
+  light.castShadow = !software;
   light.shadow.mapSize.set(2048, 2048);
   light.shadow.bias = -0.00019;
   light.shadow.normalBias = 0.008;
@@ -133,10 +132,10 @@ function publicCoast(seed: number, singlePass: boolean, wake: () => void) {
   const haze = new T.Fog(0xd1dfef, 19, 67);
   scene.fog = haze;
   scene.background = sky;
-  const water = canal(!singlePass);
+  const water = canal(!software);
   scene.add(water);
   const { flow, town } = landscape(scene, seed, paving);
-  const details = singlePass ? staticDetails(town) : undefined;
+  const details = software ? staticDetails(town) : undefined;
   const player = springTraveller(group(scene));
   player.actor.traverse(part => (part.castShadow = false));
   footShadow(player.actor, 1);
@@ -161,15 +160,17 @@ export function coastalScene(
   surface: ReturnType<ReturnType<typeof mountWorld>['streets']>,
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
 ) {
-  const { renderer, seed, kit, singlePass, map } = surface;
-  const coast = surface.coast ?? publicCoast(seed, singlePass, surface.wake);
+  const { renderer, seed, kit, software, map } = surface;
+  const coast = surface.coast ?? publicCoast(seed, software, surface.wake);
   if (!coast.painted) surface.waitForPaint(() => coast.painted);
   const { scene, camera, light, haze, water, paving, flow } = coast;
+  const presentedCamera = software ? camera.clone() : camera;
+  const stagedCamera = software ? camera.clone() : camera;
   surface.prepare(scene, camera);
   const town = group(scene);
   let frontage = group(town);
   let shop = district(frontage, front, seed);
-  let details = singlePass ? staticDetails(frontage) : undefined;
+  let details = software ? staticDetails(frontage) : undefined;
   const residents = group(town);
   map.attach(residents, scene);
   let outdoors: { at: T.Vector3; path: string; retreat: number } | undefined;
@@ -287,7 +288,7 @@ export function coastalScene(
         front = next;
         frontage = group(town);
         shop = district(frontage, front, seed);
-        details = singlePass ? staticDetails(frontage) : undefined;
+        details = software ? staticDetails(frontage) : undefined;
         actors.moveKeepers(shop);
         dispose(previous);
       }
@@ -351,7 +352,7 @@ export function coastalScene(
     },
     pickDefinition(clientX: number, clientY: number) {
       if (!interior || drawn !== interior.view || !('file' in interior.view)) return;
-      const ray = pointerRay(clientX, clientY, camera);
+      const ray = pointerRay(clientX, clientY, presentedCamera);
       if (!ray) return;
       for (const { object } of ray.intersectObject(interior.group)) {
         for (let node: T.Object3D | null = object; node && node !== interior.group; node = node.parent) {
@@ -363,7 +364,7 @@ export function coastalScene(
     },
     pickCivic(clientX: number, clientY: number): string | undefined {
       if (!interior || drawn !== interior.view || !('civic' in interior.view)) return;
-      const ray = pointerRay(clientX, clientY, camera);
+      const ray = pointerRay(clientX, clientY, presentedCamera);
       if (!ray) return;
       for (const { object } of ray.intersectObject(interior.group)) {
         for (let node: T.Object3D | null = object; node && node !== interior.group; node = node.parent) {
@@ -374,7 +375,7 @@ export function coastalScene(
     pickStation(x: number, y: number) {
       // Do not interpret a click on a previous frame against newly loaded benches.
       if (!interior || drawn !== interior.view || !('definition' in interior.view)) return;
-      const ray = pointerRay(x, y, camera);
+      const ray = pointerRay(x, y, presentedCamera);
       if (!ray) return;
       // The avatar and the Blender shell live outside the generated overlay.
       return pickWorkshop(interior.group, ray, buildings.stage, player.actor);
@@ -474,6 +475,10 @@ export function coastalScene(
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
       coast.origin = roadPosition(pose, 'site' in road ? road.site : undefined);
+      if (software) {
+        surface.clearSoftwareFrame();
+        return true;
+      }
       // An untouched or already cleared canvas has no scoped pixels. A
       // departure during startup must not force a synchronous first draw.
       if (surface.neutralFrame) return true;
@@ -532,28 +537,32 @@ export function coastalScene(
         coast.details?.(frustum, camera, canvas.height);
         details(frustum, camera, canvas.height);
       }
-      renderWorld(renderer, scene, camera);
-      drawn = interior?.view;
-      // Publish identity only after submission, never on selection or fetch.
-      const mounted = gate && (civicBuilding(gate) ? scene.getObjectByName('landmark-' + gate)?.parent : streets.building(gate));
-      if (gate && mounted) {
-        canvas.dataset.gate = gate;
-        canvas.dataset.building = mounted.uuid;
-      } else {
-        delete canvas.dataset.gate;
-        delete canvas.dataset.building;
-      }
+      const room = interior?.view;
+      const address = gate;
+      const mounted = address && (civicBuilding(address) ? scene.getObjectByName('landmark-' + address)?.parent : streets.building(address));
       const operator = outdoors && !interior ? map.operator?.state : undefined;
-      if (operator) canvas.dataset.operator = operator;
-      else delete canvas.dataset.operator;
-      // Decoding the model can precede the first draw by several frames.
-      const view = interior ? ('file' in interior.view ? 'file' : 'civic' in interior.view ? 'civic' : 'function') : 'street';
-      if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
-      actors.labels(canvas, camera, !!interior);
+      surface.submit(scene, camera, () => {
+        if (software) presentedCamera.copy(stagedCamera);
+        drawn = room;
+        if (address && mounted) {
+          canvas.dataset.gate = address;
+          canvas.dataset.building = mounted.uuid;
+        } else {
+          delete canvas.dataset.gate;
+          delete canvas.dataset.building;
+        }
+        if (operator) canvas.dataset.operator = operator;
+        else delete canvas.dataset.operator;
+        const view = room ? ('file' in room ? 'file' : 'civic' in room ? 'civic' : 'function') : 'street';
+        if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
+        actors.labels(canvas, presentedCamera, !!room);
+      });
+      if (software) stagedCamera.copy(camera);
       waiting?.();
       return port.sailing || travelling || !!inspection;
     },
     close(keepCoast = false) {
+      if (software) surface.clearSoftwareFrame();
       waiting = undefined;
       reduced.removeEventListener('change', wake);
       delete renderer.domElement.dataset.scene;

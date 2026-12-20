@@ -37,25 +37,24 @@ export function mountWorld(
   renderer.toneMappingExposure = 1.12;
   let graphics = drawResources(renderer);
   const { gl } = graphics;
-  // On software WebGL, the shadow and reflection passes can block input for
-  // seconds. Keep the same geometry and camera, and draw the town once.
   function softwareRenderer() {
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     return !!info && /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(
       gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
     );
   }
-  const singlePass = transfer ? !renderer.shadowMap.enabled : softwareRenderer();
-  renderer.shadowMap.enabled = !singlePass;
+  const software = transfer ? !renderer.shadowMap.enabled : softwareRenderer();
+  renderer.shadowMap.enabled = !software;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const kit = transfer?.kit ?? streetKit();
-  let w = 0, h = 0, last = 0, yieldUntil = 0;
+  let w = 0, h = 0, ratio = 1, last = 0, yieldUntil = 0;
   let frame: number | undefined;
-  let visible = false, closed = false, changed = true, lost = false, suspended = false;
+  let visible = false, closed = false, changed = true, lost = false, suspended = false, displayed = false;
   const overviewInterval = 1000 / 14;
   const map = coastalMap(canvas, show, select, visitWork, walk, wake);
   function wake() {
+    if (closed) return;
     changed = true;
     schedule();
   }
@@ -71,13 +70,14 @@ export function mountWorld(
     // On software renderers a draw can occupy several seconds. Reserve a
     // quarter of that time for input, bounded so the view still advances.
     // The frame timestamp predates layout and asset work in this same paint.
-    yieldUntil = singlePass
+    yieldUntil = software
       ? performance.now() + T.MathUtils.clamp(elapsedMs / 4, overviewInterval, 600)
       : now + overviewInterval;
   }
   function suspend() {
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
+    graphics.discardStaged();
     suspended = true;
     yieldUntil = 0;
   }
@@ -87,10 +87,9 @@ export function mountWorld(
   }
   function draw(now: number) {
     frame = undefined;
-    // React detaches the canvas before passive cleanup. A queued overview
-    // frame must not overwrite the cleared crossing with the old roster.
-    if (neutral && !canvas.isConnected) return;
-    if (!visible || doc.hidden || closed || lost || !w || !h) return;
+    if (closed) return;
+    if ((neutral || software) && !canvas.isConnected) return suspend();
+    if (!visible || doc.hidden || lost || !w || !h || (software && gl.isContextLost())) return suspend();
     const elapsedMs = now - last;
     if (graphics.framePending) {
       if (!graphics.frameComplete()) {
@@ -101,8 +100,17 @@ export function mountWorld(
       // Keep the controls responsive while walking as well as on the map.
       // Time parked offscreen is not GPU work.
       if (!suspended && last && elapsedMs > 2 * overviewInterval) yieldForInput(now, elapsedMs);
+      if (graphics.present()) {
+        neutral = false;
+        displayed = true;
+        canvas.style.removeProperty('visibility');
+        if (changed) schedule();
+        return;
+      }
     }
     if (!streetView || !changed) return;
+    if (software) resizeBuffer();
+    if (software && (!canvas.width || !canvas.height)) return;
     if (warmup) {
       if (--warmup === 0) prepare?.();
       // Before submission the frame timestamp measures page age, not work.
@@ -115,13 +123,30 @@ export function mountWorld(
     // Reserve the control paints while the textures are being prepared.
     if (paintReady && !paintReady()) return;
     paintReady = undefined;
-    neutral = false;
+    if (!software) {
+      neutral = false;
+      displayed = true;
+    }
     suspended = false;
     last = now;
     changed = false;
     streetView();
     // Check completion promptly so time spent idle isn't counted as GPU work.
-    if (graphics.trackSubmission()) schedule();
+    if (graphics.trackSubmission(software)) schedule();
+  }
+  function bufferChanged() {
+    return canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
+      renderer.getPixelRatio() !== ratio;
+  }
+  function hideFrame() {
+    canvas.style.visibility = 'hidden';
+    displayed = false;
+    clearFrameIdentity();
+  }
+  function resizeBuffer() {
+    if (!bufferChanged()) return;
+    if (software) hideFrame();
+    renderer.setDrawingBufferSize(w, h, ratio);
   }
   const resize = new ResizeObserver(() => {
     if (closed) return;
@@ -129,14 +154,13 @@ export function mountWorld(
     w = canvas.clientWidth;
     h = canvas.clientHeight;
     if (!w || !h) return suspend();
-    const ratio = singlePass
+    ratio = software
       ? Math.min(window.devicePixelRatio, 1, 720 / Math.max(w, h))
       : Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h));
     // Even assigning the same canvas dimensions discards the last WebGL frame.
-    if (canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
-        renderer.getPixelRatio() !== ratio) {
-      renderer.setDrawingBufferSize(w, h, ratio);
-    } else if (w === previousWidth && h === previousHeight) return;
+    if (w === previousWidth && h === previousHeight && !bufferChanged()) return;
+    if (software) graphics.discardStaged();
+    else resizeBuffer();
     wake();
   });
   resize.observe(canvas);
@@ -147,14 +171,18 @@ export function mountWorld(
     wake();
   });
   visibility.observe(canvas);
-  function contextLost() {
-    lost = true;
-    suspend();
-    graphics.contextLost();
+  function clearFrameIdentity() {
     delete canvas.dataset.scene;
     delete canvas.dataset.gate;
     delete canvas.dataset.building;
     delete canvas.dataset.operator;
+  }
+  function contextLost() {
+    lost = true;
+    displayed = false;
+    suspend();
+    graphics.contextLost();
+    clearFrameIdentity();
   }
   function contextRestored() {
     lost = false;
@@ -167,6 +195,13 @@ export function mountWorld(
   canvas.addEventListener('webglcontextlost', contextLost);
   canvas.addEventListener('webglcontextrestored', contextRestored);
   doc.addEventListener('visibilitychange', wake);
+  function clearSoftwareFrame() {
+    graphics.discardStaged();
+    if (!software || !displayed || lost || gl.isContextLost()) return;
+    hideFrame();
+    renderer.clear();
+    graphics.trackSubmission(true);
+  }
   return {
     update: map.update,
     presence: map.presence,
@@ -178,29 +213,41 @@ export function mountWorld(
     get departure() { return departure; },
     // One render loop owns every camera position, including the trip between views.
     streets(redraw: () => void) {
+      graphics.discardStaged();
       departure = undefined;
       const resume = coast;
       coast = undefined;
       streetView = redraw;
       warmup = initialPaints;
-      renderer.shadowMap.enabled = !singlePass;
+      renderer.shadowMap.enabled = !software;
       wake();
       return {
-        renderer, seed, wake, kit, singlePass, map, coast: resume,
+        renderer, seed, wake, kit, software, map, coast: resume,
         prepare(scene: T.Scene, camera: T.Camera) {
-          prepare = () => graphics.prepare(scene, camera);
+          if (!software) prepare = () => graphics.prepare(scene, camera);
         },
-        get neutralFrame() { return neutral || !last || lost; },
+        submit(scene: T.Scene, camera: T.Camera, presented: () => void) {
+          if (software) {
+            const firstFrame = graphics.stage(scene, camera, presented);
+            if (firstFrame) changed = true;
+          } else {
+            graphics.draw(scene, camera);
+            presented();
+          }
+        },
+        clearSoftwareFrame,
+        get neutralFrame() { return neutral || !displayed || lost; },
         waitForPaint(ready: () => boolean) { paintReady = ready; },
         release(outdoors = false, retained?: PublicCoast) {
           coast = retained;
-          if (outdoors && !neutral && last && !lost) graphics.trackSubmission();
+          clearSoftwareFrame();
+          if (!software && outdoors && !neutral && last && !lost) graphics.trackSubmission();
           neutral = outdoors;
           streetView = undefined;
           prepare = undefined;
           paintReady = undefined;
           warmup = 0;
-          renderer.shadowMap.enabled = !singlePass;
+          renderer.shadowMap.enabled = !software;
           renderer.shadowMap.needsUpdate = true;
           suspend();
         },
@@ -209,6 +256,7 @@ export function mountWorld(
     close() {
       if (closed) return;
       closed = true;
+      clearSoftwareFrame();
       suspend();
       resize.disconnect();
       visibility.disconnect();
