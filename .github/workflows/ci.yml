@@ -704,6 +704,63 @@ jobs:
       - name: Require the generator feature policy test in Repository gates
         run: test "${{ needs.gates.result }}" = "success"
 
+  debug-cli:
+    name: Build debug CLI
+    needs: change-scope
+    if: >-
+      ${{ needs.change-scope.outputs.bazel != 'false'
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          release-download-token: ${{ github.token }}
+          cache-key: ci-linux-debug
+          remote-download-outputs: toplevel
+          tailscale-client-id: >-
+            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
+                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
+                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+      - uses: ./.github/actions/build-standalone
+        id: standalone
+        with:
+          platform: x86_64-linux
+          profile: fastbuild
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-tracedecay-cli
+          path: ${{ steps.standalone.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
+
+  host-stock-integration:
+    name: Claude Code + OpenCode integration (stock)
+    needs: debug-cli
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: debug-tracedecay-cli
+          path: ${{ runner.temp }}
+      - name: Connect both stock MCP clients to the installed CLI
+        run: bash scripts/test-stock-hosts.sh "$RUNNER_TEMP/tracedecay-standalone.tgz"
+
   # Preserve the required check name and qualify release packaging on the
   # same changes that previously exercised the shipped binary.
   shipped-cli:

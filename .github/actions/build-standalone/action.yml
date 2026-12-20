@@ -5,6 +5,9 @@ inputs:
   platform:
     description: Release platform from the target matrix.
     required: true
+  profile:
+    description: Native addon build profile (dist for releases, fastbuild for host tests).
+    default: dist
 
 outputs:
   path:
@@ -23,10 +26,17 @@ runs:
     - name: Build and pack the standalone CLI
       id: pack
       shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
-        bazel build --config=dist --config=ci //crates/tracedecay-engine-node:addon
-        addon="$(bazel info --config=dist --config=ci bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node"
+        case "$PROFILE" in
+          dist) flags=(--config=dist --config=ci) ;;
+          fastbuild) flags=(--config=ci) ;;
+          *) echo "Unknown standalone build profile: $PROFILE" >&2; exit 1 ;;
+        esac
+        bazel build "${flags[@]}" //crates/tracedecay-engine-node:addon
+        addon="$(bazel info "${flags[@]}" bazel-bin)/crates/tracedecay-engine-node/tracedecay_engine_node.node"
         output="$RUNNER_TEMP/tracedecay-standalone"
         if [[ "$RUNNER_OS" == Windows ]]; then
           addon=$(cygpath -am "$addon")
