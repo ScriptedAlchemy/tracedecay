@@ -85,10 +85,8 @@ real_linker=${TRACEDECAY_MACOS_LD:-cc}
 "$real_linker" "$@"
 
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-TRACEDECAY_INSTALL_LIBRARY=1
-# shellcheck source=../install.sh
-source "$root/install.sh"
-unset TRACEDECAY_INSTALL_LIBRARY
+# shellcheck source=macos-adhoc-identity.sh
+source "$root/scripts/macos-adhoc-identity.sh"
 
 outputs=$(mktemp)
 trap 'rm -f "$outputs"' EXIT

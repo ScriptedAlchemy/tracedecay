@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Behavior of the stable macOS ad-hoc identity: the install helper, the manual
+# Behavior of the stable macOS ad-hoc identity: the shared helper, the manual
 # signer, the link wrapper, and the post-rustc wrapper. Runs on Linux with a
 # mocked codesign. Release strip is a stub that re-signs with the filename.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INSTALLER="$ROOT/install.sh"
+IDENTITY="$ROOT/scripts/macos-adhoc-identity.sh"
 LINKER="$ROOT/scripts/macos-sign-linker.sh"
 SIGNER="$ROOT/scripts/macos-stable-codesign.sh"
 RUSTC_WRAPPER="$ROOT/scripts/macos-rustc-wrapper.sh"
 
-bash -n "$INSTALLER"
+bash -n "$IDENTITY"
 bash -n "$LINKER"
 bash -n "$SIGNER"
 bash -n "$RUSTC_WRAPPER"
