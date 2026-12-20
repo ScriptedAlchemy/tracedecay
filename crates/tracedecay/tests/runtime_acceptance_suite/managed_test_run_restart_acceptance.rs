@@ -63,14 +63,11 @@ fn write_codex_session(home: &Path, project: &Path) {
     .expect("isolated Codex rollout");
 }
 
-/// The daemon runs `cargo test` for the fixture: it needs the toolchain the
-/// suite itself was built with, ahead of the hermetic system directories, and
-/// none of the suite's own target directory or the shared cargo home's
-/// compiler wrapper (an empty `RUSTC_WRAPPER` overrides a configured one).
 fn spawn_daemon(environment: &common::IsolatedHome) -> common::DaemonProcess {
     common::spawn_tracedecay_daemon_with(environment.home(), |command| {
         environment.apply_toolchain_env(command);
         command
+            // An empty RUSTC_WRAPPER overrides Cargo's configured wrapper.
             .env("RUSTC_WRAPPER", "")
             .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
             .env_remove("CARGO_TARGET_DIR")
