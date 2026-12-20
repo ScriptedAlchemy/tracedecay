@@ -6,6 +6,7 @@
   ],
   "fixture": "main",
   "status": "baseline",
+  "surface": "standalone",
   "prompt": "Rename the warehouse availability check to has_sufficient_stock and update its callers. Keep the existing stock boundary behavior unchanged.",
   "outcome": {
     "kind": "effect",

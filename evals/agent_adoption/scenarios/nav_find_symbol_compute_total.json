@@ -8,17 +8,14 @@
   ],
   "fixture": "main",
   "status": "active",
+  "surface": "standalone",
   "prompt": "I need to find the function that computes an order's total price. What's it called and where does it live?",
   "expected_tools": {
     "required_first": [
-      "tracedecay_context",
-      "tracedecay_search",
-      "tracedecay_code_source",
-      "tracedecay_source_outline",
-      "tracedecay_grep"
+      "tracedecay_project_code",
+      "tracedecay_code_source"
     ],
     "acceptable": [
-      "tracedecay_similar",
       "Read"
     ],
     "forbidden_first": [
@@ -51,6 +48,5 @@
       ]
     }
   },
-  "max_tool_calls": 4,
-  "notes": "find-symbol-by-name; expects tracedecay_search as the natural opener."
+  "max_tool_calls": 4
 }
