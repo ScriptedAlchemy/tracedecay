@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { decodeHistoryBody, historyArchive, pageReceipt, remainingReceipt } from './historyArchive.ts';
+import { handleCaptureRequest } from './historyCapture.ts';
 import { erasureTable, historySql as sql, importTable, scopeWasErased, signalInvalidation } from './historyFile.ts';
 import { ConversationError, conversationDigest, conversationSession, hash } from './lcm/standaloneConversation.ts';
 
@@ -118,6 +119,9 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
   }
   if (counts.tombstoned) yield* signalInvalidation(db, scope, 'redact');
   if (archive.scopeErased && !erased) {
+    // Applying an erasure withdraws capture consent exactly as a local erase
+    // does, before later pages tombstone the rows this page leaves live.
+    yield* handleCaptureRequest(db, scope, { provider: input.provider, sessionId: input.sessionId, operation: 'capture-revoke' });
     yield* markScopeErased(db, scope);
     yield* signalInvalidation(db, scope, 'erase');
   }
