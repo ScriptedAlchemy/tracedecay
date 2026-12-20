@@ -11,7 +11,7 @@ single_version_override(
     patch_strip = 1,
 )
 bazel_dep(name = "rules_python", version = "2.5.2")
-bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "rules_rust", version = "0.76.0")
 # Rustc adds every dependency search directory to PATH on Windows; large
 # graphs exceed its environment limit (rust-lang/rust#110889). Native
 # shared symlinks preserve artifact identities with one search directory.
@@ -25,9 +25,9 @@ single_version_override(
         "//scripts:bazel/patches/rules-rust-windows-file-url-path-deps.patch",
         # Genrule tools must include Rustfmt's compiler runtime libraries.
         "//scripts:bazel/patches/rules-rust-rustfmt-runtime-inputs.patch",
-        # No-link lint actions can use Rust metadata for executable targets.
+        # Keep linker inputs out of Clippy metadata actions on executables.
         "//scripts:bazel/patches/rules-rust-clippy-metadata-inputs.patch",
-        # Forward strip maps and execution flags to their target toolchains.
+        # Expand strip settings per triple and keep native fixture compilers self-contained.
         "//scripts:bazel/patches/rules-rust-toolchain-settings.patch",
         # Keep Windows link and metadata outputs isolated between actions.
         "//scripts:bazel/patches/rules-rust-windows-action-outputs.patch",
@@ -88,13 +88,8 @@ rust.toolchain(
     },
     versions = [RUST_VERSION],
     rustfmt_version = RUST_VERSION,
-    rust_analyzer_version = RUST_VERSION,
 )
-use_repo(
-    rust,
-    "rust_toolchains",
-    rust_analyzer_tools = "rust_analyzer_" + RUST_VERSION + "_tools",
-)
+use_repo(rust, "rust_toolchains")
 register_toolchains("@rust_toolchains//:all")
 
 host = use_extension("@rules_rust//rust:extensions.bzl", "rust_host_tools")

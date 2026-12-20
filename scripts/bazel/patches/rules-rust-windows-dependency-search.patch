@@ -10,7 +10,7 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
      linker_script = getattr(file, "linker_script", None)
  
 @@ -764,7 +765,30 @@
-     if _depend_on_metadata(crate_info, force_depend_on_objects):
+     if _depend_on_metadata(crate_info, depend_on_metadata):
          transitive_crate_outputs = dep_info.transitive_metadata_outputs
  
 -    nolinkstamp_compile_direct_inputs = []
@@ -71,7 +71,7 @@ diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
          rust_flags (list or Args): Additional flags to pass to rustc. Accepts
              either a plain `list[str | (str, File)]` (folded into the main
 @@ -1397,7 +1423,7 @@
-     use_metadata = _depend_on_metadata(crate_info, force_depend_on_objects)
+     use_metadata = _depend_on_metadata(crate_info, depend_on_metadata)
  
      # These always need to be added, even if not linking this crate.
 -    add_crate_link_flags(rustc_flags, dep_info, force_all_deps_direct, use_metadata)
@@ -136,8 +136,8 @@ diff --git a/rust/private/clippy.bzl b/rust/private/clippy.bzl
 --- a/rust/private/clippy.bzl
 +++ b/rust/private/clippy.bzl
 @@ -148,7 +148,7 @@
-                      ctx.rule.attr.lint_config[LintsInfo].clippy_lint_files + \
-                      ctx.rule.attr.lint_config[LintsInfo].rustc_lint_files
+                      ctx.rule.attr.lint_config[LintsInfo].rustc_lint_files + \
+                      ctx.rule.attr.lint_config[LintsInfo].clippy_lint_files
  
 -    compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs = collect_inputs(
 +    compile_inputs, out_dir, build_env_files, build_flags_files, linkstamp_outs, ambiguous_libs, dependency_search_artifacts = collect_inputs(

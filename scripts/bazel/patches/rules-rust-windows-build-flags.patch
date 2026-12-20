@@ -1,32 +1,172 @@
 diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
 --- a/rust/private/rustc.bzl
 +++ b/rust/private/rustc.bzl
-@@ -1108,10 +1108,11 @@
+@@ -1447,6 +1447,10 @@
+
+     # Wrapper args first
+     process_wrapper_flags = ctx.actions.args()
++    # The legacy doctest launcher only relocates the compiler's params file.
++    if toolchain.exec_triple.system == "windows" and tool_file != None:
++        process_wrapper_flags.set_param_file_format("multiline")
++        process_wrapper_flags.use_param_file("@%s", use_always = True)
+
      for build_env_file in build_env_files:
          process_wrapper_flags.add("--env-file", build_env_file)
+diff --git a/util/process_wrapper/options.rs b/util/process_wrapper/options.rs
+--- a/util/process_wrapper/options.rs
++++ b/util/process_wrapper/options.rs
+@@ -59,6 +59,11 @@
+ }
 
--    process_wrapper_flags.add_all(build_flags_files, before_each = "--arg-file")
-+    if toolchain.exec_triple.system != "windows":
-+        process_wrapper_flags.add_all(build_flags_files, before_each = "--arg-file")
-     if bin_link_flags:
-         process_wrapper_flags.add("--bin-arg-file", bin_link_flags)
-         process_wrapper_flags.add("--cargo-bin-name", getattr(attr, "cargo_bin_name", "") or ctx.label.name)
+ pub(crate) fn options() -> Result<Options, OptionError> {
++    options_from_args(env::args().collect())
++}
++
++fn options_from_args(mut argv: Vec<String>) -> Result<Options, OptionError> {
++    let wrapper_params = expand_wrapper_params(&mut argv)?;
+     // Process argument list until -- is encountered.
+     // Everything after is sent to the child process.
+     let mut subst_mapping_raw = None;
+@@ -160,7 +165,7 @@
+     );
 
-     all_allowed_unstable_features = []
-     if getattr(ctx.attr, "unstable_rust_features_config", None):
-@@ -1591,6 +1592,15 @@
-     all_args = [process_wrapper_flags, rustc_path, rustc_flags]
-     if rust_flags_args != None:
-         all_args.append(rust_flags_args)
-+    if toolchain.exec_triple.system == "windows":
-+        # Build-script flags follow authored flags, just as --arg-file does.
-+        # The wrapper expands nested response files before starting rustc;
-+        # keeping their paths in one response file also bounds its own argv.
-+        build_flags = ctx.actions.args()
-+        build_flags.set_param_file_format("multiline")
-+        build_flags.use_param_file("@%s", use_always = True)
-+        build_flags.add_all(build_flags_files, format_each = "@%s")
-+        all_args.append(build_flags)
- 
-     # Path mapping must be disabled whenever any input string carries a
-     # `$(location ...)` / `$(execpath ...)` macro: location expansion
+     let mut child_args = match flags
+-        .parse(env::args().collect())
++        .parse(argv)
+         .map_err(OptionError::FlagError)?
+     {
+         ParseOutcome::Help(help) => {
+@@ -326,15 +331,31 @@
+         require_explicit_unstable_features.is_some_and(|s| s == "true");
+
+     // Append all the arguments fetched from files to those provided via command line.
++    let build_flags_start = child_args.len();
+     child_args.append(&mut file_arguments);
+-    let child_args = prepare_args(
++    let mut child_args = prepare_args(
+         child_args,
+         &subst_mappings,
+         require_explicit_unstable_features,
+         None,
+         None,
+     )?;
+     reject_ambiguous_tokens(&ambiguous_keys, child_args.iter().chain(vars.values()))?;
++    if let Some(path) = wrapper_params {
++        let flags = child_args.split_off(build_flags_start);
++        let inline = |arg: &String| arg.starts_with('@') || arg.contains(['\n', '\r']);
++        for (index, group) in flags.chunk_by(|a, b| inline(a) == inline(b)).enumerate() {
++            if inline(&group[0]) {
++                child_args.extend_from_slice(group);
++            } else {
++                let file = format!("{path}.{index}.flags");
++                std::fs::write(&file, group.join("\n") + "\n").map_err(|err| {
++                    OptionError::Generic(format!("failed to write build flags '{file}': {err}"))
++                })?;
++                child_args.push(format!("@{file}"));
++            }
++        }
++    }
+     // Split the executable path from the rest of the arguments.
+     let (exec_path, args) = child_args.split_first().ok_or_else(|| {
+         OptionError::Generic(
+@@ -354,6 +375,21 @@
+         rustc_quit_on_rmeta,
+         rustc_output_format,
+     })
++}
++
++fn expand_wrapper_params(argv: &mut Vec<String>) -> Result<Option<String>, OptionError> {
++    let Some(path) = argv.get(1).and_then(|arg| arg.strip_prefix('@')) else {
++        return Ok(None);
++    };
++    let path = path.to_owned();
++    let content = std::fs::read_to_string(&path).map_err(|err| {
++        OptionError::Generic(format!(
++            "failed to read process wrapper response file '{path}': {err}"
++        ))
++    })?;
++    // Bazel's multiline format writes arguments verbatim, including trailing backslashes.
++    drop(argv.splice(1..2, content.lines().map(str::to_owned)));
++    Ok(Some(path))
+ }
+
+ /// Keys of `--subst` entries that were given more than one distinct value.
+@@ -610,6 +646,78 @@
+ #[cfg(test)]
+ mod test {
+     use super::*;
++
++    #[test]
++    fn wrapper_response_file_keeps_scoped_build_flags_off_child_argv() {
++        let test_dir = std::path::PathBuf::from(env::var_os("TEST_TMPDIR").unwrap());
++        let wrapper_params = test_dir.join("wrapper flags.params");
++        let compiler_params = test_dir.join("compiler flags.params");
++        let build_flags = test_dir.join("build script.flags");
++        let touch = r"C:\with spaces\trailing\";
++        let out_dir = r"bazel-out\cfg\bin\path with spaces";
++        std::fs::write(&compiler_params, "--cfg=authored\n").unwrap();
++        let link_flag = r"-Lnative=${out_dir}\lib";
++        std::fs::write(&build_flags, format!("{link_flag}\n").repeat(1024)).unwrap();
++        std::fs::write(
++            &wrapper_params,
++            format!(
++                "--touch-file\n{touch}\n--arg-file\n{flags}\n\
++                 --arg-file-out-dir\n{flags}\n{out_dir}\n",
++                flags = build_flags.display(),
++            ),
++        )
++        .unwrap();
++
++        let argv = vec![
++            "process_wrapper".to_owned(),
++            format!("@{}", wrapper_params.display()),
++            "--".to_owned(),
++            r"C:\with spaces\rustc.exe".to_owned(),
++            "--cfg=before_files".to_owned(),
++            format!("@{}", compiler_params.display()),
++        ];
++        let options = options_from_args(argv.clone()).unwrap();
++        assert_eq!(options.executable, r"C:\with spaces\rustc.exe");
++        assert_eq!(options.touch_file.as_deref(), Some(touch));
++        assert_eq!(options.child_arguments.len(), 3);
++        assert_eq!(options.child_arguments[0], "--cfg=before_files");
++        let read_params = |index: usize| {
++            let path = options.child_arguments[index].strip_prefix('@').unwrap();
++            std::fs::read_to_string(path).unwrap()
++        };
++        assert_eq!(read_params(1), "--cfg=authored\n");
++        assert_eq!(
++            read_params(2),
++            format!("-Lnative={out_dir}\\lib\n").repeat(1024),
++        );
++
++        let nested = test_dir.join("nested flags.params");
++        std::fs::write(&nested, "--cfg=from_nested\n").unwrap();
++        std::fs::write(
++            &build_flags,
++            format!("--cfg=first\n@{}\n--cfg=last\n", nested.display()),
++        )
++        .unwrap();
++        let options = options_from_args(argv.clone()).unwrap();
++        let mut flags = String::new();
++        for file in &options.child_arguments[2..] {
++            flags.push_str(&std::fs::read_to_string(file.strip_prefix('@').unwrap()).unwrap());
++        }
++        assert_eq!(flags, "--cfg=first\n--cfg=from_nested\n--cfg=last\n");
++
++        std::fs::write(&build_flags, "").unwrap();
++        let options = options_from_args(argv.clone()).unwrap();
++        assert_eq!(options.child_arguments.len(), 2);
++        std::fs::write(&wrapper_params, "").unwrap();
++        let options = options_from_args(argv.clone()).unwrap();
++        assert_eq!(options.child_arguments.len(), 2);
++        assert!(options.touch_file.is_none());
++        std::fs::remove_file(&wrapper_params).unwrap();
++        assert!(matches!(
++            options_from_args(argv),
++            Err(OptionError::Generic(_))
++        ));
++    }
+
+     #[test]
+     fn argument_file_output_directories_are_scoped_to_the_producer() {
