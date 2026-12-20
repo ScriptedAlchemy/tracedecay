@@ -8,12 +8,13 @@ import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
+import * as Scope from 'effect/Scope';
 
 import { createReader } from './engine.mjs';
 import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
-import { checkoutIdentity } from './src/core/standaloneIdentity.ts';
+import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
@@ -87,7 +88,14 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   // this path or reached through an alias never shares a prior scope.
   const { root: workspaceRoot, checkoutId } = yield* checkoutIdentity(options?.root);
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: options?.readSource ?? readFileBytes });
-  const query = yield* acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon), unavailable);
+  // History and source ranges need checkout identity even when the native engine is absent.
+  const owner = yield* Effect.scope;
+  const reader = yield* Effect.cached(Scope.provide(
+    acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon), unavailable)
+      .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
+    owner,
+  ));
+  const query = input => Effect.flatMap(reader, execute => execute(input));
   // The reader searches only this checkout. Name it and the failed request so
   // the caller can rerun in the checkout that holds the path or symbol.
   const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
@@ -377,6 +385,7 @@ async function main() {
   const operation = selected[0] ?? operations.find(op => op.flag === null);
   const [root, path, symbol] = positionals;
   const { history, remember: note } = values;
+  if (history === '' || history === ':memory:') return usage('tracedecay ' + operation.usage);
   const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
   if (!/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget))
     return usage('--deadline-ms takes an integer from 1 to 600000');
@@ -421,7 +430,11 @@ async function main() {
         source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),
         survey: read('survey', 'survey'),
         fileImpact: input => withQueries('file-impact', queries =>
-          impact({ root, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
+          impact({ root, history, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
+        ...(history !== undefined && {
+          history: input => withQueries('history', queries =>
+            conversationHistory(history, input, Effect.succeed(queries.checkoutId))),
+        }),
       } });
       yield* serveMcpStdio(surface, stdio);
       return 0;

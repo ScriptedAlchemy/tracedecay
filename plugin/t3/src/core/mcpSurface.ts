@@ -13,6 +13,7 @@ import { CallToolResult, Tool as McpTool, ToolJson } from 'effect/ai/McpSchema';
 import * as McpServer from 'effect/ai/McpServer';
 import * as Tool from 'effect/ai/Tool';
 import * as Toolkit from 'effect/ai/Toolkit';
+import { conversationReadRequest } from '../lcm/standaloneConversation.ts';
 import { resolveCheckout } from './checkoutRoot.ts';
 import { SourceLookupQuery } from './codeSource.ts';
 import { deadlineState } from './deadline.ts';
@@ -34,8 +35,12 @@ const toolkit = Toolkit.make(
   }),
   Tool.make('tracedecay_file_impact', {
     description: 'Read a file’s symbols, direct callers and reaching tests, optionally for one symbol. ' +
-      'The server has no saved history. This is not node-depth impact. Use tracedecay_project_code with operation impact for that walk.',
+      'Includes decisions when history is enabled. This is not node-depth impact. Use tracedecay_project_code with operation impact for that walk.',
     parameters: ImpactQuery,
+  }),
+  Tool.make('tracedecay_history', {
+    description: 'Recall messages or summaries, expand a cited exchange at its current revision, or read a session handoff.',
+    parameters: conversationReadRequest,
   }),
   Tool.make('tracedecay_survey', {
     description: 'List, search or locate checkout paths and report changes in the selected Git checkout.',
@@ -64,6 +69,7 @@ type Queries = {
   projectCode: Query<typeof ProjectCodeQuery.Type>;
   fileImpact: Query<typeof ImpactQuery.Type>;
   survey: Query<typeof surveyInput.Type>;
+  history?: Query<typeof conversationReadRequest.Type>;
 };
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -152,13 +158,14 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
   );
 
   const handlers = new Map<string, (input: unknown) => Effect.Effect<CallToolResult>>([
-    [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, input => queries.source(input))],
-    [toolkit.tools.tracedecay_project_code.name, handler(ProjectCodeQuery, input => queries.projectCode(input), projectInputError)],
-    [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, input => queries.fileImpact(input))],
-    [toolkit.tools.tracedecay_survey.name, handler(surveyInput, input => queries.survey(input))],
+    [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, queries.source)],
+    [toolkit.tools.tracedecay_project_code.name, handler(ProjectCodeQuery, queries.projectCode, projectInputError)],
+    [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, queries.fileImpact)],
+    [toolkit.tools.tracedecay_survey.name, handler(surveyInput, queries.survey)],
   ]);
+  if (queries.history) handlers.set(toolkit.tools.tracedecay_history.name, handler(conversationReadRequest, queries.history));
   return {
-    tools,
+    tools: tools.filter(tool => handlers.has(tool.name)),
     call: (name: string, input: unknown) => handlers.get(name)?.(input) ??
       Effect.succeed(errorResult({ name, arguments: input }, 'unknown-tool')),
   };

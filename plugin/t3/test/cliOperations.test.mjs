@@ -27,7 +27,7 @@ test('the registry names every standalone operation once with its input', () => 
   assert.equal(byName.conversation.input, standaloneHistoryRequest);
   for (const name of ['adopt-history', 'mcp', 'lsp']) assert.equal(byName[name].input, null);
   assert.deepEqual(options.find(option => option.name === 'history').appliesTo,
-    ['file-impact', 'conversation', 'adopt-history', 'automation']);
+    ['file-impact', 'conversation', 'adopt-history', 'automation', 'mcp']);
   for (const operation of operations.filter(({ flag }) => flag !== null))
     assert.equal(operation.flag, `--${operation.name}`);
 

@@ -312,13 +312,16 @@ The old names have no aliases.
 ## MCP over standard input and output
 
 ```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--deadline-ms 120000]
+node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--history file] [--deadline-ms 120000]
 ```
 
-The server binds one checkout and offers four read-only tools named
+The server binds one checkout and offers four read-only tools by default,
 `tracedecay_code_source`, `tracedecay_project_code`, `tracedecay_file_impact` and
-`tracedecay_survey`. File impact has no saved decision history. The server
-never writes decisions. To check for saved edits since a graph query, call
+`tracedecay_survey`. With `--history`, file impact includes saved decisions and
+`tracedecay_history` offers `recall`, `expand` and `handoff` for a provider and
+session in that checkout. The operator selects the private file at startup.
+Clients cannot switch files or write history. Expansion requires a current
+revision. To check for saved edits since a graph query, call
 `tracedecay_project_code` with `{"operation":"freshness"}` in the same session.
 
 The server never replies to a JSON-RPC notification, including

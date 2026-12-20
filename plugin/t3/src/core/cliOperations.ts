@@ -83,9 +83,9 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
-    name: 'mcp', flag: '--mcp', usage: '<checkout> --mcp', input: null, inputFrom: 'none',
+    name: 'mcp', flag: '--mcp', usage: '<checkout> --mcp [--history <file>]', input: null, inputFrom: 'none',
     summary: 'Serve source, project-code, file-impact and survey as MCP tools for this checkout over standard ' +
-      'input and output. Notifications are never answered; each tool call has its own deadline.',
+      'input and output. Add --history for read-only conversations and saved decisions.',
     replaces: [],
   },
   {
@@ -115,7 +115,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'adopt-history', 'automation'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'adopt-history', 'automation', 'mcp'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
   },
