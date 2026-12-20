@@ -201,27 +201,26 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const graphPage = useMemo(() => Symbol(), [graphAddress, value, readGraph]);
   const [focus, setFocus] = useState<{ page: symbol; path: string }>();
   const focusedPath = focus?.page === graphPage ? focus.path : undefined;
+  const region = useRegionWalk(scope, projectTravel);
   const sample = useMemo(() => value && focusedPath
-    ? focusedGraphSample(value, offset, focusedPath) : entries, [value, focusedPath, offset, entries]);
+    ? focusedGraphSample(value, offset, focusedPath, region.table) : entries,
+    [value, focusedPath, offset, entries, region.table]);
   const { world: map, graph, graphPending, review } = useWorldMap(scope, graphAddress, value, sample, people, readGraph);
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => homeGates(people, journey && owner ? [owner, ...neighbors] : people, discriminators),
     [journey, owner, people, neighbors, discriminators]);
-  const homeSlots = housing.homes.reduce((n, home) => Math.max(n, home.slot + 1), 0);
-  const region = useRegionWalk(scope, projectTravel,
-    Math.ceil((projects?.length ?? 0) / surveySize) + Math.ceil(homeSlots / surveySize));
   const sites = useMemo(() => {
     const linked = new Map<string, number>();
     for (const route of map.routes) {
       for (const path of [route.from, route.to]) linked.set(path, (linked.get(path) ?? 0) + 1);
     }
-    return districtPlaces(projects ?? [], value, offset, housing.homes).map(site => {
+    return districtPlaces(projects ?? [], value, offset, housing.homes, region.table).map(site => {
       if (!site.entry) return site;
       const path = site.entry.path;
       const profile = map.profiles.get(path);
       return { ...site, ...(profile && { profile }), warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
     }).concat(region.sites);
-  }, [projects, value, offset, housing, review.plots, map.routes, map.profiles, region.sites]);
+  }, [projects, value, offset, housing, review.plots, map.routes, map.profiles, region.sites, region.table]);
   // File searches and following a thread are mutually exclusive. Leaving the
   // street for a camera overview keeps the current instruction and position.
   type Request = NonNullable<typeof outing> & {
@@ -816,13 +815,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       if (!tag.key.startsWith('gate:')) return null;
       const plot = stops.find(p => p.key === tag.key.slice(5));
       if (!plot) return null;
+      const label = sites.find(site => site.key === plot.key)?.project ? plot.label : plot.label.split('/').at(-1);
       return <button type="button" className="td-town-work td-town-gate" key={tag.key}
         style={{ left: tag.x, top: tag.y }} aria-label={'Walk to ' + plot.label} title={plot.label}
         onClick={() => {
           follow?.cancel();
           region.go(plot.key);
           resume();
-        }}>{plot.label.split('/').at(-1)}</button>;
+        }}>{label}</button>;
     })}
     <GuidedWalk overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}

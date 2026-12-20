@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import { districtPlaces, districtRoute, regionStreet } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, placeTable, regionStreet } from './coastalDistrict.ts';
 
 const project = { id: 'work', label: 'work', group: 'here' };
+const table = placeTable([{ id: 'home' }, project, { id: 'other' }]);
 
 it('keeps a folder, its children and their visiting copies distinct across arbitrary survey windows', () => {
   const files = ['index', ...Array.from({ length: 200 }, (_, i) => 'a/b/' + i),
@@ -19,11 +20,11 @@ it('keeps a folder, its children and their visiting copies distinct across arbit
     const { path, parcel } = entry;
     const owner = path.slice(0, path.lastIndexOf('/'));
     if (path.includes('/')) expect(Math.floor(parcel / 12)).toBeGreaterThan(Math.floor(plan.get(owner)! / 12));
-    const first = districtPlaces([], { ...census, entries: [entry] }, i)[0]!;
-    expect(districtPlaces([], { ...census, entries: [entry] }, 0)[0]).toEqual(first);
-    const abroad = (offset: number) => regionStreet(project, 'work', [entry], 2, 2, offset)[0]!;
+    const first = districtPlaces([], { ...census, entries: [entry] }, i, [], table)[0]!;
+    expect(districtPlaces([], { ...census, entries: [entry] }, 0, [], table)[0]).toEqual(first);
+    const abroad = (offset: number) => regionStreet(project, 'work', [entry], table, offset)[0]!;
     expect(abroad(i)).toEqual(abroad(entries.length - i));
-    for (const site of [first, abroad(i), regionStreet({ ...project, id: 'other' }, 'other', [entry], 3, 2, 0)[0]!]) {
+    for (const site of [first, abroad(i), regionStreet({ ...project, id: 'other' }, 'other', [entry], table, 0)[0]!]) {
       const position = [site.x, site.y, site.z].join(',');
       expect(present.has(position)).toBe(false);
       present.add(position);

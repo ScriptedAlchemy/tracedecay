@@ -134,7 +134,7 @@ function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
   const now = window.performance.now();
   act(() => {
     fireEvent.keyDown(walk, { key });
-    for (let step = 1; step < 300 && frames.size; step++) {
+    for (let step = 1; step < 3000 && frames.size; step++) {
       const pending = [...frames.values()];
       frames.clear();
   house.pick.mockReset();
@@ -183,7 +183,11 @@ it('keeps the surveyed street, sidestep, facing and look through the map and wal
   fireEvent.click(ui.getByRole('button', { name: 'Map overview' }));
   const right = JSON.stringify(['path', 'project', 'lib/right.ts']);
   act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:' + right, x: 200, y: 130 }] }));
-  fireEvent.click(screen.getByRole('button', { name: 'Walk to lib/right.ts' }));
+  const pin = screen.getByRole('button', { name: 'Walk to lib/right.ts' });
+  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:' + right, x: 145, y: 120 }] }));
+  expect(screen.getByRole('button', { name: 'Walk to lib/right.ts' })).toBe(pin);
+  expect(pin.style.left).toBe('145px');
+  fireEvent.click(pin);
   runFrames(3);
   expect(walk.dataset.road).toBe(right);
   expect(walk.dataset.zone).toBe('Gate');
@@ -970,20 +974,28 @@ it('opens one pair of file actions for repeated evidence and guides across both 
 
 it('walks to the right project among duplicate names and withdraws access when a gate disappears', async () => {
   const visit = vi.fn();
-  const places = ['first', 'second'].map(id => ({ id, label: 'Common', group: 'Team' }));
+  const places = ['first', 'second'].map(id => ({ id, label: 'Team/Common', group: 'Team' }));
   const panel = (allowed: typeof places) => <SquadView model={live} onSelect={vi.fn()} selectedId={null}
     projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, picker: null }} />;
   const view = render(panel(places));
   const walk = await openWalk();
-  chooseFootpath(walk, 'Project · Common · Team · second');
-  walkTo(walk, 'ArrowUp');
+  const label = 'Project · Team/Common · Team · second';
+  const key = JSON.stringify(['project', 'second']);
+  fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
+  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:' + key, x: 210, y: 135 }] }));
+  const pin = screen.getByRole('button', { name: 'Walk to ' + label });
+  expect(pin.textContent).toBe(label);
+  fireEvent.click(pin);
+  runFrames(3);
+  expect(walk.dataset.road).toBe(key);
+  expect(walk.dataset.zone).toBe('Gate');
   expect(within(walk).queryByRole('button', { name: 'Inspect file' })).toBeNull();
-  fireEvent.click(within(walk).getByRole('button', { name: 'Visit Common' }));
+  fireEvent.click(within(walk).getByRole('button', { name: 'Visit Team/Common' }));
   expect(visit).toHaveBeenCalledExactlyOnceWith('second');
   view.rerender(panel(places.slice(0, 1)));
-  expect(within(walk).queryByRole('button', { name: 'Visit Common' })).toBeNull();
+  expect(within(walk).queryByRole('button', { name: 'Visit Team/Common' })).toBeNull();
   expect(walk.dataset.zone).toBe('Market square');
-  chooseFootpath(walk, 'Project · Common');
+  chooseFootpath(walk, 'Project · Team/Common');
   fireEvent.click(within(walk).getByRole('button', { name: 'Go to gate' }));
   expect(within(walk).getByText('Current project')).toBeTruthy();
   fireEvent.click(within(walk).getByRole('button', { name: 'Return to square' }));
@@ -1976,8 +1988,15 @@ it('walks between checkout-specific doors without opening a page or using the or
   const view = render(panel(places));
   const walk = await openWalk();
   const ui = within(walk);
-  chooseFootpath(walk, 'Project · second');
-  walkTo(walk, 'ArrowUp');
+  const gate = chooseFootpath(walk, 'Project · second');
+  fireEvent.click(ui.getByRole('button', { name: 'Walk to gate' }));
+  runFrames(30);
+  expect(walk.dataset.zone).toBe('Approach');
+  expect(readRegion).not.toHaveBeenCalled();
+  runFrames(240);
+  expect(walk.dataset.road).toBe(gate);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(document.activeElement).toBe(walk);
   await act(async () => { fireEvent.keyDown(walk, { key: 'Enter' }); });
   runFrames(30);
   expect(walk.dataset.zone).toBe('Approach');
@@ -2234,16 +2253,18 @@ it('continues a held walk through authorized gates and folders, stopping on rele
   chooseFootpath(walk, 'Project · away');
   walk.focus();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // The gate stands on the shore of the visited project's band.
+  const toGate = 4000;
   const hold = async () => {
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
-    runFrames(250);
+    runFrames(toGate);
     await act(async () => { await vi.advanceTimersByTimeAsync(800); });
     runFrames(240);
     fireEvent.keyUp(walk, { key: 'ArrowUp' });
   };
   try {
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
-    runFrames(250);
+    runFrames(toGate);
     expect(walk.dataset.zone).toBe('Gate');
     fireEvent.keyUp(walk, { key: 'ArrowUp' });
     await vi.advanceTimersByTimeAsync(800);

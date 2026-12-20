@@ -665,6 +665,8 @@ export function GuidedWalk({
         </div>}
         {!view.camera && (selected || departureGate) && (
           <div className="td-coast-pages">
+            {view.zone === square && !course && region && selected &&
+              <button type="button" onClick={() => walkToDoor(selected.key)}>Walk to gate</button>}
             {view.zone !== 'Gate' && <button type="button" onClick={() => jump.current(true)}>Go to gate</button>}
             {view.zone !== square && <button type="button" onClick={() => jump.current(false)}>Return to square</button>}
             {selected && village.projects && (view.path !== 'hall' || view.zone !== 'Gate') &&

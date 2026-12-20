@@ -368,10 +368,17 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         return all[to];
       }
 
-      /** Walks to a gate by holding the up arrow. */
+      /** Guides long project approaches and walks local paths with the up arrow. */
       async function walkTo(value) {
         const road = await turnTo(value);
         const started = Date.now();
+        if (road.projectId) {
+          await button('Walk to gate', street$).click();
+          await zone('Gate').and(page.locator(':not([data-follow="walking"])')).waitFor({ timeout: strideMs });
+          assert.equal(await sign.textContent(), road.label);
+          walks.push({ road: road.label, ms: Date.now() - started, guided: true });
+          return road;
+        }
         let jumped = false;
         await page.keyboard.down('ArrowUp');
         try {

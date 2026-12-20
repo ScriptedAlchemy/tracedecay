@@ -1,11 +1,13 @@
 import * as T from 'three';
-import { type DistrictSite, laneBend, parcelSpacing, setback, streetHeight } from './coastalDistrict.ts';
+import { type DistrictSite, laneBend, laneFloor, parcelSpacing, rampCreases, setback, streetHeight } from './coastalDistrict.ts';
 import { box, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
 import { frontGarden } from './streetGarden.ts';
 import { canopyMass, meadowClump } from './vegetation.ts';
 
-export type Front = Pick<DistrictSite, 'x' | 'side'> & { workbench?: boolean };
+export type Front = Pick<DistrictSite, 'x' | 'side'> & { workbench?: boolean; lift?: number };
+/** Directory nesting raises the whole terrace by its deepest front. */
+export const frontLift = (fronts: readonly Front[]) => Math.max(0, ...fronts.map(front => front.lift ?? 0));
 type Point = { x: number; z: number };
 
 const edging = ['#c7a47f', '#ba9271', '#a18d79', '#ddbd91'];
@@ -14,7 +16,9 @@ const edging = ['#c7a47f', '#ba9271', '#a18d79', '#ddbd91'];
 // actual sampled edge of the lane, with no buried rectangle or raised seam.
 export function streetRoad(parent: T.Group, seed: number, paving: T.Material, start: number,
   lane: number, left: number, right: number, fronts: readonly Front[]) {
-  const y = streetHeight(lane), middle = lane - start;
+  const lift = frontLift(fronts);
+  const y = streetHeight(lane) + lift, middle = lane - start;
+  const floor = (x: number) => laneFloor(x, lane, lift);
   const stamp = seed ^ Math.imul(lane, 0x45d9f3b);
   const phase = brush(stamp)() * Math.PI * 2;
   const cap = 1.68;
@@ -29,7 +33,7 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
 
   const positions: number[] = [], uv: number[] = [], faces: number[] = [];
   function vertex({ x, z }: Point, path = false) {
-    positions.push(x, y, z);
+    positions.push(x, floor(x), z);
     // The same painted stones are laid as larger, wider flags on the paths.
     if (path) uv.push(x / 44, -z / 47);
     else uv.push((x + 10) / 20, (6 - start % 32 - z) / 32);
@@ -50,7 +54,7 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
     const dx = b.x - a.x, dz = b.z - a.z;
     const length = Math.hypot(dx, dz);
     const tint = edging[Math.floor(random() * edging.length)]!;
-    const block = box(parent, tint, a.x + dx / 2, y, a.z + dz / 2,
+    const block = box(parent, tint, a.x + dx / 2, floor(a.x + dx / 2), a.z + dz / 2,
       length - .021, .07 + random() * .05, slim ? .115 : .139 + random() * .044);
     block.rotation.y = -Math.atan2(dz, dx);
   }
@@ -60,12 +64,15 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
   const fenceLine = (x: number, side: number) => bank(Math.max(left, x), side);
   const banks = new Map<number, Point[]>();
   const steps = Math.ceil((right - left + cap) * 10);
+  const samples = Array.from({ length: steps + 1 }, (_, i) => T.MathUtils.lerp(left - cap, right, i / steps));
+  // Both sides share one sample list, so the creases of a ramp stay on vertices.
+  if (lift > 0) for (const crease of rampCreases(lane)) {
+    if (crease > left - cap && crease < right && !samples.includes(crease)) samples.push(crease);
+  }
+  samples.sort((a, b) => a - b);
   for (const side of [-1, 1]) {
     const random = brush(stamp ^ side);
-    const edge = Array.from({ length: steps + 1 }, (_, i) => {
-      const x = T.MathUtils.lerp(left - cap, right, i / steps);
-      return { x, z: bank(x, side) };
-    });
+    const edge = samples.map(x => ({ x, z: bank(x, side) }));
     banks.set(side, edge);
     if (side < 0) for (const point of edge) vertex(point);
     else row(edge, 1);
@@ -83,11 +90,11 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
       if (Math.abs((x - left) % parcelSpacing - parcelSpacing / 2) < .69) continue;
       const z = center(x) + side * (1.55 + random() * .35);
       const shrub = shape(parent, canopyMass, random() < .5 ? '#628739' : '#8ba644',
-        x, y, z + side * .24, .35 + random() * .3, .16 + random() * .21, .4);
+        x, floor(x), z + side * .24, .35 + random() * .3, .16 + random() * .21, .4);
       shrub.rotation.y = random() * Math.PI;
       const flowers = meadowClump(parent, Math.floor(random() * 0x100000000), random() < .78);
       flowers.scale.setScalar(1.1 + random() * .4);
-      flowers.position.set(x, y - .04, z);
+      flowers.position.set(x, floor(x) - .04, z);
     }
   }
 

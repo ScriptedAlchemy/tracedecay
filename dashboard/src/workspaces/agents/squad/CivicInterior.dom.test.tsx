@@ -77,7 +77,7 @@ function holdToGate(walk: HTMLElement) {
   const now = window.performance.now();
   act(() => {
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
-    for (let step = 1; step < 300 && frames.size; step++) {
+    for (let step = 1; step < 3000 && frames.size; step++) {
       const pending = [...frames.values()];
       frames.clear();
       pending.forEach(callback => callback(now + 80 * step));

@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
-import { departingLane, frameWalk, districtPlaces, districtRoute, regionStreet, streetCamera, streetStyle, surveySize } from './coastalDistrict.ts';
+import { laneSpacing } from './avenue.ts';
+import { departingLane, frameWalk, districtPlaces, districtRoute, placeTable, regionStreet, streetCamera, streetStyle, surveySize } from './coastalDistrict.ts';
 import { walkCourse } from './threadTravel.ts';
 import { coastalStreets, streetSigns } from './coastalStreets.ts';
 import { geometryBytes, loadBuilding } from './loadBuilding.testHelper.ts';
@@ -58,7 +59,7 @@ it('repaints a retained door when an offscreen neighbor shares its basename and 
   const entries = ['src/ui/index.ts', 'src/api/index.ts'].map(path =>
     ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));
   const front = districtPlaces([], { checkoutId: 'root', entries: entries.slice(0, 1), total: 1, largest: [] })[0]!;
-  const far = regionStreet({ id: 'away', label: 'Other', group: 'Team' }, 'tree', entries.slice(1), 4, 1, 0)[0]!;
+  const far = regionStreet({ id: 'away', label: 'Other', group: 'Team' }, 'tree', entries.slice(1), placeTable([{ id: 'away' }]), 0)[0]!;
   const signs = streetSigns([front, far]);
   expect(signs.get(front.key)).toContain('ui/index.ts');
   expect(signs.get(far.key)).toContain('api/index.ts');
@@ -102,7 +103,7 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
   const scene = new T.Scene();
   const street = coastalStreets(scene, 17, new T.MeshBasicMaterial());
   street.update(sites.slice(0, 2), []);
-  const center = new T.Vector3(-15, 0, 12);
+  const center = new T.Vector3(-15, 0, sites[0]!.lane - 4);
   street.focus(center, '');
   expect(fetchAsset).toHaveBeenCalledOnce();
   await vi.waitFor(() => expect(scene.getObjectByName(sites[0]!.key)?.getObjectByName('mill')).toBeDefined());
@@ -403,15 +404,18 @@ it('fills neighboring doors across folder reads while keeping each visiting chec
   const files = Array.from({ length: surveySize }, (_, i) => ({
     path: 'packages/api/src/' + i + '.ts', folder: false, files: 1, changed: 0, extension: '.ts',
   }));
-  const doors = folders.flatMap((entry, i) => regionStreet(project, 'tree', [entry], 1, 2, i));
-  const more = regionStreet(project, 'tree', files, 1, 2, doors.length);
-  const other = regionStreet(west, 'other', files, 2, 2, 0);
+  const table = placeTable([project, west]);
+  const doors = folders.flatMap((entry, i) => regionStreet(project, 'tree', [entry], table, i));
+  const more = regionStreet(project, 'tree', files, table, doors.length);
+  const other = regionStreet(west, 'other', files, table, 0);
   const sites = [...doors, ...more, ...other];
   expect(new Set(sites.map(site => [site.x, site.z].join())).size).toBe(sites.length);
   expect(new Set(sites.slice(0, surveySize).map(site => site.lane)).size).toBe(1);
-  expect(sites[surveySize]!.lane).toBeGreaterThan(other[0]!.lane);
+  // The next terrace of the same region climbs one lane within its own band.
+  expect(sites[surveySize]!.lane).toBe(sites[0]!.lane + laneSpacing);
+  expect(other.every(site => site.lane !== sites[0]!.lane && site.lane !== sites[surveySize]!.lane)).toBe(true);
   expect(sites.slice(0, surveySize)).toEqual(regionStreet(project, 'tree',
-    [...folders, ...files].slice(0, surveySize), 1, 2, 0));
+    [...folders, ...files].slice(0, surveySize), table, 0));
 
   const bytes = await geometryBytes('streets');
   vi.stubGlobal('fetch', async () => new Response(bytes));
@@ -459,7 +463,7 @@ it('retains each street roof and the shared furnished bays from walking to remot
   }));
   const local = districtPlaces([], { checkoutId: 'one', total: entries.length, entries, largest: [] });
   const remote = regionStreet({ id: 'two', label: 'Two', group: '' }, 'other',
-    entries.map(entry => ({ ...entry, path: entry.path + 'x', extension: '.tsx' })), 3, 4, 0);
+    entries.map(entry => ({ ...entry, path: entry.path + 'x', extension: '.tsx' })), placeTable([{ id: 'two' }]), 0);
   const door = local[0]!, other = remote[1]!;
   const at = new T.Vector3(door.x, door.y, door.z);
   const center = new T.Vector3(other.x, other.y, other.z);
@@ -515,8 +519,15 @@ it('checks only nearby rows and mounted doors when a walker crosses a cell in a 
   vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
   const projects = Array.from({ length: 1200 }, (_, i) =>
     ({ id: 'project-' + String(i).padStart(4, '0'), label: 'Project ' + i, group: 'Team' }));
-  const plain = districtPlaces(projects).map((site, i) =>
-    i < surveySize ? { ...site, z: site.z - 70, lane: site.lane - 70 } : site);
+  // Each project gate stands alone on its band's shore. Keep one full terrace
+  // behind the coast so a crowded row is still exercised.
+  const crowd = Array.from({ length: surveySize }, (_, i) => ({
+    path: 'crowd-' + i + '.ts', folder: false, files: 1, changed: 0, extension: '.ts' }));
+  const plain = [
+    ...districtPlaces([], { checkoutId: 'crowd', entries: crowd, total: crowd.length, largest: [] })
+      .map(site => ({ ...site, z: site.z - 90, lane: site.lane - 90 })),
+    ...districtPlaces(projects),
+  ];
   expect(plain[0]!.z).toBeLessThan(-23);
   const keys = new Set(plain.map(site => site.key));
   // Count every read of a plot's position. Each distance check reads it once.

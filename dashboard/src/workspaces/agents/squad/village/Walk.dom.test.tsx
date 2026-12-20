@@ -6,7 +6,7 @@ import { useRegionWalk } from './RegionWalk.tsx';
 import { frameRoute } from './coastalScene.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { Plot } from './useSurvey.ts';
-import { districtPlaces, districtRoute, regionStreet, surveySize } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, placeTable, regionStreet, surveySize } from './coastalDistrict.ts';
 import { warningsByPlot, worldMap } from './worldmap.ts';
 
 const entries = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map(path => ({
@@ -122,7 +122,7 @@ it('finishes the last project step before key-up and holds that address through 
   const project = { id: 'harbor', label: 'Harbor', group: 'Team' };
   const gate = districtPlaces([project])[0]!;
   const charts = { path: 'charts', folder: true, files: 3, changed: 0, extension: '' };
-  const road = districtRoute(regionStreet(project, 'harbor-tree', [charts], 1, 1, 0)[0]!);
+  const road = districtRoute(regionStreet(project, 'harbor-tree', [charts], placeTable([project]), 0)[0]!);
   const visit = vi.fn();
   const travel: ProjectTravel = {
     currentId: 'orchard', places: [project], title: 'Projects', picker: null, visit,
@@ -133,7 +133,7 @@ it('finishes the last project step before key-up and holds that address through 
     }),
   };
   function Crossing() {
-    const region = useRegionWalk('orchard', travel, 1);
+    const region = useRegionWalk('orchard', travel);
     const plots = [gate, ...region.sites];
     return <GuidedWalk {...props} plots={plots} start={() => plots.map(districtRoute)}
       village={{ ...props.village, region, enterRegion: key => key === gate.key ? { project, directory: '' } : undefined,
@@ -147,17 +147,24 @@ it('finishes the last project step before key-up and holds that address through 
     fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
     await act(async () => { await vi.advanceTimersByTimeAsync(650); });
-    // At 4450.2 ms the gate is in reach but the next 100 ms frame
-    // still advances the walker. Key-up follows the arrival controls.
-    for (let time = 100; time <= 4500; time += 100) step(time);
-    step(4550.2);
+    // The gate stands on the shore of the project's own band, so the walk
+    // there takes as long as its distance requires. Find the first frame at
+    // the door; the next frame still advances the walker. Key-up follows the
+    // arrival controls.
     const address = road.path;
+    let base = 100;
+    for (; base <= 30_000 && !(walk.dataset.road === address && walk.dataset.zone === 'Gate'); base += 100) step(base + .2);
+    base -= 100;
     expect(walk.dataset.road).toBe(address);
     expect(walk.dataset.zone).toBe('Gate');
     expect(walk.dataset.follow).toBe('walking');
     expect(screen.queryByRole('region', { name: 'Project street' })).toBeNull();
     const approaching = bookmark.pose!;
-    step(4650.2);
+    // The walker finishes its last step within a few frames of the threshold.
+    for (let frame = 0; frame < 4 && !screen.queryByRole('region', { name: 'Project street' }); frame++) {
+      base += 100;
+      step(base + .2);
+    }
     expect(screen.getByRole('region', { name: 'Project street' })).toBeTruthy();
     fireEvent.keyUp(walk, { key: 'ArrowUp' });
     const stopped = bookmark.pose!;
@@ -177,7 +184,7 @@ it('finishes the last project step before key-up and holds that address through 
     const overlook = screen.getByRole('button', { name: 'Overlook' });
     for (const raised of [true, false]) {
       fireEvent.click(overlook);
-      step(raised ? 4750 : 4850);
+      step(base + (raised ? 200 : 300));
       expect(walk.dataset.road).toBe(address);
       expect(bookmark.pose).toEqual(stopped);
       expect(pose()).toEqual(before);
@@ -185,7 +192,7 @@ it('finishes the last project step before key-up and holds that address through 
       else expect(camera.position).toEqual(eye);
     }
     fireEvent.click(screen.getByRole('button', { name: 'Walk back to gate' }));
-    for (let time = 4900; time <= 9900; time += 100) step(time);
+    for (let time = base + 350; time <= base + 11_000; time += 100) step(time);
     expect(walk.dataset.road).toBe(gate.key);
     expect(walk.dataset.follow).toBeUndefined();
     expect(bookmark.pose!.distance).toBe(districtRoute(gate).length);
