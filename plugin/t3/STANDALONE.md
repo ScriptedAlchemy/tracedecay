@@ -167,6 +167,9 @@ missing history return no decisions and create no file.
 
 ## Local conversations and cited summaries
 
+To record provider events, [register a hook](../README-host-bundles.md).
+Registration and a session grant are separate steps.
+
 Use `--conversation` with a private `--history` file outside the checkout. Send one
 UTF-8 JSON request on standard input, up to 262,144 bytes. The process prints one
 JSON result. The JS API is `standaloneConversation({ root, history, request, signal })`.
@@ -373,7 +376,8 @@ node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--history file] [--deadline-ms 
 
 The server binds one checkout and offers four read-only tools by default,
 `tracedecay_code_source`, `tracedecay_project_code`, `tracedecay_file_impact` and
-`tracedecay_survey`. With `--history`, file impact includes saved decisions and
+`tracedecay_survey`. With `--history`, file impact includes saved decisions,
+`tracedecay_decisions` offers `recall` and `context`, and
 `tracedecay_history` offers `recall`, `expand` and `handoff` for a provider and
 session in that checkout. The operator selects the private file at startup.
 Clients cannot switch files or write history. Expansion requires a current
@@ -456,7 +460,7 @@ tracedecay --automation '{"operation":"status"}' \
   --automation-output "$HOME/automation-output"
 ```
 
-A missing config file disables automation. Its JSON schema has version 1,
+A status read never creates a store. A missing config file disables automation. Its JSON schema has version 1,
 `settings`, `jobs`, `summaryConsent` and optional `summaryTargets`. Use
 `--list-operations` for request schemas. Change `status` to `tick` for one
 scheduling pass. Commands take a lease and report `busy` if another process
@@ -473,6 +477,13 @@ tracedecay "$CHECKOUT" --history "$HISTORY" --automation '{"operation":"tick"}' 
   --automation-config "$HOME/automation.json" \
   --automation-output "$HOME/automation-output"
 ```
+
+The first bound command ties the automation store to the physical history file
+and checkout. A different binding is refused before recovery. Every bound
+command or recurring tick drains erasure, redaction and withdrawal signals
+before processing work. Run a bound tick after erasure if the scheduler has
+stopped. An unscoped operator command can inspect receipts and manage jobs
+without history access. It cannot publish a checkpointed summary.
 
 The CLI can publish a previously saved answer after checking consent, checkout
 and source revision again. A backend name alone cannot start a provider.
