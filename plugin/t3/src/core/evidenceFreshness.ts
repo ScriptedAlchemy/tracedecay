@@ -9,7 +9,6 @@ import type { ProjectCodeQueryResult } from './projectCode.ts';
 
 type Answer = typeof ProjectCodeQueryResult.Type;
 
-export const maxCitedFiles = 50;
 const readConcurrency = 8;
 
 export type ChangedSource = { path: string; indexedDigest: string; currentDigest: string | null };
@@ -53,8 +52,7 @@ function shownPaths(result: Answer) {
 export const checkEvidence = ({ checkoutPath, readFile }: EvidenceSources) =>
   Effect.fn('TraceDecay.checkEvidence')(function* (result: Answer) {
     const sameCheckout = result.checkoutPath === checkoutPath;
-    const checkable = result.sourceDigests.filter((row, index) =>
-      sameCheckout && row.verified && index < maxCitedFiles && isPath(row.path));
+    const checkable = result.sourceDigests.filter(row => sameCheckout && row.verified && isPath(row.path));
     const paths = [...new Set(checkable.map(row => row.path))];
     const reads = yield* Effect.forEach(paths, path =>
       Effect.result(readFile(join(checkoutPath, path))).pipe(Effect.map(read =>

@@ -94,3 +94,18 @@ test('deleting a cited file after a callers answer reports a null current digest
     changed: [{ path: 'caller.ts', indexedDigest: sha256(caller), currentDigest: null }],
   });
 });
+
+test('broad native and graph answers cite every file and detect edits beyond the first fifty', async t => {
+  const repo = await fixture(t);
+  await Promise.all(Array.from({ length: 70 }, (_, i) =>
+    writeFile(join(repo.root, 'use' + i + '.ts'), caller.replace('start', 'start' + i))));
+  for (const query of [
+    { operation: 'callers', symbol: greet, limit: 200 },
+    { operation: 'dependencies', filePath: greet.filePath, direction: 'imported-by', limit: 200 },
+  ]) {
+    const result = await repo.query(query);
+    assert.ok(result.files.length > 50);
+    assert.deepEqual(result.files.map(file => file.path), result.sourceDigests.map(row => row.path));
+    await staleThenCurrent(repo, result, result.files.at(-1).path);
+  }
+});

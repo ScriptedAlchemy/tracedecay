@@ -40,6 +40,7 @@ pub(crate) struct Query {
     pub path: Option<String>,
     pub name: Option<String>,
     pub line: Option<u32>,
+    pub member: Option<(String, String)>,
     pub limit: usize,
     pub depth: u32,
 }
@@ -444,6 +445,7 @@ impl GenerationIndex {
         let candidates = top.iter().map(|&(_, _, _, id)| id);
         let mut render = Render {
             index: self,
+            member: query.member.as_ref(),
             limit: query.limit,
             result,
             ids: HashSet::new(),
@@ -488,6 +490,7 @@ impl GenerationIndex {
 
 struct Render<'a> {
     index: &'a GenerationIndex,
+    member: Option<&'a (String, String)>,
     limit: usize,
     result: Selection,
     ids: HashSet<usize>,
@@ -645,6 +648,9 @@ impl Render<'_> {
                     .reference_name
                     .rsplit_once('.')
                     .is_some_and(|(_, name)| name == selected.simple_name)
+                || self.member.is_some_and(|(exact, suffix)| {
+                    row.reference_name != *exact && !row.reference_name.ends_with(suffix)
+                })
                 || row.reference_name.encode_utf16().count() > 512
             {
                 continue;

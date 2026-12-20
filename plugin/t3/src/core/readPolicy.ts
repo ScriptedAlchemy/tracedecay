@@ -3,12 +3,12 @@ import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { runGit } from './git.mjs';
+import { git } from './git.mjs';
 import { codePath } from './path.ts';
 
 // Which files under a checkout a standalone operation may read. Git decides
 // tracked, untracked and ignored, using only the repository's own ignore rules
-// (`.gitignore` files and `info/exclude`): runGit gives Git no system config,
+// (`.gitignore` files and `info/exclude`): git gives Git no system config,
 // no global config and no home directory, so a user's global excludes file is
 // not consulted. Tracked and untracked files are readable. Everything else is
 // refused with a typed error that names the class.
@@ -57,9 +57,6 @@ const components = (value: string) =>
   value.split(sep === '\\' ? /[\\/]/ : '/').filter(part => part !== '' && part !== '.');
 
 const fsTry = <A>(work: () => Promise<A>) => Effect.tryPromise({ try: work, catch: error => error });
-
-const git = (cwd: string, args: string[]) =>
-  Effect.tryPromise({ try: signal => runGit(cwd, args, { signal }) as Promise<string>, catch: error => error });
 
 // Splits a request into path components. Absolute paths must lie under the
 // canonical checkout path; anything else is outside before the filesystem is touched.

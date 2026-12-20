@@ -218,6 +218,25 @@ test('bounded callers follow source order across project identities', async t =>
   }
 });
 
+test('a scoped sample on the same engine restores its sealed generation even after a failed index', async t => {
+  const engine = new CodeEngine('project', 'checkout');
+  t.after(() => engine.close());
+  const path = 'lib.rs';
+  const original = await engine.index([{ path, source: 'pub fn original() {}' }]);
+  engine.beginSample();
+  assert.throws(() => engine.beginSample());
+  await assert.rejects(engine.facts(), /no indexed generation/);
+  await engine.index([{ path, source: 'pub fn sampled() {}' }]);
+  assert.equal((await engine.impact(path)).symbols[0].name, 'sampled');
+  engine.endSample();
+  assert.equal((await engine.impact(path)).generation, original.generation);
+  engine.beginSample();
+  await assert.rejects(engine.index([]), /no admissible files/);
+  engine.endSample();
+  assert.equal((await engine.impact(path)).symbols[0].name, 'original');
+  assert.throws(() => engine.endSample());
+});
+
 test('bounded native caller reads return unresolved member sites without classifying them', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());

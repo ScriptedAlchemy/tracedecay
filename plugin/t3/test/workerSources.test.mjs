@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs, { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import { capture, readSource, sample, stillSample, verified } from '../src/core/workerSources.mjs';
+
+async function checkout(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'td-worker-sources-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', '--template=', root], {
+    env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  return root;
+}
+
+function observeOpens(t, opened) {
+  const open = fs.open;
+  const observation = t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    opened(handle);
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { observation.mock.restore(); syncBuiltinESMExports(); });
+}
+
+test('interrupting an open waits for the real source descriptor to close', async t => {
+  const root = await checkout(t);
+  await writeFile(join(root, 'index.ts'), 'export const value = 1;');
+  const abort = new AbortController();
+  let opened;
+  observeOpens(t, handle => { opened = handle; abort.abort(); });
+  await assert.rejects(Effect.runPromise(readSource(root, 'index.ts'), { signal: abort.signal }), /interrupt/i);
+  assert.equal(opened.fd, -1);
+});
+
+test('sampling and publication bound concurrent opens and withhold a changed source', async t => {
+  const root = await checkout(t);
+  const write = (name, content) => writeFile(join(root, name), content);
+  await Promise.all(Array.from({ length: 75 }, (_, i) => write('f' + i + '.ts', 'export function f' + i + '() {}')));
+  await symlink(join(root, 'f0.ts'), join(root, 'alias.ts'));
+  const snapshot = await capture(root, 'f0.ts', t.signal, { terms: { literals: ['f74'], identifiers: ['f74'] } });
+  assert.equal(snapshot.files.length, 64);
+  assert.ok(snapshot.files.some(file => file.path === 'f74.ts'));
+  assert.ok(!snapshot.files.some(file => file.path === 'alias.ts'));
+  const active = new Set();
+  let peak = 0;
+  observeOpens(t, handle => {
+    active.add(handle);
+    peak = Math.max(peak, active.size);
+    handle.once('close', () => active.delete(handle));
+  });
+  const check = () => verified(root, snapshot, t.signal, (head, files) => stillSample(root, head, files, t.signal));
+  assert.equal((await check()).files.length, 64);
+  assert.ok(peak > 0 && peak <= sample.concurrency);
+  assert.equal(active.size, 0);
+  await write('f74.ts', 'export function f75() {}');
+  assert.equal(await check(), null);
+  assert.equal(active.size, 0);
+});

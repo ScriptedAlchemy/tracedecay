@@ -32,7 +32,7 @@ const carriageReturn = 0x0d;
 const isId = (value: unknown): value is JsonRpcId =>
   typeof value === 'string' || Number.isSafeInteger(value);
 const has = (object: object, key: string) => Object.hasOwn(object, key);
-const invalid = (reason: InvalidReason, id: JsonRpcId | null = null): Frame => ({ kind: 'invalid', reason, id });
+const invalid = (reason: InvalidReason, id: JsonRpcId | null = null): Extract<Frame, { kind: 'invalid' }> => ({ kind: 'invalid', reason, id });
 
 // An object that is neither a request, a notification nor a response is
 // reported as `not-object`: it is not a JSON-RPC message object.
@@ -78,7 +78,8 @@ const concat = (parts: Uint8Array[], size: number): Uint8Array => {
   return bytes;
 };
 
-const decodeLine = (content: Uint8Array): Frame | undefined => {
+type Line = string | Extract<Frame, { kind: 'invalid' }>;
+const decodeLine = (content: Uint8Array): Line | undefined => {
   if (content.length === 0) return undefined;
   let text: string;
   try {
@@ -86,7 +87,7 @@ const decodeLine = (content: Uint8Array): Frame | undefined => {
   } catch {
     return invalid('parse');
   }
-  return classify(text);
+  return text;
 };
 
 // Lines are kept as bytes until their newline arrives, so a multi-byte
@@ -97,7 +98,7 @@ const splitLines = (maxFrameBytes: number) => (state: LineState, chunk: Uint8Arr
   // Bytes after the last newline at the end of input are an incomplete
   // message. A failed read never reaches this point.
   if (chunk === endOfInput) return [state, !state.skipping && state.size > 0 ? [invalid('parse')] : []] as const;
-  const frames: Frame[] = [];
+  const frames: Line[] = [];
   let { parts, size, skipping } = state;
   let start = 0;
   while (start <= chunk.length) {
@@ -132,14 +133,19 @@ const splitLines = (maxFrameBytes: number) => (state: LineState, chunk: Uint8Arr
   return [{ parts, size, skipping }, frames] as const;
 };
 
-export const readFrames = (
-  input: AsyncIterable<Uint8Array>,
-  { maxFrameBytes = defaultMaxFrameBytes }: { maxFrameBytes?: number } = {},
-): Stream.Stream<Frame, FrameReadError> =>
+export const readFrameLines = (
+  input: AsyncIterable<Uint8Array>, maxFrameBytes: number,
+): Stream.Stream<Line, FrameReadError> =>
   Stream.fromAsyncIterable<Uint8Array | typeof endOfInput, FrameReadError>(input, cause => new FrameReadError({ cause })).pipe(
     Stream.concat(Stream.succeed(endOfInput)),
     Stream.mapAccum((): LineState => ({ parts: [], size: 0, skipping: false }), splitLines(maxFrameBytes)),
   );
+
+export const readFrames = (
+  input: AsyncIterable<Uint8Array>,
+  { maxFrameBytes = defaultMaxFrameBytes }: { maxFrameBytes?: number } = {},
+): Stream.Stream<Frame, FrameReadError> =>
+  Stream.map(readFrameLines(input, maxFrameBytes), line => typeof line === 'string' ? classify(line) : line);
 
 const invalidRequest = { code: -32600, message: 'Invalid Request' };
 const parseError = { code: -32700, message: 'Parse error' };
