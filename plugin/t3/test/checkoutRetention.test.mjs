@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ const callers = { operation: 'callers', symbol: { name: 'greet', filePath: 'defs
 const freshness = { operation: 'freshness' };
 const use = name => 'import { greet } from "./defs";\nexport function ' + name + '() { return greet(); }\n';
 
-async function fixture(t) {
+async function fixture(t, committed = false) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-retention-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: dir,
@@ -28,7 +29,12 @@ async function fixture(t) {
     return path;
   }
   await checkout('main');
-  const linked = await checkout('linked');
+  const linked = join(dir, 'linked');
+  if (committed) {
+    git('-C', root, 'add', 'defs.ts', 'use.ts');
+    git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+    git('-C', root, 'worktree', 'add', '-q', '--detach', linked);
+  } else await checkout('linked');
   const reader = createReader({ projectId: 'retention', workspaceRoot: root }, nativeAddon);
   t.after(() => reader.close());
   const run = (path, projectCode = callers) => reader.query(path, { projectCode });
@@ -84,6 +90,57 @@ test('an edit while away is stale until only that checkout is incrementally refr
   const [changed, retained] = update.mock.calls[0].arguments;
   assert.deepEqual(changed.map(row => row.path), ['use.ts']);
   assert.deepEqual(retained.map(row => row.path), ['defs.ts']);
+});
+
+test('external tracked and untracked edits change graph, search and tests only in the edited checkout', async t => {
+  const { root, linked, run } = await fixture(t, true);
+  const untracked = 'import { main } from "./use";\nexport function reaches() { return main(); }\n';
+  const testPath = 'reach.test.ts';
+  await Promise.all([root, linked].map(path => writeFile(join(path, testPath), untracked)));
+  const tests = { operation: 'tests', symbol: callers.symbol };
+  const affected = { operation: 'affected', filePath: 'defs.ts' };
+  const search = { operation: 'search', text: 'reaches' };
+  const names = result => result.nodes.map(row => row.name);
+  const digest = source => createHash('sha256').update(source).digest('hex');
+  const before = await run(null, tests);
+  const other = await run(linked, tests);
+  assert.deepEqual(names(before).sort(), ['greet', 'main', 'reaches']);
+  assert.deepEqual(names(other), names(before));
+  assert.match(before.index.headCommit, /^[a-f0-9]{40}$/);
+  assert.equal(other.index.headCommit, before.index.headCommit);
+  assert.equal(before.checkoutPath, root);
+  assert.equal(other.checkoutPath, linked);
+  assert.deepEqual(other.sourceDigests, before.sourceDigests);
+
+  const editedTracked = use('main').replace('greet();', '    42 ;');
+  const editedUntracked = untracked.replace('reaches', 'changed');
+  const { facts } = CodeEngine.prototype;
+  t.mock.method(CodeEngine.prototype, 'facts', async function (...args) {
+    const answer = await facts.apply(this, args);
+    await Promise.all([
+      writeFile(join(root, 'use.ts'), editedTracked),
+      writeFile(join(root, testPath), editedUntracked),
+    ]);
+    return answer;
+  }, { times: 1 });
+  assert.deepEqual(await run(null, tests), { state: 'unavailable' });
+  const stale = await run(null, freshness);
+  assert.equal(stale.index.state, 'stale');
+  assert.equal(stale.index.headCommit, before.index.headCommit);
+  assert.equal(stale.index.generation, before.index.generation);
+  assert.deepEqual(stale.index.changedPaths, [testPath, 'use.ts']);
+  const refreshed = await run(null, affected);
+  assert.equal(refreshed.index.headCommit, before.index.headCommit);
+  assert.equal(refreshed.index.generation, other.index.generation + 1);
+  assert.deepEqual(refreshed.symbolGroups.map(({ callers, tests }) => [callers, tests]), [[[], []]]);
+  assert.deepEqual(refreshed.sourceDigests.find(row => row.path === 'use.ts'),
+    { path: 'use.ts', verified: true, digest: digest(editedTracked) });
+  assert.deepEqual(names(await run(null, search)), []);
+  const changed = await run(null, { ...search, text: 'changed' });
+  assert.deepEqual(names(changed), ['changed']);
+  assert.deepEqual(changed.sourceDigests, [{ path: testPath, verified: true, digest: digest(editedUntracked) }]);
+  assert.deepEqual(await run(linked, tests), other);
+  assert.deepEqual(names(await run(linked, search)), ['reaches']);
 });
 
 test('a third checkout closes the least recently used engine before it starts indexing', async t => {

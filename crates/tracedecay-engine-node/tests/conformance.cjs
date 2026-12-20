@@ -1,11 +1,11 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
-const { setImmediate: immediate } = require('node:timers/promises');
+const { setImmediate: immediate, setTimeout: delay } = require('node:timers/promises');
 const { promiseHooks } = require('node:v8');
 
 const addon = process.env.TRACEDECAY_ENGINE_ADDON;
@@ -13,6 +13,45 @@ assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
 const { CodeEngine, rankBatch } = require(resolve(addon));
 
 const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
+
+if (process.platform === 'linux') {
+  test('supplied sources allocate one index worker per active engine and release it on close', async t => {
+    function indexWorkers() {
+      return readdirSync('/proc/self/task').flatMap(id => {
+        try {
+          const name = readFileSync('/proc/self/task/' + id + '/comm', 'utf8').trim();
+          return name.startsWith('tracedecay-') ? [name] : [];
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          return [];
+        }
+      });
+    }
+    const before = indexWorkers();
+    const samples = { before: before.length, unopened: [], indexed: [], closed: [] };
+    const file = { path: 'lib.rs', source: 'pub fn target() {}' };
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const engine = new CodeEngine('fixture.workers', 'checkout');
+      try {
+        samples.unopened.push(indexWorkers().length);
+        assert.deepEqual(indexWorkers(), before);
+        const indexed = await engine.index([file]);
+        const workers = indexWorkers();
+        samples.indexed.push(workers.length);
+        assert.equal(workers.length, before.length + 1);
+        assert.equal((await engine.impact(file.path, 'target')).generation, indexed.generation);
+      } finally {
+        engine.close();
+      }
+      const deadline = Date.now() + 5000;
+      while (indexWorkers().length > before.length && Date.now() < deadline) await delay(10);
+      const closed = indexWorkers();
+      samples.closed.push(closed.length);
+      assert.deepEqual(closed, before);
+    }
+    t.diagnostic(JSON.stringify({ workers: samples, processPeakRssKiB: process.resourceUsage().maxRSS }));
+  });
+}
 
 test('impact and project symbols exclude attributes while keeping same-named declarations', async t => {
   const engine = new CodeEngine('fixture.attributes', 'fixture.worktree');

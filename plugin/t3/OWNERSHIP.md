@@ -18,10 +18,34 @@ entry point to its tests.
 | Clients | The CLI, MCP, LSP, SDK and local dashboard route requests through the application. | The standalone dashboard opens a private loopback listener only on request. T3 supplies its own UI and transport. |
 
 Rust builds the [Node-API addon](../../crates/tracedecay-engine-node).
-Parsing, graph generations, selectors and native scoring stay behind that
-boundary. The application controls sampling, cancellation, evidence checks
-and resource lifetime. Each host chooses its own storage and generation
-bindings. A standalone invocation cannot discover or inherit a T3 grant.
+The application controls sampling, cancellation, evidence checks and resource
+lifetime. Each host chooses its own storage and generation bindings. A
+standalone invocation cannot discover or inherit a T3 grant.
+
+## Retained Rust workloads
+
+| Work | Production caller | Reproducible evidence |
+| --- | --- | --- |
+| Parse supplied sources and publish a sealed generation | The shared reader sends changed source bodies and unchanged digests to `indexRetained`. The addon uses the same extraction and publication code as the Rust index. It preserves the active generation until the replacement has built and decoded successfully. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) extracts symbols across three grammar tiers, compares a retained update with a full rebuild, and reads the incumbent after a failed or cancelled update. |
+| Join graph edges and select bounded rows | File impact uses native caller and test attribution. The project reader asks the addon for status, symbols or callers from the retained generation. | [Native selector tests](test/nativeSelector.test.mjs) use a 64-file, 498-node fixture. A caller query transfers two files, two symbols and one edge. Status transfers no graph rows. Repeated reads reuse the generation, and an equal-length edit sends one source body and 63 digests. |
+| Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
+
+The hosted addon builds without Rust live-source discovery and scanning. The
+reader uses Git and the filesystem to discover and verify saved source. Project
+code search scores symbol names in JavaScript. Other graph queries still send
+facts to JavaScript, which filters verified spans and traverses them for the
+response. The bounded row evidence applies to status, symbols and callers.
+The addon and JavaScript both perform reaching-test traversal for different
+entry points. The current evidence does not justify maintaining two traversal
+implementations or establish an end-to-end performance advantage for native
+ranking or graph joins over an equivalent implementation in JavaScript.
+
+Build `//crates/tracedecay-engine-node:addon` with Bazel through `scripts/dev`.
+Set `TRACEDECAY_ENGINE_ADDON` to the built file and run the conformance and
+native selector tests with `node --test` in the same guest. The
+[portable lifecycle tests](test/workerLifecycleNative.test.mjs) bundle the
+reader and stage that addon. The [checkout retention tests](test/checkoutRetention.test.mjs)
+exercise tracked and untracked writes made during a query with HEAD fixed.
 
 ## User data, consent and erasure
 
