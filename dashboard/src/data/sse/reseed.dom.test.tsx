@@ -297,6 +297,27 @@ describe('SSE canonical refresh, signals during the window', () => {
     expect(refresh.spy).toHaveBeenCalledTimes(1);
   });
 
+  it('follows an overflow refresh with one more refresh for a later gap', async () => {
+    const client = newClient();
+    const refresh = controlledInvalidation(client);
+    mount(client);
+    const source = FakeEventSource.instances[0]!;
+    const emit = (revision: number) =>
+      source.emit('code_index_activity', frame('code_index_activity', NEUTRAL_FAMILY, revision));
+    await tick(() => {
+      for (let revision = 1; revision <= MAX_QUEUED_EVENTS + 1; revision++) emit(revision);
+    });
+    expect(reducerStats()).toMatchObject({ stale: true, reseed: { phase: 'in_flight', epoch: 1 } });
+    await tick(() => emit(MAX_QUEUED_EVENTS + 2));
+    expect(refresh.spy).toHaveBeenCalledTimes(1);
+    await settleRefreshes(refresh.resolveAll);
+    expect(refresh.spy).toHaveBeenCalledTimes(2);
+    expect(reducerStats()).toMatchObject({ stale: true, reseed: { phase: 'in_flight', epoch: 2 } });
+    await settleRefreshes(refresh.resolveAll);
+    expect(reducerStats()).toMatchObject({ stale: false, supersededEpoch: 2 });
+    expect(refresh.spy).toHaveBeenCalledTimes(2);
+  });
+
   it('does not forgive an overflow raised mid-refresh', async () => {
     const client = newClient();
     const refresh = controlledInvalidation(client);
