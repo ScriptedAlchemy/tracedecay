@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, copyFile, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import fs, { chmod, copyFile, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -93,6 +93,83 @@ test('closing the portable reader drains an active sample before releasing the c
     { name: 'AbortError' });
   assert.equal(settled, true);
   assert.equal(close.mock.callCount(), 1);
+});
+
+test('closing on the last captured byte releases the file without opening a temporary engine', async t => {
+  const repo = await project('target');
+  const openEngine = t.mock.fn((...args) => new addon.CodeEngine(...args));
+  const worker = api.createWorker(repo, { ...addon, CodeEngine: new Proxy(addon.CodeEngine, {
+    construct: (_, args) => openEngine(...args),
+  }) });
+  t.after(worker.close);
+  const environmentId = 'fixture';
+  const { checkoutId, head } = await worker.query({ input: {
+    survey: { environmentId, directory: '', offset: 0, branches: false },
+  } });
+  const frame = { input: { worldPlaces: { environmentId, checkoutId, head, path: 'lib.rs' } } };
+  const { open } = fs;
+  let sourceHandle;
+  const capture = t.mock.method(fs, 'open', async (path, ...args) => {
+    const handle = await open(path, ...args);
+    if (path === join(repo.workspaceRoot, 'lib.rs')) {
+      sourceHandle = handle;
+      const { read } = handle;
+      t.mock.method(handle, 'read', async (...args) => {
+        const result = await read.apply(handle, args);
+        if (result.bytesRead === 0) worker.close();
+        return result;
+      });
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(worker.query(frame), { name: 'AbortError' });
+    assert.equal(sourceHandle.fd, -1);
+    assert.equal(openEngine.mock.callCount(), 0);
+  } finally {
+    capture.mock.restore();
+    syncBuiltinESMExports();
+  }
+  const fresh = api.createWorker(repo, addon);
+  t.after(fresh.close);
+  assert.equal((await fresh.query(frame)).state, 'page');
+});
+
+test('a failed or cancelled native update leaves the portable reader able to refresh', async t => {
+  const repo = await project('target');
+  const worker = api.createWorker(repo, addon);
+  t.after(worker.close);
+  const ask = (projectCode = input.projectCode) => worker.query({ input: { projectCode } });
+  await writeFile(join(repo.workspaceRoot, 'peer.rs'), 'pub fn peer() {}');
+  const first = await ask();
+  assert.equal(first.nodes[0].name, 'target');
+  await writeFile(join(repo.workspaceRoot, 'lib.rs'), 'pub fn edited() {}');
+  const { indexRetained } = addon.CodeEngine.prototype;
+  const invalidDigest = (engine, changed, retained, head) => indexRetained.call(engine, changed,
+    retained.map(row => ({ ...row, digest: 'sha256:' + '0'.repeat(64) })), head);
+  const cancelIndex = (engine, ...args) => {
+    const pending = indexRetained.apply(engine, args);
+    assert.equal(engine.cancel(), true);
+    return pending;
+  };
+  for (const [fail, error] of [[invalidDigest, /do not match the active generation/], [cancelIndex, { code: 'Cancelled' }]]) {
+    const update = t.mock.method(addon.CodeEngine.prototype, 'indexRetained', function (...args) {
+      return fail(this, ...args);
+    }, { times: 1 });
+    assert.deepEqual(await ask(), { state: 'unavailable' });
+    assert.equal(update.mock.callCount(), 1);
+    await assert.rejects(update.mock.calls[0].result, error);
+    update.mock.restore();
+    const stale = await ask({ operation: 'freshness' });
+    assert.equal(stale.index.state, 'stale');
+    assert.equal(stale.index.generation, first.index.generation);
+    assert.deepEqual(stale.index.changedPaths, ['lib.rs']);
+  }
+  const refreshed = await ask();
+  assert.equal(refreshed.nodes[0].name, 'edited');
+  assert.equal(refreshed.index.generation, first.index.generation + 1);
+  assert.deepEqual(await ask(), refreshed);
 });
 
 test('the portable worker drains replies and exits cleanly on EOF or termination', { timeout: 30000 }, async t => {
