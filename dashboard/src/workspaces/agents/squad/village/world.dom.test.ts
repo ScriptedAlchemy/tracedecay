@@ -24,6 +24,7 @@ const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; c
 type PresentedFrame = { size: [number, number]; background: T.Scene['background'] };
 const presentations = vi.hoisted(() => new Map<HTMLCanvasElement, PresentedFrame>());
 let adapter: string | undefined;
+const appleParavirtualAdapter = 'ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)';
 let parallel = false;
 const completion = 0x91b1;
 
@@ -314,8 +315,8 @@ it('draws the same software scene if the paint worker fails', () => {
   expect(presentations.get(canvas)?.background).toMatchObject({ mapping: T.EquirectangularReflectionMapping });
 });
 
-it('presents a software street only when its current drawing buffer is ready', () => {
-  adapter = 'SwiftShader';
+it.each(['SwiftShader', appleParavirtualAdapter])('waits for the current street buffer on %s', name => {
+  adapter = name;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   let resize!: () => void;
@@ -371,7 +372,7 @@ it('presents a software street only when its current drawing buffer is ready', (
   expect(canvas.dataset.scene).toBe('street');
 });
 
-it.each(['SwiftShader', undefined])('clears a departing software street across owners with adapter %s', name => {
+it.each(['SwiftShader', appleParavirtualAdapter, undefined])('clears the staged street across owners on %s', name => {
   adapter = name;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
@@ -857,7 +858,7 @@ it('suspends a hidden street, coalesces its return and ignores late resizes afte
   expect(pending.size).toBe(0);
 });
 
-it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer)'])('keeps the full street view on %s', name => {
+it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)'])('keeps the full street on %s', name => {
   adapter = name;
   const { scene } = mount();
   const redraw = vi.fn();
