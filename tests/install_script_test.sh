@@ -163,7 +163,7 @@ chmod +x "$tmpdir/bin/"* "$tmpdir/gh-bin/gh"
 # so a gh or node on the host PATH cannot decide the outcome.
 mkdir -p "$tmpdir/tools"
 for tool in bash env cat cp install tar gzip grep cut mktemp rm awk tr sha256sum shasum \
-  mkdir mv sed head readlink ln dirname git; do
+  mkdir rmdir mv sed head readlink ln dirname git; do
   if tool_path=$(command -v "$tool"); then
     ln -s "$tool_path" "$tmpdir/tools/$tool"
   fi
@@ -231,11 +231,18 @@ grep -Fqx "Verified build provenance: ${BETA_SIGNER}@refs/heads/master" "$tmpdir
 grep -Fqx "Installed tracedecay 9.8.7-beta.1 to $install_dir/tracedecay" "$tmpdir/beta-install.log"
 beta_package=$(installed_packages)
 
+# A second installer must not replace the command or remove a staged package.
+mkdir "$install_dir/.tracedecay.install" "$package_root/v9.8.7.active"
+expect_failure 'another installer' env TRACEDECAY_VERSION=stable "$INSTALLER"
+[[ "$(installed_command)" == "tracedecay 9.8.7-beta.1" ]]
+rmdir "$install_dir/.tracedecay.install"
+
 # Switching to the stable channel replaces the command and removes the
 # earlier package directory; no old copy is kept.
 : >"$gh_log"
 run_installer env TRACEDECAY_VERSION=stable "$INSTALLER" >"$tmpdir/stable-install.log"
 [[ "$(installed_command)" == "tracedecay 9.8.7" ]]
+rmdir "$package_root/v9.8.7.active"
 [[ "$(installed_packages)" == "${STABLE_TAG}."* ]]
 [[ ! -e "$package_root/$beta_package" ]]
 [[ $(sed -n 1p "$gh_log") == "attestation verify "*"/${STABLE_ASSET} $(verify_args "${STABLE_SIGNER}@refs/heads/master")" ]]

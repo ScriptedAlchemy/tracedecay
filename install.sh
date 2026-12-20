@@ -47,9 +47,12 @@ esac
 # service, host integrations and data under ~/.tracedecay that this
 # application does not read or migrate, so the operator retires it first.
 launcher="${install_dir}/tracedecay"
+previous=
 if [[ -e $launcher || -L $launcher ]]; then
   current=$(readlink "$launcher" 2>/dev/null || true)
-  if [[ -d $launcher || $current != "${package_root}"/* ]]; then
+  previous=${current%/"$entry"}
+  if [[ -d $launcher || $current != "$previous/$entry" ||
+        ${previous%/*} != "$package_root" || ${previous##*/} != v*.?????? ]]; then
     fail "${launcher} is not a standalone TraceDecay install. If it is the Rust tracedecay CLI, run \`tracedecay daemon uninstall-service\` and \`tracedecay uninstall\`, then remove ${launcher} and ${install_dir}/tracedecay_sdk_node.node and rerun. Data under ~/.tracedecay stays in place and is not read by the standalone application."
   fi
 fi
@@ -113,14 +116,24 @@ case $requested_version in
     tag="v${requested_version#v}"
     ;;
 esac
-[[ $tag == v* ]] || fail "GitHub did not return a valid release tag"
+[[ $tag =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || fail "GitHub did not return a valid release tag"
 
 asset=$(asset_name_for_tag "$tag")
 asset_root="${release_root}/download/${tag}"
 tmp_dir=$(mktemp -d)
 staged=
-link=
-trap 'rm -rf "$tmp_dir"; if [[ -n $staged ]]; then rm -rf "$staged"; fi; if [[ -n $link ]]; then rm -f "$link"; fi' EXIT
+lock=
+cleanup() {
+  rm -rf "$tmp_dir"
+  if [[ -n $staged && $(readlink "$launcher" 2>/dev/null || true) != "$staged/$entry" ]]; then
+    rm -rf -- "$staged"
+  fi
+  if [[ -n $lock ]]; then
+    rm -f "$lock/tracedecay"
+    rmdir "$lock"
+  fi
+}
+trap cleanup EXIT
 
 curl -fsSL "${asset_root}/${asset}" -o "${tmp_dir}/${asset}"
 curl -fsSL "${asset_root}/SHA256SUMS" -o "${tmp_dir}/SHA256SUMS"
@@ -227,19 +240,21 @@ createRequire(import.meta.url)(process.argv[1]);
 node "${staged}/${entry}" --help >/dev/null ||
   fail "the standalone CLI of ${tag} does not start"
 
-link="${install_dir}/.tracedecay.install.$$"
-ln -s "${staged}/${entry}" "$link"
-mv -f "$link" "$launcher"
-link=
-installed=$staged
+mkdir "$install_dir/.tracedecay.install" ||
+  fail "cannot reserve $install_dir/.tracedecay.install. Check for another installer."
+lock="$install_dir/.tracedecay.install"
+if [[ -n $previous ]]; then
+  [[ $(readlink "$launcher") == "$previous/$entry" ]] || fail "installation changed during download. Retry."
+elif [[ -e $launcher || -L $launcher ]]; then
+  fail "a command appeared at $launcher during download. Retry."
+fi
+ln -s "$staged/$entry" "$lock/tracedecay"
+mv -f "$lock/tracedecay" "$launcher"
 staged=
-printf 'Installed tracedecay %s to %s\n' "${tag#v}" "$launcher"
-
-# Remove earlier installs only after the launcher has moved on.
-for previous in "$package_root"/v*; do
-  [[ -d $previous && $previous != "$installed" ]] || continue
+if [[ -n $previous ]]; then
   rm -rf -- "$previous"
-done
+fi
+printf 'Installed tracedecay %s to %s\n' "${tag#v}" "$launcher"
 
 case ":${PATH}:" in
   *":${install_dir}:"*) ;;

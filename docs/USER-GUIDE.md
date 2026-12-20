@@ -21,7 +21,9 @@ build-provenance attestation. The installer verifies and loads the engine,
 then switches the executable link under `~/.local/bin` to the new package
 under `~/.local/lib/tracedecay`. It refuses to replace a command it does
 not own. Set `TRACEDECAY_INSTALL_DIR` and `TRACEDECAY_PACKAGE_DIR` to choose
-other locations. Rerun the installer to update.
+other locations. Stop running CLI, MCP and LSP sessions before updating.
+Rerun the installer to update, then restart the sessions. The installer removes
+the previously linked package once the new command is active.
 
 For a manual install, download the archive and checksums from the same
 [release](https://github.com/ScriptedAlchemy/tracedecay/releases). Verify
