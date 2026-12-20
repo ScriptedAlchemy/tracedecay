@@ -150,9 +150,9 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(await tools.evaluate(element => element.open), false, 'the game opens with Tools collapsed');
     assert.equal(await button('Residents').getAttribute('aria-expanded'), 'false');
     assert.equal(await button('Requests').getAttribute('aria-expanded'), 'false');
-    // Check the initial controls while the street loads, then interact after its first draw.
-    await page.locator('.td-town canvas').waitFor();
-    await page.locator('.td-town canvas[data-scene="street"]').waitFor();
+    const town = page.locator('.td-town[data-ready=true]');
+    await town.waitFor();
+    await town.locator('canvas[data-scene="street"]').waitFor();
     await button('Requests').click();
     const compaction = page.getByText(/Provider compaction interrupted/);
     assert.equal(await compaction.isVisible(), false, 'provider details stay inside Tools');
