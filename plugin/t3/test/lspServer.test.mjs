@@ -11,6 +11,8 @@ import * as Effect from 'effect/Effect';
 import { InvocationDeadline, layerInvocationDeadline } from '../src/core/deadline.ts';
 import { contentLengthLines, LspHeaderError, maxLspFrameBytes, serveLspStdio } from '../src/core/lsp.ts';
 import { documentPath, wordAt } from '../src/core/lspFeatures.ts';
+import { openEditorSources } from '../src/core/lspSource.ts';
+import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { frame, lspClient } from './lspClient.mjs';
 
 // The LSP protocol layer with controlled queries: framing, lifecycle,
@@ -258,6 +260,27 @@ test('document URIs map only to repository-relative paths inside the checkout', 
     assert.equal(documentPath(paths, uri(outside)), null, outside);
   assert.equal(documentPath(paths, 'untitled:Untitled-1'), null);
   assert.equal(documentPath(paths, 'file://remote-host/share/a.ts'), null);
+});
+
+test('editor source admission binds new paths and refuses ignored and outside paths', async t => {
+  const { directory, root } = await checkout(t);
+  await writeFile(join(root, '.gitignore'), '*.ignored.ts\n');
+  await symlink(directory, join(root, 'src', 'outside'));
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const text = 'export const edited = "😀";\n';
+  const documents = new Map(['new/a.ts', 'new/hidden.ignored.ts', 'src/outside/foreign.ts'].map(path => [path, {
+    uri: pathToFileURL(join(root, path)).href, version: 1, state: 'current', text,
+    size: Buffer.byteLength(text), digest: createHash('sha256').update(text).digest('hex'),
+  }]));
+  const reader = await Effect.runPromise(openEditorSources(root, root, { checkoutId, documents }));
+  assert.equal(Buffer.from(await Effect.runPromise(reader.range('new/a.ts'))).toString(), text);
+  assert.equal(reader.refusal('new/hidden.ignored.ts').policy, 'ignored');
+  assert.equal(reader.refusal('src/outside/foreign.ts').policy, 'outside');
+  assert.equal(reader.documents.get('new/hidden.ignored.ts'), null);
+  await Effect.runPromise(reader.verify);
+  await symlink(directory, join(root, 'new'));
+  const verified = await Effect.runPromise(Effect.result(reader.verify));
+  assert.equal(verified.failure.policy, 'outside');
 });
 
 test('the identifier under a position is found in UTF-16 code units', () => {
