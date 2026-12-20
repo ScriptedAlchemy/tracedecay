@@ -838,16 +838,32 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         const [thirdFolder, ...deeper] = routes.get(third);
         await enterFolder(third, thirdFolder, 'project-map', thirdRoot.checkoutId);
         if (refusedPlace) {
-          await walkTo(projectRoad(refusedPlace));
+          const retired = projectRoad(refusedPlace);
+          await walkTo(retired);
+          const doorstep = await renderedGate({ address: retired });
           const before = visits.length;
           await button('Open workspace · ' + refusedPlace.label, gate).click();
           const refusal = page.getByText('This project is no longer available.', { exact: true });
           await refusal.waitFor();
-          await reachable('project page, after a refused visit', button('Walk to previous door', street$));
           assert.equal(visits.length, before + 1);
           assert.equal(visits.at(-1).scope, null);
-          assert.equal(await street$.getAttribute('data-zone'), 'Gate');
-          await button('Projects', street$).click();
+          const stillThere = await renderedGate({ address: retired });
+          for (const key of ['scene', 'actor', 'door', 'matrix']) assert.deepEqual(stillThere[key], doorstep[key]);
+
+          const first = street(third.paths, thirdFolder).first[0];
+          const address = JSON.stringify(['path', thirdRoot.checkoutId, first.path]);
+          const walkToAnother = street$.getByRole('combobox', { name: 'Walk to another door' });
+          await reachable('project page, after a refused visit', walkToAnother);
+          assert.equal(await walkToAnother.getByRole('option', { name: first.path, exact: true }).getAttribute('value'), address);
+          await walkToAnother.selectOption(address);
+          await zone('Approach').and(page.locator('[data-follow="walking"]')).waitFor();
+          await checkLanding(thirdRoot.checkoutId, first);
+          const recovered = await renderedGate({ address });
+          assert.equal(recovered.scene, doorstep.scene);
+          assert.equal(recovered.actor, doorstep.actor);
+          assert.equal(visits.length, before + 1, 'walking back to the surveyed door does not visit a workspace');
+
+          await walkToAnother.selectOption('hall');
           await hallGate.getByText(thirdFolder, { exact: true }).waitFor();
           assert.equal(await hallGate.locator('strong').textContent(), third.label);
           await shot('third-refused');
