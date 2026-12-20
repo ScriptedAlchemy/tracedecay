@@ -188,13 +188,9 @@ fn staged_deduplication_refuses_a_swapped_temporary_before_comparison() {
         .take()
         .expect("the real writer must issue its staged inode witness");
     staged.pending.insert(canonical.clone(), temporary.clone());
-    staged.authenticated_segments.insert(
-        temporary.clone(),
-        super::AuthenticatedSegmentV1 {
-            metadata: identity,
-            settled_sha: false,
-        },
-    );
+    staged
+        .authenticated_segments
+        .insert(temporary.clone(), identity);
     pack.attach_to_manifest();
     let original = fs::symlink_metadata(&temporary).expect("authenticated inode");
     fs::write(&canonical, bytes).expect("concurrently named canonical bytes");
@@ -241,9 +237,8 @@ fn staged_deduplication_refuses_a_swapped_temporary_before_comparison() {
 
     fs::remove_file(&temporary).expect("remove substituted fixture");
     fs::rename(&displaced, &temporary).expect("restore the authenticated inode");
-    // Rename changes ctime even when the original inode is restored. That
-    // original witness must remain invalid; only a fresh preparation may
-    // authenticate a new epoch of staged bytes.
+    // A fast rename can restore the original inode with the same ctime.
+    // The observed substitution must still invalidate this preparation.
     let retry = staged
         .publish()
         .expect_err("a changed witness cannot be reused");

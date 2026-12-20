@@ -33,9 +33,10 @@ use tracedecay_domain::{ManifestDigest, ProjectId, sha256_hex_suffix};
 use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
 
 use super::{
-    DURABLE_GENERATION_IO_CHUNK_BYTES_V1, DaemonCodeIndexPreparationStateV1,
-    DaemonCodeIndexPreparationV1, DaemonCodeIndexPublicationStoreV1, PREPARED_SEGMENT_DIGEST_OPENS,
-    SharedCodeIndexBytePoolV1, StagedGenerationSegmentsV1,
+    AuthenticatedSegmentV1, DURABLE_GENERATION_IO_CHUNK_BYTES_V1,
+    DaemonCodeIndexPreparationStateV1, DaemonCodeIndexPreparationV1,
+    DaemonCodeIndexPublicationStoreV1, PREPARED_SEGMENT_DIGEST_BYTES,
+    PREPARED_SEGMENT_DIGEST_OPENS, SharedCodeIndexBytePoolV1, StagedGenerationSegmentsV1,
 };
 #[cfg(target_os = "linux")]
 use super::{reset_retained_segment_open_count_for_test, retained_segment_open_count_for_test};
@@ -822,6 +823,81 @@ fn staged_preparation_exact_segment_bytes_commit_and_reload() {
 }
 
 #[test]
+fn unsettled_pack_verification_rechecks_bytes_without_reopening_the_path() {
+    let fixture = GitFixture::new(&[("src/lib.rs", "pub fn alpha() -> u32 { 1 }\n")]);
+    let source_root = TempDir::new().unwrap();
+    let generation = source_generation(&fixture, source_root.path());
+    let target_root = TempDir::new().unwrap();
+    let mut target = target_store(target_root.path(), &fixture);
+    let operation = target
+        .resident_memory_authority()
+        .unwrap()
+        .begin_operation();
+    let mut preparation = target
+        .prepare(&generation.sealed_scope(), None, &operation)
+        .unwrap();
+    let early = ChangeClockReading::now();
+    let publication = generation
+        .stage_publication(&mut preparation, &operation)
+        .unwrap();
+    let pack = &publication.pack_layout().content_packs().packs[0];
+    let path = staged_path(&preparation, &pack.digest);
+    let metadata = path.symlink_metadata().unwrap();
+    assert!(metadata.len() > 0);
+    // A pre-creation sample keeps the first digest unvouched on fast and slow filesystems.
+    let (actual, file) =
+        DaemonCodeIndexPublicationStoreV1::state_digest_existing_segment(&path, &metadata, &|| {
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(actual, pack.digest.as_str());
+    let proof = AuthenticatedSegmentV1::after_digest(metadata, file, early);
+    assert!(!proof.settled_sha);
+    {
+        let mut state = preparation.state.lock().unwrap();
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
+            panic!("preparation must remain open");
+        };
+        files
+            .segments
+            .authenticated_segments
+            .insert(path.clone(), proof);
+    }
+    let opens = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
+    for pass in [false, true] {
+        if pass {
+            let mut bytes = Vec::new();
+            preparation.pack_reader()(
+                SealedGenerationSegmentReadV1::Whole {
+                    digest: &pack.digest,
+                    size_bytes: pack.size_bytes,
+                },
+                &mut bytes,
+            )
+            .unwrap();
+            assert_eq!(segment_digest(&bytes), pack.digest);
+        }
+        let mut state = preparation.state.lock().unwrap();
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
+            panic!("preparation must remain open");
+        };
+        let before = PREPARED_SEGMENT_DIGEST_BYTES.with(std::cell::Cell::get);
+        target
+            .verify_prepared_segments(files, &publication, early)
+            .unwrap();
+        assert!(
+            PREPARED_SEGMENT_DIGEST_BYTES.with(std::cell::Cell::get) - before >= pack.size_bytes
+        );
+        assert_eq!(
+            PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get),
+            opens
+        );
+        assert!(!files.segments.authenticated_segments[&path].settled_sha);
+    }
+    target.commit(&mut preparation, &publication).unwrap();
+}
+
+#[test]
 fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode() {
     let fixture = GitFixture::new(&[("src/lib.rs", "pub fn alpha() -> u32 { 1 }\n")]);
     let source_root = TempDir::new().expect("source store");
@@ -881,6 +957,8 @@ fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode
     // writer's inode, even when the replacement has byte-identical content.
     let replacement = path.with_extension("replacement.tmp");
     std::fs::write(&replacement, &bytes).expect("make equal-byte replacement");
+    let displaced = path.with_extension("displaced.tmp");
+    std::fs::rename(&path, &displaced).expect("retain the staged inode");
     std::fs::rename(&replacement, &path).expect("replace staged inode");
     let before_refusal = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
     {
@@ -895,6 +973,12 @@ fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode
             "replacing a staged inode must fail even if its bytes are identical"
         );
     }
+    std::fs::rename(&displaced, &path).expect("restore the original inode");
+    assert!(matches!(
+        target.commit(&mut preparation, &publication),
+        Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
+    ));
+    assert!(target.read_publication_pointer().unwrap().is_none());
     assert_eq!(
         PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get),
         before_refusal,
@@ -2740,7 +2824,8 @@ fn staged_evidence_pack_writer_authentication_avoids_extra_opens_and_refuses_rep
             &path.symlink_metadata().expect("original staged inode"),
             &|| Ok(()),
         )
-        .expect("positive digest-open control"),
+        .expect("positive digest-open control")
+        .0,
         digest.as_str()
     );
     assert_eq!(
