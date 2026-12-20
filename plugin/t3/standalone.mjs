@@ -23,6 +23,7 @@ import { standaloneAutomationCli, standaloneAutomationProgram } from './src/stan
 import { makeSourceLookup, readCheckoutFile } from './src/core/codeSource.ts';
 import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { captureHook } from './src/core/providerHook.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
 import { makeMcpSurface, serveMcpStdio } from './src/core/mcpSurface.ts';
 import { serveLspStdio } from './src/core/lsp.ts';
@@ -409,6 +410,17 @@ async function main() {
     return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, budget)), streams);
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
+  if (operation.name === 'hook') {
+    const program = Effect.scoped(Effect.gen(function* () {
+      const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
+      return yield* captureHook(root, history ?? process.env.TRACEDECAY_HOOK_HISTORY, values.hook, frame);
+    }));
+    if (history !== undefined) return runCli(program, streams);
+    // Native hooks must not interpret a receipt as model guidance or a decision.
+    const status = await runCli(Effect.asVoid(program), { ...streams, stdout: streams.stderr });
+    if (status === 0 && values.hook === 'kiro') streams.stdout.write('{}\n');
+    return status;
+  }
   if (operation.name === 'conversation' || operation.name === 'adopt-history') {
     if (!history) return usage('tracedecay ' + operation.usage);
     const program = operation.name === 'adopt-history' ? adopt({ root, history }) : Effect.gen(function* () {

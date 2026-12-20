@@ -3,49 +3,49 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "tracedecay hook-cursor-session-start",
+        "command": "tracedecay . --hook cursor",
         "timeout": 5
       }
     ],
     "sessionEnd": [
       {
-        "command": "tracedecay hook-cursor-session-end",
+        "command": "tracedecay . --hook cursor",
         "timeout": 30
       }
     ],
     "postToolUse": [
       {
-        "command": "tracedecay hook-cursor-post-tool-use",
+        "command": "tracedecay . --hook cursor",
         "timeout": 5
       }
     ],
     "preCompact": [
       {
-        "command": "tracedecay hook-cursor-pre-compact",
+        "command": "tracedecay . --hook cursor",
         "timeout": 5
       }
     ],
     "afterFileEdit": [
       {
-        "command": "tracedecay hook-cursor-after-file-edit",
+        "command": "tracedecay . --hook cursor",
         "timeout": 5
       }
     ],
     "afterShellExecution": [
       {
-        "command": "tracedecay hook-cursor-after-shell",
+        "command": "tracedecay . --hook cursor",
         "timeout": 5
       }
     ],
     "workspaceOpen": [
       {
-        "command": "tracedecay hook-cursor-workspace-open",
+        "command": "tracedecay . --hook cursor",
         "timeout": 5
       }
     ],
     "stop": [
       {
-        "command": "tracedecay hook-cursor-stop",
+        "command": "tracedecay . --hook cursor",
         "timeout": 30
       }
     ]

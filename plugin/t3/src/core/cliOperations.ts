@@ -8,6 +8,7 @@ import { ImpactQuery } from './impact.ts';
 import { ProjectCodeQuery } from './projectCode.ts';
 import { SourceLookupQuery } from './codeSource.ts';
 import { SourceRangeQuery } from './sourceRange.ts';
+import { hookProvider } from './providerHook.ts';
 import { surveyInput } from './survey.ts';
 
 export interface Operation {
@@ -71,6 +72,13 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
+    name: 'hook', flag: '--hook', usage: '<checkout> --hook <provider> [--history <file>] < event.json',
+    input: hookProvider, inputFrom: 'argument',
+    summary: 'Observe one native event under an existing capture grant. Use an absolute --history path for a receipt ' +
+      'or set TRACEDECAY_HOOK_HISTORY for native host delivery.',
+    replaces: [],
+  },
+  {
     name: 'adopt-history', flag: '--adopt-history', usage: '<checkout> --history <file> --adopt-history',
     input: null, inputFrom: 'none',
     summary: 'Adopt decisions from an older path-keyed history into this repository\'s shared decision sequence.',
@@ -125,7 +133,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'adopt-history', 'automation', 'mcp'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
   },

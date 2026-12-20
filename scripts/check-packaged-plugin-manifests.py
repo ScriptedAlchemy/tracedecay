@@ -58,6 +58,7 @@ def validate_common(manifest: dict[str, Any], path: Path) -> None:
 def validate_claude(path: Path) -> None:
     manifest = load(path)
     validate_common(manifest, path)
+    require_equal(manifest, "hooks", "./hooks/hooks-claude.json", path)
     require_equal(manifest, "lspServers", "./.lsp.json", path)
 
 
@@ -66,7 +67,7 @@ def validate_codex(path: Path) -> None:
     validate_common(manifest, path)
     require_equal(manifest, "mcpServers", "./.mcp.json", path)
     require_equal(manifest, "skills", "./skills/", path)
-    require_equal(manifest, "hooks", "./hooks/hooks.json", path)
+    require_equal(manifest, "hooks", "./hooks/hooks-codex.json", path)
     interface = manifest.get("interface")
     if not isinstance(interface, dict):
         fail(f"{path} requires object field 'interface'")
@@ -83,8 +84,8 @@ def validate_cursor(path: Path) -> None:
     manifest = load(path)
     validate_common(manifest, path)
     require_equal(manifest, "displayName", "TraceDecay", path)
-    require_equal(manifest, "mcpServers", "mcp.json", path)
-    require_equal(manifest, "hooks", "hooks/hooks.json", path)
+    require_equal(manifest, "mcpServers", "mcp-cursor.json", path)
+    require_equal(manifest, "hooks", "hooks/hooks-cursor.json", path)
     require_equal(manifest, "commands", "commands/", path)
     require_equal(manifest, "skills", "skills/", path)
     require_equal(manifest, "agents", "agents/", path)
@@ -195,47 +196,15 @@ def validate_opencode(root: Path) -> None:
             fail(f"packaged OpenCode asset is empty: {path}")
 
     registration = load(registration_path)
-    mcp_server = require_object(
-        require_object(registration.get("mcp"), "mcp", registration_path).get(
-            "tracedecay"
-        ),
-        "mcp.tracedecay",
-        registration_path,
-    )
-    require_equal(mcp_server, "type", "local", registration_path)
-    mcp_command = require_string_list(
-        mcp_server.get("command"), "mcp.tracedecay.command", registration_path
-    )
-    if "serve" not in mcp_command:
-        fail(f"{registration_path} mcp.tracedecay.command must include 'serve'")
-
-    lsp = require_object(
-        require_object(registration.get("lsp"), "lsp", registration_path).get(
-            "tracedecay"
-        ),
-        "lsp.tracedecay",
-        registration_path,
-    )
-    lsp_command = require_string_list(
-        lsp.get("command"), "lsp.tracedecay.command", registration_path
-    )
-    for expected in ("lsp", "bridge", "--stdio"):
-        if expected not in lsp_command:
-            fail(
-                f"{registration_path} lsp.tracedecay.command must include {expected!r}"
-            )
-    require_string_list(
-        lsp.get("extensions"), "lsp.tracedecay.extensions", registration_path
-    )
-    require_object(lsp.get("env"), "lsp.tracedecay.env", registration_path)
-    initialization = require_object(
-        lsp.get("initialization"), "lsp.tracedecay.initialization", registration_path
-    )
-    require_object(
-        initialization.get("tracedecay"),
-        "lsp.tracedecay.initialization.tracedecay",
-        registration_path,
-    )
+    mcp = require_object(registration.get("mcp"), "mcp", registration_path)
+    servers = require_object(mcp.get("servers"), "mcp.servers", registration_path)
+    server = require_object(servers.get("tracedecay"), "mcp.servers.tracedecay", registration_path)
+    require_equal(server, "type", "local", registration_path)
+    command = require_string_list(server.get("command"), "mcp.servers.tracedecay.command", registration_path)
+    if command[1:] != [".", "--mcp"]:
+        fail(f"{registration_path} must launch the standalone checkout MCP server")
+    if "lsp" in registration:
+        fail(f"{registration_path} OpenCode 2 has no LSP registration")
 
 
 def require_packaged_asset(root: Path, relative: str, referenced_by: Path) -> None:
@@ -275,8 +244,8 @@ def validate_chatgpt(root: Path) -> None:
     require_equal(graph, "type", "stdio", mcp_path)
     require_string(graph, "command", mcp_path)
     graph_args = require_string_list(graph.get("args"), "mcpServers.graph.args", mcp_path)
-    if "serve" not in graph_args:
-        fail(f"{mcp_path} mcpServers.graph.args must include 'serve'")
+    if graph_args != [".", "--mcp"]:
+        fail(f"{mcp_path} graph must launch the standalone checkout MCP server")
     if set(servers) != {"graph"}:
         fail(f"{mcp_path} mcpServers must contain only 'graph'")
     if any(path.is_file() for path in (root / "chatgpt-extension").rglob("*")):

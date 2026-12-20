@@ -2,8 +2,7 @@
 
 This matrix lists the standalone TraceDecay entry points, what the local test
 checks for each one, and what happens to each one under the
-[workflow ownership](OWNERSHIP.md) direction. Only the portable Effect CLI and
-its MCP server are target entry points. The Rust callers are legacy. The target
+[workflow ownership](OWNERSHIP.md) direction. The portable Effect CLI includes MCP, LSP, and native hooks. The Rust callers are legacy. The target
 deletes each one with its workflow, together with its test case. The Rust impact,
 test map, exact symbol and source body routes are deleted. The Effect CLI serves
 those reads. A Rust caller's current behavior is not a contract that an Effect
@@ -32,6 +31,7 @@ either setting the portable CLI uses the source tree and its Bazel addon.
 
 | Caller | Entry point | What the test checks today | Target |
 | --- | --- | --- | --- |
+| Native observations | `tracedecay <checkout> --hook <provider>` | [Provider fixtures](test/providerHook.test.mjs) exercise scoped grants, gaps, replay and denial through the standalone process. | Kept. See [host connections](../README-host-bundles.md). |
 | Portable standalone Effect CLI | `node plugin/t3/standalone.mjs <checkout> <file> <symbol>` | Returns native symbols, callers and reaching tests without a TraceDecay daemon or T3 packages. | Kept. This is the standalone entry point. |
 | Effect source and node-depth reads | `standalone.mjs <checkout> --source`, `--source-range`, `--project-code` with `impact` or `tests` | `test/standaloneSource.test.mjs` and `test/standaloneEvidence.test.mjs` check exact declaration text, stale and deleted citations, read-policy refusals, cross-repository refusal and exit codes. | Kept. Replaces the deleted Rust routes. |
 | Effect MCP stdio | `standalone.mjs <checkout> --mcp` | `test/standaloneMcp.test.mjs` lists four tools, answers calls and writes no frame for any notification, including when the path is not a checkout (#5373). Tool errors name the checkout and a rerun step (#5353). | Kept. |
@@ -48,8 +48,7 @@ either setting the portable CLI uses the source tree and its Bazel addon.
 ## Not implemented in the Effect application
 
 The portable Effect CLI serves an MCP server for code reads and lists its
-operations with `--list-operations`. It has no hook handler, LSP bridge, saved-edit
-wait or replacement for the Rust administration routes. Each CLI invocation
+operations with `--list-operations`. It has no saved-edit wait or replacement for the Rust administration routes. Each CLI invocation
 builds a fresh in-memory index, so it cannot wait for a saved edit across
 processes. To compare against a prior graph query, reuse one
 `openStandaloneQueries` reader in the same process. See [code queries](STANDALONE.md#code-queries-and-repository-maps).

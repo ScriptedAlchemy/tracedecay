@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "tracedecay",
   "version": "0.0.0",
-  "description": "TraceDecay semantic code intelligence: daemon-owned code graph MCP server and agent skills.",
+  "description": "TraceDecay semantic code intelligence: checkout-scoped code graph MCP server and agent skills.",
   "author": {
     "name": "ScriptedAlchemy"
   },
@@ -15,7 +15,7 @@
       "interface": {
         "displayName": "TraceDecay",
         "shortDescription": "Explore code with exact provenance",
-        "longDescription": "Search a registered TraceDecay project and inspect symbols with callers, callees, and impact through the graph MCP server.",
+        "longDescription": "Search the selected Git checkout and inspect symbols with callers, callees, and impact through the graph MCP server.",
         "developerName": "ScriptedAlchemy",
         "category": "Developer Tools",
         "capabilities": ["Read"],
