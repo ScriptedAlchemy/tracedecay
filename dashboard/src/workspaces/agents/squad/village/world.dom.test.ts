@@ -164,8 +164,11 @@ function lead(...kinds: string[]): Resident {
 
 type Options = { id?: string | null; paused?: boolean };
 
-function mount(size = { width: 800, height: 600 }, bridge?: ReturnType<typeof crossing>) {
+function mount(size = { width: 800, height: 600 }, bridge?: ReturnType<typeof crossing>, performanceCaveat = false) {
   const canvas = document.createElement('canvas');
+  const context = vi.fn((type: string, options?: WebGLContextAttributes) =>
+    type === 'webgl2' && !(performanceCaveat && options?.failIfMajorPerformanceCaveat) ? {} : null);
+  Object.defineProperty(canvas, 'getContext', { value: context });
   document.body.append(canvas);
   mounted.push({ close() { canvas.remove(); } });
   Object.defineProperty(canvas, 'clientWidth', { get: () => size.width });
@@ -175,7 +178,7 @@ function mount(size = { width: 800, height: 600 }, bridge?: ReturnType<typeof cr
   const show = vi.fn();
   const scene = mountWorld(canvas, show, () => {}, () => {}, walk, 7, bridge);
   mounted.push(scene);
-  return { canvas, scene, walk, show };
+  return { canvas, scene, walk, show, context };
 }
 
 function world(row: Resident, options: Options = {}) {
@@ -368,13 +371,14 @@ it('presents a software street only when its current drawing buffer is ready', (
   expect(canvas.dataset.scene).toBe('street');
 });
 
-it('clears a departing software street and cancels its queued presentation across owners', () => {
-  adapter = 'SwiftShader';
+it.each(['SwiftShader', undefined])('clears a departing software street across owners with adapter %s', name => {
+  adapter = name;
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const bridge = crossing();
-  const { scene: world, canvas } = mount(undefined, bridge);
+  const { scene: world, canvas, context } = mount(undefined, bridge, name === undefined);
   const surface = world.streets(() => coast.render());
+  expect(surface.software).toBe(true);
   const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
   const coast = coastalScene(surface, front, surface.wake, vi.fn());
   const pose = { path: 'hall', distance: 0, side: 0, facing: 1 } as const;
@@ -398,6 +402,8 @@ it('clears a departing software street and cancels its queued presentation acros
   const successor = mountWorld(canvas, vi.fn(), vi.fn(), vi.fn(), vi.fn(), 7, bridge);
   mounted.push(successor);
   const next = successor.streets(() => nextCoast.render());
+  expect(next.software).toBe(true);
+  expect(context).toHaveBeenCalledOnce();
   const nextCoast = coastalScene(next, front, next.wake, vi.fn());
   mounted.push({ close() { nextCoast.close(); } });
   expect(next.renderer).toBe(surface.renderer);
